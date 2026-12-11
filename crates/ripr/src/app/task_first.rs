@@ -1793,8 +1793,17 @@ fn check_reads_open_reason(finding: &crate::domain::Finding) -> String {
     if super::gap_bound_repair::finding_reads_unreached_or_limited(finding) {
         check_limited_reason(finding).to_string()
     } else {
+        // #18028: only a reach ripr established may be called "reached". A weak
+        // or reachable class whose reach stage is unconfirmed or callee-only
+        // keeps the class label (the reason's machine-visible prefix) but
+        // claims no reaching test.
+        let reading = if crate::output::human::finding_reach_claim_is_unsupported(finding) {
+            "ripr could not confirm that a test reaches it, so it cannot tell whether tests notice it"
+        } else {
+            "tests reach it but do not clearly notice it"
+        };
         format!(
-            "`ripr check` reads this changed code as {} (tests reach it but do not clearly notice it), and the existing tests that grip the spot elsewhere do not close that: write or strengthen the test by hand",
+            "`ripr check` reads this changed code as {} ({reading}), and the existing tests that grip the spot elsewhere do not close that: write or strengthen the test by hand",
             finding.class.plain_label()
         )
     }
@@ -3450,7 +3459,9 @@ fn gap_bound_record<'a>(
     }
     let base = output.base.as_deref()?;
     let record = match non_rust_language(&finding.probe.location.file)? {
-        "TypeScript" => super::gap_bound_repair::startable_typescript_gap_record(finding)?,
+        "TypeScript" | "JavaScript" => {
+            super::gap_bound_repair::startable_typescript_gap_record(finding)?
+        }
         "Python" => {
             super::gap_bound_repair::startable_python_gap_record(output, check_config, finding)?
         }
@@ -3944,13 +3955,15 @@ fn ineligible_repair_item(root: &Path, item: &str, seam_id: &str, reason: &str) 
     )
 }
 
-/// Display name of the routed non-Rust language a file belongs to, or
+/// Output label of the routed non-Rust language a file belongs to, or
 /// `None` for Rust and for files no adapter routes. Reads the language
-/// router, the same authority the pipeline dispatches on.
+/// router, the same authority the pipeline dispatches on, then keeps the
+/// JavaScript output label the TypeScript-family adapter preserves for JS
+/// suffixes.
 fn non_rust_language(file: &Path) -> Option<&'static str> {
     match crate::analysis::route(file)? {
         crate::domain::LanguageId::Rust => None,
-        language => Some(language.display_name()),
+        language => Some(routed_output_language(language, file)),
     }
 }
 
@@ -4091,7 +4104,7 @@ pub(crate) fn changed_non_rust_languages(
         if id == crate::domain::LanguageId::Rust {
             continue;
         }
-        let language = id.display_name();
+        let language = routed_output_language(id, &file.path);
         let enabled = enabled_languages.as_ref().is_none_or(|set| {
             set.contains(&id)
                 // The TypeScript adapter also analyzes JavaScript files.
@@ -4113,12 +4126,31 @@ pub(crate) fn changed_non_rust_languages(
     found
 }
 
+/// The output label a routed file's own language carries. Routing returns the
+/// TypeScript-family adapter for every TS/JS suffix, while RIPR-SPEC-0026
+/// keeps JavaScript as its own output label; derive that label through the
+/// shared extension identity instead of letting each repair surface re-derive
+/// it from path text.
+fn routed_output_language(id: crate::domain::LanguageId, path: &Path) -> &'static str {
+    if id == crate::domain::LanguageId::TypeScript
+        && path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .and_then(|ext| crate::analysis::ts_js_source_kind(&ext.to_ascii_lowercase()))
+            == Some(crate::analysis::TsJsSourceKind::JavaScript)
+    {
+        crate::domain::LanguageId::JavaScript.display_name()
+    } else {
+        id.display_name()
+    }
+}
+
 /// The `ripr repair` zero-seam message when the changed code is non-Rust
 /// (#10682): the seam inventory behind `ripr repair` covers Rust only, so
 /// "analyze the workspace" would loop through `ripr pilot` and `ripr check`.
-/// Names the gap-bound start for TypeScript and Python (#10373) and the
-/// manual route otherwise. A deletion-only change gets no `check` finding,
-/// so it is not promised one.
+/// Names the gap-bound start for TypeScript-family languages and Python
+/// (#10373) and the manual route otherwise. A deletion-only change gets no
+/// `check` finding, so it is not promised one.
 pub(crate) fn non_rust_repair_guidance(
     root: &Path,
     root_display: &str,
@@ -4233,9 +4265,9 @@ fn render_no_seam_inventory_reason(language: &str, file: &str, plain: bool) -> S
     } else {
         format!("this {language} finding in `{file}`")
     };
-    let verified_route = if language == "TypeScript" {
-        // The check-findings artifact kind makes the manual TypeScript route
-        // verifiable by gap id (#9103, RIPR-SPEC-0310).
+    let verified_route = if matches!(language, "TypeScript" | "JavaScript") {
+        // The check-findings artifact kind makes the manual TypeScript-family
+        // route verifiable by gap id (#9103, RIPR-SPEC-0310).
         "; to verify the repair by gap id, save `ripr check --base <base> --format check-findings-json` before and after the edit, then run `ripr agent verify --before <before> --after <after> --gap-id <canonical gap printed by check> --json`, which reports the gap closed only when it reads exposed in the after snapshot"
     } else {
         ""
@@ -4250,12 +4282,12 @@ fn render_no_seam_inventory_reason(language: &str, file: &str, plain: bool) -> S
     )
 }
 
-/// The pointer a seam-addressed refusal of a TypeScript or Python item adds
-/// (#10373): such a finding can still start the delegated loop by gap, so
+/// The pointer a seam-addressed refusal of a TypeScript-family or Python item
+/// adds (#10373): such a finding can still start the delegated loop by gap, so
 /// "terminal" must not read as "no repair start exists anywhere". Empty for
 /// the other non-Rust languages.
 pub(crate) fn gap_bound_start_pointer(language: &str) -> &'static str {
-    if matches!(language, "TypeScript" | "Python") {
+    if matches!(language, "TypeScript" | "JavaScript" | "Python") {
         ". When the finding's repair packet is complete and the check analysis is complete, `ripr check --base <base>` prints a gap-bound start (`ripr agent repair --gap-id <gap> --base <base> --phase before`) that runs the delegated loop from the gap itself"
     } else {
         ""
@@ -4281,23 +4313,7 @@ pub(crate) fn preview_only_scope_languages(
         if !matches!(id, LanguageId::TypeScript | LanguageId::Python) || !enabled.contains(&id) {
             return Vec::new();
         }
-        // The TypeScript adapter also analyzes JavaScript; name the files'
-        // own language so a JavaScript-only scope is not called TypeScript.
-        let javascript = id == LanguageId::TypeScript
-            && file
-                .extension()
-                .and_then(|ext| ext.to_str())
-                .is_some_and(|ext| {
-                    matches!(
-                        ext.to_ascii_lowercase().as_str(),
-                        "js" | "mjs" | "cjs" | "jsx"
-                    )
-                });
-        let name = if javascript {
-            "JavaScript"
-        } else {
-            id.display_name()
-        };
+        let name = routed_output_language(id, file);
         if !languages.contains(&name) {
             languages.push(name);
         }

@@ -15,6 +15,11 @@ import {
 } from '../../src/client';
 import { explicitSetting, getConfig } from '../../src/config';
 import { configurationChangeRequiresRestart } from '../../src/extension';
+import {
+  SHOW_WITHHELD_FINDINGS_ACTION_TITLE,
+  WITHHELD_FINDINGS_DIAGNOSTIC_CODE,
+  withheldFindingsCodeActions
+} from '../../src/withheldFindingsAction';
 import { hasUnsafeShellMetacharacter, redirectStaysInWorkspace, redirectTargetMatches, serverShellArg } from '../../src/packetJson';
 import {
   NO_RUNNING_SERVER_MESSAGE,
@@ -2208,6 +2213,36 @@ suite('Extension Smoke', () => {
     }
   });
 
+  test('profile-filtered status reports a started server and current evidence (#17214 review)', async () => {
+    const context = createControllerTestContext({});
+    try {
+      await context.controller.start();
+
+      context.client.emitNotification('ripr/analysisStatus', {
+        schema_version: '0.1',
+        tool: 'ripr',
+        kind: 'analysis_status',
+        state: 'succeeded',
+        attempt_id: '9',
+        snapshot_id: 'snapshot:9',
+        run_status: 'full',
+        withheld_findings: { count: 2, preview_count: 0, gap_count: 2, classes: [], recovery_route: null }
+      });
+      assert.ok(context.status.text.includes('ripr: findings hidden'), context.status.text);
+      const tooltip = String(context.status.tooltip);
+      assert.ok(tooltip.includes('2 finding(s) are hidden'), tooltip);
+      assert.ok(tooltip.includes('Server started: yes'), tooltip);
+      assert.ok(!tooltip.includes('server stopped'), tooltip);
+      assert.ok(tooltip.includes('Evidence freshness: current saved-workspace status'), tooltip);
+      // The editor setting wins over ripr.toml, so the TOML route is
+      // qualified, and no hover route is promised.
+      assert.ok(tooltip.includes('applies only when the ripr.diagnosticProfile editor setting is not set'), tooltip);
+      assert.ok(!tooltip.includes('hover a changed line'), tooltip);
+    } finally {
+      await context.dispose();
+    }
+  });
+
   test('typed analysis status takes precedence over lifecycle log parsing', async () => {
     const context = createControllerTestContext({});
     try {
@@ -2857,6 +2892,39 @@ suite('Extension Smoke', () => {
     }
   });
 
+  test('the withheld-findings hint offers one quick fix that opens ripr.diagnosticProfile (#17414)', () => {
+    const range = new vscode.Range(2, 0, 2, 10);
+    const hint = new vscode.Diagnostic(range, 'ripr: 1 finding not shown', vscode.DiagnosticSeverity.Hint);
+    hint.source = 'ripr';
+    hint.code = WITHHELD_FINDINGS_DIAGNOSTIC_CODE;
+    const [action, ...rest] = withheldFindingsCodeActions([hint]);
+    assert.ok(action, 'the hint must offer an action');
+    assert.strictEqual(rest.length, 0);
+    assert.strictEqual(action.title, SHOW_WITHHELD_FINDINGS_ACTION_TITLE);
+    assert.ok(action.kind?.contains(vscode.CodeActionKind.QuickFix), String(action.kind?.value));
+    assert.deepStrictEqual(action.diagnostics, [hint]);
+    assert.strictEqual(action.command?.command, 'workbench.action.openSettings');
+    assert.deepStrictEqual(action.command?.arguments, ['ripr.diagnosticProfile']);
+    assert.ok(action.title.includes('ripr.diagnosticProfile'), action.title);
+
+    // The code arrives as `{ value, target }` when the server links it.
+    const linked = new vscode.Diagnostic(range, 'linked', vscode.DiagnosticSeverity.Hint);
+    linked.source = 'ripr';
+    linked.code = { value: WITHHELD_FINDINGS_DIAGNOSTIC_CODE, target: vscode.Uri.parse('https://example.invalid/code') };
+    assert.strictEqual(withheldFindingsCodeActions([linked]).length, 1);
+
+    // Controls: a ripr finding, a foreign source with the same code, and an
+    // empty context offer nothing.
+    const finding = new vscode.Diagnostic(range, 'weak', vscode.DiagnosticSeverity.Information);
+    finding.source = 'ripr';
+    finding.code = 'weakly_exposed';
+    const foreign = new vscode.Diagnostic(range, 'other', vscode.DiagnosticSeverity.Hint);
+    foreign.source = 'rust-analyzer';
+    foreign.code = WITHHELD_FINDINGS_DIAGNOSTIC_CODE;
+    assert.deepStrictEqual(withheldFindingsCodeActions([finding, foreign]), []);
+    assert.deepStrictEqual(withheldFindingsCodeActions([]), []);
+  });
+
   test('limited status with every component complete names the static limit, not a retry', async () => {
     const context = createControllerTestContext({});
     try {
@@ -3462,7 +3530,10 @@ suite('Extension Smoke', () => {
       'yarn ava tests/math.test.ts',
       'npx --no-install mocha test/age.spec.js',
       'bun run jest tests/discount.test.ts',
-      'npm test -- tests/math.test.ts'
+      'npm test -- tests/math.test.ts',
+      // The one option a producer emits (#17346).
+      'npx --no-install jest --coverage=false tests/discount.test.ts',
+      'pnpm exec jest --coverage=false tests/token.test.ts'
     ]) {
       assert.strictEqual(await verifyPacketState(verify), 'topRepairableGap', verify);
     }
@@ -3474,6 +3545,9 @@ suite('Extension Smoke', () => {
       'npx --no-install jest ../outside/discount.test.ts',
       'python -m pytest ../outside/test_pricing.py',
       'npx --no-install jest --config other.config.js tests/discount.test.ts',
+      'npx --no-install jest --coverage=false --config other.config.js tests/discount.test.ts',
+      'npx --no-install jest tests/discount.test.ts --coverage=false',
+      'npx --no-install vitest run --coverage=false tests/discount.test.ts',
       'node --test --import ./setup.mjs tests/math.test.ts',
       'npm test -- --watch tests/math.test.ts',
       'node --test /tmp/outside.test.js',
@@ -4728,54 +4802,63 @@ suite('Extension Smoke', () => {
         status: 'stale',
         actionKind: 'refresh_evidence',
         icon: '$(warning)',
+        words: 'ripr: first action needs attention',
         title: 'Refresh stale evidence before acting'
       },
       {
         status: 'missing_required_artifact',
         actionKind: 'generate_missing_artifact',
         icon: '$(warning)',
+        words: 'ripr: first action needs attention',
         title: 'Generate the missing first-action input'
       },
       {
         status: 'unchanged_after_attempt',
         actionKind: 'revise_focused_test',
         icon: '$(warning)',
+        words: 'ripr: first action needs attention',
         title: 'Revise the focused test'
       },
       {
         status: 'baseline_only',
         actionKind: 'acknowledge_baseline',
         icon: '$(pass)',
+        words: 'ripr: no repair needed',
         title: 'Acknowledge baseline debt'
       },
       {
         status: 'already_improved',
         actionKind: 'no_action',
         icon: '$(pass)',
+        words: 'ripr: no repair needed',
         title: 'Static evidence already improved'
       },
       {
         status: 'no_actionable_seam',
         actionKind: 'no_action',
         icon: '$(pass)',
+        words: 'ripr: no repair needed',
         title: 'No actionable seam'
       },
       {
         status: 'waived',
         actionKind: 'no_action',
         icon: '$(pass)',
+        words: 'ripr: no repair needed',
         title: 'Waived by existing review state'
       },
       {
         status: 'suppressed',
         actionKind: 'no_action',
         icon: '$(pass)',
+        words: 'ripr: no repair needed',
         title: 'Suppressed by repo policy'
       },
       {
         status: 'acknowledged',
         actionKind: 'acknowledge_baseline',
         icon: '$(pass)',
+        words: 'ripr: no repair needed',
         title: 'Acknowledged for this review'
       },
     ];
@@ -4792,7 +4875,7 @@ suite('Extension Smoke', () => {
         await context.controller.start();
 
         assert.ok(context.status.text.includes(entry.icon), `${entry.status} should use ${entry.icon}`);
-        assert.ok(context.status.text.includes('ripr: first action'));
+        assert.ok(context.status.text.endsWith(entry.words), `${entry.status} should read ${entry.words}`);
         assert.ok(String(context.status.tooltip).includes(`Status: ${entry.status}`));
         assert.ok(String(context.status.tooltip).includes(`Action: ${entry.actionKind}`));
         assert.ok(String(context.status.tooltip).includes(entry.title));
@@ -5023,6 +5106,7 @@ suite('Extension Smoke', () => {
       ready: true,
       analysisRunning: true,
       analysisReady: true,
+      analysisFiltered: true,
       analysisLimited: true,
       languageNotEnabled: true,
       gapActionable: true,

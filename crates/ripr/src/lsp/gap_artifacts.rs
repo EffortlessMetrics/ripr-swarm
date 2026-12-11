@@ -2498,9 +2498,11 @@ fn test_runner_arguments<'a>(words: &'a [&'a str]) -> Option<&'a [&'a str]> {
         | ["pnpm", "exec", binary @ ..]
         | ["bun", "run", binary @ ..]
         | ["yarn", binary @ ..] => match binary {
-            ["jest" | "ava" | "mocha", arguments @ ..] | ["vitest", "run", arguments @ ..] => {
-                Some(arguments)
-            }
+            // The one option a producer emits: a single-file Jest run turns
+            // coverage off so a global threshold cannot fail it (#17346).
+            ["jest", "--coverage=false", arguments @ ..]
+            | ["jest" | "ava" | "mocha", arguments @ ..]
+            | ["vitest", "run", arguments @ ..] => Some(arguments),
             _ => None,
         },
         _ => None,
