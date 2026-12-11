@@ -3868,6 +3868,11 @@ fn boundary_stub_compares_wrapped_and_tuple_returns_by_value() -> Result<(), Str
             true,
         ),
         (
+            "(u32, &'static str)",
+            "if x > 120 { (0x78_u32, \"bar\") } else { (x, \"bar\") }",
+            true,
+        ),
+        (
             "(u32, char)",
             "if x > 120 { (0x78_u32, '1') } else { (x, '2') }",
             false,
@@ -3896,7 +3901,7 @@ fn boundary_stub_compares_wrapped_and_tuple_returns_by_value() -> Result<(), Str
 #[test]
 fn integer_spellings_normalized_leaves_quoted_text_alone() {
     use super::expected_value::integer_spellings_normalized as norm;
-    let cases: [(&str, Option<&str>); 9] = [
+    let cases: [(&str, Option<&str>); 12] = [
         ("Some(0x78_u32)", Some("Some(120)")),
         ("(0x78, \"0x78\")", Some("(120, \"0x78\")")),
         ("(1_0, \"a\\\"0x1\")", Some("(10, \"a\\\"0x1\")")),
@@ -3904,7 +3909,10 @@ fn integer_spellings_normalized_leaves_quoted_text_alone() {
         ("(0b1, '1')", Some("(1, '1')")),
         ("(0x78, '\\'')", Some("(120, '\\'')")),
         ("Wrap<'a>(0x10)", Some("Wrap<'a>(16)")),
+        ("(0x78, \"bar\")", Some("(120, \"bar\")")),
+        ("(0x78, \"r#\")", Some("(120, \"r#\")")),
         ("(1, r\"2\")", None),
+        ("(1, r#\"2\"#)", None),
         ("(1, \"open)", None),
     ];
     for (text, expected) in cases {

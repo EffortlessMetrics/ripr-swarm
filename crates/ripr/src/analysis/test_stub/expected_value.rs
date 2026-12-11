@@ -93,16 +93,19 @@ impl ExpectedHint {
 /// different while `(0x78, "same")` equals `(120, "same")` and `(0x78, 'a')`
 /// equals `(120, 'a')`. A lifetime's apostrophe is copied alone. Text this
 /// scan cannot delimit safely (a raw string, an unterminated literal) is not
-/// normalized at all and compares only exactly.
+/// normalized at all and compares only exactly; the raw-string prefix is
+/// recognised only outside quoted text, so `"bar"` is an ordinary string.
 pub(super) fn integer_spellings_normalized(text: &str) -> Option<String> {
-    if text.contains("r\"") || text.contains("r#") {
-        return None;
-    }
     let mut out = String::with_capacity(text.len());
     let mut chars = text.char_indices().peekable();
     let mut previous_is_ident = false;
     while let Some((start, ch)) = chars.next() {
         if ch == '"' {
+            // A raw string (`r"…"`, `r#"…"#`, `br"…"`) has no escapes and may
+            // contain bare quotes: it can't be delimited here.
+            if out.ends_with(['r', '#']) {
+                return None;
+            }
             out.push(ch);
             let mut closed = false;
             while let Some((_, inner)) = chars.next() {
