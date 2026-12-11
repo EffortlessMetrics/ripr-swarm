@@ -1749,14 +1749,16 @@ fn tools_list_byte_budget_pins_the_session_context_sink() -> Result<(), String> 
     // `"oneOf"` on all ten object-valued tool schemas adds 160 bytes to
     // the opt-in full listing (measured 43,211; slim 12,140 unchanged),
     // so only the opt-in full budget moves, from 43,200 to 43,400.
-    // #17007 + #18296 budget decision: after a failed refresh every document
-    // served from the retained last-good snapshot carries the optional
-    // `stale`/`freshness_state`/`retained_from`/`failed_request_base`
-    // marker, declared from one helper on the refresh and status scope and
-    // on the gap list, gap, limitation, repair card and prepare success
-    // branches (`const` without a redundant `type`). Measured over stdio:
-    // main 43,313; with #17007 43,727; with both 44,419 (slim 12,090,
-    // unchanged). Only the opt-in full budget moves, from 43,400 to 44,600.
+    // #17007 budget decision: the full listing declares the optional
+    // stale-marker fields (`stale`, `freshness_state`, `retained_from`,
+    // `failed_request_base`) on the refresh and workspace-status scope.
+    // Measured full 43,727 over stdio (slim 12,090, unchanged), so only the
+    // opt-in full budget moves, from 43,400 to 43,900.
+    // #18296 budget decision: the same optional marker is declared on the
+    // success branch of the gap list, gap, limitation, repair card and
+    // prepare schemas (one `with_stale_marker` helper; `const` without a
+    // redundant `type`). Measured full 44,419 over stdio (slim 12,090,
+    // unchanged), so only the opt-in full budget moves, from 43,900 to 44,600.
     // AGENT_QUICKSTART.md rounds the complete stdio reply, not this result
     // payload. The default_tools_list_is_slim_and_full_is_the_opt_in test
     // checks the guide when a descriptor change moves that rounded cost.
