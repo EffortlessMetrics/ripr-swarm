@@ -2664,7 +2664,7 @@
           "pattern": "^ripr agent repair .*--phase after"
         },
         "packet_path": {
-          "description": "The root-resolved workflow packet path the document was rendered from.",
+          "description": "The root-resolved workflow packet path the document was rendered from; the gap-bound route's `gap-repair-packet.json` is `agent-gap-packet.schema.json#/$defs/gap_repair_attempt`.",
           "type": "string",
           "minLength": 1,
           "pattern": "target/ripr/workflow/agent-packet\\.json$"
@@ -2674,7 +2674,7 @@
           "const": true
         },
         "test_runner_cache_guidance": {
-          "description": "Present only for a TypeScript test-runner cache caveat, which only the gap-bound `--gap-id` start emits; that route's stdout is not covered by repair_start (#17044).",
+          "description": "Present only for a TypeScript test-runner cache caveat, which only the gap-bound `--gap-id` start emits; that route's stdout is `agent-gap-packet.schema.json#/$defs/gap_repair_start` (#17044).",
           "type": "string",
           "minLength": 1
         },

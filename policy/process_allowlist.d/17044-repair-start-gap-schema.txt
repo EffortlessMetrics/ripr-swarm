@@ -1,0 +1,2 @@
+crates/ripr/tests/repair_start_gap_json_schema.rs|Command::new|1|cli-tests|#17044: runs the worktree-built binary (CARGO_BIN_EXE_ripr) with `check` and `agent repair --gap-id --phase before --json` against isolated temporary Python and TypeScript fixture repositories; no shell, network or mutation outside those temporary paths.
+crates/ripr/tests/repair_start_gap_json_schema.rs|use std::process::Command|1|cli-tests|#17044: the import for that single spawn site.
