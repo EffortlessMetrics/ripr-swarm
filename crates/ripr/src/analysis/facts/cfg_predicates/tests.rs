@@ -741,3 +741,84 @@ fn features_that_cannot_be_on_settle_a_gate() {
         );
     }
 }
+
+/// #19134: the inherent-entry guards accept attributes that cannot add,
+/// remove, rename or replace items, and keep refusing everything else. The
+/// shared narrower list is unchanged for every other consumer.
+#[test]
+fn entry_attributes_accept_only_item_preserving_builtins() {
+    for spelling in [
+        "#[derive(Clone)]",
+        "#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]",
+        "#[derive(std::clone::Clone, core::fmt::Debug, Hash)]",
+        "#[derive(core::hash::Hash, std::cmp::PartialEq)]",
+        "#[non_exhaustive]",
+        "#[track_caller]",
+        "#[repr(C)]",
+        "#[repr(u8)]",
+        "#[repr(C, align(8))]",
+        "#[inline]",
+        "#[inline(always)]",
+        "#[cold]",
+        "#[must_use]",
+        "#[must_use = \"use it\"]",
+        "#[automatically_derived]",
+        "#[doc = \"text\"]",
+        "#[deprecated]",
+        "#[warn(unused)]",
+        "#[cfg_attr(feature = \"x\", derive(Clone))]",
+        "#![cfg_attr(docsrs, feature(doc_cfg))]",
+        "#![cfg_attr(not(feature = \"std\"), no_std)]",
+    ] {
+        assert!(attribute_preserves_entry_items(spelling), "{spelling}");
+    }
+    for spelling in [
+        "#[derive(Serialize)]",
+        "#[derive(Clone, Serialize)]",
+        "#[derive(serde::Serialize)]",
+        "#[derive(foo::Clone)]",
+        "#[derive(std::Clone)]",
+        "#[derive(std::fmt::Clone)]",
+        "#[derive()]",
+        "#[derive]",
+        "#[my_attr]",
+        "#[tokio::test]",
+        "#[cfg(feature = \"x\")]",
+        "#[cfg_attr(feature = \"x\", derive(Custom))]",
+        "#[cfg_attr(feature = \"x\", my_attr)]",
+        "#[repr(C, other = \"x\")]",
+        "#[non_exhaustive = 1 + 2]",
+    ] {
+        assert!(!attribute_preserves_entry_items(spelling), "{spelling}");
+    }
+    // The shared list other consumers read does not learn these builtins.
+    for spelling in ["#[derive(Clone)]", "#[non_exhaustive]", "#[track_caller]"] {
+        assert!(!attribute_preserves_source_items(spelling), "{spelling}");
+    }
+}
+
+#[test]
+fn a_cfg_attr_ancestor_cannot_gate_an_item_only_when_it_introduces_inert_attributes() {
+    for spelling in [
+        "#![cfg_attr(docsrs, feature(doc_cfg))]",
+        "#![cfg_attr(not(feature = \"std\"), no_std)]",
+        "#![cfg_attr(docsrs, warn(unused))]",
+        "#[cfg_attr(feature = \"x\", derive(Clone), non_exhaustive)]",
+    ] {
+        assert!(cfg_attr_cannot_gate_item(spelling), "{spelling}");
+    }
+    for spelling in [
+        "#![cfg(docsrs)]",
+        "#[cfg(feature = \"x\")]",
+        "#[derive(Clone)]",
+        "#[cfg_attr(feature = \"x\", path = \"other.rs\")]",
+        "#[cfg_attr(feature = \"x\", macro_use)]",
+        "#[cfg_attr(any(), path = \"other.rs\")]",
+        "#[cfg_attr(feature = \"x\", cfg_attr(unix, path = \"other.rs\"))]",
+        "#[cfg_attr(feature = \"x\", derive(Custom))]",
+        "#[cfg_attr(feature = \"x\", my_attr)]",
+        "#![cfg_attr(feature = \"x\", crate_name = \"other\")]",
+    ] {
+        assert!(!cfg_attr_cannot_gate_item(spelling), "{spelling}");
+    }
+}
