@@ -1,0 +1,19 @@
+# Registers the receiver-field relational and file-constant boundary tests (#9637) under RIPR-SPEC-0158.
+[[extend]]
+id = "RIPR-SPEC-0158"
+tests = [
+  "crates/ripr/tests/receiver_constructor_boundary.rs::receivers_on_both_sides_of_a_file_constant_expose_the_relational_predicate",
+  "crates/ripr/tests/receiver_constructor_boundary.rs::receivers_beside_the_file_constant_do_not_expose_the_relational_predicate",
+  "crates/ripr/tests/receiver_constructor_boundary.rs::an_edit_both_versions_answer_alike_at_the_constant_is_not_exposed_by_it",
+  "crates/ripr/tests/receiver_constructor_boundary.rs::a_constant_without_one_plain_value_is_not_read_as_the_boundary",
+  "crates/ripr/src/analysis/classify/activation/receiver_boundary.rs::a_receiver_on_a_file_constant_reaches_a_relational_boundary",
+  "crates/ripr/src/analysis/classify/activation/receiver_boundary.rs::a_whole_old_line_and_a_reversed_comparison_read_the_same",
+  "crates/ripr/src/analysis/classify/activation/receiver_boundary.rs::a_transforming_constructor_that_stores_the_constants_value_is_credited",
+  "crates/ripr/src/analysis/classify/activation/receiver_boundary.rs::receivers_beside_the_constant_never_credit_it",
+  "crates/ripr/src/analysis/classify/activation/receiver_boundary.rs::an_edit_that_answers_alike_at_the_boundary_is_not_credited",
+  "crates/ripr/src/analysis/classify/activation/receiver_boundary.rs::a_relational_comparison_without_its_old_form_is_not_credited",
+  "crates/ripr/src/analysis/classify/activation/receiver_boundary.rs::a_constant_without_one_plain_value_in_the_owners_file_is_not_read",
+]
+code = [
+  "crates/ripr/src/analysis/classify/activation.rs",
+]

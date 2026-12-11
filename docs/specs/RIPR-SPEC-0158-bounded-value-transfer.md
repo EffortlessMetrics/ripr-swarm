@@ -418,6 +418,20 @@ binding, a field, a chained call) refuses the whole line, and an owner with any
 statement besides the comparison reads nothing
 (`analysis/classify/activation/receiver_boundary.rs`).
 
+The comparison may also be relational, and its other operand may be a constant
+(#9637). `self.0 >= KIB` with `pub const KIB: u64 = 1_024;` reads the boundary
+`1024` through the shared named-constant lookup: the owner's own file declares
+the constant exactly once with a plain integer value. A computed or suffixed
+initializer, an offset (`KIB - 1`), a second declaration, and a constant from
+another file give no boundary. A receiver that stores the boundary separates
+two versions of the comparison only when exactly one of them holds at equality
+(`>` against `>=`, `<` against `<=`, `==` against `!=`). So a relational
+comparison is read only when the pre-edit text is the same two operands under
+an operator that answers differently at equality; `>` to `<`, `>=` to `<=`, a
+moved constant and a new line record nothing. An equality whose known old form
+also held at equality (`>=` to `==`) records nothing either. Receivers beside
+the boundary (`b(1023)`, `b(2048)`) never credit it.
+
 ## Required Evidence
 
 - The complete retained `authored-tokens` subject's six Rust sources,

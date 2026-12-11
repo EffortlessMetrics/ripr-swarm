@@ -361,3 +361,134 @@ fn two_assertions_on_one_line_stay_weak() -> Result<(), String> {
         "        assert!(ByteSize::b(0).is_zero()); assert!(!ByteSize::b(1).is_zero());",
     )
 }
+
+/// #9637: a source whose only changed line is the body of
+/// `fn is_at_least_kib(&self) -> bool`, from `before` to `after`, with
+/// `declaration` as the file's first line and `test_lines` as the test body.
+fn threshold_case(
+    declaration: &str,
+    before: &str,
+    after: &str,
+    test_lines: &str,
+) -> (String, String) {
+    let kib = "    pub const fn kib(size: u64) -> Self { Self(size * 1024) }";
+    let owner =
+        |body: &str| format!("    pub const fn is_at_least_kib(&self) -> bool {{ {body} }}");
+    let source = format!(
+        "{declaration}\npub struct ByteSize(pub u64);\nimpl ByteSize {{\n    pub const fn b(b: u64) -> Self {{ Self(b) }}\n{kib}\n{}\n}}\n#[cfg(test)]\nmod tests {{\n    use super::*;\n    #[test]\n    fn t() {{\n{test_lines}\n    }}\n}}\n",
+        owner(after)
+    );
+    let diff = format!(
+        "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -5,3 +5,3 @@\n {kib}\n-{}\n+{}\n }}\n",
+        owner(before),
+        owner(after)
+    );
+    (source, diff)
+}
+
+fn threshold_class(
+    declaration: &str,
+    before: &str,
+    after: &str,
+    test_lines: &str,
+) -> Result<String, String> {
+    let (source, diff) = threshold_case(declaration, before, after, test_lines);
+    let finding = predicate_finding(&source, &diff)?;
+    finding["classification"]
+        .as_str()
+        .map(str::to_string)
+        .ok_or_else(|| format!("no classification: {finding}"))
+}
+
+const KIB_CONST: &str = "pub const KIB: u64 = 1_024;";
+const BOTH_SIDES_OF_KIB: &str = "        assert!(!ByteSize::b(1023).is_at_least_kib());\n        assert!(ByteSize::b(1024).is_at_least_kib());";
+
+#[test]
+fn receivers_on_both_sides_of_a_file_constant_expose_the_relational_predicate() -> Result<(), String>
+{
+    // The #9637 `bytesize` case: `b(1024)` stores exactly `KIB`.
+    assert_eq!(
+        threshold_class(
+            KIB_CONST,
+            "self.0 > KIB",
+            "self.0 >= KIB",
+            BOTH_SIDES_OF_KIB
+        )?,
+        "exposed"
+    );
+    // The same edit against the literal, and against the reversed spelling.
+    assert_eq!(
+        threshold_class(
+            KIB_CONST,
+            "self.0 > 1024",
+            "self.0 >= 1024",
+            BOTH_SIDES_OF_KIB
+        )?,
+        "exposed"
+    );
+    assert_eq!(
+        threshold_class(
+            KIB_CONST,
+            "KIB < self.0",
+            "KIB <= self.0",
+            BOTH_SIDES_OF_KIB
+        )?,
+        "exposed"
+    );
+    Ok(())
+}
+
+#[test]
+fn receivers_beside_the_file_constant_do_not_expose_the_relational_predicate() -> Result<(), String>
+{
+    // `cargo test` passes before and after this edit: neither receiver is 1024.
+    let class = threshold_class(
+        KIB_CONST,
+        "self.0 > KIB",
+        "self.0 >= KIB",
+        "        assert!(!ByteSize::b(1023).is_at_least_kib());\n        assert!(ByteSize::b(2048).is_at_least_kib());",
+    )?;
+    assert_ne!(class, "exposed");
+    Ok(())
+}
+
+#[test]
+fn an_edit_both_versions_answer_alike_at_the_constant_is_not_exposed_by_it() -> Result<(), String> {
+    // `>=` to `==`: 1023 is false and 1024 is true under both, so the tests
+    // pass before and after.
+    assert_ne!(
+        threshold_class(
+            KIB_CONST,
+            "self.0 >= KIB",
+            "self.0 == KIB",
+            BOTH_SIDES_OF_KIB
+        )?,
+        "exposed"
+    );
+    // `>` to `<` differs at 1023, not at the boundary this reader credits.
+    assert_ne!(
+        threshold_class(KIB_CONST, "self.0 > KIB", "self.0 < KIB", BOTH_SIDES_OF_KIB)?,
+        "exposed"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_constant_without_one_plain_value_is_not_read_as_the_boundary() -> Result<(), String> {
+    for declaration in [
+        "pub const KIB: u64 = 1 << 10;",
+        "pub const KIB: u64 = 1024u64;",
+    ] {
+        assert_ne!(
+            threshold_class(
+                declaration,
+                "self.0 > KIB",
+                "self.0 >= KIB",
+                BOTH_SIDES_OF_KIB
+            )?,
+            "exposed",
+            "{declaration}"
+        );
+    }
+    Ok(())
+}
