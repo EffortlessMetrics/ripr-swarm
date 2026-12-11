@@ -419,6 +419,9 @@ pub(crate) enum RepairRouteRefusal {
     NoSeamInventory {
         language: String,
         file: String,
+        /// The run read a patch, not a Git base (`--diff`), so a
+        /// TypeScript/Python gap-bound start could not be considered.
+        needs_base: bool,
     },
     /// The root is below the Git top-level, where a repair attempt cannot
     /// start (#15488): a start printed here would refuse at the before
@@ -578,7 +581,29 @@ impl RepairRouteRefusal {
                  finding ({reason}); add or strengthen the test by hand as the Next step above \
                  says, then rerun `ripr check`"
             ),
-            Self::NoSeamInventory { language, file } => format!(
+            // #17401: TypeScript, JavaScript and Python can start from a gap
+            // (`ripr agent repair --gap-id`), so the Rust-only spot list is
+            // not why this finding has no start; say what is missing.
+            Self::NoSeamInventory {
+                language,
+                needs_base: true,
+                ..
+            } if matches!(language.as_str(), "TypeScript" | "JavaScript" | "Python") => format!(
+                "no repair start offered: this check read a patch (`--diff`), and a {language} \
+                 repair start needs a Git base; `ripr check --base <base>` prints one when the \
+                 finding's repair packet is complete, or add the missing check by hand as the \
+                 steps above say"
+            ),
+            Self::NoSeamInventory {
+                language,
+                needs_base: false,
+                ..
+            } if matches!(language.as_str(), "TypeScript" | "JavaScript" | "Python") => format!(
+                "no repair start offered: ripr has no startable repair packet for this \
+                 {language} finding yet; add the missing check by hand as the steps above say, \
+                 then rerun `ripr check`"
+            ),
+            Self::NoSeamInventory { language, file, .. } => format!(
                 "no repair start offered: {}",
                 super::task_first::no_seam_inventory_reason_plain(language, file)
             ),

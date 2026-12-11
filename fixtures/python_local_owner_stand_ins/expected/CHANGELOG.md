@@ -351,3 +351,25 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_local_owner_stand_ins (29)
+
+Reason:
+RIPR-SPEC-0028: formatting-only re-bless; a Python or TypeScript finding's no-repair-start line names the missing Git base instead of a Rust-only spot list (#17401)
+
+Command:
+`cargo xtask goldens bless python_local_owner_stand_ins --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — python_local_owner_stand_ins (30)
+
+Reason:
+RIPR-SPEC-0028: a Python finding a base would not start says it has no startable repair packet instead of pointing at --base (#17401, #17605 review)
+
+Command:
+`cargo xtask goldens bless python_local_owner_stand_ins --reason "..."`
+
+Updated:
+- `expected/human.txt`

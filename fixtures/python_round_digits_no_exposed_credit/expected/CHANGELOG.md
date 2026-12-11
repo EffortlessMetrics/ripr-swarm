@@ -71,3 +71,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_round_digits_no_exposed_credit (7)
+
+Reason:
+RIPR-SPEC-0028: formatting-only re-bless; a Python or TypeScript finding's no-repair-start line names the missing Git base instead of a Rust-only spot list (#17401)
+
+Command:
+`cargo xtask goldens bless python_round_digits_no_exposed_credit --reason "..."`
+
+Updated:
+- `expected/human.txt`

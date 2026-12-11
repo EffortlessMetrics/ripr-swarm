@@ -617,14 +617,15 @@ fn repair_route_refusal_advisory_names_state_and_recovery() {
     // would repeat the refusal; the advisory names the language, file
     // and manual route instead of routing back to it.
     let terminal = RepairRouteRefusal::NoSeamInventory {
-        language: "Python".to_string(),
-        file: "pricing/core.py".to_string(),
+        language: "Perl".to_string(),
+        file: "lib/Pricing.pm".to_string(),
+        needs_base: false,
     }
     .advisory(gate);
     assert!(
         terminal.starts_with("no repair start offered: ")
             && terminal.contains("covers Rust files only")
-            && terminal.contains("Python finding in `pricing/core.py`")
+            && terminal.contains("Perl finding in `lib/Pricing.pm`")
             && terminal.contains("manual route")
             && terminal.contains("no spot to start a repair from")
             && terminal.contains("add the missing check to that test")
@@ -633,6 +634,26 @@ fn repair_route_refusal_advisory_names_state_and_recovery() {
             && !terminal.contains("ripr repair probe:one"),
         "terminal reason must name language, file and manual route: {terminal}"
     );
+    // #17401: TypeScript, JavaScript and Python start from a gap, so the check screen
+    // never tells them the Rust-only spot list is why there is no start.
+    for language in ["Python", "TypeScript", "JavaScript"] {
+        for needs_base in [true, false] {
+            let preview = RepairRouteRefusal::NoSeamInventory {
+                language: language.to_string(),
+                file: "pricing/core.py".to_string(),
+                needs_base,
+            }
+            .advisory(gate);
+            assert!(
+                preview.starts_with("no repair start offered: ")
+                    && !preview.contains("Rust")
+                    && !preview.contains("terminal state")
+                    && preview.contains("add the missing check by hand")
+                    && preview.contains("--base") == needs_base,
+                "{language} reason must not claim a Rust-only route: {preview}"
+            );
+        }
+    }
     let budget = RepairRouteRefusal::SeamLimit.advisory(gate);
     assert!(
         budget.contains("how many gaps ripr analyzes") && budget.contains("wider gap budget"),

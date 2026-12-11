@@ -23,3 +23,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_class_attr_text_unrelated_operand (3)
+
+Reason:
+RIPR-SPEC-0238: formatting-only re-bless; a Python or TypeScript finding's no-repair-start line names the missing Git base instead of a Rust-only spot list (#17401)
+
+Command:
+`cargo xtask goldens bless python_class_attr_text_unrelated_operand --reason "..."`
+
+Updated:
+- `expected/human.txt`

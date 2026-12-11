@@ -3454,20 +3454,32 @@ fn gap_bound_record<'a>(
     check_config: &crate::config::RiprConfig,
     finding: &crate::domain::Finding,
 ) -> Option<(&'a str, crate::output::gap_decision_ledger::GapRecord)> {
+    let base = output.base.as_deref()?;
+    let record = startable_gap_record_without_base(output, check_config, finding)?;
+    Some((base, record))
+}
+
+/// The gap-bound record a non-Rust finding would start from, judged without
+/// the run's base. `gap_bound_record` adds the base; the no-base refusal asks
+/// this same predicate so it points at `--base` only when a base is the one
+/// missing piece (#17401). A static-limited finding never starts.
+fn startable_gap_record_without_base(
+    output: &super::CheckOutput,
+    check_config: &crate::config::RiprConfig,
+    finding: &crate::domain::Finding,
+) -> Option<crate::output::gap_decision_ledger::GapRecord> {
     if super::gap_bound_repair::finding_is_static_limited(finding) {
         return None;
     }
-    let base = output.base.as_deref()?;
-    let record = match non_rust_language(&finding.probe.location.file)? {
+    match non_rust_language(&finding.probe.location.file)? {
         "TypeScript" | "JavaScript" => {
-            super::gap_bound_repair::startable_typescript_gap_record(finding)?
+            super::gap_bound_repair::startable_typescript_gap_record(finding)
         }
         "Python" => {
-            super::gap_bound_repair::startable_python_gap_record(output, check_config, finding)?
+            super::gap_bound_repair::startable_python_gap_record(output, check_config, finding)
         }
-        _ => return None,
-    };
-    Some((base, record))
+        _ => None,
+    }
 }
 
 /// Dirty paths the gap-bound start would refuse to begin from (#10698),
@@ -3691,6 +3703,11 @@ fn repair_route_lookup(
         return CheckRepairRoute::Refused(RepairRouteRefusal::NoSeamInventory {
             language: language.to_string(),
             file: gap.file.clone(),
+            // #17605 review: `--base` only helps when the packet is otherwise
+            // startable; a static-limited or incomplete finding keeps the
+            // plain "no startable packet" line.
+            needs_base: output.base.is_none()
+                && startable_gap_record_without_base(output, check_config, finding).is_some(),
         });
     }
     let Ok(config) = load_for_root(root) else {
@@ -4263,7 +4280,9 @@ pub(crate) fn no_seam_inventory_reason(language: &str, file: &str) -> String {
 /// The same terminal reason in the plain words the default `ripr check`
 /// screen uses (RIPR-SPEC-0122, glossary: seam to spot, discriminator to
 /// missing check). Only the human check triage renders this; repair, agent
-/// and JSON surfaces keep `no_seam_inventory_reason` (#11619).
+/// and JSON surfaces keep `no_seam_inventory_reason` (#11619). TypeScript and
+/// Python findings get their own gap-start wording on the check screen
+/// instead (#17401), since they can start from a gap.
 pub(crate) fn no_seam_inventory_reason_plain(language: &str, file: &str) -> String {
     render_no_seam_inventory_reason(language, file, true)
 }

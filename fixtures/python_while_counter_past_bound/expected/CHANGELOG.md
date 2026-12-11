@@ -192,3 +192,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_while_counter_past_bound (17)
+
+Reason:
+RIPR-SPEC-0028: formatting-only re-bless; a Python or TypeScript finding's no-repair-start line names the missing Git base instead of a Rust-only spot list (#17401)
+
+Command:
+`cargo xtask goldens bless python_while_counter_past_bound --reason "..."`
+
+Updated:
+- `expected/human.txt`

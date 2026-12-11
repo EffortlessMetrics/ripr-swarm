@@ -80,3 +80,14 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — python_package_alias_attribute_write (8)
+
+Reason:
+RIPR-SPEC-0238: a Python finding a base would not start says it has no startable repair packet instead of pointing at --base (#17401, #17605 review)
+
+Command:
+`cargo xtask goldens bless python_package_alias_attribute_write --reason "..."`
+
+Updated:
+- `expected/human.txt`
