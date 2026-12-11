@@ -536,7 +536,7 @@ fn owner_from_function(
     // the decorated function; any other decorator (unreadable, attribute,
     // unrecognized call form) may not call it, so it yields no helper edges
     // (#19076).
-    let transparent_decorators = decorators.iter().all(|decorator| {
+    let decorator_transparent = |decorator: &Expr| -> bool {
         let Some(name) = expr_full_name(decorator) else {
             return false;
         };
@@ -545,7 +545,14 @@ fn owner_from_function(
         {
             return true;
         }
+        // The import read ignores later rebinding (`cache = fake`,
+        // `functools = Fake()`), so the decorator's leading name must also be
+        // bound exactly once in the module.
         if super::static_limits::is_imported_functools_memoization_decorator(&name, context.imports)
+            && super::forwarding_decorator::module_name_bound_once(
+                name.split('.').next().unwrap_or_default(),
+                context.source,
+            )
         {
             return true;
         }
@@ -555,7 +562,14 @@ fn owner_from_function(
                 context.class_context.is_some(),
                 context.source,
             )
-    });
+    };
+    let transparent_decorators = decorators.iter().all(decorator_transparent);
+    // The first decorator the adapter cannot follow, for the
+    // `decorator_indirection` limit naming it (#19076).
+    let opaque_decorator = decorators
+        .iter()
+        .find(|decorator| !decorator_transparent(decorator))
+        .map(|decorator| expr_full_name(decorator).unwrap_or_else(|| "<unreadable>".to_string()));
     // A click command's decorators build a command that runs this body when
     // invoked, so a helper it calls is reached through the command (#9226).
     let click_command = !is_async
@@ -710,6 +724,7 @@ fn owner_from_function(
         same_class_callees,
         module_callees,
         opaque_callees,
+        opaque_decorator,
         route_scope_callees,
         route_scope_awaited_callees,
         class_path: context.class_context.unwrap_or_default().to_string(),
@@ -858,6 +873,7 @@ fn owner_from_class(
         same_class_callees: Vec::new(),
         module_callees: Vec::new(),
         opaque_callees: Vec::new(),
+        opaque_decorator: None,
         route_scope_callees: Vec::new(),
         route_scope_awaited_callees: Vec::new(),
         class_path: String::new(),
@@ -908,6 +924,7 @@ pub(super) fn module_owner(
         same_class_callees: Vec::new(),
         module_callees: Vec::new(),
         opaque_callees: Vec::new(),
+        opaque_decorator: None,
         route_scope_callees: Vec::new(),
         route_scope_awaited_callees: Vec::new(),
         class_path: String::new(),

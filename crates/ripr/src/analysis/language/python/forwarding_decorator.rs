@@ -79,6 +79,38 @@ pub(super) fn is_forwarding_decorator_in(
     forwarding
 }
 
+/// Whether `name` is bound exactly once at module scope of `source` and
+/// nothing can rebind it. An unparsable source is not bound once (fail closed).
+/// A decorator spelling's leading name (`cache`, `functools`) must pass this
+/// before an import-only read may treat the decorator as the stdlib one.
+pub(super) fn module_name_bound_once(name: &str, source: &str) -> bool {
+    thread_local! {
+        static MEMO: std::cell::RefCell<std::collections::HashMap<(u64, String), bool>> =
+            std::cell::RefCell::new(std::collections::HashMap::new());
+    }
+    let key = {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        source.hash(&mut hasher);
+        (hasher.finish(), name.to_string())
+    };
+    if let Some(known) = MEMO.with(|memo| memo.borrow().get(&key).copied()) {
+        return known;
+    }
+    let bound = match parse_module_result(Path::new("<owner>"), source) {
+        Ok(Mod::Module(module)) => ModuleBindingFacts::of(source, &module.body).bound_once(name),
+        _ => false,
+    };
+    MEMO.with(|memo| {
+        let mut memo = memo.borrow_mut();
+        if memo.len() > 256 {
+            memo.clear();
+        }
+        memo.insert(key, bound);
+    });
+    bound
+}
+
 fn forwarding_definition_in(decorator: &str, owner_source: &str) -> bool {
     let Ok(Mod::Module(module)) = parse_module_result(Path::new("<owner>"), owner_source) else {
         return false;

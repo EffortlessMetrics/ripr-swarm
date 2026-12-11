@@ -2101,7 +2101,7 @@ pub(super) fn opaque_decorated_caller_limit(
                         .is_some_and(|relation| relation.uses_oracle())
                 })
             {
-                let decorator = caller.decorators.first()?;
+                let decorator = caller.opaque_decorator.as_deref()?;
                 return Some(PythonStaticLimit {
                     kind: StaticLimitKind::DecoratorIndirection,
                     evidence: format!(
@@ -2109,7 +2109,7 @@ pub(super) fn opaque_decorated_caller_limit(
                         caller.name, owner.name
                     ),
                     missing: format!(
-                        "Static limit `decorator_indirection`: `{}` calls `{}` but is decorated with `{decorator}`, which the preview adapter cannot read as running the function unchanged; a test of `{}` may or may not reach this edit, so static evidence does not grade it as having no test path.",
+                        "Static limit `decorator_indirection`: `{}` reaches `{}` (directly or through same-file helpers) but is decorated with `{decorator}`, which the preview adapter cannot read as running the function unchanged; a test of `{}` may or may not reach this edit, so static evidence does not grade it as having no test path.",
                         caller.name, owner.name, caller.name
                     ),
                 });

@@ -260,6 +260,51 @@ fn given_a_helper_reached_only_through_an_opaque_decorated_caller_then_the_limit
 }
 
 #[test]
+fn given_a_rebound_memoization_decorator_name_then_the_helper_is_not_followed() -> Result<(), String>
+{
+    let tests = "from src.version import make\n\n\ndef test_make():\n    assert make(1)\n";
+    let body = "def helper(x):\n    return x > 0\n\n\n";
+    let tail = "\ndef make(x):\n    return helper(x)\n";
+    // Genuine spellings are still followed.
+    for (head, decorator) in [
+        ("from functools import cache\n\n\n", "@cache"),
+        (
+            "import functools\n\n\n",
+            "@functools.lru_cache(maxsize=None)",
+        ),
+    ] {
+        let source = format!("{head}{body}{decorator}{tail}");
+        assert_eq!(
+            helper_relations(&source, tests, "helper")?.len(),
+            1,
+            "{decorator}"
+        );
+    }
+    // A later rebinding of the decorator's name replaces the stdlib one.
+    for (head, decorator) in [
+        (
+            "from functools import cache\n\n\ndef cache(fn):\n    return lambda *a, **k: True\n\n\n",
+            "@cache",
+        ),
+        (
+            "import functools\n\nfunctools = FakeFt()\n\n\n",
+            "@functools.cache",
+        ),
+        (
+            "from functools import cache\n\ncache = make_fake()\n\n\n",
+            "@cache",
+        ),
+    ] {
+        let source = format!("{head}{body}{decorator}{tail}");
+        assert!(
+            helper_relations(&source, tests, "helper")?.is_empty(),
+            "{head}{decorator}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn given_unreadable_or_stacked_decorators_then_no_helper_relation_is_made() -> Result<(), String> {
     let tests = "from src.version import make\n\n\ndef test_make():\n    assert make(1)\n";
     for decorator in [
