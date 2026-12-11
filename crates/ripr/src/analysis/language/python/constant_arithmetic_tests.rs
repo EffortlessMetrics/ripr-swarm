@@ -281,6 +281,98 @@ fn a_test_reaching_the_owner_another_way_keeps_the_exposed_verdict() -> Result<(
     )
     .ok_or_else(|| "a literal change should classify".to_string())?;
     assert_eq!(finding.class, ExposureClass::Exposed);
+
+    // A source-module caller the caller walk leaves unfollowed (#18927): it
+    // sits past the walk's caller bound, and its test passes the separating
+    // input.
+    let wide = related_tests::MAX_HELPER_CALLERS + 1;
+    let mut source = String::from("def months(days):\n    return round(days / 30.5)\n");
+    for index in 0..wide {
+        source.push_str(&format!("\n\ndef c{index:03}(d):\n    return months(d)\n"));
+    }
+    let last = wide - 1;
+    let new_source = source.replacen("30.5", "30.4", 1);
+    let owners = extract_owners(Path::new("src/lib.py"), &new_source);
+    let mut tests = extract_tests(
+        Path::new("tests/test_lib.py"),
+        "from src.lib import months\n\n\ndef test_months():\n    assert months(31) == 1\n",
+    );
+    tests.extend(extract_tests(
+        Path::new("tests/test_wide.py"),
+        &format!(
+            "from src.lib import c{last:03}\n\n\ndef test_wide():\n    assert c{last:03}(137) == 5\n"
+        ),
+    ));
+    let finding = classify_change_with_source(
+        Path::new("src/lib.py"),
+        2,
+        "    return round(days / 30.4)",
+        Some("    return round(days / 30.5)"),
+        &owners,
+        &tests,
+        Some(&new_source),
+    )
+    .ok_or_else(|| "a literal change should classify".to_string())?;
+    assert_eq!(finding.class, ExposureClass::Exposed);
+
+    // A source-module caller six calls up, tested from another file (#18927).
+    let mut source = String::from("def months(days):\n    return round(days / 30.5)\n");
+    let mut callee = "months".to_string();
+    for hop in 1..=6 {
+        source.push_str(&format!("\n\ndef f{hop}(d):\n    return {callee}(d)\n"));
+        callee = format!("f{hop}");
+    }
+    let new_source = source.replacen("30.5", "30.4", 1);
+    let owners = extract_owners(Path::new("src/lib.py"), &new_source);
+    let mut tests = extract_tests(
+        Path::new("tests/test_lib.py"),
+        "from src.lib import months\n\n\ndef test_months():\n    assert months(31) == 1\n",
+    );
+    tests.extend(extract_tests(
+        Path::new("tests/test_deep.py"),
+        "from src.lib import f6\n\n\ndef test_deep():\n    assert f6(137) == 5\n",
+    ));
+    let finding = classify_change_with_source(
+        Path::new("src/lib.py"),
+        2,
+        "    return round(days / 30.4)",
+        Some("    return round(days / 30.5)"),
+        &owners,
+        &tests,
+        Some(&new_source),
+    )
+    .ok_or_else(|| "a literal change should classify".to_string())?;
+    assert_eq!(finding.class, ExposureClass::Exposed);
+
+    // More functions of other modules call the owner than the walk follows,
+    // and a test of one passes the separating input.
+    let new_source = MONTHS.replacen("30.5", "30.4", 1);
+    let mut owners = extract_owners(Path::new("src/lib.py"), &new_source);
+    for index in 0..=related_tests::MAX_CROSS_MODULE_CALLERS {
+        owners.extend(extract_owners(
+            Path::new(&format!("app{index}/app.py")),
+            "from src.lib import months\n\n\ndef checkout(d):\n    return months(d)\n",
+        ));
+    }
+    let mut tests = extract_tests(
+        Path::new("tests/test_lib.py"),
+        "from src.lib import months\n\n\ndef test_months():\n    assert months(31) == 1\n",
+    );
+    tests.extend(extract_tests(
+        Path::new("app0/tests/test_app.py"),
+        "from app0.app import checkout\n\n\ndef test_checkout():\n    assert checkout(137) == 5\n",
+    ));
+    let finding = classify_change_with_source(
+        Path::new("src/lib.py"),
+        2,
+        "    return round(days / 30.4)",
+        Some("    return round(days / 30.5)"),
+        &owners,
+        &tests,
+        Some(&new_source),
+    )
+    .ok_or_else(|| "a literal change should classify".to_string())?;
+    assert_eq!(finding.class, ExposureClass::Exposed);
     Ok(())
 }
 

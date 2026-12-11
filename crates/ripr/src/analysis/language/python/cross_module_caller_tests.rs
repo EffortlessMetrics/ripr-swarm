@@ -326,6 +326,26 @@ fn given_a_method_caller_in_another_module_then_a_same_named_bare_call_makes_no_
 }
 
 #[test]
+fn given_a_cross_module_entry_six_calls_below_the_test_then_the_reading_stays_cross_module()
+-> Result<(), String> {
+    // #18927: the deeper walk follows the other module's top-level callers
+    // further, and the path stays marked as crossing.
+    let mut wrapper = String::from(WRAPPER_PY);
+    let mut callee = "checkout".to_string();
+    for hop in 1..=5 {
+        wrapper.push_str(&format!(
+            "\n\ndef w{hop}(price):\n    return {callee}(price)\n"
+        ));
+        callee = format!("w{hop}");
+    }
+    let tests =
+        "from app.app import w5\n\n\ndef test_checkout_at_boundary():\n    assert w5(100) == 90\n";
+    let finding = finding_with(&[("app/app.py", &wrapper)], tests)?;
+    assert_cross_module_unknown(&finding, "w5 (app/app.py)");
+    Ok(())
+}
+
+#[test]
 fn given_a_method_behind_a_cross_module_hop_then_no_edge_is_made() -> Result<(), String> {
     // Exact-head review of #13890: past the module boundary a method is not a
     // caller at a later hop either, whether the test calls its name bare or on

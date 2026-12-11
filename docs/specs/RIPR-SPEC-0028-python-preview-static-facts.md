@@ -619,8 +619,23 @@ not promote unrelated assertions to strong revealability.
 A top-level helper function that no test calls itself is related, with the
 weak `helper_owner_call` relation, to a test that calls a same-module caller of
 it (`Version.__init__` reaching `_validate_epoch`), following bare-name calls
-for at most three hops in the helper's file. The relation is uncertain,
-carries no oracle, and never reaches `exposed`; a duplicate helper name, a
+for at most twelve hops in the helper's file and at most 64 callers over
+every hop, nearest first; each caller is followed once, so mutually recursive
+callers end the walk (#18927: tomli's tests call `loads`, four calls above
+`parse_inline_table`). The relation is uncertain,
+carries no oracle, and never reaches `exposed`, however exact the test's
+assertion on the entry point is. When either bound stops the walk with a
+caller left unfollowed and no test relates to the helper or to a followed
+caller, the finding is `static_unknown` with the limit
+`python_transitive_reach_unresolved` rather than `no_static_path`: a test may
+call the unfollowed caller. A chain followed to its end with no test on it
+stays `no_static_path`. A test the deeper walk relates also counts as a
+path to the owner for the call-variant and constant-arithmetic rules, which
+then leave an `exposed` reading earned by a direct test's oracle in place
+rather than withdrawing it; a walk a bound stopped, or more cross-module
+callers than are followed, counts the same way. The 64-caller bound takes callers in hop order and,
+within a hop, in file order, so a helper with more direct callers than that
+loses the tests of the rest. Of the edges, a duplicate helper name, a
 parameter or local rebinding of the name, an attribute call, and comment or
 string text make no edge, nor does a caller wrapped by any decorator
 (including one whose name cannot be read, or a call form such as
@@ -1390,7 +1405,9 @@ values defined in RIPR-SPEC-0026:
 - `unsupported_syntax`
 - `python_transitive_reach_unresolved` (RIPR-SPEC-0201: a test constructs or
   calls into the owner's class and a bounded same-class `self.` / `cls.` path
-  may reach the changed method; classification stays `no_static_path`)
+  may reach the changed method; classification stays `no_static_path`. Also a
+  changed top-level function whose caller walk a bound stopped with no test
+  related, #18927; that finding is `static_unknown`)
 
 ## Canonical Gap Identity
 
@@ -2279,7 +2296,7 @@ function of another module that imports it, no longer reads `no_static_path`.
 The first `helper_owner_call` hop may also enter from a top-level function of
 another module that binds the helper through `from <helper module> import
 <name>` (aliased or not) and bare-calls that binding; later hops stay in the
-file of the function they call, within the same three-hop bound, and past the
+file of the function they call, within the same hop and caller bounds, and past the
 module boundary only top-level functions are callers. A method of another
 module is never followed, because a test's bare call of its name is not shown
 to reach it. Such a
