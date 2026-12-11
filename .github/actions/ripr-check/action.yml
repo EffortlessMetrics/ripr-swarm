@@ -23,9 +23,10 @@ inputs:
   base:
     description: >-
       Base ref for the diff. Empty (default) uses the pull request base branch
-      on pull_request events; on push events, the commit before the push for
-      the default branch and the default branch for any other branch; and
-      ripr's own default-branch detection elsewhere. A shallow checkout is
+      on pull_request events; the commit before the push on a push to the
+      default branch; the default branch for a run on any other ref (a push,
+      a manual or scheduled run, a merge queue group); and ripr's own
+      default-branch detection elsewhere. A shallow checkout is
       fetched and deepened until it meets a branch or full-SHA base. A value
       starting with '-' is refused.
     required: false
@@ -177,12 +178,14 @@ runs:
         elif [ -n "${GITHUB_BASE_REF:-}" ]; then
           base="origin/$GITHUB_BASE_REF"; what="pull request base branch '$GITHUB_BASE_REF'"
           refspec="+refs/heads/$GITHUB_BASE_REF:refs/remotes/$base"
-        elif [ "${GITHUB_EVENT_NAME:-}" = push ] && [[ "${RIPR_DEFAULT_BRANCH:-}" =~ $safe ]]; then
-          # A push has no base branch. On the default branch, compare with the
+        elif [ -n "${GITHUB_REF:-}" ] && [[ "${RIPR_DEFAULT_BRANCH:-}" =~ $safe ]]; then
+          # No base branch. A push to the default branch compares with the
           # commit before the push (comparing the branch with itself finds
-          # nothing); elsewhere, with the default branch.
-          if [ "${GITHUB_REF:-}" = "refs/heads/$RIPR_DEFAULT_BRANCH" ]; then
-            if [[ "${RIPR_EVENT_BEFORE:-}" =~ ^[0-9a-f]{40}$ && ! "$RIPR_EVENT_BEFORE" =~ ^0+$ ]]; then
+          # nothing). A run on any other ref (a push to another branch, a
+          # manual or scheduled run there, a merge queue group) compares with
+          # the default branch, which a default checkout has not fetched.
+          if [ "$GITHUB_REF" = "refs/heads/$RIPR_DEFAULT_BRANCH" ]; then
+            if [ "${GITHUB_EVENT_NAME:-}" = push ] && [[ "${RIPR_EVENT_BEFORE:-}" =~ ^[0-9a-f]{40}$ && ! "$RIPR_EVENT_BEFORE" =~ ^0+$ ]]; then
               base="$RIPR_EVENT_BEFORE"; refspec="$base"; what="commit before this push"
             fi
           else

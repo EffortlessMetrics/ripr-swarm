@@ -196,8 +196,15 @@ fn unknown_root_cases(
             Some(expected_records),
             "{state}: {ledger}"
         );
+        // #17618: a relative producer root (what `ripr check` without
+        // `--root` records) keeps the refusal under its own reason code.
+        let expected_reason = if state == "relative" {
+            "check_output_relative_root"
+        } else {
+            "source_currentness_unavailable"
+        };
         assert_eq!(
-            packet["selected"]["reason_code"], "source_currentness_unavailable",
+            packet["selected"]["reason_code"], expected_reason,
             "{state}: {packet}"
         );
         assert!(
@@ -221,10 +228,24 @@ fn unknown_root_cases(
             let command = packet["selected"]["next_command"]
                 .as_str()
                 .ok_or("missing inspection")?;
-            assert!(
-                !command.contains('>'),
-                "inspection must not redirect: {command}"
-            );
+            let out_dir = root
+                .join("target")
+                .join(format!("unknown-{expected_records}-{state}"));
+            if state == "relative" {
+                // The recovery writes a fresh JSON into first-pr's own output
+                // directory and passes it back; it never names the input.
+                assert!(
+                    command.contains(&format!("> {}", printed(&out_dir.join("check.json"))?))
+                        && command.contains("--check-output")
+                        && !command.contains(text(&input_path)?),
+                    "{command}"
+                );
+            } else {
+                assert!(
+                    !command.contains('>'),
+                    "inspection must not redirect: {command}"
+                );
+            }
             let bin_dir = Path::new(env!("CARGO_BIN_EXE_ripr"))
                 .parent()
                 .ok_or("binary directory")?;
@@ -246,6 +267,47 @@ fn unknown_root_cases(
                 "{state}: {}",
                 String::from_utf8_lossy(&result.stderr)
             );
+            if state == "relative" {
+                // Following the printed recovery leaves the relative-root
+                // refusal: the fresh JSON binds an absolute root.
+                let fresh: Value = serde_json::from_slice(
+                    &fs::read(out_dir.join("check.json")).map_err(|e| e.to_string())?,
+                )
+                .map_err(|e| e.to_string())?;
+                assert!(
+                    fresh["root"]
+                        .as_str()
+                        .is_some_and(|root| Path::new(root).is_absolute()),
+                    "{fresh}"
+                );
+                let rerun: Value = serde_json::from_slice(
+                    &fs::read(out_dir.join("start-here.json")).map_err(|e| e.to_string())?,
+                )
+                .map_err(|e| e.to_string())?;
+                // The fresh JSON binds its root, so the rerun passes root
+                // admission (no relative- or wrong-root reason) and reaches
+                // the ledger. A fixture whose check projects a record reaches
+                // the no-action currentness boundary; one whose findings
+                // project none reports that.
+                if expected_records == 0 {
+                    assert_eq!(rerun["selected"]["reason_code"], Value::Null, "{rerun}");
+                    assert_eq!(
+                        rerun["selected"]["output_state"], "missing_artifacts",
+                        "{rerun}"
+                    );
+                    assert!(
+                        rerun["selected"]["message"]
+                            .as_str()
+                            .is_some_and(|message| message.contains("projected no records")),
+                        "{rerun}"
+                    );
+                } else {
+                    assert_eq!(
+                        rerun["selected"]["reason_code"], "source_currentness_unavailable",
+                        "{rerun}"
+                    );
+                }
+            }
         }
         assert_eq!(
             fs::read(&input_path).map_err(|e| e.to_string())?,
