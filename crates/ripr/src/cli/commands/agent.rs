@@ -4698,6 +4698,12 @@ fn run_agent_repair_phase(
                 reported_run.as_ref(),
                 restart.as_deref(),
             ));
+            // #17731: repeat the packet's test command under the next step.
+            summary_lines.extend(super::agent_finish_verify_command::finish_line(
+                &root,
+                &receipt_path,
+                reported_run.is_some(),
+            ));
             // The movement summary goes to stdout when stdout is the human
             // channel, and to stderr as narration beside the `--json`
             // document; never both, so a terminal shows it once.
@@ -5906,6 +5912,11 @@ fn recovered_focused_after_output(
         &receipt_path,
         reported_run.as_ref(),
         open_attempt_restart(&status, manifest.repair_attempt_id.as_str()),
+    ));
+    summary.extend(super::agent_finish_verify_command::finish_line(
+        root,
+        &receipt_path,
+        reported_run.is_some(),
     ));
     let document = if json {
         let envelope = serde_json::json!({"schema_version": REPAIR_AFTER_RESULT_SCHEMA_VERSION,

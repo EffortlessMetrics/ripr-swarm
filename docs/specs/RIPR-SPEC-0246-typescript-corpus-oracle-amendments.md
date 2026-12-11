@@ -318,6 +318,21 @@ clauses are not modeled; each can leave a reachable arm read as
 `weakly_exposed`. Rule 6 only removes credit and runs
 after the #8569 unentered-guard rule.
 
+A second, value-aware reading of the same arm (#17777): when the guarded code
+is exactly one `[return] [const|let|var] [name =] JSON.parse(param)`
+statement for an owner parameter, the throw-capable text list does not apply.
+`JSON.parse` of a string throws only on text that is not JSON, so the arm is
+unreached when every owner call of every related test (read by the same
+caller enumeration as RIPR-SPEC-0248 rule 1) passes, at that parameter's
+position with no spread at or before it, a single- or double-quoted string
+literal with no escape that is valid JSON. The finding then reads
+`weakly_exposed` and asks for a test that passes text that is not JSON. A
+template, a variable, an escape, an empty or invalid text, any other
+reference to `JSON` in the owner, or a call the enumeration cannot read keeps
+the ladder result. A `try` header is recognized when the last line of the
+text before its `{` is `try`, so code without semicolons is read, and a bare
+`catch {` binds no parameter name.
+
 **Rule 7. A mocha setup hook that calls the owner makes the gap unknown.**
 (Added 2026-10-22, #9496.) When all of these hold, a `weakly_exposed` result
 reads `static_unknown` instead, with a missing note saying that a
