@@ -161,9 +161,13 @@ When `no_scope_provided` is true, a note is appended after the
 "No diff-derived mutation exposure probes found." line. The note names what
 was actually established (#4012):
 
-- Established-but-empty range (a base was resolved and compared, e.g. the
-  default base): the note names the compared base instead of claiming no
-  scope was provided:
+- When Git identifies the committed comparison as empty (HEAD equals the
+  base or is its merge base), the headline explains that no files changed
+  in that range (#17440). Bounded output for the default base omits the
+  skipped-file note after the next action. Full output and explicit-base
+  output retain the range note without the caveat.
+- When a base was compared but only the analyzer's zero file count is known,
+  the note names the compared base and explains which changes it can omit:
 
 ```
 Note: `<base>...HEAD` has no analyzable changed files, so there was nothing to analyze. The compared base was `<base>`. Deleted files, submodule pointer changes and files ripr does not analyze are not counted, so this empty result does NOT mean no behavior changed.
@@ -261,10 +265,11 @@ Note: `<base>...HEAD` has no analyzable changed files, so there was nothing to a
 A working-tree read (`--worktree`) names `the working tree has no analyzable
 changed files against `<base>`` instead of the range.
 
-For qualifying empty Git ranges, human-full retains the range explanation and
-caveat. Bounded human output shortens the note to the caveat only when
-`no_scope_provided` is true and a base exists, because the triage line already
-names the comparison (#9922). Explicit `--base` and `--worktree` provide scope
+For qualifying empty Git ranges, human-full retains the range explanation.
+Working-tree reads and committed comparisons that can include skipped files
+retain the caveat. When the caveat applies, bounded human output prints it
+on its own if `no_scope_provided` is true and a base exists, because the
+triage line already names the comparison (#9922). Explicit `--base` and `--worktree` provide scope
 and keep the full note for those qualifying empty ranges. GitHub and JSON
 retain their existing `no_scope_provided`-gated disclosures; explicit-base
 empty ranges do not add the GitHub no-scope annotation or JSON
@@ -409,7 +414,8 @@ parse label.
 2. **Scope provided, empty**: `ripr check --base origin/main` produces 0 probes
    → existing "No diff-derived mutation exposure probes found." message, plus
    (#9033) the narrower human-only note that `origin/main...HEAD` has no
-   analyzable changed files and that this does NOT mean no behavior changed;
+   analyzable changed files, with the skipped-file caveat only when Git's
+   revisions leave room for omitted changes;
    NO `Note: no analysis scope was provided` guidance; NO `scope_disclosures`
    in JSON unless the range only deletes files (#17931).
 3. **Scope provided via diff**: `ripr check --diff comment.diff` produces 0
@@ -441,7 +447,7 @@ parse label.
 - `crates/ripr/src/output/json::tests::json_guidance_recommends_pilot_not_mode_fast`
 - `crates/ripr/tests/cli_smoke.rs::check_mode_fast_alone_on_empty_range_names_compared_base_smoke` (#4012: empty established range names the base, never claims no scope)
 - `crates/ripr/tests/cli_smoke.rs::check_bare_run_on_changed_files_shows_no_scope_disclosure_smoke` (#4012: bare run that analyzed changed files emits no disclosure in any form)
-- `crates/ripr/tests/cli_smoke.rs::check_default_base_with_clean_worktree_keeps_no_scope_note_only` (SPEC-0112 intent preserved: clean tree keeps disclosure-only output; wording updated to the #4012 base-naming form)
+- `crates/ripr/tests/cli_smoke.rs::check_default_base_with_clean_worktree_names_the_empty_range` (#4012, #17440: the clean range names its base and omits working-tree and skipped-file warnings)
 - `crates/ripr/tests/cli_smoke.rs::check_with_base_scope_does_not_show_no_scope_disclosure_smoke` (explicit `--base HEAD`: no "no analysis scope was provided" disclosure, and the empty range is named as having no analyzable changed files)
 - `crates/ripr/tests/cli_smoke.rs::check_diff_file_with_base_does_not_report_a_git_range_note` (#9033: `--diff empty.patch --base HEAD` in both human formats)
 - `crates/ripr/tests/cli_smoke.rs::check_explicit_base_deletion_only_range_does_not_claim_no_behavior_changed` (#9033: a deletion-only range never gets a "no behavior changed" assurance)

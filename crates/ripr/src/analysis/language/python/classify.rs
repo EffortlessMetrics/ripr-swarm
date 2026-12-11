@@ -1993,10 +1993,30 @@ fn classify_change_for_owner_inner<'a>(
                     owner.name
                 )
             }
-            _ => format!(
-                "Only heuristic Python test links were found for `{}`; verify the suggested test location or add a direct pytest or unittest call with an exact-value assertion.",
-                owner.name
-            ),
+            // #18015: every related test reaches the owner only through a
+            // same-module helper call chain. The link stays heuristic for
+            // reach (the reach stage stays `Weak`), but the generic "name
+            // proximity" text misstates it, so say what is known: no test
+            // calls the owner and no assertion is graded through the chain.
+            // A mixed set keeps the heuristic text. Cross-module-only sets
+            // never get here (`cross_module_reach_limit`), and a cross-module
+            // row beside a same-module one stays on the heuristic text.
+            _ => match related_candidates.first() {
+                Some(entry)
+                    if related_candidates.iter().all(|candidate| {
+                        candidate.relation == PythonRelationKind::HelperOwnerCall
+                    }) =>
+                {
+                    format!(
+                        "No related Python test calls `{}` directly; the related tests reach it only through helper calls (for example `{}`), and ripr does not grade assertions through that chain (unsupported shape), so no related test is named as an observer of the changed value; add a direct pytest or unittest call to `{}` with an exact-value assertion.",
+                        owner.name, entry.test.name, owner.name
+                    )
+                }
+                _ => format!(
+                    "Only heuristic Python test links were found for `{}`; verify the suggested test location or add a direct pytest or unittest call with an exact-value assertion.",
+                    owner.name
+                ),
+            },
         };
         (
             ExposureClass::WeaklyExposed,
