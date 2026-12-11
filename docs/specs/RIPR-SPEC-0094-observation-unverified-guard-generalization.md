@@ -1533,10 +1533,16 @@ reads `reachable_unrevealed` (conservative). The rule refuses only a
 constant-name tie: a same-file assertion that shares no name with the seam
 expression, or shares a method, field, type or owner-local name, keeps the
 repo credit it had, where `ripr check` may withhold it (fail-open to the
-earlier repo reading). An owner the name walk cannot follow (a trait method
-the language calls without naming it, such as `From::from` run by `.into()` or
-`Default::default`, or an owner a `macro_rules!` body names) is left to the
+earlier repo reading). An owner the name walk cannot follow is left to the
 earlier repo reading: a test with no named call may still run it, and dropping
 its oracle would publish a seam with no oracle where `ripr check` only weakens
-the assertion (fail-open; `ripr check` withholds for these owners). The
-`predicate_boundary` seam on the same expression is not covered.
+the assertion (fail-open; `ripr check` withholds for these owners). The walk
+is blind when the owner, or any function with a name path to it, is a trait
+method the language calls without naming it (`From::from` run by `.into()`,
+`Default::default`, `Display::fmt`; so a constructor that a `Display` impl
+calls is included), when a `macro_rules!` body mentions the name of the owner
+or of such a function as an identifier (a macro parameter spelled like the
+owner counts, whether or not the macro calls it), or when the chain passes the
+transitive depth. An inherent method that merely shares such a name (`Size::from`,
+`Size::clone`) is not blind. The `predicate_boundary` seam on the same
+expression is not covered.
