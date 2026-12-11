@@ -139,10 +139,11 @@ pub(in crate::analysis) fn owner_runs_through_language_dispatch(
 /// code without spelling it, so the changed owner below it is not ruled out
 /// as unreached.
 ///
-/// `None` when that caller's name is shared by two or more production trait
-/// impl methods: that is the RIPR-SPEC-0114 trait-dispatch ambiguity
-/// (#11719), which names the calling impls but never moves the class off
-/// `no_static_path`, since a test formatting another type runs another impl.
+/// `None` when that caller's name (any name, not only the implicit-dispatch
+/// list) is shared by two or more production trait impl methods, which
+/// covers the RIPR-SPEC-0114 trait-dispatch ambiguity (#11719). That limit
+/// names the calling impls but never moves the class off `no_static_path`,
+/// since a test formatting another type runs another impl.
 pub(in crate::analysis) fn chain_language_dispatch_caller<'c>(
     chain: &'c super::helper_transfer::HelperChain,
     index: &RustIndex,
@@ -157,14 +158,14 @@ pub(in crate::analysis) fn chain_language_dispatch_caller<'c>(
         .iter()
         .filter(|function| {
             function.name == caller.name
+                && !function.source_role.is_evidence_role()
                 && matches!(
                     function.item.container,
                     crate::analysis::facts::FunctionContainer::TraitImpl { .. }
                 )
-                && !function
-                    .impl_attrs
-                    .iter()
-                    .any(|attr| crate::analysis::facts::cfg_predicates::attribute_requires_test(attr))
+                && !function.impl_attrs.iter().any(|attr| {
+                    crate::analysis::facts::cfg_predicates::attribute_requires_test(attr)
+                })
         })
         .count();
     (same_name_trait_impls < 2).then_some(caller.name.as_str())
