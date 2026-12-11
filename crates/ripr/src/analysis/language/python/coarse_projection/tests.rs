@@ -163,6 +163,10 @@ fn a_normalizing_wrapper_is_coarse_for_a_container_type_only_edit() {
         "assert f(3) == [0, 3, 6]",
         "assert list(f(3)) == [0, 3, 6] and f(3) == [0, 3, 6]",
         "assert isinstance(f(3), list)",
+        // The wrapper reads a concatenation, which does see the type:
+        // `f(3) + [9]` raises when `f` returns a tuple.
+        "assert list(f(3) + [9]) == [0, 3, 6, 9]",
+        "assert sorted([*f(3)] + f(3)) == [0, 0, 3, 3, 6, 6]",
     ] {
         assert!(!coarse_type(text), "{text}");
     }
@@ -189,6 +193,8 @@ fn container_type_only_change_reads_conversions_and_display_swaps() {
         // A parenthesised value is not a tuple; a subscript is not a display.
         ("return [x]", "return (x)"),
         ("return a[i, j]", "return a(i, j)"),
+        // A name that merely ends in a keyword is still a subscripted operand.
+        ("return myreturn[a, b]", "return myreturn(a, b)"),
         // A name that merely ends in `list`, and any other edit.
         ("return items", "return mylist(items)"),
         ("return seq[-n:]", "return tuple(seq[-n + 1:])"),

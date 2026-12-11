@@ -121,6 +121,11 @@ fn matching_close(text: &str, open: usize) -> Option<usize> {
     None
 }
 
+/// Keywords after which a `[` opens a display rather than a subscript.
+const DISPLAY_KEYWORDS: &[&str] = &[
+    "return", "yield", "in", "not", "and", "or", "is", "if", "else", "await", "assert", "del",
+];
+
 /// Whether `old` and `new` differ only by one `[...]` display becoming a
 /// `(...)` display with at least one top-level comma, or back.
 fn display_kind_swap(old: &str, new: &str) -> bool {
@@ -146,12 +151,22 @@ fn display_kind_swap(old: &str, new: &str) -> bool {
         (new, old)
     };
     // `[x]` to `(x)` is a parenthesised value, not a tuple; a subscript
-    // `a[i]` is not a list display.
-    let preceded_by_operand = list_side[..*open]
-        .trim_end()
-        .chars()
-        .next_back()
-        .is_some_and(|ch| ch.is_alphanumeric() || matches!(ch, '_' | ')' | ']' | '}' | '"' | '\''));
+    // `a[i]` is not a list display. A keyword before the bracket
+    // (`return [a, b]`) is not an operand; a name that merely ends in one
+    // (`myreturn[a, b]`) still is.
+    let before = list_side[..*open].trim_end();
+    let trailing_word_start = before
+        .char_indices()
+        .rev()
+        .take_while(|(_, ch)| ch.is_alphanumeric() || *ch == '_')
+        .last()
+        .map(|(at, _)| at);
+    let preceded_by_keyword =
+        trailing_word_start.is_some_and(|at| DISPLAY_KEYWORDS.contains(&&before[at..]));
+    let preceded_by_operand = !preceded_by_keyword
+        && before.chars().next_back().is_some_and(|ch| {
+            ch.is_alphanumeric() || matches!(ch, '_' | ')' | ']' | '}' | '"' | '\'')
+        });
     !preceded_by_operand
         && matching_close(list_side, *open) == Some(*close)
         && matching_close(tuple_side, *open) == Some(*close)
@@ -313,9 +328,13 @@ impl Walk<'_> {
                     // element-only edit counts elements the edit did not change.
                     (Some("len"), [argument]) => coarse || self.len_is_coarse(argument),
                     // `list(f(x))` reads the elements, not whether `f` built a
-                    // list or a tuple (#17642).
-                    (Some(wrapper), [_])
-                        if self.container_type_only && TYPE_NORMALIZERS.contains(&wrapper) =>
+                    // list or a tuple (#17642). Only directly over the owner's
+                    // result: `list(f(3) + [9])` concatenates first, and that
+                    // concatenation does read the container type.
+                    (Some(wrapper), [Expr::Call(argument)])
+                        if self.container_type_only
+                            && TYPE_NORMALIZERS.contains(&wrapper)
+                            && self.is_owner_call(argument) =>
                     {
                         true
                     }
