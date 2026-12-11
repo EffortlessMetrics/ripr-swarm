@@ -4627,7 +4627,8 @@ unmet condition keeps today's reading:
    `u8`..`u64`, `i8`..`i64`; every outer attribute on it, wherever it sits and
    however many share a line, is `inline`, `must_use`, `allow`, `warn`, `deny`
    or `doc` (a `cfg` or `cfg_attr` may hide another body); every enclosing
-   module carries at most `#[cfg(test)]`. The file binds no integer type name
+   module carries no attribute other than `#[cfg(test)]` (a doc comment is
+   not an attribute). The file binds no integer type name
    and glob-imports nothing but its parent (`type u32 = u8;` changes the
    width); the shared same-file call identity settles the bare call on it; and
    the test body mentions the name only as bare calls (no binding, closure,
