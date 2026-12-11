@@ -1,0 +1,14 @@
+# A selected match arm does not confirm a body edit the arm may skip (#17871).
+[[extend]]
+id = "RIPR-SPEC-0229"
+tests = [
+  "crates/ripr/src/analysis/classify/arm_selection/conditional_body/tests.rs::a_change_inside_a_branch_of_the_arm_body_is_conditional",
+  "crates/ripr/src/analysis/classify/arm_selection/conditional_body/tests.rs::a_change_the_arm_always_evaluates_is_not_conditional",
+  "crates/ripr/src/analysis/classify/arm_selection/conditional_body/tests.rs::an_unreadable_old_line_reads_the_whole_current_body",
+  "crates/ripr/src/analysis/classify/arm_selection/tests.rs::a_body_edit_the_arm_may_skip_marks_the_arm_result_remapped",
+]
+fixtures = [
+  "fixtures/match_arm_selected_untaken_inner_branch_control",
+  "fixtures/match_arm_selected_whole_body_edit_credited",
+]
+code = ["crates/ripr/src/analysis/classify/arm_selection/conditional_body.rs"]

@@ -1812,3 +1812,31 @@ fn a_consumed_match_value_marks_the_arm_result_remapped() -> Result<(), String> 
     assert!(!remapped(tail)?);
     Ok(())
 }
+
+/// #17871: a one-line arm body edit in a part the arm may skip reads like a
+/// remapped result, so a selecting input confirms nothing; an edit the arm
+/// always evaluates keeps its reading.
+#[test]
+fn a_body_edit_the_arm_may_skip_marks_the_arm_result_remapped() -> Result<(), String> {
+    let remapped = |current: &str, before: &str| -> Result<bool, String> {
+        let body = format!(
+            "fn score(kind: Kind, strict: bool) -> u32 {{\n    match kind {{\n        {current}\n        Kind::B => 5,\n    }}\n}}\n"
+        );
+        let mut probe = arm_probe("Kind::A =>", 3);
+        probe.before = Some(before.to_string());
+        ArmSelector::establish(&probe, &owner(&body, "score"))
+            .map(|selector| selector.result_remapped())
+            .ok_or_else(|| format!("premise: the arm is readable in {body:?}"))
+    };
+    assert!(remapped(
+        "Kind::A => if strict { 10 } else { 21 },",
+        "Kind::A => if strict { 10 } else { 20 },"
+    )?);
+    assert!(!remapped("Kind::A => 11,", "Kind::A => 10,")?);
+    // A changed pattern is judged by its moved inputs, not by this reading.
+    assert!(!remapped(
+        "Kind::A => if strict { 10 } else { 20 },",
+        "Kind::C => if strict { 10 } else { 20 },"
+    )?);
+    Ok(())
+}
