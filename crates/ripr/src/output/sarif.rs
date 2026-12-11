@@ -7,7 +7,7 @@
 use crate::analysis::ClassifiedSeam;
 use crate::analysis::SeamLimitInfo;
 use crate::analysis::seams::SeamGripClass;
-use crate::analysis_outcome::{AnalysisLimitation, AnalysisOutcome};
+use crate::analysis_outcome::{AnalysisLimitation, AnalysisOutcome, AnalysisOutcomeKind};
 use crate::app::CheckOutput;
 use crate::config::{ConfigSeverity, RiprConfig};
 use crate::domain::{
@@ -21,7 +21,10 @@ use crate::output::perl_preview_card::perl_preview_card_json;
 use crate::output::preview_actionability::{
     preview_actionability_for, preview_actionability_json_value,
 };
-use crate::output::python_repair_card::{python_repair_card, python_repair_card_json_value};
+use crate::output::python_repair_card::{
+    PythonRepairRoute, python_finding_is_heuristic_only, python_repair_card,
+    python_repair_card_json_value, python_repair_route,
+};
 use crate::output::suppressions::{SuppressionEntry, current_iso_date};
 use crate::output::typescript_preview_card::{
     typescript_preview_card, typescript_preview_card_json_value,
@@ -186,7 +189,20 @@ fn bound_sarif_results(
     }
 }
 
-fn insert_sarif_bound_properties(properties: &mut Map<String, Value>, bound: &SarifResultsBound) {
+/// Disclose a byte-bounded results array (#17458 row 9). A run whose
+/// analysis finished but whose results were cut no longer reports
+/// `run_status: "complete"`: it reports `bounded_status` instead, while
+/// `analysis_complete` keeps the analysis verdict. A status that already
+/// names a limit (`incomplete`, `seam_limit_applied`, `limited_*`) stays,
+/// since it already says the document is not the complete answer.
+fn insert_sarif_bound_properties(
+    properties: &mut Map<String, Value>,
+    bound: &SarifResultsBound,
+    bounded_status: &str,
+) {
+    if properties.get("run_status").and_then(Value::as_str) == Some("complete") {
+        properties.insert("run_status".to_string(), json!(bounded_status));
+    }
     properties.insert("results_rendered".to_string(), json!(bound.rendered));
     properties.insert("results_total".to_string(), json!(bound.total));
     properties.insert(
@@ -560,7 +576,7 @@ fn sarif_document_repo_seam(
         props.insert("limitations".to_string(), Value::Array(limitations));
     }
     if let Some(bound) = results_bound {
-        insert_sarif_bound_properties(&mut props, bound);
+        insert_sarif_bound_properties(&mut props, bound, "limited_results_bound");
     }
     let mut run = json!({
         "columnKind": SARIF_COLUMN_KIND,
@@ -706,28 +722,75 @@ fn sarif_document(
         );
     }
     if let Some(bound) = disclosures.results_bound {
-        insert_sarif_bound_properties(&mut properties, bound);
+        insert_sarif_bound_properties(&mut properties, bound, "incomplete");
     }
-    let document = json!({
+    let mut run = json!({
+        "columnKind": SARIF_COLUMN_KIND,
+        "tool": {
+            "driver": {
+                "name": "ripr",
+                "semanticVersion": env!("CARGO_PKG_VERSION"),
+                "informationUri": "https://github.com/EffortlessMetrics/ripr",
+                "rules": rules
+            }
+        },
+        "results": results,
+        "properties": properties
+    });
+    if let Some(outcome) = analysis_outcome.filter(|outcome| !outcome.kind.is_complete()) {
+        insert_incomplete_analysis_notification(&mut run, outcome);
+    }
+    json_pretty(json!({
         "$schema": SARIF_SCHEMA,
         "version": SARIF_VERSION,
-        "runs": [
-            {
-                "columnKind": SARIF_COLUMN_KIND,
-                "tool": {
-                    "driver": {
-                        "name": "ripr",
-                        "semanticVersion": env!("CARGO_PKG_VERSION"),
-                        "informationUri": "https://github.com/EffortlessMetrics/ripr",
-                        "rules": rules
-                    }
-                },
-                "results": results,
-                "properties": properties
+        "runs": [run]
+    }))
+}
+
+const SARIF_ANALYSIS_INCOMPLETE_NOTIFICATION_ID: &str = "analysis_incomplete";
+
+/// #17337: an incomplete analysis (partial scope, unsupported input, a
+/// producer failure) said so only in ripr's own run properties, so code
+/// scanning, which reads `invocations`, showed an empty result set as a clean
+/// scan. Declare a notification and attach a warning-level
+/// `toolExecutionNotifications` entry naming the outcome. A producer failure
+/// is an unsuccessful execution; a partial or unsupported input ran to the
+/// end of what it could read.
+fn insert_incomplete_analysis_notification(run: &mut Value, outcome: &AnalysisOutcome) {
+    let kind = outcome.kind.as_str();
+    let failed = matches!(
+        outcome.kind,
+        AnalysisOutcomeKind::AnalysisFailed | AnalysisOutcomeKind::UnsupportedInput
+    );
+    run["tool"]["driver"]["notifications"] = json!([
+        {
+            "id": SARIF_ANALYSIS_INCOMPLETE_NOTIFICATION_ID,
+            "shortDescription": {
+                "text": "ripr did not analyze the whole change, so an empty or short result list is not a clean result."
             }
-        ]
-    });
-    json_pretty(document)
+        }
+    ]);
+    run["invocations"] = json!([
+        {
+            // ripr could not analyze the requested input at all: an
+            // unsuccessful execution with an error (SARIF 2.1.0 3.20.14,
+            // 3.20.21). A partial run did execute and its results are
+            // probably valid: a warning (3.58.6).
+            "executionSuccessful": !failed,
+            "toolExecutionNotifications": [
+                {
+                    "level": if failed { "error" } else { "warning" },
+                    "descriptor": { "id": SARIF_ANALYSIS_INCOMPLETE_NOTIFICATION_ID },
+                    "message": {
+                        "text": format!(
+                            "ripr's analysis of this change is incomplete (`{kind}`), so missing results are not a clean result. Run `ripr check` locally to see what was left out."
+                        )
+                    },
+                    "properties": { "analysis_outcome": kind }
+                }
+            ]
+        }
+    ]);
 }
 
 fn json_pretty(value: Value) -> String {
@@ -891,9 +954,10 @@ fn finding_result(
         "partialFingerprints".to_string(),
         json!({ "riprFingerprintV1": finding_fingerprint(&rule_id, finding, &file) }),
     );
-    // #2627: also emit top-level fingerprints for GitHub Code Scanning cross-run
-    // dedup. partialFingerprints alone is insufficient — GitHub reads
-    // fingerprints as the primary dedup key.
+    // #2627: also emit the identity as a top-level `fingerprints` entry for
+    // SARIF consumers that read it. GitHub's SARIF docs say code scanning
+    // only uses `partialFingerprints.primaryLocationLineHash`, which
+    // `upload-sarif` computes from source (#17458).
     result.insert(
         "fingerprints".to_string(),
         json!({ "riprFingerprintV1": finding_fingerprint(&rule_id, finding, &file) }),
@@ -941,7 +1005,8 @@ fn seam_result(
         "partialFingerprints".to_string(),
         json!({ "riprFingerprintV1": seam_fingerprint(&rule_id, entry, &file, ordinal) }),
     );
-    // #2627: also emit top-level fingerprints for GitHub Code Scanning cross-run dedup.
+    // #2627: also emit the identity as top-level `fingerprints`; GitHub code
+    // scanning itself matches by `primaryLocationLineHash` (see above).
     result.insert(
         "fingerprints".to_string(),
         json!({ "riprFingerprintV1": seam_fingerprint(&rule_id, entry, &file, ordinal) }),
@@ -1064,6 +1129,11 @@ fn finding_properties(finding: &Finding, severity: ConfigSeverity) -> Value {
         );
     } else if let Some(no_action) = python_no_action_properties(finding) {
         properties.insert("python_no_action".to_string(), no_action);
+    } else if let Some(route) = python_repair_route(finding) {
+        properties.insert(
+            "python_repair_route".to_string(),
+            python_repair_route_json_value(&route),
+        );
     }
     if let Some(card) = typescript_preview_card(finding) {
         properties.insert(
@@ -1167,16 +1237,34 @@ fn python_ordinary_no_action_kind(finding: &Finding) -> Option<&'static str> {
     }
 }
 
-fn python_finding_is_heuristic_only(finding: &Finding) -> bool {
-    finding
-        .evidence
-        .iter()
-        .any(|item| item.starts_with("related_test_uncertain:"))
-        || finding
-            .ripr
-            .reach
-            .summary
-            .contains("heuristic Python test link")
+/// #17795: the producer's repair placement for a card-less weak Python
+/// finding, the same facts `check --format json` carries in
+/// `repair_placement`. Advisory review context: it names no missing
+/// discriminator and is not a repair card, agent packet or receipt.
+fn python_repair_route_json_value(route: &PythonRepairRoute<'_>) -> Value {
+    let mut suggested_location = serde_json::Map::new();
+    suggested_location.insert("test_file".to_string(), json!(route.test_file));
+    suggested_location.insert("test_name".to_string(), json!(route.test_name));
+    if let Some(node_id) = route.test_node_id {
+        suggested_location.insert("pytest_node_id".to_string(), json!(node_id));
+    }
+    let mut verify = serde_json::Map::new();
+    verify.insert("command".to_string(), json!(route.verify_command));
+    if let Some(cwd) = route.verify_cwd {
+        verify.insert("cwd".to_string(), json!(cwd));
+    }
+    verify.insert("confidence".to_string(), json!(route.verify_confidence));
+    json!({
+        "source": "check_python_preview",
+        "language": "python",
+        "language_status": "preview",
+        "authority_boundary": "preview_advisory_only",
+        "repair_card_present": false,
+        "repair_packet_ready": false,
+        "missing_check": route.missing_check,
+        "suggested_location": Value::Object(suggested_location),
+        "verify": Value::Object(verify),
+    })
 }
 
 fn python_ordinary_no_action_properties(finding: &Finding, no_action_kind: &str) -> Value {
@@ -1469,6 +1557,18 @@ fn finding_message(finding: &Finding) -> String {
             parts.push(sentence(&format!("Missing check: {reason}")));
         }
     }
+    // #17795: a card-less weak Python finding names no discriminator, but
+    // its producer recorded the missing-check guidance and a suggested test,
+    // which human and JSON print. Lead with the guidance and name the test.
+    let route = python_repair_route(finding)
+        .filter(|_| finding.activation.missing_discriminators.is_empty());
+    if let Some(missing) = route
+        .as_ref()
+        .and_then(|route| route.missing_check.as_deref())
+    {
+        let missing = bounded_single_line(missing, MAX_ROUTE_GUIDANCE_CHARS);
+        parts.push(sentence(&format!("Missing check: {missing}")));
+    }
     let expression = bounded_single_line(&finding.probe.expression, MAX_EXPRESSION_CHARS);
     let subject = if expression.is_empty() {
         "The changed code".to_string()
@@ -1479,6 +1579,13 @@ fn finding_message(finding: &Finding) -> String {
         "{subject} {}.",
         finding_class_message_predicate(finding)
     ));
+    if let Some(route) = &route {
+        parts.push(format!(
+            "Suggested test: `{}`; verify `{}` (preview advisory).",
+            route.test_display(),
+            route.verify_display()
+        ));
+    }
     // RIPR-SPEC-0088 §PR8: the SARIF message text is a machine-consumed surface.
     // Use the shared reconciliation fn (not the raw field) so the embedded
     // "Next step" agrees with suggested_next_action and the other surfaces. It
@@ -1545,6 +1652,11 @@ fn finding_class_message_predicate(finding: &Finding) -> &'static str {
 const MAX_EXPRESSION_CHARS: usize = 120;
 /// Longest missing-check reason a finding message quotes (#15374).
 const MAX_MISSING_CHECK_CHARS: usize = 160;
+/// Longest Python route guidance a finding message quotes (#17795). The
+/// producer's guidance states its context first and ends with the
+/// imperative ("Add an assertion on the changed owner's output"), so the
+/// discriminator-reason bound would cut exactly the remedy.
+const MAX_ROUTE_GUIDANCE_CHARS: usize = 320;
 
 /// Collapses every whitespace run (newlines and source indentation included)
 /// to one space, trims the ends, and cuts to `max_chars` with a trailing

@@ -20,6 +20,7 @@ mod boundary_input;
 mod dependent_scope;
 pub(crate) mod oracles;
 mod partial_scope_narrow;
+mod partial_test_tier;
 mod probe_shape;
 pub(crate) mod probes;
 mod proof_harness;
@@ -846,7 +847,9 @@ pub(crate) const PARTIAL_DIFF_LINE_BUDGET_ENV: &str = "RIPR_PARTIAL_DIFF_LINE_BU
 /// Selection-algorithm version stamped into the partition identity
 /// (RIPR-PROP-0019 decision 7). Bumps only on a contract revision of the
 /// selection algorithm.
-pub const PARTIAL_DIFF_SELECTION_VERSION: &str = "partial-diff-v2";
+/// `partial-diff-v3` (#17396): within a language tier, files the language
+/// adapter names test files sort after production files.
+pub const PARTIAL_DIFF_SELECTION_VERSION: &str = "partial-diff-v3";
 
 /// Language-tier ordering version stamped into the partition identity
 /// (RIPR-PROP-0019 decision 7). Bumps if language tiers are added or
@@ -1371,6 +1374,10 @@ struct PartitionCandidate {
     normalized_path: String,
     package: String,
     language_tier: usize,
+    /// `1` for a file its language adapter names a test file (#17396): it
+    /// sorts after the tier's production files, so the budget reaches the
+    /// changed behavior first.
+    test_tier: usize,
     changed_lines: usize,
     /// Whether the language adapter for this file is enabled for the run.
     /// Disabled-language files are never selected, but still count toward the
@@ -1658,6 +1665,7 @@ fn select_admitted_partial_diff_partition(
                 return None;
             }
             let language_tier = if language == LanguageId::Rust { 0 } else { 1 };
+            let test_tier = partial_test_tier::partial_selection_test_tier(&file.path, language);
             let normalized_path = normalize_changed_path(&file.path);
             let enabled = language_adapter_enabled(enabled_languages, language);
             let (limit, limit_env) = budgets.file_line_limit(language);
@@ -1665,6 +1673,7 @@ fn select_admitted_partial_diff_partition(
                 package: workspace::package_root(&file.path).unwrap_or_default(),
                 normalized_path,
                 language_tier,
+                test_tier,
                 changed_lines,
                 enabled,
                 over_limit: enabled && changed_lines > limit,
@@ -1683,6 +1692,7 @@ fn select_admitted_partial_diff_partition(
     candidates.sort_by(|left, right| {
         left.language_tier
             .cmp(&right.language_tier)
+            .then_with(|| left.test_tier.cmp(&right.test_tier))
             .then_with(|| left.package.cmp(&right.package))
             .then_with(|| left.normalized_path.cmp(&right.normalized_path))
     });
@@ -2577,14 +2587,25 @@ pub(crate) fn is_generated_rust_file(path: &Path) -> bool {
         || name.ends_with(".gen.rs")
         || name.ends_with("_generated.rs")
         || name.starts_with("generated_");
+    // A `gen`, `generated` or `out` directory marks generated code only inside
+    // a source tree (below a `src` directory). The same names at other depths
+    // are ordinary hand-written layout in real workspaces: a test tree such as
+    // `regex-automata/tests/gen/`, or a tool crate at `tools/gen/` (#17527).
+    // Matching them anywhere silently dropped those tests as evidence and
+    // made a crate's verdict depend on which directory the run started from.
+    let mut below_source_tree = false;
     let generated_directory = path.components().any(|component| {
         let std::path::Component::Normal(value) = component else {
             return false;
         };
-        matches!(
-            value.to_string_lossy().as_ref(),
-            "gen" | "generated" | "out"
-        )
+        let value = value.to_string_lossy();
+        if below_source_tree && matches!(value.as_ref(), "gen" | "generated" | "out") {
+            return true;
+        }
+        if value == "src" {
+            below_source_tree = true;
+        }
+        false
     });
     // A committed Cargo `target/` at the repository root is build output, not
     // source (#9277). Only the first component counts: a nested `target`
@@ -4131,7 +4152,7 @@ fn unresolved_route_limitations<'a>(
                 AnalysisLimitationKind::LanguageScopeUnsupported,
                 AnalysisStage::LanguageAdapter,
                 AnalysisRecovery::new(
-                    AnalysisRecoveryKind::InspectFailure,
+                    AnalysisRecoveryKind::EditSource,
                     format!(
                         "{named} is reached only through the `mod` at {declaration}, whose \
                          `#[path]` target ripr cannot resolve (a `cfg_attr` or non-literal \
@@ -4176,7 +4197,7 @@ fn unreached_module_limitations<'a>(
                 AnalysisLimitationKind::LanguageScopeUnsupported,
                 AnalysisStage::LanguageAdapter,
                 AnalysisRecovery::new(
-                    AnalysisRecoveryKind::InspectFailure,
+                    AnalysisRecoveryKind::EditSource,
                     format!(
                         "No `mod`, `#[path]` or `include!` from a Cargo target reaches \
                          {named}, so rustc does not compile it and its change was not \
@@ -4227,7 +4248,7 @@ fn non_utf8_name_limitations<'a>(
             let (kind, recovery_kind, template, detail) = if present {
                 (
                     AnalysisLimitationKind::LanguageScopeUnsupported,
-                    AnalysisRecoveryKind::InspectFailure,
+                    AnalysisRecoveryKind::EditSource,
                     "The changed Rust file {name} has a name that is not valid UTF-8 \
                      ({escapes}), so no `mod`, `#[path]` or Cargo target can compile it \
                      and its change was not analyzed. Rename the file to a UTF-8 name and \
@@ -4375,7 +4396,7 @@ fn verification_only_limitation(
             AnalysisLimitationKind::VerificationOnlyChange,
             AnalysisStage::ProbeGeneration,
             AnalysisRecovery::new(
-                AnalysisRecoveryKind::InspectFailure,
+                AnalysisRecoveryKind::VerifySeparately,
                 "Verification contract or proof text changed. ripr does not evaluate contracts, \
                  proofs or ghost code and a test cannot observe them; re-run the verifier \
                  (for example cargo kani, cargo creusot or cargo prusti) on the affected items.",

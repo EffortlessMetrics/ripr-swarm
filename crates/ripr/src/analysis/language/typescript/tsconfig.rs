@@ -61,8 +61,10 @@
 //!   does not model → `None`, never a later entry. An empty array → `None`.
 //! - Multi-`*` glob patterns → `None`.
 //! - Any parse error, or a chain with neither `baseUrl` nor `paths` → `None`.
-//! - Candidates or `baseUrl` containing `..` segments, rooted components,
-//!   or drive/UNC prefixes → `None` BEFORE any filesystem probe; an
+//! - A template's own `..` segments are applied lexically after joining it
+//!   onto its anchor, as `tsc` does (#18068). A candidate that then climbs
+//!   above the workspace root, a `..` captured from the specifier, rooted
+//!   components, or drive/UNC prefixes → `None` BEFORE any filesystem probe; an
 //!   absolute `baseUrl` additionally surfaces the named limitation
 //!   `typescript_base_url_absolute_unsupported`.
 //!
@@ -385,7 +387,11 @@ impl TsAliasMap {
         let mut second = std::collections::hash_map::DefaultHasher::new();
         first.write_u8(0xA7);
         second.write_u8(0x5C);
-        self.root.hash(&mut first);
+        // #17533: the root's identity, not its spelling (`.` from the root,
+        // absolute from a package directory), so the persisted per-file facts
+        // this digest guards are shared across both.
+        let root_identity = std::fs::canonicalize(&self.root).unwrap_or_else(|_| self.root.clone());
+        root_identity.hash(&mut first);
         self.base_url.hash(&mut first);
         self.base_url_absolute.hash(&mut first);
         self.tsconfig_loaded.hash(&mut first);
@@ -439,7 +445,7 @@ impl TsAliasMap {
         self.fallback_withheld.hash(&mut second);
         self.base_url_absolute.hash(&mut second);
         self.base_url.hash(&mut second);
-        self.root.hash(&mut second);
+        root_identity.hash(&mut second);
         (first.finish(), second.finish())
     }
 
@@ -514,6 +520,18 @@ impl TsAliasMap {
 
     pub(crate) fn build_source_in(&self, package: &Path) -> Option<&str> {
         self.packages.build_source_in(package)
+    }
+
+    /// Resolve a `#` subpath import through the `imports` field of the
+    /// `package.json` nearest to `importer` (see `workspace_packages.rs`).
+    /// The caller gives a `paths` key that claims the specifier precedence.
+    pub(crate) fn resolve_subpath_import(
+        &self,
+        importer: &Path,
+        specifier: &str,
+    ) -> Option<PathBuf> {
+        self.packages
+            .resolve_subpath_import(&self.root, importer, specifier)
     }
 
     pub(crate) fn own_build_entry(
@@ -730,6 +748,14 @@ impl TsAliasMap {
         if templates.len() > 1 && self.fallback_withheld {
             return None;
         }
+        // A `..` the config author wrote in a template is applied lexically
+        // (#18068); one captured from the importer's specifier is not, so a
+        // specifier cannot steer the candidate through a traversal segment.
+        if captured
+            .is_some_and(|captured| captured.split(['/', '\\']).any(|segment| segment == ".."))
+        {
+            return None;
+        }
         let mut remaining = templates.iter();
         while let Some(template) = remaining.next() {
             if template.chars().filter(|&c| c == '*').count() > 1
@@ -767,21 +793,26 @@ impl TsAliasMap {
 
     /// The root-relative path of `candidate_base` under this map's anchor,
     /// or `None` when it could leave the workspace root.
+    ///
+    /// `..` in the template or `baseUrl` is applied lexically after joining
+    /// onto the config directory, as `tsc` does, so a nested
+    /// `tests/tsconfig.json` mapping `../src/mod.ts` names `src/mod.ts`
+    /// (#18068). A result that climbs above the workspace root, or a rooted
+    /// or prefixed component, fails closed before any filesystem probe.
     fn anchored(&self, candidate_base: &str) -> Option<PathBuf> {
         if self.base_url_absolute
-            || !is_safe_relative(Path::new(candidate_base))
-            || !is_safe_relative(Path::new(&self.base_url))
+            || !is_relative_without_root(Path::new(candidate_base))
+            || !is_relative_without_root(Path::new(&self.base_url))
         {
             return None;
         }
-        Some(
-            Path::new(&self.config_dir)
-                .join(self.base_url.trim_matches('/'))
-                .join(candidate_base)
-                .components()
-                .filter(|part| !matches!(part, std::path::Component::CurDir))
-                .collect(),
-        )
+        let joined = Path::new(&self.config_dir)
+            .join(self.base_url.trim_matches('/'))
+            .join(candidate_base);
+        // An empty result is the workspace root itself: the fallback
+        // fingerprint lists it as a directory, and the file probes refuse it
+        // because it has no file name.
+        normalize_lexically(&joined)
     }
 
     /// `true` only when nothing `tsc` could resolve sits at `candidate_base`:
@@ -833,9 +864,9 @@ impl TsAliasMap {
     /// only in another letter case is a file a case-insensitive host would
     /// open, and it keeps the target unresolved rather than being skipped.
     ///
-    /// Candidates containing `..` segments, rooted components, or prefixes
-    /// (drive letters / UNC) are rejected BEFORE any filesystem probe: they
-    /// would read outside the workspace root.
+    /// Candidates that climb above the workspace root once joined onto
+    /// their anchor, rooted components, or prefixes (drive letters / UNC)
+    /// are rejected BEFORE any filesystem probe ([`Self::anchored`]).
     fn unique_file_for(&self, candidate_base: &str, target_extension: &str) -> Option<PathBuf> {
         const ALL: [&str; 8] = [".ts", ".tsx", ".js", ".jsx", ".mts", ".cts", ".mjs", ".cjs"];
         let extensions: &[&str] = match target_extension {
@@ -1947,6 +1978,20 @@ fn is_safe_relative(p: &Path) -> bool {
     use std::path::Component;
     p.components()
         .all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
+}
+
+/// `true` when `p` has no rooted component and no drive letter / UNC
+/// prefix; `..` is allowed. Callers must apply `..` with
+/// [`normalize_lexically`] on a root-relative join, which refuses a climb
+/// above the workspace root.
+fn is_relative_without_root(p: &Path) -> bool {
+    use std::path::Component;
+    p.components().all(|c| {
+        matches!(
+            c,
+            Component::Normal(_) | Component::CurDir | Component::ParentDir
+        )
+    })
 }
 
 /// Content fingerprint of every non-root `tsconfig.json`/`jsconfig.json` that
