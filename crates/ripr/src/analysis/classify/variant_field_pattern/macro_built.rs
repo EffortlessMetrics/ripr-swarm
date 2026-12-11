@@ -7,9 +7,9 @@
 //! source and a passing `matches!` pin would read as observing it.
 //!
 //! When the indexed source holds a macro body that builds a variant from a
-//! parameter (`::$name {`, `::$name(`, or a whole `$name {` fragment) and a
-//! non-test macro call passes the bare variant name, each such call counts as
-//! one more head, which refuses the credit. The reading is textual, not
+//! parameter (`::$name`, or a whole `$name {` fragment) and a non-assertion
+//! macro call, in production or test code, passes the bare variant name, each
+//! such call counts as one more head, which refuses the credit. The reading is textual, not
 //! scoped: a macro that builds another enum's same-named variant counts too,
 //! which can only refuse credit.
 
@@ -28,13 +28,7 @@ pub(super) fn macro_built_heads(index: &RustIndex, last: &str) -> usize {
         }
         let masked = mask_comments_and_strings(source);
         generic += generic_builders(&masked);
-        let tests: Vec<(usize, usize)> = view
-            .functions
-            .iter()
-            .filter(|function| function.source_role.registers_executable_test())
-            .map(|function| (function.start_line, function.end_line))
-            .collect();
-        calls += passing_calls(&masked, last, &tests);
+        calls += passing_calls(&masked, last);
     }
     if generic > 0 { calls } else { 0 }
 }
@@ -45,7 +39,7 @@ pub(super) fn macro_built_heads(index: &RustIndex, last: &str) -> usize {
 /// whitespace between the tokens (`DecodeError:: $ v (`) builds the same
 /// variant, so the scan skips it between `$`, the name and the opener. A
 /// `$name` followed by an opener that is not a variant builder (`$f(x)`) can
-/// only refuse credit.
+/// only refuse credit. `::$v` counts whatever follows it.
 fn generic_builders(masked: &str) -> usize {
     masked
         .match_indices('$')
@@ -54,7 +48,11 @@ fn generic_builders(masked: &str) -> usize {
             let name = rest
                 .find(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
                 .unwrap_or(rest.len());
-            name > 0 && rest[name..].trim_start().starts_with(['{', '('])
+            // A path-qualified `::$v` names a variant whatever follows it
+            // (`E::$v $fields` forwards the body through another parameter).
+            name > 0
+                && (rest[name..].trim_start().starts_with(['{', '('])
+                    || masked[..*at].trim_end().ends_with("::"))
         })
         .count()
 }
@@ -74,8 +72,10 @@ const ASSERTION_MACROS: &[&str] = &[
     "debug_assert_matches",
 ];
 
-/// How many macro calls outside executable tests pass the bare word `last`.
-fn passing_calls(masked: &str, last: &str, tests: &[(usize, usize)]) -> usize {
+/// How many non-assertion macro calls pass the bare word `last`. A call in a
+/// test body counts too: a test-side build is one more value the related
+/// test may compare against, as a spelled test-side literal head already is.
+fn passing_calls(masked: &str, last: &str) -> usize {
     let is_word = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
     masked
         .match_indices('!')
@@ -95,13 +95,6 @@ fn passing_calls(masked: &str, last: &str, tests: &[(usize, usize)]) -> usize {
                 .rev()
                 .collect();
             if name.is_empty() || name == "macro_rules" || ASSERTION_MACROS.contains(&name.as_str())
-            {
-                return false;
-            }
-            let line = masked[..*at].matches('\n').count() + 1;
-            if tests
-                .iter()
-                .any(|(start, end)| (*start..=*end).contains(&line))
             {
                 return false;
             }

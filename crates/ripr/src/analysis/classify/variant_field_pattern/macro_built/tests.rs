@@ -11,8 +11,10 @@ fn an_identifier_parameter_builder_is_counted() {
         ("DecodeError:: $v { c: 'g' }", 1),
         ("DecodeError :: $ v (1)", 1),
         ("E::\n    $v { c: 1 }", 1),
-        // A unit path or a plain variant is not a builder.
-        ("DecodeError::$v", 0),
+        // A path-qualified parameter names a variant whatever follows it.
+        ("DecodeError::$v", 1),
+        ("DecodeError::$v $b", 1),
+        // A plain variant is not a parameter builder.
         ("DecodeError::InvalidChar { c: 'g' }", 0),
         // A whole `$v:path` or `$v:ty` fragment builds the variant too.
         ("$v { c: 1 }", 1),
@@ -50,17 +52,13 @@ fn a_call_passing_the_bare_variant_name_is_counted() {
         // A negation is not a call.
         ("if !InvalidChar {}", 0),
     ] {
-        assert_eq!(
-            passing_calls(source, "InvalidChar", &[]),
-            expected,
-            "{source}"
-        );
+        assert_eq!(passing_calls(source, "InvalidChar"), expected, "{source}");
     }
 }
 
 #[test]
-fn a_call_inside_an_executable_test_is_not_counted() {
-    let source = "fn a() {}\nfn t() { bad!(InvalidChar) }\n";
-    assert_eq!(passing_calls(source, "InvalidChar", &[(2, 2)]), 0);
-    assert_eq!(passing_calls(source, "InvalidChar", &[(1, 1)]), 1);
+fn a_call_inside_a_test_body_is_counted() {
+    // A test-side build is one more value the related test may compare.
+    let source = "fn a() {}\nfn t() { let _x = bad!(InvalidChar); }\n";
+    assert_eq!(passing_calls(source, "InvalidChar"), 1);
 }

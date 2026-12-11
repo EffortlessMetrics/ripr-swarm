@@ -208,6 +208,19 @@ fn a_variant_a_macro_builds_from_its_name_stays_unconfirmed() -> Result<(), Stri
         let finding = pos_finding(assertion, &items, "")?;
         assert_ne!(finding["classification"], "exposed", "{arm}: {finding}");
     }
+    // The fields forwarded through another parameter, and a build in the
+    // test body, are macro-built values too.
+    let items = "\nmacro_rules! bad {\n    ($v:ident, $b:tt) => {\n        ParseError::$v $b\n    };\n}\n\npub fn first_bad() -> ParseError {\n    bad!(BadDigit, { pos: 0 })\n}\n";
+    let finding = pos_finding(assertion, items, "")?;
+    assert_ne!(finding["classification"], "exposed", "{finding}");
+    let items =
+        "\nmacro_rules! bad {\n    ($v:ident) => {\n        ParseError::$v { pos: 0 }\n    };\n}\n";
+    let finding = pos_finding(
+        &format!("let _x = bad!(BadDigit);\n        {assertion}"),
+        items,
+        "",
+    )?;
+    assert_ne!(finding["classification"], "exposed", "{finding}");
     let items = "\nmacro_rules! reassert {\n    ($v:ident) => {\n        ParseError::$v { pos: 0 }\n    };\n}\n\npub fn first_bad() -> ParseError {\n    reassert!(BadDigit)\n}\n";
     let finding = pos_finding(assertion, items, "")?;
     assert_ne!(finding["classification"], "exposed", "{finding}");
