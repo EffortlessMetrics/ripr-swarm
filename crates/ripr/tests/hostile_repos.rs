@@ -3460,7 +3460,7 @@ fn symlinked_member_manifest_outside_the_root_is_not_read() -> Result<(), String
     Ok(())
 }
 
-/// #19301: a user-named input that is not a regular file blocked the read
+/// #19227: a user-named input that is not a regular file blocked the read
 /// forever, so the command never answered. `--suppression-policy`,
 /// `annotations --comments` and the file `annotations --check` compares
 /// against are read with a reader that refuses a FIFO, device or socket

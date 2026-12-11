@@ -283,7 +283,7 @@ fn metadata_toml_refuses_fifo_and_device_instead_of_blocking() -> Result<(), Str
 }
 
 /// A user-named input that is not a regular file is refused before it is
-/// opened, so a FIFO at that path cannot block the read forever (#19301).
+/// opened, so a FIFO at that path cannot block the read forever (#19227).
 #[cfg(unix)]
 #[test]
 fn a_user_named_input_refuses_a_fifo_instead_of_blocking() -> Result<(), String> {
@@ -301,8 +301,8 @@ fn a_user_named_input_refuses_a_fifo_instead_of_blocking() -> Result<(), String>
     let probe = fifo.clone();
     std::thread::spawn(move || {
         let _ = tx.send((
-            read_regular_input(&probe).map_err(|err| err.to_string()),
-            read_regular_artifact_text(&probe).map_err(|err| err.to_string()),
+            read_regular_input(&probe),
+            read_regular_artifact_text(&probe),
         ));
     });
     let (text, artifact) = rx
@@ -311,7 +311,7 @@ fn a_user_named_input_refuses_a_fifo_instead_of_blocking() -> Result<(), String>
     for outcome in [text, artifact] {
         let err = outcome.err().ok_or("a FIFO must be refused")?;
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
-        assert!(err.contains("is not a regular file"), "{err}");
+        assert!(err.to_string().contains("is not a regular file"), "{err}");
     }
     Ok(())
 }
