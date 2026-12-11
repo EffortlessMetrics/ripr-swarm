@@ -11363,6 +11363,7 @@ fn classify_resolved_owner_once(
         observe_state,
         discriminate_state,
         missing,
+        input_not_shown: false,
     };
     let ladder_exposed = matches!(verdict.class, ExposureClass::Exposed);
     // Only the module-entry and unresolved-callback arms yield `static_unknown`
@@ -11588,6 +11589,7 @@ fn classify_resolved_owner_once(
         observe_state,
         discriminate_state,
         mut missing,
+        input_not_shown,
     } = verdict;
     let infection_unknown_class = matches!(class, ExposureClass::InfectionUnknown);
     let static_unknown_by_mock = matches!(class, ExposureClass::StaticUnknown)
@@ -11641,10 +11643,15 @@ fn classify_resolved_owner_once(
             returned, left, right,
         ));
     }
+    // #17417: when the missing evidence is an activating input, the generic
+    // changed-value discriminator would ask for another exact assertion on
+    // an input that cannot tell the versions apart, so no target shape is
+    // named and the repair packet stays withheld.
     let missing_discriminators = if matches!(class, ExposureClass::WeaklyExposed)
         && has_owner_call_evidence
         && static_limit.is_none()
         && boundary_arm_operand.is_none()
+        && !input_not_shown
     {
         let mut facts = typescript_missing_discriminators(
             &probe_shape,
@@ -12287,6 +12294,9 @@ struct TsLadderVerdict {
     observe_state: StageState,
     discriminate_state: StageState,
     missing: Vec<String>,
+    /// A post-ladder rule withdrew the credit because no tested input
+    /// activates the change (#17417); no changed-value target shape is safe.
+    input_not_shown: bool,
 }
 
 /// What the post-ladder rules read besides the verdict.
@@ -12324,6 +12334,10 @@ struct TsPostLadderContext<'a> {
 ///   `weakly_exposed`, because the line never runs under the tests.
 /// - RIPR-SPEC-0246 rule 6: an `exposed` result whose changed line sits in a
 ///   `catch` arm that no related test can make run reads `weakly_exposed`.
+/// - #17417: an `exposed` value-seam result whose change only adds a string
+///   element to a searched array literal or appends a `.replace(...)` call
+///   reads `weakly_exposed` unless a related owner call shows an input the
+///   added alternative matches.
 /// - #16969: an `exposed` value-seam result whose change only adds or drops
 ///   one `&&` / `||` operand reads `weakly_exposed` unless an observed owner
 ///   call's literal arguments make the old and new expression differ.
@@ -12601,6 +12615,25 @@ fn ts_apply_post_ladder_rules(
             "The change to `{}` only edits a fallback operand of a `??` chain, and no related test passes an input that reaches the changed operand: every tested `{}` either decides the result at an earlier operand or reads the same value in both versions. Add a case whose earlier operands are nullish and whose changed operand holds a value.",
             context.owner.name, change.subject
         )];
+        return;
+    }
+    // #17417: an added array-search element or appended replace call
+    // changes the result only for an input it matches.
+    if let Some(added) = context
+        .old_line_text
+        .and_then(|old| ts_added_alternative(old, context.line_text))
+        && !ts_added_alternative_witnessed(
+            &added,
+            context.owner,
+            context.candidates,
+            context.alias_map,
+            context.workspace_root,
+        )
+    {
+        verdict.class = ExposureClass::WeaklyExposed;
+        verdict.discriminate_state = StageState::Weak;
+        verdict.missing = vec![added.limitation(&context.owner.name)];
+        verdict.input_not_shown = true;
         return;
     }
     // #16969: one `&&` / `||` operand added or dropped. A literal fallback

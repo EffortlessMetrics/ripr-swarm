@@ -3725,3 +3725,19 @@ work, and name the wait in the message. Keep two operands that name one
 directory spelled alike. Give a fixture's later Git commands the configuration
 its first one had, and prove it under a simulated host setting on every
 platform.
+
+## 2026-12-08: An added alternative was credited on inputs that never reach it (#17417)
+
+The per-language sweep found the first real TypeScript over-credit on unjs/ufo:
+adding `".../"` to `["./", "../"].some((p) => s.startsWith(p))` read `exposed`
+("no repair to make") while all 489 Vitest tests passed on the edit. The table
+test asserted exact values, but no row started with `.../`. An appended
+`.replace(/~/g, "&#126;")` with no `~` in any tested input was the same shape.
+Reach plus an exact oracle says the result is pinned for the tested inputs; an
+edit that adds an alternative changes the result only for inputs the
+alternative matches, so the oracle discriminates nothing unless one of them is
+tested. The same reasoning already governed `??` / `||` swaps (#15285) and a
+dropped boolean operand (#16969); each input-conditional edit shape needs its
+own activation witness. The withdrawn finding also withholds the repair
+packet: the generic changed-value target would ask for another exact
+assertion on a tested input, which cannot tell the versions apart.
