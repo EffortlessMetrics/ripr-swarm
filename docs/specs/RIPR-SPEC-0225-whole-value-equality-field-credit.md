@@ -494,14 +494,21 @@ rejected alternative. Any can be reversed later without touching the rest.
 
 12. **An exact `Display` rendering of the built value (2026-12-10,
     #18826).** `assert_eq!(T::new(1, 2, 3).to_string(), "1.2.3")` (or
-    `format!("{}", T::new(1, 2, 3))`, or the same through a once-used `let`)
-    pins a changed integer field when all of these hold, and otherwise the
-    gap stays: the owner is already admitted by this spec's whole-value
+    `format!("{}", T::new(1, 2, 3))`, or the same through a plain non-`mut`
+    `let name = T::new(..);` whose name the test mentions only in the binding
+    and in that one assertion) pins a changed integer field when all of
+    these hold, and otherwise the gap stays: the owner is already admitted by this spec's whole-value
     gates (so `T` has derived `PartialEq`, one unwrapped struct-literal
     tail); the diff changes the owner's one line and no other line of it
     (the old constructor is then the new one with that line swapped back; an
     earlier changed `let` would pair the new binding with the old field
-    line); `T` has exactly one `Display` impl, the standard one,
+    line); the diff changes no line of any file holding `T`'s definition or its
+    `Display` impl other than that one constructor line (a changed
+    template, argument order, printed field or field type would make the
+    "before" rendering a mix of the old constructor and the new formatter;
+    any other changed line of those files, comments included, refuses, and
+    a diff whose per-file line counts were not computed credits nothing);
+    `T` has exactly one `Display` impl, the standard one,
     uncfg-gated, in a parsed file, whose `fmt` is only
     `write!(f, "<template>", ..)` with plain `{}` placeholders (`{{` and
     `}}` are literal braces), every argument spelled exactly `self.<field>`
@@ -524,6 +531,8 @@ rejected alternative. Any can be reversed later without touching the rest.
     whose arguments make the two versions agree stay `weakly_exposed`.
     Derived `Debug` is not credited (its output is not modelled). The
     repo-wide seam audit has no second version, so it credits nothing here.
+    Tests are read as they stand in the current tree: a test the same diff
+    adds or edits is the subject, with no separate "before" reading of it.
 
 ## Required Evidence
 

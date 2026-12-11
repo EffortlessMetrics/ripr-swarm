@@ -3562,6 +3562,10 @@ impl RustAdapter {
                 .with_analysis_root(&options.root)
                 .with_withheld_macro_bindings(std::mem::take(&mut withheld_macro_bindings))
                 .with_diff_touched(diff_touched.clone())
+                // #18826: every changed file, for the Display rendering gate.
+                .with_changed_line_counts(classify::ChangedLineCounts::from_changed_files(
+                    changed_files,
+                ))
                 .with_changed_consts(classify::ChangedConsts::from_changed_files(
                     &analyzable_changed_files,
                 ))

@@ -111,6 +111,7 @@ use ra_ap_syntax::{
 use rayon::prelude::*;
 use std::cell::{Cell, OnceCell};
 use std::collections::{BTreeMap, BTreeSet};
+use super::ChangedLineCounts;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::OnceLock;
@@ -5810,13 +5811,26 @@ impl OwnerReturnPin {
     }
 
     /// #18826: records whether the diff changes the probe's line and nothing
-    /// else inside the owner (`sole_change`, from `owner_sole_change`). The
+    /// else inside the owner (`sole_change`, from `owner_sole_change`) and no
+    /// line of the files holding the type's `Display` impl or definition. The
     /// rendering credit reads the old constructor as the new one with that
-    /// line swapped back; another changed line (an earlier `let`) would make
-    /// the closed readings of the two versions a mix of old and new.
-    pub(in crate::analysis) fn confirm_display_sole_change(mut self, sole_change: bool) -> Self {
+    /// line swapped back; another changed line (an earlier `let`, a template)
+    /// would make the two versions' renderings a mix of old and new.
+    pub(in crate::analysis) fn confirm_display_sole_change(
+        mut self,
+        sole_change: bool,
+        owner_file: &Path,
+        counts: Option<&ChangedLineCounts>,
+    ) -> Self {
         if let ReturnPathGate::WholeValueField(gate) = &mut self.path {
-            gate.display_sole_change = sole_change;
+            // The `Display` impl and the type definition must be unchanged
+            // too: a changed template, argument order or field type would
+            // make the "before" rendering a mix of old and new.
+            gate.display_sole_change = sole_change
+                && gate
+                    .display
+                    .as_ref()
+                    .is_some_and(|display| display.sources_unchanged(owner_file, counts));
         }
         self
     }

@@ -381,3 +381,139 @@ index 1111111..2222222 100644
     }
     Ok(())
 }
+
+const FIELD_HUNK_HEADER: &str = "diff --git a/src/lib.rs b/src/lib.rs
+index 1111111..2222222 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+";
+
+const FIELD_HUNK: &str = "@@ -5,7 +5,7 @@ impl Version {
+     pub const fn new(major: u64, minor: u64, patch: u64) -> Self {
+         Version {
+             major,
+-            minor,
++            minor: patch,
+             patch,
+         }
+     }
+";
+
+fn fmt_hunk(old: &str, new: &str) -> String {
+    format!(
+        "@@ -13,5 +13,5 @@ impl Version {{
+ impl fmt::Display for Version {{
+     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {{
+-        {old}
++        {new}
+     }}
+ }}
+"
+    )
+}
+
+/// The field edit plus a second hunk, in one diff of `src/lib.rs`.
+fn two_hunks(second: &str) -> String {
+    format!("{FIELD_HUNK_HEADER}{FIELD_HUNK}{second}")
+}
+
+/// The tree after a diff that edits the field line and, in `second_hunk`, the
+/// formatter (`display` is the formatter's new text), asserting `expected`.
+fn changed_display_finding(
+    display: &str,
+    second_hunk: &str,
+    expected: &str,
+) -> Result<Finding, String> {
+    TempRepo::create_diff(
+        &lib(display),
+        &test_file(&format!(
+            "assert_eq!(Version::new(1, 2, 3).to_string(), \"{expected}\");"
+        )),
+        &two_hunks(second_hunk),
+    )?
+    .field()
+}
+
+const OLD_WRITE: &str = "write!(f, \"{}.{}.{}\", self.major, self.minor, self.patch)";
+
+/// The diff changes the field and the formatter. The old rendering is not the
+/// current formatter over the old constructor, so each expected string that
+/// the current-tree reading would call a "before" or "after" match is no
+/// evidence the tests discriminate the field edit.
+#[test]
+fn display_credit_refuses_when_the_diff_also_changes_the_template() -> Result<(), String> {
+    let display = READS_MINOR.replace("{}.{}.{}", "{}.{}-{}");
+    let finding = changed_display_finding(
+        &display,
+        &fmt_hunk(
+            OLD_WRITE,
+            "write!(f, \"{}.{}-{}\", self.major, self.minor, self.patch)",
+        ),
+        "1.2-3",
+    )?;
+    assert_gap_survives(&finding, "template changed");
+    Ok(())
+}
+
+#[test]
+fn display_credit_refuses_when_the_diff_also_reorders_the_arguments() -> Result<(), String> {
+    let display = READS_MINOR.replace(
+        "self.major, self.minor, self.patch",
+        "self.major, self.patch, self.minor",
+    );
+    let finding = changed_display_finding(
+        &display,
+        &fmt_hunk(
+            OLD_WRITE,
+            "write!(f, \"{}.{}.{}\", self.major, self.patch, self.minor)",
+        ),
+        "1.3.2",
+    )?;
+    assert_gap_survives(&finding, "arguments reordered");
+    Ok(())
+}
+
+#[test]
+fn display_credit_refuses_when_the_diff_also_changes_what_the_formatter_prints()
+-> Result<(), String> {
+    let finding = changed_display_finding(
+        READS_MINOR,
+        &fmt_hunk(
+            "write!(f, \"{}.{}\", self.major, self.patch)",
+            OLD_WRITE,
+        ),
+        "1.2.3",
+    )?;
+    assert_gap_survives(&finding, "printed fields changed");
+    Ok(())
+}
+
+/// The diff also changes the printed field's declared type. The renderings
+/// agree for these literals, so this control holds with or without the guard;
+/// it pins that the struct file is read as changed, not the flip itself.
+#[test]
+fn display_credit_refuses_when_the_diff_also_changes_the_struct_definition() -> Result<(), String> {
+    let lib = lib(READS_MINOR).replace("pub minor: u64", "pub minor: u32");
+    let struct_hunk = "@@ -3,1 +3,1 @@
+-pub struct Version { pub major: u64, pub minor: u64, pub patch: u64 }
++pub struct Version { pub major: u64, pub minor: u32, pub patch: u64 }
+";
+    let diff = format!("{FIELD_HUNK_HEADER}{struct_hunk}{FIELD_HUNK}");
+    let finding = TempRepo::create_diff(&lib, &test_file(ISSUE_DISPLAY), &diff)?.field()?;
+    assert_gap_survives(&finding, "struct field type changed");
+    Ok(())
+}
+
+/// Positive control for the guard: a diff that changes only the field line
+/// of the file holding the type and its `Display` still reads exposed.
+#[test]
+fn display_credit_survives_a_diff_that_changes_only_the_field_line() -> Result<(), String> {
+    let finding = TempRepo::create_diff(
+        &lib(READS_MINOR),
+        &test_file(ISSUE_DISPLAY),
+        DIFF,
+    )?
+    .field()?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}

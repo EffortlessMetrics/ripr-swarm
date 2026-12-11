@@ -11,7 +11,9 @@
 //! pin credits only an expected string equal to exactly one of the two
 //! renderings, the convention of `ClosedChange::pin_discriminates`. Whether a
 //! test calls the constructor and whether the diff changes only the one line
-//! are the pin's other gates.
+//! are the pin's other gates, as is [`DisplayPin::sources_unchanged`]: the
+//! diff must change no other line of the files holding the `Display` impl or
+//! the type definition, or the "before" rendering would read the new template.
 //!
 //! Anything else fails closed: a second `fmt`, a conditional or delegated
 //! body, a field read through an expression or a method, a width, precision,
@@ -20,13 +22,17 @@
 //! hand-written `Debug` (a `{:?}` rendering is not read here).
 
 use super::super::owner_value::ClosedChange;
+use super::declares_type;
+use crate::analysis::classify::ChangedLineCounts;
+use crate::analysis::extract::mask::mask_comments_and_strings;
+use std::path::{Path, PathBuf};
 use super::helper_arguments::string_contents;
 use super::{
     FunctionContainer, FunctionSummary, INTEGER_TYPES, RustIndex, declaring_file_rebinds,
     indexed_item_nesting, parse_clean_source_file, workspace_declares_trait,
 };
 use crate::analysis::classify::related_tests::{
-    display_dispatch_is_unambiguous, impl_self_type_name, impl_trait_name,
+    display_dispatch_is_unambiguous, normalize_path, impl_self_type_name, impl_trait_name,
 };
 use ra_ap_syntax::{
     AstNode,
@@ -40,9 +46,37 @@ use ra_ap_syntax::{
 pub(super) struct DisplayPin {
     template: String,
     values: Vec<ClosedChange>,
+    /// The files holding what the rendering reads besides the constructor:
+    /// the `Display` impl and the type's definition.
+    sources: Vec<PathBuf>,
 }
 
 impl DisplayPin {
+    /// Whether the diff leaves the `Display` impl and the type definition as
+    /// they were: in each file holding either, the diff changes no line but
+    /// the constructor's one (`owner_file`, whose sole replaced line is one
+    /// added and one removed line), so the old rendering is read from the
+    /// same template, argument order and field types as the new one. Over-
+    /// refuses on any other change to those files; `None` counts (not
+    /// computed) refuse.
+    pub(super) fn sources_unchanged(
+        &self,
+        owner_file: &Path,
+        counts: Option<&ChangedLineCounts>,
+    ) -> bool {
+        let Some(counts) = counts else {
+            return false;
+        };
+        self.sources.iter().all(|file| {
+            let expected = if normalize_path(file) == normalize_path(owner_file) {
+                (1, 1)
+            } else {
+                (0, 0)
+            };
+            counts.counts(file) == expected
+        })
+    }
+
     /// Whether `expected` (a string literal) equals exactly one of the two
     /// renderings of the built value `call` (the lowered `name(1, 2, 3)`)
     /// and the renderings differ: the assertion passes on one version of the
@@ -138,7 +172,19 @@ pub(super) fn display_pin(
             }
         })
         .collect::<Option<Vec<_>>>()?;
-    Some(DisplayPin { template, values })
+    let mut sources = vec![fmt.file.clone()];
+    for (path, facts) in index.files().iter() {
+        if facts.source.contains(type_name)
+            && declares_type(&mask_comments_and_strings(&facts.source), type_name)
+        {
+            sources.push(path.clone());
+        }
+    }
+    Some(DisplayPin {
+        template,
+        values,
+        sources,
+    })
 }
 
 /// The impl is `impl Display for T` or `impl fmt::Display for T` of the

@@ -7,6 +7,16 @@ tests = [
   "crates/ripr/tests/display_field_pin.rs::display_credit_refuses_formatters_that_do_not_print_the_field_by_value",
   "crates/ripr/tests/display_field_pin.rs::display_credit_refuses_weak_or_unrelated_test_shapes",
   "crates/ripr/tests/display_field_pin.rs::display_credit_refuses_a_second_display_impl_of_the_type",
+  "crates/ripr/tests/display_field_pin.rs::display_credit_requires_the_expected_string_to_equal_one_rendering",
+  "crates/ripr/tests/display_field_pin.rs::display_credit_renders_escaped_braces_and_refuses_a_template_without_the_field",
+  "crates/ripr/tests/display_field_pin.rs::display_credit_refuses_a_printed_field_the_closed_reader_cannot_evaluate",
+  "crates/ripr/tests/display_field_pin.rs::display_credit_refuses_an_expected_panic_test",
+  "crates/ripr/tests/display_field_pin.rs::display_credit_refuses_when_the_diff_changes_another_line_of_the_constructor",
+  "crates/ripr/tests/display_field_pin.rs::display_credit_refuses_when_the_diff_also_changes_the_template",
+  "crates/ripr/tests/display_field_pin.rs::display_credit_refuses_when_the_diff_also_reorders_the_arguments",
+  "crates/ripr/tests/display_field_pin.rs::display_credit_refuses_when_the_diff_also_changes_what_the_formatter_prints",
+  "crates/ripr/tests/display_field_pin.rs::display_credit_refuses_when_the_diff_also_changes_the_struct_definition",
+  "crates/ripr/tests/display_field_pin.rs::display_credit_survives_a_diff_that_changes_only_the_field_line",
 ]
 code = [
   "crates/ripr/src/analysis/classify/owner_pin/display_field.rs",
