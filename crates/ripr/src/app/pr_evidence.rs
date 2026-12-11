@@ -36,6 +36,7 @@ pub(crate) struct PrEvidenceOptions {
     pub(crate) base_explicit: bool,
     pub(crate) head: String,
     pub(crate) check: bool,
+    pub(crate) canonical_delta: bool,
 }
 
 impl Default for PrEvidenceOptions {
@@ -46,6 +47,7 @@ impl Default for PrEvidenceOptions {
             base_explicit: false,
             head: DEFAULT_HEAD.to_string(),
             check: false,
+            canonical_delta: false,
         }
     }
 }
@@ -61,7 +63,17 @@ impl Default for PrEvidenceOptions {
 /// consumers see a contract-valid, actionable artifact rather than a gap.
 /// Run `ripr pr-evidence` for parsed options. Argv parsing and `--help` live in
 /// the CLI adapter (`cli::commands::pr_evidence`).
-pub(crate) fn execute_pr_evidence(mut options: PrEvidenceOptions) -> Result<(), String> {
+pub(crate) fn execute_pr_evidence(
+    mut options: PrEvidenceOptions,
+    pilot: impl Fn(&Path, &Path) -> Result<(), String>,
+) -> Result<(), String> {
+    if options.canonical_delta
+        && let Some(name) = crate::git::inherited_repository_selector()
+    {
+        return Err(format!(
+            "canonical delta needs the Git history of each selected workspace; unset {name} and rerun `ripr pr-evidence --canonical-delta` from the affected workspace"
+        ));
+    }
     let repo = invocation_repo_root()?;
     ensure_root_inside_invocation_repo(&repo, &options.root)?;
     if !options.base_explicit {
@@ -78,6 +90,9 @@ pub(crate) fn execute_pr_evidence(mut options: PrEvidenceOptions) -> Result<(), 
                     )
                 })?;
     }
+    if options.canonical_delta {
+        return write_workspace_delta(&repo, options, pilot);
+    }
     if options.check {
         check_pr_evidence(&repo, &options)
     } else {
@@ -90,7 +105,7 @@ pub(crate) fn execute_pr_evidence(mut options: PrEvidenceOptions) -> Result<(), 
 pub(crate) const PR_EVIDENCE_HELP: &str = "\
 Write the diff-scoped PR evidence packet for one base and head.
 
-Usage: ripr pr-evidence [--base <rev>] [--head <rev>] [--root <path>] [--check]
+Usage: ripr pr-evidence [--base <rev>] [--head <rev>] [--root <path>] [--check | --canonical-delta]
 
 Options:
   --base <rev>   PR base revision. When omitted, resolved like `ripr check`:
@@ -99,6 +114,8 @@ Options:
   --root <path>  Workspace to analyze, inside the repository of the current
                  directory (Git history and outputs stay there). Defaults to
                  the current directory.
+  --canonical-delta  Compare committed base and head snapshots and write only
+                 target/ripr/pr/canonical-delta.json under the selected workspace.
   --check        Verify the existing PR evidence packet is contract-valid.
 
 Outputs:
@@ -109,6 +126,65 @@ Outputs:
 This packet is diff-scoped and advisory. It does not post review
 comments, edit source, or change gate semantics.
 ";
+
+/// Pin both revisions before enumerating changed paths or snapshotting either side.
+fn write_workspace_delta(
+    repo: &Path,
+    mut options: PrEvidenceOptions,
+    pilot: impl Fn(&Path, &Path) -> Result<(), String>,
+) -> Result<(), String> {
+    use super::causal_projection::DEFAULT_CANONICAL_DELTA;
+    use super::pr_causal_delta::{compare_snapshots, parse_snapshot, record_resolved_commits};
+
+    let root = command_root_path(repo, &options.root);
+    let path = root.join(DEFAULT_CANONICAL_DELTA);
+    crate::atomic_file::ensure_path_within_root(&root, &path, "canonical delta")?;
+    options.base = verify_revision(repo, "--base", &options.base)?;
+    options.head = verify_revision(repo, "--head", &options.head)?;
+    let prefix = run_git_output_bytes(&root, &["rev-parse", "--show-prefix"])?;
+    let prefix = std::str::from_utf8(&prefix).map_err(|err| format!("decode Git prefix: {err}"))?;
+    let prefix = prefix.strip_suffix('\n').unwrap_or(prefix);
+    // Git tree paths are repository-relative. In particular ls-tree launched
+    // inside a member would apply that prefix again to the already scoped tree.
+    let git_root = crate::git::discovered_work_tree_toplevel(&root, PR_EVIDENCE_GIT_DEADLINE)
+        .ok_or_else(|| format!("cannot locate the Git work tree for {}; run the command from the affected workspace", root.display()))?;
+    let paths = changed_files(&git_root, &options)?
+        .into_iter()
+        .filter_map(|path| path.strip_prefix(prefix).map(str::to_owned))
+        .collect();
+    let snapshot = |revision: &str, label: &str| {
+        let tree = format!("{revision}:{}", prefix.trim_end_matches('/'));
+        let oid = run_git_output_bytes(&git_root, &["rev-parse", "--verify", &tree])?;
+        let tree_oid = std::str::from_utf8(&oid)
+            .map_err(|err| format!("decode tree ID: {err}"))?
+            .trim();
+        let tree_oid = crate::domain::GitObjectId::parse(tree_oid)
+            .map_err(|err| format!("resolve {label} tree: {err}"))?;
+        let (tree, _cleanup) = crate::analysis::git_candidate_execution::materialize(
+            &git_root,
+            tree_oid.as_str(),
+            Some(PR_EVIDENCE_GIT_DEADLINE),
+        )
+        .map_err(|err| format!("materialize {label} revision {revision}: {err}"))?;
+        let output = tree.with_file_name("pilot-output");
+        pilot(&tree, &output).map_err(|err| format!("{label} snapshot failed: {err}; address the reported error and rerun `ripr pr-evidence --canonical-delta`"))?;
+        let text = fs::read_to_string(output.join("repo-exposure.json"))
+            .map_err(|err| format!("read {label} snapshot: {err}"))?;
+        parse_snapshot(&text, label)
+    };
+    let base = snapshot(&options.base, "base")?;
+    let head = snapshot(&options.head, "head")?;
+    let mut delta = compare_snapshots(&options.base, &options.head, &base, &head, &paths);
+    // Both revisions were verified as commits above; consumers bind to them.
+    record_resolved_commits(
+        &mut delta,
+        Some(options.base.clone()),
+        Some(options.head.clone()),
+    );
+    write_parented_file(&path, DEFAULT_CANONICAL_DELTA, format!("{delta:#}\n"))?;
+    println!("Wrote {}", path.display());
+    Ok(())
+}
 
 fn write_pr_evidence(repo: &Path, options: &PrEvidenceOptions) -> Result<(), String> {
     write_pr_evidence_with_runner(repo, options, run_ripr_check)
@@ -289,11 +365,11 @@ fn check_pr_evidence(repo: &Path, options: &PrEvidenceOptions) -> Result<(), Str
 /// print the Debug-formatted git argv or empty stdout/stderr blocks; the one
 /// useful line of git's own stderr is kept so a non-repository or a broken
 /// object store is still visible.
-fn verify_revision(repo: &Path, flag: &str, rev: &str) -> Result<(), String> {
+fn verify_revision(repo: &Path, flag: &str, rev: &str) -> Result<String, String> {
     let commit = format!("{rev}^{{commit}}");
     let output = crate::git::run_git_output_with_deadline(
         repo,
-        &["rev-parse", "--verify", commit.as_str()],
+        &["rev-parse", "--verify", "--end-of-options", commit.as_str()],
         Some(PR_EVIDENCE_GIT_DEADLINE),
     )
     .map_err(|err| {
@@ -303,7 +379,7 @@ fn verify_revision(repo: &Path, flag: &str, rev: &str) -> Result<(), String> {
         )
     })?;
     if output.status.success() {
-        return Ok(());
+        return Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned());
     }
     let stderr = String::from_utf8_lossy(&output.stderr);
     if stderr.contains("not a git repository") {

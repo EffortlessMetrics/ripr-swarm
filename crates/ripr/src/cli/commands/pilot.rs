@@ -106,7 +106,41 @@ pub(in crate::cli) fn pilot(args: &[String]) -> Result<(), String> {
         return Ok(());
     }
 
-    let mut options = parse_pilot_options(args)?;
+    run_pilot(parse_pilot_options(args)?, PilotOutput::Packet)
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum PilotOutput {
+    Packet,
+    Snapshot,
+}
+
+/// A canonical comparison consumes the exposure snapshot only. Keep temporary
+/// packet paths and next commands out of the user's terminal.
+pub(super) fn write_canonical_snapshot(root: &Path, out: &Path) -> Result<(), String> {
+    let options = PilotOptions {
+        root: root.to_owned(),
+        root_explicit: true,
+        // The snapshot is repo-wide exposure at a pinned commit; no
+        // `--base` keeps pilot's default-branch detection (#17423).
+        base: None,
+        out_dir: out.to_owned(),
+        out_explicit: true,
+        mode: Mode::Ready,
+        explicit: CheckInputExplicit {
+            mode: true,
+            ..Default::default()
+        },
+        max_seams: 2000,
+        timeout_ms: 120_000,
+        timeout_explicit: true,
+        quiet: true,
+        format: PilotStdoutFormat::Human,
+    };
+    run_pilot(options, PilotOutput::Snapshot)
+}
+
+fn run_pilot(mut options: PilotOptions, output: PilotOutput) -> Result<(), String> {
     // #8767: same implicit root `ripr check` uses; `--root .` opts out. The
     // default packet directory follows the resolved root.
     super::check::resolve_implicit_command_root(&mut options.root, options.root_explicit)?;
@@ -269,6 +303,11 @@ pub(in crate::cli) fn pilot(args: &[String]) -> Result<(), String> {
     let PilotAnalysisResult::Complete((report, current_change, rescope_check, stage_times)) =
         analysis_result
     else {
+        if output == PilotOutput::Snapshot {
+            return Err(format!(
+                "canonical snapshot analysis timed out after {spent_timeout_ms} ms"
+            ));
+        }
         // #7425: a timeout overwrites only the two summaries. Remove leftover
         // repo-exposure and seam-packet files from an earlier complete run so
         // the packet directory does not present them as this run's outputs.
@@ -500,8 +539,13 @@ pub(in crate::cli) fn pilot(args: &[String]) -> Result<(), String> {
         (None, Some(inventory), _) => Some(RepoExposureLimit::Inventory(inventory)),
         _ => None,
     };
-    let (causal_projection, causal_projection_warning) =
-        crate::app::causal_projection::CausalDeltaArtifact::load_optional(&input.root);
+    let (causal_projection, causal_projection_warning) = match output {
+        PilotOutput::Packet => crate::app::causal_projection::CausalDeltaArtifact::load_optional(
+            &input.root,
+            crate::app::causal_projection::CausalDeltaSubject::checkout_head(&input.root).as_ref(),
+        ),
+        PilotOutput::Snapshot => (None, None),
+    };
     if let Some(warning) = causal_projection_warning {
         eprintln!("{}", terminal_safe(format!("ripr pilot: {warning}")));
     }
@@ -577,6 +621,9 @@ pub(in crate::cli) fn pilot(args: &[String]) -> Result<(), String> {
         repo_exposure_byte_bound.as_ref(),
         &inventory_evidence_limitations,
     )?;
+    if output == PilotOutput::Snapshot {
+        return Ok(());
+    }
     write_pilot_file(
         &artifacts.repo_exposure_md,
         output::repo_exposure::render_repo_exposure_md_with_limit(

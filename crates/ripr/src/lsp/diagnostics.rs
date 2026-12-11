@@ -19,7 +19,10 @@ use crate::analysis::inventory_classified_seams_at_with_config;
 use crate::analysis::language_outcome::LanguageCompletenessView;
 use crate::analysis::seams::SeamGripClass;
 use crate::analysis_outcome::AnalysisOutcome;
-use crate::app::causal_projection::{CausalDeltaArtifact, insert_canonical_delta_fields};
+use crate::app::causal_projection::{
+    CANONICAL_DELTA_RECOVERY, CanonicalDeltaLoad, CausalDeltaArtifact,
+    insert_canonical_delta_fields,
+};
 use crate::app::check_workspace_worktree_with_sources_open_rust_paths_and_progress;
 use crate::config::{ConfigSeverity, LspDiagnosticProfile, SeverityConfig};
 use crate::core_error::{CheckFailureKind, CoreError};
@@ -1820,20 +1823,39 @@ pub(super) fn workspace_diagnostics_with_config_and_open_rust_paths_and_progress
     );
     component_outcomes.push(cache_component_outcome(&gap_artifact_report.rejections));
 
-    let (causal_projection, causal_projection_warning) = CausalDeltaArtifact::load_optional(&root);
-    if let Some(warning) = causal_projection_warning {
-        component_outcomes.push(ComponentOutcome::failed(
-            AnalysisComponent::CausalProjection,
-            "causal_projection_unusable",
-            warning,
-            true,
-            "run ripr check to regenerate the causal delta artifact",
-        ));
-    } else if causal_projection.is_some() {
-        component_outcomes.push(ComponentOutcome::complete(
-            AnalysisComponent::CausalProjection,
-        ));
-    }
+    // #18061: the canonical delta applies only to the commit it compared. A
+    // file left from another branch or an older head is disclosed as stale,
+    // not projected onto the current checkout.
+    let causal_subject = crate::app::causal_projection::CausalDeltaSubject::checkout_head(&root);
+    let causal_projection = match CausalDeltaArtifact::read(&root, causal_subject.as_ref()) {
+        Ok(CanonicalDeltaLoad::Loaded(projection)) => {
+            component_outcomes.push(ComponentOutcome::complete(
+                AnalysisComponent::CausalProjection,
+            ));
+            Some(projection)
+        }
+        Ok(CanonicalDeltaLoad::Absent) => None,
+        Ok(CanonicalDeltaLoad::NotApplicable(reason)) => {
+            component_outcomes.push(ComponentOutcome::failed(
+                AnalysisComponent::CausalProjection,
+                "causal_projection_stale",
+                reason,
+                true,
+                CANONICAL_DELTA_RECOVERY,
+            ));
+            None
+        }
+        Err(error) => {
+            component_outcomes.push(ComponentOutcome::failed(
+                AnalysisComponent::CausalProjection,
+                "causal_projection_unusable",
+                format!("causal comparison artifact omitted from projection: {error}"),
+                true,
+                CANONICAL_DELTA_RECOVERY,
+            ));
+            None
+        }
+    };
 
     // Read, validate, and parse the gap decision ledger once per refresh so
     // the typed component outcome and the diagnostic projection share one

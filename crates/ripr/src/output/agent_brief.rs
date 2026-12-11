@@ -105,7 +105,10 @@ fn agent_brief_value(
     selection: &AgentBriefSelection<'_>,
     encoding: WorkingSetEncoding,
 ) -> Value {
-    let (causal_projection, causal_projection_warning) = CausalDeltaArtifact::load_optional(root);
+    let (causal_projection, causal_projection_warning) = CausalDeltaArtifact::load_optional(
+        root,
+        crate::app::causal_projection::CausalDeltaSubject::checkout_head(root).as_ref(),
+    );
     let mut warnings = selection.warnings.clone();
     if let Some(warning) = causal_projection_warning {
         warnings.push(warning);

@@ -2453,3 +2453,43 @@ fn fixture_path(repo_root: &Path, path: &Path) -> String {
         Err(_) => path.to_string_lossy().replace('\\', "/"),
     }
 }
+
+/// #18061: `baseline diff` binds the canonical delta to the producer subject
+/// its gate decision recorded, and falls back to the checkout's HEAD (no base
+/// claim) when the decision has none or does not parse.
+#[test]
+fn baseline_causal_subject_reads_the_gate_decision_producer_subject() {
+    use crate::app::causal_projection::CausalDeltaSubject;
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let decision = serde_json::json!({
+        "subject": {"inputs": {"pr_guidance": {"producer_subject": {
+            "base_sha": "1111111111111111111111111111111111111111",
+            "head_sha": "2222222222222222222222222222222222222222"
+        }}}}
+    })
+    .to_string();
+    assert_eq!(
+        super::baseline_causal_subject(root, Ok(&decision)),
+        Some(CausalDeltaSubject::new(
+            "2222222222222222222222222222222222222222",
+            Some("1111111111111111111111111111111111111111".to_string()),
+        ))
+    );
+    let fallback = CausalDeltaSubject::checkout_head(root);
+    // Non-vacuous: the fallback is this checkout's real HEAD with no base
+    // claim, so the equalities below cannot pass as `None == None`.
+    let head = crate::git::run_git(root, &["rev-parse", "HEAD"])
+        .map(|out| out.trim().to_string())
+        .unwrap_or_default();
+    assert_eq!(fallback, Some(CausalDeltaSubject::new(head, None)));
+    let no_subject = serde_json::json!({"subject": {"inputs": {}}}).to_string();
+    assert_eq!(
+        super::baseline_causal_subject(root, Ok(&no_subject)),
+        fallback
+    );
+    let unreadable = "read failed".to_string();
+    assert_eq!(
+        super::baseline_causal_subject(root, Err(&unreadable)),
+        fallback
+    );
+}

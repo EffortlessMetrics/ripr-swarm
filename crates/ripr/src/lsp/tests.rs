@@ -33405,7 +33405,14 @@ fn framed_lsp_component_degradation_is_typed_logged_and_recovers() -> Result<(),
             return Err(format!("unexpected causal_projection outcome: {causal}"));
         }
         let recovery = causal["recovery"].as_str().unwrap_or("");
-        if !recovery.contains("ripr check") {
+        let detail = causal["message"].as_str().unwrap_or("");
+        if !detail.contains("`ripr pr-evidence --canonical-delta`")
+            || !recovery.contains("`ripr pr-evidence --canonical-delta`")
+            || !recovery.contains(
+                "remove `target/ripr/pr/canonical-delta.json` to omit the causal projection",
+            )
+            || recovery.contains("ripr check")
+        {
             return Err(format!(
                 "the degraded outcome must name a concrete recovery route: {causal}"
             ));
@@ -33505,12 +33512,74 @@ fn framed_lsp_component_degradation_is_typed_logged_and_recovers() -> Result<(),
             ));
         }
 
+        // Refresh 5 (stale, #18061): a well-formed delta recorded for another
+        // head is not projected; it is disclosed as a stale component.
+        // Refresh 6 (control): the same file recorded for this checkout's
+        // HEAD loads, so the refusal is bound to identity, not to the file.
+        let head = crate::git::run_git(&root, &["rev-parse", "HEAD"])
+            .map_err(|err| format!("git rev-parse HEAD: {err}"))?;
+        if head.len() < 40 {
+            return Err(format!(
+                "fixture checkout must have a HEAD commit: {head:?}"
+            ));
+        }
+        let causal_outcome = |messages: &[serde_json::Value]| -> Result<serde_json::Value, String> {
+            let status = analysis_status_params(messages)
+                .last()
+                .cloned()
+                .ok_or_else(|| "refresh published no analysis status".to_string())?;
+            status["components"]
+                .as_array()
+                .and_then(|components| {
+                    components
+                        .iter()
+                        .find(|outcome| outcome["component"].as_str() == Some("causal_projection"))
+                        .cloned()
+                })
+                .ok_or_else(|| format!("components must include causal_projection: {status}"))
+        };
+        let delta_for = |recorded_head: &str| {
+            serde_json::json!({
+                "schema_version": "0.1",
+                "base": {"revision": "HEAD", "commit": recorded_head},
+                "head": {"revision": "HEAD", "commit": recorded_head},
+                "coverage": {"base_items": 0, "head_items": 0, "matched_items": 0,
+                             "ambiguous_items": 0, "unknown_items": 0, "complete": true},
+                "deltas": []
+            })
+            .to_string()
+        };
+        let other_head = "0000000000000000000000000000000000000000";
+        std::fs::write(&delta_path, delta_for(other_head))
+            .map_err(|err| format!("write stale delta failed: {err}"))?;
+        let stale = run_wire_refresh_collecting(&mut client_read, &mut client_write, 6).await?;
+        let stale_outcome = causal_outcome(&stale)?;
+        let stale_message = stale_outcome["message"].as_str().unwrap_or("");
+        if stale_outcome["state"].as_str() != Some("failed")
+            || stale_outcome["kind"].as_str() != Some("causal_projection_stale")
+            || !stale_message.contains(other_head)
+            || !stale_message.contains(&head)
+        {
+            return Err(format!(
+                "a stale delta must be disclosed as stale: {stale_outcome}"
+            ));
+        }
+        std::fs::write(&delta_path, delta_for(&head))
+            .map_err(|err| format!("write current delta failed: {err}"))?;
+        let current = run_wire_refresh_collecting(&mut client_read, &mut client_write, 7).await?;
+        let current_outcome = causal_outcome(&current)?;
+        if current_outcome["state"].as_str() != Some("complete") {
+            return Err(format!(
+                "a delta recorded for this HEAD must load: {current_outcome}"
+            ));
+        }
+
         write_lsp_message(
             &mut client_write,
-            serde_json::json!({"jsonrpc": "2.0", "id": 6, "method": "shutdown", "params": null}),
+            serde_json::json!({"jsonrpc": "2.0", "id": 8, "method": "shutdown", "params": null}),
         )
         .await?;
-        let shutdown = read_lsp_response(&mut client_read, 6).await?;
+        let shutdown = read_lsp_response(&mut client_read, 8).await?;
         if shutdown.get("error").is_some() {
             return Err(format!("shutdown failed: {shutdown}"));
         }

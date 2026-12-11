@@ -12731,11 +12731,12 @@ Field contract:
   parsed; only the warn-only inputs that no reader parses (`repo_exposure`,
   `sarif_policy`, `agent_verify`, `agent_receipt`) hash a fresh read taken
   at subject-build time. The auto-loaded causal artifacts are outside
-  this block: they are workspace-durable files that self-identify (the
-  canonical-delta artifact carries its own identity fields), not invocation
-  inputs. `labels_sha256` appears when `--labels` strings were supplied on
-  the command line (SHA-256 over the label strings joined with NUL
-  separators); labels supplied through `--labels-json` hash as that file's
+  this block: they are workspace-durable files, not invocation inputs. The
+  canonical delta records the base and head commits it compared, and the
+  gate applies it only when they match this run (#18061); a mismatched file
+  is ignored with a warning. `labels_sha256` appears when `--labels`
+  strings were supplied on the command line (SHA-256 over the label
+  strings joined with NUL separators); labels supplied through `--labels-json` hash as that file's
   entry instead. The `pr_guidance` entry additionally carries
   `producer_subject` only when its document recorded a `run_receipt` with
   resolved, non-empty `base_sha` and `head_sha`; a receipt missing either is
@@ -22224,8 +22225,10 @@ before adopting any proposal.
 
 ## Canonical PR Delta Artifact
 
-`cargo xtask ripr-pr` writes `target/ripr/pr/canonical-delta.json` after it
-materializes one canonical repo-exposure snapshot for each requested revision.
+In the affected workspace, `ripr pr-evidence --canonical-delta` writes
+`target/ripr/pr/canonical-delta.json` from the committed base and head.
+`cargo xtask ripr-pr` writes the same format in the ripr source repository.
+Both compare one canonical repo-exposure snapshot per requested revision.
 The artifact is producer-owned and versioned independently from the check and
 repo-exposure schemas.
 
@@ -22234,8 +22237,8 @@ The top-level contract is:
 ```json
 {
   "schema_version": "0.1",
-  "base": {"revision": "<rev>", "status": "complete", "available": true},
-  "head": {"revision": "<rev>", "status": "complete", "available": true},
+  "base": {"revision": "<rev>", "commit": "<40-hex>", "status": "complete", "available": true},
+  "head": {"revision": "<rev>", "commit": "<40-hex>", "status": "complete", "available": true},
   "coverage": {
     "base_items": 1,
     "head_items": 1,
@@ -22250,6 +22253,28 @@ The top-level contract is:
   "deltas": []
 }
 ```
+
+`base.commit` and `head.commit` are the commits the comparison resolved
+(`<rev>^{commit}`), recorded next to the spelled revisions by both writers,
+`ripr pr-evidence --canonical-delta` and `cargo xtask ripr-pr` (#18061). The file
+outlives the run that wrote it, so every consumer applies it only to the run it
+describes: the gate (`ripr gate check`/`evaluate`) requires both commits to
+match the PR guidance `run_receipt.base_sha` and `head_sha` when that receipt
+is present, `ripr baseline diff` requires them to match the
+`subject.inputs.pr_guidance.producer_subject` its gate decision recorded, and
+`ripr review-comments` requires
+both to match its own resolved `--base` and `--head`. Consumers with no base of
+their own (the gate without a receipt, `baseline diff` without a recorded
+producer subject, the LSP, `ripr agent brief`/`packet`,
+agent seam packets and `ripr pilot`) require `head.commit` to match the
+checkout's `HEAD`. An artifact that records no commit, records other commits,
+or meets a run whose own commit cannot be resolved is ignored with a warning
+naming both identities, and attribution falls back to what it is with no
+artifact; a leftover delta can never relax a gate blocker. The LSP reports an
+ignored artifact as the `causal_projection` component with kind
+`causal_projection_stale`. The head check compares commits only: uncommitted
+edits on top of the recorded head are not detected, and a head-only consumer
+does not detect a delta computed for the same head against another base.
 
 Each `deltas[]` entry is the serialized `CanonicalDelta` from
 `ripr::domain`, with base/head locations, seam ids, and a `match_kind` of

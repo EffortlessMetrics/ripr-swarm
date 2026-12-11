@@ -103,7 +103,7 @@ pub(crate) fn render_review_comments_json_with_scope(
     analysis_outcome: Option<&AnalysisOutcome>,
 ) -> Result<String, String> {
     let (causal_projection, causal_projection_warning) =
-        load_causal_projection_for_review(context.root);
+        load_causal_projection_for_review(context.root, context.base, context.head);
     let mut comments = Vec::new();
     let mut summary_only = Vec::new();
     let mut suppressed = Vec::new();
@@ -336,7 +336,8 @@ pub(crate) fn render_gap_record_review_comments_json(
     gap_ledger_path: &str,
     records: &[GapRecord],
 ) -> Result<String, String> {
-    let (causal_projection, causal_projection_warning) = load_causal_projection_for_review(root);
+    let (causal_projection, causal_projection_warning) =
+        load_causal_projection_for_review(root, base, head);
     let mut comments = Vec::new();
     let mut summary_only = Vec::new();
     let mut suppressed = Vec::new();
@@ -435,8 +436,15 @@ pub(crate) fn render_gap_record_review_comments_json(
     super::json::render_pretty(&value, "gap-ledger review comments")
 }
 
-fn load_causal_projection_for_review(root: &Path) -> (Option<CausalDeltaArtifact>, Option<String>) {
-    CausalDeltaArtifact::load_optional(root)
+/// Bind the workspace canonical delta to this run's base and head, resolved
+/// the way the run receipt resolves them (#18061).
+fn load_causal_projection_for_review(
+    root: &Path,
+    base: &str,
+    head: &str,
+) -> (Option<CausalDeltaArtifact>, Option<String>) {
+    let subject = crate::app::causal_projection::CausalDeltaSubject::resolve(root, base, head);
+    CausalDeltaArtifact::load_optional(root, subject.as_ref())
 }
 
 #[cfg(test)]

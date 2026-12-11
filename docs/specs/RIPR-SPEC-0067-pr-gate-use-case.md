@@ -465,6 +465,10 @@ closed `delta_attribution` values. Only `introduced_by_change`,
 `baseline_existing`, and `comparison_unknown` remain visible context and do not
 block by themselves. Incomplete, ambiguous, or unknown comparison coverage is
 disclosed and fails closed; it is never treated as a complete causal comparison.
+The artifact applies only when its recorded `base.commit` and `head.commit`
+match the run's PR guidance receipt (or, with no receipt, when `head.commit`
+matches the checkout's `HEAD`). Any other artifact is ignored with a warning,
+so a stale workspace file cannot downgrade a blocking new gap (#18061).
 
 ### Resolved and regressed evidence
 
