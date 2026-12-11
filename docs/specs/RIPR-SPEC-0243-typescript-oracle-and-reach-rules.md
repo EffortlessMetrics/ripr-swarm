@@ -1568,6 +1568,18 @@ class under the property name, not its inner id, and its `#private` methods
 (like those of `module.exports = class`) are owners whose changed lines reach
 owner lookup, as for a declared class.
 
+Amended 2026-12-11 (#18258): a named export slot can bind a declared class
+other than the one of the same name (`class Cart {} class Other {}` followed by
+`exports.Cart = Other;` or `module.exports = { Cart: Other };`). A test that
+imports `Cart` then constructs `Other`, so its calls relate to `Other`'s
+methods, not to those of the class declared as `Cart`. The redirect holds only
+for a closed module body (inert class and function declarations, then one plain
+export write) and when `Other` has no constructor or one that only stores its
+parameters or literals on `this` under keys no method shares; a constructor
+that could return another object or rewrite the prototype gets no redirect. A
+mocked or replaced import, or a module whose exports are ambiguous, gets none
+either.
+
 **Rule 28. A class method that a field of the same key shadows relates to no
 test (#16306).** A class field is defined on each instance when it is
 constructed (a static field on the constructor when the class is evaluated),
