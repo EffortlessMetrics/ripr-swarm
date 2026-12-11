@@ -9,6 +9,9 @@
 //!
 //! The suite sources are read as text. A title built by concatenation or a
 //! template literal becomes a pattern with a wildcard for each computed part.
+//! A title with no fixed text (a bare name, a double-quoted string, a call)
+//! and any other call form (`test.only(`, `test.skip(`, `it(`, a nested or
+//! double-quoted `suite(`) is refused instead of being skipped.
 //!
 //! Limits. A value added to or removed from a loop that builds titles is not
 //! detected here: its titles match the same pattern, so that drift still
@@ -194,18 +197,40 @@ fn title_pattern(suite: &str, argument: &str) -> Result<TitlePattern, String> {
                     push(text, &mut parts, pending_wildcard);
                     pending_wildcard = false;
                 }
-                None if piece.is_empty() || piece.contains('\'') || piece.contains('`') => {
+                None if piece.is_empty()
+                    || piece.contains('\'')
+                    || piece.contains('`')
+                    || piece.contains('"') =>
+                {
                     return Err(format!("title is not readable as text: {argument}"));
                 }
                 None => pending_wildcard = true,
             }
         }
     }
+    // A title with no fixed text of its own (a bare name, or a template that
+    // is one computed part) would match every pinned title of its suite and
+    // hide an added or removed test.
+    if parts.len() == 1 && parts.first().map(String::len) == Some(suite.len() + 1) {
+        return Err(format!("title has no fixed text to compare: {argument}"));
+    }
     Ok(TitlePattern {
         parts,
         open_end: pending_wildcard,
     })
 }
+
+/// Call forms this reader does not follow. A suite that starts using one is
+/// refused, so its tests are not skipped without a word.
+const UNREAD_CALLS: [&str; 7] = [
+    "suite(",
+    "suite.",
+    "test.",
+    "it(",
+    "it.",
+    "describe(",
+    "describe.",
+];
 
 fn suite_patterns(source: &str) -> Result<Vec<TitlePattern>, String> {
     let mut suite: Option<String> = None;
@@ -225,6 +250,8 @@ fn suite_patterns(source: &str) -> Result<Vec<TitlePattern>, String> {
                 return Err(format!("test title is not readable: {line}"));
             };
             patterns.push(title_pattern(suite, argument)?);
+        } else if UNREAD_CALLS.iter().any(|form| trimmed.starts_with(form)) {
+            return Err(format!("suite or test call form is not read: {line}"));
         }
     }
     Ok(patterns)
@@ -396,6 +423,37 @@ fn computed_title_parts_become_wildcards() -> Result<(), String> {
         return Err("a title built by a call must be refused".to_string());
     };
     assert!(reason.contains("not readable as text"), "{reason}");
+    Ok(())
+}
+
+#[test]
+fn a_title_or_call_form_that_cannot_be_compared_is_refused() -> Result<(), String> {
+    // Each of these would otherwise match every pinned title of its suite, or
+    // not be read at all, and hide an added or removed test.
+    for argument in ["someTitle", "`${name}`", "\"a double-quoted title\""] {
+        let Err(reason) = title_pattern("S", argument) else {
+            return Err(format!("{argument} must be refused"));
+        };
+        assert!(
+            reason.contains("no fixed text") || reason.contains("not readable as text"),
+            "{reason}"
+        );
+    }
+    for call in [
+        "test.only('a', async () => {});",
+        "test.skip('a', async () => {});",
+        "it('a', async () => {});",
+        "    suite('nested', () => {",
+        "suite(\"double\", () => {",
+    ] {
+        let source = format!("suite('S', () => {{\n{call}\n");
+        let Err(reason) = suite_patterns(&source) else {
+            return Err(format!("{call} must be refused"));
+        };
+        assert!(reason.contains("is not read"), "{reason}");
+    }
+    let read = suite_patterns("suite('S', () => {\n    test('a', async () => {});\n")?;
+    assert_eq!(read.len(), 1);
     Ok(())
 }
 
