@@ -3394,6 +3394,12 @@ fn analyze_related_assertions(
                         owner,
                         free_owner,
                         &|operand| (return_admission.expected_operand_value)(test, operand),
+                    ) || expected_operand_rebound_from_owner(
+                        &assertion.text,
+                        &test.body,
+                        owner,
+                        free_owner,
+                        &|operand| (return_admission.expected_operand_value)(test, operand),
                     )
                 });
             // #8051: when the owner may leave before its push, a test that
@@ -4201,6 +4207,8 @@ fn called_paths(text: &str) -> Vec<(Option<String>, String)> {
 #[cfg(any(test, kani))]
 mod cap_contract;
 
+mod owner_selected_expected;
+
 #[cfg(kani)]
 mod kani_proofs;
 
@@ -4336,8 +4344,42 @@ fn expected_operand_bound_to_owner(
     };
     operand_value(&expected).is_some_and(|value| {
         calls(&value)
-            && terms_outside_owner_calls(&actual, owner) == terms_outside_owner_calls(&value, owner)
+            && (terms_outside_owner_calls(&actual, owner)
+                == terms_outside_owner_calls(&value, owner)
+                // #17876: a branch that yields the owner's result is the
+                // owner's value on that path, whatever chooses it.
+                || owner_selected_expected::selects_owner_value_on_a_branch(
+                    &value, owner, free_owner,
+                ))
     })
+}
+
+/// #17876: an equality whose one side calls the owner and whose other side
+/// is a name the single-binding reader cannot read (an rstest `#[case]`
+/// parameter or an earlier `let` that the body rebinds), when one of the
+/// name's bindings in `test_body` takes its value from an owner call. That
+/// binding may be the one the assertion sees, so the sides can move
+/// together.
+fn expected_operand_rebound_from_owner(
+    text: &str,
+    test_body: &str,
+    owner: &str,
+    free_owner: bool,
+    operand_value: &dyn Fn(&str) -> Option<String>,
+) -> bool {
+    let Some([left, right]) = equality_operands(text) else {
+        return false;
+    };
+    let calls = |operand: &str| calls_owner(operand, owner, free_owner);
+    let expected = match (calls(&left), calls(&right)) {
+        (true, false) => right,
+        (false, true) => left,
+        _ => return false,
+    };
+    operand_value(&expected).is_none()
+        && owner_selected_expected::unread_name_bound_from_owner(
+            test_body, &expected, owner, free_owner,
+        )
 }
 
 /// RIPR-SPEC-0035 self-computed expected value (#5830): an `assert_eq!`
@@ -4374,6 +4416,14 @@ fn expected_computed_through_owner(
         // a difference (#6970 review).
         (true, true) => {
             terms_outside_owner_calls(left, owner) == terms_outside_owner_calls(right, owner)
+                // #17876: one side is a bare owner call and the other yields
+                // an owner call from a branch.
+                || [(left, right), (right, left)].iter().any(|(bare, other)| {
+                    terms_outside_owner_calls(bare, owner).is_empty()
+                        && owner_selected_expected::selects_owner_value_on_a_branch(
+                            other, owner, free_owner,
+                        )
+                })
         }
         (true, false) => reaches(right),
         (false, true) => reaches(left),
@@ -6387,9 +6437,32 @@ fn finalize_related_tests_with_direct_rows(
     };
     // The near key clones a row identity, so it is computed once per row;
     // `sort_by_cached_key` is stable like `sort_by_key`.
+    // #8387: when no related test has an established relation (every row is
+    // linked only by file, module or name), a test the diff adds or changes
+    // leads the whole list instead of only its own tier. Its own link is no
+    // weaker evidence than a same-file or doctest neighbour, and the author
+    // wrote it for this change. Ranking only: confidences, rows and credit
+    // are unchanged, and a list with any reach-bearing row keeps today's order.
+    let link_only = |test: &RelatedTest| {
+        test.relation_reason
+            .is_some_and(|reason| is_proximity_only(reason) || is_name_only_relation(reason))
+    };
+    let all_link_only = related.iter().all(link_only);
+    let top_link_rank = if all_link_only {
+        related.iter().map(related_test_rank).max().unwrap_or(0)
+    } else {
+        0
+    };
+    let effective_rank = |test: &RelatedTest| {
+        if all_link_only && touched(test) {
+            top_link_rank
+        } else {
+            related_test_rank(test)
+        }
+    };
     related.sort_by_cached_key(|test| {
         (
-            std::cmp::Reverse(related_test_rank(test)),
+            std::cmp::Reverse(effective_rank(test)),
             !touched(test),
             !near(test),
         )
@@ -6561,7 +6634,7 @@ pub(in crate::analysis) fn oracle_crediting_relations(
 
 /// A relation made only by the test's name or path (a changed token, the
 /// owner's name), with no captured call, helper chain or assertion affinity.
-fn is_name_only_relation(reason: RelationReason) -> bool {
+pub(super) fn is_name_only_relation(reason: RelationReason) -> bool {
     matches!(
         reason,
         RelationReason::WeakTokenSubstring | RelationReason::OwnerNamedTest

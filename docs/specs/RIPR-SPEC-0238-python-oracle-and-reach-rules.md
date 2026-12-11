@@ -1114,7 +1114,11 @@ module-qualified call or a result local that is an asserted operand
 Balanced parentheses also preserve a synchronous result, as in
 `result = (f(..))`; tuple construction and boolean fallbacks do not, #14803 and #14846); `changed_sink_token` from the changed-line token
 delta; `direct` through the channel a changed write reaches (rule 17);
-else `orthogonal`. A free-function owner's identity, delta-token and
+else `orthogonal`. When the token delta is empty and the changed line is
+control flow, the delta falls back to the line's tokens without the plain name
+a function or method owner's line assigns (`code = 200 if ok else 503`): that
+name is the owner's local, which no test reads, so `response.code` in an
+assertion is another object's field (#17644). A free-function owner's identity, delta-token and
 effect-channel credit need module identity. An empty owner or changed-sink token
 set does not itself establish observation. All owners, including `<module>` and
 one-letter free functions, require an assertion that satisfies a credit branch
@@ -1155,7 +1159,10 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
    or class-method owner, the class name in the assertion does not
    credit the identity branch. Such an owner credits `direct` only
    through the bound-receiver branch (`Cls.m(`, `Cls(...).m(`, or
-   `v = Cls(...)` then `v.m(`), through `changed_sink_token` as today, or
+   `v = Cls(...)` then `v.m(`, where `v` is assigned once; another
+   construction of the class in the test, such as `expected = Cls(...)`,
+   leaves that binding intact, #17495), through `changed_sink_token` as
+   today, or
    through rule 17 when the test calls the method on a local bound to its
    class. A method owner has no `alias` tokens: a class import alias is
    the class token again, so that branch no longer credits it (credit
