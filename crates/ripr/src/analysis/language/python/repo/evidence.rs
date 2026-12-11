@@ -755,7 +755,7 @@ fn rival_definition_index(
         if names.is_empty() {
             continue;
         }
-        let Ok(source) = std::fs::read_to_string(root.join(relative)) else {
+        let Ok(source) = crate::analysis::source_text::read_lf(&root.join(relative)) else {
             continue;
         };
         // A file that never spells an imported name cannot define it; any
@@ -778,7 +778,8 @@ fn load_facts_with_source(
     relative: &Path,
 ) -> Result<(PythonSourceFacts, String), String> {
     let absolute = root.join(relative);
-    let source = std::fs::read_to_string(&absolute).map_err(|err| format!("read_error: {err}"))?;
+    let source = crate::analysis::source_text::read_lf(&absolute)
+        .map_err(|err| format!("read_error: {err}"))?;
     let facts = extract_source_facts(relative, &source);
     debug_assert!(source_fact_snapshot_observation(&facts) > 0);
     match source_facts_parse_error(&facts) {

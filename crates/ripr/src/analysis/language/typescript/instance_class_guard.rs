@@ -871,13 +871,7 @@ pub(crate) fn ts_instance_class_facts(
         return facts;
     };
     let Some(module_source) = workspace_root
-        .and_then(|root| {
-            crate::analysis::committed_source::read_source_bytes(root, &owner.file)
-                .ok()
-                .flatten()
-        })
-        .and_then(|bytes| String::from_utf8(bytes).ok())
-        .map(super::bounded_read::normalize_crlf)
+        .and_then(|root| crate::analysis::source_text::read_committed_lf(root, &owner.file))
     else {
         return facts;
     };

@@ -399,15 +399,10 @@ fn any_file_imports_through(root: &Path, files: &[PathBuf], alias: &Path) -> boo
         if metadata.len() > ALIAS_IMPORT_SCAN_MAX_BYTES {
             return true;
         }
-        let Ok(text) = std::fs::read_to_string(&full) else {
+        let Ok(text) = crate::analysis::source_text::read_lf(&full) else {
             return true;
         };
-        literal_reaches_alias(
-            &super::bounded_read::normalize_crlf(text),
-            file,
-            &needle,
-            &alias_parts,
-        )
+        literal_reaches_alias(&text, file, &needle, &alias_parts)
     })
 }
 

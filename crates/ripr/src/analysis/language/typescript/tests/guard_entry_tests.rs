@@ -198,24 +198,22 @@ fn unreadable_entries_keep_exposed() -> Result<(), String> {
         finding.missing
     );
 
-    // CRLF sources read like LF ones (#18071): the guard is still unentered.
-    let crlf = PRICE
-        .replace("total / 3", "total / 2")
-        .replace('\n', "\r\n");
-    let finding = finding_at(
-        "guard-crlf",
-        &crlf,
-        4,
-        "    total = total / 3;",
-        "    total = total / 2;",
-        &test_with(&[("price(2)", "20")]),
-    )?;
+    // A CRLF source reads as its LF checkout (#14230): `price(2)` never
+    // enters the arm on either, so both withhold the same way.
+    let lf = PRICE.replace("total / 3", "total / 2");
+    let crlf = lf.replace('\n', "\r\n");
+    let tests = test_with(&[("price(2)", "20")]);
+    let changed = ("    total = total / 3;", "    total = total / 2;");
+    let lf_finding = finding_at("guard-lf", &lf, 4, changed.0, changed.1, &tests)?;
+    let crlf_finding = finding_at("guard-crlf", &crlf, 4, changed.0, changed.1, &tests)?;
     assert_eq!(
-        finding.class,
+        lf_finding.class,
         ExposureClass::ReachableUnrevealed,
         "{:?}",
-        finding.missing
+        lf_finding.missing
     );
+    assert_eq!(crlf_finding.class, lf_finding.class);
+    assert_eq!(crlf_finding.missing, lf_finding.missing);
     Ok(())
 }
 

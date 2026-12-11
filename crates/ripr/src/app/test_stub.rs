@@ -1623,13 +1623,18 @@ fn seam_spans_nest(outer: &RepoSeam, inner: &RepoSeam) -> bool {
             <= outer.byte_offset() + outer.expression().len()
 }
 
+/// The owner file as the seam index reads it (BOM dropped, `\r\n` read as
+/// `\n`), so seam byte offsets land on the text they name in a CRLF
+/// checkout too (#14230). [`write_test_stub`] maps offsets back to bytes.
 fn read_owner_source(root: &Path, seam: &RepoSeam) -> Result<String, TestStubError> {
-    std::fs::read_to_string(root.join(seam.file())).map_err(|error| {
-        TestStubError::Operational(format!(
-            "failed to read {}: {error}; check that the file still exists and is readable, then rerun",
-            seam.file().display()
-        ))
-    })
+    std::fs::read_to_string(root.join(seam.file()))
+        .map(|raw| analysis::rust_source_text(raw.as_bytes()).text.into_owned())
+        .map_err(|error| {
+            TestStubError::Operational(format!(
+                "failed to read {}: {error}; check that the file still exists and is readable, then rerun",
+                seam.file().display()
+            ))
+        })
 }
 
 fn resolution_for(
@@ -1845,13 +1850,16 @@ pub(crate) fn write_test_stub(
         | TestStubPlacement::NewInlineModule { offset, .. } => {
             let current = std::fs::read_to_string(&path)
                 .map_err(|error| format!("failed to read {}: {error}; check that the file still exists and is readable, then rerun", relative.display()))?;
-            if current != resolution.source {
+            if analysis::rust_source_text(current.as_bytes()).text != resolution.source {
                 return Err(format!(
                     "{} changed after the stub was computed; rerun `ripr agent stub`",
                     relative.display()
                 ));
             }
-            let (head, tail) = current.split_at_checked(*offset).ok_or_else(|| {
+            // `offset` is in the index's reading; splice at the same place in
+            // the bytes on disk, past any BOM and `\r` the reading dropped.
+            let raw_offset = analysis::rust_source_raw_offset(current.as_bytes(), *offset);
+            let (head, tail) = current.split_at_checked(raw_offset).ok_or_else(|| {
                 format!(
                     "stub offset {offset} is outside {}; rerun `ripr agent stub`",
                     relative.display()
