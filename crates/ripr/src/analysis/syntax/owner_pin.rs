@@ -1291,6 +1291,55 @@ impl BoundNames {
     }
 }
 
+/// Whether `node` may take over the `tracing` or `log` root (#16420).
+fn logging_root_rebound(node: &SyntaxNode) -> bool {
+    #[cfg(test)]
+    LOGGING_ROOT_CHECKS.with(|count| count.set(count.get() + 1));
+    LOGGING_CRATES
+        .iter()
+        .any(|krate| crate_namespace_rebound(node, krate))
+        || item_macro_names_root(node, LOGGING_CRATES)
+}
+
+#[cfg(test)]
+thread_local! {
+    static LOGGING_ROOT_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Test witness (#18222): how many nodes [`logging_root_rebound`] read.
+#[cfg(test)]
+pub(crate) fn take_logging_root_checks() -> usize {
+    LOGGING_ROOT_CHECKS.with(|count| count.replace(0))
+}
+
+/// Whether `root` is the crate name of a package in `packages` (its `-`
+/// read as `_`). Every `use` item of every per-name scan asks it (#18222),
+/// so it reads only the packages whose names start with the root's text
+/// before its first `_`: a matching package name must carry exactly those
+/// bytes, since only a root's `_` can stand for a package's `-`. Normalizing every package name
+/// per ask cost one allocation per package per `use` item per scan.
+fn names_workspace_package(packages: &BTreeSet<String>, root: &str) -> bool {
+    // A normalized package name holds no `-`, so a root spelling one never
+    // matches.
+    if root.contains('-') {
+        return false;
+    }
+    let prefix = root.split('_').next().unwrap_or(root);
+    packages
+        .range::<str, _>((
+            std::ops::Bound::Included(prefix),
+            std::ops::Bound::Unbounded,
+        ))
+        .take_while(|package| package.starts_with(prefix))
+        .any(|package| {
+            package.len() == root.len()
+                && package
+                    .bytes()
+                    .zip(root.bytes())
+                    .all(|(have, want)| have == want || have == b'-' && want == b'_')
+        })
+}
+
 fn macro_binding_sites_in_tree(
     source: &str,
     packages: &BTreeSet<String>,
@@ -1343,15 +1392,14 @@ fn macro_binding_sites_in_tree(
             )
         })
     };
+    let names_package = |root: &str| names_workspace_package(packages, root);
     // A workspace package, a module of this file, or an alias (`use x as ..`,
     // `extern crate x as ..`) that takes a drop-in crate's name can export a
     // different `assert_eq!` under that path. A leading `::` names an extern
     // crate, which no module can shadow; an `extern crate` alias still can.
     let drop_in_shadowed = |root: &str, external: bool| {
         let named = |name: ast::Name| name.text().trim_start_matches("r#") == root;
-        packages
-            .iter()
-            .any(|package| package.replace('-', "_") == root)
+        names_package(root)
             || binding_free.site_nodes.iter().cloned().any(|node| {
                 ast::Rename::cast(node.clone())
                     .and_then(|rename| rename.name())
@@ -1415,6 +1463,14 @@ fn macro_binding_sites_in_tree(
             && (external || !plain_import_names().contains(root))
             && drop_in_verified(root)
     };
+    // #18222: whether every out-of-line `mod` of this file resolves to an
+    // indexed file. Each private file-level foreign glob asks it, so it is
+    // answered once per scan from the collected modules instead of a walk of
+    // the whole tree per glob.
+    let out_of_line_modules_resolved = std::cell::OnceCell::new();
+    let queries_logging = trusted
+        .iter()
+        .any(|name| LEVELED_LOGGING_MACROS.contains(name));
     for node in &binding_free.site_nodes {
         // `extern crate other as std;` at a crate root rebinds the name for
         // every file, so a standard-root glob elsewhere cannot be trusted.
@@ -1459,12 +1515,9 @@ fn macro_binding_sites_in_tree(
         // `log` may take over the root a bare logging import names, and so
         // may an item-position macro call whose tokens name either root
         // (`cfg_if! { if #[cfg(unix)] { use compat as tracing; } }`), since
-        // its expansion is not read.
-        if LOGGING_CRATES
-            .iter()
-            .any(|krate| crate_namespace_rebound(node, krate))
-            || item_macro_names_root(node, LOGGING_CRATES)
-        {
+        // its expansion is not read. Only a query naming a logging macro can
+        // report this site, so the others skip the per-node check (#18222).
+        if queries_logging && logging_root_rebound(node) {
             for name in trusted
                 .iter()
                 .copied()
@@ -1917,10 +1970,7 @@ fn macro_binding_sites_in_tree(
                 .next()
                 .unwrap_or("")
                 .trim();
-            let own = matches!(root, "crate" | "self" | "super")
-                || packages
-                    .iter()
-                    .any(|package| package.replace('-', "_") == root);
+            let own = matches!(root, "crate" | "self" | "super") || names_package(root);
             // #8388: a glob rooted at the standard crates (`use
             // core::simd::prelude::*`) names only items the standard library
             // defines, and its one `assert_eq!` is the standard macro, so it
@@ -1957,9 +2007,7 @@ fn macro_binding_sites_in_tree(
                     name.is_some_and(|name| name.text().trim_start_matches("r#") == root)
                 };
                 matches!(root, "std" | "core" | "alloc")
-                    && !packages
-                        .iter()
-                        .any(|package| package.replace('-', "_") == root)
+                    && !names_package(root)
                     && !list.syntax().children().any(|child| {
                         if child == *import.syntax() {
                             return false;
@@ -2030,24 +2078,29 @@ fn macro_binding_sites_in_tree(
                         // indexed file; one that does not may lead to a test
                         // the module edges cannot place beneath this file.
                         let confined = private
-                            && import
-                                .syntax()
-                                .ancestors()
-                                .last()
-                                .into_iter()
-                                .flat_map(|root| root.descendants())
-                                .filter_map(ast::Module::cast)
-                                .filter(|module| module.item_list().is_none())
-                                .all(|module| {
-                                    module.mod_token().zip(module.name()).is_some_and(
-                                        |(token, name)| {
-                                            let line = lines
-                                                .get_or_init(|| LineIndex::new(source))
-                                                .line(token.text_range().start());
-                                            module_resolved(line, &format!("mod {};", name.text()))
-                                        },
-                                    )
-                                });
+                            && *out_of_line_modules_resolved.get_or_init(|| {
+                                // `modules` holds every module of this
+                                // file's tree in the same preorder.
+                                binding_free
+                                    .modules
+                                    .iter()
+                                    .cloned()
+                                    .filter_map(ast::Module::cast)
+                                    .filter(|module| module.item_list().is_none())
+                                    .all(|module| {
+                                        module.mod_token().zip(module.name()).is_some_and(
+                                            |(token, name)| {
+                                                let line = lines
+                                                    .get_or_init(|| LineIndex::new(source))
+                                                    .line(token.text_range().start());
+                                                module_resolved(
+                                                    line,
+                                                    &format!("mod {};", name.text()),
+                                                )
+                                            },
+                                        )
+                                    })
+                            });
                         ambiguous.extend(
                             all(line, MacroBindingKind::ForeignGlob(path), private)
                                 .into_iter()
@@ -9511,3 +9564,6 @@ mod extern_crate_scan_tests;
 
 #[cfg(test)]
 mod literal_nested_expansion_tests;
+
+#[cfg(test)]
+mod scan_per_name_work_tests;
