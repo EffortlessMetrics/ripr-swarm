@@ -3562,7 +3562,9 @@ fn fifo_user_named_inputs_are_refused_instead_of_blocking() -> Result<(), String
     // records the `--perl-facts` path with its content hash, and replaying the
     // artifact re-reads that path, so a FIFO planted there must be refused
     // instead of blocking the replay.
-    let facts = fifo("facts.json")?;
+    let facts = root.join("facts.json");
+    fs::write(&facts, "{\"files\":[],\"relationships\":[]}\n")
+        .map_err(|e| format!("write failed: {e}"))?;
     let facts_arg = as_str(&facts)?;
     let artifact = root.join("target/ripr/pr/check.json");
     if let Some(parent) = artifact.parent() {
@@ -3582,13 +3584,17 @@ fn fifo_user_named_inputs_are_refused_instead_of_blocking() -> Result<(), String
         ],
         &[],
     )?;
-    assert_no_panic(&wrote, "check recording a FIFO perl facts path")?;
+    assert_no_panic(&wrote, "check recording a perl facts path")?;
     if wrote.code != Some(0) {
         return Err(format!(
             "expected the recording check run to succeed\n{:?}\n{}",
             wrote.code, wrote.stderr
         ));
     }
+    // The artifact recorded that path, so a FIFO planted there now is what the
+    // replay has to refuse.
+    let _ = fs::remove_file(&facts);
+    plant_fifo(&facts)?;
     let replay = ripr(
         &root,
         &["explain", "--from", artifact_arg.as_str(), "src/lib.rs:1"],
