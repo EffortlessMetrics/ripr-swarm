@@ -1854,6 +1854,14 @@ fn a_method_call_in_a_closure_the_test_never_invokes_or_cannot_type_stays_name_o
         "    let m = mk::Meta::new(1);\n    let check = || m.is_event();\n    assert!(true || check());\n",
         "    let m = mk::Meta::new(1);\n    let check = || m.is_event();\n    assert!(false && check());\n",
         "    let m = mk::Meta::new(1);\n    let check = || m.is_event();\n    assert!(if true { true } else { check() });\n",
+        // In a block, loop body, `async` block, cfg-gated statement or
+        // zero-length repeat the operand never runs (over-credit audit, #18765).
+        "    let m = mk::Meta::new(1);\n    let check = || m.is_event();\n    assert_eq!({ while false { check(); } true }, true);\n",
+        "    let m = mk::Meta::new(1);\n    let check = || m.is_event();\n    assert_eq!({ for _ in 0..0 { check(); } true }, true);\n",
+        "    let m = mk::Meta::new(1);\n    let check = || m.is_event();\n    assert_eq!({ let _f = async { check() }; true }, true);\n",
+        "    let m = mk::Meta::new(1);\n    let check = || m.is_event();\n    assert_eq!({ drop(async { check() }); true }, true);\n",
+        "    let m = mk::Meta::new(1);\n    let check = || m.is_event();\n    assert_eq!({ #[cfg(any())] check(); true }, true);\n",
+        "    let m = mk::Meta::new(1);\n    let check = || m.is_event();\n    assert_eq!({ let a: [bool; 0] = [check(); 0]; a.is_empty() }, true);\n",
         // Only in the failure message's format arguments.
         "    let m = mk::Meta::new(1);\n    let check = || m.is_event();\n    assert!(true, \"{}\", check());\n",
         "    let m = mk::Meta::new(1);\n    let check = || m.is_event();\n    assert_eq!(1, 1, \"{:?}\", check());\n",

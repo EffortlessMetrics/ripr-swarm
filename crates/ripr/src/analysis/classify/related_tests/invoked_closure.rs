@@ -168,9 +168,9 @@ fn direct_call_of(node: &SyntaxNode, name: &str) -> bool {
 /// Only the operands the macro always evaluates count: the first for
 /// `assert!`, the first two for `assert_eq!`/`assert_ne!`. The format-message
 /// arguments after them run only when the assertion fails. An operand that
-/// holds a closure (`|`), a short-circuit (`||`, `&&`) or an `if`/`match`
-/// may skip the call (`Some(1).unwrap_or_else(|| check())`), so it counts
-/// nothing: the tokens are not parsed, and an unparsed branch fails closed.
+/// is not plain (see [`operand_calls`]) may skip the call
+/// (`Some(1).unwrap_or_else(|| check())`, `{ while false { check(); } 1 }`),
+/// so it counts nothing.
 fn assertion_spells_call(node: &SyntaxNode, name: &str) -> bool {
     let Some(call) = ast::MacroCall::cast(node.clone()) else {
         return false;
@@ -236,7 +236,26 @@ fn asserted_operands(tree: &SyntaxNode, count: usize) -> Vec<Vec<SyntaxToken>> {
     operands
 }
 
-/// The operand spells `name(` and holds nothing that may leave it unrun.
+/// Keywords an asserted operand may hold and still run every call it spells.
+/// Any other keyword (`while`, `for`, `loop`, `async`, `let`, `return`,
+/// `break`, `unsafe`, `if`, `match`, ..) may leave a call unrun, or is not
+/// read here, so the operand counts nothing.
+const PLAIN_KEYWORDS: &[&str] = &["true", "false", "as", "self", "Self", "crate", "super"];
+
+/// Every Rust keyword, strict, reserved and weak, as the tokens spell it.
+const KEYWORDS: &[&str] = &[
+    "abstract", "as", "async", "await", "become", "box", "break", "const", "continue", "crate",
+    "do", "dyn", "else", "enum", "extern", "false", "final", "fn", "for", "gen", "if", "impl",
+    "in", "let", "loop", "macro", "match", "mod", "move", "mut", "override", "priv", "pub", "ref",
+    "return", "safe", "self", "Self", "static", "struct", "super", "trait", "true", "try", "type",
+    "typeof", "union", "unsafe", "unsized", "use", "virtual", "where", "while", "yield",
+];
+
+/// The operand spells `name(` and is plain enough that the call runs
+/// whenever the assertion does. The tokens are not parsed, so the test
+/// fails closed: a block or statement (`{`, `;`), an attribute (`#`), a
+/// closure or short-circuit (`|`, `||`, `&&`), an early return (`?`) or a
+/// keyword other than [`PLAIN_KEYWORDS`] makes the operand count nothing.
 fn operand_calls(tokens: &[SyntaxToken], name: &str) -> bool {
     let conditional = tokens.iter().any(|token| {
         matches!(
@@ -244,9 +263,11 @@ fn operand_calls(tokens: &[SyntaxToken], name: &str) -> bool {
             SyntaxKind::PIPE
                 | SyntaxKind::PIPE2
                 | SyntaxKind::AMP2
-                | SyntaxKind::IF_KW
-                | SyntaxKind::MATCH_KW
-        )
+                | SyntaxKind::L_CURLY
+                | SyntaxKind::SEMICOLON
+                | SyntaxKind::POUND
+                | SyntaxKind::QUESTION
+        ) || (KEYWORDS.contains(&token.text()) && !PLAIN_KEYWORDS.contains(&token.text()))
     }) || tokens.windows(2).any(|pair| {
         // A token tree keeps `&&` as two adjacent `&`; `& &x` is two borrows.
         let [first, second] = pair else {
