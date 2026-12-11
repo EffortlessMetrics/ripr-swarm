@@ -2472,7 +2472,9 @@ pub(crate) fn owner_source_lines(
     if let Some(text) = owner.source_text.as_deref() {
         return Some(text.lines().map(str::to_string).collect());
     }
-    let source = std::fs::read_to_string(workspace_root?.join(&owner.file)).ok()?;
+    let source = super::bounded_read::normalize_crlf(
+        std::fs::read_to_string(workspace_root?.join(&owner.file)).ok()?,
+    );
     Some(
         source
             .lines()
@@ -2603,10 +2605,12 @@ fn test_file_names_owner_outside_test_bodies(
 ) -> Option<bool> {
     // The test bodies come from the analyzed snapshot, so the file text is
     // read from the same one (a committed-history diff reads HEAD).
-    let mut source = String::from_utf8(
-        crate::analysis::committed_source::read_source_bytes(root, &test.file).ok()??,
-    )
-    .ok()?;
+    let mut source = super::bounded_read::normalize_crlf(
+        String::from_utf8(
+            crate::analysis::committed_source::read_source_bytes(root, &test.file).ok()??,
+        )
+        .ok()?,
+    );
     let bodies: Vec<&str> = sibling_tests
         .iter()
         .filter(|sibling| sibling.file == test.file && !sibling.body_text.is_empty())
@@ -2786,6 +2790,7 @@ pub(crate) fn ts_returned_expression_unexercised(
     if (mentions_conversion(&old_expression) || mentions_conversion(&new_expression))
         && !workspace_root
             .and_then(|root| std::fs::read_to_string(root.join(&owner.file)).ok())
+            .map(super::bounded_read::normalize_crlf)
             .is_some_and(|source| literal_eval::conversion_globals_unshadowed(&source))
     {
         return false;
@@ -4258,9 +4263,12 @@ fn ts_instance_owner_call_arguments(
     let class_name = owner.class_name.as_deref()?;
     let observed = observed.trim();
     for receiver in instance_call_receivers(observed, &owner.name) {
-        let needle = format!("{receiver} = new {class_name}(");
-        let alt = format!("{receiver} = new {class_name} (");
-        if !test.body_text.contains(&needle) && !test.body_text.contains(&alt) {
+        let needle = format!("{receiver} = new {class_name}");
+        let constructs = test.body_text.match_indices(&needle).any(|(at, _)| {
+            super::related_tests::skip_type_arguments(&test.body_text[at + needle.len()..])
+                .is_some_and(|rest| rest.trim_start().starts_with('('))
+        });
+        if !constructs {
             continue;
         }
         let rest = observed.strip_prefix(&receiver)?.trim_start();
@@ -5559,6 +5567,7 @@ pub(crate) fn owner_module_names_owner_once(owner: &TypeScriptOwner, root: &Path
         .ok()
         .flatten()
         .and_then(|bytes| String::from_utf8(bytes).ok())
+        .map(super::bounded_read::normalize_crlf)
     else {
         return false;
     };
@@ -5638,6 +5647,7 @@ fn test_file_names_owner_only_outside(
         .ok()
         .flatten()
         .and_then(|bytes| String::from_utf8(bytes).ok())
+        .map(super::bounded_read::normalize_crlf)
     else {
         return false;
     };
@@ -6343,10 +6353,12 @@ fn ts_owner_module_folded_constant_value(
         return None;
     }
     let root = workspace_root?;
-    let source = String::from_utf8(
-        crate::analysis::committed_source::read_source_bytes(root, &owner.file).ok()??,
-    )
-    .ok()?;
+    let source = super::bounded_read::normalize_crlf(
+        String::from_utf8(
+            crate::analysis::committed_source::read_source_bytes(root, &owner.file).ok()??,
+        )
+        .ok()?,
+    );
     super::boundary_input::ts_module_folded_integer_constant(&owner.file, &source, name)
         .map(|value| value.to_string())
 }
@@ -6423,10 +6435,12 @@ pub(crate) fn ts_owner_module_constant_value(
     }
     let root = workspace_root?;
     // Committed-history diffs read the owner module's HEAD content.
-    let source = String::from_utf8(
-        crate::analysis::committed_source::read_source_bytes(root, &owner.file).ok()??,
-    )
-    .ok()?;
+    let source = super::bounded_read::normalize_crlf(
+        String::from_utf8(
+            crate::analysis::committed_source::read_source_bytes(root, &owner.file).ok()??,
+        )
+        .ok()?,
+    );
     match scan_owner_module_constant(&source, name) {
         OwnerModuleConstant::Resolved(value) => Some(value),
         _ => None,
@@ -10316,6 +10330,50 @@ pub(crate) fn classify_resolved_owner(
     alias_unavailable: Option<&TsAliasMapLoadGap>,
     ast_shape: Option<TypeScriptProbeShape>,
 ) -> Option<Finding> {
+    // #17532: a module mock applies only to its own test file (and setup
+    // files), so the `mocked_module` limit is file-scoped in `mock_scope`.
+    super::mock_scope::classify_with_file_scoped_mocks(context, |context| {
+        classify_resolved_owner_once(
+            file,
+            line,
+            line_text,
+            old_line_text,
+            owner,
+            owners,
+            context,
+            all_tests,
+            sources,
+            workspace_root,
+            reexport_index,
+            alias_map,
+            alias_unavailable,
+            ast_shape.clone(),
+        )
+    })
+}
+
+/// One classification of a changed line under exactly `context`; see
+/// [`classify_resolved_owner`].
+#[allow(
+    clippy::too_many_arguments,
+    reason = "13 structurally-distinct context tokens; bundling forces heap allocation; count is stable"
+)]
+fn classify_resolved_owner_once(
+    file: &Path,
+    line: usize,
+    line_text: &str,
+    old_line_text: Option<&str>,
+    owner: &TypeScriptOwner,
+    owners: &[TypeScriptOwner],
+    context: &OwnerLineContext<'_>,
+    all_tests: &[TypeScriptTest],
+    sources: Option<&std::collections::HashMap<PathBuf, String>>,
+    workspace_root: Option<&Path>,
+    reexport_index: &ReExportIndex,
+    alias_map: Option<&TsAliasMap>,
+    alias_unavailable: Option<&TsAliasMapLoadGap>,
+    ast_shape: Option<TypeScriptProbeShape>,
+) -> Option<Finding> {
     // RIPR-SPEC-0243 rule 21: a decorated-method reach observes only an edit
     // to the wrapper's pass-through return. Any other line of the decorator
     // keeps the reading it had before the relation existed.
@@ -10728,7 +10786,8 @@ pub(crate) fn classify_resolved_owner(
         let module_source = crate::analysis::committed_source::read_source_bytes(root, &owner.file)
             .ok()
             .flatten()
-            .and_then(|bytes| String::from_utf8(bytes).ok());
+            .and_then(|bytes| String::from_utf8(bytes).ok())
+            .map(super::bounded_read::normalize_crlf);
         mock_facts.read_module_object_calls(
             line_text,
             owner_body,
@@ -10749,6 +10808,7 @@ pub(crate) fn classify_resolved_owner(
                     .ok()
                     .flatten()
                     .and_then(|bytes| String::from_utf8(bytes).ok())
+                    .map(super::bounded_read::normalize_crlf)
             },
             |import, test_file| {
                 import_source_matches_owner(import, test_file, owner, alias_map, workspace_root)
@@ -11552,9 +11612,30 @@ pub(crate) fn classify_resolved_owner(
         missing.push(limit.missing.clone());
     }
 
+    // #17779: a strictness flip whose guarded branch returns a compared
+    // operand names no boundary input a test is known to tell apart.
+    let boundary_arm_operand = (matches!(class, ExposureClass::WeaklyExposed)
+        && context.single_line_replacement)
+        .then_some(old_line_text)
+        .flatten()
+        .and_then(|old| ts_boundary_arm_returns_compared_operand(old, line_text))
+        .zip(match &predicate_boundary {
+            TsPredicateBoundary::Parsed {
+                left,
+                right,
+                nullish: false,
+            } => Some((left.clone(), right.clone())),
+            _ => None,
+        });
+    if let Some((returned, (left, right))) = &boundary_arm_operand {
+        missing.push(ts_boundary_arm_returns_operand_missing(
+            returned, left, right,
+        ));
+    }
     let missing_discriminators = if matches!(class, ExposureClass::WeaklyExposed)
         && has_owner_call_evidence
         && static_limit.is_none()
+        && boundary_arm_operand.is_none()
     {
         let mut facts = typescript_missing_discriminators(
             &probe_shape,
@@ -11890,6 +11971,13 @@ pub(crate) fn classify_resolved_owner(
             format!(
                 "TypeScript preview advisory: related module-initializer observer reaches `{}` but no safe target shape is available; add an exact value assertion for the exported value and keep the finding advisory until repair-card fields are complete.",
                 owner.name
+            )
+        }
+        // #17779: an input at the boundary may give the same result on both
+        // versions, so "flip the branch" advice would send a test after it.
+        _ if let Some((returned, (left, right))) = &boundary_arm_operand => {
+            format!(
+                "TypeScript preview advisory: the changed comparison only moves the input `{left} == {right}` into a branch that returns `{returned}`, which is the same value there; check by hand whether the code after the guard returns something else at that input before adding a boundary test. No repair packet is emitted."
             )
         }
         _ if strongest_strength >= OracleStrength::Strong.rank()
@@ -12449,11 +12537,32 @@ fn ts_apply_post_ladder_rules(
     // the falsy operand, which a falsy input alone does not show.
     if let Some(old) = context.old_line_text
         && let Some(dropped) = ts_dropped_boolean_operand(old, context.line_text)
-        && !ts_dropped_operand_witnessed(context, old)
+        && !ts_return_change_witnessed(context, old, |old_expression, new_expression, arguments| {
+            literal_eval::return_expressions_agree(
+                &context.owner.file,
+                old_expression,
+                new_expression,
+                &context.owner.params,
+                arguments,
+            ) == Some(false)
+        })
     {
         verdict.class = ExposureClass::WeaklyExposed;
         verdict.discriminate_state = StageState::Weak;
         verdict.missing = vec![dropped.limitation(&context.owner.name)];
+        return;
+    }
+    // #17759: a conditional collapsed to one arm needs a tested input that
+    // selects the removed arm.
+    if let Some(old) = context.old_line_text
+        && let Some(collapsed) = ts_collapsed_ternary(old, context.line_text)
+        && !ts_return_change_witnessed(context, old, |old_expression, _, arguments| {
+            ts_collapsed_arm_witnessed(&collapsed, old_expression, context.owner, arguments)
+        })
+    {
+        verdict.class = ExposureClass::WeaklyExposed;
+        verdict.discriminate_state = StageState::Weak;
+        verdict.missing = vec![collapsed.limitation(&context.owner.name)];
         return;
     }
     let Some(term) = context
@@ -12518,8 +12627,11 @@ fn ts_catch_arm_unreached(context: &TsPostLadderContext<'_>) -> bool {
                     || import.imported.as_deref() == Some(owner.name.as_str())
                     || import.local == owner.name
             })
-            && std::fs::read_to_string(root.join(&test.file))
-                .is_ok_and(|text| !super::catch_arm_guard::may_throw_or_reject(&text))
+            && std::fs::read_to_string(root.join(&test.file)).is_ok_and(|text| {
+                !super::catch_arm_guard::may_throw_or_reject(&super::bounded_read::normalize_crlf(
+                    text,
+                ))
+            })
     })
 }
 
@@ -13376,8 +13488,9 @@ fn ts_related_default_calls<'a>(
                 continue;
             }
             let aliases = owner_aliases.get_or_insert_with(|| {
-                let text =
-                    std::fs::read_to_string(context.workspace_root?.join(&owner.file)).ok()?;
+                let text = super::bounded_read::normalize_crlf(
+                    std::fs::read_to_string(context.workspace_root?.join(&owner.file)).ok()?,
+                );
                 ts_owner_module_aliases(&text, &owner.name)
             });
             // An unreadable owner module or one this scan cannot read
@@ -13523,7 +13636,7 @@ fn ts_unused_default(context: &TsPostLadderContext<'_>) -> Option<TsUnusedDefaul
         let Ok(text) = std::fs::read_to_string(root.join(relative)) else {
             return None;
         };
-        texts.push((relative, text));
+        texts.push((relative, super::bounded_read::normalize_crlf(text)));
     }
     // The owner-module checks below (declaration, default export, computed
     // key, base class) run only on the scanned owner file: an owner the scan
@@ -14177,6 +14290,11 @@ pub(crate) fn ts_dropped_term_witness(
                     alias_map,
                     workspace_root,
                 );
+                // String amendment (#17784): a non-numeric string literal
+                // bound to the term's own parameter changes the result.
+                if ts_string_argument_witnesses_term(term, &owner.params, &stable, &arguments) {
+                    return DroppedTermWitness::NonZero;
+                }
                 let mut bindings = constants.clone();
                 for (index, name) in owner.params.iter().enumerate() {
                     let value = arguments
@@ -14261,14 +14379,18 @@ fn ts_changed_whole_return_expressions(
     Some((body(old_line_text)?, body(context.line_text)?))
 }
 
-/// #16969: `true` when an observed owner call shows the dropped `&&` / `||`
+/// #16969 / #17759: `true` when an observed owner call shows the dropped `&&` / `||`
 /// operand deciding the result: a strong value assertion of an oracle
 /// relation reads the whole result of an owner call whose literal arguments
 /// make the old and the new returned expression evaluate to different
 /// values. Anything the evaluator cannot decide (a call, a member, an
 /// `instanceof`, a non-literal argument) is no witness, so the rule fails
 /// closed toward `weakly_exposed`.
-fn ts_dropped_operand_witnessed(context: &TsPostLadderContext<'_>, old_line_text: &str) -> bool {
+fn ts_return_change_witnessed(
+    context: &TsPostLadderContext<'_>,
+    old_line_text: &str,
+    differs: impl Fn(&str, &str, &[String]) -> bool,
+) -> bool {
     let owner = context.owner;
     let Some((old_expression, new_expression)) =
         ts_changed_whole_return_expressions(context, old_line_text)
@@ -14350,17 +14472,45 @@ fn ts_dropped_operand_witnessed(context: &TsPostLadderContext<'_>, old_line_text
                         owner,
                         &receivers,
                     )
-                    .is_some_and(|arguments| {
-                        literal_eval::return_expressions_agree(
-                            &owner.file,
-                            &old_expression,
-                            &new_expression,
-                            &owner.params,
-                            &arguments,
-                        ) == Some(false)
-                    })
+                    .is_some_and(|arguments| differs(&old_expression, &new_expression, &arguments))
             })
         })
+}
+
+/// #17759: `true` when the collapsed conditional is the whole returned
+/// expression and the literal `arguments` make its condition select the
+/// removed arm, where the removed and the kept arm evaluate differently.
+fn ts_collapsed_arm_witnessed(
+    collapsed: &CollapsedTernary,
+    old_expression: &str,
+    owner: &TypeScriptOwner,
+    arguments: &[String],
+) -> bool {
+    let squash = ts_squash_code_whitespace;
+    let (consequent, alternate) = if collapsed.kept_consequent {
+        (&collapsed.kept_arm, &collapsed.removed_arm)
+    } else {
+        (&collapsed.removed_arm, &collapsed.kept_arm)
+    };
+    if squash(old_expression)
+        != squash(&format!(
+            "{} ? {consequent} : {alternate}",
+            collapsed.condition
+        ))
+    {
+        return false;
+    }
+    literal_eval::collapsed_arm_differs(
+        &owner.file,
+        (
+            &collapsed.condition,
+            &collapsed.removed_arm,
+            &collapsed.kept_arm,
+        ),
+        !collapsed.kept_consequent,
+        &owner.params,
+        arguments,
+    ) == Some(true)
 }
 
 /// RIPR-SPEC-0258 rule 3: `true` only when the snapshot's asserted subject is
