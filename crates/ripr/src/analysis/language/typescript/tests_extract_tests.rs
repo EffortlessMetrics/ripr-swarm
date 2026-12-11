@@ -2250,11 +2250,27 @@ fn every_dynamic_load_callee_records_its_literal_specifier() {
     ] {
         assert_eq!(specifiers_of(load), ["../src/a".to_string()], "{load}");
     }
-    // Controls: a non-literal argument and a callee outside the list record
-    // nothing.
-    for load in ["require(name)", "jest.requireMock('../src/a')"] {
-        assert!(specifiers_of(load).is_empty(), "{load}");
+    // A load whose whole argument is not one plain literal may name any
+    // module, so it records the fail-closed `*` entry (#13750); a literal
+    // with import attributes keeps its specifier.
+    for load in [
+        "require(name)",
+        "await import(`../src/${name}`)",
+        "require('../src/' + name)",
+        "require()",
+    ] {
+        assert_eq!(
+            specifiers_of(load),
+            [super::tests_extract::NON_LITERAL_LOAD.to_string()],
+            "{load}"
+        );
     }
+    assert_eq!(
+        specifiers_of("await import('../src/a', { with: { type: 'json' } })"),
+        ["../src/a".to_string()]
+    );
+    // Control: a callee outside the list records nothing.
+    assert!(specifiers_of("jest.requireMock('../src/a')").is_empty());
 }
 
 fn deno_tests(source: &str) -> Vec<TypeScriptTest> {

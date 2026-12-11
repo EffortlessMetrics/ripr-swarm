@@ -104,6 +104,305 @@ pub(crate) fn ts_dropped_boolean_operand(
     })
 }
 
+/// #13726: a boolean condition the change replaces with `true` or `false`.
+/// `typeof value === "string" ? value : JSON.stringify(value)` becoming
+/// `true ? value : JSON.stringify(value)` changes behavior only for an input
+/// on which the condition was the other value (a non-string `value`); an
+/// exact assertion on any other input passes on both versions.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CollapsedCondition {
+    /// The condition the old line evaluated, as written.
+    pub(crate) condition: String,
+    /// The literal the new line holds in its place.
+    pub(crate) literal: bool,
+}
+
+impl CollapsedCondition {
+    /// The missing-evidence line for the owner.
+    pub(crate) fn limitation(&self, owner: &str) -> String {
+        let (literal, other) = if self.literal {
+            ("true", "false")
+        } else {
+            ("false", "true")
+        };
+        format!(
+            "The change to `{owner}` replaces the condition `{}` with `{literal}`, so behavior can differ only for an input on which `{}` is {other}, and no related test is shown to pass one; an exact assertion on any other input passes on both versions. Add a case whose input makes `{}` {other} and whose expected result differs between the two branches. The credit is only read from owner calls with literal arguments on a returned expression the literal evaluator folds, so other cases are not credited.",
+            self.condition, self.condition, self.condition
+        )
+    }
+}
+
+/// The condition one line evaluates where the other holds a bare `true` or
+/// `false`, in either direction: a conditional test (`c ? a : b`), the
+/// parenthesized test of an `if` or `while`, or one operand of `&&`, `||`
+/// or `!`. The condition must be one balanced operand that names something
+/// (a literal is the same for every input), and neither span may cut a
+/// literal or a comment. Anything else is `None`, so the rule stays off.
+pub(crate) fn ts_collapsed_condition(old_line: &str, new_line: &str) -> Option<CollapsedCondition> {
+    collapsed_condition_one_way(old_line.trim(), new_line.trim())
+        .or_else(|| collapsed_condition_one_way(new_line.trim(), old_line.trim()))
+}
+
+/// `with_condition` holds the condition where `with_literal` holds the
+/// literal.
+fn collapsed_condition_one_way(
+    with_condition: &str,
+    with_literal: &str,
+) -> Option<CollapsedCondition> {
+    let masked_literal_line = ts_mask_literals_and_comments(with_literal);
+    let masked_condition_line = ts_mask_literals_and_comments(with_condition);
+    if masked_literal_line.len() != with_literal.len()
+        || masked_condition_line.len() != with_condition.len()
+    {
+        return None;
+    }
+    let word = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$');
+    for (literal_text, literal) in [("true", true), ("false", false)] {
+        for (at, _) in masked_literal_line.match_indices(literal_text) {
+            let end = at + literal_text.len();
+            let before = &with_literal[..at];
+            let after = &with_literal[end..];
+            if before
+                .chars()
+                .next_back()
+                .is_some_and(|c| word(c) || c == '.')
+                || after.chars().next().is_some_and(word)
+            {
+                continue;
+            }
+            let Some(condition_end) = with_condition
+                .len()
+                .checked_sub(after.len())
+                .filter(|condition_end| *condition_end > at)
+            else {
+                continue;
+            };
+            if !with_condition.starts_with(before)
+                || !with_condition.ends_with(after)
+                || !with_condition.is_char_boundary(condition_end)
+            {
+                continue;
+            }
+            let span = &with_condition[at..condition_end];
+            // The span must not cut a literal or comment of its line.
+            if masked_condition_line.get(at..condition_end)
+                != Some(ts_mask_literals_and_comments(span).as_str())
+            {
+                continue;
+            }
+            let condition = span.trim();
+            if !is_single_operand(condition)
+                || !names_something(condition)
+                || !side_effect_free(condition)
+                || !condition_position(&masked_literal_line, at, end)
+            {
+                continue;
+            }
+            return Some(CollapsedCondition {
+                condition: condition.to_string(),
+                literal,
+            });
+        }
+    }
+    None
+}
+
+/// `true` when evaluating `condition` cannot change state the rest of the
+/// expression reads: no `++` / `--`, no call (`next()`, `a.b()`, a tagged
+/// template), no `new`, `await`, `yield` or `delete` (#18632 review).
+/// `return ++n ? n : 0` becoming `return true ? n : 0` returns 2 before and
+/// 1 after for `f(1)`, although the condition is truthy on both, so an exact
+/// assertion tells the versions apart. Assignments are refused earlier by
+/// `is_single_operand`. A getter with side effects is not detected.
+fn side_effect_free(condition: &str) -> bool {
+    let masked: Vec<char> = ts_mask_literals_and_comments(condition).chars().collect();
+    if masked
+        .windows(2)
+        .any(|pair| pair == ['+', '+'] || pair == ['-', '-'])
+    {
+        return false;
+    }
+    let text: String = masked.iter().collect();
+    let keyword = text
+        .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
+        .any(|word| matches!(word, "new" | "await" | "yield" | "delete"));
+    if keyword {
+        return false;
+    }
+    // A `(` or template opening right after an operand is a call.
+    !masked.iter().enumerate().any(|(index, &c)| {
+        matches!(c, '(' | '`')
+            && masked[..index]
+                .iter()
+                .rev()
+                .find(|c| !c.is_whitespace())
+                .is_some_and(|&previous| {
+                    previous.is_alphanumeric() || matches!(previous, '_' | '$' | ')' | ']' | '`')
+                })
+            && !text[..text
+                .char_indices()
+                .nth(index)
+                .map_or(text.len(), |(at, _)| at)]
+                .trim_end()
+                .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
+                .next_back()
+                .is_some_and(|word| matches!(word, "typeof" | "void" | "in" | "of" | "instanceof"))
+    })
+}
+
+/// `true` when the operand at `start..end` of `line` (literals and comments
+/// masked) is evaluated only for its truth value: the test of a conditional,
+/// of an `if` or a `while`, the operand of `!`, or an operand of an `&&` /
+/// `||` chain (or a parenthesized group) that is itself in one of those
+/// positions. A chain in a value position (`return name || fallback.label`)
+/// returns the operand's value, not its truth, so replacing it with `true`
+/// changes the result for any input where it is not exactly `true`; it is not
+/// read (#18632 review).
+fn condition_position(line: &str, start: usize, end: usize) -> bool {
+    let (Some(before), Some(after)) = (line.get(..start), line.get(end..)) else {
+        return false;
+    };
+    let head = before.trim_end();
+    let rest = after.trim_start();
+    // `c ? a : b`, not `c?.x` or `c ?? d`.
+    let conditional_test = rest.starts_with('?')
+        && !rest.starts_with("??")
+        && !(rest.starts_with("?.") && !rest[2..].starts_with(|c: char| c.is_ascii_digit()));
+    if conditional_test && opens_operand(before) {
+        return true;
+    }
+    let statement_test = head.strip_suffix('(').is_some_and(|keyword| {
+        let keyword = keyword.trim_end();
+        ["if", "while"].iter().any(|name| {
+            keyword.strip_suffix(name).is_some_and(|lead| {
+                !lead
+                    .chars()
+                    .next_back()
+                    .is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '$' | '.'))
+            })
+        })
+    }) && rest.starts_with(')');
+    if statement_test {
+        return true;
+    }
+    if head.ends_with('!') && !head.ends_with("!!") && closes_operand(after) {
+        return true;
+    }
+    // A parenthesized operand takes the position of its group.
+    if head.ends_with('(') && rest.starts_with(')') {
+        let open = head.len() - 1;
+        let close = line.len() - rest.len() + 1;
+        return condition_position(line, open, close);
+    }
+    let logical_before = head.ends_with("&&") || head.ends_with("||");
+    let logical_after = rest.starts_with("&&") || rest.starts_with("||");
+    if !(logical_before && closes_operand(after) || logical_after && opens_operand(before)) {
+        return false;
+    }
+    let (chain_start, chain_end) = logical_chain_span(line, start, end);
+    (chain_start < start || chain_end > end) && condition_position(line, chain_start, chain_end)
+}
+
+/// The span of the `&&` / `||` chain holding the operand at `start..end`:
+/// outward at bracket depth zero until an unmatched bracket, a conditional
+/// `?` or `:`, a `,` or `;`, an assignment or arrow, or an operand keyword
+/// such as `return`. The span is trimmed of surrounding whitespace.
+fn logical_chain_span(line: &str, start: usize, end: usize) -> (usize, usize) {
+    let bytes = line.as_bytes();
+    let mut depth = 0usize;
+    let mut chain_start = 0;
+    let mut index = start;
+    while index > 0 {
+        let at = index - 1;
+        let c = bytes[at];
+        match c {
+            b')' | b']' | b'}' => depth += 1,
+            b'(' | b'[' | b'{' => {
+                if depth == 0 {
+                    chain_start = index;
+                    break;
+                }
+                depth -= 1;
+            }
+            _ if depth > 0 => {}
+            b'?' | b':' | b',' | b';' => {
+                chain_start = index;
+                break;
+            }
+            b'=' => {
+                let previous = at.checked_sub(1).map(|p| bytes[p]);
+                let next = bytes.get(at + 1).copied();
+                let compares = matches!(previous, Some(b'=' | b'!' | b'<' | b'>'))
+                    || matches!(next, Some(b'=' | b'>'));
+                if !compares {
+                    chain_start = index;
+                    break;
+                }
+            }
+            _ if !c.is_ascii_alphanumeric()
+                && line.is_char_boundary(index)
+                && ends_with_keyword(line[..index].trim_end()) =>
+            {
+                chain_start = index;
+                break;
+            }
+            _ => {}
+        }
+        index = at;
+    }
+    let mut depth = 0usize;
+    let mut chain_end = line.len();
+    let mut index = end;
+    while index < bytes.len() {
+        let c = bytes[index];
+        match c {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => {
+                if depth == 0 {
+                    chain_end = index;
+                    break;
+                }
+                depth -= 1;
+            }
+            _ if depth > 0 => {}
+            b'?' => {
+                let dotted = bytes.get(index + 1) == Some(&b'.')
+                    && !bytes.get(index + 2).is_some_and(u8::is_ascii_digit);
+                if !dotted {
+                    chain_end = index;
+                    break;
+                }
+            }
+            b':' | b',' | b';' => {
+                chain_end = index;
+                break;
+            }
+            _ => {}
+        }
+        index += 1;
+    }
+    while chain_start < start && bytes[chain_start].is_ascii_whitespace() {
+        chain_start += 1;
+    }
+    while chain_end > end && bytes[chain_end - 1].is_ascii_whitespace() {
+        chain_end -= 1;
+    }
+    // A leading keyword (`return a || b`) belongs outside the chain.
+    let leading = &line[chain_start..start];
+    for keyword in OPERAND_KEYWORDS {
+        if let Some(rest) = leading.strip_prefix(keyword)
+            && rest.starts_with(|c: char| c.is_whitespace())
+        {
+            chain_start += keyword.len();
+            while chain_start < start && bytes[chain_start].is_ascii_whitespace() {
+                chain_start += 1;
+            }
+            break;
+        }
+    }
+    (chain_start, chain_end)
+}
+
 /// `left && operand` with ` && operand` removed.
 fn trailing_operand(before: &str, removed: &str, after: &str) -> Option<DroppedBooleanOperand> {
     let rest = removed.trim_start();

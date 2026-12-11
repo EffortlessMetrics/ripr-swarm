@@ -1,0 +1,21 @@
+# Registers the collapsed-condition witness (#13726) and the residual
+# rule-5 second bindings (#13750) under RIPR-SPEC-0243.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/dropped_operand_tests.rs::collapsed_condition_reads_condition_positions_in_both_directions",
+  "crates/ripr/src/analysis/language/typescript/tests/dropped_operand_tests.rs::collapsed_condition_limitation_names_the_input_side_it_needs",
+  "crates/ripr/tests/typescript_collapsed_condition.rs::the_issue_shape_reads_weak_and_names_the_condition",
+  "crates/ripr/tests/typescript_collapsed_condition.rs::a_collapsed_condition_keeps_credit_only_with_a_deciding_literal_input",
+  "crates/ripr/tests/typescript_collapsed_condition.rs::a_logical_operand_in_a_value_position_keeps_its_credit",
+  "crates/ripr/tests/typescript_collapsed_condition.rs::a_condition_with_a_side_effect_keeps_its_credit",
+  "crates/ripr/src/analysis/language/typescript/tests/default_object_member_tests.rs::a_second_binding_the_resolver_cannot_place_withholds_beside_credited_controls",
+]
+fixtures = [
+  "fixtures/typescript_vitest_collapsed_condition_undecided",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/dropped_operand_guard.rs::ts_collapsed_condition",
+  "crates/ripr/src/analysis/language/typescript/related_tests.rs::unresolved_binding_may_be_owner_module",
+  "crates/ripr/src/analysis/language/typescript/tests_extract.rs::dynamic_load_specifiers",
+]

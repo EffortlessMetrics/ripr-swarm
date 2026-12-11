@@ -871,3 +871,87 @@ fn a_barrel_name_from_another_module_is_not_a_second_binding() -> Result<(), Str
     );
     Ok(())
 }
+
+#[test]
+fn a_second_binding_the_resolver_cannot_place_withholds_beside_credited_controls()
+-> Result<(), String> {
+    // #13750 residuals: a path alias with no tsconfig `paths` entry, a
+    // package-shaped alias whose last segment names the owner's module, an
+    // unresolved package import of an unsafe sibling name, and a dynamic
+    // load whose argument is not one plain literal may all be the owner's
+    // module, so each withholds rule-5 credit.
+    let unsafe_owner = OWNER.replace(
+        "export default { merge };",
+        "export function extend(): void {\n  require('./utils').default.merge = () => ({ a: 1, b: 5, c: 4 });\n}\n\nexport default { merge, extend };",
+    );
+    let header = "import { it, expect } from 'vitest';\nimport utils from '../src/utils';\n";
+    for (label, binding, call) in [
+        (
+            "at-slash-alias",
+            "import { extend } from '@/utils';",
+            "extend();",
+        ),
+        (
+            "tilde-alias",
+            "import * as ns from '~/utils';",
+            "ns.default.extend();",
+        ),
+        ("hash-alias", "import u2 from '#utils';", "u2.extend();"),
+        (
+            "scoped-alias-names-module",
+            "import * as ns from '@app/utils';",
+            "ns.default.extend();",
+        ),
+        (
+            "bare-alias-names-module-file",
+            "import u2 from 'utils';",
+            "u2.extend();",
+        ),
+        (
+            "package-shaped-named-sibling",
+            "import { extend } from 'shared-lib';",
+            "extend();",
+        ),
+        (
+            "non-literal-require",
+            "const path = '../src/utils';",
+            "require(path).default.extend();",
+        ),
+        (
+            "concatenated-require",
+            "const name = 'utils';",
+            "require('../src/' + name).default.extend();",
+        ),
+        (
+            "template-import",
+            "const name = 'utils';",
+            "void import(`../src/${name}`).then((m) => m.default.extend());",
+        ),
+    ] {
+        let test = format!("{header}{binding}\n\nit('merges', () => {{\n  {call}\n{CALL}\n}});\n");
+        assert_ne!(
+            class_of(&format!("{label}-unsafe"), &unsafe_owner, &test)?,
+            ExposureClass::Exposed,
+            "{label}"
+        );
+    }
+    // Controls: an unrelated package binding (default, namespace or a name
+    // that is no sibling) and a literal load of another module stay credited.
+    for (label, binding) in [
+        ("package-default", "import lodash from 'lodash';"),
+        ("package-namespace", "import * as path from 'node:path';"),
+        ("package-other-name", "import { assign } from 'lodash';"),
+        (
+            "literal-other-load",
+            "const other = require('../src/other');",
+        ),
+    ] {
+        let test = format!("{header}{binding}\n\nit('merges', () => {{\n{CALL}\n}});\n");
+        assert_eq!(
+            class_of(&format!("{label}-control"), &unsafe_owner, &test)?,
+            ExposureClass::Exposed,
+            "{label} control"
+        );
+    }
+    Ok(())
+}
