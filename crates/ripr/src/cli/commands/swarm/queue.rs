@@ -17,7 +17,7 @@ pub(super) fn parse_options(args: &[String]) -> Result<Options, String> {
     let mut root = PathBuf::from(".");
     let mut root_explicit = false;
     let mut gap_ledger = PathBuf::from("target/ripr/reports/gap-decision-ledger.json");
-    let mut language = "python".to_string();
+    let mut language = output::agent_seam_packets::QUEUE_ALL_LANGUAGES.to_string();
     let mut top = 10usize;
 
     let mut i = 0usize;
