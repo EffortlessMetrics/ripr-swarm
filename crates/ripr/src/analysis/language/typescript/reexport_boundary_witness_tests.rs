@@ -96,6 +96,7 @@ fn evaluate_owner(
             pin_facts: None,
             equality_negation: false,
             reexport_index,
+            witness_literals: None,
         };
         ts_predicate_boundary_row_activation(&context, candidate)
     };

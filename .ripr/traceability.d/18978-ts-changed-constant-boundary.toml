@@ -1,0 +1,32 @@
+# A constant-only comparison edit reads its discriminating input from both lines (#18978).
+[[extend]]
+id = "RIPR-SPEC-0027"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/changed_constant_boundary_tests.rs::a_test_only_at_the_new_constant_is_not_exposed",
+  "crates/ripr/src/analysis/language/typescript/tests/changed_constant_boundary_tests.rs::a_test_at_the_discriminating_input_is_exposed",
+  "crates/ripr/src/analysis/language/typescript/tests/changed_constant_boundary_tests.rs::an_input_off_both_constants_is_not_exposed_and_names_a_discriminator",
+  "crates/ripr/src/analysis/language/typescript/tests/changed_constant_boundary_tests.rs::a_negative_ordering_constant_names_no_boundary",
+  "crates/ripr/src/analysis/language/typescript/tests/changed_constant_boundary_tests.rs::a_length_boundary_reads_an_array_literal_argument",
+  "crates/ripr/src/analysis/language/typescript/tests/changed_constant_boundary_tests.rs::an_operator_edit_keeps_the_new_comparison_boundary",
+  "crates/ripr/src/analysis/language/typescript/tests/changed_constant_boundary_tests.rs::a_constant_edit_that_also_changes_the_arm_does_not_credit_the_old_constant",
+  "crates/ripr/src/analysis/language/typescript/changed_constant/tests.rs::ordering_constant_change_names_the_input_between_the_constants",
+  "crates/ripr/src/analysis/language/typescript/changed_constant/tests.rs::equality_constant_change_witnesses_both_values",
+  "crates/ripr/src/analysis/language/typescript/changed_constant/tests.rs::other_edits_are_not_a_constant_change",
+  "crates/ripr/src/analysis/language/typescript/changed_constant/tests.rs::unordered_ordering_constant_withholds_the_boundary",
+  "crates/ripr/src/analysis/language/typescript/changed_constant/tests.rs::negative_ordering_constant_withholds_the_boundary",
+  "crates/ripr/src/analysis/language/typescript/changed_constant/tests.rs::adjusted_fact_points_at_the_discriminating_input_or_drops",
+  "crates/ripr/src/analysis/language/typescript/changed_constant/tests.rs::two_spellings_of_one_value_name_no_boundary",
+  "crates/ripr/src/analysis/language/typescript/changed_constant/tests.rs::a_change_elsewhere_on_the_line_withholds_the_boundary",
+]
+fixtures = [
+  "fixtures/typescript_changed_constant_boundary",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/changed_constant.rs",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/typescript_changed_constant_boundary",
+]

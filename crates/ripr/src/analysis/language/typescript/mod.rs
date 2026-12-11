@@ -75,6 +75,7 @@ mod call_removal_tests;
 #[cfg(test)]
 mod capability_disposition_tests;
 mod catch_arm_guard;
+mod changed_constant;
 mod changed_return;
 mod class_entries;
 mod class_heritage;
@@ -274,6 +275,7 @@ pub(crate) use boundary_selection::{
 pub(crate) use bounded_read::*;
 pub(crate) use bun_bridge::*;
 pub(crate) use call_lexer::inside_block_comment;
+pub(crate) use changed_constant::{TsChangedConstant, typescript_changed_constant};
 pub(crate) use class_entries::*;
 pub(crate) use classifier::*;
 pub(crate) use close_to_guard::*;

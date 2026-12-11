@@ -101,6 +101,7 @@ fn evaluate_owner(
         pin_facts: None,
         equality_negation: false,
         reexport_index: Some(&index),
+        witness_literals: None,
     };
     Ok(Some(Row {
         relation: candidate.relation,
