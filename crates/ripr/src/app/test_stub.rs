@@ -1268,6 +1268,20 @@ pub(crate) fn check_stub_routes(
     let Ok(config) = crate::config::load_for_root(root) else {
         return Vec::new();
     };
+    // Every complete-workspace lookup below (entry facts, stub choices)
+    // reads the same corpus: build its index once for the whole pass.
+    analysis::with_shared_complete_preparation(|| {
+        stub_routes_for_subjects(root, &config, selected, hidden, seam_index)
+    })
+}
+
+fn stub_routes_for_subjects(
+    root: &Path,
+    config: &RiprConfig,
+    selected: Option<&Finding>,
+    hidden: Vec<&Finding>,
+    seam_index: &mut Option<analysis::FileSeamIndex>,
+) -> Vec<StubRoute> {
     let plans = selected
         .into_iter()
         .map(|finding| (finding, false))
@@ -1280,12 +1294,12 @@ pub(crate) fn check_stub_routes(
             Some(PendingStubRoute {
                 finding_id: finding.id.clone(),
                 hidden,
-                decision: plan_stub_decision(root, &config, finding, hidden, seam_index)?,
+                decision: plan_stub_decision(root, config, finding, hidden, seam_index)?,
             })
         })
         .collect();
-    let routes = finish_stub_routes(root, &config, plans, |file, ids| {
-        classify_stub_choices(root, &config, file, ids)
+    let routes = finish_stub_routes(root, config, plans, |file, ids| {
+        classify_stub_choices(root, config, file, ids)
     });
     // `ripr check` runs this lookup under what is left of its time budget. A
     // stub's syntax can resolve while the existing-test lookup behind it
@@ -1863,10 +1877,13 @@ pub(crate) fn write_test_stub(
             let current = read_current()?;
             let separator = if current.ends_with('\n') || current.is_empty() {
                 ""
+            } else if is_predominantly_crlf(&current) {
+                "\r\n"
             } else {
                 "\n"
             };
-            let updated = format!("{current}{separator}{}", stub.text);
+            let text = match_line_endings(&stub.text, &current);
+            let updated = format!("{current}{separator}{text}");
             target.replace(updated.as_bytes()).map_err(failed_write)?;
         }
         TestStubPlacement::NewIntegrationFile { .. } => {
@@ -1931,26 +1948,44 @@ pub(crate) fn revalidate_already_present_stub(
 /// is predominantly CRLF with CRLF breaks so the write does not leave mixed
 /// line endings behind.
 fn match_line_endings(text: &str, file: &str) -> String {
-    let crlf = file.matches("\r\n").count();
-    let lf = file.matches('\n').count();
-    if crlf > 0 && crlf * 2 > lf {
+    if is_predominantly_crlf(file) {
         text.replace("\r\n", "\n").replace('\n', "\r\n")
     } else {
         text.to_string()
     }
 }
 
+/// Whether most line breaks in `file` are CRLF (#17162).
+fn is_predominantly_crlf(file: &str) -> bool {
+    let crlf = file.matches("\r\n").count();
+    let lf = file.matches('\n').count();
+    crlf > 0 && crlf * 2 > lf
+}
+
 /// The root-relative manifest of the Cargo package that will own the stub:
 /// the nearest `Cargo.toml` with a `[package]` table at or above the stub's
 /// file, bounded by `root`. `None` when no package owns it, so no run command
 /// is offered rather than one that would test a different package.
+///
+/// Only a missing manifest continues the walk: one that exists but cannot be
+/// read (oversized, not a regular file, unreadable) ends it with `None`, so a
+/// parent package is never named for a member it does not own.
 pub(crate) fn package_manifest_for(root: &Path, stub: &RustTestStub) -> Option<PathBuf> {
-    stub.placement.file().ancestors().skip(1).find_map(|dir| {
+    for dir in stub.placement.file().ancestors().skip(1) {
         let manifest = dir.join("Cargo.toml");
-        let text = std::fs::read_to_string(root.join(&manifest)).ok()?;
-        let parsed = text.parse::<toml::Table>().ok()?;
-        parsed.contains_key("package").then_some(manifest)
-    })
+        let text = match crate::bounded_input::read_metadata_toml(root.join(&manifest)) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return None,
+        };
+        let Ok(parsed) = text.parse::<toml::Table>() else {
+            continue;
+        };
+        if parsed.contains_key("package") {
+            return Some(manifest);
+        }
+    }
+    None
 }
 
 /// The cargo target name that runs the integration file `stub` is placed in:
@@ -1999,7 +2034,7 @@ fn lookup_inner(root: &Path, manifest: &Path, stub: &RustTestStub) -> Option<Tar
     else {
         return Some(Unresolved);
     };
-    let text = std::fs::read_to_string(root.join(manifest)).ok()?;
+    let text = crate::bounded_input::read_metadata_toml(root.join(manifest)).ok()?;
     let parsed = text.parse::<toml::Table>().ok()?;
     let package = parsed.get("package")?.as_table()?;
     let package_dir = manifest.parent().unwrap_or(Path::new(""));
@@ -2162,7 +2197,7 @@ pub(crate) fn test_target_registration(
     if !plain {
         return None;
     }
-    let parsed = std::fs::read_to_string(root.join(manifest))
+    let parsed = crate::bounded_input::read_metadata_toml(root.join(manifest))
         .ok()?
         .parse::<toml::Table>()
         .ok()?;
@@ -2293,7 +2328,7 @@ pub(crate) fn focused_result_run_command(root: &Path, test_file: &str) -> Option
     if !file.exists() && file.with_extension("").join("main.rs").is_file() {
         return None;
     }
-    let text = std::fs::read_to_string(root.join(&resolved.manifest)).ok()?;
+    let text = crate::bounded_input::read_metadata_toml(root.join(&resolved.manifest)).ok()?;
     let parsed = text.parse::<toml::Table>().ok()?;
     let package = parsed.get("package")?.as_table()?.get("name")?.as_str()?;
     if package.is_empty() {

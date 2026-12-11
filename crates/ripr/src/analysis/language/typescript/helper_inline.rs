@@ -32,18 +32,37 @@
 //!
 //! A helper defined in another file, passed as a value, called under a
 //! condition or loop, or reached from a nested `describe` is never inlined.
+//!
+//! #17569: a value helper, `function textFor(n) { return badgeText(n); }`,
+//! is read the same way. Its body is one single-line `return <expr>;`, and
+//! each direct call of it with literal arguments inside such a test's
+//! statements becomes `<expr>` with the arguments substituted, so
+//! `expect(textFor(10)).toBe("9+")` reads as `expect(badgeText(10))...`. A
+//! returned expression that is not a call, member read or identifier is
+//! parenthesised so it keeps its precedence.
+//! The same parameter, mention and substitution rules apply.
 
 use super::suite_factory::SuiteFactoryExpansion;
 use super::tests_extract::{
     byte_preserving_code_mask, file_is_opaque, identifier_occurrences, word_occurrences,
 };
-use oxc_ast::ast::{Argument, BindingPattern, Expression, Statement, UnaryOperator};
+use oxc_ast::ast::{
+    Argument, BindingPattern, CallExpression, Expression, Statement, UnaryOperator,
+};
+use oxc_ast_visit::{Visit, walk};
+use oxc_span::GetSpan;
 use std::collections::BTreeMap;
 
 struct Helper {
     parameters: Vec<String>,
     /// Each assertion statement's source text and its masked text.
     statements: Vec<(String, String)>,
+    /// A value helper's returned expression, source text and masked text
+    /// (#17569); its `statements` are empty.
+    returned: Option<(String, String)>,
+    /// The returned expression is a call, member read or identifier, which
+    /// binds as tightly as the call it replaces, so it needs no parentheses.
+    returned_is_postfix: bool,
 }
 
 /// The source with each provable helper-call statement replaced, wrapped as an
@@ -72,10 +91,20 @@ pub(crate) fn inline_test_helpers(
             continue;
         }
         for statement in callback {
+            // #17569: value-helper calls anywhere in the statement.
+            let mut calls = ValueHelperCalls {
+                helpers: &helpers,
+                source,
+                found: Vec::new(),
+            };
+            calls.visit_statement(statement);
+            for (start, end, replacement) in calls.found {
+                edits.push((start, end, replacement));
+            }
             let Some((name, arguments, start, end)) = helper_call(statement, source) else {
                 continue;
             };
-            let Some(helper) = helpers.get(name) else {
+            let Some(helper) = helpers.get(name).filter(|helper| helper.returned.is_none()) else {
                 continue;
             };
             if helper.parameters.len() != arguments.len()
@@ -201,8 +230,32 @@ fn collect_helpers(
         if !plain || !body.directives.is_empty() || body.statements.is_empty() {
             continue;
         }
+        let returned = match body.statements.as_slice() {
+            [Statement::ReturnStatement(ret)] => ret.argument.as_ref().and_then(|argument| {
+                let span = argument.span();
+                let (start, end) = (span.start as usize, span.end as usize);
+                let (text, masked) = (source.get(start..end)?, code.get(start..end)?);
+                (!text.contains('\n')
+                    && identifier_occurrences(masked, "this").next().is_none()
+                    && identifier_occurrences(masked, "arguments").next().is_none())
+                .then(|| (text.to_string(), masked.to_string()))
+            }),
+            _ => None,
+        };
+        let returned_is_postfix = matches!(
+            body.statements.as_slice(),
+            [Statement::ReturnStatement(ret)] if matches!(
+                ret.argument,
+                Some(
+                    Expression::CallExpression(_)
+                        | Expression::StaticMemberExpression(_)
+                        | Expression::ComputedMemberExpression(_)
+                        | Expression::Identifier(_)
+                )
+            )
+        );
         let mut statements = Vec::new();
-        for statement in &body.statements {
+        for statement in body.statements.iter().filter(|_| returned.is_none()) {
             let Statement::ExpressionStatement(expression) = statement else {
                 plain = false;
                 break;
@@ -251,6 +304,8 @@ fn collect_helpers(
             Helper {
                 parameters,
                 statements,
+                returned,
+                returned_is_postfix,
             },
         );
     }
@@ -284,6 +339,81 @@ fn is_direct_call_at(code: &str, at: usize, name: &str) -> bool {
     !before.ends_with(['.', '#', '*']) && !declares && code[at + name.len()..].starts_with('(')
 }
 
+/// Value-helper calls (#17569) in one test statement, as span edits.
+struct ValueHelperCalls<'h> {
+    helpers: &'h BTreeMap<String, Helper>,
+    source: &'h str,
+    found: Vec<(usize, usize, String)>,
+}
+
+impl<'a> Visit<'a> for ValueHelperCalls<'_> {
+    fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+        let replacement = (|| {
+            let Expression::Identifier(callee) = &call.callee else {
+                return None;
+            };
+            let helper = self.helpers.get(callee.name.as_str())?;
+            let (text, masked) = helper.returned.as_ref()?;
+            if call.type_arguments.is_some() || call.optional {
+                return None;
+            }
+            let arguments = literal_arguments(&call.arguments, self.source)?;
+            if arguments.len() != helper.parameters.len() {
+                return None;
+            }
+            let (start, end) = (call.span.start as usize, call.span.end as usize);
+            if self.source.get(start..end)?.contains('\n') {
+                return None;
+            }
+            let expression = substitute(text, masked, &helper.parameters, &arguments)?;
+            Some((
+                start,
+                end,
+                if helper.returned_is_postfix {
+                    expression
+                } else {
+                    format!("({expression})")
+                },
+            ))
+        })();
+        match replacement {
+            // The helper's own arguments are literals: nothing inside to edit.
+            Some(edit) => self.found.push(edit),
+            None => walk::walk_call_expression(self, call),
+        }
+    }
+}
+
+/// The source text of each literal argument (negative numbers
+/// parenthesised), or `None` when any argument is not a literal.
+fn literal_arguments(arguments: &[Argument<'_>], source: &str) -> Option<Vec<String>> {
+    let mut texts = Vec::new();
+    for argument in arguments {
+        let (span, negative) = match argument {
+            Argument::NumericLiteral(literal) => (literal.span, false),
+            Argument::StringLiteral(literal) => (literal.span, false),
+            Argument::BooleanLiteral(literal) => (literal.span, false),
+            Argument::NullLiteral(literal) => (literal.span, false),
+            Argument::UnaryExpression(unary)
+                if matches!(
+                    unary.operator,
+                    UnaryOperator::UnaryNegation | UnaryOperator::UnaryPlus
+                ) && matches!(unary.argument, Expression::NumericLiteral(_)) =>
+            {
+                (unary.span, true)
+            }
+            _ => return None,
+        };
+        let text = source.get(span.start as usize..span.end as usize)?;
+        texts.push(if negative {
+            format!("({text})")
+        } else {
+            text.to_string()
+        });
+    }
+    Some(texts)
+}
+
 /// `name(literal, ...)` as an expression statement: the helper name, the
 /// source text of each literal argument (negative numbers parenthesised), and
 /// the statement's byte span.
@@ -303,30 +433,7 @@ fn helper_call<'s>(
     if call.type_arguments.is_some() || call.optional {
         return None;
     }
-    let mut arguments = Vec::new();
-    for argument in &call.arguments {
-        let (span, negative) = match argument {
-            Argument::NumericLiteral(literal) => (literal.span, false),
-            Argument::StringLiteral(literal) => (literal.span, false),
-            Argument::BooleanLiteral(literal) => (literal.span, false),
-            Argument::NullLiteral(literal) => (literal.span, false),
-            Argument::UnaryExpression(unary)
-                if matches!(
-                    unary.operator,
-                    UnaryOperator::UnaryNegation | UnaryOperator::UnaryPlus
-                ) && matches!(unary.argument, Expression::NumericLiteral(_)) =>
-            {
-                (unary.span, true)
-            }
-            _ => return None,
-        };
-        let text = source.get(span.start as usize..span.end as usize)?;
-        arguments.push(if negative {
-            format!("({text})")
-        } else {
-            text.to_string()
-        });
-    }
+    let arguments = literal_arguments(&call.arguments, source)?;
     Some((
         callee.name.as_str(),
         arguments,

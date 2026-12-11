@@ -5,6 +5,7 @@ use std::path::Path;
 
 mod contained;
 pub(crate) use contained::ContainedFile;
+pub(crate) mod replace_retry;
 
 static TEMP_FILE_SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -746,8 +747,18 @@ fn publish_staged(
         }
         drop(file);
         match publish {
-            Publish::Replace => std::fs::rename(tmp_path, path)
-                .map_err(|err| fail(Stage::Finalize, path, plain_finalize_error(path, err))),
+            Publish::Replace => {
+                // A synced publish is a file the user asked for, so it rides
+                // out a brief hold by another program (#17912). An unsynced
+                // one is a best-effort cache entry: it fails at once, so a
+                // long hold cannot cost a wait per cache file.
+                let renamed = if sync_before_publish {
+                    replace_retry::rename_replacing(tmp_path, path)
+                } else {
+                    std::fs::rename(tmp_path, path)
+                };
+                renamed.map_err(|err| fail(Stage::Finalize, path, plain_finalize_error(path, err)))
+            }
             Publish::NoReplace => {
                 std::fs::hard_link(tmp_path, path)
                     .map_err(|err| fail(Stage::Finalize, path, err))?;
@@ -765,7 +776,8 @@ fn publish_staged(
 /// A rename over a directory fails with a host errno that differs by
 /// platform (`Is a directory (os error 21)` on Unix, access denied on
 /// Windows) and does not say what to pass instead, so name the cause and the
-/// fix. Any other rename failure keeps its OS detail.
+/// fix. A Windows refusal that still looks like another program holding the
+/// file gains that hint (#17912). Any other rename failure keeps its OS detail.
 fn plain_finalize_error(path: &Path, err: std::io::Error) -> std::io::Error {
     if std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_dir()) {
         std::io::Error::new(
@@ -774,7 +786,7 @@ fn plain_finalize_error(path: &Path, err: std::io::Error) -> std::io::Error {
              that directory",
         )
     } else {
-        err
+        replace_retry::with_holder_hint(path, err)
     }
 }
 
