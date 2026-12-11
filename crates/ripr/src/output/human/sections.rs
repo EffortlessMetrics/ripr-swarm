@@ -1097,7 +1097,7 @@ fn render_finding_block(
         .unwrap_or_else(|| {
             (
                 static_limit_kind.describe_for_family(&finding.probe.family),
-                static_limit_kind.next_step(),
+                static_limit_kind.next_step_for_language(finding.language),
             )
         });
         out.push_str("\nStatic limitation\n");
