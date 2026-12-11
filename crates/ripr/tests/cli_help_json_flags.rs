@@ -545,8 +545,9 @@ fn bare_gate_row_covers_help_and_evaluation() -> Result<(), Box<dyn std::error::
 #[test]
 fn every_flag_an_own_body_row_lists_is_accepted_by_the_parser() -> Result<(), String> {
     const SENTINEL: &str = "--zz-not-a-ripr-flag";
-    // `check --all` is the help modifier (`ripr check --help --all`), listed
-    // among check's options but meaningful only next to `--help`.
+    // `check --all` is the help modifier (`ripr check --help --all`). It is
+    // listed among check's help options but left out of the catalog (#17342);
+    // the skip stays so a reappearance is caught by the test below.
     const HELP_ONLY: &[(&str, &str)] = &[("check", "--all")];
     // Listed in the help body as rejected, with the reason.
     const DOCUMENTED_AS_REJECTED: &[(&str, &str)] =
@@ -820,4 +821,26 @@ fn help_all_lines_name_every_flag_the_leaf_help_lists() -> Result<(), String> {
     }
     assert!(checked >= 50, "only {checked} commands were compared");
     Ok(())
+}
+
+/// #17342: `--all` only widens `ripr check --help`; the parser refuses it
+/// alone, so no catalog row may list it as a flag to pass.
+#[test]
+fn no_catalog_row_lists_the_help_only_all_modifier() -> Result<(), String> {
+    let document = catalog()?;
+    let commands = document["commands"].as_array().ok_or("commands missing")?;
+    let listed: Vec<&str> = commands
+        .iter()
+        .filter(|row| {
+            row["flags"]
+                .as_array()
+                .is_some_and(|flags| flags.iter().any(|flag| flag["name"] == "--all"))
+        })
+        .filter_map(|row| row["path"].as_str())
+        .collect();
+    if listed.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("rows list the help-only --all flag: {listed:?}"))
+    }
 }
