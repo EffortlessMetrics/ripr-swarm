@@ -1,2 +1,3 @@
 <!-- section: Fixed -->
 - TypeScript preview: a chai-style chain on Vitest's `expect` (`expect(f(1)).to.equal(3)`, `to.deep.equal`, `to.eql`) is read as the assertion it is. It was read as no assertion, so the finding said `weakly_exposed` and advised adding the `toBe` check that already existed (#19166).
+- TypeScript preview: a chai equality that compares a value with itself (`expect(a).to.equal(a)`), with a top-level asymmetric matcher, or on a derived property (`typeof f(x)`, `[f(x)].length`) is read as the partial check it is, as the `toBe` spelling already was. It was read as an exact-value check on chai's `expect` (#19166).

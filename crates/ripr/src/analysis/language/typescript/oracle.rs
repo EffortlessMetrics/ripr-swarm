@@ -3048,6 +3048,27 @@ pub(crate) fn chai_expect_assertion_from_expression(
         .filter(|_| takes_expected);
     let (expected_value_or_variant, has_dynamic_matcher_arg) =
         expected_argument_metadata(expected_arg, source);
+    // The Jest builder's exact-value caps hold for a chai equality as well
+    // (RIPR-SPEC-0243 rule 9 and the two partial-check caps beside it): a
+    // self-comparing dynamic expected, a top-level asymmetric matcher, and an
+    // equality on a derived property (`typeof f(x)`, `[f(x)].length`) are
+    // partial checks, not `exact_value`.
+    if let Some(call) = terminal_call
+        && matches!(oracle_kind, OracleKind::ExactValue)
+        && ((has_dynamic_matcher_arg
+            && self_comparing_matcher_argument(call, source, observed_expression.as_deref()))
+            || call
+                .arguments
+                .first()
+                .is_some_and(is_top_level_asymmetric_matcher_argument)
+            || expect_call
+                .arguments
+                .first()
+                .is_some_and(is_derived_property_observation))
+    {
+        oracle_kind = OracleKind::RelationalCheck;
+        oracle_strength = OracleStrength::Weak;
+    }
     let oracle_confidence =
         derive_oracle_confidence(&oracle_strength, &expected_value_or_variant, terminal);
     let mut rendered = format!("{expect_text}(...)");

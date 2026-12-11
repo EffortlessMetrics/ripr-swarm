@@ -584,6 +584,52 @@ it('totals', () => {
     assert!(type_only.is_empty(), "{type_only:?}");
 }
 
+/// A chai equality gets the caps `toBe` gets: a self-comparing dynamic
+/// expected, a top-level asymmetric matcher and an equality on a derived
+/// property are partial checks on Vitest's `expect` and on chai's own. A
+/// literal expected on the plain value stays exact.
+#[test]
+fn chai_equality_partial_checks_are_capped_like_to_be() {
+    for module in ["vitest", "chai"] {
+        let source = format!(
+            r#"
+import {{ expect }} from '{module}'
+
+it('totals', () => {{
+  const a = total([1, 2])
+  expect(a).to.equal(a)
+  expect([total([1, 2])].length).to.equal(1)
+  expect(typeof total([1, 2])).to.deep.equal('number')
+  expect(total([1, 2])).to.eql(expect.any(Number))
+  expect(a).to.equal(3)
+}})
+"#
+        );
+        let assertions = only_assertions("test/cart.test.ts", &source);
+        let summary: Vec<(OracleKind, OracleStrength)> = assertions
+            .iter()
+            .map(|assertion| {
+                (
+                    assertion.oracle_kind.clone(),
+                    assertion.oracle_strength.clone(),
+                )
+            })
+            .collect();
+        let partial = (OracleKind::RelationalCheck, OracleStrength::Weak);
+        assert_eq!(
+            summary,
+            vec![
+                partial.clone(),
+                partial.clone(),
+                partial.clone(),
+                partial,
+                (OracleKind::ExactValue, OracleStrength::Strong),
+            ],
+            "{module}"
+        );
+    }
+}
+
 /// A test body that shadows the Vitest binding gets no chai reading.
 #[test]
 fn shadowed_vitest_expect_reads_no_chai_chain() {
