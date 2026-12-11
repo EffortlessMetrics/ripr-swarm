@@ -193,6 +193,24 @@ fn a_variant_a_macro_builds_from_its_name_stays_unconfirmed() -> Result<(), Stri
             "{builder} / {call}: {finding}"
         );
     }
+    // A whole `$v:path` or `$v:ty` fragment builds the variant, and a
+    // production macro whose name merely contains `assert` is no assertion.
+    for (arm, call) in [
+        (
+            "($v:path) => { $v { pos: 0 } }",
+            "bad!(ParseError::BadDigit)",
+        ),
+        ("($v:ty) => { $v { pos: 0 } }", "bad!(ParseError::BadDigit)"),
+    ] {
+        let items = format!(
+            "\nmacro_rules! bad {{\n    {arm};\n}}\n\npub fn first_bad() -> ParseError {{\n    {call}\n}}\n"
+        );
+        let finding = pos_finding(assertion, &items, "")?;
+        assert_ne!(finding["classification"], "exposed", "{arm}: {finding}");
+    }
+    let items = "\nmacro_rules! reassert {\n    ($v:ident) => {\n        ParseError::$v { pos: 0 }\n    };\n}\n\npub fn first_bad() -> ParseError {\n    reassert!(BadDigit)\n}\n";
+    let finding = pos_finding(assertion, items, "")?;
+    assert_ne!(finding["classification"], "exposed", "{finding}");
     // A macro call that names another variant leaves the reading as it was.
     let finding = pos_finding(
         assertion,

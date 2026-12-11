@@ -6,8 +6,8 @@
 //! `InvalidChar {` head is spelled, so the owner's literal looks like the only
 //! source and a passing `matches!` pin would read as observing it.
 //!
-//! When the indexed source holds a macro body that builds a path-qualified
-//! variant from an identifier parameter (`::$name {` or `::$name(`) and a
+//! When the indexed source holds a macro body that builds a variant from a
+//! parameter (`::$name {`, `::$name(`, or a whole `$name {` fragment) and a
 //! non-test macro call passes the bare variant name, each such call counts as
 //! one more head, which refuses the credit. The reading is textual, not
 //! scoped: a macro that builds another enum's same-named variant counts too,
@@ -39,17 +39,18 @@ pub(super) fn macro_built_heads(index: &RustIndex, last: &str) -> usize {
     if generic > 0 { calls } else { 0 }
 }
 
-/// How many `::$name {` or `::$name(` builders `masked` spells. Whitespace
-/// between the tokens (`DecodeError:: $v {`, `:: $ v (`) builds the same
-/// variant, so the scan skips it between `::`, `$`, the name and the opener.
+/// How many `$name {` or `$name(` builders `masked` spells. The builder may
+/// be path-qualified (`DecodeError::$v {`) or a whole `$v:path`/`$v:ty`
+/// fragment (`$v { .. }` called as `bad!(DecodeError::InvalidChar)`), and
+/// whitespace between the tokens (`DecodeError:: $ v (`) builds the same
+/// variant, so the scan skips it between `$`, the name and the opener. A
+/// `$name` followed by an opener that is not a variant builder (`$f(x)`) can
+/// only refuse credit.
 fn generic_builders(masked: &str) -> usize {
     masked
-        .match_indices("::")
+        .match_indices('$')
         .filter(|(at, _)| {
-            let Some(rest) = masked[at + 2..].trim_start().strip_prefix('$') else {
-                return false;
-            };
-            let rest = rest.trim_start();
+            let rest = masked[at + 1..].trim_start();
             let name = rest
                 .find(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
                 .unwrap_or(rest.len());
@@ -57,6 +58,21 @@ fn generic_builders(masked: &str) -> usize {
         })
         .count()
 }
+
+/// Std assertion macros, which observe a value rather than build one. Matched
+/// by exact name: a production macro whose name merely contains `assert`
+/// (`reassert!`) may build the variant and still counts.
+const ASSERTION_MACROS: &[&str] = &[
+    "matches",
+    "assert",
+    "assert_eq",
+    "assert_ne",
+    "assert_matches",
+    "debug_assert",
+    "debug_assert_eq",
+    "debug_assert_ne",
+    "debug_assert_matches",
+];
 
 /// How many macro calls outside executable tests pass the bare word `last`.
 fn passing_calls(masked: &str, last: &str, tests: &[(usize, usize)]) -> usize {
@@ -78,10 +94,7 @@ fn passing_calls(masked: &str, last: &str, tests: &[(usize, usize)]) -> usize {
                 .into_iter()
                 .rev()
                 .collect();
-            if name.is_empty()
-                || name == "macro_rules"
-                || name == "matches"
-                || name.contains("assert")
+            if name.is_empty() || name == "macro_rules" || ASSERTION_MACROS.contains(&name.as_str())
             {
                 return false;
             }

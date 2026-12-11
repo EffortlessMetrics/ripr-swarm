@@ -14,7 +14,11 @@ fn an_identifier_parameter_builder_is_counted() {
         // A unit path or a plain variant is not a builder.
         ("DecodeError::$v", 0),
         ("DecodeError::InvalidChar { c: 'g' }", 0),
-        ("$v { c: 1 }", 0),
+        // A whole `$v:path` or `$v:ty` fragment builds the variant too.
+        ("$v { c: 1 }", 1),
+        ("$ v (1)", 1),
+        // A repetition is not a parameter name.
+        ("$($t:tt)*", 0),
     ] {
         assert_eq!(generic_builders(source), expected, "{source}");
     }
@@ -39,6 +43,10 @@ fn a_call_passing_the_bare_variant_name_is_counted() {
         ("assert_eq!(x, InvalidChar)", 0),
         ("matches!(x, InvalidChar)", 0),
         ("macro_rules! bad { (InvalidChar) => {} }", 0),
+        ("debug_assert_eq!(x, InvalidChar)", 0),
+        // A production macro whose name merely contains `assert` may build it.
+        ("reassert!(InvalidChar)", 1),
+        ("assert_bad!(InvalidChar)", 1),
         // A negation is not a call.
         ("if !InvalidChar {}", 0),
     ] {
