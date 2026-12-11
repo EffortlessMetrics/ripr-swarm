@@ -1143,10 +1143,11 @@ The two owner-name branches and the `alias` branch read the name only in
 code (#19178). The contents of a plain string literal are data: a key or
 value that merely spells the name (`labels["render"] == "string"`,
 `name == "render"`) is not a reference to the owner. An f-string keeps its
-contents, because its replacement fields are code. For the bound-receiver
-branch the method name must also stand as an attribute (`.render`) or a call
-(`render(`); a keyword argument name (`dict(render=...)`) or a same-named
-local (`render == "string"`) is neither. An exception assertion's body-scoped
+contents, because its replacement fields are code. A keyword argument name
+(`dict(render=...)`) names a parameter of the called function and is not a
+reference. For the bound-receiver branch the method name must also stand as
+an attribute (`.render`) or a call (`render(`); a same-named local
+(`render == "string"`) is neither. An exception assertion's body-scoped
 read (#14267) is unchanged.
 
 A name, alias or changed-sink credit also requires that the asserted value can
