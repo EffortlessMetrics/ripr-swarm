@@ -172,16 +172,33 @@ fn a_variant_other_production_code_builds_stays_unconfirmed() -> Result<(), Stri
 fn a_variant_a_macro_builds_from_its_name_stays_unconfirmed() -> Result<(), String> {
     // #18242: `bad!(BadDigit)` builds a `BadDigit` value through
     // `ParseError::$v { .. }`, so no second `BadDigit {` head is spelled.
-    let macro_items = |call: &str| {
+    let macro_items = |builder: &str, call: &str| {
         format!(
-            "\nmacro_rules! bad {{\n    ($v:ident) => {{\n        ParseError::$v {{ pos: 0 }}\n    }};\n}}\n\npub fn first_bad() -> ParseError {{\n    {call}\n}}\n"
+            "\nmacro_rules! bad {{\n    ($v:ident) => {{\n        {builder} {{ pos: 0 }}\n    }};\n}}\n\npub fn first_bad() -> ParseError {{\n    {call}\n}}\n"
         )
     };
     let assertion = "assert_matches!(parse_num(\"x1\"), Err(ParseError::BadDigit { pos: 0 }));";
-    let finding = pos_finding(assertion, &macro_items("bad!(BadDigit)"), "")?;
-    assert_ne!(finding["classification"], "exposed", "{finding}");
+    // Whitespace between macro tokens builds the same variant, so every
+    // spelling refuses the credit.
+    for (builder, call) in [
+        ("ParseError::$v", "bad!(BadDigit)"),
+        ("ParseError:: $v", "bad!(BadDigit)"),
+        ("ParseError :: $ v", "bad!(BadDigit)"),
+        ("ParseError::$v", "bad ! (BadDigit)"),
+        ("ParseError::\n        $v", "bad !\n    (BadDigit)"),
+    ] {
+        let finding = pos_finding(assertion, &macro_items(builder, call), "")?;
+        assert_ne!(
+            finding["classification"], "exposed",
+            "{builder} / {call}: {finding}"
+        );
+    }
     // A macro call that names another variant leaves the reading as it was.
-    let finding = pos_finding(assertion, &macro_items("bad!(Other)"), "")?;
+    let finding = pos_finding(
+        assertion,
+        &macro_items("ParseError:: $v", "bad ! (Other)"),
+        "",
+    )?;
     assert_eq!(finding["classification"], "exposed", "{finding}");
     Ok(())
 }

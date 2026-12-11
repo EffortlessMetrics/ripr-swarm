@@ -7,6 +7,10 @@ fn an_identifier_parameter_builder_is_counted() {
         ("DecodeError::$v(1)", 1),
         ("E::$v\n    { c: 1 }", 1),
         ("A::$a { x: 1 }\nB::$b(2)", 2),
+        // Whitespace between the tokens builds the same variant.
+        ("DecodeError:: $v { c: 'g' }", 1),
+        ("DecodeError :: $ v (1)", 1),
+        ("E::\n    $v { c: 1 }", 1),
         // A unit path or a plain variant is not a builder.
         ("DecodeError::$v", 0),
         ("DecodeError::InvalidChar { c: 'g' }", 0),
@@ -23,6 +27,9 @@ fn a_call_passing_the_bare_variant_name_is_counted() {
         ("bad![InvalidChar]", 1),
         ("bad!(DecodeError::InvalidChar, 3)", 1),
         ("bad!(InvalidChar); bad!(InvalidChar)", 2),
+        // Whitespace around the `!` is the same call.
+        ("bad ! (InvalidChar)", 1),
+        ("bad !\n(InvalidChar)", 1),
         // Another variant, a longer or embedded name, or no argument.
         ("bad!(Empty)", 0),
         ("bad!(InvalidCharacter)", 0),

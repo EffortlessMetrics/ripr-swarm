@@ -39,12 +39,17 @@ pub(super) fn macro_built_heads(index: &RustIndex, last: &str) -> usize {
     if generic > 0 { calls } else { 0 }
 }
 
-/// How many `::$name {` or `::$name(` builders `masked` spells.
+/// How many `::$name {` or `::$name(` builders `masked` spells. Whitespace
+/// between the tokens (`DecodeError:: $v {`, `:: $ v (`) builds the same
+/// variant, so the scan skips it between `::`, `$`, the name and the opener.
 fn generic_builders(masked: &str) -> usize {
     masked
-        .match_indices("::$")
+        .match_indices("::")
         .filter(|(at, _)| {
-            let rest = &masked[at + 3..];
+            let Some(rest) = masked[at + 2..].trim_start().strip_prefix('$') else {
+                return false;
+            };
+            let rest = rest.trim_start();
             let name = rest
                 .find(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
                 .unwrap_or(rest.len());
@@ -65,6 +70,7 @@ fn passing_calls(masked: &str, last: &str, tests: &[(usize, usize)]) -> usize {
                 return false;
             };
             let name: String = masked[..*at]
+                .trim_end()
                 .chars()
                 .rev()
                 .take_while(|ch| is_word(*ch))
