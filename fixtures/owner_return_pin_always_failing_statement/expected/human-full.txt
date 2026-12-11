@@ -57,7 +57,7 @@ Weakness
   - No strong discriminator was detected
 
 Next step
-  ripr did not credit the `assert_eq!` in pin_then_assert_false at tests/weight_tests.rs:11; the "not credited" note says why. That shape can keep the assertion from checking the change, so this is not a static limit: make the check run on every default test run, as the standard `assert_eq!`, in a test expected to pass
+  ripr did not credit the `assert_eq!` in pin_then_assert_false at tests/weight_tests.rs:11; the "not credited" note says why. Remove or fix the statement that fails on every run so the test can pass when the owner is right
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/owner_return_pin_always_failing_statement/input --diff <cwd>/fixtures/owner_return_pin_always_failing_statement/diff.patch --mode fast probe:src_lib.rs:return_value:6ea804bb

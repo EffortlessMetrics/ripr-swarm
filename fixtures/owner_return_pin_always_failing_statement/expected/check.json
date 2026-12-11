@@ -257,8 +257,8 @@
       "stop_reasons": [],
       "oracle_kind": "unknown",
       "oracle_strength": "none",
-      "recommended_next_step": "ripr did not credit the `assert_eq!` in pin_then_assert_false at tests/weight_tests.rs:11; the \"not credited\" note says why. That shape can keep the assertion from checking the change, so this is not a static limit: make the check run on every default test run, as the standard `assert_eq!`, in a test expected to pass.",
-      "suggested_next_action": "ripr did not credit the `assert_eq!` in pin_then_assert_false at tests/weight_tests.rs:11; the \"not credited\" note says why. That shape can keep the assertion from checking the change, so this is not a static limit: make the check run on every default test run, as the standard `assert_eq!`, in a test expected to pass.",
+      "recommended_next_step": "ripr did not credit the `assert_eq!` in pin_then_assert_false at tests/weight_tests.rs:11; the \"not credited\" note says why. Remove or fix the statement that fails on every run so the test can pass when the owner is right.",
+      "suggested_next_action": "ripr did not credit the `assert_eq!` in pin_then_assert_false at tests/weight_tests.rs:11; the \"not credited\" note says why. Remove or fix the statement that fails on every run so the test can pass when the owner is right.",
       "language": "rust",
       "source_currentness": "candidate_current"
     }

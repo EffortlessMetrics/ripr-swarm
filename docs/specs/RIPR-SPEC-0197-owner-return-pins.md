@@ -3083,6 +3083,23 @@ never an `if`, loop, closure or nested block, and only these literal forms:
 - indexing `vec![]` or `[]` by an integer literal, directly or through an
   immutable top-level `let` of that literal no later `let` rebinds.
 
+The scan follows control flow conservatively. It stops at the first top-level
+statement that can leave the test early: a `return`, a `?`, a `let ... else`,
+a `break` or `continue`, or a macro token tree holding a `return`, `?`, `break`
+or `continue` token. A failing statement before that point still runs and
+counts; one after it may never run and does not (`return; assert_eq!(1, 2);`
+and `if cond { return; } assert_eq!(1, 2);` stay `exposed`). A statement under
+`#[cfg(..)]` or `#[cfg_attr(..)]` is never counted as failing, because the
+build may drop it (`#[cfg(any())] assert_eq!(1, 2);` stays `exposed`).
+`None.unwrap()` and `None.expect(..)` are not read when the file declares an
+enum variant, `const`, `static` or `fn` named `None`, or imports a `None`
+through any `use`; the name may then not be `Option::None`. A `None` brought in
+from another file by a glob import is not visible to this reading.
+
+The next step for this refusal names a test defect, not a placement problem:
+remove or fix the statement that fails on every run so the test can pass when
+the owner is right.
+
 A test that also holds `#[should_panic]` keeps its attribute refusal first, and
 is read as before. A rebound macro name keeps its binding refusal.
 

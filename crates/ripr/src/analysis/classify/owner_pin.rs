@@ -4285,6 +4285,15 @@ impl AssertionRefusal {
         }
     }
 
+    /// Whether the refusal is a top-level statement that fails whatever the
+    /// owner returns (#19186).
+    pub(in crate::analysis) fn is_always_failing_statement(&self) -> bool {
+        matches!(
+            self,
+            Self::Syntax(AssertionContextRefusal::AlwaysFailingStatement(_))
+        )
+    }
+
     /// Whether the refusal is an enclosing `cfg` gate on the test (#9643).
     pub(in crate::analysis) fn is_gated_item(&self) -> bool {
         matches!(self, Self::Syntax(AssertionContextRefusal::GatedItem(_)))

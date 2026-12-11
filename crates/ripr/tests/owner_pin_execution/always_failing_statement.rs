@@ -118,6 +118,60 @@ const CASES: &[(&str, &str, &str, ExposureClass, bool)] = &[
         ExposureClass::ReachableUnrevealed,
         true,
     ),
+    // A statement after a possible early exit may never run (#19186 review):
+    // the test passes on the old source, so the pin stays a discriminator.
+    (
+        "pin_return_then_failing",
+        "#[test]",
+        "assert_eq!(weight(4), 12);\n        return;\n        #[allow(unreachable_code)]\n        assert_eq!(1, 2);",
+        ExposureClass::Exposed,
+        false,
+    ),
+    (
+        "pin_conditional_return_then_failing",
+        "#[test]",
+        "assert_eq!(weight(4), 12);\n        if std::hint::black_box(true) { return; }\n        assert_eq!(1, 2);",
+        ExposureClass::Exposed,
+        false,
+    ),
+    (
+        "pin_cfg_gated_failing",
+        "#[test]",
+        "assert_eq!(weight(4), 12);\n        #[cfg(any())]\n        assert_eq!(1, 2);",
+        ExposureClass::Exposed,
+        false,
+    ),
+    (
+        "pin_let_else_return_then_failing",
+        "#[test]",
+        "assert_eq!(weight(4), 12);\n        let Some(_) = std::hint::black_box(None::<i32>) else { return; };\n        assert_eq!(1, 2);",
+        ExposureClass::Exposed,
+        false,
+    ),
+    // Runtime is skipped for this case (`?` needs a `Result` test signature).
+    (
+        "pin_question_mark_then_failing",
+        "#[test]",
+        "assert_eq!(weight(4), 12);\n        let _n = Err::<i32, i32>(1)?;\n        assert_eq!(1, 2);",
+        ExposureClass::Exposed,
+        false,
+    ),
+    // A failing statement BEFORE any early exit is certain to run.
+    (
+        "failing_then_return",
+        "#[test]",
+        "assert_eq!(weight(4), 12);\n        assert_eq!(1, 2);\n        return;",
+        ExposureClass::ReachableUnrevealed,
+        true,
+    ),
+    // A local `None` that is not `Option::None` is not read.
+    (
+        "shadowed_none_unwrap",
+        "enum E { None }\n    impl E { fn unwrap(self) -> i32 { 0 } }\n    use E::None;\n    #[test]",
+        "assert_eq!(weight(4), 12);\n        let _v = None.unwrap();",
+        ExposureClass::Exposed,
+        false,
+    ),
     // A mutable binding may be filled before the index: not read.
     (
         "mutable_vec_index_stays",
@@ -188,6 +242,10 @@ fn an_always_failing_top_level_statement_is_not_a_discriminator() -> Result<(), 
         // always-failing cases fail on both; an expected panic passes on both.
         let expects_panic = attribute.contains("should_panic");
         let old = source(attribute, body).replace("x * 3 + 1", "x * 3");
+        // `?` needs a `Result` test signature the shared harness lacks.
+        if case.contains("question_mark") {
+            continue;
+        }
         source_runtime_control(
             &old,
             &format!("{case} old"),

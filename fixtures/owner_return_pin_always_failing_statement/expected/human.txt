@@ -21,9 +21,8 @@ Start here:
   Missing check (1 of 2): No statically established oracle: assertion execution or macro binding is unestablished (rust_assertion_context_unestablished)
   No discriminating test identified: the retained rows do not identify an observer (4 matched before the display limit).
   Next step: ripr did not credit the `assert_eq!` in pin_then_assert_false at
-    tests/weight_tests.rs:11; the "not credited" note says why. That shape can keep the assertion
-    from checking the change, so this is not a static limit: make the check run on every default
-    test run, as the standard `assert_eq!`, in a test expected to pass
+    tests/weight_tests.rs:11; the "not credited" note says why. Remove or fix the statement that
+    fails on every run so the test can pass when the owner is right
   Evidence: reach yes · infection yes · propagation yes · observation no · assertion no
     Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: Related tests appear to reach weight: pin_then_assert_false, pin_then_panic, pin_then_unequal_literals
