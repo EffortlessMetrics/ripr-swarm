@@ -224,3 +224,39 @@ fn python_and_script_headlines_do_not_take_the_tie_break() {
         assert_eq!(headline(&with), headline(&without), "{language:?}");
     }
 }
+
+#[test]
+fn a_statement_two_rows_retain_decides_nothing() {
+    // Both tests bind locals and assert with the same text; only the later
+    // one binds the boundary. Its fact line follows both test starts.
+    const SHARED: &str = "assert_eq!(discounted_total(n), expected);";
+    let shared_rows = |second_strength| {
+        let mut second = row("at_threshold_is_discounted", 10, SHARED);
+        second.oracle_strength = second_strength;
+        vec![row("above_threshold_is_discounted", 4, SHARED), second]
+    };
+    for strength in [OracleStrength::Strong, OracleStrength::Weak] {
+        // A row with its own statement is listed first. The fact cannot say
+        // which shared-text test it came from, so it must not move the
+        // headline to the earlier one, which does not bind the boundary.
+        let mut related = vec![row("below_threshold_is_unchanged", 20, BELOW)];
+        related.extend(shared_rows(strength.clone()));
+        assert_eq!(
+            headline(&finding(None, related, vec![boundary_fact(13, SHARED)])),
+            Some("below_threshold_is_unchanged"),
+            "{strength:?}"
+        );
+    }
+    // Control: a fact only one row can own (it precedes the second test)
+    // still names that row, and a distinct statement still wins the tie.
+    let mut distinct = shared_rows(OracleStrength::Strong);
+    distinct.push(row("exactly_at_threshold_is_discounted", 16, AT));
+    assert_eq!(
+        headline(&finding(
+            None,
+            distinct,
+            vec![boundary_fact(13, SHARED), boundary_fact(17, AT)]
+        )),
+        Some("exactly_at_threshold_is_discounted")
+    );
+}
