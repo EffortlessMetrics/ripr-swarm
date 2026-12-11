@@ -1,0 +1,11 @@
+# Another workspace member's integration test reaching a method through a
+# receiver built with the owner's crate name (#17528 cross-package form).
+[[extend]]
+id = "RIPR-SPEC-0407"
+tests = [
+  "crates/ripr/tests/cross_crate_reach.rs::another_members_integration_test_calling_a_method_on_a_dependency_type_reaches_the_owner",
+  "crates/ripr/tests/cross_crate_reach.rs::another_members_test_without_the_dependency_or_test_discovery_stays_name_only",
+]
+code = [
+  "crates/ripr/src/analysis/classify/related_tests/member_qualifier.rs",
+]

@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- A Rust test's method call inside a closure passed straight to a function or inherent method now reaches the changed method when that callee's own signature says what the closure receives and its body calls it (`with(1, |m| m.is_event())` with `fn with<F: Fn(&Meta) -> bool>(kind: u8, f: F) -> bool { f(&Meta::new(kind)) }`), including inside `assert!`. A callee that only stores the closure, a trait or standard-library method (`iter().all(..)`), a bound that names another type and a closure handed over by name are still not credited (#17528).

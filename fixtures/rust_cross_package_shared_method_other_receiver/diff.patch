@@ -1,0 +1,11 @@
+diff --git a/crates/mk/src/lib.rs b/crates/mk/src/lib.rs
+index 0000000..1111111 100644
+--- a/crates/mk/src/lib.rs
++++ b/crates/mk/src/lib.rs
+@@ -9,5 +9,5 @@ impl Meta {
+ 
+     pub fn discount(&self, price: u32) -> u32 {
+-        if price > 100 && self.kind > 0 {
++        if price >= 100 && self.kind > 0 {
+             price - 10
+         } else {
