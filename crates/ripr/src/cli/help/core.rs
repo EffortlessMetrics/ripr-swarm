@@ -89,7 +89,8 @@ Options:
                     takes it. Defaults to the detected default branch.
   --out PATH        Output directory for the pilot packet. Defaults to
                     target/ripr/pilot under the resolved root (`--root .` pins
-                    this directory).
+                    this directory). A relative --out resolves against the
+                    current directory, not the root.
   --mode MODE       instant, draft, fast, deep, or ready. Defaults to draft unless ripr.toml sets one.
   --max-seams N     Maximum ranked gaps in the pilot summary. Defaults to 5.
   --timeout-ms MS   Maximum analysis budget before writing a partial summary. Defaults to
@@ -273,7 +274,10 @@ Options:
                            run partial. A scope that
                            leaves no changed file is an error. Not supported
                            for repo-scoped formats. A bare PATH argument
-                           (`ripr check src/lib.rs`) is the same as --path.
+                           (`ripr check src/lib.rs`) is the same as --path,
+                           and may also be an absolute path under the root or
+                           an existing path relative to the current directory.
+                           Patterns match letter case exactly.
   --exclude GLOB           Skip changed files matching GLOB (repeatable;
                            wins over --path). Same pattern shapes, same
                            disclosure as --path.

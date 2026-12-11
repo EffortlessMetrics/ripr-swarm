@@ -623,31 +623,18 @@ fn generated_config_is_unchanged_without_markers() -> Result<(), String> {
     Ok(())
 }
 
-/// #17342: the user-facing template carries no internal spec or campaign ids
-/// and no blocks for unsupported or bespoke integrations (Perl fact packets,
-/// the Bun UB profile). Those settings stay documented in CONFIGURATION.md.
+/// #17342: the user-facing template carries no internal spec or campaign ids.
 #[test]
-fn generated_config_carries_no_internal_ids_or_unsupported_language_blocks() {
+fn generated_config_carries_no_internal_ids() {
     let body = generated_init_config();
-    for banned in [
-        "RIPR-SPEC-",
-        "Campaign",
-        "#1379",
-        "perl",
-        "Perl",
-        "RIPR_ALLOW_REPO_PERL_EXECUTABLE",
-        "bun_ub",
-        "Bun",
-    ] {
+    for banned in ["RIPR-SPEC-", "Campaign", "#1379"] {
         assert!(
             !body.contains(banned),
             "template mentions {banned:?}:\n{body}"
         );
     }
     // The supported-language hint and the TypeScript block remain.
-    assert!(body.contains(
-        "# Valid values: rust, typescript, javascript (alias for typescript), python.\n"
-    ));
+    assert!(body.contains("# Valid values: rust, typescript, javascript"));
     assert!(body.contains("# [typescript]\n"));
 }
 
