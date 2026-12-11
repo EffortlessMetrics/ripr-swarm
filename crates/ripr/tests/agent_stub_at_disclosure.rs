@@ -376,10 +376,10 @@ fn rust_paths_keep_ready_missing_and_malformed_results() -> Result<(), String> {
 
 /// Same gripped-predicate fixture as the use-case test in `app/test_stub.rs`.
 /// Line 2 is the comparison; line 3 is the closing brace.
-const GRIPPED_PREDICATE: &str = "pub fn clamp_to(x: i32) -> i32 {\n    if x >= 100 { 100 } else { x }\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn at_boundary_clamps() {\n        assert_eq!(clamp_to(100), 100);\n        assert_eq!(clamp_to(99), 99);\n        assert_eq!(clamp_to(500), 100);\n    }\n}\n";
+const GRIPPED_PREDICATE: &str = "pub fn clamp_to(x: i32) -> i32 {\n    if x >= 100 { 0 } else { x }\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn at_boundary_clamps() {\n        assert_eq!(clamp_to(100), 0);\n        assert_eq!(clamp_to(99), 99);\n        assert_eq!(clamp_to(500), 0);\n    }\n}\n";
 
 const ASYNC_PREDICATE: &str =
-    "pub async fn clamp_to(x: i32) -> i32 {\n    if x >= 100 { 100 } else { x }\n}\n";
+    "pub async fn clamp_to(x: i32) -> i32 {\n    if x >= 100 { 0 } else { x }\n}\n";
 
 /// Dropping `disclosure.warnings.insert(0, note)` would put the grip-class
 /// omission first (or leave the note out). The #8364 test never sees this
@@ -499,7 +499,7 @@ fn off_line_at_that_refuses_keeps_the_note_first_in_json_warnings() -> Result<()
 #[test]
 fn second_write_reports_already_written_instead_of_a_duplicate() -> Result<(), String> {
     const OPEN_GAP: &str =
-        "pub fn clamp_to(x: i32) -> i32 {\n    if x >= 100 { 100 } else { x }\n}\n";
+        "pub fn clamp_to(x: i32) -> i32 {\n    if x >= 100 { 0 } else { x }\n}\n";
     let scratch = Scratch::create("rewrite-clarity", OPEN_GAP)?;
     let root = &scratch.0;
 

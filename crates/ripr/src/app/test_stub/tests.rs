@@ -1396,8 +1396,7 @@ fn inventory_entry_facts_evaluates_only_the_selected_seam() -> Result<(), String
 #[test]
 fn failed_evidence_warm_refuses_scoped_test_stub() -> Result<(), String> {
     use crate::analysis::test_grip_evidence::WarmPanicGuard;
-    const SOURCE: &str =
-        "pub fn clamp_to(x: i32) -> i32 {\n    if x >= 100 { 100 } else { x }\n}\n";
+    const SOURCE: &str = "pub fn clamp_to(x: i32) -> i32 {\n    if x >= 100 { 0 } else { x }\n}\n";
     let config = RiprConfig::default();
     let selector = TestStubSelector::parse_at("src/lib.rs:2")?;
 
@@ -1503,7 +1502,7 @@ fn failed_evidence_warm_refuses_scoped_test_stub() -> Result<(), String> {
 /// inventory class so the CLI can disclose it.
 #[test]
 fn at_kind_stub_discloses_a_strongly_gripped_inventory_class() -> Result<(), String> {
-    const SOURCE: &str = "pub fn clamp_to(x: i32) -> i32 {\n    if x >= 100 { 100 } else { x }\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn at_boundary_clamps() {\n        assert_eq!(clamp_to(100), 100);\n        assert_eq!(clamp_to(99), 99);\n        assert_eq!(clamp_to(500), 100);\n    }\n}\n";
+    const SOURCE: &str = "pub fn clamp_to(x: i32) -> i32 {\n    if x >= 100 { 0 } else { x }\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn at_boundary_clamps() {\n        assert_eq!(clamp_to(100), 0);\n        assert_eq!(clamp_to(99), 99);\n        assert_eq!(clamp_to(500), 0);\n    }\n}\n";
     let root = scratch_stub_crate("strongly-gripped", SOURCE)?;
     let config = RiprConfig::default();
     let inventory = analysis::inventory_diff_scoped_classified_seams_at_with_config(
@@ -1604,7 +1603,7 @@ impl Size {
     let substituted = {
         let root = scratch_stub_crate(
             "at-note-predicate",
-            "pub fn clamp_to(x: i32) -> i32 {\n    if x >= 100 { 100 } else { x }\n}\n",
+            "pub fn clamp_to(x: i32) -> i32 {\n    if x >= 100 { 0 } else { x }\n}\n",
         )?;
         let selector = TestStubSelector::parse_at("src/lib.rs:3")?.with_kind("predicate")?;
         let resolution =
@@ -1697,8 +1696,7 @@ fn return_value_direct_stub_refuses_an_owner_under_a_cfg_gated_parent() -> Resul
 /// class is not the strongly-gripped omission case.
 #[test]
 fn at_kind_stub_on_an_open_gap_is_not_strongly_gripped() -> Result<(), String> {
-    const SOURCE: &str =
-        "pub fn clamp_to(x: i32) -> i32 {\n    if x >= 100 { 100 } else { x }\n}\n";
+    const SOURCE: &str = "pub fn clamp_to(x: i32) -> i32 {\n    if x >= 100 { 0 } else { x }\n}\n";
     let root = scratch_stub_crate("open-gap", SOURCE)?;
     let config = RiprConfig::default();
     let selector = TestStubSelector::parse_at("src/lib.rs:2")?.with_kind("predicate")?;
@@ -1766,8 +1764,8 @@ fn repair_ready_entry(line: usize, offset: usize, owner: &str) -> ClassifiedSeam
 }
 
 const FREE_FN_SOURCE: &str =
-    "pub fn clamp_to(x: i32) -> i32 {\n    if x >= 100 { 100 } else { x }\n}\n";
-const IMPL_METHOD_SOURCE: &str = "pub struct Clamp;\nimpl Clamp {\n    pub fn clamp_to(&self, x: i32) -> i32 {\n        if x >= 100 { 100 } else { x }\n    }\n}\n";
+    "pub fn clamp_to(x: i32) -> i32 {\n    if x >= 100 { 0 } else { x }\n}\n";
+const IMPL_METHOD_SOURCE: &str = "pub struct Clamp;\nimpl Clamp {\n    pub fn clamp_to(&self, x: i32) -> i32 {\n        if x >= 100 { 0 } else { x }\n    }\n}\n";
 
 fn seam_offset(source: &str) -> Result<usize, String> {
     source
