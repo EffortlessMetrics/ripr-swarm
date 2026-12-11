@@ -338,9 +338,11 @@ Test discovery:
   When the route would be `python -m unittest <label>`, the test module
   imports `django`, and the directory the command runs from (the root, or a
   nested project's directory) holds a `manage.py` whose code imports
-  `django` and holds the string literal `"DJANGO_SETTINGS_MODULE"`, the
-  command becomes `python manage.py test <label>` with the same
-  shell-quoted label, as do the per-test lines for the same module. The
+  `django` and writes `"DJANGO_SETTINGS_MODULE"` (the write forms above),
+  the command becomes `python manage.py test <label>` with the same
+  shell-quoted label, as do the per-test lines for the same module. A test
+  module that already runs under unittest (its modules name the settings
+  and call `django.setup()`) keeps its route. The
   route is `medium`, never `high`, and gains
   `suggested_verify_django_settings: manage_py`: the settings module's
   imports and database are not established statically, and a project that

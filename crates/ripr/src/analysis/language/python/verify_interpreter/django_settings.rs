@@ -87,10 +87,11 @@ pub(super) fn route_through_manage_py(
     let Some(test_facts) = imports_django(&project.join(test_file)) else {
         return;
     };
-    // A module (or a package `__init__.py` above it) that configures
-    // settings itself already makes the unittest route run; keep it.
-    if test_facts.django_settings
-        || settings_configured(project, test_file.parent(), Runner::Unittest)
+    // A module (or a package `__init__.py` above it) that names settings and
+    // calls `django.setup()` already makes the unittest route run; keep it.
+    // Naming settings alone leaves the app registry unloaded (#17837), which
+    // `manage.py test` does load.
+    if settings_configured(project, test_file.parent(), Runner::Unittest, &test_facts)
         || !imports_django(&project.join("manage.py")).is_some_and(|facts| facts.django_settings)
     {
         return;
