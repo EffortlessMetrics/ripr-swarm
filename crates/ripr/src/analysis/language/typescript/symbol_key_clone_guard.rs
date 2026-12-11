@@ -34,18 +34,27 @@ pub(crate) fn ts_symbol_key_property(line_text: &str) -> Option<String> {
 }
 
 /// `true` when the masked `value` only reads names and literals through
-/// operators that cannot call, write or throw on an ordinary value: no call,
-/// index, member access, object, array, template, spread, comma, assignment,
-/// update or arrow, and none of the words that run or test an object
-/// (`await`, `yield`, `new`, `delete`, `in`, `instanceof`). Evaluating such a
-/// value has no effect a test could see other than the value itself, so a
-/// property nothing reads stays unseen. A second property on the line
+/// operators that never call, write, coerce or throw: `!`, `===`, `!==`,
+/// `&&`, `||`, `typeof`, `void` and `? :`. No call, index, member access,
+/// object, array, template, spread, comma, assignment, update or arrow, none
+/// of the words that run or test an object (`await`, `yield`, `new`,
+/// `delete`, `in`, `instanceof`), and no arithmetic, bitwise, relational or
+/// loose-equality operator: `+input` throws on a `bigint`, and `a < b` or
+/// `a == b` runs an operand's `valueOf`. Evaluating such a value has no
+/// effect a test could see other than the value itself, so a property
+/// nothing reads stays unseen. A second property on the line
 /// (`[tag]: a, host: b,`) carries a comma or a colon outside `? :` and is
 /// refused with the rest.
 fn value_is_plain(value: &str) -> bool {
     if value.is_empty() {
         return false;
     }
+    // The only operators that keep an `=`, `&` or `|` are the four below.
+    let value = value
+        .replace("!==", " ")
+        .replace("===", " ")
+        .replace("&&", " ")
+        .replace("||", " ");
     let chars: Vec<char> = value.chars().collect();
     let mut ternaries = 0usize;
     for (at, ch) in chars.iter().enumerate() {
@@ -53,13 +62,11 @@ fn value_is_plain(value: &str) -> bool {
         let next = chars.get(at + 1).copied();
         let allowed = match ch {
             '(' | ')' | '[' | ']' | '{' | '}' | '`' | ',' | ';' | '\\' | '#' | '@' => false,
+            '=' | '&' | '|' | '+' | '-' | '*' | '/' | '%' | '<' | '>' | '~' | '^' => false,
             '.' => {
                 previous.is_some_and(|c| c.is_ascii_digit())
                     && next.is_some_and(|c| c.is_ascii_digit())
             }
-            '+' => next != Some('+') && next != Some('='),
-            '-' => next != Some('-') && next != Some('='),
-            '=' => matches!(previous, Some('=' | '!' | '<' | '>')) || next == Some('='),
             '?' => {
                 ternaries += 1;
                 !matches!(next, Some('.' | '?')) && previous != Some('?')
@@ -77,12 +84,6 @@ fn value_is_plain(value: &str) -> bool {
             return false;
         }
     }
-    // `a === b`, `a !== b`, `a <= b` and `a >= b` pass the `=` arm; a compound
-    // assignment (`a ||= b`, `a *= b`, `a <<= b`) keeps an operator before
-    // its `=`.
-    let compound = ["*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>="]
-        .iter()
-        .any(|operator| value.contains(operator));
     let is_word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
     let runs_code = value.split(|c: char| !is_word(c)).any(|word| {
         matches!(
@@ -90,7 +91,7 @@ fn value_is_plain(value: &str) -> bool {
             "await" | "yield" | "new" | "delete" | "in" | "instanceof"
         )
     });
-    ternaries == 0 && !compound && !runs_code
+    ternaries == 0 && !runs_code
 }
 
 /// `true` when the test file's source can give `structuredClone` another
@@ -117,8 +118,10 @@ pub(crate) fn ts_file_may_rebind_structured_clone(test_file_source: &str) -> boo
 }
 
 /// `true` when the module declares `ident` exactly once, at column zero, as
-/// `const ident = Symbol(...)` or `Symbol.for(...)` (optionally exported), and
-/// never imports, redeclares or rebinds it, nor declares `Symbol` itself.
+/// `const ident = Symbol(...)` or `Symbol.for(...)` (optionally exported), the
+/// call being the whole initializer (`Symbol.for("a").toString()` is a string
+/// key), and never imports, redeclares or rebinds it, nor declares or imports
+/// `Symbol` itself.
 pub(crate) fn ts_module_symbol_const(module_source: &str, ident: &str) -> bool {
     let masked = ts_mask_literals_and_comments(module_source);
     let is_word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
@@ -153,7 +156,8 @@ pub(crate) fn ts_module_symbol_const(module_source: &str, ident: &str) -> bool {
     let imported = masked.lines().any(|line| {
         let line = line.trim_start();
         (line.starts_with("import") || line.starts_with("export {") || line.starts_with("export *"))
-            && !word_positions(line, ident).is_empty()
+            && (!word_positions(line, ident).is_empty()
+                || !word_positions(line, "Symbol").is_empty())
     });
     if imported {
         return false;
@@ -168,9 +172,10 @@ pub(crate) fn ts_module_symbol_const(module_source: &str, ident: &str) -> bool {
         };
         let initializer = initializer.trim().trim_end_matches(';').trim_end();
         name.trim() == ident
-            && (initializer.starts_with("Symbol(") || initializer.starts_with("Symbol.for("))
-            && initializer.ends_with(')')
-            && paren_balanced(initializer)
+            && initializer
+                .strip_prefix("Symbol.for")
+                .or_else(|| initializer.strip_prefix("Symbol"))
+                .is_some_and(is_one_call_argument_list)
     })
 }
 
@@ -245,6 +250,27 @@ pub(crate) fn ts_structured_clone_argument(observed: &str) -> Option<&str> {
         .strip_prefix('(')?
         .strip_suffix(')')?;
     paren_balanced(inner).then(|| inner.trim())
+}
+
+/// `true` when `text` is exactly one parenthesised argument list: it opens
+/// with `(` and that parenthesis closes at the last character.
+fn is_one_call_argument_list(text: &str) -> bool {
+    if !text.starts_with('(') {
+        return false;
+    }
+    let mut depth = 0usize;
+    for (at, ch) in text.char_indices() {
+        match ch {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => match depth.checked_sub(1) {
+                Some(0) => return at + ch.len_utf8() == text.len(),
+                Some(next) => depth = next,
+                None => return false,
+            },
+            _ => {}
+        }
+    }
+    false
 }
 
 fn paren_balanced(text: &str) -> bool {

@@ -15055,6 +15055,18 @@ fn ts_clone_hides_symbol_key(context: &TsPostLadderContext<'_>) -> Option<String
                 .imports_in_file
                 .iter()
                 .any(|import| import.local == "structuredClone")
+            // The owner imported under two spellings (`parse, parse as
+            // direct`): the relation names one, and an assertion through the
+            // other would go uncounted.
+            || test
+                .imports_in_file
+                .iter()
+                .filter(|import| {
+                    import.imported.as_deref() == Some(owner.name.as_str())
+                        || import.local == owner.name
+                })
+                .count()
+                > 1
         {
             return None;
         }

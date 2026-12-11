@@ -318,10 +318,13 @@ probe, an `exposed` result reads `weakly_exposed` when all of these hold:
 
 - the changed line and the old line are each exactly one `[key]: <value>,`
   property, `key` the same plain identifier, and each value a plain
-  expression: names, literals and operators only, with no call, member
-  access, index, object, array, template, spread, comma, assignment, update,
-  arrow, `??`, `await`, `yield`, `new`, `delete`, `in` or `instanceof`. Such
-  a value cannot run other code or throw on an ordinary operand, so the
+  expression: names and literals joined only by `!`, `===`, `!==`, `&&`,
+  `||`, `typeof`, `void` and `? :`, with no call, member access, index,
+  object, array, template, spread, comma, assignment, update, arrow, `??`,
+  `await`, `yield`, `new`, `delete`, `in` or `instanceof`, and no arithmetic,
+  bitwise, relational or loose-equality operator (`+input` throws on a
+  `bigint`; `a < b` and `a == b` run an operand's `valueOf`). Such a value
+  cannot run other code, coerce an operand or throw, so the
   clone hides everything the edit changes; a second property on the line
   (`[key]: a, host: b,`) is refused with the rest;
 - the owner's source mentions `key` only as such a computed property key, so
@@ -329,13 +332,15 @@ probe, an `exposed` result reads `weakly_exposed` when all of these hold:
 - that property sits directly in the object literal of a `return {` that is at
   the owner function's top level, not nested in a block, call or inner object;
 - the owner's module declares `key` exactly once, at column zero, as `const key
-  = Symbol(...)` or `Symbol.for(...)`, with no import or other binding of
-  `key` and no declaration of `Symbol`;
+  = Symbol(...)` or `Symbol.for(...)`, that call being the whole initializer
+  (`Symbol.for("a").toString()` is a string key), with no import or other
+  binding of `key` and no declaration or import of `Symbol`;
 - every oracle-bearing related test calls the owner directly or through an
   import, and every assertion naming the owner observes it as
   `structuredClone(<whole owner call>)`, with every owner call in the test body
-  inside such an assertion, and `structuredClone` neither imported nor
-  declared in the test;
+  inside such an assertion, `structuredClone` neither imported nor declared
+  in the test, and the owner imported under one spelling only (`import {
+  parse, parse as direct }` refuses);
 - the test file's source spells `structuredClone` only as the callee of a
   plain call: a file-level declaration, an assignment, a parameter, a member
   such as `globalThis.structuredClone`, or the name inside a string or

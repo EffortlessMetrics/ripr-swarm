@@ -18,7 +18,7 @@ fn reads_only_a_one_line_computed_identifier_property() {
         Some("tag")
     );
     assert_eq!(
-        read("    [tag]: typeof a !== b && c <= d,").as_deref(),
+        read("    [tag]: typeof a !== b && !c || d,").as_deref(),
         Some("tag")
     );
     for refused in [
@@ -33,6 +33,19 @@ fn reads_only_a_one_line_computed_identifier_property() {
         "    [tag]: a[0],",
         "    [tag]: n++,",
         "    [tag]: (n = 1),",
+        // Coercing operators throw on a bigint or run an operand's `valueOf`.
+        "    [tag]: +input,",
+        "    [tag]: -input,",
+        "    [tag]: ~input,",
+        "    [tag]: a + b,",
+        "    [tag]: a * b,",
+        "    [tag]: a < b,",
+        "    [tag]: c <= d,",
+        "    [tag]: a == b,",
+        "    [tag]: a != b,",
+        "    [tag]: a | b,",
+        "    [tag]: a & b,",
+        "    [tag]: a &&= b,",
         "    [tag]: a ||= b,",
         "    [tag]: a <<= b,",
         "    [tag]: a => a,",
@@ -68,6 +81,11 @@ fn module_symbol_const_requires_one_top_level_symbol_declaration() {
         "import { tag } from \"./x\";\nconst tag = Symbol(\"a\");\n",
         "const tag = Symbol(\"a\"), other = 1;\n",
         "const Symbol = makeSymbol;\nconst tag = Symbol(\"a\");\n",
+        "import { Symbol } from \"./keys\";\nconst tag = Symbol(\"a\");\n",
+        "const tag = Symbol.for(\"a\").toString();\n",
+        "const tag = Symbol(\"a\").description;\n",
+        "const tag = Symbol(\"a\") || make();\n",
+        "const tag = Symbol;\n",
         "declare const tag: unique symbol;\n",
         "const other = Symbol(\"a\");\n",
     ] {
