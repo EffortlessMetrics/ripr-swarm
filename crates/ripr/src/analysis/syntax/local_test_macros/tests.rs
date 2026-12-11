@@ -916,3 +916,64 @@ fn row_and_expansion_size_are_bounded() {
         "a few rows of the same body fit"
     );
 }
+
+#[test]
+fn string_content_is_not_read_as_scope_in_an_arrow_row() {
+    // #18979
+    let table = |body: &str, invocation: &str| {
+        format!(
+            "macro_rules! t {{\n    ($($name:ident : $v:expr => $w:expr),*) => {{ $( {body} )* }};\n}}\nt! {{ {invocation} }}\n"
+        )
+    };
+    let plain = "#[test] fn $name() { assert_eq!(gate($v), $w); }";
+    for (label, body, invocation) in [
+        ("a bang in a row string", plain, "a : \"ab\" => \"AB!\""),
+        (
+            "a scope word in a row string",
+            plain,
+            "a : \"let it\" => \"use for\"",
+        ),
+        ("a pipe in a row string", plain, "a : \"a|b\" => 1"),
+        ("a raw string", plain, "a : r#\"mod! \"x\" |\"# => 1"),
+        ("a byte string", plain, "a : b\"impl!\" => 1"),
+        (
+            "a string in the transcriber",
+            "#[test] fn $name() { assert_eq!(gate($v), $w, \"static! match|\"); }",
+            "a : 1 => 2",
+        ),
+    ] {
+        assert_eq!(
+            expand_local_test_macros(&table(body, invocation)).len(),
+            1,
+            "{label}"
+        );
+    }
+    for (label, body, invocation) in [
+        (
+            "a let beside a string",
+            "#[test] fn $name() { let gate = 1; assert_eq!(gate($v), $w, \"x!\"); }",
+            "a : 1 => 2",
+        ),
+        (
+            "a foreign macro taking a string",
+            "#[test] fn $name() { assert_eq!(gate(shadow!(\"x\")), $w); }",
+            "a : 1 => 2",
+        ),
+        (
+            "a foreign macro in a row beside a string",
+            plain,
+            "a : shadow!(\"x\") => \"y\"",
+        ),
+        (
+            "a closure in a row beside a string",
+            plain,
+            "a : (|x: &str| x)(\"y\") => \"y\"",
+        ),
+        ("a character literal bang", plain, "a : shadow!('!') => 1"),
+    ] {
+        assert!(
+            expand_local_test_macros(&table(body, invocation)).is_empty(),
+            "{label}"
+        );
+    }
+}

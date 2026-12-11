@@ -1353,7 +1353,7 @@ fn is_assertion_only_test(row: &str) -> bool {
         .is_none_or(|tail| is_assertion(Some(tail)))
 }
 
-/// Whether one substituted row declares a scope word or more than one `fn`.
+/// Whether the text declares a scope word or more than one `fn`.
 fn text_defines_nested_scope(text: &str) -> bool {
     if text.contains('|') {
         return true;
@@ -1375,7 +1375,32 @@ fn text_defines_nested_scope(text: &str) -> bool {
 
 /// Whether a transcriber body declares a scope word or more than one `fn`.
 fn defines_nested_scope(body: &ast::TokenTree) -> bool {
-    text_defines_nested_scope(&body.syntax().text().to_string())
+    text_defines_nested_scope(&text_without_string_contents(body.syntax()))
+}
+
+/// Whether one substituted arrow row declares a scope word or more than one
+/// `fn`. A row that does not parse is refused.
+fn row_defines_nested_scope(row: &str) -> bool {
+    parse_clean_source_file(row).is_none_or(|parse| {
+        text_defines_nested_scope(&text_without_string_contents(parse.tree().syntax()))
+    })
+}
+
+/// The node's text with every string literal token replaced by `""`. The
+/// scope scan reads words and punctuation, and a string literal's content
+/// (`"ABCD!"`, `"let it be"`, `"a|b"`) is data that can name no macro and
+/// bind no name (#18979). Character literals and comments are kept as
+/// written.
+fn text_without_string_contents(node: &SyntaxNode) -> String {
+    node.descendants_with_tokens()
+        .filter_map(NodeOrToken::into_token)
+        .map(|token| match token.kind() {
+            SyntaxKind::STRING | SyntaxKind::BYTE_STRING | SyntaxKind::C_STRING => {
+                "\"\"".to_string()
+            }
+            _ => token.text().to_string(),
+        })
+        .collect()
 }
 
 /// A transcriber that is exactly one separator-free repetition
@@ -1415,8 +1440,7 @@ fn expand_rows(
         })?;
         // A `tt` row element can supply the `fn`, `mod` or `use` the authored
         // body lacks, so the scope refusal also reads each substituted row.
-        if arrow_rows
-            && (text_defines_nested_scope(&expanded) || !is_assertion_only_test(&expanded))
+        if arrow_rows && (row_defines_nested_scope(&expanded) || !is_assertion_only_test(&expanded))
         {
             return None;
         }
