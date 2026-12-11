@@ -2307,10 +2307,14 @@ HEAD meets the base, so the diff has a merge base (#14800). A full checkout is
 not touched. An explicit branch `base` (`origin/main` or `main`) or full
 commit SHA is fetched and deepened the same way; a `base` starting with `-` is
 refused with exit 2 (#15399). On a `push` event to the default branch the base
-is the commit before the push, so the pushed commits are what ripr checks; on
-a push to any other branch it is the default branch. Elsewhere, or with a base
-such as a tag or `origin/main~1`, use `fetch-depth: 0`. If history is still
-missing, `ripr check` names the repair.
+is the commit before the push, so the pushed commits are what ripr checks. A
+run on any other ref with no pull request base (a push to another branch, a
+manual `workflow_dispatch` or scheduled run there, a `merge_group` run)
+compares with the default branch, which the Action fetches and deepens the
+same way (#17884). A manual or scheduled run on the default branch itself has
+nothing to compare and reports an empty diff. With a base such as a tag or
+`origin/main~1`, use `fetch-depth: 0`. If history is still missing,
+`ripr check` names the repair.
 
 Inputs: `install-only` (`true` installs ripr onto PATH and skips `ripr check`
 and the cache step; the generated workflow uses this), `version` (default: the release pinned in the Action at that tag; installs that
@@ -2319,8 +2323,8 @@ back to `cargo install ripr --version <version> --locked` where no archive
 exists), `mode` (`instant`, `draft`, `fast`, `deep`, `ready`), `format` (any `ripr check` format,
 for example `human`, `json`, `sarif` or `github` for file annotations), `base`
 and `cache`. An empty `base` uses the pull request base branch on
-`pull_request` events, the push bases above on `push` events, and ripr's own
-default-branch detection elsewhere.
+`pull_request` events, the bases above on other events, and ripr's own
+default-branch detection where the event names no default branch.
 `cache` (default `true`) restores and saves ripr's analysis cache under the
 runner's temp directory with `actions/cache` pinned to a commit SHA, so later
 pushes re-analyze only changed files. ripr checks each entry against file
@@ -2721,7 +2725,9 @@ Steps:
 - **Publish RIPR inline comments** runs `ripr pr-comments requests`, which turns
   the publish plan into an ordered list of GitHub API requests (updates first,
   then one review for new cards), and the step sends each one with `gh api`.
-  ripr writes no request when the plan is not safe to publish, and folds CR/LF
+  ripr writes no request when the plan is not safe to publish; when nothing is
+  blocked and nothing is publishable it says there is nothing to post and
+  counts the skipped recommendations by reason (#17809). It folds CR/LF
   in every message it prints so a repository path cannot start a line GitHub
   reads as a workflow command. Like the summary step, it skips fork and
   Dependabot heads, whose token is read-only.

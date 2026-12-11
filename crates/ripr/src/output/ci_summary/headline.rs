@@ -7,6 +7,11 @@
 //! comment read, in the PR comment's words. It reads only; an absent or
 //! unparsable report prints nothing, so the older sections still tell that
 //! story.
+//!
+//! That report lists Rust seams only. When it says the pull request also
+//! changed Python, TypeScript or JavaScript files, the block is not a clean
+//! result, and it counts those files' findings from the diff check report
+//! the same run wrote (#17884).
 
 use crate::output::markdown::code_span;
 use crate::output::pr_summary_comment::is_plain_command;
@@ -16,7 +21,8 @@ use serde_json::Value;
 const MAX_CELL_CHARS: usize = 160;
 
 /// The block's lines, or none when there is no review-comments report.
-pub(super) fn headline_lines(report: &Value) -> Vec<String> {
+/// `check` is the run's diff check report, when it is readable.
+pub(super) fn headline_lines(report: &Value, check: Option<&Value>) -> Vec<String> {
     if !report.is_object() {
         return Vec::new();
     }
@@ -81,6 +87,71 @@ pub(super) fn headline_lines(report: &Value) -> Vec<String> {
         lines.push("No changed-behavior spot with weak test evidence (static and advisory; not a statement that the tests are sufficient).".into());
     }
     lines.extend(notes);
+    if digest.preview_unlisted {
+        lines.extend(preview_lines(check));
+    }
+    lines
+}
+
+/// What the diff check report says about the changed preview-language
+/// files, or where to look when the report is not readable here.
+fn preview_lines(check: Option<&Value>) -> Vec<String> {
+    let listed = check.and_then(|check| check["findings"].as_array());
+    let Some(findings) = listed else {
+        return vec![
+            "- Next step: run `ripr check` on the pull request branch to see their findings."
+                .into(),
+        ];
+    };
+    let preview = |finding: &&Value| {
+        finding["language"]
+            .as_str()
+            .is_some_and(|language| language != "rust")
+    };
+    let class = |finding: &Value| finding["classification"].as_str().unwrap_or("").to_owned();
+    let weak: Vec<&Value> = findings
+        .iter()
+        .filter(preview)
+        .filter(|finding| {
+            matches!(
+                class(finding).as_str(),
+                "weakly_exposed" | "reachable_unrevealed" | "no_static_path"
+            )
+        })
+        .collect();
+    // Anything else that is not `exposed` is a finding ripr could not judge:
+    // counted, never called a weak spot.
+    let unjudged = findings
+        .iter()
+        .filter(preview)
+        .filter(|finding| class(finding) != "exposed")
+        .count()
+        .saturating_sub(weak.len());
+    if weak.is_empty() && unjudged == 0 {
+        return vec!["- The diff check report (`ripr/pr/check.json`) lists no weak spot in those files. That analysis is a preview and may be incomplete.".into()];
+    }
+    let mut lines = Vec::new();
+    if let Some(first) = weak.first() {
+        let noun = if weak.len() == 1 { "spot" } else { "spots" };
+        lines.push(format!(
+            "**{} changed-behavior {noun} in those files where the tests may not notice a wrong result (preview analysis, advisory).**",
+            weak.len()
+        ));
+        lines.push(format!(
+            "- First: {}",
+            code_span(&format!(
+                "{}:{}",
+                text(&first["probe"]["file"]),
+                first["probe"]["line"].as_u64().unwrap_or(0)
+            ))
+        ));
+    }
+    if unjudged > 0 {
+        lines.push(format!(
+            "- Changed behaviors in those files that ripr could not judge: {unjudged}."
+        ));
+    }
+    lines.push("- Next step: open `ripr/pr/check.json` in the `ripr-reports` artifact, or run `ripr check` on the pull request branch, for the reason and the test to add.".into());
     lines
 }
 

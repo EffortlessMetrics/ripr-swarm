@@ -1099,12 +1099,13 @@ fn review_comments_with_admission(
             .collect::<Vec<_>>();
         let extra = preview_language_files.len().saturating_sub(listed.len());
         selection.warnings.push(format!(
-            "{PREVIEW_LANGUAGE_FINDINGS_NOT_PROJECTED}: the base/head review-comments path is \
+            "{}: the base/head review-comments path is \
              seam-scoped (Rust); findings for the changed preview-language files ({}{}) are not \
              projected as comments here, so zero comments does not mean no findings for them. \
              Run `ripr check --base <base-ref> --json` at the head checkout for preview-language \
              evidence, then `ripr reports gap-ledger --check-output <check-output.json> --root .` \
              and rerun review-comments with `--gap-ledger` to render preview-language repair cards.",
+            crate::output::review_comments::digest::PREVIEW_NOT_PROJECTED,
             listed.join(", "),
             if extra > 0 {
                 format!(", and {extra} more")
@@ -1440,12 +1441,6 @@ fn map_review_comments_git_diff_ingress_error(
     }
     error
 }
-
-/// Opens the base/head route's warning that changed preview-language files
-/// were left out (#6832). `reports ci-packet` reads it to take the
-/// gap-ledger route for a pull request with no Rust to project (#17926).
-pub(super) const PREVIEW_LANGUAGE_FINDINGS_NOT_PROJECTED: &str =
-    "preview_language_findings_not_projected";
 
 pub(super) fn review_comments_markdown_path(json_path: &Path) -> PathBuf {
     let mut path = json_path.to_path_buf();

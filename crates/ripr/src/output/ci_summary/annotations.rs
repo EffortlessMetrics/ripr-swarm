@@ -20,23 +20,13 @@ use serde_json::Value;
 /// program stops the output there, as jq did, and returns the lines
 /// printed so far with the error.
 pub(crate) fn render_workflow_annotations(document: &Value) -> Result<String, (String, String)> {
-    let mut out = String::new();
-    let mut seen_notices = std::collections::BTreeSet::new();
-    let comments = each_at(document, "comments").map_err(|Fail| type_error(&out))?;
+    let mut entries: Vec<Entry> = Vec::new();
+    let comments = each_at(document, "comments").map_err(|Fail| type_error(&render(&entries)))?;
     for comment in comments {
         match annotation(comment) {
-            Ok(Some(line)) => {
-                // Two limitations on one line (a return value and an error
-                // path of the same statement) say the same thing; once is
-                // enough. Warnings stay one per card.
-                if line.starts_with("::notice ") && !seen_notices.insert(line.clone()) {
-                    continue;
-                }
-                out.push_str(&line);
-                out.push('\n');
-            }
+            Ok(Some(line)) => entries.push(Entry::new(comment, line)),
             Ok(None) => {}
-            Err(Fail) => return Err(type_error(&out)),
+            Err(Fail) => return Err(type_error(&render(&entries))),
         }
     }
     for row in crate::output::review_comments::digest::changed_limitations(document) {
@@ -44,14 +34,67 @@ pub(crate) fn render_workflow_annotations(document: &Value) -> Result<String, (S
             "placement": {"path": row["file"], "line": row["line"]},
             "reason": crate::output::review_comments::digest::limitation_message(row), "gap_state": crate::domain::EvidenceState::StaticLimitation.as_str()
         });
-        if let Some(line) = annotation(&notice).map_err(|Fail| type_error(&out))?
-            && seen_notices.insert(line.clone())
-        {
-            out.push_str(&line);
-            out.push('\n');
+        if let Some(line) = annotation(&notice).map_err(|Fail| type_error(&render(&entries)))? {
+            entries.push(Entry::new(&notice, line));
         }
     }
-    Ok(out)
+    Ok(render(&entries))
+}
+
+/// One rendered annotation and what notice dedupe needs to know about it.
+struct Entry {
+    line: String,
+    /// The placed (path, line) of a notice; `None` for a warning.
+    notice_key: Option<(String, String)>,
+    /// The card sits on a changed line other than its gap's own line.
+    displaced: bool,
+}
+
+impl Entry {
+    fn new(comment: &Value, line: String) -> Self {
+        let notice_key = if line.starts_with("::notice ") {
+            let text = |path| at(comment, path).map(interpolated).ok();
+            text("placement.path").zip(text("placement.line"))
+        } else {
+            None
+        };
+        Self {
+            line,
+            notice_key,
+            displaced: crate::output::review_comments::displaced_seam_prefix(comment).is_some(),
+        }
+    }
+}
+
+/// A notice offers no test to add, so one per placed (path, line) is
+/// enough (#18043), even when two limitations there differ in wording (a
+/// return value and an error path of the same statement, or a gap
+/// displaced onto a line that has its own). A card on its own line wins
+/// over a displaced one; otherwise the first wins. Warnings stay one per
+/// card.
+fn render(entries: &[Entry]) -> String {
+    let mut winner: std::collections::BTreeMap<&(String, String), usize> =
+        std::collections::BTreeMap::new();
+    for (index, entry) in entries.iter().enumerate() {
+        let Some(key) = &entry.notice_key else {
+            continue;
+        };
+        let held = winner.get(key).copied();
+        if held.is_none_or(|held| entries[held].displaced && !entry.displaced) {
+            winner.insert(key, index);
+        }
+    }
+    let mut out = String::new();
+    for (index, entry) in entries.iter().enumerate() {
+        if let Some(key) = &entry.notice_key
+            && winner.get(key) != Some(&index)
+        {
+            continue;
+        }
+        out.push_str(&entry.line);
+        out.push('\n');
+    }
+    out
 }
 
 fn type_error(printed: &str) -> (String, String) {

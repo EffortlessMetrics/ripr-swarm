@@ -126,7 +126,7 @@ fn recorded_packet_runs_each_step_with_its_present_inputs() -> Result<(), String
     // Every command line, in the retired workflow's step order, with
     // every optional flag its input turns on.
     let expected = [
-        "ripr pilot --root . --out target/ripr/pilot --mode ready --max-seams 5",
+        "ripr pilot --root . --out target/ripr/pilot --mode ready --max-seams 5 --base origin/main",
         "ripr agent start --root . --seam-id seam-1 --out target/ripr/workflow",
         "ripr agent packet --root . --seam-id seam-1 --json > target/ripr/workflow/agent-packet.json.partial",
         "ripr reports gap-ledger --root . --repo-exposure target/ripr/reports/repo-exposure.json --out target/ripr/reports/gap-decision-ledger.json --out-md target/ripr/reports/gap-decision-ledger.md",
@@ -382,14 +382,14 @@ fn pilot_deadline_variable_reaches_the_pilot_step_only_when_set() -> Result<(), 
     };
     assert_eq!(
         pilot_line(full_packet_settings())?,
-        "ripr pilot --root . --out target/ripr/pilot --mode ready --max-seams 5"
+        "ripr pilot --root . --out target/ripr/pilot --mode ready --max-seams 5 --base origin/main"
     );
     assert_eq!(
         pilot_line(CiSettings {
             pilot_timeout_ms: Some(900_000),
             ..full_packet_settings()
         })?,
-        "ripr pilot --root . --out target/ripr/pilot --mode ready --max-seams 5 --timeout-ms 900000"
+        "ripr pilot --root . --out target/ripr/pilot --mode ready --max-seams 5 --base origin/main --timeout-ms 900000"
     );
     Ok(())
 }
@@ -407,10 +407,15 @@ fn pilot_deadline_is_a_distinct_argv_pair_with_the_exact_value() {
         "--max-seams",
         "5",
     ]);
-    assert_eq!(pilot_argv(None), base);
-    let mut with = base;
+    assert_eq!(pilot_argv("", None), base);
+    let mut with = base.clone();
     with.extend(args(&["--timeout-ms", "900000"]));
-    assert_eq!(pilot_argv(Some(900_000)), with);
+    assert_eq!(pilot_argv("", Some(900_000)), with);
+    // #17423: a pull request's base reaches pilot as the same
+    // `origin/<base_ref>` check and review-comments get.
+    let mut on_pr = base;
+    on_pr.extend(args(&["--base", "origin/release-1.2"]));
+    assert_eq!(pilot_argv("release-1.2", None), on_pr);
 }
 
 #[test]
@@ -1307,7 +1312,7 @@ fn preview_only_pull_request_takes_the_gap_ledger_route() -> Result<(), String> 
 fn rust_or_unwarned_pull_requests_keep_the_base_head_route() -> Result<(), String> {
     let warning = format!(
         "{}: the base/head review-comments path is seam-scoped (Rust); ...",
-        super::super::review_comments::PREVIEW_LANGUAGE_FINDINGS_NOT_PROJECTED
+        crate::output::review_comments::digest::PREVIEW_NOT_PROJECTED
     );
     let mixed = base_head_report(&["src/lib.rs"], &warning);
     let unwarned = base_head_report(&[], "No seams matched the requested scope");

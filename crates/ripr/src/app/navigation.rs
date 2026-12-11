@@ -391,6 +391,10 @@ pub(crate) enum RepairRouteRefusal {
     UnbornHead {
         check: String,
     },
+    /// The root is not inside any Git repository (#17728): a copied example
+    /// or an extracted archive. A start needs a committed base, so rerunning
+    /// `ripr check` there refuses the same way; the recovery is a repository.
+    NoGitRepository,
     /// The check read a patch (`--diff`) rather than Git revisions, and the
     /// seam start needs uncommitted files committed first. Rerunning the same
     /// `ripr check --diff` refuses the same way, so the recovery names the
@@ -494,12 +498,17 @@ impl RepairRouteRefusal {
     /// The refusal for a premise that could not be read: commit once first
     /// when `HEAD` is unborn (#16959; rerunning `ripr check` would refuse the
     /// same way, and the first-commit check cannot start a repair),
-    /// else `fallback`.
+    /// name the missing repository when the root is outside any Git
+    /// repository (#17728; a rerun there refuses the same way too), else
+    /// `fallback`.
     pub(crate) fn unreadable_premise(root: &Path, fallback: Self) -> Self {
         if !matches!(
             crate::analysis::probe_head_ref_state(root, None),
             crate::analysis::HeadRefState::Unborn
         ) {
+            if crate::analysis::root_is_outside_git(root, None) {
+                return Self::NoGitRepository;
+            }
             return fallback;
         }
         let root_arg = shell_arg(&bound_root(&root.to_string_lossy()));
@@ -526,6 +535,11 @@ impl RepairRouteRefusal {
             Self::UnbornHead { check } => format!(
                 "no repair start offered: this repository has no commits yet, and a repair start needs a committed base; commit once first (`{check}` analyzes your `git add`-ed files but cannot start a repair)"
             ),
+            Self::NoGitRepository => "no repair start offered: this root is not inside a Git \
+                 repository, and a repair start needs a committed base; commit the project \
+                 without the change first (`git init`, then commit), make the change, then run \
+                 `ripr check` there without `--diff` and use the start it prints"
+                .to_string(),
             Self::AnalysisIncomplete { limitation } => format!(
                 "no repair start offered: the analysis is incomplete ({limitation}), so a repair started now could not be verified afterward; resolve that, rerun `ripr check`, or add the missing test by hand from the packet above"
             ),

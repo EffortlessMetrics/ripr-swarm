@@ -137,8 +137,10 @@ Routing rules:
 - `*.ts`, `*.tsx`, `*.mts`, `*.cts` → TypeScript adapter (preview; auto-enabled by
   project detection when no `languages.enabled` list is configured).
 - `*.js`, `*.jsx`, `*.mjs`, `*.cjs` → TypeScript-family adapter with
-  JavaScript preview labels (preview, opt-in).
-- `*.py` → Python adapter (preview, opt-in).
+  JavaScript preview labels (preview; auto-enabled by project detection when no
+  `languages.enabled` list is configured).
+- `*.py` → Python adapter (preview; auto-enabled by project detection when no
+  `languages.enabled` list is configured and the binary includes `lang-python`).
 - Future, not yet routed: `*.jl` will route to a Julia adapter (preview,
   opt-in) once that adapter lands with a `lang-julia` feature (see
   RIPR-SPEC-0405). Until then `.jl` stays an unanalyzed source language
@@ -201,7 +203,8 @@ The VS Code extension uses `tsconfig.json`, `jsconfig.json`, `deno.json`, and
 `deno.jsonc` as workspace activation markers. See
 [editor activation](../EDITOR_EXTENSION.md#activation).
 
-An explicit `ripr.toml` is authoritative. For example, a Python-shaped
+An explicit `[languages] enabled` list is authoritative; a `ripr.toml` without
+one keeps detection. For example, a Python-shaped
 repository with `[languages] enabled = ["rust"]` must keep Python preview
 disabled.
 
