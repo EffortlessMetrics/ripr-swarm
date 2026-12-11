@@ -98,6 +98,7 @@ pub struct RepoFileAccounting {
 /// Immutable projection of precisely the repo-result fields consumed below.
 /// Producer-only harness, diagnostic and source-currentness records remain in
 /// the facade result; this view neither interprets nor discards their evidence.
+#[derive(Debug)]
 pub struct RepoOutcomeInput<'a> {
     /// Findings retained by the producing adapter.
     pub findings: &'a [Finding],
@@ -112,6 +113,7 @@ pub struct RepoOutcomeInput<'a> {
 }
 
 /// Immutable projection of precisely the diff-result fields consumed below.
+#[derive(Debug)]
 pub struct DiffOutcomeInput<'a> {
     /// Findings retained by the producing adapter.
     pub findings: &'a [Finding],
