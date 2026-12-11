@@ -1380,6 +1380,137 @@ fn census_preserves_receiver_groups_and_exact_dispatch_targets() {
 }
 
 #[test]
+fn constant_helper_equality_requires_two_fixed_receipts_at_the_assertion()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::analysis::facts::build_index;
+
+    let fixed = "Receipt { remaining: 0 }";
+    let one = "Receipt { remaining: 1 }";
+    let observed = "Receipt { remaining: u32::from(inv.is_low()) }";
+    let helper = "fn finish() -> Receipt { Receipt { remaining: 0 } }";
+    let binding = "let actual = finish();";
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/rust_constant_helper_receipt/input");
+    let root = tempfile::tempdir()?;
+    for dir in ["src", "tests"] {
+        std::fs::create_dir(root.path().join(dir))?;
+    }
+    std::fs::copy(fixture.join("Cargo.toml"), root.path().join("Cargo.toml"))?;
+    let production = std::fs::read_to_string(fixture.join(LIB))?;
+    let check = |helper: &str,
+                 binding: &str,
+                 expected: &str,
+                 production: &str|
+     -> Result<bool, Box<dyn std::error::Error>> {
+        let source = format!(
+            "use rust_constant_helper_receipt::{{Inventory, Receipt}};\n{helper}\n#[test]\nfn remaining() {{\n    let mut inv = Inventory::default();\n    inv.receive(5);\n    {binding}\n    assert_eq!(actual, {expected});\n}}"
+        );
+        std::fs::write(root.path().join(LIB), production)?;
+        std::fs::write(root.path().join("tests/api.rs"), source)?;
+        let index = build_index(
+            root.path(),
+            &[PathBuf::from(LIB), PathBuf::from("tests/api.rs")],
+        )?;
+        let test = the_test(&index);
+        let assertion = test.assertions.last().ok_or("missing receipt equality")?;
+        Ok(
+            super::super::literal_assertion::compares_constant_helper_receipt(
+                test,
+                assertion,
+                "Inventory",
+                &index,
+                &Default::default(),
+            ),
+        )
+    };
+    for (callee, capture, expected, withheld) in [
+        (helper, binding, fixed, true),
+        (
+            helper,
+            "let actual = finish();\n    assert!(inv.is_low());",
+            fixed,
+            true,
+        ),
+        (
+            helper,
+            "let actual = finish();\n    let actual = Receipt { remaining: u32::from(inv.is_low()) };",
+            one,
+            false,
+        ),
+        (
+            helper,
+            "let actual = finish();\n    macro_rules! assert { ($x:expr) => { let actual = Receipt { remaining: u32::from(inv.is_low()) }; } }\n    assert!(true);",
+            one,
+            false,
+        ),
+        (
+            "fn finish(_: Inventory) -> Receipt { Receipt { remaining: 0 } }",
+            "let actual = finish(inv);",
+            fixed,
+            true,
+        ),
+        (
+            "fn finish(inv: Inventory) -> Receipt { Receipt { remaining: u32::from(inv.is_low()) } }",
+            "let actual = finish(inv);",
+            one,
+            false,
+        ),
+        (
+            "fn finish() -> Receipt { Receipt { remaining: 1 } }",
+            binding,
+            observed,
+            false,
+        ),
+        (
+            helper,
+            "let mut actual = finish(); actual.remaining = u32::from(inv.is_low());",
+            one,
+            false,
+        ),
+        (
+            helper,
+            "let finish = || Receipt { remaining: u32::from(inv.is_low()) }; let actual = finish();",
+            one,
+            false,
+        ),
+    ] {
+        assert_eq!(
+            check(callee, capture, expected, &production)?,
+            withheld,
+            "{callee} {capture} {expected}"
+        );
+    }
+    let external =
+        format!("{production}\npub fn finish(inv: Inventory) -> Receipt {{ {observed} }}");
+    assert!(!check(
+        "",
+        "let actual = rust_constant_helper_receipt::finish(inv);",
+        one,
+        &external
+    )?);
+    // A trailing comma or a failure message after the two operands does not
+    // change what is compared (#18520 review).
+    for suffix in [",", ", \"receipt after receive\""] {
+        assert!(check(
+            helper,
+            binding,
+            &format!("{fixed}{suffix}"),
+            &production
+        )?);
+        assert!(!check(
+            "fn finish() -> Receipt { Receipt { remaining: 1 } }",
+            binding,
+            &format!("{observed}{suffix}"),
+            &production
+        )?);
+    }
+    let custom = production.replace("#[derive(Debug, PartialEq)]", "#[derive(Debug)]")
+        + "\nimpl PartialEq for Receipt { fn eq(&self, _: &Self) -> bool { true } }";
+    assert!(!check(helper, binding, fixed, &custom)?);
+    Ok(())
+}
+
+#[test]
 fn std_named_workspace_items_and_unresolvable_names_keep_the_part_c_reading() {
     // #18001: a workspace item sharing a std name is not the std item.
     let shadows = [

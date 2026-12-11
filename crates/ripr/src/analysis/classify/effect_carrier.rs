@@ -815,6 +815,15 @@ impl<'a> EffectMethods<'a> {
     }
 }
 
+/// A constant receipt has neither operand connected to the changed state.
+/// Other carrier refusals still allow independent token evidence on the row.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::analysis) enum EffectObservation {
+    Possible,
+    Unconfirmed,
+    ConstantReceipt,
+}
+
 type TestBodyCacheKey = (PathBuf, usize, u64);
 type TestBodyCache = RefCell<BTreeMap<TestBodyCacheKey, Arc<TestBody>>>;
 
@@ -1044,6 +1053,28 @@ impl<'a> EffectStateCarrier<'a> {
             .borrow_mut()
             .insert(key, Arc::clone(&cached));
         cached
+    }
+
+    pub(in crate::analysis) fn observation(
+        &self,
+        test: &TestSummary,
+        assertion: &OracleFact,
+        index: &RustIndex,
+        syntax: &super::owner_pin::OwnerPinSyntax,
+    ) -> EffectObservation {
+        if super::literal_assertion::compares_constant_helper_receipt(
+            test,
+            assertion,
+            &self.self_ty,
+            index,
+            syntax,
+        ) {
+            EffectObservation::ConstantReceipt
+        } else if self.admits(test, assertion) {
+            EffectObservation::Possible
+        } else {
+            EffectObservation::Unconfirmed
+        }
     }
 
     /// Whether `assertion` may observe the written state. Only a whole-object
