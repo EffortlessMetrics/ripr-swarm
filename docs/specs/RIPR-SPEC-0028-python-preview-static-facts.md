@@ -2660,6 +2660,49 @@ Tests: `route_identity_tests.rs::a_nested_fixture_client_over_the_owners_app_is_
 `route_identity_tests.rs::an_exit_whose_value_starts_with_punctuation_fails_the_chain_closed` and
 `route_identity_tests.rs::an_exit_the_reader_cannot_use_fails_the_chain_closed`.
 
+## String Method Chain Amendment (#17798)
+
+A strong exact-value assertion on an owner does not establish that a changed
+string literal inside a chain of string methods affects that call.
+`value = name.lower().replace("_", "-")` changed to `.replace("_", "+")`
+returns the same text for every `name` without an underscore, so
+`assert canonicalize("Foo") == "foo"` passes before and after the edit.
+
+The Python adapter withholds `exposed` (the finding reads `weakly_exposed`)
+when all of the following hold. This is the string twin of the changed numeric
+literal rule (#16973) and uses the same gates.
+
+- The changed line is `return <expr>` or `<name> = <expr>`, at the same
+  indentation on both sides, and the old and new lines differ only in string
+  literal tokens.
+- `<expr>` is one owner parameter the body never rebinds, followed by one or
+  more of `.lower()`, `.upper()`, `.strip()`, `.lstrip()`, `.rstrip()` with no
+  argument and `.replace(old, new)` with two plain string literals and a
+  non-empty `old`.
+- Every string in the chain is an unprefixed literal whose decoded value is
+  printable ASCII (an escape that decodes to printable ASCII, such as `"\x5f"`,
+  is read as the text it decodes to). Every call input is printable ASCII with
+  no escape and no prefix. On that text the modeled methods have one meaning.
+- The owner is a function or method that does not call itself, every strong
+  related call binds the parameter to such a string literal, and every way a
+  test reaches the owner is a direct call the row reader enumerates.
+- Both chains give the same text for every one of those inputs.
+- Each chain has at most 32 steps, and the input and every intermediate text
+  stay within 64 KiB. The size of a replacement is computed before it is
+  built, so a chain of growing replacements is refused without building its
+  result. A chain past either limit is not evaluated and keeps the previous
+  verdict.
+
+When every call runs the changed line, the missing discriminator names an
+input the two chains transform differently, tried from the strings the chain
+itself names (`"_"` in the example).
+
+Any other shape keeps the existing oracle verdict: a keyword argument, a
+`count` argument, another method, an f-string or concatenation, a non-ASCII
+or escaped string, an argument the row reader cannot bind, or a test that
+reaches the owner through a helper. One call whose input the chains transform
+differently keeps `exposed`.
+
 ## Metrics
 
 In addition to the cross-language metrics in RIPR-SPEC-0026, the Python

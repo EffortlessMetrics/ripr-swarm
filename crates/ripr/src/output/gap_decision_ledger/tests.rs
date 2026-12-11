@@ -2,6 +2,12 @@ use super::*;
 use std::fs;
 use std::path::Path;
 
+mod python_repair_card_inventory;
+use python_repair_card_inventory::PYTHON_REPAIR_CARD_INVENTORY;
+use python_repair_card_inventory::RepairCardAlignment::{
+    self, Direct, DirectThroughModule, FamilySelection, NoStrongOracle, Orthogonal,
+};
+
 fn corpus() -> String {
     include_str!("../../../../../fixtures/gap-decision-ledger/corpus.json").to_string()
 }
@@ -25,6 +31,108 @@ fn python_wrong_owner_check_output() -> String {
 
 fn python_boundary_gap_check_output() -> String {
     include_str!("../../../../../fixtures/python_boundary_gap/expected/check.json").to_string()
+}
+
+/// Compares the observed Python repair cards per fixture and alignment
+/// category with the committed inventory (#18468), naming every fixture
+/// whose cards and row disagree.
+fn python_repair_card_inventory_drift(
+    rows: &[(&str, RepairCardAlignment, usize)],
+    expected: &BTreeMap<(String, RepairCardAlignment), usize>,
+    observed: &BTreeMap<(String, RepairCardAlignment), usize>,
+) -> Result<(), String> {
+    let mut problems = Vec::new();
+    for pair in rows.windows(2) {
+        if let [(left, left_category, _), (right, right_category, _)] = pair
+            && (left, left_category) >= (right, right_category)
+        {
+            problems.push(format!(
+                "inventory row `{right}` {right_category:?} is out of order or repeated after `{left}` {left_category:?}; keep rows sorted by fixture, then category"
+            ));
+        }
+    }
+    for ((fixture, category), count) in observed {
+        match expected.get(&(fixture.clone(), *category)) {
+            None => problems.push(format!(
+                "fixture `{fixture}` carries {count} {category:?} repair card(s) but has no inventory row; add (\"{fixture}\", {category:?}, {count})"
+            )),
+            Some(row) if row != count => problems.push(format!(
+                "fixture `{fixture}` carries {count} {category:?} repair card(s) but its inventory row says {row}"
+            )),
+            Some(_) => {}
+        }
+    }
+    for ((fixture, category), row) in expected {
+        if *row == 0 || !observed.contains_key(&(fixture.clone(), *category)) {
+            problems.push(format!(
+                "inventory row (\"{fixture}\", {category:?}, {row}) names no {category:?} repair card in that fixture; remove or correct it"
+            ));
+        }
+    }
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "Python repair-card inventory drift (crates/ripr/src/output/gap_decision_ledger/tests/python_repair_card_inventory.rs):\n{}",
+            problems.join("\n")
+        ))
+    }
+}
+
+#[test]
+fn python_repair_card_inventory_drift_names_each_disagreeing_fixture() {
+    let rows = [
+        ("python_a", Direct, 1),
+        ("python_b", Orthogonal, 2),
+        ("python_c", NoStrongOracle, 1),
+    ];
+    let expected: BTreeMap<(String, RepairCardAlignment), usize> = rows
+        .iter()
+        .map(|(fixture, category, count)| (((*fixture).to_string(), *category), *count))
+        .collect();
+    let mut observed = expected.clone();
+    assert!(python_repair_card_inventory_drift(&rows, &expected, &observed).is_ok());
+
+    // A new card without a row, a changed count, a category move and a
+    // stale row are each named for their own fixture.
+    observed.insert(("python_d".to_string(), FamilySelection), 1);
+    observed.insert(("python_b".to_string(), Orthogonal), 3);
+    observed.remove(&("python_c".to_string(), NoStrongOracle));
+    observed.insert(("python_c".to_string(), DirectThroughModule), 1);
+    let error = python_repair_card_inventory_drift(&rows, &expected, &observed)
+        .err()
+        .unwrap_or_default();
+    assert!(
+        error.contains(
+            "`python_d` carries 1 FamilySelection repair card(s) but has no inventory row"
+        )
+    );
+    assert!(
+        error.contains(
+            "`python_b` carries 3 Orthogonal repair card(s) but its inventory row says 2"
+        )
+    );
+    assert!(error.contains(
+        "`python_c` carries 1 DirectThroughModule repair card(s) but has no inventory row"
+    ));
+    assert!(
+        error.contains("(\"python_c\", NoStrongOracle, 1) names no NoStrongOracle repair card")
+    );
+    assert!(!error.contains("`python_a`"));
+
+    // Unsorted and repeated rows are refused even when the counts agree.
+    let unsorted = [("python_b", Orthogonal, 2), ("python_a", Direct, 1)];
+    let repeated = [("python_a", Direct, 1), ("python_a", Direct, 1)];
+    for rows in [&unsorted[..], &repeated[..]] {
+        let expected: BTreeMap<(String, RepairCardAlignment), usize> = rows
+            .iter()
+            .map(|(fixture, category, count)| (((*fixture).to_string(), *category), *count))
+            .collect();
+        let error = python_repair_card_inventory_drift(rows, &expected, &expected)
+            .err()
+            .unwrap_or_default();
+        assert!(error.contains("out of order or repeated"), "{error}");
+    }
 }
 
 fn require_one_record_per_python_repair_card(
@@ -1812,11 +1920,7 @@ fn python_repair_card_corpus_pins_alignment_inventory() -> Result<(), String> {
         .and_then(Path::parent)
         .ok_or_else(|| "workspace root missing".to_string())?
         .join("fixtures");
-    let mut direct = 0usize;
-    let mut no_strong = 0usize;
-    let mut orthogonal = 0usize;
-    let mut family_selection = 0usize;
-    let mut direct_through_module = 0usize;
+    let mut observed: BTreeMap<(String, RepairCardAlignment), usize> = BTreeMap::new();
     for entry in fs::read_dir(&fixture_root).map_err(|error| error.to_string())? {
         let entry = entry.map_err(|error| error.to_string())?;
         let name = entry.file_name().to_string_lossy().to_string();
@@ -1868,13 +1972,13 @@ fn python_repair_card_corpus_pins_alignment_inventory() -> Result<(), String> {
                 (Some("direct"), Some("strong_oracle_observes_owner_name"))
                 | (Some("direct"), Some("strong_oracle_observes_owner_method_on_bound_receiver")) =>
                 {
-                    direct += 1;
+                    *observed.entry((name.clone(), Direct)).or_default() += 1;
                     if !eligible {
                         return Err(format!("direct fixture denied: {name}"));
                     }
                 }
                 (Some("unknown"), Some("no_strong_oracle")) => {
-                    no_strong += 1;
+                    *observed.entry((name.clone(), NoStrongOracle)).or_default() += 1;
                     if !eligible {
                         return Err(format!("no-strong fixture denied: {name}"));
                     }
@@ -1884,26 +1988,28 @@ fn python_repair_card_corpus_pins_alignment_inventory() -> Result<(), String> {
                 // delegatable route for that pair, so the card stays out of
                 // agent packets (fail-closed).
                 (Some("direct"), Some("strong_oracle_observes_owner_call_through_module")) => {
-                    direct_through_module += 1;
+                    *observed
+                        .entry((name.clone(), DirectThroughModule))
+                        .or_default() += 1;
                     if eligible {
                         return Err(format!("through-module fixture eligible: {name}"));
                     }
                 }
                 (_, Some("no_family_relevant_assertion"))
                 | (Some("unknown"), Some("other_behavior_assertion_passed_over")) => {
-                    family_selection += 1;
+                    *observed.entry((name.clone(), FamilySelection)).or_default() += 1;
                     if eligible {
                         return Err(format!("no-family-relevant fixture eligible: {name}"));
                     }
                 }
                 (Some("orthogonal"), Some("strong_oracle_observes_different_sink")) => {
-                    orthogonal += 1;
+                    *observed.entry((name.clone(), Orthogonal)).or_default() += 1;
                     if eligible {
                         return Err(format!("orthogonal fixture eligible: {name}"));
                     }
                 }
                 (Some("orthogonal"), Some("other_behavior_assertion_passed_over")) => {
-                    orthogonal += 1;
+                    *observed.entry((name.clone(), Orthogonal)).or_default() += 1;
                     if eligible {
                         return Err(format!("orthogonal fixture eligible: {name}"));
                     }
@@ -1916,255 +2022,11 @@ fn python_repair_card_corpus_pins_alignment_inventory() -> Result<(), String> {
             }
         }
     }
-    // RIPR-SPEC-0028 boundary rule: downgrading the src-layout
-    // `bulk_discount` finding from `exposed` to `weakly_exposed` gives it a
-    // repair card it previously could not carry, raising the direct-aligned
-    // repair-card inventory from 2 to 3 (the boundary-downgraded card in
-    // `python_src_layout_package_import`). #4227: resolving module-level
-    // named-constant thresholds adds two more direct-aligned boundary cards
-    // (`python_named_constant_boundary_repair_gap` and the
-    // `DISCOUNT_THRESHOLD` boundary in
-    // `python_same_stem_sibling_owner_not_related`). A returned relational
-    // comparison read as a predicate adds one more direct-aligned boundary
-    // card (`python_return_comparison_boundary`). #6652: the smoke twin in
-    // `python_functools_memoization_not_indirection` adds one
-    // `no_strong_oracle` repair card; the credited exact twin is `exposed`
-    // and does not carry a card. #5572: the error-path card of
-    // `python_adversarial_error_path_untaken_branch` no longer surfaces the
-    // alignment of its normal-value assertion, which is not relevant to the
-    // changed raise, so it moves from eligible `direct` to the
-    // never-delegated `no_family_relevant_assertion` (RIPR-SPEC-0224).
-    // #6910: `python_family_selection_passed_over_card` adds one
-    // never-delegated `other_behavior_assertion_passed_over` repair card.
-    // #7526: `python_empty_sink_unrelated_short_function` contributes one
-    // orthogonal return-value card after unsupported observation credit is
-    // withheld; the per-record check above keeps it packet-ineligible.
-    // The genuine output assertion stays exposed and carries no card. The
-    // module-comparison control is weakly exposed without a module card.
-    // Both are therefore excluded from this repair-card inventory.
-    // #7556: `python_adversarial_replaced_block_non_delta_operand` adds one
-    // orthogonal card: the return of a two-line replacement block pairs
-    // its own old line, so its only test observes a non-delta operand.
-    // #7586: `python_call_argument_shape` and `python_mock_assert_called`
-    // pass a mock for the called parameter and pin the changed argument
-    // (RIPR-SPEC-0238 rule 17), so both are `exposed` and drop their
-    // `no_strong_oracle` cards.
-    // #8247: `python_cross_test_import_alias` withholds the owner credit an
-    // alias borrowed from another test's import, so its asserting test
-    // observes a different function and adds one orthogonal card.
-    // #8247: `python_local_owner_stand_ins` and
-    // `python_wrong_receiver_assertion` each withhold owner credit from an
-    // assertion on a different object and add one orthogonal card; the
-    // two controls stay exposed and carry no card.
-    // #9002: `python_fallthrough_return_early_exit` downgrades a changed
-    // fallthrough return to `weakly_exposed` because every strong call
-    // takes the preceding early exit (RIPR-SPEC-0260); the card names the
-    // missing `not (total > 1000)` discriminator and stays direct-aligned
-    // and packet-eligible.
-    // #8759: a test importing the name from another defining module is no
-    // longer related, so `python_adversarial_free_function_module_collision`
-    // and the `legacy.py` finding of `python_src_layout_package_import`
-    // read `no_static_path` and drop their two orthogonal cards.
-    // #9424: the `python_pytest_oracle_shapes` caplog finding now abstains
-    // (`static_unknown`), so it no longer carries a no-strong-oracle card.
-    // #9429: `python_unreached_match_arm` and `python_unreached_get_default`
-    // downgrade a changed arm or `.get` default no observed input reaches
-    // to `weakly_exposed` (RIPR-SPEC-0260); each card names the missing
-    // discriminator and stays direct-aligned. Their `_control` twins reach
-    // the edit, stay exposed and carry no card.
-    // #9184: `python_else_arm_no_exposed_credit` downgrades a changed else-arm
-    // return to `weakly_exposed` (RIPR-SPEC-0260); the card is direct-aligned.
-    // #9185: `python_message_pin_no_exposed_credit` downgrades a message-only
-    // `raise` edit under a pattern that fits both messages to `weakly_exposed`
-    // (RIPR-SPEC-0238); the card is direct-aligned.
-    // #9868: fourteen guarded self-field negative fixtures carry an
-    // orthogonal card and stay packet-ineligible; the entering/read-only
-    // positives are exposed and carry no card. Preserve the literal inventory.
-    // #10184 / #10289: a dynamic-namespace fixture's module-object write is a
-    // `mocked_module` static limit, not a weak finding, so it carries no
-    // card that would assert on the stale imported object. Its unresolved
-    // constant has no repair target and contributes no card either.
-    // #10151: `python_caplog_alias_in_literal` keeps a captured-log alias
-    // spelled inside the asserted literal a weak gap (RIPR-SPEC-0238 rule
-    // 22), which carries one no-strong-oracle card.
-    // #10178: both pre-call effect observations stay orthogonal and
-    // packet-ineligible; native fixture output adds two weak cards.
-    // #10832: `python_parametrize_tuple_unpack` reads a tuple argname's
-    // off-boundary rows through its leading unpack, so the boundary is
-    // `weakly_exposed` and carries one direct-aligned card.
-    // #10842: `python_rewrite_shifted_bound` names the row its shifted
-    // bound needs, one more direct-aligned `weakly_exposed` card.
-    // #9815: `python_factor_reorder` adds four direct-aligned weak cards
-    // for area, float_area, boxed_area and hashed_area. Their numeric rows
-    // observe the owners but need operands that distinguish product order.
-    // `python_factor_reorder_rebound` adds one direct-aligned weak card:
-    // its rebound table operand leaves multiplication order unresolved.
-    // RIPR-SPEC-0028: `python_adversarial_attribute_sink_same_value_other_receiver`
-    // adds one orthogonal card: the same value on a foreign receiver is
-    // not observation of the changed `self.status` sink.
-    // #9186: `python_truthiness_swap_no_exposed_credit` downgrades an
-    // `is None` -> `not x` swap that every strong call leaves unseparated to
-    // `weakly_exposed`; one more direct-aligned card. Its
-    // `python_truthiness_swap_falsy_input_control` stays exposed, no card.
-    // #11103: `python_len_local_boundary_repair_gap` derives its once-bound
-    // `visible = len(text)` operand, so the weak boundary finding names
-    // `visible == limit` and carries one direct-aligned card.
-    // #10707: `python_boundary_local_rebound_not_credited` keeps a rebound
-    // test local unresolved at the boundary, so its weak finding adds one
-    // direct-aligned card; `python_boundary_local_input_credited` is exposed.
-    // #9733: `python_while_counter_past_bound` keeps a generator loop whose
-    // counter steps by one past the changed bound `weakly_exposed` when its
-    // only test starts below it; the weak finding names the missing
-    // `start == 0` boundary and carries one direct-aligned card.
-    // #10707: `python_boundary_module_constant_rebound_not_credited` keeps a
-    // twice-bound test-module constant unresolved, one more direct card.
-    // #10391: nine conservative patch-scope fixtures
-    // (`python_bool_owner_{environment_protocol, escaped_patch_target,
-    // fake_environment, mock_comprehension, mock_equality,
-    // mock_inspection_override, mock_result_escape, parameter_patch,
-    // patched_callee}`) carry one packet-eligible `no_strong_oracle` card
-    // each; the admitted-environment positive stays exposed and the
-    // formatted-patch limit contributes no card.
-    // #9185: `python_message_pin_local_no_exposed_credit` is the two-step
-    // `msg = "..."` / `raise Exc(msg)` form of the same downgrade, one more
-    // direct-aligned weak card; `python_message_pin_local_control` is
-    // exposed, no card.
-    // #10990: `python_boundary_local_rebound_not_credited` and
-    // `python_boundary_module_constant_rebound_not_credited` keep rebound
-    // inputs no call binds unresolved, so their weak boundary findings
-    // name no discriminator and carry no repair card; the direct-aligned
-    // inventory drops by two.
-    // #12182: `python_nested_result_discarded` is a weak return finding
-    // that names the result of the nested def as its discriminator, one
-    // more direct-aligned card.
-    // #12952: the framework-shadow and dotted-module honesty fixtures each
-    // retain one weak `no_strong_oracle` error-path card. Their exact
-    // exception credit is withheld; both cards remain packet-eligible.
-    // #13621: `python_guarded_field_value_untaken` downgrades a guarded
-    // field value no test enters; its weak card names the `total < 0`
-    // discriminator, one more direct-aligned card.
-    // #12126: `python_coarse_{sign, residue, text_length}` keep a coarse
-    // projection of the changed owner result weakly exposed; each weak
-    // finding carries one orthogonal card, three more in total.
-    // #13869: `python_error_path_shape` pins a builtin `TypeError` ->
-    // `ValueError` swap with `pytest.raises(ValueError)`, which now reads as
-    // an exact error variant; its `no_strong_oracle` card is gone.
-    // #14267: `python_raises_bare_owner_outside_body_no_credit` keeps its
-    // assertion on the sibling's exception, not the changed owner's, so
-    // its weak finding carries one orthogonal card.
-    // #13869: `python_route_response_{sibling, json_patch,
-    // equivalent_number, float_floor_division, list_subscript,
-    // adjacent_list_tokens, duplicate_old_key, shadowed_dict,
-    // parenthesized_alias, compact_loop, replaced_content, docs_route,
-    // tuple_dict, unpacked_options}` keep a route response read of a key
-    // the diff did not change (or could not establish) weakly exposed;
-    // each weak finding carries one orthogonal card, fourteen more in
-    // total.
-    // #15357: a changed entry of a multi-line `return {` now names an
-    // exact key read, so two weak findings gain a repair card:
-    // `python_literal_value_inside_longer_number` (no strong oracle) and
-    // `python_multiline_literal_sibling_read` (orthogonal sibling read).
-    // #15250: `assert check_balance(5) is False` is now a strong exact pin,
-    // which a logging-only edit passes over, so the
-    // `python_caplog_alias_in_literal` card moves from no-strong-oracle to
-    // the never-delegated family-selection bucket.
-    // #15287: `python_boundary_float_coercion` reads the off-boundary
-    // literal through a leading `float` coercion; its weak card names the
-    // `value == 0` discriminator, one more direct-aligned card. The
-    // star-args and named-row controls are weak without a card.
-    // #15632: `python_membership_removed_member` keeps a removed
-    // literal-collection member no row passes weakly exposed; its weak
-    // finding names `val == "y"`, one more direct-aligned card.
-    // #15646: `python_class_attr_text_unobserved` reaches `Length` through
-    // strong assertions that carry no literal telling the old message
-    // from the new; its weak card is one more direct-aligned card. The
-    // multi-line conjunct control is `exposed` and carries none.
-    // #16009: `python_class_attr_value_unread_weakly_exposed` keeps a class
-    // attribute value no test reads through its readers weakly exposed;
-    // its card names `_PER_YEAR` and stays direct-aligned.
-    // #16011: `python_positional_only_marker_no_exposed_credit` keeps a
-    // `/` marker edit no related call passes by keyword weakly exposed;
-    // its card names the keyword call and stays direct-aligned.
-    // #16203: `python_connective_swap_no_exposed_credit` keeps an `and`/`or`
-    // swap whose operands agree on every related call weakly exposed; its
-    // card names a call where they differ and stays direct-aligned.
-    // `python_strip_side_no_exposed_credit` keeps a `strip` -> `lstrip`
-    // edit no related call separates weakly exposed; its card names a
-    // string with trailing whitespace, one more direct-aligned card.
-    // `python_round_digits_no_exposed_credit` and
-    // `python_sort_direction_no_exposed_credit` do the same for a `round`
-    // digit count and a sort direction, two more direct-aligned cards.
-    // #15691: python_match_or_missing_alternative asserts the owner result
-    // but misses "y", so its weak finding adds one direct-aligned repair card.
-    // `python_get_fallback_no_exposed_credit` keeps a `get` fallback edit
-    // whose calls all hold the key weakly exposed; its card names a dict
-    // without the key, one more direct-aligned card.
-    // #14083: `python_parent_collected_test_shadow` withholds owner credit
-    // from an import a helper in the parent test directory shadows; its
-    // strong assertion observes the helper, one more orthogonal card.
-    // #15287: `python_slice_comparison_no_witness` passes only inputs the
-    // old and the new `!=` comparison treat alike; its weak card names the
-    // pair of comparisons, one more direct-aligned card. The `"musx"`
-    // control is `exposed` and carries none.
-    // #15646: `python_class_attr_text_unrelated_operand` compares the old
-    // message on a local bound to a literal; its weak card names the
-    // class attribute text, one more direct-aligned card.
-    // #16010: `python_self_container_record_unread_no_exposed_credit`
-    // downgrades a recorded value no test reads back; its weak card
-    // names the values `tick` records in `self._seen`; its strong oracle
-    // observes `tick` on a bound receiver, one more direct-aligned card.
-    // #15970: `python_guarded_statement_unreached_arm_no_exposed_credit`
-    // downgrades an assignment in an arm no test enters; its weak card
-    // names the `months >= 1 and diff < 1000` guard, one more
-    // direct-aligned card.
-    // `python_public_container_record_unread_no_exposed_credit` (bound
-    // receiver) and `python_module_container_record_unread_no_exposed_credit`
-    // (owner name) are the same gap for `self.seen` and the module `LOG`,
-    // two more direct-aligned cards.
-    // #16569: `python_recorded_container_size_only_reader` observes only
-    // the size of `self._seen` after a value-only append edit; its weak
-    // card names the recorded values and stays direct-aligned through
-    // the strong result assertion on `tick`, one more direct-aligned card.
-    // The private-container assert-message fixture also pins the owner
-    // return on a bound receiver and needs a recorded-value discriminator.
-    // #16300: the row on the retained sequence misses the scalar in
-    // python_match_or_mixed_sequence, adding one direct-aligned card.
-    // #15292: `python_related_test_changed_parameter_keyword` places no
-    // input at `age >= max_age`; its weak card names the boundary, one
-    // more direct-aligned card.
-    // #16972: `python_sibling_raise_message_pattern_no_credit` downgrades a
-    // message-only raise edit whose only literal pattern pins a sibling
-    // raise; its card reads `no_family_relevant_assertion` and stays
-    // packet-ineligible, one more family-selection card. With #12539's
-    // `python_family_selection_passed_over_card` the inventory reads four.
-    // #15356: `python_imported_builtin_alias_raise_match` keeps an exact
-    // context on an imported class its module binds as a builtin alias
-    // weakly exposed; its card reads `no_family_relevant_assertion` and
-    // stays packet-ineligible, a fifth family-selection card.
-    // #16973: `python_constant_arithmetic_no_exposed_credit` keeps a changed
-    // divisor no related call separates weakly exposed; its card names a
-    // separating input and stays direct-aligned, one more direct card.
-    // `python_constant_arithmetic_qualified_import_no_exposed_credit` is the
-    // same gap through `import src.lib`; its card aligns through the module
-    // and is counted on its own below.
-    // #17329: `python_adversarial_buffer_token` and
-    // `python_substring_sink_alignment` each lost their one orthogonal
-    // `strong_oracle_observes_different_sink` card. Both cards named
-    // `buffer == limit` for a changed `len(buffer) <= limit`; the operand
-    // reader no longer drops the call, so no boundary input is named and
-    // neither finding carries a card. Both findings stay `weakly_exposed`
-    // with their evidence, two fewer orthogonal cards.
-    if direct_through_module != 1 {
-        return Err(format!(
-            "corpus inventory drift: direct_through_module={direct_through_module}"
-        ));
-    }
-    if (direct, no_strong, orthogonal, family_selection) != (45, 37, 49, 5) {
-        return Err(format!(
-            "corpus inventory drift: direct={direct}, unknown={no_strong}, orthogonal={orthogonal}, family_selection={family_selection}"
-        ));
-    }
-    Ok(())
+    let expected: BTreeMap<(String, RepairCardAlignment), usize> = PYTHON_REPAIR_CARD_INVENTORY
+        .iter()
+        .map(|(fixture, category, count)| (((*fixture).to_string(), *category), *count))
+        .collect();
+    python_repair_card_inventory_drift(PYTHON_REPAIR_CARD_INVENTORY, &expected, &observed)
 }
 
 #[test]
