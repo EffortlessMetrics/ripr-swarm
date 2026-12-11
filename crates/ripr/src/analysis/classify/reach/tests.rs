@@ -1371,7 +1371,7 @@ fn inert_comment_lines_and_type_positions_are_not_unseen_callers_of_a_free_fn() 
         "/// > ```\n/// > kb(4);\n/// > ```\n",
         "/// - ```\n///   kb(4);\n///   ```\n",
         "/// ```\n// note\n/// kb(4);\n/// ```\n",
-        "/// ```\n#[allow(dead_code)]\n/// kb(4);\n/// ```\n",
+        "/// ```\n#[inline]\n/// kb(4);\n/// ```\n",
         "/// ```\n\n/// kb(4);\n/// ```\n",
         "#[doc = \"```\"]\n/// kb(4);\n",
         "#[cfg_attr(all(), doc = \"```\")]\n/// kb(4);\n/// ```\n",
