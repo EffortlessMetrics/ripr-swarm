@@ -1079,6 +1079,15 @@ A workspace assignment to a function's `__code__`, `__defaults__`, `__kwdefaults
 `__closure__` can replace a reader without rebinding its name, so it withholds the module
 constant's credit for scalar and table constants alike (#10626).
 
+A boundary input that a test passes as a plain name resolves like a literal
+when the name is bound once in the test body, by a top-level single-target
+assignment of a literal before the call (#10707). The test is parsed; the name
+is refused if it is a parameter, is stored, deleted, imported, declared
+`global`/`nonlocal`, bound by a `for`, `with`, `except`, walrus, comprehension,
+nested `def`/`class`/`lambda`, tuple unpack or augmented assignment, or if the
+body contains a `match`. A refused name stays unresolved, so the verdict is
+the weak one.
+
 A predicate that compares a local resolves through the local when the owner
 binds it exactly once, as a statement of the owner body above the predicate,
 to one parameter or to that parameter under `abs`, `float` and `int` in any
@@ -1088,15 +1097,6 @@ bind a name the chain calls. The value is computed only where the literal's
 text makes it certain: a plain decimal integer for `int`, a plain decimal
 integer or `d.d` float for `float` and `abs`. Any other derivation or literal
 leaves the operand unresolved for every call, so the verdict is the weak one.
-
-A boundary input that a test passes as a plain name resolves like a literal
-when the name is bound once in the test body, by a top-level single-target
-assignment of a literal before the call (#10707). The test is parsed; the name
-is refused if it is a parameter, is stored, deleted, imported, declared
-`global`/`nonlocal`, bound by a `for`, `with`, `except`, walrus, comprehension,
-nested `def`/`class`/`lambda`, tuple unpack or augmented assignment, or if the
-body contains a `match`. A refused name stays unresolved, so the verdict is
-the weak one.
 
 The same input also resolves when the name is a scalar-literal constant of the
 test's own module (`THRESHOLD = 50` above the tests, #10707). The module must
