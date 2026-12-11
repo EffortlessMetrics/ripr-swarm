@@ -193,13 +193,16 @@ fn multi_file_bin_directory_sibling_module_call_is_refused() -> Result<(), Strin
     Ok(())
 }
 
+/// Scratch files as (root-relative path, text).
+type Files = Vec<(&'static str, String)>;
+
 /// Each guard keeps the earlier reading (the sibling call stays related as a
 /// direct owner call, as on main) instead of placing the file under `cli`:
 /// Cargo's own bin discovery on, a second root mounting the file, and a
 /// `[[bin]]` named for the file with an inferred path.
 #[test]
 fn ambiguous_flat_bin_layouts_keep_the_earlier_reading() -> Result<(), String> {
-    let files = |cli: &str| -> Vec<(&'static str, String)> {
+    let files = |cli: &str| -> Files {
         vec![
             ("src/bin/cli.rs", cli.to_string()),
             ("src/bin/pricing.rs", OWNER.to_string()),
@@ -208,7 +211,7 @@ fn ambiguous_flat_bin_layouts_keep_the_earlier_reading() -> Result<(), String> {
     };
     let sibling = test_source("crate::other::owner");
     let second_root = "#[path = \"pricing.rs\"]\nmod pricing;\nfn main() {}\n";
-    let cases: Vec<(&str, String, Vec<(&'static str, String)>)> = vec![
+    let cases: Vec<(&str, String, Files)> = vec![
         ("autobins on", FLAT_BIN.to_string(), files(&sibling)),
         (
             "second root mounting the file",
