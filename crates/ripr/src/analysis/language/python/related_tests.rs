@@ -4247,7 +4247,9 @@ fn instance_bound_receivers(
 /// object's `.total(...)` borrows the owner's identity. A read of the name as
 /// an attribute without a call (`other.total == 3`) is judged the same way
 /// (#19180): a property owner is read like that, and so is a same-named
-/// attribute of an unrelated object. An assertion that names the method
+/// attribute of an unrelated object. Only a call on a bound receiver clears
+/// the assertion: an uncalled `c.total` beside a foreign `.total(...)` is a
+/// method object and observes no result. An assertion that names the method
 /// neither way (it reads a result local, say) is not judged here.
 pub(super) fn assertion_calls_method_only_on_foreign_receiver(
     test: &PythonTest,
@@ -4272,7 +4274,9 @@ pub(super) fn assertion_calls_method_only_on_foreign_receiver(
         if line_prefix_looks_like_comment_or_string(assertion_text, dot) {
             continue;
         }
-        saw_call = true;
+        let called = assertion_text[dot + needle.len()..]
+            .trim_start()
+            .starts_with('(');
         let before = assertion_text[..dot].trim_end();
         let receiver = if before.ends_with(')') {
             inline_construct_callee(before)
@@ -4287,8 +4291,14 @@ pub(super) fn assertion_calls_method_only_on_foreign_receiver(
                 || bound_locals.iter().any(|local| local == receiver)
         });
         if bound {
-            return false;
+            // A bound method object that is never called observes nothing of
+            // the owner's result, so it cannot clear a foreign call beside it.
+            if called {
+                return false;
+            }
+            continue;
         }
+        saw_call = true;
     }
     saw_call
 }
