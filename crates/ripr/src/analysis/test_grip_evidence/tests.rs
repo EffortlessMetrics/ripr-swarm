@@ -24495,6 +24495,167 @@ fn given_direct_owner_alias_when_a_nested_import_shadows_it_then_owner_takes_no_
 }
 
 /// Build an `alias_workspace_root` and write every `(path, source)` into it.
+#[test]
+fn given_direct_owner_alias_when_external_import_names_a_path_redirected_owner_then_owner_gets_direct_call()
+-> Result<(), String> {
+    // #14508 review: `lib_proptest::pricing` compiles `src/actual.rs`, so the
+    // owner there is the one the alias reaches, although its file stem is not
+    // `pricing`. The original-file control above keeps the other direction.
+    let owner = "pub fn owner(amount: i32) -> i32 {\n    if amount >= 100 { amount - 10 } else { amount }\n}\n";
+    let root = alias_workspace_with_files(
+        "lib_proptest",
+        &[
+            ("src/lib.rs", "#[path = \"actual.rs\"]\npub mod pricing;\n"),
+            ("src/actual.rs", owner),
+            (
+                "tests/boundary.rs",
+                "use lib_proptest::pricing::owner as dt;\n\n#[test]\nfn redirected() {\n    assert_eq!(dt(100), 90);\n}\n",
+            ),
+        ],
+    )?;
+    let files = ["src/lib.rs", "src/actual.rs", "tests/boundary.rs"].map(PathBuf::from);
+    let evidence = evidence_for_alias_seam(&root, &files, "src/actual.rs")?;
+    assert_eq!(direct_owner_call_tests(&evidence), vec!["redirected"]);
+    assert!(
+        evidence
+            .observed_values
+            .iter()
+            .any(|fact| fact.value == "100"),
+        "the redirected alias call supplies the owner's activation value: {:?}",
+        evidence.observed_values
+    );
+    Ok(())
+}
+
+#[test]
+fn given_direct_owner_alias_when_a_const_or_static_item_shadows_it_then_owner_gets_no_related_test()
+-> Result<(), String> {
+    // #14508 review: a `const` or `static` item is visible in its whole
+    // block, so `dt(7)` reads `fake`, not the imported owner, even when the
+    // item is written after the call.
+    let lib_src =
+        "pub fn owner(amount: i32) -> i32 { if amount >= 100 { amount - 10 } else { amount } }\n";
+    for item in [
+        "const dt: fn(i32) -> i32 = fake;",
+        "static dt: fn(i32) -> i32 = fake;",
+        "static mut dt: fn(i32) -> i32 = fake;",
+    ] {
+        for (before, after) in [(item, ""), ("", item)] {
+            let tests_src = format!(
+                "use lib_proptest::owner as dt;\n\nfn fake(_amount: i32) -> i32 {{ 0 }}\n\n#[test]\nfn shadowed() {{\n    {before}\n    assert_eq!(dt(100), 0);\n    {after}\n}}\n\n#[test]\nfn genuine() {{\n    assert_eq!(dt(100), 90);\n}}\n"
+            );
+            let evidence = alias_evidence_for_lib_and_test(lib_src, &tests_src)?;
+            assert_eq!(
+                direct_owner_call_tests(&evidence),
+                vec!["genuine"],
+                "{item} before={}",
+                !before.is_empty()
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn given_direct_owner_alias_when_an_inner_import_is_cfg_gated_then_only_a_compiled_import_binds()
+-> Result<(), String> {
+    // #14508 review: the inner import binds `dt` only when it compiles. A
+    // disabled inner owner import leaves the outer rival binding in force; an
+    // enabled one credits the owner; a feature-gated one cannot be settled
+    // and withholds. The same pairs with the outer and inner modules swapped
+    // check that a disabled inner rival import does not withhold the owner.
+    let lib_src = "pub mod rival;\n\npub fn owner(amount: i32) -> i32 { if amount >= 100 { amount - 10 } else { amount } }\n";
+    let rival_src = "pub fn other(_amount: i32) -> i32 { 0 }\n";
+    let cases: [(&str, &str, &str, bool); 10] = [
+        ("rival::other", "#[cfg(any())]\n    ", "owner", false),
+        ("rival::other", "#[cfg(any())] ", "owner", false),
+        ("rival::other", "#[cfg(not(test))]\n    ", "owner", false),
+        ("rival::other", "#[cfg(test)]\n    ", "owner", true),
+        ("rival::other", "", "owner", true),
+        (
+            "rival::other",
+            "#[cfg(feature = \"x\")]\n    ",
+            "owner",
+            false,
+        ),
+        ("owner", "#[cfg(any())]\n    ", "rival::other", true),
+        ("owner", "#[cfg(any())] ", "rival::other", true),
+        ("owner", "#[cfg(all())]\n    ", "rival::other", false),
+        ("owner", "#[cfg(feature = \"x\")] ", "rival::other", false),
+    ];
+    for (outer, attribute, inner, credited) in cases {
+        let tests_src = format!(
+            "use lib_proptest::{outer} as dt;\n\n#[test]\nfn inner_import() {{\n    {attribute}use lib_proptest::{inner} as dt;\n    assert_eq!(dt(100), 90);\n}}\n"
+        );
+        let root = alias_workspace_with_files(
+            "lib_proptest",
+            &[
+                ("src/lib.rs", lib_src),
+                ("src/rival.rs", rival_src),
+                ("tests/boundary.rs", &tests_src),
+            ],
+        )?;
+        let files = ["src/lib.rs", "src/rival.rs", "tests/boundary.rs"].map(PathBuf::from);
+        let evidence = evidence_for_alias_seam(&root, &files, "src/lib.rs")?;
+        assert_eq!(
+            direct_owner_call_tests(&evidence),
+            if credited {
+                vec!["inner_import"]
+            } else {
+                vec![]
+            },
+            "outer {outer}, inner {attribute:?}{inner}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn given_direct_owner_alias_when_a_qualified_same_name_call_shares_its_line_then_the_line_is_withheld()
+-> Result<(), String> {
+    // #14508 review: `CallFact.text` is the whole line, so the bare alias call
+    // and `rival::dt(..)` beside it cannot be told apart by argument. The line
+    // is withheld rather than risk lending the rival's arguments (RIPR-SPEC-0442
+    // Behavior); the same calls on separate lines still credit the owner.
+    let prod_src = "pub mod rival;\n\npub fn discounted_total(amount: i32, threshold: i32) -> i32 { if amount >= threshold { amount - 10 } else { amount } }\n";
+    let rival_src = "pub fn dt(_amount: i32, _threshold: i32) -> i32 { 777 }\n";
+    for (body, credited) in [
+        ("    assert_eq!(dt(100, 100), rival::dt(7, 7));\n", false),
+        (
+            "    let owner = dt(100, 100);\n    assert_eq!(owner, rival::dt(7, 7));\n",
+            true,
+        ),
+    ] {
+        let tests_src = format!(
+            "use lib_proptest::discounted_total as dt;\nuse lib_proptest::rival;\n\n#[test]\nfn mixed() {{\n{body}}}\n"
+        );
+        let root = alias_workspace_with_files(
+            "lib_proptest",
+            &[
+                ("src/lib.rs", prod_src),
+                ("src/rival.rs", rival_src),
+                ("tests/boundary.rs", &tests_src),
+            ],
+        )?;
+        let files = ["src/lib.rs", "src/rival.rs", "tests/boundary.rs"].map(PathBuf::from);
+        let evidence = evidence_for_alias_seam(&root, &files, "src/lib.rs")?;
+        assert_eq!(
+            direct_owner_call_tests(&evidence),
+            if credited { vec!["mixed"] } else { vec![] },
+            "{body}"
+        );
+        assert!(
+            evidence
+                .observed_values
+                .iter()
+                .all(|fact| fact.value != "7"),
+            "the rival's argument is never the owner's value: {:?}",
+            evidence.observed_values
+        );
+    }
+    Ok(())
+}
+
 fn alias_workspace_with_files(
     package: &str,
     files: &[(&str, &str)],

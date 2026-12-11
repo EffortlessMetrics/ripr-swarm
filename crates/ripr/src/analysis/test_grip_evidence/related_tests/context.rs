@@ -460,6 +460,12 @@ impl<'a> CompactGripContext<'a> {
         call_name: &str,
         call_line: usize,
     ) -> bool {
+        // A `const` or `static` item is visible throughout its block, so one
+        // anywhere in the test body may be what the call reads (#14508
+        // review).
+        if body_declares_value_item(&test.test.body, call_name) {
+            return true;
+        }
         let body_line = call_line.saturating_sub(test.test.start_line);
         let lexical = self
             .index
@@ -2634,6 +2640,114 @@ struct LexicalUseStatement {
     module_depth: usize,
     /// Line on which the statement terminated.
     use_line: usize,
+    /// Whether the statement's `#[cfg(..)]` attributes leave it compiled.
+    /// A definitely-disabled import is never recorded.
+    cfg: UseCfg,
+}
+
+/// The compile state of one `use` statement, read from the `#[cfg(..)]`
+/// attributes written before it (#14508 review).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum UseCfg {
+    /// No `cfg` attribute, or every one is constant-true (`test`, `all()`).
+    Enabled,
+    /// A predicate names a feature or target this reader cannot evaluate,
+    /// so whether the import binds is not settled.
+    Unsettled,
+}
+
+/// Whether `body` declares a `const` or `static` item named `name`
+/// (`const dt: fn(i32) -> i32 = fake;`). Items are scoped to their whole
+/// block rather than from their line, so any one in the body is read as
+/// shadowing; that can only withhold credit.
+fn body_declares_value_item(body: &str, name: &str) -> bool {
+    let masked = crate::analysis::extract::mask_comments_and_strings(body);
+    let mut words = masked
+        .split(|ch: char| !(ch.is_alphanumeric() || ch == '_' || ch == '#' || ch == ':'))
+        .filter(|word| !word.is_empty())
+        .peekable();
+    while let Some(word) = words.next() {
+        if word != "const" && word != "static" {
+            continue;
+        }
+        let mut next = words.peek().copied();
+        if next == Some("mut") {
+            words.next();
+            next = words.peek().copied();
+        }
+        if let Some(next) = next {
+            let declared = next.split(':').next().unwrap_or(next);
+            let declared = declared.strip_prefix("r#").unwrap_or(declared);
+            if declared == name {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Split the leading `#[..]` attributes off a trimmed code line, returning
+/// them and the rest of the line. An attribute that does not close on the
+/// line is all attribute text.
+fn split_leading_attributes(line: &str) -> (&str, &str) {
+    let mut rest = line;
+    let mut taken = 0;
+    while rest.starts_with("#[") {
+        let mut depth = 0usize;
+        let mut end = None;
+        for (at, ch) in rest.char_indices() {
+            match ch {
+                '[' => depth += 1,
+                ']' => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        end = Some(at + 1);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let Some(end) = end else {
+            return (line, "");
+        };
+        let after = rest[end..].trim_start();
+        taken = line.len() - after.len();
+        rest = after;
+    }
+    (&line[..taken], rest)
+}
+
+/// The compile state the `#[cfg(..)]` attributes in `attributes` give the
+/// item after them: `None` when one is constant-false, so the item does not
+/// exist. Only constant predicates are decided (`test`, `any()`, `all()`,
+/// `not(..)` over those).
+fn use_attributes_cfg(attributes: &str) -> Option<UseCfg> {
+    let mut state = UseCfg::Enabled;
+    let mut rest = attributes;
+    while let Some(at) = rest.find("#[") {
+        rest = &rest[at + 2..];
+        let (attribute, after) = match rest.find(']') {
+            Some(end) if rest[..end].matches('[').count() == 0 => (&rest[..end], &rest[end + 1..]),
+            _ => (rest, ""),
+        };
+        rest = after;
+        let attribute = attribute.trim();
+        let Some(predicate) = attribute
+            .strip_prefix("cfg")
+            .map(str::trim_start)
+            .and_then(|inner| inner.strip_prefix('('))
+            .and_then(|inner| inner.trim_end().strip_suffix(')'))
+        else {
+            continue;
+        };
+        match crate::analysis::classify::cfg_predicate(predicate.trim()) {
+            Some(false) => return None,
+            Some(true) => {}
+            None => state = UseCfg::Unsettled,
+        }
+    }
+    Some(state)
 }
 
 struct LexicalUseScan {
@@ -2686,7 +2800,10 @@ fn scan_lexical_use_statements(source: &str) -> LexicalUseScan {
     let mut module_scopes = vec![false];
     let mut module_open_lines: Vec<usize> = Vec::new();
     let mut line_module_depths = Vec::new();
-    let mut pending_use: Option<(usize, usize, usize, String)> = None;
+    let mut pending_use: Option<(usize, usize, usize, String, Option<UseCfg>)> = None;
+    // `#[..]` attributes written on lines before the next item.
+    let mut pending_attributes = String::new();
+    let mut attribute_open = false;
     let mut brace_depth = 0usize;
     for (line_index, line) in source.lines().enumerate() {
         let line = strip_comments_and_strings(line);
@@ -2706,7 +2823,12 @@ fn scan_lexical_use_statements(source: &str) -> LexicalUseScan {
         {
             pending_use = None;
         }
-        if let Some((start_line, scope_depth, use_module_depth, import)) = pending_use.as_mut() {
+        // A `#[cfg(..)]` written before the import, on its own line or on the
+        // `use` line itself, decides whether the import exists (#14508
+        // review).
+        let (line_attributes, item) = split_leading_attributes(trimmed);
+        if let Some((start_line, scope_depth, use_module_depth, import, cfg)) = pending_use.as_mut()
+        {
             is_use_fragment = true;
             import.push(' ');
             import.push_str(trimmed);
@@ -2715,32 +2837,61 @@ fn scan_lexical_use_statements(source: &str) -> LexicalUseScan {
                     .split_once(';')
                     .map_or(import.as_str(), |(head, _)| head)
                     .to_string();
-                statements.push(LexicalUseStatement {
-                    text,
-                    start_line: *start_line,
-                    scope_depth: *scope_depth,
-                    module_depth: *use_module_depth,
-                    use_line: line_number,
-                });
+                if let Some(cfg) = *cfg {
+                    statements.push(LexicalUseStatement {
+                        text,
+                        start_line: *start_line,
+                        scope_depth: *scope_depth,
+                        module_depth: *use_module_depth,
+                        use_line: line_number,
+                        cfg,
+                    });
+                }
                 pending_use = None;
             }
-        } else if let Some(import) = trimmed.strip_prefix("use ") {
+        } else if let Some(import) = item.strip_prefix("use ") {
             is_use_fragment = true;
+            pending_attributes.push_str(line_attributes);
+            let cfg = use_attributes_cfg(&pending_attributes);
             if import.contains(';') {
                 let text = import
                     .split_once(';')
                     .map_or(import, |(head, _)| head)
                     .to_string();
-                statements.push(LexicalUseStatement {
-                    text,
-                    start_line: scope_start,
-                    scope_depth: brace_depth,
-                    module_depth,
-                    use_line: line_number,
-                });
+                if let Some(cfg) = cfg {
+                    statements.push(LexicalUseStatement {
+                        text,
+                        start_line: scope_start,
+                        scope_depth: brace_depth,
+                        module_depth,
+                        use_line: line_number,
+                        cfg,
+                    });
+                }
             } else {
-                pending_use = Some((scope_start, brace_depth, module_depth, import.to_string()));
+                pending_use = Some((
+                    scope_start,
+                    brace_depth,
+                    module_depth,
+                    import.to_string(),
+                    cfg,
+                ));
             }
+        }
+        if attribute_open {
+            // A multi-line attribute's body: keep the marker until it closes.
+            attribute_open = !trimmed.ends_with(']');
+        } else if !line_attributes.is_empty() && item.is_empty() {
+            if line_attributes.len() == trimmed.len() && !trimmed.ends_with(']') {
+                // `#[cfg(any(` continues on later lines; the reader does not
+                // join them, so the item after it is not settled.
+                pending_attributes.push_str("#[cfg(unread)]");
+                attribute_open = true;
+            } else {
+                pending_attributes.push_str(line_attributes);
+            }
+        } else if !trimmed.is_empty() {
+            pending_attributes.clear();
         }
         let lexical_suffix = if is_use_fragment {
             line.split_once(';').map_or("", |(_, suffix)| suffix)
@@ -3145,7 +3296,15 @@ pub(in crate::analysis::test_grip_evidence) fn direct_owner_import_aliases(
                 nested_module_lines.push((*line, *line));
             }
         }
-        let Some(parsed) = collect_direct_owner_import_aliases_from_use(&statement.text) else {
+        // A `#[cfg]`-gated import this reader cannot settle may or may not
+        // bind the alias, so it is recorded like an unsupported path: it
+        // shadows every outer binding and never matches an owner (#14508
+        // review).
+        let parsed = match statement.cfg {
+            UseCfg::Enabled => collect_direct_owner_import_aliases_from_use(&statement.text),
+            UseCfg::Unsettled => None,
+        };
+        let Some(parsed) = parsed else {
             // A nearer import that binds the same spelling but names an
             // unsupported module path (`self::`, `super::`, `::`) still
             // shadows an outer owner alias. Record a binding that can never

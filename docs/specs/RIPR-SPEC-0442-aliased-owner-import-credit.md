@@ -43,8 +43,19 @@ A direct import of the owner's function under an alias credits the owner as
    must be the one the test's crate imports the owner's library by.
 2. The call's spelling binds to that import at the call line: no nearer
    lexical `use`, local function, `let`, closure parameter,
-   `for`/match-arm/`if let`/`while let` pattern or nested-`fn` parameter of
-   the same spelling is in scope.
+   `for`/match-arm/`if let`/`while let` pattern, nested-`fn` parameter, or
+   `const`/`static` item anywhere in the test body, of the same spelling is
+   in scope.
+
+An import counts only when it compiles. A `use` under a constant-false
+`#[cfg(..)]` (`any()`, `not(test)`) binds nothing, so an outer binding stays
+in force; one under a predicate the reader cannot evaluate (`feature = ..`,
+`target_os = ..`) is not settled and withholds the alias like an unsupported
+nearer import. The attribute may sit on the `use` line or on lines before it.
+
+An external import's module chain resolves as rustc does, following
+`#[path]`: the owner is credited when the chain compiles the owner's file,
+whatever that file's stem.
 
 Both sides of the module comparison use one `/`-segment representation.
 `src/pricing/mod.rs` names the `pricing` module; a crate root has the empty
@@ -59,6 +70,11 @@ The alias does not credit the owner when:
   compilation unit than the owner's.
 - In a binary target root, the alias chain's first segment is declared with a
   non-default `#[path]` or is not declared at all.
+- A qualified call of the same name (`rival::dt(..)`) shares the alias
+  call's source line. Call facts carry the whole line, so the reader cannot
+  tell which call's arguments are the owner's, and the line is withheld
+  rather than risk lending the rival's arguments. The same calls on separate
+  lines credit the owner.
 - A local function of the alias's name is declared in the import's own
   module or a nested module (at least as deep as the import) and in the
   call's module chain, or a lexical binding of the name is in scope at the
@@ -89,6 +105,11 @@ the seam-grip and repo-exposure paths and adds no reach edge by itself.
   lends the owner no argument.
 - A free alias of the owner's name lends no argument to a same-named
   associated owner; the associated owner keeps only its own calls' values.
+- A disabled inner import leaves the outer binding in force, an enabled one
+  binds, and a feature-gated one withholds; a `const`/`static` item of the
+  alias's name withholds wherever it sits in the body; an external alias of
+  a `#[path]`-redirected module credits the owner in the redirected file;
+  a same-line qualified call withholds the line.
 
 ## Non-Goals
 
@@ -113,7 +134,7 @@ the seam-grip and repo-exposure paths and adds no reach edge by itself.
 ## Test Mapping
 
 - `crates/ripr/src/analysis/test_grip_evidence/tests.rs`: the `given_direct_owner_alias_when_*` and `given_integration_test_when_owner_is_imported_under_an_alias_*` cases, including the library-child, bin-only-child and binary-child crate-root controls.
-- `crates/ripr/src/analysis/extract/shadow.rs::fact_authority_tests`: the `scoped_shadow_*` cases.
+- `crates/ripr/src/analysis/extract/shadow/fact_authority_tests.rs`: the `scoped_shadow_*` cases.
 
 ## Implementation Mapping
 

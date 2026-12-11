@@ -224,6 +224,15 @@ pub(super) fn related_tests_in<'context, 'index>(
                     function,
                     indexed.test,
                 )
+                    // A call spelled like a direct-owner import alias of
+                    // another function binds to that import, not to a
+                    // same-named owner (#14508 review). Dropped here, after
+                    // the visibility record, like the renamed-other rule.
+                    && !context.alias_spelling_binds_other_owner(
+                        indexed.test,
+                        &owner.name,
+                        &owner.name,
+                    )
             })
         });
     }
@@ -633,12 +642,6 @@ fn match_direct_owner_name_calls(
         {
             continue;
         }
-        // A call spelled like a direct-owner import alias of another
-        // function binds to that import, not to a same-named local
-        // function in a sibling module (#14508 review).
-        if context.alias_spelling_binds_other_owner(indexed.test, &owner.name, &owner.name) {
-            continue;
-        }
         // #11382: a test whose own scope rebinds the owner's impl type or
         // trait calls the test-local item, not the production owner; the
         // finding-level relation refuses the same call. Refusal only removes
@@ -822,14 +825,14 @@ fn direct_owner_alias_module_matches(
     }
     match rest {
         None => owner_is_crate_root,
-        Some(rest) => {
-            rest.strip_suffix("/mod").unwrap_or(rest) == owner_module
-                && owner_file.is_some_and(|owner_file| {
-                    resolve_module_chain(index, Path::new(&owner_root), rest).is_some_and(
-                        |resolved| normalize_path(&resolved) == normalize_path(owner_file),
-                    )
-                })
-        }
+        // The chain resolves as rustc does, following `#[path]`, so the
+        // resolved file is the identity: a redirected `pricing` that compiles
+        // `src/actual.rs` names an owner there, whatever its file stem
+        // (#14508 review).
+        Some(rest) => owner_file.is_some_and(|owner_file| {
+            resolve_module_chain(index, Path::new(&owner_root), rest)
+                .is_some_and(|resolved| normalize_path(&resolved) == normalize_path(owner_file))
+        }),
     }
 }
 
