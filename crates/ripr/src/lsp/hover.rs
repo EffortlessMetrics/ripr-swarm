@@ -907,15 +907,17 @@ fn finding_hover_markdown(diagnostic: &Diagnostic, finding: &Finding) -> String 
 fn fix_instruction_label(summary: &crate::domain::FixInstructionSummary) -> String {
     use crate::domain::FixInstructionState;
     match summary.state {
+        // #17835: plain words. These lines are read by editor users, so they
+        // say what to do, not which internal state produced the line.
         FixInstructionState::FixSiteReady => {
-            "fix site ready — navigate to the test and inspect the oracle"
+            "test location found — open the related test and check what it asserts"
         }
         FixInstructionState::StaticLimitation => {
-            "static limitation — no bounded repair instruction available"
+            "none — this is a limit of static analysis, so ripr offers no repair step"
         }
-        FixInstructionState::Stale => "stale — refresh analysis before acting",
-        FixInstructionState::InspectOnly => "inspect only — informational, nothing to fix",
-        FixInstructionState::Unavailable => "unavailable — no producer-owned witness",
+        FixInstructionState::Stale => "out of date — refresh the analysis before acting",
+        FixInstructionState::InspectOnly => "nothing to fix — this is for information only",
+        FixInstructionState::Unavailable => "none — ripr has no evidence to base a fix on",
     }
     .to_string()
 }

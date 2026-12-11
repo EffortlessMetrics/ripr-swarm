@@ -1051,10 +1051,7 @@ Point RIPR_CACHE_DIR at a writable directory.",
     if passed {
         lines.push(format!("✓ doctor checks passed{timing}"));
     } else {
-        lines.push(format!(
-            "{}{timing}",
-            output::doctor::DOCTOR_FAILED_LINE.trim_end_matches('\n')
-        ));
+        lines.push(output::doctor::doctor_failed_line(&timing));
     }
 
     if verbose {

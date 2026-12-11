@@ -387,6 +387,110 @@ pub(crate) fn rooted_verify_display(cwd: Option<&str>, command: &str) -> String 
     }
 }
 
+/// The producer's repair placement for a weak or reached-but-unnoticed Python
+/// preview finding (#17795): the suggested test, its verify command and the
+/// producer's missing-check guidance. Human output prints these facts for every
+/// such finding, with or without a [`PythonRepairCard`]; this is the one shared
+/// projection the agent, GitHub and SARIF formats render them from.
+///
+/// It never names a missing discriminator: a card-less finding's `missing`
+/// line is the producer's guidance prose ("Add an assertion on the changed
+/// owner's output"), not a value to assert, so the agent `missing=` field stays
+/// limited to concrete discriminators. Fails closed (`None`) for base-side,
+/// non-current, static-limited and heuristic-only findings, matching the
+/// Python no-action routing, and when any required placement fact is missing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PythonRepairRoute<'a> {
+    /// The producer's first `missing` line, whitespace-collapsed.
+    pub(crate) missing_check: Option<String>,
+    pub(crate) test_file: &'a str,
+    pub(crate) test_name: &'a str,
+    pub(crate) test_node_id: Option<&'a str>,
+    /// Spelled relative to `verify_cwd`, or the selected root without one.
+    pub(crate) verify_command: &'a str,
+    pub(crate) verify_cwd: Option<&'a str>,
+    pub(crate) verify_confidence: &'a str,
+}
+
+pub(crate) fn python_repair_route(finding: &Finding) -> Option<PythonRepairRoute<'_>> {
+    if finding.language != Some(LanguageId::Python)
+        || finding.language_status != Some(crate::domain::LanguageStatus::Preview)
+        || !matches!(
+            finding.class,
+            ExposureClass::WeaklyExposed | ExposureClass::ReachableUnrevealed
+        )
+        || !finding.is_candidate_actionable()
+        || finding.source_currentness.is_base_side()
+        || finding.static_limit_kind.is_some()
+        || python_finding_is_heuristic_only(finding)
+    {
+        return None;
+    }
+    // Each fact must be stated once and hold no control character, the same
+    // rule the pytest routes apply, so every format names one test and one
+    // command and no fact can break an annotation or record line.
+    let fact = |prefix: &str| -> Result<Option<&str>, ()> {
+        let mut values = finding
+            .evidence
+            .iter()
+            .filter_map(|entry| entry.strip_prefix(prefix))
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        let Some(value) = values.next() else {
+            return Ok(None);
+        };
+        if values.next().is_some() || value.chars().any(char::is_control) {
+            return Err(());
+        }
+        Ok(Some(value))
+    };
+    let required = |prefix: &str| fact(prefix).ok().flatten();
+    let missing_check = finding
+        .missing
+        .first()
+        .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|line| !line.is_empty());
+    Some(PythonRepairRoute {
+        missing_check,
+        test_file: required("suggested_test_file: ")?,
+        test_name: required("suggested_test_name: ")?,
+        test_node_id: fact("suggested_test_node_id: ").ok()?,
+        verify_command: required("suggested_verify_command: ")?,
+        verify_cwd: fact(VERIFY_CWD).ok()?,
+        verify_confidence: required("suggested_verify_command_confidence: ")?,
+    })
+}
+
+impl PythonRepairRoute<'_> {
+    /// The test to strengthen: the pytest node when the producer named one,
+    /// else `FILE NAME`.
+    pub(crate) fn test_display(&self) -> String {
+        self.test_node_id.map_or_else(
+            || format!("{} {}", self.test_file, self.test_name),
+            ToString::to_string,
+        )
+    }
+
+    /// [`rooted_verify_display`] for this route.
+    pub(crate) fn verify_display(&self) -> String {
+        rooted_verify_display(self.verify_cwd, self.verify_command)
+    }
+}
+
+/// Only heuristic related-test proximity was found: the Python no-action
+/// `heuristic_only` state, where bounded repair routing would overclaim.
+pub(crate) fn python_finding_is_heuristic_only(finding: &Finding) -> bool {
+    finding
+        .evidence
+        .iter()
+        .any(|item| item.starts_with("related_test_uncertain:"))
+        || finding
+            .ripr
+            .reach
+            .summary
+            .contains("heuristic Python test link")
+}
+
 impl PythonRepairCard {
     /// [`rooted_verify_display`] for this card.
     pub(crate) fn verify_display(&self) -> String {

@@ -80,7 +80,7 @@ curl -fsSLO "$b/$f" && curl -fsSLO "$b/$f.sha256" && \
 On macOS set `t=aarch64-apple-darwin` (Apple silicon) or
 `t=x86_64-apple-darwin` (Intel). Other platforms, a permanent PATH, the macOS
 Gatekeeper note for browser downloads, and `cargo install ripr` (Rust 1.95 or
-newer) are in [Installation](docs/QUICKSTART.md#installation).
+newer and a C compiler) are in [Installation](docs/QUICKSTART.md#installation).
 
 Python and JavaScript developers can also install 0.11 alpha prereleases on
 Linux x86-64: `uv tool install ripr-rs` (or `pipx install ripr-rs`; the PyPI

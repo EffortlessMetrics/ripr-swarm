@@ -85,6 +85,7 @@ mod sort;
 #[cfg(test)]
 mod source_role_corpus;
 pub(crate) mod stale_raised_type_pin;
+mod submodule_worktree_note;
 pub(crate) mod summary;
 mod sync_memo;
 mod syntax;
@@ -102,6 +103,7 @@ pub(crate) mod verification_plan;
 mod witness;
 mod workspace;
 
+pub(crate) use diff::root_is_outside_git;
 pub(crate) use diff::{
     is_ripr_artifact_path_under, parse_unified_diff_bounded_with_metadata_core,
     parse_unified_diff_with_metadata,
