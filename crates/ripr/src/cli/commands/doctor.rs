@@ -487,15 +487,22 @@ fn enabled_languages(config: &Result<RiprConfig, String>) -> Vec<LanguageId> {
 
 /// Names a project file whose ripr settings ripr never reads, so the user is
 /// told why their config is ignored. ripr reads `ripr.toml` only.
+///
+/// A project manifest is a file the checkout controls, so it is read only
+/// when it is a regular file: a FIFO named `pyproject.toml` or
+/// `package.json` would block the doctor on `open` forever (#19217). An
+/// unreadable manifest reads as absent, exactly as an empty one does.
 fn ignored_config_source(root: &Path) -> Option<&'static str> {
-    let pyproject = std::fs::read_to_string(root.join("pyproject.toml")).unwrap_or_default();
+    let pyproject =
+        crate::bounded_input::read_metadata_toml(root.join("pyproject.toml")).unwrap_or_default();
     if pyproject.lines().any(|line| {
         let line = line.trim();
         line.starts_with("[tool.ripr]") || line.starts_with("[tool.ripr.")
     }) {
         return Some("pyproject.toml [tool.ripr]");
     }
-    let package = std::fs::read_to_string(root.join("package.json")).unwrap_or_default();
+    let package =
+        crate::bounded_input::read_repository_artifact(root.join("package.json")).unwrap_or_default();
     let has_key = serde_json::from_str::<serde_json::Value>(&package)
         .ok()
         .is_some_and(|value| value.get("ripr").is_some_and(|ripr| !ripr.is_null()));
