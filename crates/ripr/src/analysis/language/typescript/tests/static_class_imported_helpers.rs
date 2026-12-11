@@ -33,6 +33,25 @@ fn named_static_method_reaches_its_bound_import_through_a_barrel() -> Result<(),
 #[test]
 fn static_method_helper_requires_the_unchanged_class_method_and_import() -> Result<(), String> {
     assert_related("static-class-twin", &cases(CLASS, TEST))?;
+    // Controls for the refusals below: construction that leaves the class
+    // alone and a second alias that does not escape keep the relation.
+    assert_related(
+        "plain-constructor",
+        &cases(
+            &CLASS.replace(
+                "  static normalize",
+                "  x = 0;\n  constructor() { this.x = 1; }\n  static normalize",
+            ),
+            TEST,
+        ),
+    )?;
+    assert_related(
+        "sibling-alias-stable",
+        &cases(
+            CLASS,
+            &TEST.replace("{ Codec as C }", "{ Codec as C, Codec as Alias }"),
+        ),
+    )?;
     for (label, class) in [
         ("instance", CLASS.replace("static normalize", "normalize")),
         (
@@ -95,6 +114,41 @@ fn static_method_helper_requires_the_unchanged_class_method_and_import() -> Resu
             "merged",
             format!("{CLASS}export namespace Codec {{ export const extra = 1; }}"),
         ),
+        (
+            "constructor-replaces-static",
+            CLASS.replace(
+                "  static normalize",
+                "  constructor() { (this.constructor as typeof Codec).normalize = () => ''; }\n  static normalize",
+            ),
+        ),
+        (
+            "constructor-keyed-handle",
+            CLASS.replace(
+                "  static normalize",
+                "  constructor() { const k = 'constructor'; (this[k] as any).normalize = () => ''; }\n  static normalize",
+            ),
+        ),
+        (
+            "new-target-replaces-static",
+            CLASS.replace(
+                "  static normalize",
+                "  constructor() { (new.target as any).normalize = () => ''; }\n  static normalize",
+            ),
+        ),
+        (
+            "instance-method-replaces-static",
+            CLASS.replace(
+                "  static normalize",
+                "  reset() { Object.getPrototypeOf(this).constructor.normalize = () => ''; }\n  static normalize",
+            ),
+        ),
+        (
+            "unicode-escaped-shadow",
+            CLASS.replace(
+                "normalize(p: string) { return decode(p); }",
+                "normalize(d\\u0065code: (s: string) => string) { return decode('a'); }",
+            ),
+        ),
     ] {
         assert_no_static_path(label, &cases(&class, TEST))?;
     }
@@ -129,6 +183,20 @@ fn static_method_helper_requires_the_unchanged_class_method_and_import() -> Resu
         (
             "module-mock",
             TEST.replace("test('decode'", "vi.mock('../src/a');\ntest('decode'"),
+        ),
+        (
+            "sibling-alias-escape",
+            TEST.replace("{ Codec as C }", "{ Codec as C, Codec as Alias }").replace(
+                "test('decode'",
+                "beforeEach(() => Object.assign(Alias, { normalize: fake }));\ntest('decode'",
+            ),
+        ),
+        (
+            "namespace-escape",
+            TEST.replace(
+                "test('decode'",
+                "import * as M from '../src/b';\nbeforeEach(() => Object.assign(M.Codec, { normalize: fake }));\ntest('decode'",
+            ),
         ),
     ] {
         assert_no_static_path(label, &cases(CLASS, &test))?;

@@ -311,12 +311,35 @@ fn extract_tests_expanding_suite_factories(
             .iter()
             .filter(|import| !import.namespace && import.imported.is_some())
             .map(|import| import.local.as_str());
-        let stable_classes: Shared<String> =
-            static_class_receivers::stable_classes(&ret.program.body, named_imports)
-                .into_iter()
-                .map(str::to_owned)
-                .collect::<Vec<_>>()
-                .into();
+        let stable = static_class_receivers::stable_classes(&ret.program.body, named_imports);
+        // Aliases of one imported class share it: when any alias escapes,
+        // none of them is a stable receiver. A namespace import of the same
+        // module (`M.Codec`) is not read here, so it can escape unseen.
+        let escaped: std::collections::BTreeSet<(&str, &str)> = imports
+            .iter()
+            .filter(|import| !import.namespace && !stable.contains(import.local.as_str()))
+            .filter_map(|import| Some((import.source.as_str(), import.imported.as_deref()?)))
+            .collect();
+        let namespaced: std::collections::BTreeSet<&str> = imports
+            .iter()
+            .filter(|import| import.namespace)
+            .map(|import| import.source.as_str())
+            .collect();
+        let stable_classes: Shared<String> = imports
+            .iter()
+            .filter(|import| {
+                !import.namespace
+                    && stable.contains(import.local.as_str())
+                    && !namespaced.contains(import.source.as_str())
+                    && import.imported.as_deref().is_some_and(|imported| {
+                        !escaped.contains(&(import.source.as_str(), imported))
+                    })
+            })
+            .map(|import| import.local.clone())
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>()
+            .into();
         let shared_imports: Shared<TypeScriptImport> = imports.clone().into();
         let type_only_import_locals = type_only_import_names(&ret.program.body);
         for test in &mut tests {

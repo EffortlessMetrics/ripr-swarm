@@ -83,6 +83,7 @@ pub(super) fn outbound(
             matches!(element, ClassElement::StaticBlock(_))
                 || element.has_decorator()
                 || (element.r#static() && (element.computed() || static_receiver_access(element)))
+                || class_handle_access(element)
         });
         if class.declare
             || class.super_class.is_some()
@@ -124,6 +125,11 @@ pub(super) fn outbound(
                 continue;
             }
             let scope = &source[method.span.start as usize..method.span.end as usize];
+            // A unicode escape can spell a parameter or local that shadows the
+            // import (`d\u0065code`) where the raw-text checks cannot see it.
+            if scope.contains("\\u") {
+                continue;
+            }
             let mut reader = ImportedCalls {
                 bindings: &bindings,
                 found: BTreeSet::new(),
@@ -185,4 +191,43 @@ fn static_receiver_access(element: &ClassElement<'_>) -> bool {
     let mut receiver = Receiver::default();
     receiver.visit_class_element(element);
     receiver.0
+}
+
+/// A constructor, instance member or static member that reaches the class
+/// itself through `this.constructor`, `this[key]`, a `"constructor"` string
+/// or `new.target` can replace a static method without naming the exported
+/// class binding.
+fn class_handle_access(element: &ClassElement<'_>) -> bool {
+    #[derive(Default)]
+    struct Handle(bool);
+    impl<'a> Visit<'a> for Handle {
+        fn visit_static_member_expression(
+            &mut self,
+            member: &oxc_ast::ast::StaticMemberExpression<'a>,
+        ) {
+            self.0 |= member.property.name == "constructor";
+            oxc_ast_visit::walk::walk_static_member_expression(self, member);
+        }
+        fn visit_computed_member_expression(
+            &mut self,
+            member: &oxc_ast::ast::ComputedMemberExpression<'a>,
+        ) {
+            // `this[key]` can spell `constructor` with any key.
+            self.0 |= matches!(
+                member.object.get_inner_expression(),
+                Expression::ThisExpression(_) | Expression::Super(_)
+            );
+            oxc_ast_visit::walk::walk_computed_member_expression(self, member);
+        }
+        fn visit_string_literal(&mut self, literal: &oxc_ast::ast::StringLiteral<'a>) {
+            // `x["constructor"]`, `Reflect.get(this, "constructor")`.
+            self.0 |= literal.value == "constructor";
+        }
+        fn visit_meta_property(&mut self, _: &oxc_ast::ast::MetaProperty<'a>) {
+            self.0 = true;
+        }
+    }
+    let mut handle = Handle::default();
+    handle.visit_class_element(element);
+    handle.0
 }
