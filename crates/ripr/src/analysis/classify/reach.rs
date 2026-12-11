@@ -927,7 +927,9 @@ fn count_namings_for_owner(source: &str, owner: &FunctionSummary) -> usize {
 /// `use .. as` alias), or it is the whole path of a quoted string assigned with `=`
 /// (`#[serde(default = "kb")]`) or passed to a non-transparent macro
 /// (`twice!("kb")`), which names a function by
-/// string. `"4.1 kb"` is prose: it has a space before the name.
+/// string. `"4.1 kb"` is prose: it has a space before the name. A mention
+/// followed by one of those tokens on a whole-line comment rustdoc never
+/// compiles is not a reference (see [`on_line_comment_that_cannot_run`]).
 fn reference_shaped_outside_code(source: &str, at: usize, ident: &str) -> bool {
     let after = &source[at + ident.len()..];
     let trimmed = after.trim_start();

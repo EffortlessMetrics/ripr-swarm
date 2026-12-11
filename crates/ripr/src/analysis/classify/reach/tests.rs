@@ -1412,6 +1412,8 @@ fn inert_comment_lines_and_type_positions_are_not_unseen_callers_of_a_free_fn() 
         "fn t(x: f32) -> bool { x < f32() }\n",
         "fn t() { assert!(0.5<f32()); }\n",
         "fn t() -> u64 { 1u64 << f32() }\n",
+        "fn t(a: usize) -> bool { a < f32 /* c */ () as usize }\n",
+        "fn t(a: usize) -> bool { a < f32 // c\n () as usize }\n",
         "macro_rules! m { ($x:expr) => { $x < f32() }; }\n",
         "fn t() { let s = S { cb: f32() }; g(s); }\n",
         "fn t() { let v = (0..4).map(|_| 0).map(f32); }\n",

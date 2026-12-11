@@ -9774,7 +9774,9 @@ pub(in crate::analysis) fn name_may_denote_free_function_at(
 /// `(x: f32)`), a generic argument (`Vec<f32>`, `<f32 as T>`, `Map<K, f32>`)
 /// or a path qualifier (`f32::MAX`), and no call paren follows it. A bare
 /// function item fits none of these in ordinary code, and a
-/// call (`x < f32()`, `1 << u8()`, `f32::<T>()`) is excluded first.
+/// call (`x < f32()`, `1 << u8()`, `f32::<T>()`) is excluded first. A
+/// spelling directly followed by a comment keeps the naming, since the
+/// comment may sit before a call paren (`a < f32 /* c */ ()`).
 ///
 /// Known limits: a macro that takes `name: f32` or `<f32>` tokens and calls
 /// the second one as a function, and a bare function item compared after a
@@ -9797,6 +9799,11 @@ fn primitive_name_in_type_position(text: &str, before: usize, after: usize) -> b
             .map(|offset| after + offset)
     });
     let next = next_at.and_then(|at| bytes.get(at)).copied();
+    // A comment between the name and what follows can hide a call paren
+    // (`a < f32 /* c */ ()`); the text is read raw, so keep the naming.
+    if next_at.is_some_and(|at| matches!(bytes.get(at..at + 2), Some(b"/*" | b"//"))) {
+        return false;
+    }
     if head.ends_with(b"->") || head.ends_with(b"<") || next == Some(b'>') {
         return true;
     }

@@ -370,9 +370,10 @@ what test is missing and why:
   comment run above holds no code fence, names nothing that can run, and a
   primitive-type spelling with no call paren where a type stands (`-> f32`,
   `as f32`, `x: f32 =`, `Vec<f32>`, `f32::MAX`) does not name a function
-  called `f32`; a call in any position (`x < f32()`), a doc block with a
-  fence, an indented doc line, a string, a block comment and every other
-  position still count (#19141). A test whose name or file matches
+  called `f32`; a call in any position (`x < f32()`), a spelling directly
+  followed by a comment, a doc line with a code fence anywhere in the
+  comment run above it, an indented doc line, a string, a block comment
+  and every other position still count (#19141). A test whose name or file matches
   the owner keeps that proximity relation even when it also captures a call
   to a wrapper seam's converted callee: the callee call runs the callee, not
   the wrapper, so it must not lift a proximity test onto the callee-only
