@@ -1254,6 +1254,18 @@ fn given_method_owner_when_test_calls_through_receiver_then_direct_owner_call() 
     assert_eq!(related[0].1, RelationReason::DirectOwnerCall);
 }
 
+/// A method declared in `trait trait_name` at the root of `src/lib.rs`: the
+/// trait's one declaring module, which a bare trait identity needs (#6732).
+fn blanket_trait_decl(name: &str, trait_name: &str) -> FunctionSummary {
+    let mut decl = function("src/lib.rs", name);
+    decl.id = SymbolId(format!("src/lib.rs::{name}"));
+    decl.item.has_self_param = true;
+    decl.item.container = FunctionContainer::Trait {
+        trait_name: trait_name.to_string(),
+    };
+    decl
+}
+
 fn impl_function(file: &str, name: &str, impl_segment: &str) -> FunctionSummary {
     let mut owner = function(file, name);
     owner.id = SymbolId(format!("{file}::{impl_segment}::{name}"));
@@ -1304,6 +1316,26 @@ fn impl_self_type_name_reads_trait_and_inherent_impl_segments() {
         impl_self_type_name("src/lib.rs::size_hint").as_deref(),
         None
     );
+}
+
+#[test]
+fn impl_self_type_is_specialized_reads_type_arguments() {
+    // A plain named self type is its own complete identity.
+    assert!(!impl_self_type_is_specialized(
+        "src/lib.rs::impl Render for f64::render"
+    ));
+    assert!(!impl_self_type_is_specialized(
+        "src/lib.rs::impl Iterator for WhileSome::size_hint"
+    ));
+    // A type argument makes the compact name (`Site`) incomplete.
+    assert!(impl_self_type_is_specialized(
+        "src/lib.rs::impl Render for Site<u8>::render"
+    ));
+    assert!(impl_self_type_is_specialized(
+        "src/lib.rs::impl Render for &Site<u8>::render"
+    ));
+    // A free function has no impl self type.
+    assert!(!impl_self_type_is_specialized("src/lib.rs::render"));
 }
 
 #[test]
@@ -1375,6 +1407,123 @@ fn given_two_impls_when_test_calls_through_trait_path_then_argument_type_decides
     let related = find_related_tests(&probe, Some(&other), &index, true, None, None);
     assert_eq!(related.len(), 1);
     assert_eq!(related[0].1, RelationReason::DirectOwnerCall);
+}
+
+/// #6732: `(-0.0f64).to_text()` reaches `impl Render for f64` through the
+/// blanket `impl<T: Render> ToText for T` body calling `self.render()`.
+#[test]
+fn given_blanket_to_text_when_test_pins_f64_then_reaches_render_impl() {
+    let owner = impl_function("src/lib.rs", "render", "impl Render for f64");
+    let mut blanket = impl_function("src/lib.rs", "to_text", "impl <T: Render> ToText for T");
+    blanket.calls = vec![CallFact {
+        line: 3,
+        name: "render".to_string(),
+        text: "self.render()".into(),
+    }]
+    .into();
+    let index = RustIndex::from_owned(crate::analysis::facts::OwnedRustIndex {
+        functions: vec![
+            owner.clone(),
+            blanket,
+            blanket_trait_decl("render", "Render"),
+            blanket_trait_decl("to_text", "ToText"),
+        ],
+        tests: vec![test_with_call(
+            "src/lib.rs",
+            "negative_zero_keeps_its_sign",
+            "assert_eq!((-0.0f64).to_text(), \"-0.0\");",
+            "to_text",
+        )],
+        ..Default::default()
+    });
+    let probe = probe("src/lib.rs", "return String::from(\"-0.0\");");
+    let related = find_related_tests(&probe, Some(&owner), &index, true, None, None);
+    assert_eq!(related.len(), 1);
+    assert_eq!(related[0].1, RelationReason::HelperOwnerCall);
+}
+
+/// #6732 review: indexed candidate selection must admit a blanket-only test
+/// path that never names `render`.
+#[test]
+fn given_blanket_only_test_path_when_indexed_then_reaches_render_impl() {
+    let owner = impl_function("src/lib.rs", "render", "impl Render for f64");
+    let mut blanket = impl_function("src/lib.rs", "to_text", "impl <T: Render> ToText for T");
+    blanket.calls = vec![CallFact {
+        line: 3,
+        name: "render".to_string(),
+        text: "self.render()".into(),
+    }]
+    .into();
+    let index = RustIndex::from_owned(crate::analysis::facts::OwnedRustIndex {
+        functions: vec![
+            owner.clone(),
+            blanket,
+            blanket_trait_decl("render", "Render"),
+            blanket_trait_decl("to_text", "ToText"),
+        ],
+        tests: vec![test_with_call(
+            "tests/blanket.rs",
+            "negative_zero",
+            "assert_eq!((-0.0f64).to_text(), \"-0.0\");",
+            "to_text",
+        )],
+        ..Default::default()
+    });
+    let probe = probe("src/lib.rs", "return String::from(\"-0.0\");");
+    let candidate_index = RelatedTestCandidateIndex::new(&index);
+    let related = find_related_tests_with_candidate_index(
+        &probe,
+        Some(&owner),
+        &index,
+        true,
+        None,
+        None,
+        &candidate_index,
+    );
+    assert_eq!(related.len(), 1);
+    assert_eq!(related[0].1, RelationReason::HelperOwnerCall);
+}
+
+/// #6732 review: an unrelated same-name `render` call must not hide blanket reach.
+#[test]
+fn given_unrelated_render_call_when_test_also_calls_to_text_then_helper_owner_call() {
+    let owner = impl_function("src/lib.rs", "render", "impl Render for f64");
+    let other = impl_function("src/lib.rs", "render", "impl Render for Other");
+    let mut blanket = impl_function("src/lib.rs", "to_text", "impl <T: Render> ToText for T");
+    blanket.calls = vec![CallFact {
+        line: 3,
+        name: "render".to_string(),
+        text: "self.render()".into(),
+    }]
+    .into();
+    let index = RustIndex::from_owned(crate::analysis::facts::OwnedRustIndex {
+        functions: vec![
+            owner.clone(),
+            other,
+            blanket,
+            blanket_trait_decl("render", "Render"),
+            blanket_trait_decl("to_text", "ToText"),
+        ],
+        tests: vec![{
+            let mut test = test_with_call(
+                "tests/blanket.rs",
+                "mixed",
+                "Other::render(&other); assert_eq!((-0.0f64).to_text(), \"-0.0\");",
+                "render",
+            );
+            test.calls.push(CallFact {
+                line: 2,
+                name: "to_text".to_string(),
+                text: "(-0.0f64).to_text()".into(),
+            });
+            test
+        }],
+        ..Default::default()
+    });
+    let probe = probe("src/lib.rs", "return String::from(\"-0.0\");");
+    let related = find_related_tests(&probe, Some(&owner), &index, true, None, None);
+    assert_eq!(related.len(), 1);
+    assert_eq!(related[0].1, RelationReason::HelperOwnerCall);
 }
 
 /// (#6732 review) An associated function with no `self` takes its `Self`
@@ -2526,6 +2675,7 @@ fn given_rebound_or_implementing_std_type_when_calling_default_method_then_direc
     implementor.item.container = FunctionContainer::TraitImpl {
         trait_path: "Counter".to_string(),
         self_ty: "Vec<u32>".to_string(),
+        impl_generics: None,
     };
     assert_eq!(
         counter_default_fn_relation(body, vec![implementor], ""),
@@ -2536,6 +2686,7 @@ fn given_rebound_or_implementing_std_type_when_calling_default_method_then_direc
         deref_implementor.item.container = FunctionContainer::TraitImpl {
             trait_path: "Counter".to_string(),
             self_ty: self_ty.to_string(),
+            impl_generics: None,
         };
         assert_eq!(
             counter_default_fn_relation(body, vec![deref_implementor], ""),
@@ -7096,6 +7247,7 @@ fn inherent_type_path_call_on_narrowed_index_fails_closed() {
     trait_owner.item.container = crate::analysis::facts::FunctionContainer::TraitImpl {
         trait_path: "Read".to_string(),
         self_ty: "Gauge".to_string(),
+        impl_generics: None,
     };
     assert!(
         narrowed_gauge_related(&trait_owner, DIRECT_IMPORT, Vec::new(), &[SPARE], false).is_empty()

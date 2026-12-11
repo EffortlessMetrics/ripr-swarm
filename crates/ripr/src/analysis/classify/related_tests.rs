@@ -252,6 +252,9 @@ pub(in crate::analysis) struct RelatedTestCandidateIndex {
     /// Changed single-line constants with their old and new declarations
     /// (RIPR-SPEC-0048), for the value-flow check.
     changed_consts: super::ChangedConsts,
+    /// Blanket trait impl entry method names keyed by the owner method they
+    /// call on `self` (#6732 candidate prefilter).
+    blanket_proxy_call_names: BTreeMap<String, Vec<String>>,
     /// #14852: whether the diff's base side may rebind `vec` or a standard
     /// assertion macro ([`super::base_side_may_rebind_trusted_macros`]).
     /// `None` (not computed) reads as yes.
@@ -333,6 +336,8 @@ impl RelatedTestCandidateIndex {
         }
         candidates.common_tokens = CommonTestTokens::new(index.tests());
         candidates.unseen_reach = super::UnseenReachNames::build(index);
+        candidates.blanket_proxy_call_names =
+            super::transitive_reach::blanket_proxy_call_names_by_owner(index).clone();
 
         candidates
     }
@@ -559,6 +564,17 @@ impl RelatedTestCandidateIndex {
                 &mut selected,
                 self.by_call_name.get(owner_name).map(Vec::as_slice),
             );
+            for proxy in self
+                .blanket_proxy_call_names
+                .get(owner_name)
+                .map(Vec::as_slice)
+                .unwrap_or(&[])
+            {
+                extend_bucket(
+                    &mut selected,
+                    self.by_call_name.get(proxy.as_str()).map(Vec::as_slice),
+                );
+            }
 
             let lowered_owner = owner_name.to_ascii_lowercase();
             if !extend_substring_bucket(
@@ -1878,6 +1894,23 @@ fn find_related_tests_with_candidates<'a>(
                     && owner_fn.is_some_and(|owner| !path_is_absolute_form(&owner.file))
             }
         };
+        // The indexed prefilter holds every owner some blanket impl entry
+        // calls on `self`; any other owner skips the per-test function scan.
+        let blanket_entry_possible = match candidates {
+            RelatedTestCandidates::Indexed(candidate_index) => candidate_index
+                .blanket_proxy_call_names
+                .contains_key(owner_name),
+            #[cfg(test)]
+            RelatedTestCandidates::FullScan => true,
+        };
+        let reaches_owner_through_blanket_impl = workspace_complete
+            && test_in_owner_package
+            && blanket_entry_possible
+            && owner_fn.is_some_and(|owner| {
+                super::transitive_reach::test_reaches_trait_owner_through_blanket_impl(
+                    test, owner, index,
+                )
+            });
         let dispatches_to_helper_fmt_entry = !calls_helper_entry
             && !property_only_owner_call
             && test_in_owner_package
@@ -1961,7 +1994,8 @@ fn find_related_tests_with_candidates<'a>(
                 || calls_method_entry
                 || dispatches_to_helper_fmt_entry
                 || calls_helper_method_entry
-                || hands_owner_path_to_helper);
+                || hands_owner_path_to_helper
+                || reaches_owner_through_blanket_impl);
 
         if !calls_owner
             && !equality_asserts_owner
@@ -2022,7 +2056,9 @@ fn find_related_tests_with_candidates<'a>(
             // A name-only call (an unrelated same-named method) never hides
             // the formatting reach of a helper-entry `fmt` (#8999).
             if by_name == RelationReason::WeakTokenSubstring
-                && (dispatches_to_helper_fmt_entry || calls_helper_method_entry)
+                && (dispatches_to_helper_fmt_entry
+                    || calls_helper_method_entry
+                    || reaches_owner_through_blanket_impl)
             {
                 RelationReason::HelperOwnerCall
             } else {
@@ -5453,6 +5489,33 @@ pub(in crate::analysis) fn impl_self_type_name(owner_id: &str) -> Option<String>
     compact_impl_type_name(self_ty)
 }
 
+/// Whether an impl-method owner's self type carries type arguments
+/// (`impl Render for Site<u8>`), so its compact name (`Site`) is not the
+/// complete identity and a receiver of a sibling specialization would match
+/// it (#13041 review). A plain named self type is the only one whose compact
+/// name is also its complete identity.
+pub(in crate::analysis) fn impl_self_type_is_specialized(owner_id: &str) -> bool {
+    let Some(impl_rest) = owner_id.split("::impl ").nth(1) else {
+        return false;
+    };
+    let Some(impl_body) = impl_rest.rsplit_once("::").map(|(body, _)| body) else {
+        return false;
+    };
+    let self_ty = match impl_body.rsplit_once(" for ") {
+        Some((_, ty)) => ty,
+        None => impl_body,
+    };
+    let ty = self_ty.trim();
+    // A reference self type (`impl Render for &f64`) is a different impl from
+    // the value type, and the compact name strips the `&`, so it must be
+    // refused rather than credited to the value owner (#13041 review).
+    if ty.starts_with('&') {
+        return true;
+    }
+    let ty = ty.strip_prefix("mut ").unwrap_or(ty).trim();
+    ty.contains('<')
+}
+
 /// Trait of a trait-impl method owner from its symbol id
 /// (`src/lib.rs::impl Render for f64::render` → `Render`). `None` for
 /// inherent impls and free functions, and for a generic trait
@@ -6232,7 +6295,7 @@ fn associated_constructor_names_own_type(
         index.functions().iter().any(|function| {
             function.name == name
                 && matches!(&function.item.container,
-                    FunctionContainer::TraitImpl { trait_path, self_ty }
+                    FunctionContainer::TraitImpl { trait_path, self_ty, .. }
                         if base_type_name(self_ty) == ty
                             && impl_trait_name_from_path(trait_path) == trait_name)
         })
@@ -6408,7 +6471,10 @@ fn text_resolves_method_to_type(
 
 /// Byte offsets of every `method` token in `text` at an identifier boundary
 /// and followed (after whitespace) by `(`: each spelling that may call it.
-fn method_call_sites<'t>(text: &'t str, method: &'t str) -> impl Iterator<Item = usize> + 't {
+pub(in crate::analysis) fn method_call_sites<'t>(
+    text: &'t str,
+    method: &'t str,
+) -> impl Iterator<Item = usize> + 't {
     let mut search = 0usize;
     std::iter::from_fn(move || {
         if method.is_empty() {
@@ -6424,6 +6490,232 @@ fn method_call_sites<'t>(text: &'t str, method: &'t str) -> impl Iterator<Item =
         }
         None
     })
+}
+
+/// Whether the call of `method` at byte `at` of `masked` is the body of a
+/// closure bound by a `let` (`let f = || recv.method();`), which the test does
+/// not run unless the binding is later called. A call in an assertion operand
+/// or a plain initializer is executable (#13041 review). Fail-closed: a
+/// closure body we cannot bound counts as uninvoked.
+pub(in crate::analysis) fn call_site_in_let_closure(masked: &str, at: usize) -> bool {
+    let start = masked[..at].rfind([';', '{', '}']).map_or(0, |i| i + 1);
+    let statement = &masked[start..at];
+    let Some(let_at) = statement.rfind("let ") else {
+        return false;
+    };
+    let Some(eq) = statement[let_at..].find('=') else {
+        return false;
+    };
+    let initializer = statement[let_at + eq + 1..].trim_start();
+    let initializer = initializer
+        .strip_prefix("move ")
+        .unwrap_or(initializer)
+        .trim_start();
+    initializer.starts_with("||")
+        || (initializer.starts_with('|') && initializer[1..].contains('|'))
+}
+
+/// Whether the call of `method` at byte `at` of `masked` sits inside an
+/// `async` block passed to `drop`, which never polls the future, so the call
+/// is not executed (#13041 review).
+///
+/// Only the innermost `async` block that encloses `at` decides: a completed
+/// `drop(async { .. });` before the call, or an identifier that contains
+/// `async`, does not make a later live call unexecuted (#13041 review).
+pub(in crate::analysis) fn call_site_in_dropped_future(masked: &str, at: usize) -> bool {
+    let is_ident = |ch: char| ch == '_' || unicode_ident::is_xid_continue(ch);
+    let mut search_end = at.min(masked.len());
+    while let Some(async_at) = masked[..search_end].rfind("async") {
+        search_end = async_at;
+        let after_keyword = async_at + "async".len();
+        if masked[..async_at].chars().next_back().is_some_and(is_ident)
+            || masked[after_keyword..].chars().next().is_some_and(is_ident)
+        {
+            continue;
+        }
+        let mut rest = masked[after_keyword..].trim_start();
+        if let Some(after_move) = rest.strip_prefix("move")
+            && !after_move.chars().next().is_some_and(is_ident)
+        {
+            rest = after_move.trim_start();
+        }
+        if !rest.starts_with('{') {
+            continue;
+        }
+        let open = masked.len() - rest.len();
+        let Some(close) = matching_close_brace(masked, open) else {
+            continue;
+        };
+        if close < at {
+            // This block ends before the call, so it does not contain it.
+            continue;
+        }
+        let head = masked[..async_at].trim_end();
+        let Some(callee) = head.strip_suffix('(') else {
+            return false;
+        };
+        let callee = callee.trim_end();
+        let passed_to_drop = callee.ends_with("drop")
+            && !callee[..callee.len() - "drop".len()]
+                .chars()
+                .next_back()
+                .is_some_and(is_ident);
+        return passed_to_drop && masked[close + 1..].trim_start().starts_with(')');
+    }
+    false
+}
+
+/// The byte index of the `}` matching the `{` at `open` in masked text.
+fn matching_close_brace(masked: &str, open: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    for (offset, byte) in masked.as_bytes()[open..].iter().enumerate() {
+        match byte {
+            b'{' => depth += 1,
+            b'}' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return Some(open + offset);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Keywords that can precede a `!` as an operator, not a macro name. A
+/// keyword cannot be a macro path, so `if !(..)`, `while !(..)` and
+/// `return !(..)` are negations (#13041 review).
+const NON_MACRO_KEYWORDS: &[&str] = &[
+    "if", "while", "return", "match", "in", "else", "for", "loop", "unsafe", "async", "move",
+    "let", "const", "static", "fn", "impl", "trait", "mod", "struct", "enum", "union", "use",
+    "pub", "crate", "super", "self", "Self", "where", "dyn", "ref", "mut", "as", "break",
+    "continue", "yield", "await", "try", "do", "box", "type", "extern",
+];
+
+/// Macros whose arguments are evaluated, so a call inside one is executable.
+/// `stringify!`, `concat!`, `cfg!`, `env!` and the `include*!` family are not
+/// here: they read tokens or literals at compile time and run no code
+/// (#13041 review).
+const EVALUATING_MACROS: &[&str] = &[
+    "assert",
+    "assert_eq",
+    "assert_ne",
+    "assert_matches",
+    "debug_assert",
+    "debug_assert_eq",
+    "debug_assert_ne",
+    "matches",
+    "vec",
+    "format",
+    "format_args",
+    "print",
+    "println",
+    "eprint",
+    "eprintln",
+    "write",
+    "writeln",
+    "panic",
+    "todo",
+    "unimplemented",
+    "unreachable",
+    "dbg",
+];
+
+/// The macro invocations whose delimiters enclose byte `at`, innermost first.
+fn enclosing_macro_names(masked: &str, at: usize) -> Vec<String> {
+    let bytes = masked.as_bytes();
+    let mut stack: Vec<Option<String>> = Vec::new();
+    let mut index = 0usize;
+    while index < at.min(bytes.len()) {
+        match bytes[index] {
+            b'(' | b'[' | b'{' => {
+                let before = masked[..index].trim_end();
+                let name = before.strip_suffix('!').and_then(|head| {
+                    // A keyword before `!` is an operator, not a macro name:
+                    // `if !(..)` is a negation. Whitespace before the `!` is
+                    // allowed, so `discard !(..)` is still a macro
+                    // (#13041 review).
+                    let head = head.trim_end();
+                    let start = head
+                        .char_indices()
+                        .rev()
+                        .find(|(_, ch)| !(*ch == '_' || unicode_ident::is_xid_continue(*ch)))
+                        .map_or(0, |(i, ch)| i + ch.len_utf8());
+                    let name = &head[start..];
+                    if name.is_empty() || NON_MACRO_KEYWORDS.contains(&name) {
+                        return None;
+                    }
+                    // A path-qualified macro resolves through its path, not
+                    // its last segment: `crate::dbg!` may be a repository
+                    // macro that discards its tokens. Only the standard
+                    // library's own paths keep the known name; any other
+                    // qualifier is unresolved and read as discarding
+                    // (#13041 review).
+                    let qualifier = macro_path_qualifier(&head[..start]);
+                    if qualifier.is_empty()
+                        || matches!(qualifier.as_str(), "std" | "core" | "alloc")
+                    {
+                        Some(name.to_string())
+                    } else {
+                        Some(format!("{qualifier}::{name}"))
+                    }
+                });
+                stack.push(name);
+            }
+            b')' | b']' | b'}' => {
+                stack.pop();
+            }
+            _ => {}
+        }
+        index += 1;
+    }
+    stack.into_iter().rev().flatten().collect()
+}
+
+/// The `a::b` path written before a macro name whose text precedes `head`'s
+/// end, without a leading `::`; empty when the name is not qualified.
+fn macro_path_qualifier(head: &str) -> String {
+    let mut segments: Vec<&str> = Vec::new();
+    let mut rest = head.trim_end();
+    while let Some(before) = rest.strip_suffix("::") {
+        let before = before.trim_end();
+        let start = before
+            .char_indices()
+            .rev()
+            .find(|(_, ch)| !(*ch == '_' || unicode_ident::is_xid_continue(*ch)))
+            .map_or(0, |(i, ch)| i + ch.len_utf8());
+        let segment = &before[start..];
+        if segment.is_empty() {
+            // A leading `::std::dbg!` names the extern prelude path.
+            break;
+        }
+        segments.push(segment);
+        rest = &before[..start];
+    }
+    segments.reverse();
+    segments.join("::")
+}
+
+/// Whether `at` in a masked body sits in a statement or block that
+/// `#[cfg(any())]` or `#[cfg(false)]` removes, so the call there never runs
+/// (#13041 review). `#[cfg(all())]` keeps its code and is not dead.
+pub(in crate::analysis) fn call_site_in_dead_cfg(masked: &str, at: usize) -> bool {
+    fmt_live::dead_cfg_ranges(masked)
+        .iter()
+        .any(|&(start, end)| start <= at && at < end)
+}
+
+/// Whether the call of `method` at byte `at` of `masked` sits inside a macro
+/// invocation whose tokens are not evaluated (`stringify!`, `concat!`). A
+/// call inside an evaluating macro (`format!`, `vec!`, `matches!`, the
+/// assertion family) is executable. Every enclosing macro is checked, so
+/// `stringify!(assert_eq!(..))` is opaque even though the innermost macro
+/// evaluates (#13041 review).
+pub(in crate::analysis) fn call_site_in_discarded_macro(masked: &str, at: usize) -> bool {
+    enclosing_macro_names(masked, at)
+        .iter()
+        .any(|name| !EVALUATING_MACROS.contains(&name.as_str()))
 }
 
 /// Whether the call of `method` spelled at byte `at` of `text` resolves its
@@ -7111,6 +7403,34 @@ pub(in crate::analysis) fn method_call_resolves_to_impl_type_in(
     impl_type: &str,
 ) -> bool {
     method_call_resolves_to_impl_in(test, masked_body, method, impl_type, None)
+}
+
+/// Whether the call of `method` at byte `at` of `masked_body` resolves its
+/// receiver to `impl_type` through `impl_trait`. Callers that must couple
+/// execution and receiver at one site use this instead of a whole-body scan,
+/// which can pair an executable site with a different site's receiver
+/// (#13041 review).
+pub(in crate::analysis) fn method_call_site_resolves_to_impl_type_and_trait_in(
+    test: &TestSummary,
+    masked_body: &str,
+    at: usize,
+    method: &str,
+    impl_type: &str,
+    impl_trait: &str,
+) -> bool {
+    if method.is_empty() || impl_type.is_empty() {
+        return false;
+    }
+    call_site_resolves_to_type(
+        masked_body,
+        at,
+        method,
+        impl_type,
+        Some(impl_trait),
+        masked_body,
+        &test.body,
+        true,
+    )
 }
 
 fn method_call_resolves_to_impl_in(
@@ -8835,6 +9155,7 @@ pub(in crate::analysis) fn test_dispatches_trait_impl(
     let FunctionContainer::TraitImpl {
         trait_path,
         self_ty,
+        ..
     } = &owner.item.container
     else {
         return false;

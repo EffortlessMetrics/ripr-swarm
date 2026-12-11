@@ -187,6 +187,14 @@ fn dead_conditions(bytes: &[u8], dead: &mut Vec<(usize, usize)>) {
     }
 }
 
+/// Byte ranges of statements and blocks that `#[cfg(any())]` or
+/// `#[cfg(false)]` removes from compilation, in masked source text.
+pub(super) fn dead_cfg_ranges(masked: &str) -> Vec<(usize, usize)> {
+    let mut dead = Vec::new();
+    dead_cfg_statements(masked.as_bytes(), &mut dead);
+    dead
+}
+
 fn dead_cfg_statements(bytes: &[u8], dead: &mut Vec<(usize, usize)>) {
     let mut at = 0usize;
     while let Some(found) = find_from(bytes, at, b"#[") {

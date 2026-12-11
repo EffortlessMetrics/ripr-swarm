@@ -29,7 +29,7 @@ use crate::analysis::facts::{
     CallFact, FunctionContainer, FunctionSummary, OracleFact, RustIndex, TestFact,
 };
 use crate::domain::StaticLimitKind;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
@@ -1024,6 +1024,28 @@ impl<'a> ReachGraph<'a> {
             });
             if !reaches {
                 continue;
+            }
+            if let Some(header) = blanket_impl_header(function)
+                && blanket_impl_type_param(&header).is_some()
+                && blanket_impl_body_calls_self_method(function, owner_name)
+            {
+                let pushed_before = self_types.len();
+                for owner_fn in self.by_name.get(owner_name).into_iter().flatten() {
+                    if blanket_trait_binding_established(
+                        function,
+                        owner_fn,
+                        self.by_name.values().flatten().copied(),
+                    ) && let Some(ty) = super::related_tests::impl_self_type_name(&owner_fn.id.0)
+                    {
+                        self_types.push(ty);
+                    }
+                }
+                // A blanket entry with no mapped owner impl contributes no
+                // receiver; fall through to the generic path instead of
+                // dropping it, so the witness is not read as corroborated.
+                if self_types.len() > pushed_before {
+                    continue;
+                }
             }
             self_types.push(super::related_tests::impl_self_type_name(&function.id.0)?);
         }
@@ -2111,6 +2133,7 @@ impl<'a> TransitiveReachIndex<'a> {
                 FunctionContainer::TraitImpl {
                     trait_path,
                     self_ty,
+                    ..
                 } => Some((trait_path.as_str(), self_ty.as_str())),
                 _ => None,
             })
@@ -4243,6 +4266,550 @@ fn identifier_runs(text: &str) -> impl Iterator<Item = &str> {
 
 fn is_ascii_ident_byte(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || byte == b'_'
+}
+
+/// Trait-impl header from parser-backed container facts, falling back to the
+/// symbol id when the container is unknown (unit tests).
+fn blanket_impl_header(function: &FunctionSummary) -> Option<String> {
+    match &function.item.container {
+        FunctionContainer::TraitImpl {
+            trait_path,
+            self_ty,
+            impl_generics,
+        } => {
+            let generic = impl_generics
+                .as_deref()
+                .map(|params| format!("{params} "))
+                .unwrap_or_default();
+            Some(format!("{generic}{trait_path} for {self_ty}"))
+        }
+        _ => impl_method_header(&function.id.0).map(str::to_string),
+    }
+}
+
+/// Trait-impl header from a parser-backed symbol id
+/// (`src/lib.rs::impl <T: Render> ToText for T::to_text` → `<T: Render> ToText for T`).
+fn impl_method_header(owner_id: &str) -> Option<&str> {
+    owner_id
+        .split("::impl ")
+        .nth(1)?
+        .rsplit_once("::")
+        .map(|(header, _)| header)
+}
+
+/// When the header is `impl<T: Bound> Trait for T` (also `&T`, `&mut T`, `&'a T`),
+/// the self type parameter name; otherwise `None`.
+fn blanket_impl_type_param(header: &str) -> Option<String> {
+    let (_, self_ty) = header.rsplit_once(" for ")?;
+    let mut self_ty = self_ty.trim();
+    self_ty = self_ty.strip_prefix('&').unwrap_or(self_ty).trim();
+    if self_ty.starts_with('\'') {
+        self_ty = self_ty
+            .split_once(char::is_whitespace)
+            .map(|(_, rest)| rest)
+            .unwrap_or(self_ty)
+            .trim();
+    }
+    self_ty = self_ty.strip_prefix("mut ").unwrap_or(self_ty).trim();
+    let param = self_ty.split('<').next()?.trim();
+    if param.is_empty() || !param.bytes().all(is_ascii_ident_byte) {
+        return None;
+    }
+    // Only the generics that directly lead the header (after an optional
+    // `impl`) are impl generics; a `<...>` after the trait path is the trait's
+    // type arguments, so `Add<Num> for Num` is a concrete impl, not a blanket
+    // one. A blanket impl's Self is a bare generic parameter of the impl.
+    let trait_part = header.rsplit_once(" for ")?.0.trim_start();
+    let trait_part = trait_part
+        .strip_prefix("impl")
+        .unwrap_or(trait_part)
+        .trim_start();
+    let generic = trait_part.strip_prefix('<')?.split('>').next()?;
+    let names_generic_param = generic.split(',').any(|chunk| {
+        chunk
+            .split(':')
+            .next()
+            .is_some_and(|name| name.trim() == param)
+    });
+    names_generic_param.then(|| param.to_string())
+}
+
+/// Whether a block head opens a nested item body. The keyword must be a whole
+/// word and be followed by the item's name (or `<` for a generic `impl`), so
+/// `module`, `implemented` and `fn_name` are not items, and a `fn()` type in an
+/// `if` condition is not a nested item (#13041 review).
+fn head_opens_nested_item(head: &str) -> bool {
+    for keyword in ["fn", "impl", "trait", "mod"] {
+        let mut search = 0;
+        while let Some(relative) = head[search..].find(keyword) {
+            let at = search + relative;
+            let after = at + keyword.len();
+            let boundary_before = head[..at]
+                .chars()
+                .next_back()
+                .is_none_or(|ch| !(ch == '_' || ch.is_ascii_alphanumeric()));
+            // The keyword must end at a word boundary: `module` and `fn_name`
+            // continue the identifier, so they are not the `mod`/`fn` keyword.
+            let boundary_after = head[after..]
+                .chars()
+                .next()
+                .is_none_or(|ch| !(ch == '_' || ch.is_ascii_alphanumeric()));
+            let rest = head[after..].trim_start();
+            let opens_item = rest.starts_with('<')
+                || rest.starts_with(|ch: char| ch.is_ascii_alphabetic() || ch == '_');
+            if boundary_before && boundary_after && opens_item {
+                return true;
+            }
+            search = after;
+        }
+    }
+    false
+}
+
+/// Byte ranges of nested item bodies (`fn`, `impl`, `trait`, `mod`) inside
+/// `masked`, so a `self` call in a nested item is not read as the entry's own
+/// call. The entry's own body brace is the first one and is never a range
+/// (#13041 review).
+fn nested_item_body_ranges(masked: &str) -> Vec<(usize, usize)> {
+    let bytes = masked.as_bytes();
+    let mut ranges = Vec::new();
+    let mut stack: Vec<(usize, bool)> = Vec::new();
+    let mut head_start = 0usize;
+    let mut first_body = true;
+    for (index, byte) in bytes.iter().enumerate() {
+        match byte {
+            b'{' => {
+                let head = &masked[head_start..index];
+                let nested_item = !first_body && head_opens_nested_item(head);
+                first_body = false;
+                stack.push((index, nested_item));
+                head_start = index + 1;
+            }
+            b'}' => {
+                if let Some((open, nested_item)) = stack.pop()
+                    && nested_item
+                {
+                    ranges.push((open, index + 1));
+                }
+                head_start = index + 1;
+            }
+            b';' => head_start = index + 1,
+            _ => {}
+        }
+    }
+    ranges
+}
+
+/// Whether a captured call is `self.method(..)` rather than another receiver.
+fn self_method_call(text: &str, method: &str) -> bool {
+    let nested = nested_item_body_ranges(text);
+    text.match_indices("self").any(|(start, keyword)| {
+        // A `self` inside a nested item belongs to that item, not the entry.
+        if nested
+            .iter()
+            .any(|&(open, close)| start > open && start < close)
+        {
+            return false;
+        }
+        // `self` must be a whole identifier: not `myself`, `itself`, or a
+        // Unicode identifier that ends in `self` (#13041 review).
+        let starts_identifier = text[..start]
+            .chars()
+            .next_back()
+            .is_none_or(|ch| !(ch == '_' || unicode_ident::is_xid_continue(ch)));
+        let after_self = start + keyword.len();
+        let rest = &text[after_self..];
+        let after_ws = after_self + (rest.len() - rest.trim_start().len());
+        if text.as_bytes().get(after_ws) != Some(&b'.') {
+            return false;
+        }
+        let after_dot = after_ws + 1;
+        let rest = &text[after_dot..];
+        let method_at = after_dot + (rest.len() - rest.trim_start().len());
+        let Some(rest) = text[method_at..].strip_prefix(method) else {
+            return false;
+        };
+        // The method name is a whole identifier followed by a call (or a
+        // turbofish call), not a longer name or a field read.
+        let rest = rest.trim_start();
+        starts_identifier
+            && (rest.starts_with('(') || rest.starts_with("::"))
+            // A call inside a closure the entry never runs, or inside a macro
+            // that discards its tokens, is not an executable call site
+            // (#13041 review).
+            && !super::related_tests::call_site_in_let_closure(text, method_at)
+            && !super::related_tests::call_site_in_dropped_future(text, method_at)
+            && !super::related_tests::call_site_in_discarded_macro(text, method_at)
+            && !super::related_tests::call_site_in_dead_cfg(text, method_at)
+    })
+}
+
+fn blanket_impl_body_calls_self_method(function: &FunctionSummary, method: &str) -> bool {
+    // Synthetic facts (unit tests) may carry only call facts, with no body.
+    if function.body.is_empty() {
+        return calls_of(function)
+            .any(|call| call.name == method && self_method_call(&call.text, method));
+    }
+    // Read the whole masked body, not the per-line call facts: a call fact's
+    // text is the original source line, so a `self.method()` quoted in a
+    // comment or string would match, and a `self` receiver split across two
+    // lines would not (#13041 review). Masking erases comments and strings;
+    // the body keeps its newlines, so a multi-line receiver still reads.
+    let masked = crate::analysis::extract::mask_comments_and_strings(&function.body);
+    self_method_call(&masked, method)
+}
+
+/// The trait path of an impl header, exactly as written
+/// (`<T: Render> ToText for T` → `ToText`, `impl a::Render<u8> for f64` →
+/// `a::Render<u8>`), without the impl generics or the self type.
+fn header_trait_path(header: &str) -> Option<String> {
+    let left = header.rsplit_once(" for ")?.0.trim();
+    let mut rest = left.strip_prefix("impl").unwrap_or(left).trim_start();
+    if rest.starts_with('<') {
+        let mut depth = 0usize;
+        let mut end = None;
+        for (at, ch) in rest.char_indices() {
+            match ch {
+                '<' => depth += 1,
+                '>' => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        end = Some(at + 1);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        rest = rest.get(end?..)?.trim_start();
+    }
+    (!rest.is_empty()).then(|| rest.to_string())
+}
+
+/// A trait path that is one bare identifier: no module path, no type
+/// arguments. Only such a name is the same trait wherever it is spelled once
+/// no second trait of that name exists.
+fn bare_trait_name(path: &str) -> Option<&str> {
+    let path = path.trim();
+    (!path.is_empty() && path.bytes().all(is_ascii_ident_byte)).then_some(path)
+}
+
+/// The bounds written on impl generic `param`, verbatim (`Render<u16>`,
+/// `a::Render`), split at top level only. Lifetimes and `?Sized` are not trait
+/// bounds and are dropped.
+fn blanket_impl_bound_paths(header: &str, param: &str) -> Vec<String> {
+    let Some(left) = header.rsplit_once(" for ").map(|(left, _)| left.trim()) else {
+        return Vec::new();
+    };
+    let rest = left.strip_prefix("impl").unwrap_or(left).trim_start();
+    let Some(rest) = rest.strip_prefix('<') else {
+        return Vec::new();
+    };
+    let mut depth = 0usize;
+    let mut params: Vec<String> = vec![String::new()];
+    for ch in rest.chars() {
+        match ch {
+            '<' => depth += 1,
+            '>' if depth == 0 => break,
+            '>' => depth -= 1,
+            ',' if depth == 0 => {
+                params.push(String::new());
+                continue;
+            }
+            _ => {}
+        }
+        if let Some(chunk) = params.last_mut() {
+            chunk.push(ch);
+        }
+    }
+    let Some(chunk) = params.iter().find(|chunk| {
+        chunk
+            .split(':')
+            .next()
+            .is_some_and(|name| name.trim() == param)
+    }) else {
+        return Vec::new();
+    };
+    let Some((_, bounds)) = chunk.split_once(':') else {
+        return Vec::new();
+    };
+    let mut out = vec![String::new()];
+    let mut depth = 0usize;
+    for ch in bounds.chars() {
+        match ch {
+            '<' => depth += 1,
+            '>' => depth = depth.saturating_sub(1),
+            '+' if depth == 0 => {
+                out.push(String::new());
+                continue;
+            }
+            _ => {}
+        }
+        if let Some(last) = out.last_mut() {
+            last.push(ch);
+        }
+    }
+    out.into_iter()
+        .map(|bound| bound.split_whitespace().collect::<String>())
+        .filter(|bound| !bound.is_empty() && !bound.starts_with('\'') && !bound.starts_with('?'))
+        .collect()
+}
+
+/// Whether `name` denotes one trait across the whole index: exactly one
+/// module declares a `trait name`, and no impl names a differently spelled path
+/// to a trait with this last segment (`b::Render`, `Render<u16>`). Without that
+/// the bare name could be any of them at the use site (two `trait Render` in
+/// sibling modules of one file, or a trait from another crate), and nothing
+/// here reads the test's imports, so the identity is not established.
+fn bare_trait_identity_unique<'f>(
+    name: &str,
+    functions: impl Iterator<Item = &'f FunctionSummary>,
+) -> bool {
+    // A declared trait method's id is its file and module path plus its name,
+    // so the id without its last segment names the declaring module.
+    let mut declaring_modules: BTreeSet<&str> = BTreeSet::new();
+    for function in functions {
+        if let FunctionContainer::Trait { trait_name } = &function.item.container
+            && trait_name == name
+        {
+            let module = function
+                .id
+                .0
+                .rsplit_once("::")
+                .map_or(function.id.0.as_str(), |(module, _)| module);
+            declaring_modules.insert(module);
+        }
+        if let Some(path) = blanket_impl_header(function)
+            .as_deref()
+            .and_then(header_trait_path)
+        {
+            let last = path
+                .split('<')
+                .next()
+                .unwrap_or(&path)
+                .rsplit("::")
+                .next()
+                .unwrap_or(&path)
+                .trim();
+            if last == name && path != name {
+                return false;
+            }
+        }
+    }
+    declaring_modules.len() == 1
+}
+
+/// Whether the blanket impl `entry` provably dispatches to `owner`'s impl:
+/// the bound on the blanket's type parameter is the owner's trait written the
+/// same bare way (so a module-qualified bound, a different type argument, or a
+/// second trait of that name all refuse), both traits are unique in the
+/// index, and no unrelated function shares the entry method's name, because the
+/// test's call is matched by spelling and could be that function. Fail-closed:
+/// anything not established is `false`.
+fn blanket_trait_binding_established<'f>(
+    entry: &FunctionSummary,
+    owner: &FunctionSummary,
+    functions: impl Iterator<Item = &'f FunctionSummary> + Clone,
+) -> bool {
+    let (Some(entry_header), Some(owner_header)) =
+        (blanket_impl_header(entry), blanket_impl_header(owner))
+    else {
+        return false;
+    };
+    let Some(param) = blanket_impl_type_param(&entry_header) else {
+        return false;
+    };
+    let (Some(entry_path), Some(owner_path)) = (
+        header_trait_path(&entry_header),
+        header_trait_path(&owner_header),
+    ) else {
+        return false;
+    };
+    let (Some(entry_trait), Some(owner_trait)) =
+        (bare_trait_name(&entry_path), bare_trait_name(&owner_path))
+    else {
+        return false;
+    };
+    if !blanket_impl_bound_paths(&entry_header, &param)
+        .iter()
+        .any(|bound| bound == owner_trait)
+    {
+        return false;
+    }
+    if !bare_trait_identity_unique(owner_trait, functions.clone())
+        || !bare_trait_identity_unique(entry_trait, functions.clone())
+    {
+        return false;
+    }
+    // A bare name resolves through the module it is written in: an import
+    // there (`use external::Render;`) would name another crate's trait. A
+    // module cannot both declare `trait Render` and import another `Render`,
+    // so the bound and the owner's trait are established only when the owner
+    // impl, the blanket entry and that declaration share one module.
+    let (Some(entry_module), Some(owner_module)) = (
+        impl_method_module(&entry.id.0),
+        impl_method_module(&owner.id.0),
+    ) else {
+        return false;
+    };
+    if entry_module != owner_module
+        || !trait_declared_in_module(owner_trait, owner_module, functions.clone())
+    {
+        return false;
+    }
+    // Any other function with the entry method's name may be what the test's
+    // call runs: Rust picks a concrete `impl ToText for f64` over the blanket,
+    // and an unrelated trait's method matches the same spelling. Only the
+    // entry trait's own declaration is not a rival.
+    functions.into_iter().all(|other| {
+        if other.name != entry.name || other.id == entry.id {
+            return true;
+        }
+        matches!(
+            &other.item.container,
+            FunctionContainer::Trait { trait_name } if trait_name == entry_trait
+        )
+    })
+}
+
+/// The file-and-module prefix of an impl method's symbol id
+/// (`src/lib.rs::a::impl Render for f64::render` → `src/lib.rs::a`).
+fn impl_method_module(owner_id: &str) -> Option<&str> {
+    owner_id.split_once("::impl ").map(|(module, _)| module)
+}
+
+/// Whether a method of `trait name` is declared directly in `module` (the id
+/// prefix [`impl_method_module`] returns for impls in that module).
+fn trait_declared_in_module<'f>(
+    name: &str,
+    module: &str,
+    functions: impl Iterator<Item = &'f FunctionSummary>,
+) -> bool {
+    functions.into_iter().any(|function| {
+        matches!(
+            &function.item.container,
+            FunctionContainer::Trait { trait_name } if trait_name == name
+        ) && function
+            .id
+            .0
+            .rsplit_once("::")
+            .is_some_and(|(declaring, _)| declaring == module)
+    })
+}
+
+fn blanket_impl_entry_reaches_owner<'f>(
+    entry: &FunctionSummary,
+    owner: &FunctionSummary,
+    functions: impl Iterator<Item = &'f FunctionSummary> + Clone,
+) -> bool {
+    // The cheap structural rejection runs first: masking every function body
+    // before the header check made the scan O(tests x functions x body size)
+    // (#13041 review).
+    blanket_impl_header(entry).is_some_and(|header| blanket_impl_type_param(&header).is_some())
+        && blanket_impl_body_calls_self_method(entry, owner.name.as_str())
+        && blanket_trait_binding_established(entry, owner, functions)
+}
+
+/// For every method name that a blanket trait impl entry calls on `self`, the
+/// sorted, deduplicated names of those entries, built in one pass over the
+/// functions. Used only as a conservative related-test candidate prefilter:
+/// an owner absent from the map has no blanket entry that could reach it.
+/// The map is cached on the index, so a run with many withheld findings pays
+/// for the scan once and reads borrow it (#13041 review).
+pub(in crate::analysis) fn blanket_proxy_call_names_by_owner(
+    index: &RustIndex,
+) -> &BTreeMap<String, Vec<String>> {
+    index
+        .blanket_proxy_call_names
+        .get_or_init(|| build_blanket_proxy_call_names(index))
+}
+
+fn build_blanket_proxy_call_names(index: &RustIndex) -> BTreeMap<String, Vec<String>> {
+    let mut by_owner: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for entry in index.functions() {
+        let Some(header) = blanket_impl_header(entry) else {
+            continue;
+        };
+        if blanket_impl_type_param(&header).is_none() {
+            continue;
+        }
+        for call in calls_of(entry) {
+            // Read the whole masked body, the same receiver check the reach
+            // predicate uses: a call fact's text is only its source line, so a
+            // `self` receiver split across lines would be missed here and the
+            // prefilter would drop a relation the full scan accepts
+            // (#13041 review).
+            if blanket_impl_body_calls_self_method(entry, &call.name) {
+                by_owner
+                    .entry(call.name.clone())
+                    .or_default()
+                    .insert(entry.name.clone());
+            }
+        }
+    }
+    by_owner
+        .into_iter()
+        .map(|(owner, names)| (owner, names.into_iter().collect()))
+        .collect()
+}
+
+/// #6732: the test calls a blanket trait impl method on a receiver that resolves
+/// to the owner's concrete `Self`, and that impl's body calls the owner on `self`
+/// through the bound trait (one hop; generic free helpers stay out).
+pub(in crate::analysis) fn test_reaches_trait_owner_through_blanket_impl(
+    test: &TestFact,
+    owner: &FunctionSummary,
+    index: &RustIndex,
+) -> bool {
+    if super::related_tests::impl_trait_name(&owner.id.0).is_none() {
+        return false;
+    }
+    // A specialized self type (`impl Render for Site<u8>`) compacts to `Site`,
+    // so a `Site<u16>` receiver would match the `Site<u8>` owner. Only a plain
+    // named self type has a compact identity that is also the complete one
+    // (#13041 review).
+    if super::related_tests::impl_self_type_is_specialized(&owner.id.0) {
+        return false;
+    }
+    let Some(owner_impl_type) = super::related_tests::impl_self_type_name(&owner.id.0) else {
+        return false;
+    };
+    if super::related_tests::owner_impl_identity_shadowed(test, owner, index) {
+        return false;
+    }
+    let masked = crate::analysis::extract::mask_comments_and_strings(&test.body);
+    index.functions().iter().any(|entry| {
+        entry.id != owner.id
+            && blanket_impl_entry_reaches_owner(entry, owner, index.functions().iter())
+            && {
+                // The entry's own trait is the dispatch trait of the test's
+                // call, so a qualified `ToText::to_text(&-0.0f64)` or
+                // `<f64 as ToText>::to_text(..)` resolves (#13041 review).
+                let entry_trait = blanket_impl_header(entry)
+                    .as_deref()
+                    .and_then(header_trait_path)
+                    .and_then(|path| bare_trait_name(&path).map(str::to_string));
+                entry_trait.is_some_and(|entry_trait| {
+                    // Execution and receiver are decided at the same call
+                    // site: an executable site that resolves to another type
+                    // must not combine with a discarded site that resolves to
+                    // the owner (#13041 review).
+                    super::related_tests::method_call_sites(&masked, entry.name.as_str()).any(|at| {
+                        !super::related_tests::call_site_in_let_closure(&masked, at)
+                            && !super::related_tests::call_site_in_dropped_future(&masked, at)
+                            && !super::related_tests::call_site_in_discarded_macro(&masked, at)
+                            && super::related_tests::method_call_site_resolves_to_impl_type_and_trait_in(
+                                test,
+                                &masked,
+                                at,
+                                entry.name.as_str(),
+                                &owner_impl_type,
+                                &entry_trait,
+                            )
+                    })
+                })
+            }
+    })
 }
 
 fn calls_of(f: &FunctionSummary) -> impl Iterator<Item = &CallFact> {

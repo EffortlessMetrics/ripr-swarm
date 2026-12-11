@@ -1154,6 +1154,7 @@ fn given_foreign_trait_impl_with_no_related_test_when_classified_then_reach_is_u
             owner.item.container = crate::analysis::facts::FunctionContainer::TraitImpl {
                 trait_path: trait_path.to_string(),
                 self_ty: "Money".to_string(),
+                impl_generics: None,
             };
         }
         let mut functions = vec![owner.clone()];

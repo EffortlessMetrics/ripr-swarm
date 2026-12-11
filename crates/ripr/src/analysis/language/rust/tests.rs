@@ -7478,7 +7478,7 @@ fn probe_and_oracle_limit_sequence_lets_ffi_replace_wrapper_error() {
         ..Default::default()
     });
     let probe = finding.probe.clone();
-    apply_probe_and_oracle_limits(&mut finding, &probe, &rust_index, None, None, None);
+    apply_probe_and_oracle_limits(&mut finding, &probe, &rust_index, None, None, None, true);
     assert_eq!(
         finding.static_limit_kind,
         Some(StaticLimitKind::WrapperErrorBindingUnresolved),
@@ -7495,7 +7495,7 @@ fn probe_and_oracle_limit_sequence_lets_ffi_replace_wrapper_error() {
         ..Default::default()
     });
     let probe = ffi_finding.probe.clone();
-    apply_probe_and_oracle_limits(&mut ffi_finding, &probe, &ffi_index, None, None, None);
+    apply_probe_and_oracle_limits(&mut ffi_finding, &probe, &ffi_index, None, None, None, true);
     assert_eq!(
         ffi_finding.static_limit_kind,
         Some(StaticLimitKind::CrossLanguageOracleVisibilityUnresolved),

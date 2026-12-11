@@ -187,6 +187,12 @@ pub struct RustIndex {
     /// `assert_*snapshot` macros any workspace file defines, read on first
     /// use (#12720). Not serialized, like the listing.
     pub(crate) local_snapshot_macros: crate::analysis::rust_snapshot_files::LocalSnapshotMacrosCell,
+    /// Run-scoped blanket-impl proxy map, built once per index and reused by
+    /// every withheld finding (#13041 review). A cloned index copies the
+    /// populated map, and every method that changes the index's functions
+    /// or files resets it alongside the call-identity memos, so a mutated
+    /// index (or a mutated clone) rebuilds it from its own sources.
+    pub(crate) blanket_proxy_call_names: std::sync::OnceLock<BTreeMap<String, Vec<String>>>,
     /// The display name and synthetic source of each registered doc
     /// example test, keyed by (file, start line) (#6648). A doctest is its
     /// own crate: its scopes come from this text, not from the file that
@@ -674,6 +680,7 @@ impl RustIndex {
         self.cfg_kani_module_files.clear();
         self.cargo_test_skipped_files.clear();
         self.call_identity_memos.clear();
+        self.blanket_proxy_call_names = std::sync::OnceLock::new();
         self.bump_membership_revision();
         let FileFacts {
             path: fact_path,
@@ -745,12 +752,14 @@ impl RustIndex {
     #[cfg(test)]
     pub(crate) fn insert_file_only(&mut self, path: PathBuf, facts: FileFacts) {
         self.call_identity_memos.clear();
+        self.blanket_proxy_call_names = std::sync::OnceLock::new();
         self.insert_file(path, facts, false);
     }
     pub fn push_function(&mut self, fact: FunctionFact) {
         // Per-index memos (such as the function-name buckets) index function
         // order, so a new function invalidates them.
         self.call_identity_memos.clear();
+        self.blanket_proxy_call_names = std::sync::OnceLock::new();
         self.bump_membership_revision();
         let id = self.function_facts.allocate(fact);
         self.function_positions
@@ -772,6 +781,7 @@ impl RustIndex {
             return false;
         };
         self.call_identity_memos.clear();
+        self.blanket_proxy_call_names = std::sync::OnceLock::new();
         self.execution_module_parents = None;
         self.cfg_kani_module_files.clear();
         self.cargo_test_skipped_files.clear();
@@ -1151,6 +1161,7 @@ impl RustIndex {
     #[cfg(test)]
     pub fn extend_functions(&mut self, facts: impl IntoIterator<Item = FunctionFact>) {
         self.call_identity_memos.clear();
+        self.blanket_proxy_call_names = std::sync::OnceLock::new();
         for fact in facts {
             self.push_function(fact);
         }
@@ -1158,6 +1169,7 @@ impl RustIndex {
     #[cfg(test)]
     pub fn extend_tests(&mut self, facts: impl IntoIterator<Item = TestFact>) {
         self.call_identity_memos.clear();
+        self.blanket_proxy_call_names = std::sync::OnceLock::new();
         for fact in facts {
             self.push_test(fact);
         }
