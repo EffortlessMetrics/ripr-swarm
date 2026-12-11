@@ -379,9 +379,10 @@ fn plain_class_aliases(body: &[Statement<'_>]) -> Option<Vec<(String, String)>> 
     }
     // A declared function named like the CommonJS wrapper bindings or a
     // class rebinds what the export write reads, so the body is not closed.
-    if functions.iter().any(|name| {
-        matches!(*name, "exports" | "module" | "require") || classes.contains_key(name)
-    }) {
+    if functions
+        .iter()
+        .any(|name| matches!(*name, "exports" | "module" | "require") || classes.contains_key(name))
+    {
         return None;
     }
     let Expression::AssignmentExpression(assign) = write.expression.get_inner_expression() else {
