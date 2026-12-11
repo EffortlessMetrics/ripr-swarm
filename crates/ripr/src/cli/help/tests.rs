@@ -1095,7 +1095,7 @@ const PARSER_SOURCES: &[(&str, &str, &[&str])] = &[
     ),
     ("init", INIT_PARSER_RS, &["parse_init_options"]),
     ("lsp", LSP_PARSER_RS, &["lsp_with_serve"]),
-    ("mcp", MCP_PARSER_RS, &["run"]),
+    ("mcp", MCP_PARSER_RS, &["run", "serve"]),
     ("outcome", CLI_COMMANDS_RS, &["parse_outcome_options"]),
     ("pilot", PILOT_PARSER_RS, &["parse_pilot_options"]),
     ("plus", RIPR_PLUS_PARSER_RS, &["parse_options"]),
