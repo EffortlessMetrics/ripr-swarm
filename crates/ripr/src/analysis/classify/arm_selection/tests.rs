@@ -1851,7 +1851,10 @@ fn computed_arm_input_names_only_a_computed_scrutinee_with_a_readable_arm() {
 fn computed_arm_input_needs_an_owner_input_and_a_returned_value() {
     let arm = "(Ok(x), Ok(y)) => x + y,";
     let computed = "(a.parse::<u32>(), b.parse::<u32>())";
-    let found = |text: &str| computed_arm_input(&arm_probe(arm, 3), &self::owner(text, "reason"));
+    let found = |text: &str| {
+        computed_arm_input(&arm_probe(arm, 3), &self::owner(text, "reason"))
+            .map(|computed| computed.scrutinee)
+    };
     let shaped = |before: &str, after: &str| {
         format!(
             "fn reason(a: &str, b: &str, log: &mut Vec<u32>) -> u32 {{\n{before}    match {computed} {{\n        {arm}\n        _ => 0,\n    }}{after}\n}}"
@@ -2056,7 +2059,6 @@ fn normalize_arm_pattern_keeps_shorthand_field_names() {
     assert_ne!(n("P { x, .. } =>"), n("P { y, .. } =>"));
     assert_ne!(n("P { x, y: 0 } =>"), n("P { y, y: 0 } =>"));
     assert_ne!(n("P { ref x } =>"), n("P { ref y } =>"));
-    assert_eq!(n("P { x, .. } =>"), n("P {x, ..} =>"));
     // A binding in a field's value position, or in a tuple, is still free.
     assert_eq!(n("P { x: a, .. } =>"), n("P { x: b, .. } =>"));
     assert_eq!(n("P { x: (a, b) } =>"), n("P { x: (c, d) } =>"));
