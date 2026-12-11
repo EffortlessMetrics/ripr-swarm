@@ -147,7 +147,12 @@ pub(crate) fn render_check_with_config_and_progress(
                     &output.root,
                     REPO_RIPR_BADGE_SOURCE_REPORT,
                     |summary, source| {
-                        attach_repo_badge_projection(summary, limit_info.as_ref(), source)
+                        attach_repo_badge_projection(
+                            summary,
+                            limit_info.as_ref(),
+                            source,
+                            &output.root,
+                        )
                     },
                 ))
             },
@@ -167,6 +172,7 @@ pub(crate) fn render_check_with_config_and_progress(
                     &mut summary,
                     limit_info.as_ref(),
                     Some(REPO_RIPR_BADGE_SOURCE_REPORT),
+                    &output.root,
                 );
                 Ok(badge::render_shields_json(&summary))
             },
@@ -266,12 +272,26 @@ pub(crate) fn render_check_with_config_and_progress(
         ),
         OutputFormat::RepoExposureSummaryJson => repo_inventory_with_progress(
             progress,
-            || analysis::inventory_compact_classified_seams_at_with_config(&output.root, config),
-            |mut classified| {
-                let owner_opt_outs = withhold_repo_classified_owner_opt_outs(&mut classified);
+            || {
+                // #18294: the summary's `unsuppressed_exposure_gaps` is the
+                // counterpart of the repo badge basis, so it reads the same
+                // complete report (with evidence) the badge reads; the compact
+                // inventory carries no evidence, so no seam could ever be
+                // actionable there.
+                let report = analysis::inventory_classified_seams_report_at_with_config(
+                    &output.root,
+                    config,
+                )?;
+                report.require_complete_evidence("repo exposure summary")?;
+                Ok::<_, String>(report)
+            },
+            |mut report| {
+                let owner_opt_outs =
+                    withhold_repo_classified_owner_opt_outs(&mut report.classified);
                 Ok(
                     repo_exposure::render_repo_exposure_summary_json_with_owner_opt_outs(
-                        &classified,
+                        &report.classified,
+                        report.limit_info.as_ref(),
                         &output.root,
                         output.base.as_deref(),
                         output.mode.as_str(),
@@ -741,6 +761,28 @@ fn ripr_repo_canonical_actionable_summary(
     Ok((summary, report.limit_info))
 }
 
+/// Diff-first preview languages present at the root (#18309), in stable
+/// order. Repo mode analyzes Rust and Perl seams only, so these files are
+/// skipped by every repo seam format; the repo badge names them in
+/// `preview_skipped` instead of hiding them behind a clean count.
+fn repo_diff_first_preview_languages(root: &std::path::Path) -> Vec<String> {
+    use crate::domain::LanguageId;
+
+    let mut names: Vec<String> = analysis::workspace_preview_language_files(root)
+        .into_iter()
+        .filter(|(language, _)| {
+            matches!(
+                language,
+                LanguageId::Python | LanguageId::TypeScript | LanguageId::JavaScript
+            )
+        })
+        .map(|(language, _)| language.as_str().to_string())
+        .collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
 /// The repo-scope owner opt-out withholding for a classified inventory
 /// (#14139): the repo-exposure (json, summary, md) and repo badge arms run
 /// their owned inventory through this one call. `repo-sarif`,
@@ -769,7 +811,13 @@ fn attach_repo_badge_projection(
     summary: &mut badge::BadgeSummary,
     limit_info: Option<&analysis::SeamLimitInfo>,
     source_report: Option<&str>,
+    root: &std::path::Path,
 ) {
+    // #18309: diff-first preview languages emit no repo-mode seams; name them
+    // so a zero-seam Python/TypeScript root is not read as a clean result.
+    // Set here, not in the shared summary builder, so the repo plus badge
+    // keeps its own preview semantics.
+    summary.preview_skipped = repo_diff_first_preview_languages(root);
     match limit_info {
         Some(limit) => {
             let limited_reason = format!(
@@ -783,6 +831,29 @@ fn attach_repo_badge_projection(
                 Some(limited_reason),
             );
             push_repo_badge_seam_limit_warning_once(summary, limit);
+        }
+        // #18309: no seam was analyzed and diff-first preview languages are
+        // present, so the repo run produced no verdict at all. Resolve to the
+        // existing `limited` state instead of a clean `0 actionable`. When
+        // the root holds Rust source (a mixed root), the Rust verdict stands,
+        // even at zero seams, and `preview_skipped` discloses the skipped
+        // languages.
+        None if summary.counts.analyzed_seams == 0
+            && !summary.preview_skipped.is_empty()
+            && !analysis::workspace_has_rust_source(root) =>
+        {
+            let reason = format!(
+                "diff_first_preview_language: {} is analyzed diff-first and repo mode emits no \
+                 seams for it, so zero seams analyzed is not a clean result; run 'ripr check' \
+                 or '--diff <file>' to evaluate changed behavior",
+                summary.preview_skipped.join(", ")
+            );
+            badge::attach_public_projection_with_optional_source(
+                summary,
+                source_report,
+                "limited_diff_first_preview",
+                Some(reason),
+            );
         }
         None => match source_report {
             Some(source) => badge::attach_public_projection(summary, source),

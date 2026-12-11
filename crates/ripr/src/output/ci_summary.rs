@@ -724,9 +724,12 @@ impl Summary {
         let report = fs::read(self.root.join(COMMENTS_JSON))
             .ok()
             .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+        let check = fs::read(self.root.join(CHECK_JSON))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
         let lines = report
             .as_ref()
-            .map(headline::headline_lines)
+            .map(|report| headline::headline_lines(report, check.as_ref()))
             .unwrap_or_default();
         self.headline_names_repair = lines.iter().any(|line| line.starts_with("- Next step: "));
         if compact && !lines.is_empty() {

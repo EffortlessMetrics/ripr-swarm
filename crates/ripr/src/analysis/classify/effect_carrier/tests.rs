@@ -1387,3 +1387,35 @@ fn constant_helper_equality_requires_two_fixed_receipts_at_the_assertion()
     assert!(!check(helper, binding, fixed, &custom)?);
     Ok(())
 }
+
+#[test]
+fn std_named_workspace_items_and_unresolvable_names_keep_the_part_c_reading() {
+    // #18001: a workspace item sharing a std name is not the std item.
+    let shadows = [
+        "type BTreeSet<T> = Tracked<T>;\n",
+        "struct BTreeSet<T>(T);\n",
+        "use my::BTreeSet;\n",
+    ];
+    for shadow in shadows {
+        let source = format!("{shadow}{LEDGER}");
+        let idx = index(&[(LIB, &source)]);
+        assert!(
+            establish(&idx, "self.refresh_low_stock(sku);").is_none(),
+            "`{shadow}` must refuse the gate"
+        );
+    }
+    // A std import and an unrelated non-std import keep the carrier.
+    let source = format!("use std::collections::BTreeSet as Set;\nuse my::Other;\n{LEDGER}");
+    let idx = index(&[(LIB, &source)]);
+    assert!(establish(&idx, "self.refresh_low_stock(sku);").is_some());
+
+    // A file the parser could not read may hide a declaration: fail closed.
+    let mut idx = index(&[(LIB, LEDGER)]);
+    let mut facts = summarize_file(
+        PathBuf::from("src/other.rs"),
+        "type Gone = u8;\n".to_string(),
+    );
+    facts.used_lexical_fallback = true;
+    idx.insert_file_only(PathBuf::from("src/other.rs"), facts);
+    assert!(establish(&idx, "self.refresh_low_stock(sku);").is_none());
+}
