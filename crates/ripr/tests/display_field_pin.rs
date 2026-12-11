@@ -478,10 +478,7 @@ fn display_credit_refuses_when_the_diff_also_changes_what_the_formatter_prints()
 -> Result<(), String> {
     let finding = changed_display_finding(
         READS_MINOR,
-        &fmt_hunk(
-            "write!(f, \"{}.{}\", self.major, self.patch)",
-            OLD_WRITE,
-        ),
+        &fmt_hunk("write!(f, \"{}.{}\", self.major, self.patch)", OLD_WRITE),
         "1.2.3",
     )?;
     assert_gap_survives(&finding, "printed fields changed");
@@ -508,12 +505,8 @@ fn display_credit_refuses_when_the_diff_also_changes_the_struct_definition() -> 
 /// of the file holding the type and its `Display` still reads exposed.
 #[test]
 fn display_credit_survives_a_diff_that_changes_only_the_field_line() -> Result<(), String> {
-    let finding = TempRepo::create_diff(
-        &lib(READS_MINOR),
-        &test_file(ISSUE_DISPLAY),
-        DIFF,
-    )?
-    .field()?;
+    let finding =
+        TempRepo::create_diff(&lib(READS_MINOR), &test_file(ISSUE_DISPLAY), DIFF)?.field()?;
     assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
     Ok(())
 }

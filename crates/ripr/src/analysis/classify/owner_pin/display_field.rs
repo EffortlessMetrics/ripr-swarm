@@ -23,21 +23,21 @@
 
 use super::super::owner_value::ClosedChange;
 use super::declares_type;
-use crate::analysis::classify::ChangedLineCounts;
-use crate::analysis::extract::mask::mask_comments_and_strings;
-use std::path::{Path, PathBuf};
 use super::helper_arguments::string_contents;
 use super::{
     FunctionContainer, FunctionSummary, INTEGER_TYPES, RustIndex, declaring_file_rebinds,
     indexed_item_nesting, parse_clean_source_file, workspace_declares_trait,
 };
+use crate::analysis::classify::ChangedLineCounts;
 use crate::analysis::classify::related_tests::{
-    display_dispatch_is_unambiguous, normalize_path, impl_self_type_name, impl_trait_name,
+    display_dispatch_is_unambiguous, impl_self_type_name, impl_trait_name, normalize_path,
 };
+use crate::analysis::extract::mask::mask_comments_and_strings;
 use ra_ap_syntax::{
     AstNode,
     ast::{self, HasArgList},
 };
+use std::path::{Path, PathBuf};
 
 /// The two renderings of `type_name`'s `Display` for one call: the template
 /// and, for each `{}` placeholder in order, the closed reading of the field it
