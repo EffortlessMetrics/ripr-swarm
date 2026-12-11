@@ -3,6 +3,8 @@
 use std::io::Write;
 use std::path::Path;
 
+mod contained;
+pub(crate) use contained::ContainedFile;
 pub(crate) mod replace_retry;
 
 static TEMP_FILE_SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -283,9 +285,10 @@ pub(crate) fn ensure_default_output_contained_with(
 /// traversal after `create_dir_all` made `new`.
 ///
 /// Non-claim: this is check-then-use. A link swapped in between this check and
-/// the later `create_dir_all`/write is not defended against; that needs
-/// `openat`-style handling and the threat here is a link already committed in
-/// a cloned repository.
+/// the later `create_dir_all`/write is not defended against; the threat here is
+/// a link already committed in a cloned repository. A writer that must also
+/// survive a concurrent swap uses [`ContainedFile`] (#6688), which runs this
+/// check and then writes through a descriptor-relative, no-follow handle.
 pub(crate) fn ensure_path_within_root(
     root: &Path,
     target: &Path,
@@ -661,16 +664,19 @@ fn publish_with(
         );
         return Err(fail(Stage::SpecialDestination, path, err));
     }
+    let tmp_path = dir.join(staging_file_name());
+    publish_staged(path, &tmp_path, sync_before_publish, publish, fill)
+}
+
+/// Short, unique staging name `.ripr-atomic-<pid>-<nanos>-<seq>.tmp`; the
+/// stale-file sweep recognizes exactly this shape.
+fn staging_file_name() -> String {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|duration| duration.as_nanos())
         .unwrap_or(0);
     let sequence = TEMP_FILE_SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let tmp_path = dir.join(format!(
-        ".ripr-atomic-{}-{nanos}-{sequence}.tmp",
-        std::process::id()
-    ));
-    publish_staged(path, &tmp_path, sync_before_publish, publish, fill)
+    format!(".ripr-atomic-{}-{nanos}-{sequence}.tmp", std::process::id())
 }
 
 /// Whether the entry at `path` is a device, FIFO or socket, either directly or
