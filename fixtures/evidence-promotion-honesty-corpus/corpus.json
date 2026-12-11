@@ -512,7 +512,7 @@
       "tier": "pure",
       "source_fixture": "fixtures/python_operand_or_never_evaluated",
       "vector": "edited_or_operand_never_evaluated",
-      "probe_family": "predicate",
+      "probe_family": "return_value",
       "assertions": [
         {"type": "must_not_report_clean"},
         {"type": "expected_finding_count", "count": 1},
