@@ -29992,16 +29992,14 @@ fn check_untracked_files_keep_committed_default_and_working_tree_reads_name_them
         ));
     }
     let untracked_only_human = human(&["check", "--root", &root_str]);
-    if !untracked_only_human
-        .contains("Untracked files (src/new.rs) are not in either diff yet; stage them first")
+    if untracked_only_human.matches("git add -N").count() != 1
+        || untracked_only_human.contains("uncommitted source and test changes were not analyzed")
     {
         return Err(format!(
-            "the untracked-only default must print the #5258 note; got:\n{untracked_only_human}"
+            "untracked-only input needs one staging repair and no claim of tracked edits:\n{untracked_only_human}"
         ));
     }
-    // #11159: the committed-history header names the count and the repair
-    // beside `head:`, not only in the end-of-report note.
-    let header_line = "untracked: 1 file not analyzed (src/new.rs); run `git add -N <paths>` then `ripr check --worktree`, or pass `--diff PATH`";
+    let header_line = "untracked: 1 file not analyzed (src/new.rs)";
     let header_head = untracked_only_human
         .lines()
         .position(|line| line.starts_with("head: HEAD "));
@@ -30055,8 +30053,8 @@ fn check_untracked_files_keep_committed_default_and_working_tree_reads_name_them
     let empty_worktree = human(&["check", "--root", &root_str]);
     for expected in [
         "Note: deleted files, submodule pointer changes and files ripr does not analyze are not counted, so this empty result does NOT mean no behavior changed.",
-        "Safe next action: the working tree has no changed tracked files against `main`",
-        "Untracked files (src/new.rs) are not in the working-tree diff",
+        "Safe next action: run `git add -N <paths>` for the new files, then re-run `ripr check`",
+        "untracked: 1 file not analyzed (src/new.rs)",
     ] {
         if !empty_worktree.contains(expected) {
             return Err(format!(
@@ -30073,13 +30071,8 @@ fn check_untracked_files_keep_committed_default_and_working_tree_reads_name_them
             "the empty working-tree read must not describe `main...HEAD` or advise `--worktree`; got:\n{empty_worktree}"
         ));
     }
-    if empty_worktree
-        .lines()
-        .any(|line| line.starts_with("untracked:"))
-    {
-        return Err(format!(
-            "a working-tree read must not print the committed-history untracked header line; got:\n{empty_worktree}"
-        ));
+    if empty_worktree.matches("git add -N").count() != 1 {
+        return Err(format!("expected one staging repair:\n{empty_worktree}"));
     }
 
     // (b) A tracked edit beside the untracked file flips the default to the
@@ -30107,9 +30100,9 @@ fn check_untracked_files_keep_committed_default_and_working_tree_reads_name_them
         ));
     }
     let mixed_human = human(&["check", "--root", &root_str]);
-    if !mixed_human.contains(
-        "Untracked files (src/new.rs) are not in the working-tree diff, which covers tracked files only",
-    ) || !mixed_human.contains("`git add -N <path>`")
+    if !mixed_human
+        .contains("untracked: 1 file not analyzed (src/new.rs); run `git add -N <paths>`")
+        || mixed_human.matches("git add -N").count() != 1
     {
         return Err(format!(
             "a working-tree default run must name the untracked file and the intent-to-add repair; got:\n{mixed_human}"
@@ -30132,6 +30125,46 @@ fn check_untracked_files_keep_committed_default_and_working_tree_reads_name_them
     {
         return Err(format!(
             "the GitHub stream must carry the untracked-files warning; got:\n{mixed_github}"
+        ));
+    }
+
+    // A tracked module declaration without changed behavior used to lead
+    // with a base guess while its untracked implementation was named last.
+    std::fs::write(root.join("src/lib.rs"), format!("pub mod new;\n{base_lib}"))
+        .map_err(|err| format!("write module declaration: {err}"))?;
+    let declaration = human(&["check", "--root", &root_str]);
+    let first_note = declaration.lines().find(|line| {
+        line.starts_with("untracked:") || line.starts_with("Hint:") || line.starts_with("Note:")
+    });
+    if !first_note.is_some_and(|line| line.contains("src/new.rs") && line.contains("git add -N"))
+        || declaration.contains("already includes the production change")
+    {
+        return Err(format!(
+            "expected the known untracked file before base advice:\n{declaration}"
+        ));
+    }
+
+    // The force-add remedy and the way to include tracked edits both survive
+    // deduplication on a committed read of a mixed dirty tree.
+    std::fs::write(root.join(".git/info/exclude"), "src/ignored.rs\n")
+        .map_err(|err| format!("exclude ignored file: {err}"))?;
+    std::fs::write(root.join("src/ignored.rs"), "pub fn ignored() {}\n")
+        .map_err(|err| format!("write ignored file: {err}"))?;
+    let committed = human(&["check", "--root", &root_str, "--committed"]);
+    if committed.matches("git add -N").count() != 1
+        || !committed.contains("any staged or unstaged tracked edits")
+        || !committed.contains("src/ignored.rs")
+        || !committed.contains("git add -f -N")
+    {
+        return Err(format!(
+            "mixed committed input needs both distinct recoveries:\n{committed}"
+        ));
+    }
+    run_git(&root, &["add", "-N", "src/new.rs"])?;
+    let staged = human(&["check", "--root", &root_str, "--worktree"]);
+    if staged.contains("untracked:") || !staged.contains("src/new.rs") {
+        return Err(format!(
+            "intent-to-add must bring the new source into scope:\n{staged}"
         ));
     }
 
@@ -30996,9 +31029,12 @@ fn check_clean_base_branch_with_untracked_source_leads_with_staging_repair() -> 
         .lines()
         .find(|line| line.contains("Safe next action:"))
         .ok_or_else(|| format!("missing Safe next action line; got:\n{stdout}"))?;
-    if !safe_line.contains("src/extra.rs") || !safe_line.contains("git add -N") {
+    if !stdout.contains("untracked: 1 file not analyzed (src/extra.rs)")
+        || !safe_line.contains("git add -N")
+        || stdout.matches("git add -N").count() != 1
+    {
         return Err(format!(
-            "Start-here must name the untracked file and the staging repair; got: {safe_line}"
+            "the header must name the file and Start here must give its staging repair once; got: {stdout}"
         ));
     }
     if safe_line.contains("edit a tracked source file") {

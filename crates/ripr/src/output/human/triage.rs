@@ -625,6 +625,11 @@ pub(crate) fn render_human_triage(
                     super::escape_terminal_display(&changes.summary()),
                     super::escape_terminal_display(&changes.command())
                 ));
+            } else if super::untracked_repair_in_start_here(output) {
+                out.push_str(&format!(
+                    "  Safe next action: {}\n",
+                    super::untracked_repair(output)
+                ));
             } else if let Some(base) = output.base.as_deref()
                 && let Some(deleted) =
                     crate::analysis::deleted_files_scope_fact(output.analysis_outcome.as_ref())
