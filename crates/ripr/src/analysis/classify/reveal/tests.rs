@@ -6991,6 +6991,39 @@ fn proximity_constant_token_withholding_covers_qualified_names_and_keeps_its_exe
     );
 }
 
+/// #19151: the repo reading of the constant-name withholding. Only an
+/// assertion whose shared names are all constant-like is refused; the owner's
+/// own parameters do not confirm, any other shared name keeps the credit, and
+/// an assertion sharing nothing is not this rule's to refuse.
+#[test]
+fn assertion_shares_only_constant_names_reads_the_shared_names() {
+    let parameters = vec!["count".to_string()];
+    let shares = |expression: &str, assertion: &str| {
+        assertion_shares_only_constant_names(expression, assertion, &parameters)
+    };
+    assert!(shares(
+        "self.0 >= MIB",
+        "assert_eq!(units.len() as u64 * MIB, 2_097_152);"
+    ));
+    assert!(shares(
+        "Size(count * MIB)",
+        "assert_eq!(count * Self::MIB, 2_097_152);"
+    ));
+    // A shared type name is not constant-like and keeps the credit, as in
+    // `ripr check` (#18943: a documented limit).
+    assert!(!shares(
+        "Size(count * MIB)",
+        "assert_eq!(count * Size::MIB, 2_097_152);"
+    ));
+    // A non-constant name the owner does not bind confirms.
+    assert!(!shares(
+        "self.limit >= MIB",
+        "assert_eq!(units.limit * MIB, 2_097_152);"
+    ));
+    // Nothing shared: not a constant-name tie.
+    assert!(!shares("self.0 >= MIB", "assert_eq!(units.len(), 2);"));
+}
+
 fn probe_named_lower() -> Probe {
     probe(ProbeFamily::ReturnValue, "self.0 >= limit")
 }

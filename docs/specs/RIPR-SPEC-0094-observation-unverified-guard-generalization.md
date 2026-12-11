@@ -1492,3 +1492,26 @@ still reads `exposed`, as does a changed `mib` whose own test asserts
 
 Static evidence only: a withheld confirmation says the syntax does not tie the
 assertion to the owner, not that the test would pass for a wrong value.
+
+### Repo exposure agrees (#19151)
+
+`ripr check --mode ready --format repo-exposure-json` grades a seam through its
+own grip path, so the withholding above did not reach it: the `is_at_least_mib`
+and `Size::mib` `return_value` seams stayed `strongly_gripped` on the
+proximity-only `mib_constant`. Acceptance: for a `return_value` seam, when
+another related test reaches the owner by a call, an oracle of a test related
+only by proximity (or by assertion affinity, a name match for a function owner)
+whose operands share only upper-case constant names with the seam's expression
+is not credited to the seam's stages. It applies the same constant-like rule as
+the check path (`argument_fold::is_const_like`, the same assertion operand
+text) and the same opaque-macro allowances; the owner's own parameters and
+digit literals do not count as a confirming name (they confirm only an
+assertion bound to the owner, which a proximity-only test is not). `mib_constant`
+calls neither `is_at_least_mib` nor `Size::mib` and compares a value built from
+`units.len()` with `MIB`, so after the change it supplies no oracle for either
+seam and, with the only owner-calling test asserting nothing, both read
+`reachable_unrevealed` rather than `strongly_gripped` (the check finding reads
+`weakly_exposed`: it keeps the withheld assertion as a weak oracle). The
+controls hold: a test that calls the owner and asserts its result keeps
+`is_at_least_mib` `strongly_gripped`, and `assert_eq!(Size::mib(2).0, 2 * MIB)`
+keeps `Size::mib` `strongly_gripped`.

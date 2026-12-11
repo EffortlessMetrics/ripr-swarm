@@ -1223,6 +1223,7 @@ fn credited_related_tests<'a>(
     related: &[(&'a TestSummary, RelationReason)],
     refuse_other_function_oracle: bool,
     seam_kind: SeamKind,
+    seam_expression: &str,
     claims_pin: Option<&claims_payload_pin::ClaimsPayloadPin<'_>>,
 ) -> Vec<std::borrow::Cow<'a, TestSummary>> {
     let owner_reach = refuse_other_function_oracle
@@ -1274,6 +1275,19 @@ fn credited_related_tests<'a>(
             })
         })
     };
+    // #19151: the repo reading of the #18943 rule. A test related only by
+    // proximity (or assertion affinity, which for a function owner is a name
+    // match, not a call) whose assertion shares nothing but a crate-constant
+    // name with the changed return expression does not show it observes the
+    // owner's result while another related test reaches the owner by a call.
+    // Opaque macros keep the established allowance, as in `ripr check`.
+    let constant_name_refusal = (seam_kind == SeamKind::ReturnValue
+        && owner_reach.is_some()
+        && !related.iter().any(|(test, reason)| {
+            reason.establishes_reach(true) && super::classify::invokes_opaque_macro(&test.body)
+        }))
+    .then(|| owner_fn.map(function_parameters))
+    .flatten();
     related
         .iter()
         .map(|(test, reason)| {
@@ -1303,6 +1317,30 @@ fn credited_related_tests<'a>(
                     view.to_mut().assertions.retain(|_| {
                         position += 1;
                         !pins[position - 1]
+                    });
+                }
+            }
+            if let Some(parameters) = &constant_name_refusal
+                && (reason.is_proximity_only()
+                    || *reason == RelationReason::AssertionTargetAffinity)
+                && !super::classify::invokes_opaque_macro(&test.body)
+            {
+                let keep: Vec<bool> = view
+                    .assertions
+                    .iter()
+                    .map(|oracle| {
+                        !super::classify::assertion_shares_only_constant_names(
+                            seam_expression,
+                            &oracle.text,
+                            parameters,
+                        )
+                    })
+                    .collect();
+                if keep.contains(&false) {
+                    let mut position = 0;
+                    view.to_mut().assertions.retain(|_| {
+                        position += 1;
+                        keep[position - 1]
                     });
                 }
             }
@@ -1428,6 +1466,7 @@ fn evidence_for_seam_with_context<'a>(
         &related_reasons,
         refuse,
         seam.kind(),
+        seam.expression(),
         claims_pin.as_ref(),
     );
     let credited: Vec<&TestSummary> = credited_views.iter().map(AsRef::as_ref).collect();
@@ -3210,6 +3249,7 @@ pub(crate) fn compact_evidence_for_seam(
         &limited_reasons,
         refuse,
         seam.kind(),
+        seam.expression(),
         claims_pin.as_ref(),
     );
     let credited: Vec<&TestSummary> = credited_views.iter().map(AsRef::as_ref).collect();
