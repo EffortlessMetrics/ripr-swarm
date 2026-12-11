@@ -639,7 +639,7 @@ fn is_store_slot(segment: &str, target: &str) -> bool {
 }
 
 /// Whether the brackets in `text` never close more than they open and end balanced.
-fn closes_cleanly(text: &str) -> bool {
+pub(super) fn closes_cleanly(text: &str) -> bool {
     let mut depth = 0usize;
     for byte in text.bytes() {
         match byte {
@@ -655,7 +655,7 @@ fn closes_cleanly(text: &str) -> bool {
 }
 
 /// `text` up to the first `#` outside a string.
-fn strip_comment(text: &str) -> &str {
+pub(super) fn strip_comment(text: &str) -> &str {
     let (mut quote, mut escaped) = (0u8, false);
     for (index, byte) in text.bytes().enumerate() {
         if quote != 0 {
@@ -965,7 +965,7 @@ fn split_top_level(text: &str) -> Vec<String> {
 
 /// Whether the file touches `table` other than by its definition or a
 /// `.get(` read (a subscript store, `update`, `pop`, a rebinding).
-fn table_mutated(source: &str, table: &str) -> bool {
+pub(super) fn table_mutated(source: &str, table: &str) -> bool {
     let mut definitions = 0usize;
     for line in source.lines() {
         let trimmed = line.trim_start();
@@ -1008,7 +1008,7 @@ fn table_mutated(source: &str, table: &str) -> bool {
 
 /// The literal keys of the module-level dict assigned to `table`, or None
 /// when the table is not one readable dict literal of scalar keys.
-fn literal_table_keys(source: &str, table: &str) -> Option<Vec<String>> {
+pub(super) fn literal_table_keys(source: &str, table: &str) -> Option<Vec<String>> {
     let lines: Vec<&str> = source.lines().collect();
     let start = lines.iter().position(|line| {
         leading_whitespace(line) == 0
