@@ -783,6 +783,12 @@ impl WithheldMacroBindings {
         self.any_name
     }
 
+    /// Files whose withheld assertion bindings still depend on a particular
+    /// crate root. A literal mount can give one of these files more roots.
+    pub(in crate::analysis) fn confined_roots(&self) -> impl Iterator<Item = &PathBuf> {
+        self.by_root.keys()
+    }
+
     /// A withheld unparsable file disables crate-root routing the way
     /// `used_lexical_fallback` does in the full index (#6919).
     pub(in crate::analysis) fn disable_crate_root_routing(&mut self) {
