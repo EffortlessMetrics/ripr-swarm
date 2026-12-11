@@ -96,7 +96,8 @@ fn matching_sides(root: &Path, parsed: &ParsedDiff) -> Result<(bool, bool), Stri
             }
             if gap > 0 {
                 // The bounded file contains at most bytes.len() lines.
-                let skip = usize::try_from(gap - 1).map_err(|_| "hunk outside source")?;
+                let skip = usize::try_from(gap - 1)
+                    .map_err(|error| format!("hunk outside source: {error}"))?;
                 old &= old_lines.nth(skip).is_some();
                 new &= new_lines.nth(skip).is_some();
             }
