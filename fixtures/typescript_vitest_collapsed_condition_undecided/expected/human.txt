@@ -21,11 +21,11 @@ Start here:
   Why weak: a related test reaches this change but does not observe the exact changed value
   Changed behavior: out.push(true ? String(value) : JSON.stringify(value));
   Missing check (1 of 2): The change to `collect` replaces the condition `typeof value === "string"`
-    with `true`, which changes behavior only for an input on which `typeof value === "string"` is
+    with `true`, so behavior can differ only for an input on which `typeof value === "string"` is
     false, and no related test is shown to pass one; an exact assertion on any other input passes on
-    both versions. Add a case whose input makes `typeof value === "string"` false. The credit is
-    only read from owner calls with literal arguments on a returned expression the literal evaluator
-    folds, so other cases are not credited
+    both versions. Add a case whose input makes `typeof value === "string"` false and whose expected
+    result differs between the two branches. The credit is only read from owner calls with literal
+    arguments on a returned expression the literal evaluator folds, so other cases are not credited
   Related test: tests/collect.test.ts:4 collects strings
   Next step — TypeScript preview advisory: add or strengthen a focused assertion for the missing
     check `call out.push includes true ? String(value) : JSON.stringify(value`; no actionable repair

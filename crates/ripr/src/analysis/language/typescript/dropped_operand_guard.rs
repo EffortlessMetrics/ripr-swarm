@@ -126,7 +126,7 @@ impl CollapsedCondition {
             ("false", "true")
         };
         format!(
-            "The change to `{owner}` replaces the condition `{}` with `{literal}`, which changes behavior only for an input on which `{}` is {other}, and no related test is shown to pass one; an exact assertion on any other input passes on both versions. Add a case whose input makes `{}` {other}. The credit is only read from owner calls with literal arguments on a returned expression the literal evaluator folds, so other cases are not credited.",
+            "The change to `{owner}` replaces the condition `{}` with `{literal}`, so behavior can differ only for an input on which `{}` is {other}, and no related test is shown to pass one; an exact assertion on any other input passes on both versions. Add a case whose input makes `{}` {other} and whose expected result differs between the two branches. The credit is only read from owner calls with literal arguments on a returned expression the literal evaluator folds, so other cases are not credited.",
             self.condition, self.condition, self.condition
         )
     }

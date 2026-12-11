@@ -240,7 +240,9 @@ fn collapsed_condition_limitation_names_the_input_side_it_needs() {
         "{text}"
     );
     assert!(
-        text.contains("Add a case whose input makes `typeof value === \"string\"` false"),
+        text.contains(
+            "Add a case whose input makes `typeof value === \"string\"` false and whose expected result differs between the two branches"
+        ),
         "{text}"
     );
 }

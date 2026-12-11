@@ -1,7 +1,7 @@
 //! A condition the change replaces with `true` or `false` (#13726).
 //!
 //! `typeof value === "string" ? value : JSON.stringify(value)` becoming
-//! `true ? value : JSON.stringify(value)` changes behavior only for an input
+//! `true ? value : JSON.stringify(value)` can differ only for an input
 //! on which the condition was the other value. An exact assertion on any
 //! other input passes on both versions, so the finding reads `exposed` only
 //! when a related test's literal call makes the old and the new returned
@@ -124,7 +124,7 @@ fn owner_finding(
     })
 }
 
-const LIMITATION: &str = "with `true`, which changes behavior only for an input on which";
+const LIMITATION: &str = "with `true`, so behavior can differ only for an input on which";
 
 #[test]
 fn the_issue_shape_reads_weak_and_names_the_condition() -> Result<(), String> {
@@ -147,7 +147,7 @@ fn the_issue_shape_reads_weak_and_names_the_condition() -> Result<(), String> {
     }
     for needle in [
         LIMITATION,
-        "Add a case whose input makes `typeof value === \\\"string\\\"` false",
+        "Add a case whose input makes `typeof value === \\\"string\\\"` false and whose expected result differs between the two branches",
     ] {
         if !found.text.contains(needle) {
             return Err(format!("missing `{needle}` in {}", found.text));
