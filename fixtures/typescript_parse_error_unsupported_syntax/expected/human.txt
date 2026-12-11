@@ -13,7 +13,7 @@ Analysis outcome: limitations below (analysis incomplete)
 
 Start here:
   State: preview language, advisory only
-  Safe next action: preview-language evidence is advisory; a named analysis limit, not a missing field, keeps this finding from a repair packet; follow the Next step below by hand (a rerun of `ripr check` can still show the limit)
+  Safe next action: preview-language evidence is advisory; a named analysis limit, not a missing field, keeps this finding from a repair packet; follow the Next step below by hand, then rerun `ripr check`
   File: src/broken.ts:2
   Language: typescript
   Language status: preview

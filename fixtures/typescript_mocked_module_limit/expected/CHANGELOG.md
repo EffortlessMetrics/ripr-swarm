@@ -942,3 +942,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_mocked_module_limit (44)
+
+Reason:
+RIPR-SPEC-0122: TypeScript static-limit next step routed through the shared next_step_for_language guidance after #17693; a test-side limit's Safe next action says follow the Next step by hand, then rerun (#17401)
+
+Command:
+`cargo xtask goldens bless typescript_mocked_module_limit --reason "..."`
+
+Updated:
+- `expected/human.txt`

@@ -1060,3 +1060,14 @@ Command:
 
 Updated:
 - `expected/check.json`
+
+## Pending — typescript_probe_facts (55)
+
+Reason:
+RIPR-SPEC-0122: TypeScript static-limit next step routed through the shared next_step_for_language guidance after #17693; a test-side limit's Safe next action says follow the Next step by hand, then rerun (#17401)
+
+Command:
+`cargo xtask goldens bless typescript_probe_facts --reason "..."`
+
+Updated:
+- `expected/check.json`

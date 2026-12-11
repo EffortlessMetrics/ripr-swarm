@@ -952,3 +952,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_parse_error_unsupported_syntax (47)
+
+Reason:
+RIPR-SPEC-0122: TypeScript static-limit next step routed through the shared next_step_for_language guidance after #17693; a test-side limit's Safe next action says follow the Next step by hand, then rerun (#17401)
+
+Command:
+`cargo xtask goldens bless typescript_parse_error_unsupported_syntax --reason "..."`
+
+Updated:
+- `expected/human.txt`
