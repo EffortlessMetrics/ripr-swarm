@@ -1,10 +1,9 @@
-//! Exact-input, read-only source/swarm promotion preflight.
-//!
-//! This command is deliberately a preflight only. It validates two named
-//! repository identities and exact commit inputs, then performs `git
-//! merge-tree` in a disposable repository containing fetched objects. It
-//! consumes native selection and complete qualification acceptance, never
-//! changes either caller checkout, and never creates the source join.
+//! Read-only source/swarm comparisons. The promotion preflight consumes native
+//! selection and qualification acceptance, verifies repository identity and
+//! probes merge geometry in a disposable repository. The planned-spec comparison
+//! inventories local commits for the resolution manifest. Neither constructs a join.
+
+mod planned_specs;
 
 use super::path_inventory::{PathInventory, path_inventory};
 use super::release::candidate_harness::{AdmittedHandoff, HandoffInput, HandoffReceipt};
@@ -137,6 +136,11 @@ struct Receipt {
 }
 
 pub(crate) fn source_promotion(args: &[String]) -> Result<(), String> {
+    if let Some((command, rest)) = args.split_first()
+        && command == "compare-planned-specs"
+    {
+        return planned_specs::compare(rest);
+    }
     let options = parse_args(args)?;
     let admitted = AdmittedHandoff::admit(&options.handoff, &options.version)?;
     admitted.verify_source(
@@ -271,7 +275,10 @@ fn parse_args(args: &[String]) -> Result<Options, String> {
 }
 
 fn usage() -> String {
-    "usage: cargo xtask source-promotion preflight --source-parent <full-sha> --swarm-parent <full-sha> --swarm-ref <protected-tag-ref> --source-repo <path> --swarm-repo <path> --version <version> --controller-root <path> --candidate-manifest <relative-path> --selection-decision <native-1609-comment> --qualification-bundle <relative-path> --qualification-decision <native-2769-comment> [--resolved-tree <full-tree-sha>] [--source-main <rev>] [--swarm-main <rev>] [--source-remote <owner/repo>] [--swarm-remote <owner/repo>] [--out <dir>]".to_string()
+    format!(
+        "usage: cargo xtask {}\n       cargo xtask source-promotion preflight --source-parent <full-sha> --swarm-parent <full-sha> --swarm-ref <protected-tag-ref> --source-repo <path> --swarm-repo <path> --version <version> --controller-root <path> --candidate-manifest <relative-path> --selection-decision <native-1609-comment> --qualification-bundle <relative-path> --qualification-decision <native-2769-comment> [--resolved-tree <full-tree-sha>] [--source-main <rev>] [--swarm-main <rev>] [--source-remote <owner/repo>] [--swarm-remote <owner/repo>] [--out <dir>]",
+        crate::command::PLANNED_SPEC_COMPARISON
+    )
 }
 
 pub(super) fn validate_sha(name: &str, object_kind: &str, value: &str) -> Result<(), String> {
@@ -936,12 +943,16 @@ struct GitOutput {
     stdout: String,
 }
 
-fn run_git(repo: &Path, args: &[&str]) -> Result<GitOutput, String> {
-    let output = Command::new("git")
+fn git_output(repo: &Path, args: &[&str]) -> Result<std::process::Output, String> {
+    Command::new("git")
         .current_dir(repo)
         .args(args)
         .output()
-        .map_err(|error| format!("failed to execute git {}: {error}", args.join(" ")))?;
+        .map_err(|error| format!("failed to execute git {}: {error}", args.join(" ")))
+}
+
+fn run_git(repo: &Path, args: &[&str]) -> Result<GitOutput, String> {
+    let output = git_output(repo, args)?;
     let stdout = String::from_utf8_lossy(&output.stdout).to_string();
     let stderr = String::from_utf8_lossy(&output.stderr).to_string();
     if !output.status.success() {

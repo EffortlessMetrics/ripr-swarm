@@ -614,6 +614,86 @@ and separately reviewed `JOIN_TREE`; record a resolution manifest. A clean
 textual merge is not semantic approval. Parent, ref, identity, ancestry,
 digest, conflict, or tree changes invalidate the receipt.
 
+### Planned ecosystem specs at the source boundary
+
+For [#16601](https://github.com/EffortlessMetrics/ripr-swarm/issues/16601),
+attach the following comparison to the existing resolution manifest. Before
+return, swarm owns development generations. Compare the selected swarm commit
+and the held public parent in `inventory` mode. Use a reviewed swarm checkout containing the comparator. A family may still
+live only in swarm. Once both sides carry it, a partial or divergent mechanical copy
+requires a named resolution. For a proposed complete mechanical migration,
+compare the same swarm commit with the reviewed integration commit in
+`integrated` mode. Repeat against the actual public result before citing it
+as source authority. Use the exact commits for that phase from the transaction;
+a planning comparison of main heads cannot select a release candidate.
+
+```bash
+# [READ-ONLY] From the reviewed swarm checkout. Both objects may be in one clone.
+cargo xtask source-promotion compare-planned-specs inventory \
+  "$SWARM_ROOT" "$SWARM_PARENT" "$SOURCE_ROOT" "$SOURCE_PARENT"
+cargo xtask source-promotion compare-planned-specs integrated \
+  "$SWARM_ROOT" "$SWARM_PARENT" "$SOURCE_ROOT" "$INTEGRATED_COMMIT"
+```
+
+The comparison prints one row per ID
+and exits nonzero on a difference. Keep both repository identities, commit
+SHAs, output and exit status with the manifest. To exercise a negative control
+without editing either checkout, compare two commits carrying different active
+generations of one spec. The changed ID and artifact must appear in the refusal.
+Two distinct commits with the same 16 families must pass, even when unrelated
+files or other traceability rows differ.
+
+| RIPR-SPEC | Family | Swarm spec issue / ecosystem controller | Behavior registration |
+| --- | --- | --- | --- |
+| 0391 | Ruby | #5606 / #5583 | 5606-ruby-preview-static-facts.toml |
+| 0392 | PHP | #5620 / #5584 | 5620-php-preview-contract.toml |
+| 0393 | .NET | #5632 / #5585 | RIPR-SPEC-0393.toml |
+| 0394 | JVM | #5646 / #5586 | shared ledger |
+| 0395 | Apple | #5682 / #5590 | 5682-apple-evidence-contract.toml |
+| 0396 | Dart | #5839 / #5591 | 5839-dart-preview-spec-0396.toml |
+| 0397 | BEAM | #5875 / #5594 | beam-spec-0397.toml |
+| 0398 | Lua | #5899 / #5597 | 5899-lua-preview-contract.toml |
+| 0399 | Native | #5696 / #5599 | 5696-native-family-evidence-contract.toml |
+| 0400 | Shell | #5723 / #5601 | shell-preview-evidence-0400.toml |
+| 0401 | R | #5850 / #5592 | shared ledger |
+| 0402 | Haskell | #5887 / #5596 | 5887-haskell-preview-boundaries.toml |
+| 0403 | PowerShell | #5710 / #5600 | shared ledger |
+| 0404 | PostgreSQL | #5736 / #5602 | 5736-postgresql-pgtap-evidence-contracts.toml |
+| 0405 | Julia | #5862 / #5593 | 5862-julia-preview-package-dispatch-test-boundaries.toml |
+| 0406 | Terraform | #5969 / #5603 | shared ledger |
+
+For every row carry the authored `docs/specs/RIPR-SPEC-…` document, its
+`docs/spec-index.d` row and `policy/doc-artifacts.d` registration as a unit.
+Preserve the complete behavior and extensions from `.ripr/traceability.toml`
+(the shared ledger) and `.ripr/traceability.d/`. Carry the spec's acceptance
+examples, test and fixture plans, exclusions, format-only tests and unproven
+intent with their original IDs and statuses. The .NET contract includes the
+authored `fixtures/dotnet-evidence-contract-corpus/`. The Rust, Python,
+TypeScript and Perl verdict corpora carry scope rows for 0393–0406. Preserve
+their exclusions. A fixture named as future work stays planned. Regenerate
+derived reports from the accepted inputs with the destination's native checks
+(`check-spec-numbering`, `check-doc-artifacts`, `check-traceability` and the
+affected corpus checks). The copy comparison covers the named authored
+families; those checks and the resolution review still own their validity.
+
+Keep swarm issue references repository-qualified in the source handoff. Use
+the [#16593 lineage owner](https://github.com/EffortlessMetrics/ripr-swarm/issues/16593)
+and its [#16899 ledger](https://github.com/EffortlessMetrics/ripr-swarm/pull/16899)
+for the five overlapping ADR decisions. Record the exact accepted generation
+if selected. Keep pending decisions, competing evidence and support ceilings
+as they stand. The wider programme stays with [#5582](https://github.com/EffortlessMetrics/ripr-swarm/issues/5582).
+
+A deliberate rewrite needs its own manifest row with both generations,
+old/new IDs or anchors, retained acceptance intent and the controller's
+reason. If a family is rejected or superseded, withdraw its active
+registrations together, retain its history and replacement link, and rerun the
+destination checks. A difference remains visible in the mechanical comparison.
+The transaction owner reviews the explicit exception before accepting the tree.
+After public return, the observed public commit owns that generation; swarm
+may retain the same copy and plan changes in a separately identified generation.
+Back-sync follows the existing transaction. Migration preserves the original
+implementation and support claims.
+
 ## 4. Guarded public return (`ripr#1771` → `ripr#1772`/`#1773`)
 
 Use the source repository's current
