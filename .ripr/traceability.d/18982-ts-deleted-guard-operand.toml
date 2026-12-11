@@ -1,0 +1,10 @@
+# A deleted condition operand is a predicate fragment, not a side-effect statement (#18982).
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/deleted_lines/operand_continuation_tests.rs::trailing_and_leading_logical_operators_are_read_but_assignments_are_not",
+  "crates/ripr/src/analysis/language/typescript/deleted_lines/operand_continuation_tests.rs::an_operator_led_line_is_a_condition_operand_not_a_side_effect",
+]
+fixtures = [
+  "fixtures/typescript_deleted_guard_operand_not_side_effect",
+]
