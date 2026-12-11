@@ -1193,7 +1193,8 @@ impl NarrowedScope {
             let mut tokens = WithheldTokens::default();
             // Each file's token scan reads only its own bytes, so a batch is
             // scanned on the rayon workers and folded here in file order;
-            // batching bounds how many scanned token sets are alive at once.
+            // batching caps the scanned token sets alive at once at
+            // ADMISSION_BATCH_FILES (a file count, not a byte bound).
             let sources = files.values().collect::<Vec<_>>();
             let token = cancellation::current_token();
             let mut id = 0usize;
