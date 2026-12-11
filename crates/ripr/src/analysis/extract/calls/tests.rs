@@ -528,3 +528,27 @@ fn batched_macro_delimiter_offsets_match_the_per_offset_scan() {
         }
     }
 }
+
+#[test]
+fn non_ascii_call_name_is_read_whole() {
+    // #18124: `prëis(x)` must record a call to `prëis`, not to its ASCII
+    // tail `is`, so a caller keeps its reach to the owner.
+    let body = "fn price(x: u32) -> u32 {\n    prëis(x) + 日本(x) + is(x)\n}\n";
+    let names = alias_call_names(body);
+    assert!(names.contains(&(2, "prëis".to_string())), "{names:?}");
+    assert!(names.contains(&(2, "日本".to_string())), "{names:?}");
+    assert!(names.contains(&(2, "is".to_string())), "{names:?}");
+    assert_eq!(
+        names.iter().filter(|(_, name)| name == "is").count(),
+        1,
+        "{names:?}"
+    );
+    assert_eq!(
+        call_name_bounds_before_paren("    prëis(x)", "    prëis".len()),
+        Some((4, "    prëis".len()))
+    );
+    // Non-identifier punctuation glues on and names no real owner: `x→foo(y)`
+    // records no call to `foo`.
+    let names = alias_call_names("fn t() {\n    x→foo(y);\n}\n");
+    assert!(!names.iter().any(|(_, name)| name == "foo"), "{names:?}");
+}
