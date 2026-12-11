@@ -1624,7 +1624,14 @@ pub(in crate::analysis::classify) fn receiver_field_values_at_entry_calls(
     let mut values = Vec::new();
     for (dot, _) in masked.match_indices(&needle) {
         let receiver = receiver_expression(&masked, dot)?;
-        let cell = receiver_cell_value(&receiver, index, binding)?;
+        // #19131: `receivers_are_entry_type` above established each receiver's
+        // type through the owner-pin reader, in this test's file.
+        let cell = receiver_value::receiver_cell_value_typed_in(
+            &receiver,
+            index,
+            binding,
+            Some(&test.file),
+        )?;
         values.push(project_receiver_field(&cell, field)?);
     }
     (!values.is_empty()).then_some(values)

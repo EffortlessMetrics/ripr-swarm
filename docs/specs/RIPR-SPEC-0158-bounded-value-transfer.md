@@ -432,6 +432,15 @@ moved constant and a new line record nothing. An equality whose known old form
 also held at equality (`>=` to `==`) records nothing either. Receivers beside
 the boundary (`b(1023)`, `b(2048)`) never credit it.
 
+The receiver may be written in another file of the workspace, such as an
+integration test under `tests/` (#19131). The receiver-value reader treats any
+`use` of the type's name as a possible second meaning and declines. At a direct
+owner call the owner-pin receiver reader has already established, in that test's
+file, that the receiver's type is the workspace declaration: it refuses a
+foreign import, a rename, an alias and a same-named item in the test's module
+chain. So that one file's own import does not decline the read. An import in any
+other file, and a second declaration of the name anywhere, still do.
+
 ## Required Evidence
 
 - The complete retained `authored-tokens` subject's six Rust sources,

@@ -196,7 +196,21 @@ impl Drop for Scratch {
 }
 
 fn predicate_finding(source: &str, diff: &str) -> Result<Value, String> {
+    predicate_finding_with(source, diff, None)
+}
+
+/// As [`predicate_finding`], with an optional integration test file written
+/// to `tests/t.rs` (#19131).
+fn predicate_finding_with(
+    source: &str,
+    diff: &str,
+    integration_test: Option<&str>,
+) -> Result<Value, String> {
     let scratch = Scratch::create()?;
+    if let Some(test) = integration_test {
+        std::fs::create_dir(scratch.0.join("tests")).map_err(|error| error.to_string())?;
+        std::fs::write(scratch.0.join("tests/t.rs"), test).map_err(|error| error.to_string())?;
+    }
     std::fs::write(scratch.0.join("Cargo.toml"), MANIFEST).map_err(|error| error.to_string())?;
     std::fs::write(scratch.0.join("src/lib.rs"), source).map_err(|error| error.to_string())?;
     let diff_file = scratch.0.join("change.diff");
@@ -490,5 +504,87 @@ fn a_constant_without_one_plain_value_is_not_read_as_the_boundary() -> Result<()
             "{declaration}"
         );
     }
+    Ok(())
+}
+
+/// #19131: the threshold owner with no in-file tests, changed from `before` to
+/// `after`, and `test` as `tests/t.rs`.
+fn integration_class(before: &str, after: &str, test: &str) -> Result<String, String> {
+    let kib = "    pub const fn kib(size: u64) -> Self { Self(size * 1024) }";
+    let owner =
+        |body: &str| format!("    pub const fn is_at_least_kib(&self) -> bool {{ {body} }}");
+    let source = format!(
+        "{KIB_CONST}\npub struct ByteSize(pub u64);\nimpl ByteSize {{\n    pub const fn b(b: u64) -> Self {{ Self(b) }}\n{kib}\n{}\n}}\n",
+        owner(after)
+    );
+    let diff = format!(
+        "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -5,3 +5,3 @@\n {kib}\n-{}\n+{}\n }}\n",
+        owner(before),
+        owner(after)
+    );
+    let finding = predicate_finding_with(&source, &diff, Some(test))?;
+    finding["classification"]
+        .as_str()
+        .map(str::to_string)
+        .ok_or_else(|| format!("no classification: {finding}"))
+}
+
+const INTEGRATION_BODY: &str = "#[test]\nfn t() {\n    assert!(!ByteSize::b(1023).is_at_least_kib());\n    assert!(ByteSize::b(1024).is_at_least_kib());\n}\n";
+
+#[test]
+fn an_integration_test_that_imports_the_type_exposes_the_relational_predicate() -> Result<(), String>
+{
+    for import in [
+        "use receiver_boundary::ByteSize;",
+        "use receiver_boundary::{ByteSize, KIB};",
+    ] {
+        let test = format!("{import}\n{INTEGRATION_BODY}");
+        assert_eq!(
+            integration_class("self.0 > KIB", "self.0 >= KIB", &test)?,
+            "exposed",
+            "{import}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn an_integration_test_beside_the_boundary_or_on_an_alike_edit_is_not_exposed() -> Result<(), String>
+{
+    let far = "use receiver_boundary::ByteSize;\n#[test]\nfn t() {\n    assert!(!ByteSize::b(1023).is_at_least_kib());\n    assert!(ByteSize::b(2048).is_at_least_kib());\n}\n";
+    assert_ne!(
+        integration_class("self.0 > KIB", "self.0 >= KIB", far)?,
+        "exposed"
+    );
+    let both = format!("use receiver_boundary::ByteSize;\n{INTEGRATION_BODY}");
+    assert_ne!(
+        integration_class("self.0 >= KIB", "self.0 == KIB", &both)?,
+        "exposed"
+    );
+    Ok(())
+}
+
+#[test]
+fn an_integration_test_on_its_own_or_a_renamed_type_is_not_exposed() -> Result<(), String> {
+    // The test's own `ByteSize`: `cargo test` passes before and after.
+    let local = format!(
+        "pub struct ByteSize(pub u64);\nimpl ByteSize {{\n    pub const fn b(b: u64) -> Self {{ Self(b) }}\n    pub const fn is_at_least_kib(&self) -> bool {{ self.0 >= 1024 }}\n}}\n{INTEGRATION_BODY}"
+    );
+    assert_ne!(
+        integration_class("self.0 > KIB", "self.0 >= KIB", &local)?,
+        "exposed"
+    );
+    // A foreign crate's type of the same name.
+    let foreign = format!("use other_crate::ByteSize;\n{INTEGRATION_BODY}");
+    assert_ne!(
+        integration_class("self.0 > KIB", "self.0 >= KIB", &foreign)?,
+        "exposed"
+    );
+    // The name rebound to another item.
+    let renamed = format!("use receiver_boundary::Other as ByteSize;\n{INTEGRATION_BODY}");
+    assert_ne!(
+        integration_class("self.0 > KIB", "self.0 >= KIB", &renamed)?,
+        "exposed"
+    );
     Ok(())
 }
