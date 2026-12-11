@@ -981,7 +981,7 @@ Updated:
 ## Pending — typescript_static_limit_taxonomy (46)
 
 Reason:
-RIPR-SPEC-0122: formatting-only re-bless; the no-related-test headline says it in plain words (#12907)
+RIPR-SPEC-0122: TypeScript production-side static-limit wording (#17693)
 
 Command:
 `cargo xtask goldens bless typescript_static_limit_taxonomy --reason "..."`
