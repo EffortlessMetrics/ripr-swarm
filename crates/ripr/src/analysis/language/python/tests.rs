@@ -7541,15 +7541,19 @@ fn changed_file_syntax_error_is_a_named_producer_failure_not_a_zero() -> Result<
     Ok(())
 }
 
-/// #17648: valid Python 3.14 `except A, B:` (PEP 758) is not a syntax error
-/// the user should fix: the limitation names the unsupported form instead.
-#[test]
-fn pep758_except_clause_names_the_unsupported_form() -> Result<(), String> {
-    let root = unique_test_root("diff-pep758-except");
+/// Analyze a one-line diff in a module whose `except` line is `except_line`
+/// and return its single producer-failure limitation.
+fn except_clause_parse_limitation(
+    root_name: &str,
+    except_line: &str,
+) -> Result<AnalysisLimitation, String> {
+    let root = unique_test_root(root_name);
     std::fs::create_dir_all(&root).map_err(|err| format!("create root: {err}"))?;
     write_repo_file(
         &root.join("pricing.py"),
-        "def apply_discount(amount, threshold):\n    if amount >= threshold:\n        return amount - 1\n\n\ndef parse(value):\n    try:\n        return int(value)\n    except ValueError, TypeError:\n        return None\n",
+        &format!(
+            "def apply_discount(amount, threshold):\n    if amount >= threshold:\n        return amount - 1\n\n\ndef parse(value):\n    try:\n        return int(value)\n{except_line}\n        return None\n"
+        ),
     )?;
     let changed_files = vec![ChangedFile {
         path: PathBuf::from("pricing.py"),
@@ -7577,12 +7581,38 @@ fn pep758_except_clause_names_the_unsupported_form() -> Result<(), String> {
         ));
     };
     assert_eq!(limitation.kind, AnalysisLimitationKind::ProducerFailure);
+    Ok(limitation.clone())
+}
+
+/// #17648: valid Python 3.14 `except A, B:` (PEP 758) is not a syntax error
+/// the user should fix: the limitation names the unsupported form instead.
+#[test]
+fn pep758_except_clause_names_the_unsupported_form() -> Result<(), String> {
+    let limitation =
+        except_clause_parse_limitation("diff-pep758-except", "    except ValueError, TypeError:")?;
     assert_eq!(
         limitation.recovery.detail,
         crate::analysis_outcome::PYTHON_PEP758_EXCEPT_RECOVERY
     );
     let detail = limitation.bounded_detail.as_deref().unwrap_or_default();
     assert!(detail.contains("PEP 758"), "{detail}");
+    Ok(())
+}
+
+/// #17710 review: `except A,, B:` is a syntax error on every Python version,
+/// so it keeps the ordinary parse-failure recovery, not PEP 758 guidance.
+#[test]
+fn malformed_except_list_keeps_the_parse_failure_recovery() -> Result<(), String> {
+    let limitation = except_clause_parse_limitation(
+        "diff-pep758-except-malformed",
+        "    except ValueError,, TypeError:",
+    )?;
+    assert_eq!(
+        limitation.recovery.detail,
+        crate::analysis_outcome::PYTHON_PARSE_FAILURE_RECOVERY
+    );
+    let detail = limitation.bounded_detail.as_deref().unwrap_or_default();
+    assert!(!detail.contains("PEP 758"), "{detail}");
     Ok(())
 }
 
@@ -7593,6 +7623,7 @@ fn pep758_except_clause_shapes() {
         "except* ValueError, TypeError:",
         "    except (ValueError), TypeError:  # c",
         "    except errors.A, errors.B, errors.C: pass",
+        "    except errors.A[1:2], errors.B: pass",
     ] {
         assert!(super::pep758_except_clause(line), "{line}");
     }
@@ -7604,6 +7635,12 @@ fn pep758_except_clause_shapes() {
         "    exception_types = A, B",
         "    excepted, other = 1, 2",
         "    except f(a, b):",
+        // #17710 review: the parenthesized rewrite must parse too.
+        "    except ValueError,, KeyError:",
+        "    except ValueError, KeyError KeyError:",
+        "    except ValueError, def:",
+        "    except ValueError, (KeyError:",
+        "    except ValueError), KeyError:",
     ] {
         assert!(!super::pep758_except_clause(line), "{line}");
     }
