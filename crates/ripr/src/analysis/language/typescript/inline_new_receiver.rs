@@ -7,6 +7,12 @@
 //! class binding `C` the relation already resolved, to one placeholder
 //! identifier and lists that placeholder as a receiver. The method's own
 //! argument list is left as written.
+//!
+//! The relation reads the same inline receiver shape with a factory callee in
+//! place of `new C` (#18389): a method called directly on a call of a factory
+//! of the owner's class (`match(1).with(...)`). That receiver is not rewritten
+//! for the witness, as a local bound to a factory call is not, so it relates
+//! but earns no exact boundary witness.
 
 use std::borrow::Cow;
 
@@ -108,4 +114,130 @@ fn inline_new_receiver_end(observed: &str, at: usize, constructors: &[String]) -
         .strip_prefix("?.")
         .or_else(|| trimmed.strip_prefix('.'))?;
     Some(observed.len() - member.len())
+}
+
+/// `true` when `masked` (a test body with literals and comments masked) calls
+/// `method_name` directly on a call of one of `callees`, the spellings of a
+/// factory of the owner's class the relation already resolved (#18389):
+/// `match(1).with(`, `match<number>(1).with(`, `shop.makeCart()?.apply(`, or
+/// a chain whose `.with(` sits on a later line. This is the inline `new
+/// C(...)` receiver with a factory callee in place of `new C`.
+///
+/// Fail-closed: a callee that is the tail of a longer identifier (`xmatch(`)
+/// or a member (`obj.match(`, `obj. match(`), a callee preceded by `new`, a
+/// callee extended into a longer name (`matchAll(`), unbalanced type
+/// arguments or arguments, a spaced member name and any member other than
+/// `method_name` called right after the factory call are no match.
+///
+/// `type_arguments` says whether the test file's language has type
+/// arguments at all. In a JavaScript test `makeCart < limit > (other).apply(`
+/// is two comparisons whose right operand calls `other.apply`, not a generic
+/// factory call, so a `<` after the callee is no match there.
+pub(super) fn contains_inline_factory_member_call(
+    masked: &str,
+    callees: &[String],
+    method_name: &str,
+    type_arguments: bool,
+) -> bool {
+    if method_name.is_empty() || !method_name.chars().all(is_javascript_identifier_char) {
+        return false;
+    }
+    callees.iter().any(|callee| {
+        !callee.is_empty()
+            && masked.match_indices(callee.as_str()).any(|(at, _)| {
+                inline_factory_receiver_end(masked, at, callee, type_arguments)
+                    .and_then(|end| masked[end..].strip_prefix(method_name))
+                    .is_some_and(|tail| tail.starts_with('('))
+            })
+    })
+}
+
+/// Longest type-argument list an inline factory call may carry; a longer one
+/// is read as no call.
+const MAX_TYPE_ARGUMENTS: usize = 1024;
+
+/// The byte offset just past the member dot of an inline `callee<T>(...)`
+/// receiver whose callee starts at `at` in `masked`, or `None` when the text
+/// there is not one. Without `type_arguments` (a JavaScript test) a `<` after
+/// the callee is a comparison, so the text is not one.
+fn inline_factory_receiver_end(
+    masked: &str,
+    at: usize,
+    callee: &str,
+    type_arguments: bool,
+) -> Option<usize> {
+    let before = &masked[..at];
+    if before
+        .chars()
+        .next_back()
+        .is_some_and(|ch| is_javascript_identifier_char(ch) || ch == '.' || ch == '#')
+    {
+        return None;
+    }
+    let before = before.trim_end();
+    if before.ends_with('.') {
+        return None;
+    }
+    if before.strip_suffix("new").is_some_and(|head| {
+        !head
+            .chars()
+            .next_back()
+            .is_some_and(is_javascript_identifier_char)
+    }) {
+        return None;
+    }
+    let after_callee = &masked[at + callee.len()..];
+    if after_callee
+        .chars()
+        .next()
+        .is_none_or(is_javascript_identifier_char)
+    {
+        return None;
+    }
+    let mut rest = after_callee.trim_start();
+    if let Some(type_argument_text) = rest.strip_prefix('<') {
+        if !type_arguments {
+            return None;
+        }
+        let close = type_arguments_close_offset(type_argument_text)?;
+        rest = type_argument_text[close + 1..].trim_start();
+    }
+    let arguments = rest.strip_prefix('(')?;
+    let close = balanced_close_offset(arguments)?;
+    let trimmed = arguments[close + 1..].trim_start();
+    let member = trimmed
+        .strip_prefix("?.")
+        .or_else(|| trimmed.strip_prefix('.'))?;
+    Some(masked.len() - member.len())
+}
+
+/// The offset of the `>` that closes a type-argument list whose `<` was just
+/// consumed, counting nested `<`/`>` (an arrow's `=>` is not a close) and
+/// requiring every bracket opened inside to close inside. `None` when the list
+/// does not close within [`MAX_TYPE_ARGUMENTS`] bytes or a bracket is
+/// unbalanced.
+fn type_arguments_close_offset(text: &str) -> Option<usize> {
+    let mut angles = 1usize;
+    let mut brackets = 0usize;
+    let mut previous = '<';
+    for (offset, ch) in text.char_indices() {
+        if offset > MAX_TYPE_ARGUMENTS {
+            return None;
+        }
+        match ch {
+            '<' => angles += 1,
+            '>' if previous != '=' => {
+                angles -= 1;
+                if angles == 0 {
+                    return (brackets == 0).then_some(offset);
+                }
+            }
+            '(' | '[' | '{' => brackets += 1,
+            ')' | ']' | '}' => brackets = brackets.checked_sub(1)?,
+            ';' if brackets == 0 => return None,
+            _ => {}
+        }
+        previous = ch;
+    }
+    None
 }

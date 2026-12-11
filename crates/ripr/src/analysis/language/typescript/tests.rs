@@ -23260,6 +23260,7 @@ mod lookup_table_tests;
 mod loop_count_tests;
 mod loop_declared_tests;
 mod match_object_tests;
+mod method_result_side_channel_tests;
 mod mocha_hook_owner_tests;
 mod mock_call_count_tests;
 mod mock_form_tests;

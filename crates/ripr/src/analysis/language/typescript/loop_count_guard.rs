@@ -365,6 +365,57 @@ enum Receivers<'a> {
     Members(&'a [String], &'a str),
 }
 
+/// The callee of a receiver that is one plain call (`match(1)`,
+/// `shop.makeCart<T>()`), for the inline factory receivers
+/// `owner_method_receiver_names` lists as `callee()` (#18389). A call
+/// preceded by `new` or reached through a member (`obj. make()`) is `None`.
+fn inline_called_factory(receiver: &str) -> Option<&str> {
+    let args_end = receiver.trim_end().strip_suffix(')')?;
+    let mut depth = 1usize;
+    let open = args_end.char_indices().rev().find_map(|(i, ch)| match ch {
+        ')' => {
+            depth += 1;
+            None
+        }
+        '(' => {
+            depth -= 1;
+            (depth == 0).then_some(i)
+        }
+        _ => None,
+    })?;
+    let mut head = args_end[..open].trim_end();
+    if head.ends_with('>') && !head.ends_with("=>") {
+        let mut depth = 0usize;
+        let lt = head.char_indices().rev().find_map(|(i, ch)| match ch {
+            // The `>` of an arrow type inside the type arguments
+            // (`<() => void>`) closes nothing.
+            '>' if head[..i].ends_with('=') => None,
+            '>' => {
+                depth += 1;
+                None
+            }
+            '<' => {
+                depth = depth.saturating_sub(1);
+                (depth == 0).then_some(i)
+            }
+            _ => None,
+        })?;
+        head = head[..lt].trim_end();
+    }
+    let start = head
+        .char_indices()
+        .rev()
+        .find(|(_, c)| !is_word(*c) && *c != '.')
+        .map_or(0, |(i, c)| i + c.len_utf8());
+    let callee = &head[start..];
+    let before = head[..start].trim_end();
+    let constructed = before
+        .strip_suffix("new")
+        .is_some_and(|rest| !rest.chars().next_back().is_some_and(is_word));
+    (!callee.is_empty() && !callee.starts_with('.') && !before.ends_with('.') && !constructed)
+        .then_some(callee)
+}
+
 /// The class of an inline receiver whose expression ends the text: `new Cls(…)`
 /// or `(new Cls(…))`. A `new` nested in the constructor arguments, or a call
 /// that merely receives a constructed value (`wrap(new Cls())`), is not it.
@@ -405,6 +456,9 @@ fn inline_class_within(receiver: &str, groups_left: usize) -> Option<&str> {
     if head.ends_with('>') {
         let mut depth = 0usize;
         let lt = head.char_indices().rev().find_map(|(i, ch)| match ch {
+            // The `>` of an arrow type inside the type arguments
+            // (`<() => void>`) closes nothing.
+            '>' if head[..i].ends_with('=') => None,
             '>' => {
                 depth += 1;
                 None
@@ -1124,8 +1178,11 @@ fn mentions_owner(statement: &str, name: &str, receivers: Receivers<'_>, skip_ke
                     Receivers::Namespaces(names) | Receivers::Members(names, _) => {
                         names.contains(&chain)
                             || (chain.is_empty()
-                                && inline_constructed_class(receiver)
-                                    .is_some_and(|class| names.contains(&format!("new {class}"))))
+                                && (inline_constructed_class(receiver)
+                                    .is_some_and(|class| names.contains(&format!("new {class}")))
+                                    || inline_called_factory(receiver).is_some_and(|callee| {
+                                        names.contains(&format!("{callee}()"))
+                                    })))
                     }
                 }
             }

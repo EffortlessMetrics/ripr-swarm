@@ -107,6 +107,7 @@ fn an_inline_receiver_names_the_class_it_ends_with() {
         ("(new Svc(new Map()))", Some("Svc")),
         ("await (new Svc())", Some("Svc")),
         ("new Svc<Map<string, number>>(1)", Some("Svc")),
+        ("new Svc<() => void>(1)", Some("Svc")),
         ("(new Svc() as any)", Some("Svc")),
         ("(new Svc())!", Some("Svc")),
         ("wrap(new Svc())", None),
@@ -373,6 +374,49 @@ fn a_method_owner_is_called_bare_only_through_a_name_bound_to_it() {
         "const go = (f) => svc.retry(f);\ngo(fn);",
         &["retry"],
         members,
+        "fn"
+    ));
+}
+
+/// #18389: a method called straight on a factory call the relation resolved
+/// (listed as `makeSvc()`) runs the owner, as a factory-built local does; a
+/// member, longer or constructed callee does not.
+#[test]
+fn a_method_called_on_an_inline_factory_call_runs_the_owner() {
+    let names = ["makeSvc()".to_string(), "shop.makeSvc()".to_string()];
+    let members = Receivers::Members(&names, "retry");
+    for call in [
+        "makeSvc().retry(fn, 2);",
+        "makeSvc<number>(1)\n  .retry(fn, 2);",
+        "makeSvc<() => void>(1).retry(fn, 2);",
+        "makeSvc()?.retry(fn, 2);",
+        "makeSvc<Map<string, () => number>>(1).retry(fn, 2);",
+        "expect(makeSvc(opts).retry(fn, 2));",
+        "shop.makeSvc().retry(fn, 2);",
+    ] {
+        assert!(
+            hands_mock_to_owner(call, &["retry"], members, "fn"),
+            "{call}"
+        );
+    }
+    for call in [
+        "xmakeSvc().retry(fn, 2);",
+        "obj.makeSvc().retry(fn, 2);",
+        "obj. makeSvc().retry(fn, 2);",
+        "new makeSvc().retry(fn, 2);",
+        "makeSvc().other().retry(fn, 2);",
+    ] {
+        assert!(
+            !hands_mock_to_owner(call, &["retry"], members, "fn"),
+            "{call}"
+        );
+    }
+    // Control: without the `callee()` entry the inline call names no receiver.
+    let bound_only = ["svc".to_string()];
+    assert!(!hands_mock_to_owner(
+        "makeSvc().retry(fn, 2);",
+        &["retry"],
+        Receivers::Members(&bound_only, "retry"),
         "fn"
     ));
 }
