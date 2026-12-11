@@ -44,7 +44,12 @@
 //!   `Production` helper whose body has only `assert!`, `.contains()`,
 //!   or other non-`assert_eq!` oracles is not credited, so a
 //!   `tests/*.rs` helper cannot rewrite a named public-API limitation
-//!   witness or a harness `.contains()` oracle. A `Production`
+//!   witness or a harness `.contains()` oracle. The one exception is
+//!   reach-only credit (#19010, [`reach_only_credit`]): the receiver-method
+//!   calls (`req.matches(v)`) on the line of a plain `assert!` /
+//!   `assert_ne!` / `debug_assert!` are lent together with that assertion
+//!   capped to a weak relational check; the helper's free calls and every
+//!   other oracle stay refused. A `Production`
 //!   function in a production file, including a `src/tests/` module
 //!   directory (#6979), a nested `tests/support/` file Cargo does not
 //!   run, or a helper in `benches/` or `examples/` (including
@@ -405,7 +410,22 @@ pub(super) fn credit_same_file_assertion_helpers(index: &mut RustIndex) {
                     .filter(|assertion| starts_after(helper, assertion, first_callback_end))
                     .collect::<Vec<_>>()
             };
+            // #19010: a `Production` helper whose assertions are not
+            // `assert_eq!` lends nothing above; reach-only credit is the
+            // narrow exception, decided before the assertions are consumed.
+            let reach_only = (callback_names.is_empty()
+                && forward_target.is_none()
+                && !assertions.iter().any(is_assert_eq_oracle))
+            .then(|| reach_only_credit(helper, &assertions))
+            .flatten();
             let mut assertions = role_admitted_assertions(helper, assertions);
+            let mut reach_only_calls: Option<Vec<super::CallFact>> = None;
+            if assertions.is_empty()
+                && let Some((capped, receiver_calls)) = reach_only
+            {
+                assertions = capped;
+                reach_only_calls = Some(receiver_calls);
+            }
             if let Some(callee) = unestablished_callee {
                 // #9981: the helper asserts after forwarding the closure, but
                 // whether the receiving call runs it is not established. No
@@ -453,7 +473,11 @@ pub(super) fn credit_same_file_assertion_helpers(index: &mut RustIndex) {
             // helper's lines, outside the test's span, so an exact fact
             // already present can only be this credit.
             let credited = credited.get_or_insert_with(|| test.clone());
-            for call in helper.calls.iter().cloned().chain(target_calls) {
+            let lent_calls: Vec<super::CallFact> = match reach_only_calls {
+                Some(receiver_calls) => receiver_calls,
+                None => helper.calls.iter().cloned().collect(),
+            };
+            for call in lent_calls.into_iter().chain(target_calls) {
                 // The callback parameter's own call names no function.
                 if callback_names.contains(&call.name) {
                     continue;
@@ -718,6 +742,131 @@ fn role_admitted_assertions(
         }
         _ => assertions,
     }
+}
+
+/// #19010: the reach-only credit of a `Production` integration-target helper
+/// whose assertions are plain `assert!` forms, the idiom
+/// `fn assert_match(req: &Req, v: u32) { assert!(req.matches(v)) }`.
+///
+/// Copying such an assertion whole stays refused ([`role_admitted_assertions`]):
+/// a free-function owner call inside it would rewrite a named public-API
+/// limitation witness. What a method-receiver call carries is different: the
+/// relation stage types the receiver from the helper's own body, so the call
+/// can relate the test only by entity identity, and the assertion line is the
+/// only oracle that observes it. The credit is therefore:
+///
+/// - only the receiver-method calls (`recv.name(..)`, the name never a free
+///   or path call on that line) that sit on the line of a plain `assert!`,
+///   `assert_ne!` or `debug_assert!` of the helper, never the helper's other
+///   calls (`assert!(gate(x))` lends nothing);
+/// - those assertions, with any exact kind and strength capped to a weak
+///   relational check, so a lent assertion never ranks above what the same
+///   `assert!` reads as written in the test body (never `exposed` alone).
+///
+/// `None` when the helper is not an integration-target `Production` item, or
+/// holds no such receiver call, so every earlier refusal is unchanged.
+fn reach_only_credit(
+    helper: &FunctionFact,
+    assertions: &[OracleFact],
+) -> Option<(Vec<OracleFact>, Vec<super::CallFact>)> {
+    use crate::domain::{OracleKind, OracleStrength};
+    if helper.source_role != FunctionSourceRole::Production {
+        return None;
+    }
+    let plain: Vec<&OracleFact> = assertions
+        .iter()
+        .filter(|assertion| is_plain_assert_oracle(assertion))
+        .collect();
+    let calls: Vec<super::CallFact> = helper
+        .calls
+        .iter()
+        .filter(|call| {
+            only_receiver_call_mentions(&call.text, &call.name)
+                && plain.iter().any(|assertion| {
+                    let last = assertion.line + assertion.text.lines().count().saturating_sub(1);
+                    (assertion.line..=last).contains(&call.line)
+                })
+        })
+        .cloned()
+        .collect();
+    if calls.is_empty() {
+        return None;
+    }
+    let capped = plain
+        .into_iter()
+        .map(|assertion| {
+            let mut capped = assertion.clone();
+            if matches!(
+                capped.kind,
+                OracleKind::ExactValue
+                    | OracleKind::ExactErrorVariant
+                    | OracleKind::WholeObjectEquality
+                    | OracleKind::Snapshot
+            ) {
+                capped.kind = OracleKind::RelationalCheck;
+            }
+            if matches!(
+                capped.strength,
+                OracleStrength::Strong | OracleStrength::Medium
+            ) {
+                capped.strength = OracleStrength::Weak;
+            }
+            capped
+        })
+        .collect();
+    Some((capped, calls))
+}
+
+/// Whether every whole-word mention of `name` on `line` is a method call on
+/// a plain identifier, `ident.name(` (at least one exists). A free call, path
+/// call or bare mention anywhere on the line refuses, and so does a receiver
+/// that is a field path (`a.b.name(`), a call result (`make().name(`) or an
+/// index: the relation stage types only an identifier receiver.
+fn only_receiver_call_mentions(line: &str, name: &str) -> bool {
+    let masked = crate::analysis::language::mask_rust_comments_and_strings(line);
+    let is_word = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
+    let mut mentions = 0usize;
+    for (at, _) in masked.match_indices(name) {
+        let before = &masked[..at];
+        let after = &masked[at + name.len()..];
+        if before.chars().next_back().is_some_and(is_word)
+            || after.chars().next().is_some_and(is_word)
+        {
+            continue;
+        }
+        mentions += 1;
+        let Some(receiver_end) = before
+            .trim_end()
+            .strip_suffix('.')
+            .filter(|rest| !rest.ends_with('.'))
+        else {
+            return false;
+        };
+        let receiver_len = receiver_end
+            .chars()
+            .rev()
+            .take_while(|ch| is_word(*ch))
+            .map(char::len_utf8)
+            .sum::<usize>();
+        let receiver = &receiver_end[receiver_end.len() - receiver_len..];
+        let head = &receiver_end[..receiver_end.len() - receiver_len];
+        if receiver.is_empty()
+            || receiver.starts_with(|ch: char| ch.is_ascii_digit())
+            || head.trim_end().ends_with(['.', ':'])
+            || !after.trim_start().starts_with('(')
+        {
+            return false;
+        }
+    }
+    mentions > 0
+}
+
+/// A parser-backed `assert!`, `assert_ne!` or `debug_assert!` macro oracle.
+fn is_plain_assert_oracle(oracle: &OracleFact) -> bool {
+    let text = oracle.text.trim_start();
+    ["assert!", "assert_ne!", "debug_assert!"]
+        .iter()
+        .any(|name| text.starts_with(name))
 }
 
 /// What the same-file receiver of a forwarded closure does with it (#9981).

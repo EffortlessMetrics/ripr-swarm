@@ -2781,9 +2781,24 @@ fn forwarder_method_that_drops_or_transforms_the_result_is_not_credited() -> Res
 }
 
 #[test]
-fn forwarder_method_name_shared_with_another_type_is_not_related() -> Result<(), String> {
+fn forwarder_method_name_shared_with_another_type_relates_only_a_typed_receiver()
+-> Result<(), String> {
+    // #19010: the receiver is declared as `Pool`, so `Fin::grow` is not a rival.
+    // The class may be weakly_exposed but never `exposed` for a shared name.
     let other = "pub struct Fin;\nimpl Fin {\n    pub fn grow(&mut self, wanted: usize) -> Result<bool, Overflow> {\n        Ok(wanted > 1)\n    }\n}";
     let finding = forwarder_finding(other, FORWARDING_METHOD, GROW_TESTS)?;
+    assert_eq!(
+        relation_of(&finding, "grow_pins_the_boundary"),
+        Some("helper_owner_call"),
+        "{finding}"
+    );
+    assert_ne!(finding["classification"], "exposed", "{finding}");
+    // An unresolved receiver keeps the shared name a refusal.
+    let unresolved = forwarder_source(other, FORWARDING_METHOD, GROW_TESTS).replace(
+        "let mut pool = Pool { spilled: false };",
+        "let mut pool = build_pool();",
+    );
+    let finding = predicate_finding(&unresolved, FORWARDER_DIFF)?;
     assert_ne!(
         relation_of(&finding, "grow_pins_the_boundary"),
         Some("helper_owner_call"),

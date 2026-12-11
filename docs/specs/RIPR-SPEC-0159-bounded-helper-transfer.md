@@ -7,6 +7,7 @@ Issue: #3296 (parent #3215; builds on #3294 / RIPR-SPEC-0157 and
 #7080. Raw-identifier receiver/path not an entry: #7270. Reach and
 stop presentation of that rewrite: #7272. Qualified
 sibling of the uniqueness-stop hop is not an entry: #7268.
+Helper-borne method entry and shared method names: #19010.
 
 ## Problem
 
@@ -121,7 +122,10 @@ can only hint that a caller "may lead here" without changing anything.
   same-named sibling-module type never stands for the forwarder's own. A receiver of std or external type
   (`vec.len()`, `HashSet::insert`, `String::is_empty`, an iterator's `next`),
   a parameter or a rebound name is not established and never relates the test.
-  The entry being the one workspace function of its name and the identity of
+  The entry being the one workspace function of its name (or, for a name
+  other types' inherent methods share, the one inherent method of its name
+  for its impl type, see "Helper-borne method entry and shared method names"
+  below) and the identity of
   each hop come from chain construction, and the in-package condition from
   `find_related_tests`, not from this rule: a test in another package is
   refused end to end, though no single guard of that is mutation-pinned. It relates the test only:
@@ -617,6 +621,80 @@ helpers, let-bound or transformed projections, aliases, custom impls, generated
 code, test-helper wrappers, or general interprocedural evaluation. It does not
 change punctuation extraction. Existing direct-field observation remains valid.
 
+## Helper-borne method entry and shared method names (#19010)
+
+A changed private function that integration tests reach only through a
+same-file assertion helper's receiver call, `fn assert_match(req: &Req, v:
+u32) { assert!(req.matches(v), "no {}", v) }`, then the public method
+`Req::matches` and private free functions below it, read `no_static_path`
+with the `rust_integration_public_api_path_unresolved` limitation. Three
+independent causes are closed, all reach-only and all fail-closed. The
+relation is the one the same call written in the test body gets; nothing
+becomes `exposed` or `weakly_exposed` from this change alone.
+
+1. **Reach-only helper credit** (`facts/test_helpers.rs`,
+   `reach_only_credit`). An integration-target `Production` helper whose
+   assertions are plain `assert!`, `assert_ne!` or `debug_assert!` lent
+   nothing, because only `assert_eq!` is copied from such a helper
+   (RIPR-SPEC-0114 and RIPR-SPEC-0155 keep the named limitation witness and
+   the harness `.contains()` oracle from being rewritten). Now the
+   receiver-method calls on the line of such an assertion (`ident.name(..)`
+   with a plain-identifier receiver, every mention of the name on the line a
+   method call) are lent to the calling test with the helper's own line,
+   together with those assertions with any exact kind and strength capped to
+   a weak relational check, so a lent assertion is never above what the same
+   `assert!` reads as in the test body. The helper's free calls, path calls,
+   call-result and field-path receivers, calls outside an assertion and every
+   other oracle stay refused; every earlier refusal (other file, `cfg`,
+   `async`, a closure in the helper, a non-unique or shadowed or
+   path-called helper, a `use` or `cfg` in the test) is unchanged because the
+   credit sits behind the same admission gate. A `CfgTestModule` helper and an
+   `assert_eq!` helper are unchanged.
+2. **Receiver typed in the helper body**
+   (`helper_transfer/helper_borne.rs`, `owner_pin::helper_receiver_named_type`).
+   A method-entry call whose line lies outside the test's span is typed from
+   the one same-file free, non-generic helper that holds the line and that the
+   test calls by name, never from the test body (a test `let req = Req {..}`
+   cannot type a helper parameter named `req`). The receiver is a `let` the
+   helper binds to the type's constructor as in a test body, or a parameter
+   declared exactly `T`, `&T` or `&mut T` where `T` resolves, through the same
+   import, alias, shadow and one-workspace-type checks, to the entry method's
+   impl type. A generic, `impl Trait` or `dyn` parameter, a type imported
+   from another crate, an unresolved type and a rebound name decline. The
+   #8999 route reads the helper the same way (`helper_borne_method_entry`:
+   the helper's parameters take part in the plain-receiver reading, the
+   data-type import binding and the shadow check). The helper adds no hop:
+   the call is the test's own, so the chain stays inside `MAX_HELPER_HOPS`.
+3. **Unique for the resolved impl type** (`helper_transfer.rs`,
+   `inherent_method_unique_for_type_name`). A method name another type's
+   inherent method shares is no longer a uniqueness stop for an inherent
+   method entry when exactly one function of that name is an inherent method
+   of the entry's impl type, every other function of the name is an inherent
+   method of a different type, and the workspace declares one type of that
+   name. The climb above such a method (`resolve_chain`, `method_hop`) binds
+   only a caller whose receiver parameter is declared exactly that type; the
+   free-call, qualified and `self.` routes, which read the callee by name,
+   are not used. A free function or trait method of the name, a second
+   inherent method of the same type, a type name two modules declare and an
+   undeclared receiver keep the uniqueness stop. In the test-side entry
+   routes the receiver must be typed as the entry's type before the shared
+   name is accepted (`method_entry_call_is_shadowed`). When a callee has
+   several callers, a caller whose chain enters through such a method counts
+   as reached only by a test call whose receiver is typed as that method's own
+   type (`tests_call_any`), so two callers entered through two types'
+   `matches` are told apart by the receiver; a test that enters both stays
+   ambiguous and declines.
+
+Known limits (recorded under #18352, not widened here): the import guards read
+what the existing receiver readers read; a multi-line `use` or a glob import
+of a foreign crate's same-named type is as weak as it is for a receiver
+written in the test body. A chain prefix with a module-qualified hop still
+uses only the strict #8999 route below, and a type name that two files
+declare (a test-only `struct VersionReq` beside the library's, with a
+`cfg`-selected import) is refused as ambiguous, so a crate with those
+features keeps `no_static_path` and the 0118 limitation (the pinned `semver`
+external case is such a crate).
+
 ## A public inherent method entry and a module-qualified hop (#8999)
 
 A changed private helper (`matches_caret`) that integration tests reach only
@@ -642,7 +720,8 @@ close that gap, both reach-only and both fail-closed:
   receiver the established receiver rules bind to the impl's self type (a
   struct literal or a `let` annotated with the type). Constructor calls and
   `Type::method(..)` paths remain unbound on this route. The
-  method's name must be defined exactly once in the index, every hop from the
+  method's name must be defined exactly once in the index (or be the one
+  inherent method of that name for its impl type, #19010), every hop from the
   helper up through that method must be an identity-bound non-macro call (a macro-argument hop
   carries reach only), the test must be in the owner's package, and the test
   must not rebind the type (a same-named type in its module scope or an

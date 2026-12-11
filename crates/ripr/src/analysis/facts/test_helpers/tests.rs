@@ -333,6 +333,254 @@ fn integration_target_assert_macro_helper_is_not_credited() -> Result<(), Box<dy
     Ok(())
 }
 
+const REQ: &str = "pub struct Req { pub v: u32 }\nimpl Req {\n    pub fn matches(&self, x: u32) -> bool { x > self.v }\n}\npub fn gate(x: u32) -> bool { x > 10 }\n";
+
+/// A `tests/gate.rs` with one `Production` helper `check` and a test `boundary`
+/// that calls it.
+fn integration_with_helper(helper: &str, test: &str) -> Result<RustIndex, Box<dyn Error>> {
+    index_for_files(&[
+        ("src/lib.rs", REQ),
+        (
+            "tests/gate.rs",
+            &format!("{helper}\n#[test]\nfn boundary() {{\n{test}}}\n"),
+        ),
+    ])
+}
+
+#[test]
+fn integration_target_plain_assert_helper_lends_only_its_receiver_call_and_a_capped_assertion()
+-> Result<(), Box<dyn Error>> {
+    // #19010: `assert!(req.matches(v))` is not copied whole, but the
+    // receiver-method call on its line and the assertion, capped weak, are.
+    let index = integration_with_helper(
+        "fn check(req: &Req, v: u32) {\n    assert!(req.matches(gate(v)));\n    let other = gate(v);\n    let _ = other;\n}\n",
+        "    check(&Req { v: 1 }, 2);\n",
+    )?;
+    let test = test_named(&index, "boundary")?;
+    assert!(calls(test).contains(&"matches"), "{:?}", calls(test));
+    assert!(
+        !calls(test).contains(&"gate"),
+        "the helper's free calls stay refused: {:?}",
+        calls(test)
+    );
+    assert_eq!(
+        assertion_texts(test),
+        vec!["assert!(req.matches(gate(v)));"]
+    );
+    let lent = &test.assertions[0];
+    assert_eq!(lent.line, 2, "the helper's own line");
+    assert!(
+        !matches!(
+            lent.strength,
+            crate::domain::OracleStrength::Strong | crate::domain::OracleStrength::Medium
+        ),
+        "{lent:?}"
+    );
+    // The lent call keeps the helper's own line, outside the test's span.
+    let call = test
+        .calls
+        .iter()
+        .find(|call| call.name == "matches")
+        .ok_or("premise: the receiver call is lent")?;
+    assert_eq!(call.line, 2);
+    assert!(call.line < test.start_line);
+    Ok(())
+}
+
+#[test]
+fn integration_target_plain_assert_helper_caps_an_exact_looking_assertion()
+-> Result<(), Box<dyn Error>> {
+    use crate::domain::{OracleKind, OracleStrength};
+    let index = integration_with_helper(
+        "fn check(req: &Req, v: u32) {\n    assert!(req.matches(v) == true);\n}\n",
+        "    check(&Req { v: 1 }, 2);\n",
+    )?;
+    let test = test_named(&index, "boundary")?;
+    assert_eq!(
+        assertion_texts(test),
+        vec!["assert!(req.matches(v) == true);"]
+    );
+    let lent = &test.assertions[0];
+    assert!(
+        !matches!(
+            lent.kind,
+            OracleKind::ExactValue
+                | OracleKind::ExactErrorVariant
+                | OracleKind::WholeObjectEquality
+                | OracleKind::Snapshot
+        ) && !matches!(
+            lent.strength,
+            OracleStrength::Strong | OracleStrength::Medium
+        ),
+        "a lent plain assertion is never an exact or strong oracle: {lent:?}"
+    );
+    // Reference: the same text in a test body keeps whatever strength it has;
+    // the lent one is never above it.
+    let in_body = index_for_files(&[
+        ("src/lib.rs", REQ),
+        (
+            "tests/gate.rs",
+            "#[test]\nfn boundary() {\n    let req = Req { v: 1 };\n    assert!(req.matches(2) == true);\n}\n",
+        ),
+    ])?;
+    let written = &test_named(&in_body, "boundary")?.assertions[0];
+    let rank = |strength: &OracleStrength| match strength {
+        OracleStrength::Strong => 3,
+        OracleStrength::Medium => 2,
+        OracleStrength::Weak => 1,
+        _ => 0,
+    };
+    assert!(
+        rank(&lent.strength) <= rank(&written.strength),
+        "{lent:?} vs {written:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn integration_target_plain_assert_helper_refuses_every_non_receiver_shape()
+-> Result<(), Box<dyn Error>> {
+    for (shape, helper, test) in [
+        (
+            "free call in the assertion",
+            "fn check(v: u32) {\n    assert!(gate(v));\n}\n",
+            "    check(2);\n",
+        ),
+        (
+            "path call in the assertion",
+            "fn check(v: u32) {\n    assert!(Req::matches(&Req { v: 1 }, v));\n}\n",
+            "    check(2);\n",
+        ),
+        (
+            "call-result receiver",
+            "fn check(v: u32) {\n    assert!(make().matches(v));\n}\nfn make() -> Req {\n    Req { v: 1 }\n}\n",
+            "    check(2);\n",
+        ),
+        (
+            "field-path receiver",
+            "fn check(w: &W, v: u32) {\n    assert!(w.req.matches(v));\n}\nstruct W { req: Req }\n",
+            "    check(&W { req: Req { v: 1 } }, 2);\n",
+        ),
+        (
+            "receiver call outside any assertion",
+            "fn check(req: &Req, v: u32) {\n    let got = req.matches(v);\n    let _ = got;\n}\n",
+            "    check(&Req { v: 1 }, 2);\n",
+        ),
+        (
+            "call named only in a string",
+            "fn check(req: &Req, v: u32) {\n    assert!(v > req.v, \"req.matches(v) fails\");\n}\n",
+            "    check(&Req { v: 1 }, 2);\n",
+        ),
+        (
+            "cfg-gated helper",
+            "#[cfg(any())]\nfn check(req: &Req, v: u32) {\n    assert!(req.matches(v));\n}\n",
+            "    check(&Req { v: 1 }, 2);\n",
+        ),
+        (
+            "async helper",
+            "async fn check(req: &Req, v: u32) {\n    assert!(req.matches(v));\n}\n",
+            "    let _ = check(&Req { v: 1 }, 2);\n",
+        ),
+        (
+            "closure in the helper",
+            "fn check(req: &Req, v: u32) {\n    let f = |x: u32| req.matches(x);\n    assert!(f(v));\n}\n",
+            "    check(&Req { v: 1 }, 2);\n",
+        ),
+        (
+            "path call to the helper",
+            "fn check(req: &Req, v: u32) {\n    assert!(req.matches(v));\n}\n",
+            "    other::check(&Req { v: 1 }, 2);\n",
+        ),
+        (
+            "helper name defined twice",
+            "fn check(req: &Req, v: u32) {\n    assert!(req.matches(v));\n}\nmod more {\n    pub fn check(_: u32) {}\n}\n",
+            "    check(&Req { v: 1 }, 2);\n",
+        ),
+        (
+            "helper name bound in the test",
+            "fn check(req: &Req, v: u32) {\n    assert!(req.matches(v));\n}\n",
+            "    let check = |_: &Req, _: u32| {};\n    check(&Req { v: 1 }, 2);\n",
+        ),
+        (
+            "use item in the test",
+            "fn check(req: &Req, v: u32) {\n    assert!(req.matches(v));\n}\n",
+            "    use std::cmp::max as _;\n    check(&Req { v: 1 }, 2);\n",
+        ),
+        (
+            "cfg attribute in the test",
+            "fn check(req: &Req, v: u32) {\n    assert!(req.matches(v));\n}\n",
+            "    #[cfg(any())]\n    check(&Req { v: 1 }, 2);\n",
+        ),
+    ] {
+        let index = integration_with_helper(helper, test)?;
+        let test = test_named(&index, "boundary")?;
+        assert!(
+            !calls(test).contains(&"matches"),
+            "{shape}: no receiver call is lent: {:?}",
+            calls(test)
+        );
+        assert!(
+            test.assertions.is_empty(),
+            "{shape}: no assertion is lent: {:?}",
+            assertion_texts(test)
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn integration_target_helper_in_another_file_lends_nothing() -> Result<(), Box<dyn Error>> {
+    let index = index_for_files(&[
+        ("src/lib.rs", REQ),
+        (
+            "tests/util/mod.rs",
+            "pub fn check(req: &Req, v: u32) {\n    assert!(req.matches(v));\n}\n",
+        ),
+        (
+            "tests/gate.rs",
+            "mod util;\nuse util::check;\n#[test]\nfn boundary() {\n    check(&Req { v: 1 }, 2);\n}\n",
+        ),
+    ])?;
+    let test = test_named(&index, "boundary")?;
+    assert!(!calls(test).contains(&"matches"), "{:?}", calls(test));
+    assert!(test.assertions.is_empty(), "{:?}", assertion_texts(test));
+    Ok(())
+}
+
+#[test]
+fn cfg_test_helper_with_a_plain_assert_keeps_lending_everything() -> Result<(), Box<dyn Error>> {
+    // The reach-only rule is the integration-target Production cell only: a
+    // `#[cfg(test)]` helper keeps lending all its calls and the assertion whole.
+    let index = index_for(&format!(
+        "{REQ}#[cfg(test)]\nmod tests {{\n    use super::*;\n\n    fn check(req: &Req, v: u32) {{\n        assert!(req.matches(gate(v)));\n    }}\n\n    #[test]\n    fn boundary() {{\n        check(&Req {{ v: 1 }}, 2);\n    }}\n}}\n"
+    ))?;
+    let test = test_named(&index, "boundary")?;
+    assert!(calls(test).contains(&"matches"), "{:?}", calls(test));
+    assert!(calls(test).contains(&"gate"), "{:?}", calls(test));
+    assert_eq!(
+        assertion_texts(test),
+        vec!["assert!(req.matches(gate(v)));"]
+    );
+    Ok(())
+}
+
+#[test]
+fn integration_target_assert_eq_helper_still_lends_every_call_uncapped()
+-> Result<(), Box<dyn Error>> {
+    let index = integration_with_helper(
+        "fn check(req: &Req, v: u32) {\n    assert_eq!(req.matches(gate(v)), true);\n}\n",
+        "    check(&Req { v: 1 }, 2);\n",
+    )?;
+    let test = test_named(&index, "boundary")?;
+    assert!(calls(test).contains(&"matches"), "{:?}", calls(test));
+    assert!(calls(test).contains(&"gate"), "{:?}", calls(test));
+    assert_eq!(
+        assertion_texts(test),
+        vec!["assert_eq!(req.matches(gate(v)), true);"]
+    );
+    Ok(())
+}
+
 #[test]
 fn integration_target_contains_helper_is_not_credited() -> Result<(), Box<dyn Error>> {
     // RIPR-SPEC-0155: a tests/*.rs harness helper's .contains() is not
