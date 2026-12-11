@@ -400,6 +400,7 @@ pub(crate) fn tracked_snapshot_files(root: &Path) -> Option<HashSet<String>> {
 /// repository selector, a stub `.git`, nothing tracked, the tool
 /// unavailable, a malformed record). `None` means "unknown", never "not
 /// ignored" or "ignored".
+#[cfg(feature = "lang-typescript")]
 pub(crate) fn ignored_untracked_paths(root: &Path) -> Option<IgnoredUntrackedPaths> {
     let status = git_bytes(
         root,
@@ -443,6 +444,7 @@ pub(crate) fn ignored_untracked_paths(root: &Path) -> Option<IgnoredUntrackedPat
 }
 
 /// The answer of [`ignored_untracked_paths`].
+#[cfg(feature = "lang-typescript")]
 #[derive(Debug, Default)]
 pub(crate) struct IgnoredUntrackedPaths {
     files: HashSet<String>,
@@ -450,6 +452,7 @@ pub(crate) struct IgnoredUntrackedPaths {
     tracked_within: HashSet<String>,
 }
 
+#[cfg(feature = "lang-typescript")]
 impl IgnoredUntrackedPaths {
     /// Whether the root-relative `/`-separated `path` is untracked and
     /// gitignored. A tracked file is never ignored, even inside an ignored
@@ -464,6 +467,7 @@ impl IgnoredUntrackedPaths {
     }
 }
 
+#[cfg(feature = "lang-typescript")]
 fn path_is_under(path: &str, directory: &str) -> bool {
     path.strip_prefix(directory)
         .is_some_and(|rest| rest.starts_with('/'))
