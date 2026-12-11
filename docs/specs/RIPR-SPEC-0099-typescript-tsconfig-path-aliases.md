@@ -538,10 +538,26 @@ result:    NO typescript_path_alias_unresolved limitation emitted
 - `crates/ripr/src/analysis/language/typescript/tsconfig/tests.rs::nested_config_template_climbing_to_a_sibling_directory_resolves`
 - `crates/ripr/tests/typescript_tsconfig_alias_default.rs::nested_config_template_with_parent_segment_relates_the_test`
 
+Amendment (#18080): a `#` subpath import resolves through the `imports`
+field of the importer's NEAREST `package.json`, as Node and `tsc`
+(`node16`/`nodenext`/`bundler`) do. An exact `#` key wins, else the
+single-`*` pattern key Node's `patternKeyCompare` ranks first (longest
+prefix, then longest key; the capture must be non-empty), the same order
+workspace `exports` keys now use; every string target under any condition
+is a candidate, a `null` under any condition leaves the key unresolved, a `.js`/`.mjs`/`.cjs` target also names its
+`.ts`/`.tsx`/`.mts`/`.cts` source, and the candidates must name exactly one
+indexed workspace source (build output mirrors to `src/` as for `exports`).
+A target that is not `./`-relative (another package), a `null` target, an
+ambiguous candidate set, and a nearer manifest without `imports` (Node
+never consults an outer one) leave the specifier unresolved. A `paths` key
+of the importer's governing config that claims the specifier keeps
+precedence. Tests: `crates/ripr/tests/typescript_subpath_imports.rs`.
+
 ## Implementation Mapping
 
 - `crates/ripr/src/analysis/language/typescript/tsconfig.rs` â€” `TsAliasMap`, `load_alias_map`, `parse_alias_map`, `GlobEntry`, `TsAliasMap::resolve`, `TsAliasMap::unique_file_for`
 - `crates/ripr/src/analysis/language/typescript/related_tests.rs` â€” `normalized_relative_import_module` (non-relative arm), all downstream callers threaded with `alias_map`
+- `crates/ripr/src/analysis/language/typescript/workspace_packages.rs` (`WorkspacePackages::resolve_subpath_import`, `package.json` `imports`) and the `#` subpath branch of `normalized_relative_import_module`
 - `crates/ripr/src/analysis/language/typescript/static_limit.rs` â€” `alias_gap_for_unresolved_import`
 - `crates/ripr/src/analysis/language/typescript/classifier.rs` â€” `classify_change` alias limitation collection; `#[allow(clippy::too_many_arguments)]`
 - `crates/ripr/src/analysis/language/typescript/mod.rs` â€” alias map construction in `analyze_diff`
