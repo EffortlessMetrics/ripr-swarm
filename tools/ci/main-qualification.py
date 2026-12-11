@@ -7,6 +7,9 @@ the current hosted two-shard/docs layouts; they are not another proof planner.
 """
 
 import argparse
+import base64
+import binascii
+from enum import Enum
 import hashlib
 import json
 import os
@@ -28,7 +31,11 @@ SHARDS = {f"{TESTS} / Rust tests shard {i} of 2" for i in (1, 2)}
 VERIFY = f"{TESTS} / Rust test shards verify"
 DOCS = "Ripr Docs Gate"
 CORE = {"Detect Docs-Only Surface", "Admit PR Candidate", "vscode surface"}
-FAILURE_STOPS = {"Stop the merge group after a hosted gate failure", "Stop the merge group after a hosted test failure"}
+PREFLIGHT = "Repo Policy Preflight"
+STOP_JOBS = {
+    "stop-group-after-gate-failure": "Stop the merge group after a hosted gate failure",
+    "stop-group-after-test-failure": "Stop the merge group after a hosted test failure",
+}
 LEGACY_ROUTE = "Route Ripr Rust Small"
 UNSELECTED = {f"Ripr Rust Small on {runner}" for runner in ("CX43", "CPX42", "CX53")}
 RESULT_STEPS = {
@@ -43,6 +50,14 @@ REUSABLES = {"rust-gates.yml", "rust-test-shards.yml", "vscode-e2e.yml"}
 
 class Unknown(ValueError):
     pass
+
+
+class ProducerLayout(Enum):
+    HOSTED = "hosted"
+    LEGACY = "legacy"
+    PREFLIGHT = "preflight"
+    HOSTED_STOPS = "hosted_stops"
+    PREFLIGHT_STOPS = "preflight_stops"
 
 
 def require(condition, reason):
@@ -176,7 +191,81 @@ def verify_check(check, job, run, sha):
             and check.get("conclusion") == job.get("conclusion"), "wrong_check_provenance")
 
 
-def judge(run, jobs, result):
+def classify_layout(source):
+    """Recognize only the repository's explicit block job map, not arbitrary YAML.
+
+    Unknown syntax stays unknown. Native results cannot select an older layout
+    by omitting a current prerequisite from the observed job inventory.
+    """
+    require(type(source) is str and "\t" not in source and "\r" not in source
+            and "\0" not in source, "unsupported_workflow_layout_source")
+    roots, jobs, current = set(), {}, None
+    in_jobs = False
+    for line in source.split("\n"):
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        if not line.startswith(" "):
+            match = re.fullmatch(r"([a-z][a-z_-]*):(.*)", line)
+            require(match is not None, "unsupported_workflow_root")
+            key, value = match.groups()
+            require(key in {"name", "run-name", "on", "permissions", "concurrency", "env", "jobs"}
+                    and key not in roots, "ambiguous_workflow_root")
+            roots.add(key)
+            in_jobs = key == "jobs"
+            if in_jobs:
+                require(not value.strip(), "unsupported_workflow_job_map")
+            continue
+        if not in_jobs:
+            continue
+        if line.startswith("  ") and not line.startswith("   "):
+            match = re.fullmatch(r"  ([a-z][a-z0-9-]*):", line)
+            require(match is not None and match[1] not in jobs, "ambiguous_workflow_job_map")
+            current = match[1]
+            jobs[current] = []
+        else:
+            require(current is not None and line.startswith("    ")
+                    and not line.startswith("    <<:"), "unsupported_workflow_job_map")
+            jobs[current].append(line)
+    hosted = {"detect-docs-only", "admission", "rust-github", "rust-github-tests",
+              "docs-gate", "vscode-select", "vscode-e2e", "result"}
+    stops = set(jobs) & STOP_JOBS.keys()
+    if stops:
+        require(stops == STOP_JOBS.keys() and all(
+            [line for line in jobs[key] if line.startswith("    name:")] == [f"    name: {display}"]
+            for key, display in STOP_JOBS.items()), "unsupported_stop_layout")
+    if set(jobs) == hosted | stops:
+        return ProducerLayout.HOSTED_STOPS if stops else ProducerLayout.HOSTED
+    if set(jobs) == hosted | {"route", "rust-cx43", "rust-cpx42", "rust-cx53"}:
+        return ProducerLayout.LEGACY
+    require(set(jobs) == hosted | stops | {"policy-preflight"}
+            and [line for line in jobs["policy-preflight"] if line.startswith("    name:")]
+            == [f"    name: {PREFLIGHT}"], "unsupported_workflow_layout")
+    return ProducerLayout.PREFLIGHT_STOPS if stops else ProducerLayout.PREFLIGHT
+
+
+def producer_layout(api, sha):
+    require(type(sha) is str and re.fullmatch(r"[0-9a-f]{40}", sha), "invalid_layout_subject")
+    suffix = f"contents/{WORKFLOW_PATH}?ref={sha}"
+    file = api.get(suffix)
+    require(type(file) is dict and file.get("type") == "file"
+            and file.get("path") == WORKFLOW_PATH and file.get("encoding") == "base64"
+            and file.get("url") == f"https://api.github.com/repos/{REPOSITORY}/{suffix}"
+            and type(file.get("size")) is int and 0 < file["size"] <= 256 * 1024
+            and type(file.get("content")) is str and len(file["content"]) <= 512 * 1024,
+            "unbound_workflow_layout_source")
+    try:
+        raw = base64.b64decode(file["content"].replace("\n", ""), validate=True)
+        require(len(raw) == file["size"] and file.get("sha") == hashlib.sha1(
+            f"blob {len(raw)}\0".encode() + raw).hexdigest(), "workflow_layout_blob_mismatch")
+        return classify_layout(raw.decode("utf-8"))
+    except (ValueError, binascii.Error, UnicodeDecodeError) as error:
+        if isinstance(error, Unknown):
+            raise
+        raise Unknown("invalid_workflow_layout_content") from error
+
+
+def judge(run, jobs, result, *, layout):
+    require(type(layout) is ProducerLayout, "missing_producer_layout")
     require(run.get("status") == "completed" and result.get("status") == "completed", "qualification_incomplete")
     if result.get("conclusion") in {"failure", "timed_out", "action_required", "startup_failure"}:
         require(run.get("conclusion") in {"failure", "timed_out", "action_required", "startup_failure"},
@@ -195,8 +284,8 @@ def judge(run, jobs, result):
     # #14200 removes inventory and private-host legs from new qualifications.
     # A complete historical hosted-fallback layout remains observable; missing
     # or mixed historical jobs cannot impersonate the current hosted layout.
-    legacy = set(jobs) & (UNSELECTED | {LEGACY_ROUTE})
-    require(not legacy or legacy == UNSELECTED | {LEGACY_ROUTE}, "partial_historical_execution_route")
+    legacy = UNSELECTED | {LEGACY_ROUTE} if layout is ProducerLayout.LEGACY else set()
+    require(set(jobs) & (UNSELECTED | {LEGACY_ROUTE}) == legacy, "partial_historical_execution_route")
     if legacy:
         require(jobs[LEGACY_ROUTE].get("conclusion") == "success"
                 and all(jobs[name].get("conclusion") == "skipped" for name in UNSELECTED),
@@ -209,11 +298,6 @@ def judge(run, jobs, result):
     else:
         required = {GATES, VERIFY, *SHARDS}
         skipped = {DOCS}
-    # The routed workflow added both failure stops together. Green runs from
-    # that generation include both skipped rows; earlier runs have neither.
-    if not FAILURE_STOPS.isdisjoint(jobs):
-        require(not legacy, "failure_stops_on_retired_execution_route")
-        skipped.update(FAILURE_STOPS)
     require(all(name in jobs and jobs[name].get("conclusion") == "success" for name in required)
             and all(name in jobs and jobs[name].get("conclusion") == "skipped" for name in skipped),
             "incomplete_or_unsupported_producer_layout")
@@ -222,7 +306,12 @@ def judge(run, jobs, result):
     extension_name = next(iter(extension))
     require(jobs[extension_name]["conclusion"] == ("skipped" if extension_name == "vscode extension e2e" else "success"),
             "incomplete_extension_producer")
-    require(set(jobs) == CORE | legacy | required | skipped | extension | {RESULT}, "unsupported_or_extra_job_layout")
+    preflight = {PREFLIGHT} if layout in (ProducerLayout.PREFLIGHT, ProducerLayout.PREFLIGHT_STOPS) else set()
+    require(not preflight or jobs.get(PREFLIGHT, {}).get("conclusion") == "success",
+            "missing_or_failed_policy_preflight")
+    stops = set(STOP_JOBS.values()) if layout in (ProducerLayout.HOSTED_STOPS, ProducerLayout.PREFLIGHT_STOPS) else set()
+    require(all(jobs.get(name, {}).get("conclusion") == "skipped" for name in stops), "missing_or_active_stop_job")
+    require(set(jobs) == CORE | stops | legacy | preflight | required | skipped | extension | {RESULT}, "unsupported_or_extra_job_layout")
     return "green", "exact_landed_native_qualification_observed"
 
 
@@ -309,7 +398,7 @@ def observe(repository, sha, api, freeze=None):
                            run_url=f"https://github.com/{REPOSITORY}/actions/runs/{run['id']}")
         jobs = job_inventory(api, run, sha)
         result = native_result(api, run, jobs, sha)
-        verdict, reason = judge(run, jobs, result)
+        verdict, reason = judge(run, jobs, result, layout=producer_layout(api, sha))
         digest = None
         if freeze is not None and verdict == "green":
             digest = hosted_stack(api, run, jobs, sha, freeze)

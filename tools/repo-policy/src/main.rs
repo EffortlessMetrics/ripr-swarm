@@ -27,6 +27,7 @@ fn main() {
                 )
             })
         }),
+        Some("queue-preflight") => Some(repo_policy::queue_preflight),
         Some("preflight") => Some(repo_policy::preflight),
         Some("verify-preflight") => Some(|| {
             repo_policy::verify_preflight(std::path::Path::new(
@@ -56,7 +57,7 @@ fn main() {
         (_, Some(command)) => repo_policy::enter_workspace_root()
             .and_then(|()| command())
             .map(|()| 0),
-        (_, None) => Err("usage: cargo policy check-workflows | check-agent-skills | check-executable-files | check-positioning-language | check-doc-roles | check-user-text --tree <path> | preflight | verify-preflight | docs-gate (--changed <path>... or --base <sha> --head <sha>) | qualification-scope capture|paths | python-wheel-applicability <event> <base-sha> <head-sha> | capture-coverage-failure | run-coverage".into()),
+        (_, None) => Err("usage: cargo policy check-workflows | check-agent-skills | check-executable-files | check-positioning-language | check-doc-roles | check-user-text --tree <path> | preflight | queue-preflight | verify-preflight | docs-gate (--changed <path>... or --base <sha> --head <sha>) | qualification-scope capture|paths | python-wheel-applicability <event> <base-sha> <head-sha> | capture-coverage-failure | run-coverage".into()),
     };
     let code = match result {
         Ok(code) => code,

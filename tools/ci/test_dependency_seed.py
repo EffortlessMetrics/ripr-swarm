@@ -1131,6 +1131,46 @@ class NativeFactsControls(SourceFixture):
         self.assertEqual(run["id"], NATIVE_FIXTURES.RUN)
         self.assertEqual(observed, anchor)
 
+    def test_seed_judges_the_producers_layout_not_the_consumers_generation(self):
+        api, _, archive, sha, anchor = self.native()
+        api.facts[NATIVE_FIXTURES.SOURCE] = NATIVE_FIXTURES.source_file(
+            NATIVE_FIXTURES.layout_source(preflight=False))
+        rows = api.facts[NATIVE_FIXTURES.JOBS]
+        rows["jobs"] = [row for row in rows["jobs"] if row["name"] != SEED.NATIVE.PREFLIGHT]
+        rows["total_count"] -= 1
+        self.assertEqual(SEED.landed_native(api, sha)[0]["id"], NATIVE_FIXTURES.RUN)
+        shutil.rmtree(self.target)
+        result = SEED.restore(self.root, KEY, api, self.root,
+                              lambda _artifact, destination: shutil.copyfile(archive, destination))
+        self.assertEqual(result["status"], "hit")
+        self.assertIn(NATIVE_FIXTURES.SOURCE, api.calls)
+        self.assertNotIn(NATIVE_FIXTURES.SOURCE.replace(sha, anchor), api.calls)
+        api.facts[NATIVE_FIXTURES.SOURCE] = NATIVE_FIXTURES.source_file(NATIVE_FIXTURES.layout_source())
+        with self.assertRaisesRegex(SEED.NATIVE.Unknown, "policy_preflight"):
+            SEED.landed_native(api, sha)
+
+    def test_seed_refuses_missing_current_preflight_and_late_unbound_source(self):
+        api, _, archive, sha, _ = self.native()
+        original = copy.deepcopy(api.facts)
+        for status in ("failure", "skipped", "cancelled", None):
+            api.facts = copy.deepcopy(original)
+            rows = api.facts[NATIVE_FIXTURES.JOBS]
+            if status is None:
+                rows["jobs"] = [row for row in rows["jobs"] if row["name"] != SEED.NATIVE.PREFLIGHT]
+                rows["total_count"] -= 1
+            else:
+                NATIVE_FIXTURES.job(api.facts, SEED.NATIVE.PREFLIGHT)["conclusion"] = status
+            with self.assertRaises(SEED.NATIVE.Unknown):
+                SEED.landed_native(api, sha)
+        api.facts = copy.deepcopy(original)
+        shutil.rmtree(self.target)
+        def download(_artifact, destination):
+            shutil.copyfile(archive, destination)
+            api.facts[NATIVE_FIXTURES.SOURCE]["sha"] = "0" * 40
+        with self.assertRaisesRegex(SEED.NATIVE.Unknown, "workflow_layout_blob_mismatch"):
+            SEED.restore(self.root, KEY, api, self.root, download)
+        self.assertFalse(self.target.exists())
+
     def test_green_attempt_two_artifact_cannot_suppress_a_new_seed(self):
         api, _, _, sha, _ = self.native()
         for run in NATIVE_FIXTURES.all_runs(api.facts):
@@ -1200,7 +1240,7 @@ class NativeFactsControls(SourceFixture):
                     value = value.replace(f"/{ident}", f"/{ident + 1000}")
             return value
         for path, value in translated(api.facts).items():
-            if path.startswith(("actions/runs", "commits/", "compare/")):
+            if path.startswith(("actions/runs", "commits/", "compare/", "contents/")):
                 api.facts[path] = value
         api.facts[f"commits?sha={anchor}&per_page=100&page=1"] = [
             {"sha": anchor}, {"sha": sha}, {"sha": second_sha}]
@@ -1368,6 +1408,52 @@ class NativeFactsControls(SourceFixture):
         api.facts[hint] = [{"sha": anchor}]
         with self.assertRaisesRegex(ValueError, "no_recent_landed_seed_hint"):
             SEED.eligible_artifact(api, KEY)
+
+    def test_post_download_recheck_receipt(self):
+        api, artifact, archive, sha, anchor = self.native()
+        original = copy.deepcopy(api.facts)
+        shutil.rmtree(self.target)
+        receipt = self.root / "restore.json"
+        argv = ["seed", "restore", "--root", str(self.root), "--receipt", str(receipt)]
+        for change in ("anchor", "identity", "both", "metadata", "stable"):
+            with self.subTest(change=change):
+                api.facts = copy.deepcopy(original)
+                after = "9" * 40 if change in ("anchor", "both") else anchor
+
+                def download(_artifact, destination, _deadline):
+                    shutil.copyfile(archive, destination)
+                    if after != anchor:
+                        api.facts[NATIVE_FIXTURES.MAIN]["object"]["sha"] = after
+                        api.facts[f"compare/{sha}...{after}?per_page=1"] = {
+                            "status": "ahead", "base_commit": {"sha": sha}, "merge_base_commit": {"sha": sha}}
+                    if change in ("identity", "both"):
+                        for run in NATIVE_FIXTURES.all_runs(api.facts):
+                            run["run_number"] += 1
+                    if change == "metadata":
+                        api.facts["actions/artifacts/901"] = {**artifact, "expired": True}
+
+                with mock.patch.dict(os.environ, {"RUNNER_TEMP": str(self.root)}), \
+                     mock.patch.object(sys, "argv", argv), \
+                     mock.patch.object(SEED, "compatibility", return_value=KEY), \
+                     mock.patch.object(SEED, "api_reader", return_value=api), \
+                     mock.patch.object(SEED, "download_artifact", side_effect=download), \
+                     contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(SEED.main(), 0)
+                observed = json.loads(receipt.read_bytes())
+                self.assertEqual(observed["status"], "hit" if change == "stable" else "miss")
+                self.assertEqual(self.target.exists(), change == "stable")
+                self.assertEqual(list(self.root.glob(".ripr-dep-stage-*")), [])
+                self.assertNotIn("rejected_artifact", observed)
+                if change in ("anchor", "identity", "both"):
+                    self.assertEqual(observed["reason"], "producer_superseded_after_download")
+                    self.assertEqual(observed["producer_recheck"], {
+                        "artifact_id": artifact["id"], "run_id": NATIVE_FIXTURES.RUN,
+                        "main_anchor_before": anchor, "main_anchor_after": after,
+                        "run_identity_matches": change == "anchor", "main_anchor_matches": change == "identity"})
+                else:
+                    self.assertNotIn("producer_recheck", observed)
+                    self.assertEqual(observed["reason"], "validated_landed_dependency_seed" if change == "stable"
+                                     else "artifact_changed_after_download")
 
     def test_validated_download_restores_only_dependencies_and_fences_late_change(self):
         api, _, archive, _, _ = self.native()

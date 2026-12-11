@@ -1605,7 +1605,7 @@ fn shard_contract_violations(shards: &str, routed: &str) -> Vec<String> {
     // without them.
     for required in [
         "      test-shards: 2\n",
-        "  rust-github-tests:\n    name: Ripr Rust Small tests on GitHub Hosted\n    needs: [admission, detect-docs-only]\n    if: >-\n      !cancelled() &&\n      needs.admission.result == 'success' &&\n      needs.admission.outputs.proof_phase == 'qualification' &&\n      needs.detect-docs-only.result == 'success' &&\n      needs.admission.outputs.docs_only != 'true'\n    uses: ./.github/workflows/rust-test-shards.yml\n",
+        "  rust-github-tests:\n    name: Ripr Rust Small tests on GitHub Hosted\n    needs: [admission, detect-docs-only, policy-preflight]\n    if: >-\n      !cancelled() &&\n      (github.event_name != 'merge_group' || needs.policy-preflight.result == 'success') &&\n      needs.admission.result == 'success' &&\n      needs.admission.outputs.proof_phase == 'qualification' &&\n      needs.detect-docs-only.result == 'success' &&\n      needs.admission.outputs.docs_only != 'true'\n    uses: ./.github/workflows/rust-test-shards.yml\n",
         "rust-github, rust-github-tests, docs-gate,",
         "GITHUB_TESTS_RESULT: ${{ needs.rust-github-tests.result }}",
         "elif [ \"$GITHUB_TESTS_RESULT\" != \"success\" ]; then status=fail",

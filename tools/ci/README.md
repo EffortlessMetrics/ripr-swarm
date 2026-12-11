@@ -57,6 +57,15 @@ local transport controls, not observed hosted downloads or queue qualification.
 
 ## Landed dependency seed
 
+The optional native observer binds its supported job layout to the exact
+producer G's routed workflow. The source response must match the requested
+path/ref and its Git blob digest. Current producers require a successful
+`Repo Policy Preflight`; complete older hosted and private-fallback layouts
+remain readable only with the corresponding older producer source. A missing
+current prerequisite cannot supply historical proof. Unknown source syntax or
+an unavailable read stays unknown, and the seed reader takes its normal cold
+fallback within the existing API deadline.
+
 `dependency-seed.py` (#7827) adds an opportunistic reader and a producer inside
 the already required hosted shard jobs. The hosted gate job also reads the same
 qualified dependency domain before its first target-producing Cargo build;
@@ -210,3 +219,30 @@ claim additionally needs a successful landed producing G and a distinct compatib
 full G that reports a validated restore and passes the unchanged required suite.
 Retain producer bytes/time, reader time, Cargo freshness and complete raw job
 minutes, including failed attempts, before claiming net savings.
+
+## Product-free queue preflight
+
+`cargo run --locked -p repo-policy -- queue-preflight` runs the canonical
+workflow, agent-skill, static-language, process-count and complete CLI-exit
+checks without the `ripr` or rust-analyzer dependency graph. Existing xtask
+front doors delegate to the same owners. The queue command creates no
+transferable receipt and cannot consume a two-check policy receipt as proof
+of the additional checks.
+
+For merge-group events, an inline predecessor runs that command, then the
+complete `cargo test --locked -p repo-policy --test workflow_contracts` target
+without a case filter, then strict
+`cargo clippy --locked -p repo-policy --all-targets --all-features -- -D warnings`.
+The early target catches runtime workflow assertions before product allocation;
+its complete later shard selection and JUnit coverage remain required.
+The hosted Rust gates, test shards, selected docs gate and selected extension
+e2e require its success. Result refuses missing, skipped, cancelled or failed
+preflight before any successful G shortcut. Ordinary H admission allocates no
+preflight or product work; full bootstrap H, manual and history-sync behavior
+is retained when this G-only predecessor is skipped.
+
+This adds an early failure boundary. Full file-policy/covered-by validation,
+full workspace Clippy and all required product tests still run in their
+existing owners. It does not make every local xtask command product-free or
+establish a faster green route. Native measurements must include the new job,
+the complete downstream portfolio and Result before attributing a cost change.

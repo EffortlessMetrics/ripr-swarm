@@ -1,6 +1,8 @@
 """Run the real read-only observer against complete native API fixtures."""
 
 import copy
+import base64
+import hashlib
 import importlib.util
 import io
 import json
@@ -29,9 +31,31 @@ JOBS = f"actions/runs/{RUN}/attempts/{ATTEMPT}/jobs?per_page=100&page=1"
 CHECKS = f"commits/{SHA}/check-runs?check_name=Ripr%20Rust%20Small%20Result&filter=all&per_page=100&page=1"
 RUN_PATH = f"actions/runs/{RUN}"
 MAIN = "git/ref/heads/main"
+SOURCE = f"contents/{OBSERVER.WORKFLOW_PATH}?ref={SHA}"
 
 
-def fixture(docs=False, extension=False, legacy=False, failure_stops=False):
+def source_file(source, sha=SHA):
+    raw = source.encode()
+    return dict(type="file", path=OBSERVER.WORKFLOW_PATH, encoding="base64", size=len(raw),
+                url=f"https://api.github.com/repos/{REPO}/contents/{OBSERVER.WORKFLOW_PATH}?ref={sha}",
+                content=base64.b64encode(raw).decode(),
+                sha=hashlib.sha1(f"blob {len(raw)}\0".encode() + raw).hexdigest())
+
+
+def layout_source(preflight=True, legacy=False, stops=False):
+    names = ["detect-docs-only", "admission", "rust-github", "rust-github-tests",
+             "docs-gate", "vscode-select", "vscode-e2e", "result"]
+    if legacy:
+        names += ["route", "rust-cx43", "rust-cpx42", "rust-cx53"]
+    elif preflight:
+        names += ["policy-preflight"]
+    if stops:
+        names.extend(OBSERVER.STOP_JOBS)
+    return "jobs:\n" + "".join(f"  {name}:\n    name: " + (
+        OBSERVER.PREFLIGHT if name == "policy-preflight" else OBSERVER.STOP_JOBS.get(name, name)) + "\n" for name in names)
+
+
+def fixture(docs=False, extension=False, legacy=False, preflight=True, stops=False):
     branch = f"gh-readonly-queue/main/pr-7-{OTHER}"
     run = dict(id=RUN, run_attempt=ATTEMPT, run_number=99, check_suite_id=456,
                workflow_id=279777287, path=".github/workflows/routed-rust.yml",
@@ -47,12 +71,13 @@ def fixture(docs=False, extension=False, legacy=False, failure_stops=False):
         "vscode surface": "success", RESULT: "success",
         "Ripr Docs Gate": "success" if docs else "skipped",
     }
-    if failure_stops:
-        outcomes.update({"Stop the merge group after a hosted gate failure": "skipped",
-                         "Stop the merge group after a hosted test failure": "skipped"})
     if legacy:
         outcomes.update({"Route Ripr Rust Small": "success", "Ripr Rust Small on CX43": "skipped",
                          "Ripr Rust Small on CPX42": "skipped", "Ripr Rust Small on CX53": "skipped"})
+    elif preflight:
+        outcomes[OBSERVER.PREFLIGHT] = "success"
+    if stops:
+        outcomes.update(dict.fromkeys(OBSERVER.STOP_JOBS.values(), "skipped"))
     outcomes["vscode extension e2e / vscode" if extension else "vscode extension e2e"] = "success" if extension else "skipped"
     if docs:
         outcomes.update({"Ripr Rust Small on GitHub Hosted": "skipped", PREFIX: "skipped"})
@@ -80,6 +105,7 @@ def fixture(docs=False, extension=False, legacy=False, failure_stops=False):
     check = dict(id=result["id"], name=RESULT, head_sha=SHA, status="completed", conclusion="success",
                  check_suite=dict(id=456), app=dict(id=15368, slug="github-actions"), details_url=result["html_url"])
     return {MAIN: dict(ref="refs/heads/main", object=dict(type="commit", sha=SHA)),
+            SOURCE: source_file(layout_source(preflight, legacy, stops)),
             RUNS: dict(total_count=1, workflow_runs=[run]), RUN_PATH: copy.deepcopy(run),
             JOBS: dict(total_count=len(jobs), jobs=jobs), CHECKS: dict(total_count=1, check_runs=[check])}
 
@@ -170,34 +196,7 @@ class MainQualificationTests(unittest.TestCase):
                     result = self.observe(api=api)
                     self.assertEqual("green", result["verdict"], result)
                     self.assertEqual((RUN, ATTEMPT, SHA), (result["run_id"], result["run_attempt"], result["sha"]))
-                    self.assertEqual([MAIN, RUNS, RUN_PATH, JOBS, CHECKS, RUN_PATH, RUNS, MAIN], api.calls)
-
-    def test_green_failure_stops_must_be_the_complete_skipped_pair(self):
-        for docs in (False, True):
-            facts = fixture(docs=docs, failure_stops=True)
-            self.assertEqual(self.observe(facts)["verdict"], "green")
-        for name in ("Stop the merge group after a hosted gate failure",
-                     "Stop the merge group after a hosted test failure"):
-            for conclusion in ("success", "failure", "cancelled"):
-                with self.subTest(name=name, conclusion=conclusion):
-                    facts = fixture(failure_stops=True)
-                    job(facts, name)["conclusion"] = conclusion
-                    self.unknown(facts)
-            facts = fixture(failure_stops=True)
-            jobs = facts[JOBS]
-            jobs["jobs"].remove(job(facts, name))
-            jobs["total_count"] -= 1
-            self.unknown(facts)
-
-    def test_skipped_stops_do_not_admit_other_roster_changes(self):
-        for replacement in ("Unexpected skipped job", "Stop the merge group after a hosted test failure"):
-            facts = fixture(failure_stops=True)
-            job(facts, "Stop the merge group after a hosted gate failure")["name"] = replacement
-            self.unknown(facts)
-        facts = fixture(failure_stops=True)
-        facts[JOBS]["jobs"].remove(job(facts, f"{PREFIX} / Rust tests shard 2 of 2"))
-        facts[JOBS]["total_count"] -= 1
-        self.unknown(facts)
+                    self.assertEqual([MAIN, RUNS, RUN_PATH, JOBS, CHECKS, SOURCE, RUN_PATH, RUNS, MAIN], api.calls)
 
     def test_complete_historical_layout_remains_observable(self):
         for docs in (False, True):
@@ -205,11 +204,96 @@ class MainQualificationTests(unittest.TestCase):
                 with self.subTest(docs=docs, extension=extension):
                     result = self.observe(fixture(docs, extension, legacy=True))
                     self.assertEqual("green", result["verdict"], result)
+                    result = self.observe(fixture(docs, extension, preflight=False))
+                    self.assertEqual("green", result["verdict"], result)
+
+    def test_current_source_requires_successful_preflight_in_every_complete_layout(self):
+        for docs in (False, True):
+            for extension in (False, True):
+                for status in (None, "failure", "skipped", "cancelled"):
+                    facts = fixture(docs, extension)
+                    if status is None:
+                        facts[JOBS]["jobs"] = [row for row in facts[JOBS]["jobs"]
+                                                if row["name"] != OBSERVER.PREFLIGHT]
+                        facts[JOBS]["total_count"] -= 1
+                    else:
+                        job(facts, OBSERVER.PREFLIGHT)["conclusion"] = status
+                    self.unknown(facts)
+        for legacy in (False, True):
+            facts = fixture(legacy=legacy, preflight=False)
+            facts[SOURCE] = source_file(layout_source())
+            self.unknown(facts)
+        facts = fixture()
+        facts[SOURCE] = source_file(layout_source(preflight=False))
+        self.unknown(facts)
+
+    def test_green_failure_stops_must_be_the_complete_skipped_pair(self):
+        for docs in (False, True):
+            facts = fixture(docs=docs, stops=True)
+            self.assertEqual(self.observe(facts)["verdict"], "green")
+        for name in ("Stop the merge group after a hosted gate failure",
+                     "Stop the merge group after a hosted test failure"):
+            for conclusion in ("success", "failure", "cancelled"):
+                with self.subTest(name=name, conclusion=conclusion):
+                    facts = fixture(stops=True)
+                    job(facts, name)["conclusion"] = conclusion
+                    self.unknown(facts)
+            facts = fixture(stops=True)
+            jobs = facts[JOBS]
+            jobs["jobs"].remove(job(facts, name))
+            jobs["total_count"] -= 1
+            self.unknown(facts)
+
+    def test_skipped_stops_do_not_admit_other_roster_changes(self):
+        for replacement in ("Unexpected skipped job", "Stop the merge group after a hosted test failure"):
+            facts = fixture(stops=True)
+            job(facts, "Stop the merge group after a hosted gate failure")["name"] = replacement
+            self.unknown(facts)
+        facts = fixture(stops=True)
+        facts[JOBS]["jobs"].remove(job(facts, f"{PREFIX} / Rust tests shard 2 of 2"))
+        facts[JOBS]["total_count"] -= 1
+        self.unknown(facts)
 
     def test_retired_private_route_cannot_coexist_with_hosted_failure_stops(self):
         for docs in (False, True):
             with self.subTest(docs=docs):
-                self.unknown(fixture(docs=docs, legacy=True, failure_stops=True))
+                self.unknown(fixture(docs=docs, legacy=True, stops=True))
+
+    def test_stop_layout_requires_both_skipped_stop_jobs_on_green(self):
+        for preflight in (False, True):
+            self.assertEqual("green", self.observe(fixture(preflight=preflight, stops=True))["verdict"])
+            for name in OBSERVER.STOP_JOBS.values():
+                for outcome in (None, "success", "failure", "cancelled"):
+                    facts = fixture(preflight=preflight, stops=True)
+                    if outcome is None:
+                        facts[JOBS]["jobs"].remove(job(facts, name))
+                        facts[JOBS]["total_count"] -= 1
+                    else:
+                        job(facts, name)["conclusion"] = outcome
+                    self.unknown(facts)
+
+    def test_layout_read_binds_the_exact_producer_path_ref_and_git_blob(self):
+        actual = (ROOT / OBSERVER.WORKFLOW_PATH).read_text()
+        self.assertIs(OBSERVER.classify_layout(actual), OBSERVER.ProducerLayout.PREFLIGHT_STOPS)
+        for key, value in (("path", "other.yml"), ("url", f"https://api.github.com/repos/{REPO}/contents/{OBSERVER.WORKFLOW_PATH}?ref={OTHER}"),
+                           ("sha", "0" * 40), ("size", 0), ("content", "!"), ("encoding", "utf8")):
+            facts = fixture()
+            facts[SOURCE][key] = value
+            self.unknown(facts)
+        facts = fixture()
+        del facts[SOURCE]
+        self.unknown(facts)
+        for source in ("jobs: {}\n", layout_source() + "  policy-preflight:\n",
+                       layout_source().replace("  policy-preflight:", "  policy-preflight: &anchor"),
+                       layout_source().replace("    name: Repo Policy Preflight", "    name: other"),
+                       layout_source().replace("  result:", "  unknown:"),
+                       layout_source() + "jobs:\n", layout_source() + "    <<: *other\n"):
+            facts = fixture()
+            facts[SOURCE] = source_file(source)
+            self.unknown(facts)
+        facts = fixture()
+        with self.assertRaises(TypeError):
+            OBSERVER.judge(facts[RUN_PATH], {}, {})
 
     def test_partial_historical_layout_cannot_supply_current_proof(self):
         retired = ("Route Ripr Rust Small", "Ripr Rust Small on CX43",
@@ -503,13 +587,15 @@ class HostedStackTests(unittest.TestCase):
                                                     parents=[dict(sha=git("rev-parse", "HEAD^"))],
                                                     message=git("show", "-s", "--format=%s", "HEAD"))
         self.group = group
-        self.facts = json.loads(json.dumps(fixture()).replace(SHA, group).replace(OTHER, head))
+        self.facts = json.loads(json.dumps(fixture(stops=True)).replace(SHA, group).replace(OTHER, head))
         self.facts.update(commits)
         pins = {}
         for filename in ("routed-rust.yml", "rust-gates.yml"):
             path = ".github/workflows/" + filename
             pins[path] = git("hash-object", str(ROOT / path))
             self.facts[f"contents/{path}?ref={group}"] = dict(path=path, type="file", sha=pins[path])
+            if filename == "routed-rust.yml":
+                self.facts[f"contents/{path}?ref={group}"] = source_file((ROOT / path).read_text(), group)
         self.freeze = dict(trunk=trunk, members=members, workflow_blobs=pins)
         gates = job(self.facts, OBSERVER.GATES)
         result = job(self.facts, RESULT)

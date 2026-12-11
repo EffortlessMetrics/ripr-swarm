@@ -1008,8 +1008,8 @@ fn routed_result_admitted(
         detector,
         docs,
         docs_gate,
-        heavy,
-        (admission.0, admission.1, vscode),
+        (heavy, heavy),
+        (admission.0, admission.1, vscode, "success"),
     )
 }
 
@@ -1019,8 +1019,8 @@ fn routed_result_with_vscode(
     detector: &str,
     docs: &str,
     docs_gate: &str,
-    heavy: &str,
-    (admission_result, admission_status, vscode): (&str, &str, &str),
+    (gates, shards): (&str, &str),
+    (admission_result, admission_status, vscode, policy): (&str, &str, &str, &str),
 ) -> TestResult<bool> {
     let source = result_step()?;
     let (setup, _) = source.split_once("        run: |\n").ok_or("result step")?;
@@ -1047,6 +1047,14 @@ fn routed_result_with_vscode(
         ),
         ("TRUSTED_ADMISSION_GENERATION", ""),
         ("SOURCE_REVIEW_RESULT", "success"),
+        (
+            "POLICY_PREFLIGHT_RESULT",
+            if event == "merge_group" {
+                policy
+            } else {
+                "skipped"
+            },
+        ),
         // A pull_request result is a qualification only for an explicit
         // merge-ready request; other labels are exercised separately.
         (
@@ -1072,10 +1080,8 @@ fn routed_result_with_vscode(
         ("DOCS_GATE_RESULT", docs_gate),
         ("TARGET", "github"),
         ("ROUTE_RESULT", "success"),
-        ("GITHUB_RESULT", heavy),
-        // The hosted route runs its nextest step in the sharded job (#10507); a
-        // green hosted gates job stands for a green sharded job in these fixtures.
-        ("GITHUB_TESTS_RESULT", heavy),
+        ("GITHUB_RESULT", gates),
+        ("GITHUB_TESTS_RESULT", shards),
         // This fixture isolates aggregate selection. The actual late shell and
         // its changing API inputs run in routed_dispatch_result.rs.
         (
@@ -1136,8 +1142,8 @@ fn actual_result_block_fails_pr_and_merge_group_without_successful_extension_ver
             "success",
             "true",
             "success",
-            "skipped",
-            ("success", "admitted", "success"),
+            ("skipped", "skipped"),
+            ("success", "admitted", "success", "success"),
         )?);
         for outcome in ["failure", "cancelled", "skipped", ""] {
             assert!(
@@ -1147,14 +1153,85 @@ fn actual_result_block_fails_pr_and_merge_group_without_successful_extension_ver
                     "success",
                     "true",
                     "success",
-                    "skipped",
-                    ("success", "admitted", outcome),
+                    ("skipped", "skipped"),
+                    ("success", "admitted", outcome, "success"),
                 )?,
                 "{event}: a {outcome:?} extension verdict must fail the Result"
             );
         }
     }
-    Ok(())
+    for policy in ["failure", "cancelled", "skipped", ""] {
+        assert!(
+            !routed_result_with_vscode(
+                &fixture,
+                "merge_group",
+                "success",
+                "true",
+                "success",
+                ("skipped", "skipped"),
+                ("success", "admitted", "success", policy),
+            )?,
+            "merge_group: a {policy:?} policy preflight must fail the Result"
+        );
+    }
+    check_product_result(&fixture)
+}
+
+fn check_product_result(fixture: &Fixture) -> TestResult {
+    let check = |policy, gates, shards, expected, reason: &str| -> TestResult {
+        let passed = routed_result_with_vscode(
+            fixture,
+            "merge_group",
+            "success",
+            "false",
+            "skipped",
+            (gates, shards),
+            ("success", "admitted", "success", policy),
+        )?;
+        let summary = fs::read_to_string(fixture.root.join(".git/actions-summary"))?;
+        assert_eq!(passed, expected, "{summary}");
+        assert!(
+            summary
+                .lines()
+                .any(|line| line == format!("- message: `{reason}`")),
+            "{summary}"
+        );
+        Ok(())
+    };
+    for policy in ["failure", "cancelled", "skipped", ""] {
+        for lanes in ["success", "skipped"] {
+            check(
+                policy,
+                lanes,
+                lanes,
+                false,
+                "queue policy preflight did not succeed",
+            )?;
+        }
+    }
+    for outcome in ["failure", "cancelled"] {
+        check(
+            "success",
+            outcome,
+            "success",
+            false,
+            &format!("GitHub-hosted job result was {outcome}"),
+        )?;
+        check(
+            "success",
+            "success",
+            outcome,
+            false,
+            &format!("GitHub-hosted sharded tests result was {outcome}"),
+        )?;
+    }
+    check(
+        "success",
+        "success",
+        "success",
+        true,
+        "selected implementation job succeeded",
+    )
 }
 
 #[test]

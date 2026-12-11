@@ -829,6 +829,7 @@ fn native_h_admission_keeps_the_real_terminal_currentness_guard() -> Result<(), 
     let source = workflow()?;
     let mut bindings = vec![
         ("PROOF_PHASE", "admission"),
+        ("POLICY_PREFLIGHT_RESULT", "skipped"),
         ("TRUSTED_ADMISSION_GENERATION", "native-h-admission-v1"),
         ("GITHUB_RESULT", "skipped"),
         ("GITHUB_TESTS_RESULT", "skipped"),

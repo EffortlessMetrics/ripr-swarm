@@ -491,9 +491,10 @@ jobs:
     name: Detect Docs-Only Surface
     timeout-minutes: 10
   rust-github:
-    needs: [admission, detect-docs-only]
+    needs: [admission, detect-docs-only, policy-preflight]
     if: >-
       !cancelled() &&
+      (github.event_name != 'merge_group' || needs.policy-preflight.result == 'success') &&
       needs.admission.result == 'success' &&
       needs.admission.outputs.proof_phase == 'qualification' &&
       needs.detect-docs-only.result == 'success' &&
@@ -505,9 +506,10 @@ jobs:
       use-scratch: false
       test-shards: 2
   rust-github-tests:
-    needs: [admission, detect-docs-only]
+    needs: [admission, detect-docs-only, policy-preflight]
     if: >-
       !cancelled() &&
+      (github.event_name != 'merge_group' || needs.policy-preflight.result == 'success') &&
       needs.admission.result == 'success' &&
       needs.admission.outputs.proof_phase == 'qualification' &&
       needs.detect-docs-only.result == 'success' &&
@@ -1299,7 +1301,7 @@ fn routed_rust_ready_event_matrix_withholds_draft_and_label_context() {
         ),
         (
             "the e2e job of this run",
-            "  vscode-e2e:\n    name: vscode extension e2e\n    needs: [vscode-select]\n",
+            "  vscode-e2e:\n    name: vscode extension e2e\n    needs: [vscode-select, policy-preflight]\n",
             "  vscode-e2e:\n    name: vscode extension e2e\n    needs: []\n",
             "run the extension e2e as a job of this run",
         ),
@@ -1311,7 +1313,7 @@ fn routed_rust_ready_event_matrix_withholds_draft_and_label_context() {
         ),
         (
             "the e2e job call and its selection condition",
-            "    if: ${{ !cancelled() && needs.vscode-select.result == 'success' && needs.vscode-select.outputs.selected == 'true' }}\n    uses: ./.github/workflows/vscode-e2e.yml\n",
+            "    if: ${{ !cancelled() && (github.event_name != 'merge_group' || needs.policy-preflight.result == 'success') && needs.vscode-select.result == 'success' && needs.vscode-select.outputs.selected == 'true' }}\n    uses: ./.github/workflows/vscode-e2e.yml\n",
             "    if: ${{ !cancelled() }}\n    uses: ./.github/workflows/noop.yml\n",
             "run the extension e2e only when selected",
         ),
@@ -2446,5 +2448,117 @@ fn mcp_pair_receipt_uses_the_subject_build_compiler() -> Result<(), String> {
     assert!(text.contains("(cd pair-source/baseline && rustc -vV) > pair/rustc-version.txt"));
     assert!(text.contains("(cd pair-source/baseline && cargo -vV) > pair/cargo-version.txt"));
     assert!(!text.contains("          rustc -vV > pair/rustc-version.txt"));
+    Ok(())
+}
+
+#[test]
+fn queue_preflight_cannot_be_softened_or_detached_from_product_allocation() {
+    let workflow = include_str!("../../../.github/workflows/routed-rust.yml");
+    assert!(queue_preflight_contract_violations(workflow).is_empty());
+    for (old, new) in [
+        ("cargo fmt --check", "true"),
+        ("              cargo fmt --check", "              true"),
+        (r#"[[ "$FORMATTING_RECEIPT" == "$expected" ]]"#, ":"),
+        (r#"[[ -z "$FORMATTING_RECEIPT" ]]"#, ":"),
+        ("          case \"$DOCS_ONLY\" in", "          case true in"),
+        (
+            "FORMATTING_RECEIPT: ${{ needs.admission.outputs.formatting_receipt }}",
+            "FORMATTING_RECEIPT: invented",
+        ),
+        ("git write-tree", "git rev-parse HEAD^{tree}"),
+        ("git diff-files --quiet --", "true"),
+        (
+            "indirect-owners --check --repo .",
+            "indirect-owners --repo .",
+        ),
+        (
+            "python3 .github/actions/pr-candidate-admission/mechanical_relocation.py indirect-owners --check --repo .",
+            "python3 .github/actions/pr-candidate-admission/mechanical_relocation.py indirect-owners --check --repo . || true",
+        ),
+        (
+            "      - name: Check indirect source owners\n        if: ${{ needs.admission.outputs.docs_only == 'false' }}",
+            "      - name: Check indirect source owners\n        if: ${{ needs.admission.outputs.docs_only == 'true' }}",
+        ),
+        (
+            "cargo run --locked -p repo-policy -- queue-preflight",
+            "true",
+        ),
+        (
+            "cargo test --locked -p repo-policy --test workflow_contracts",
+            "true",
+        ),
+        (
+            "cargo test --locked -p repo-policy --test workflow_contracts",
+            "cargo test --locked -p repo-policy --test workflow_contracts pin_contract",
+        ),
+        (
+            "cargo test --locked -p repo-policy --test workflow_contracts",
+            "cargo test --locked -p repo-policy --test workflow_contracts || true",
+        ),
+        (
+            "cargo clippy --locked -p repo-policy --all-targets --all-features -- -D warnings",
+            "true",
+        ),
+        (
+            "name: Repo Policy Preflight",
+            "name: Repo Policy Preflight\n    continue-on-error: true",
+        ),
+        (
+            "!cancelled() && github.event_name == 'merge_group' &&",
+            "!cancelled() && github.event_name != 'merge_group' &&",
+        ),
+        (
+            "needs: [admission, detect-docs-only, policy-preflight]",
+            "needs: [admission, detect-docs-only]",
+        ),
+        (
+            "needs: [vscode-select, policy-preflight]",
+            "needs: [vscode-select]",
+        ),
+        (
+            "needs.policy-preflight.result == 'success'",
+            "needs.policy-preflight.result != 'failure'",
+        ),
+        (
+            "POLICY_PREFLIGHT_RESULT: ${{ needs.policy-preflight.result }}",
+            "POLICY_PREFLIGHT_RESULT: success",
+        ),
+        (
+            "[ \"$POLICY_PREFLIGHT_RESULT\" != success ]",
+            "[ \"$POLICY_PREFLIGHT_RESULT\" = never ]",
+        ),
+    ] {
+        let changed = workflow.replace(old, new);
+        assert_ne!(changed, workflow, "control must change `{old}`");
+        assert!(
+            !queue_preflight_contract_violations(&changed).is_empty(),
+            "accepted {old}"
+        );
+    }
+}
+
+#[test]
+fn docs_preflight_is_mandatory_in_the_job_condition() -> Result<(), String> {
+    let workflow = include_str!("../../../.github/workflows/routed-rust.yml");
+    let (prefix, docs) = workflow
+        .split_once("  docs-gate:\n")
+        .ok_or("docs-gate job missing")?;
+    let gate = "(github.event_name != 'merge_group' || needs.policy-preflight.result == 'success')";
+    let required = format!(" && {gate}");
+    let moved = docs.replacen(&required, "", 1).replacen(
+        "    steps:\n",
+        &format!("    steps:\n      - if: {gate}\n        run: true\n"),
+        1,
+    );
+    for changed in [docs.replacen(&required, &format!(" || {gate}"), 1), moved] {
+        assert_ne!(changed, docs);
+        let findings =
+            queue_preflight_contract_violations(&format!("{prefix}  docs-gate:\n{changed}"));
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.contains("directly gate `docs-gate`"))
+        );
+    }
     Ok(())
 }

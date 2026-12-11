@@ -23,6 +23,22 @@ use ripr::output::start_here_state::{
 
 mod admission_incident_route;
 mod agent_skills;
+use repo_policy::count_policy::check_count_policy;
+#[cfg(test)]
+use repo_policy::count_policy::{
+    check_process_policy_impl, count_policy_fragments, is_process_policy_candidate,
+    parse_count_policy_allowlist, read_count_policy_allowlist,
+};
+use repo_policy::static_language::{
+    STATIC_LANGUAGE_ALLOWLIST_LEGACY_PATH, STATIC_LANGUAGE_ALLOWLIST_PATH, forbidden_static_terms,
+    glob_matches, is_absolute_path_like,
+};
+#[cfg(test)]
+use repo_policy::static_language::{
+    StaticLanguageAllowEntry, StaticLanguageMatcher, line_has_static_language_inline_allow,
+    parse_static_language_allowlist, should_scan_static_language_path,
+    static_language_allowlist_covers, static_language_violation_message,
+};
 use repo_policy::*;
 mod blind_journey;
 mod blind_journey_execute;
@@ -341,7 +357,7 @@ pub(crate) use fixture_contracts::{
     validate_swarm_plan_packet_fixture_corpus,
     validate_typescript_bun_ub_calibration_fixture_corpus_at,
 };
-use no_panic::{contains_word, parse_string_value, parse_toml_key_value};
+use no_panic::{parse_string_value, parse_toml_key_value};
 use policy::{
     check_allow_attributes, check_changelog_fragments, check_ci_lane_whitelist,
     check_cli_exit_contract, check_covered_by, check_doc_roles, check_droid_review_config,
@@ -6129,60 +6145,6 @@ mod policy_report_disclosure_tests {
         assert!(body.starts_with("# check-example\n\nStatus: pass\n\n"));
         assert!(body.ends_with("cargo xtask check-example\n```\n"));
     }
-}
-
-fn check_static_language_impl() -> Result<(), String> {
-    let report_spec = PolicyReportSpec {
-        report_file: "static-language.md",
-        check: "check-static-language",
-        why_it_matters: "Static output must preserve the boundary between draft exposure evidence and real mutation results.",
-        fix_kind: FixKind::ReviewerDecisionRequired,
-        recommended_fixes: &[
-            "Rewrite static product output to use the approved exposure vocabulary.",
-            "For an innocent word in a comment, append `ripr-allow: static-language: <reason>` to that single line.",
-            "If a whole file is explanatory documentation, add a reasoned `[[allow]]` entry to the static-language allowlist.",
-        ],
-        rerun_command: "cargo xtask check-static-language",
-        exception_template: Some(
-            ".ripr/static-language-allowlist.toml entry:\n[[allow]]\npath = \"path/to/file.md\"\nowner = \"team\"\nreason = \"why this file may quote prohibited vocabulary\"",
-        ),
-    };
-
-    let allowed = match load_static_language_allowlist() {
-        Ok(entries) => entries,
-        Err(violations) => return finish_policy_report(report_spec, &violations),
-    };
-    let forbidden = forbidden_static_terms();
-    let mut violations = Vec::new();
-
-    for path in collect_files(Path::new("."))? {
-        let normalized = normalize_path(&path);
-        if !should_scan_static_language_path(&allowed, &normalized) {
-            continue;
-        }
-        let text = read_text_lossy(&path)?;
-        for (line_number, line) in text.lines().enumerate() {
-            let lower = line.to_ascii_lowercase();
-            // A reasoned inline allow suppresses this line's forbidden terms.
-            // It is finer-grained than a whole-file allowlist entry (smaller
-            // bypass surface, reviewable in the diff) and must carry a reason.
-            if line_has_static_language_inline_allow(&lower) {
-                continue;
-            }
-            for term in &forbidden {
-                if contains_word(&lower, term) {
-                    violations.push(static_language_violation_message(
-                        &normalized,
-                        line_number + 1,
-                        term,
-                        line,
-                    ));
-                }
-            }
-        }
-    }
-
-    finish_policy_report(report_spec, &violations)
 }
 
 fn check_allow_attributes_impl() -> Result<(), String> {
@@ -19150,102 +19112,12 @@ fn redact_current_dir(text: &str) -> String {
     text.replace(&current_dir, ".").replace(&slash_dir, ".")
 }
 
-fn check_process_policy_impl() -> Result<(), String> {
-    check_count_policy(
-        "process policy",
-        "policy/process_allowlist.txt",
-        &process_policy_patterns(),
-        is_process_policy_candidate,
-    )
-}
-
 fn check_network_policy_impl() -> Result<(), String> {
     check_count_policy(
         "network policy",
         "policy/network_allowlist.txt",
         &network_policy_patterns(),
         is_network_policy_candidate,
-    )
-}
-
-fn check_count_policy(
-    label: &str,
-    allowlist_path: &str,
-    patterns: &[String],
-    is_candidate: fn(&str) -> bool,
-) -> Result<(), String> {
-    let allowlist = read_count_policy_allowlist(allowlist_path)?;
-    let fragment_dir = normalize_path(&Path::new(allowlist_path).with_extension("d"));
-    let mut counts = BTreeMap::<(String, String), usize>::new();
-
-    for normalized in tracked_files()? {
-        if !is_candidate(&normalized) {
-            continue;
-        }
-        let text = read_text_lossy(Path::new(&normalized))?;
-        for pattern in patterns {
-            let count = text.matches(pattern).count();
-            if count > 0 {
-                counts.insert((normalized.clone(), pattern.clone()), count);
-            }
-        }
-    }
-
-    let mut violations = Vec::new();
-    for ((path, pattern), count) in &counts {
-        let allowed = allowlist
-            .get(&(path.clone(), pattern.clone()))
-            .copied()
-            .unwrap_or(0);
-        if *count > allowed {
-            violations.push(format!(
-                "{path} contains `{pattern}` {count} time(s), allowed {allowed}\n  to allowlist, add a file under {fragment_dir}/ (named for this PR, e.g. <issue>-<slug>.txt) holding:\n  {path}|{pattern}|{count}|owner|reason"
-            ));
-        } else if *count < allowed {
-            // Stale bound: the allowlist grants more budget than the code
-            // uses. This is the reverse-direction check that prevents the
-            // bound from silently rotting (#2413). A stale bound lets new
-            // occurrences slip through without an allowlist update, so flag
-            // it so the bound is tightened to the actual count.
-            violations.push(format!(
-                "{path} allowlist entry for `{pattern}` is stale: max_count={allowed} but actual={count}; tighten to {count}"
-            ));
-        }
-    }
-
-    // Also flag allowlist entries for paths that no longer contain the pattern
-    // at all (count dropped to zero, or the file was removed). These are fully
-    // orphaned entries whose bound provides invisible slack.
-    for ((path, pattern), allowed) in &allowlist {
-        if !counts.contains_key(&(path.clone(), pattern.clone())) && *allowed > 0 {
-            violations.push(format!(
-                "{path} allowlist entry for `{pattern}` is orphaned: max_count={allowed} but pattern not found in any tracked file; remove the entry"
-            ));
-        }
-    }
-
-    let report_file = format!("{}.md", label.replace(' ', "-"));
-    let why = format!(
-        "{label} entries are explicit because hidden side effects make automation and analyzer behavior harder to review."
-    );
-    let template = format!("{allowlist_path} entry:\npath|pattern|max_count|owner|reason");
-    let check = format!("check-{}", label.replace(' ', "-"));
-    let rerun_command = format!("cargo xtask {check}");
-    finish_policy_report(
-        PolicyReportSpec {
-            report_file: &report_file,
-            check: &check,
-            why_it_matters: &why,
-            fix_kind: FixKind::PolicyExceptionRequired,
-            recommended_fixes: &[
-                "Move the behavior to the approved adapter or automation surface.",
-                "Reduce the process or network usage when it is not required.",
-                "Add an allowlist entry only when the behavior is intentional and owned.",
-            ],
-            rerun_command: &rerun_command,
-            exception_template: Some(&template),
-        },
-        &violations,
     )
 }
 
@@ -21817,104 +21689,6 @@ fn strip_status_suffix(path: &str) -> &str {
     }
 }
 
-fn read_count_policy_allowlist(path: &str) -> Result<BTreeMap<(String, String), usize>, String> {
-    let text = read_text_lossy(Path::new(path))?;
-    let mut allowed = parse_count_policy_allowlist(path, &text)?;
-    let mut declared_in = allowed
-        .keys()
-        .map(|key| (key.clone(), path.to_string()))
-        .collect::<BTreeMap<_, _>>();
-    for (fragment_path, fragment_text) in count_policy_fragments(path)? {
-        for (key, max_count) in parse_count_policy_allowlist(&fragment_path, &fragment_text)? {
-            if let Some(first) = declared_in.get(&key) {
-                return Err(format!(
-                    "{fragment_path}: path|pattern `{}|{}` is already declared in {first}",
-                    key.0, key.1
-                ));
-            }
-            declared_in.insert(key.clone(), fragment_path.clone());
-            allowed.insert(key, max_count);
-        }
-    }
-    Ok(allowed)
-}
-
-/// Per-PR rows beside a count-policy allowlist (`<allowlist stem>.d/*.txt`),
-/// so a PR that adds a spawn or network site adds a file instead of appending
-/// to the list tail every such PR edits (#9859). Only an absent directory is
-/// optional; a non-`.txt` entry or a read error fails, and fragments are read
-/// in file-name order.
-fn count_policy_fragments(allowlist_path: &str) -> Result<Vec<(String, String)>, String> {
-    let dir = Path::new(allowlist_path).with_extension("d");
-    let entries = match fs::read_dir(&dir) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(format!("{}: cannot read: {error}", normalize_path(&dir))),
-    };
-    let mut paths = Vec::new();
-    for entry in entries {
-        let path = entry
-            .map_err(|error| format!("{}: cannot list: {error}", normalize_path(&dir)))?
-            .path();
-        if path.extension().is_none_or(|extension| extension != "txt") {
-            return Err(format!(
-                "{} is not a .txt allowlist fragment",
-                normalize_path(&path)
-            ));
-        }
-        paths.push(path);
-    }
-    paths.sort();
-    paths
-        .into_iter()
-        .map(|path| Ok((normalize_path(&path), read_text_lossy(&path)?)))
-        .collect()
-}
-
-fn parse_count_policy_allowlist(
-    path: &str,
-    text: &str,
-) -> Result<BTreeMap<(String, String), usize>, String> {
-    let mut allowed = BTreeMap::new();
-    let mut first_line = BTreeMap::new();
-    for (line_number, line) in text.lines().enumerate() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            continue;
-        }
-        let parts = trimmed.split('|').collect::<Vec<_>>();
-        if parts.len() != 5 {
-            return Err(format!(
-                "{path}:{} expected path|pattern|max_count|owner|reason",
-                line_number + 1
-            ));
-        }
-        if parts[0].trim().is_empty()
-            || parts[1].trim().is_empty()
-            || parts[3].trim().is_empty()
-            || parts[4].trim().is_empty()
-        {
-            return Err(format!(
-                "{path}:{} allowlist entries require path, pattern, owner, and reason",
-                line_number + 1
-            ));
-        }
-        let max_count = parts[2]
-            .parse::<usize>()
-            .map_err(|err| format!("{path}:{} invalid max_count: {err}", line_number + 1))?;
-        insert_unique_count_allowlist_row(
-            &mut allowed,
-            &mut first_line,
-            path,
-            line_number + 1,
-            parts[0],
-            parts[1],
-            max_count,
-        )?;
-    }
-    Ok(allowed)
-}
-
 fn read_local_context_allowlist(path: &str) -> Result<Vec<LocalContextAllow>, String> {
     let mut allowed = Vec::new();
     let text = read_text_lossy(Path::new(path))?;
@@ -22345,19 +22119,6 @@ fn tracked_files() -> Result<Vec<String>, String> {
         .map(normalize_slashes)
         .filter(|path| !path.is_empty())
         .collect())
-}
-
-fn is_static_language_candidate(path: &str) -> bool {
-    // Skip fixture CHANGELOG files (#2338): these contain bless reasons that
-    // may legitimately reference banned words (e.g. "reword 'proven'"). They
-    // are bookkeeping, not product output or source prose.
-    if path.contains("/expected/CHANGELOG.md") || path == "expected/CHANGELOG.md" {
-        return false;
-    }
-    let extensions = [
-        ".md", ".rs", ".txt", ".json", ".toml", ".yml", ".yaml", ".ts", ".tsx", ".js", ".jsx",
-    ];
-    extensions.iter().any(|extension| path.ends_with(extension))
 }
 
 fn guarded_allow_attribute_lints() -> BTreeSet<&'static str> {
@@ -23400,16 +23161,6 @@ fn is_dependency_surface_candidate(path: &str) -> bool {
     )
 }
 
-fn is_process_policy_candidate(path: &str) -> bool {
-    path.ends_with(".rs")
-        || path.ends_with(".ts")
-        || (path.starts_with("tools/python/") && path.ends_with(".py"))
-        || matches!(
-            path,
-            "tools/provision-dev.cjs" | "tools/provision-dev.test.cjs"
-        )
-}
-
 fn is_network_policy_candidate(path: &str) -> bool {
     path.ends_with(".rs")
         || path.ends_with(".ts")
@@ -23425,23 +23176,6 @@ fn is_network_policy_candidate(path: &str) -> bool {
             path,
             "tools/provision-dev.cjs" | "tools/provision-dev.test.cjs"
         )
-}
-
-fn process_policy_patterns() -> Vec<String> {
-    [
-        concat!("use std::process::", "Command"),
-        concat!("Command", "::new"),
-        concat!("child", "_process"),
-        concat!("cp.", "spawn"),
-        concat!("cp.", "exec("),
-        concat!("cp.", "execFile"),
-        concat!("subprocess.", "Popen"),
-        concat!("subprocess.", "run"),
-        concat!("os.", "system"),
-    ]
-    .iter()
-    .map(|value| value.to_string())
-    .collect()
 }
 
 fn network_policy_patterns() -> Vec<String> {
@@ -23496,482 +23230,6 @@ pub(crate) fn matches_any_glob(allowlist: &[GlobAllow], path: &str) -> bool {
     allowlist
         .iter()
         .any(|entry| glob_matches(&entry.glob, path))
-}
-
-fn glob_matches(pattern: &str, path: &str) -> bool {
-    let pattern_parts = pattern.split('/').collect::<Vec<_>>();
-    let path_parts = path.split('/').collect::<Vec<_>>();
-    glob_parts_match(&pattern_parts, &path_parts)
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum StaticLanguageMatcher {
-    Path(String),
-    Glob(String),
-}
-
-impl StaticLanguageMatcher {
-    fn as_str(&self) -> &str {
-        match self {
-            StaticLanguageMatcher::Path(value) | StaticLanguageMatcher::Glob(value) => value,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct StaticLanguageAllowEntry {
-    matcher: StaticLanguageMatcher,
-    owner: String,
-    reason: String,
-}
-
-#[cfg(test)]
-impl StaticLanguageAllowEntry {
-    fn new_path(
-        path: impl Into<String>,
-        owner: impl Into<String>,
-        reason: impl Into<String>,
-    ) -> Self {
-        Self {
-            matcher: StaticLanguageMatcher::Path(path.into()),
-            owner: owner.into(),
-            reason: reason.into(),
-        }
-    }
-
-    fn new_glob(
-        glob: impl Into<String>,
-        owner: impl Into<String>,
-        reason: impl Into<String>,
-    ) -> Self {
-        Self {
-            matcher: StaticLanguageMatcher::Glob(glob.into()),
-            owner: owner.into(),
-            reason: reason.into(),
-        }
-    }
-}
-
-const STATIC_LANGUAGE_ALLOWLIST_PATH: &str = ".ripr/static-language-allowlist.toml";
-const STATIC_LANGUAGE_ALLOWLIST_LEGACY_PATH: &str = ".ripr/static-language-allowlist.txt";
-const STATIC_LANGUAGE_ALLOWED_GLOBS: &[&str] = &["docs/*.md", "docs/**/*.md"];
-
-fn parse_static_language_allowlist(text: &str) -> (Vec<StaticLanguageAllowEntry>, Vec<String>) {
-    let mut entries: Vec<StaticLanguageAllowEntry> = Vec::new();
-    let mut violations = Vec::new();
-    let mut schema_seen = false;
-    let mut current: Option<PendingAllowEntry> = None;
-
-    for (index, line) in text.lines().enumerate() {
-        let line_number = index + 1;
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            continue;
-        }
-        if trimmed == "[[allow]]" {
-            if let Some(pending) = current.take() {
-                finalize_static_language_entry(pending, &mut entries, &mut violations);
-            }
-            current = Some(PendingAllowEntry::new(line_number));
-            continue;
-        }
-        let Some((key, raw_value)) = trimmed.split_once('=') else {
-            violations.push(format!(
-                "{STATIC_LANGUAGE_ALLOWLIST_PATH}:{line_number} expected `key = value`"
-            ));
-            continue;
-        };
-        let key = key.trim();
-        let raw_value = raw_value.trim();
-        if let Some(pending) = current.as_mut() {
-            match key {
-                "path" => assign_static_language_field(
-                    raw_value,
-                    line_number,
-                    &mut violations,
-                    |parsed| pending.path = Some((parsed, line_number)),
-                ),
-                "glob" => assign_static_language_field(
-                    raw_value,
-                    line_number,
-                    &mut violations,
-                    |parsed| pending.glob = Some((parsed, line_number)),
-                ),
-                "owner" => assign_static_language_field(
-                    raw_value,
-                    line_number,
-                    &mut violations,
-                    |parsed| pending.owner = Some((parsed, line_number)),
-                ),
-                "reason" => assign_static_language_field(
-                    raw_value,
-                    line_number,
-                    &mut violations,
-                    |parsed| pending.reason = Some((parsed, line_number)),
-                ),
-                _ => violations.push(format!(
-                    "{STATIC_LANGUAGE_ALLOWLIST_PATH}:{line_number} unsupported `[[allow]]` field `{key}`"
-                )),
-            }
-        } else if key == "schema_version" {
-            schema_seen = true;
-            match raw_value.parse::<u32>() {
-                Ok(1) => {}
-                Ok(other) => violations.push(format!(
-                    "{STATIC_LANGUAGE_ALLOWLIST_PATH}:{line_number} schema_version = {other} is not supported (expected 1)"
-                )),
-                Err(_) => violations.push(format!(
-                    "{STATIC_LANGUAGE_ALLOWLIST_PATH}:{line_number} schema_version must be an integer literal"
-                )),
-            }
-        } else {
-            violations.push(format!(
-                "{STATIC_LANGUAGE_ALLOWLIST_PATH}:{line_number} unsupported top-level field `{key}`"
-            ));
-        }
-    }
-
-    if let Some(pending) = current.take() {
-        finalize_static_language_entry(pending, &mut entries, &mut violations);
-    }
-
-    if !schema_seen {
-        violations.push(format!(
-            "{STATIC_LANGUAGE_ALLOWLIST_PATH} is missing required `schema_version = 1` header"
-        ));
-    }
-
-    let mut seen_matchers: BTreeMap<&str, usize> = BTreeMap::new();
-    for entry in &entries {
-        let matcher = entry.matcher.as_str();
-        if let Some(&first) = seen_matchers.get(matcher) {
-            violations.push(format!(
-                "{STATIC_LANGUAGE_ALLOWLIST_PATH} matcher `{matcher}` is duplicated (first declared near line {first})"
-            ));
-        } else {
-            seen_matchers.insert(matcher, 0);
-        }
-    }
-
-    (entries, violations)
-}
-
-struct PendingAllowEntry {
-    block_line: usize,
-    path: Option<(String, usize)>,
-    glob: Option<(String, usize)>,
-    owner: Option<(String, usize)>,
-    reason: Option<(String, usize)>,
-}
-
-impl PendingAllowEntry {
-    fn new(block_line: usize) -> Self {
-        Self {
-            block_line,
-            path: None,
-            glob: None,
-            owner: None,
-            reason: None,
-        }
-    }
-}
-
-fn assign_static_language_field<F>(
-    raw_value: &str,
-    line_number: usize,
-    violations: &mut Vec<String>,
-    mut assign: F,
-) where
-    F: FnMut(String),
-{
-    match parse_quoted_value(raw_value) {
-        Ok(parsed) => assign(parsed),
-        Err(message) => violations.push(format!(
-            "{STATIC_LANGUAGE_ALLOWLIST_PATH}:{line_number} {message}"
-        )),
-    }
-}
-
-fn finalize_static_language_entry(
-    pending: PendingAllowEntry,
-    entries: &mut Vec<StaticLanguageAllowEntry>,
-    violations: &mut Vec<String>,
-) {
-    let block_line = pending.block_line;
-    let path_value = pending.path;
-    let glob_value = pending.glob;
-    let owner_value = pending.owner;
-    let reason_value = pending.reason;
-
-    let matcher = match (path_value, glob_value) {
-        (Some((path, line)), None) => match validate_static_language_path(&path, line) {
-            Ok(()) => Some(StaticLanguageMatcher::Path(path)),
-            Err(message) => {
-                violations.push(message);
-                None
-            }
-        },
-        (None, Some((glob, line))) => match validate_static_language_glob(&glob, line) {
-            Ok(()) => Some(StaticLanguageMatcher::Glob(glob)),
-            Err(message) => {
-                violations.push(message);
-                None
-            }
-        },
-        (Some(_), Some(_)) => {
-            violations.push(format!(
-                "{STATIC_LANGUAGE_ALLOWLIST_PATH}:{block_line} `[[allow]]` entry has both `path` and `glob`; declare exactly one"
-            ));
-            None
-        }
-        (None, None) => {
-            violations.push(format!(
-                "{STATIC_LANGUAGE_ALLOWLIST_PATH}:{block_line} `[[allow]]` entry must declare either `path` or `glob`"
-            ));
-            None
-        }
-    };
-
-    let owner = match owner_value {
-        Some((value, line)) => {
-            if value.trim().is_empty() {
-                violations.push(format!(
-                    "{STATIC_LANGUAGE_ALLOWLIST_PATH}:{line} `owner` is blank; name a responsible team or maintainer"
-                ));
-                None
-            } else {
-                Some(value)
-            }
-        }
-        None => {
-            violations.push(format!(
-                "{STATIC_LANGUAGE_ALLOWLIST_PATH}:{block_line} `[[allow]]` entry is missing required `owner`"
-            ));
-            None
-        }
-    };
-
-    let reason = match reason_value {
-        Some((value, line)) => {
-            if value.trim().is_empty() {
-                violations.push(format!(
-                    "{STATIC_LANGUAGE_ALLOWLIST_PATH}:{line} `reason` is blank; explain why this matcher is exempt"
-                ));
-                None
-            } else {
-                Some(value)
-            }
-        }
-        None => {
-            violations.push(format!(
-                "{STATIC_LANGUAGE_ALLOWLIST_PATH}:{block_line} `[[allow]]` entry is missing required `reason`"
-            ));
-            None
-        }
-    };
-
-    if let (Some(matcher), Some(owner), Some(reason)) = (matcher, owner, reason) {
-        entries.push(StaticLanguageAllowEntry {
-            matcher,
-            owner,
-            reason,
-        });
-    }
-}
-
-fn validate_static_language_path(path: &str, line_number: usize) -> Result<(), String> {
-    if path.is_empty() {
-        return Err(format!(
-            "{STATIC_LANGUAGE_ALLOWLIST_PATH}:{line_number} `path` is empty"
-        ));
-    }
-    if path.contains('\\') {
-        return Err(format!(
-            "{STATIC_LANGUAGE_ALLOWLIST_PATH}:{line_number} `path` `{path}` uses backslashes; use `/` separators"
-        ));
-    }
-    if is_absolute_path_like(path) {
-        return Err(format!(
-            "{STATIC_LANGUAGE_ALLOWLIST_PATH}:{line_number} `path` `{path}` is absolute; entries must be repository-relative"
-        ));
-    }
-    if path.contains('*') || path.contains('?') {
-        return Err(format!(
-            "{STATIC_LANGUAGE_ALLOWLIST_PATH}:{line_number} `path` `{path}` contains glob characters; use `glob = ...` instead"
-        ));
-    }
-    Ok(())
-}
-
-fn validate_static_language_glob(glob: &str, line_number: usize) -> Result<(), String> {
-    if glob.is_empty() {
-        return Err(format!(
-            "{STATIC_LANGUAGE_ALLOWLIST_PATH}:{line_number} `glob` is empty"
-        ));
-    }
-    if glob.contains('\\') {
-        return Err(format!(
-            "{STATIC_LANGUAGE_ALLOWLIST_PATH}:{line_number} `glob` `{glob}` uses backslashes; use `/` separators"
-        ));
-    }
-    if is_absolute_path_like(glob) {
-        return Err(format!(
-            "{STATIC_LANGUAGE_ALLOWLIST_PATH}:{line_number} `glob` `{glob}` is absolute; entries must be repository-relative"
-        ));
-    }
-    if !STATIC_LANGUAGE_ALLOWED_GLOBS.contains(&glob) {
-        return Err(format!(
-            "{STATIC_LANGUAGE_ALLOWLIST_PATH}:{line_number} `glob` `{glob}` is not in the scoped set; current allowed globs: {}",
-            STATIC_LANGUAGE_ALLOWED_GLOBS.join(", ")
-        ));
-    }
-    Ok(())
-}
-
-fn is_absolute_path_like(value: &str) -> bool {
-    if value.starts_with('/') {
-        return true;
-    }
-    let bytes = value.as_bytes();
-    bytes.len() >= 2 && bytes[1] == b':' && bytes[0].is_ascii_alphabetic()
-}
-
-fn load_static_language_allowlist() -> Result<Vec<StaticLanguageAllowEntry>, Vec<String>> {
-    if Path::new(STATIC_LANGUAGE_ALLOWLIST_LEGACY_PATH).exists() {
-        return Err(vec![format!(
-            "{STATIC_LANGUAGE_ALLOWLIST_LEGACY_PATH} still exists; the static-language allowlist moved to {STATIC_LANGUAGE_ALLOWLIST_PATH}. Delete the legacy `.txt` file to avoid split-brain policy."
-        )]);
-    }
-    let path = Path::new(STATIC_LANGUAGE_ALLOWLIST_PATH);
-    let text = read_text_lossy(path).map_err(|err| vec![err])?;
-    let (entries, mut violations) = parse_static_language_allowlist(&text);
-    for entry in &entries {
-        if let StaticLanguageMatcher::Path(value) = &entry.matcher
-            && !Path::new(value).exists()
-        {
-            violations.push(format!(
-                "{STATIC_LANGUAGE_ALLOWLIST_PATH} matcher `{value}` does not exist on disk"
-            ));
-        }
-    }
-    if violations.is_empty() {
-        Ok(entries)
-    } else {
-        Err(violations)
-    }
-}
-
-fn static_language_allowlist_covers(allowlist: &[StaticLanguageAllowEntry], path: &str) -> bool {
-    allowlist.iter().any(|entry| match &entry.matcher {
-        StaticLanguageMatcher::Path(value) => value == path,
-        StaticLanguageMatcher::Glob(value) => glob_matches(value, path),
-    })
-}
-
-fn should_scan_static_language_path(allowlist: &[StaticLanguageAllowEntry], path: &str) -> bool {
-    is_static_language_candidate(path) && !static_language_allowlist_covers(allowlist, path)
-}
-
-fn glob_parts_match(pattern: &[&str], path: &[&str]) -> bool {
-    if pattern.is_empty() {
-        return path.is_empty();
-    }
-    if pattern[0] == "**" {
-        return glob_parts_match(&pattern[1..], path)
-            || (!path.is_empty() && glob_parts_match(pattern, &path[1..]));
-    }
-    if path.is_empty() {
-        return false;
-    }
-    segment_matches(pattern[0], path[0]) && glob_parts_match(&pattern[1..], &path[1..])
-}
-
-fn segment_matches(pattern: &str, value: &str) -> bool {
-    let pattern_chars = pattern.chars().collect::<Vec<_>>();
-    let value_chars = value.chars().collect::<Vec<_>>();
-    segment_parts_match(&pattern_chars, &value_chars)
-}
-
-fn segment_parts_match(pattern: &[char], value: &[char]) -> bool {
-    if pattern.is_empty() {
-        return value.is_empty();
-    }
-    if pattern[0] == '*' {
-        return segment_parts_match(&pattern[1..], value)
-            || (!value.is_empty() && segment_parts_match(pattern, &value[1..]));
-    }
-    !value.is_empty() && pattern[0] == value[0] && segment_parts_match(&pattern[1..], &value[1..])
-}
-
-fn forbidden_static_terms() -> Vec<String> {
-    ["killed", "survived", "untested", "proven", "adequate"]
-        .iter()
-        .map(|value| value.to_string())
-        .collect()
-}
-
-/// Inline marker that suppresses static-language violations for a single line —
-/// finer-grained than a whole-file allowlist entry. It MUST be followed by a
-/// reason so the suppression is reviewable and not a silent drive-by:
-///   `<comment-prefix> ripr-allow: static-language: <reason>`
-const STATIC_LANGUAGE_INLINE_ALLOW_MARKER: &str = "ripr-allow: static-language:";
-
-/// True when the (already-lowercased) line carries the inline-allow marker
-/// followed by a non-empty reason. A bare marker with no reason does NOT
-/// suppress, so an intentional allow always records why.
-fn line_has_static_language_inline_allow(lower_line: &str) -> bool {
-    match lower_line.find(STATIC_LANGUAGE_INLINE_ALLOW_MARKER) {
-        Some(index) => {
-            let after = &lower_line[index + STATIC_LANGUAGE_INLINE_ALLOW_MARKER.len()..];
-            !after.trim().is_empty()
-        }
-        None => false,
-    }
-}
-
-/// A plain-English synonym hint for a prohibited static-language term, used to
-/// speed fixes when the term appears in prose/comments rather than analyzer
-/// output. The gate scans all tracked prose, not only output strings, so a hit
-/// is often an innocent English word that just needs a neutral synonym.
-fn static_language_synonym_hint(term: &str) -> &'static str {
-    match term {
-        "killed" => "removed/terminated",
-        "survived" => "persisted/remained",
-        "untested" => "unexercised/uncovered",
-        "proven" => "demonstrated/established",
-        "adequate" => "sufficient/enough",
-        _ => "a neutral synonym",
-    }
-}
-
-/// Build an actionable static-language violation: `path:line`, the offending
-/// snippet, and a fix hint. The hint names the common confusion — the gate
-/// scans all tracked prose, not just analyzer output — so a hit in a comment or
-/// doc is fixed with a plain synonym, while a hit in real output must use the
-/// approved exposure vocabulary.
-fn static_language_violation_message(
-    path: &str,
-    line_number: usize,
-    term: &str,
-    line: &str,
-) -> String {
-    let trimmed = line.trim();
-    let snippet = if trimmed.chars().count() > 80 {
-        let mut shortened: String = trimmed.chars().take(77).collect();
-        shortened.push_str("...");
-        shortened
-    } else {
-        trimmed.to_string()
-    };
-    let hint = static_language_synonym_hint(term);
-    format!(
-        "{path}:{line_number} prohibited static-language term `{term}` in `{snippet}` \
-— this gate scans all tracked prose, not just analyzer output. In output, use the \
-approved exposure vocabulary (exposed/weakly_exposed/reachable_unrevealed/no_static_path/\
-infection_unknown/propagation_unknown/static_unknown). In comments or docs, use a plain \
-synonym (e.g. {hint}). To intentionally allow this line, append \
-`{STATIC_LANGUAGE_INLINE_ALLOW_MARKER} <reason>`."
-    )
 }
 
 #[cfg(test)]

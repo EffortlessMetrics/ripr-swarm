@@ -672,13 +672,82 @@ jobs:
           git diff --quiet HEAD --
           printf 'receipt=rustfmt-v1:%s:%s:%s:%s:1.100.0\n' "$GITHUB_REPOSITORY" "$EXPECTED_FORMATTING_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
 
+  policy-preflight:
+    name: Repo Policy Preflight
+    needs: [admission, detect-docs-only]
+    if: >-
+      !cancelled() && github.event_name == 'merge_group' &&
+      needs.admission.result == 'success' &&
+      needs.admission.outputs.status == 'admitted' &&
+      needs.admission.outputs.proof_phase == 'qualification' &&
+      needs.detect-docs-only.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      CARGO_BUILD_JOBS: "3"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Check native queue group before policy compilation
+        uses: ./.github/actions/queue-group-current
+      - name: Check indirect source owners
+        if: ${{ needs.admission.outputs.docs_only == 'false' }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse --show-prefix)" = ""
+          test "$(git rev-parse --verify HEAD)" = "${GITHUB_SHA:?expected queue SHA}"
+          test "$(git write-tree)" = "$(git rev-parse "$GITHUB_SHA^{tree}")"
+          flags=$(git ls-files -v | cut -c1 | sort -u)
+          test "$flags" = H
+          git diff-files --quiet --
+          extra_manifests=$(git ls-files --others -- 'Cargo.toml' '*/Cargo.toml')
+          test -z "$extra_manifests"
+          python3 .github/actions/pr-candidate-admission/mechanical_relocation.py indirect-owners --check --repo .
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: 1.100.0
+          components: rustfmt, clippy
+      - name: Validate current formatting proof
+        env:
+          DOCS_ONLY: ${{ needs.admission.outputs.docs_only }}
+          FORMATTING_RECEIPT: ${{ needs.admission.outputs.formatting_receipt }}
+        run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          git diff --quiet HEAD --
+          case "$DOCS_ONLY" in
+            false)
+              expected="rustfmt-v1:$GITHUB_REPOSITORY:$GITHUB_SHA:$GITHUB_RUN_ID:$GITHUB_RUN_ATTEMPT:1.100.0"
+              [[ "$FORMATTING_RECEIPT" == "$expected" ]]
+              ;;
+            true)
+              [[ -z "$FORMATTING_RECEIPT" ]]
+              cargo fmt --check
+              ;;
+            *) exit 1 ;;
+          esac
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          git diff --quiet HEAD --
+      - name: Check canonical product-free policy
+        run: cargo run --locked -p repo-policy -- queue-preflight
+      - name: Test complete workflow contracts
+        run: cargo test --locked -p repo-policy --test workflow_contracts
+      - name: Lint the product-free policy package
+        run: cargo clippy --locked -p repo-policy --all-targets --all-features -- -D warnings
+
   rust-github:
     name: Ripr Rust Small on GitHub Hosted
-    needs: [admission, detect-docs-only]
+    needs: [admission, detect-docs-only, policy-preflight]
     # Hosted execution is the qualification route. H admission allocates no
     # product jobs; cancellation still revokes obsolete work (#6729, #14200).
     if: >-
       !cancelled() &&
+      (github.event_name != 'merge_group' || needs.policy-preflight.result == 'success') &&
       needs.admission.result == 'success' &&
       needs.admission.outputs.proof_phase == 'qualification' &&
       needs.detect-docs-only.result == 'success' &&
@@ -720,9 +789,10 @@ jobs:
   # (#14500). Neither hosted job depends on runner inventory.
   rust-github-tests:
     name: Ripr Rust Small tests on GitHub Hosted
-    needs: [admission, detect-docs-only]
+    needs: [admission, detect-docs-only, policy-preflight]
     if: >-
       !cancelled() &&
+      (github.event_name != 'merge_group' || needs.policy-preflight.result == 'success') &&
       needs.admission.result == 'success' &&
       needs.admission.outputs.proof_phase == 'qualification' &&
       needs.detect-docs-only.result == 'success' &&
@@ -894,8 +964,8 @@ jobs:
 
   vscode-e2e:
     name: vscode extension e2e
-    needs: [vscode-select]
-    if: ${{ !cancelled() && needs.vscode-select.result == 'success' && needs.vscode-select.outputs.selected == 'true' }}
+    needs: [vscode-select, policy-preflight]
+    if: ${{ !cancelled() && (github.event_name != 'merge_group' || needs.policy-preflight.result == 'success') && needs.vscode-select.result == 'success' && needs.vscode-select.outputs.selected == 'true' }}
     uses: ./.github/workflows/vscode-e2e.yml
     with:
       # On merge_group this is G, the composition already bound by admission.
@@ -904,8 +974,8 @@ jobs:
 
   docs-gate:
     name: Ripr Docs Gate
-    needs: [admission, detect-docs-only]
-    if: needs.admission.result == 'success' && needs.admission.outputs.proof_phase == 'qualification' && (github.event_name == 'pull_request' || github.event_name == 'merge_group') && needs.admission.outputs.docs_only == 'true'
+    needs: [admission, detect-docs-only, policy-preflight]
+    if: ${{ !cancelled() && (github.event_name != 'merge_group' || needs.policy-preflight.result == 'success') && needs.admission.result == 'success' && needs.admission.outputs.proof_phase == 'qualification' && (github.event_name == 'pull_request' || github.event_name == 'merge_group') && needs.admission.outputs.docs_only == 'true' }}
     runs-on: ubuntu-latest
     # 45min: the full precommit table on a cold merge_group cache builds the
     # covered_by test binaries and runs workspace Clippy, which does not fit the
@@ -1076,7 +1146,7 @@ jobs:
       contents: read
       issues: read
       pull-requests: read
-    needs: [admission, detect-docs-only, rust-github, rust-github-tests, docs-gate, vscode-select, vscode-e2e]
+    needs: [admission, detect-docs-only, policy-preflight, rust-github, rust-github-tests, docs-gate, vscode-select, vscode-e2e]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -1345,6 +1415,7 @@ jobs:
           ADMISSION_HISTORY_SYNC_SOURCE: ${{ needs.admission.outputs.history_sync_source }}
           ADMISSION_HISTORY_SYNC_BASE: ${{ needs.admission.outputs.history_sync_destination_base }}
           GITHUB_PR_EVIDENCE: ${{ needs.rust-github.outputs.pr_evidence }}
+          POLICY_PREFLIGHT_RESULT: ${{ needs.policy-preflight.result }}
           GITHUB_RESULT: ${{ needs.rust-github.result }}
           GITHUB_TESTS_RESULT: ${{ needs.rust-github-tests.result }}
           EVENT_NAME: ${{ github.event_name }}
@@ -1377,10 +1448,11 @@ jobs:
             status=fail
             message="docs-surface detection result was $DOCS_DETECT_RESULT"
           elif [ "$DOCS_ONLY" != true ] && [ "$DOCS_ONLY" != false ]; then status=fail; message="admitted docs scope is missing or unknown"
+          elif [ "$EVENT_NAME" = merge_group ] && [ "$POLICY_PREFLIGHT_RESULT" != success ]; then status=fail; message="queue policy preflight did not succeed"
           elif [ "$PROOF_PHASE:$DOCS_ONLY" = qualification:false ] && { [ "$FORMATTING_RECEIPT" != "$EXPECTED_FORMATTING_RECEIPT" ] || ! [[ "$FORMATTING_RECEIPT" =~ ^rustfmt-v1:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+:[0-9a-f]{40}:[1-9][0-9]*:[1-9][0-9]*:1\.100\.0$ ]]; }; then status=fail; message="current formatting receipt is missing or invalid"
           elif [ "$PROOF_PHASE:$DOCS_ONLY" != qualification:false ] && [ -n "$FORMATTING_RECEIPT" ]; then status=fail; message="H admission and docs-only qualification cannot borrow a formatting receipt"
           elif [ "$PROOF_PHASE" = admission ]; then
-            if [ "$GITHUB_RESULT:$GITHUB_TESTS_RESULT:$DOCS_GATE_RESULT:$VSCODE_SELECT_RESULT:$VSCODE_E2E_RESULT:$VSCODE_CHECK_RESULT" != skipped:skipped:skipped:skipped:skipped:skipped ] || [ -n "$GITHUB_PR_EVIDENCE" ]; then
+            if [ "$POLICY_PREFLIGHT_RESULT:$GITHUB_RESULT:$GITHUB_TESTS_RESULT:$DOCS_GATE_RESULT:$VSCODE_SELECT_RESULT:$VSCODE_E2E_RESULT:$VSCODE_CHECK_RESULT" != skipped:skipped:skipped:skipped:skipped:skipped:skipped ] || [ -n "$GITHUB_PR_EVIDENCE" ]; then
               status=fail; message="H admission must allocate no product jobs and carry no product evidence"
             else
               message="current H admitted; product qualification remains required on the native merge group"
@@ -1435,7 +1507,7 @@ jobs:
           echo "- proof phase: \`$PROOF_PHASE\`" >> "$GITHUB_STEP_SUMMARY"
           printf -- '- formatting receipt: `%s`\n' "${FORMATTING_RECEIPT:-not_applicable}" >> "$GITHUB_STEP_SUMMARY"
           echo "- protected-base generation: \`$TRUSTED_ADMISSION_GENERATION\`" >> "$GITHUB_STEP_SUMMARY"
-          for row in "admission result:$ADMISSION_RESULT" "admission status:$ADMISSION_STATUS" "admission reason:$ADMISSION_REASON" "admission detail:$ADMISSION_DETAIL" "admission cut status:$ADMISSION_CUT_STATUS" "admission cut reason:$ADMISSION_CUT_REASON" "admission cut detail:$ADMISSION_CUT_DETAIL" "admission claim:$ADMISSION_CLAIM" "admission delta:$ADMISSION_ACCEPTANCE_DELTA" "competing PRs:$ADMISSION_COMPETING_PRS" "concurrent claims:$ADMISSION_CONCURRENT_CLAIMS" "changed files:$ADMISSION_CHANGED_FILES" "changed lines:$ADMISSION_CHANGED_LINES" "admission head:$ADMISSION_HEAD" "history-sync:$ADMISSION_HISTORY_SYNC" "history-sync detail:$ADMISSION_HISTORY_SYNC_DETAIL" "history-sync source:$ADMISSION_HISTORY_SYNC_SOURCE" "history-sync destination base:$ADMISSION_HISTORY_SYNC_BASE" "github pr evidence:$GITHUB_PR_EVIDENCE" "qualification route:github-hosted" "request base:$REQUEST_BASE_REF" "docs_detect:$DOCS_DETECT_RESULT" "docs_only:$DOCS_ONLY" "docs_gate:$DOCS_GATE_RESULT" "status:$status" "message:$message" "github:$GITHUB_RESULT" "github tests:$GITHUB_TESTS_RESULT"; do
+          for row in "admission result:$ADMISSION_RESULT" "admission status:$ADMISSION_STATUS" "admission reason:$ADMISSION_REASON" "admission detail:$ADMISSION_DETAIL" "admission cut status:$ADMISSION_CUT_STATUS" "admission cut reason:$ADMISSION_CUT_REASON" "admission cut detail:$ADMISSION_CUT_DETAIL" "admission claim:$ADMISSION_CLAIM" "admission delta:$ADMISSION_ACCEPTANCE_DELTA" "competing PRs:$ADMISSION_COMPETING_PRS" "concurrent claims:$ADMISSION_CONCURRENT_CLAIMS" "changed files:$ADMISSION_CHANGED_FILES" "changed lines:$ADMISSION_CHANGED_LINES" "admission head:$ADMISSION_HEAD" "history-sync:$ADMISSION_HISTORY_SYNC" "history-sync detail:$ADMISSION_HISTORY_SYNC_DETAIL" "history-sync source:$ADMISSION_HISTORY_SYNC_SOURCE" "history-sync destination base:$ADMISSION_HISTORY_SYNC_BASE" "github pr evidence:$GITHUB_PR_EVIDENCE" "qualification route:github-hosted" "request base:$REQUEST_BASE_REF" "policy preflight:$POLICY_PREFLIGHT_RESULT" "docs_detect:$DOCS_DETECT_RESULT" "docs_only:$DOCS_ONLY" "docs_gate:$DOCS_GATE_RESULT" "status:$status" "message:$message" "github:$GITHUB_RESULT" "github tests:$GITHUB_TESTS_RESULT"; do
             echo "- ${row%%:*}: \`${row#*:}\`" >> "$GITHUB_STEP_SUMMARY"
           done
           [ "$status" = "pass" ]

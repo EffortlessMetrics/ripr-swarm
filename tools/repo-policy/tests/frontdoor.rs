@@ -106,6 +106,33 @@ impl Drop for Fixture {
 }
 
 #[test]
+fn queue_preflight_does_not_borrow_or_replace_the_two_check_receipt() -> Result<(), String> {
+    let fixture = Fixture::new()?;
+    let output = fixture.run("preflight")?;
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let receipt = fixture.0.join("target/ripr/reports/policy-preflight.json");
+    let before = std::fs::read(&receipt).map_err(|error| error.to_string())?;
+    // This workflow/agent fixture deliberately has no static-language config.
+    // A valid two-check receipt cannot discharge that additional obligation.
+    let output = fixture
+        .command("queue-preflight")?
+        .env("RIPR_POLICY_PREFLIGHT_RECEIPT", &receipt)
+        .output()
+        .map_err(|error| error.to_string())?;
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("static-language-allowlist.toml"));
+    assert_eq!(
+        std::fs::read(&receipt).map_err(|error| error.to_string())?,
+        before
+    );
+    Ok(())
+}
+
+#[test]
 fn retired_unpinned_action_allowlist_cannot_be_reopened() -> Result<(), String> {
     let fixture = Fixture::new()?;
     let baseline = fixture.run("check-workflows")?;

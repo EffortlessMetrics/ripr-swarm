@@ -83,6 +83,14 @@ class SeedValidationError(ValueError):
     """An explicit format, integrity or identity guard rejected its input."""
 
 
+class SeedProducerSuperseded(SeedValidationError):
+    def __init__(self, artifact_id, run_id, anchor, current_anchor, identity_matches):
+        super().__init__("producer_superseded_after_download")
+        self.recheck = {"artifact_id": artifact_id, "run_id": run_id,
+                        "main_anchor_before": anchor, "main_anchor_after": current_anchor,
+                        "run_identity_matches": identity_matches, "main_anchor_matches": current_anchor == anchor}
+
+
 class SeedTimeBudgetExceeded(ValueError):
     """The runner's elapsed budget is not evidence that payload bytes are bad."""
 
@@ -682,7 +690,7 @@ def landed_native(api, sha):
     require(NATIVE.run_identity(run, sha) == identity, "native_run_changed")
     jobs = NATIVE.job_inventory(api, run, sha)
     result = NATIVE.native_result(api, run, jobs, sha)
-    verdict, _ = NATIVE.judge(run, jobs, result)
+    verdict, _ = NATIVE.judge(run, jobs, result, layout=NATIVE.producer_layout(api, sha))
     require(verdict == "green" and NATIVE.SHARDS <= set(jobs), "producer_not_qualified_shards")
     require(NATIVE.run_identity(api.get(f"actions/runs/{run['id']}"), sha) == identity
             and NATIVE.run_identity(NATIVE.inventory(api, sha), sha) == identity,
@@ -877,8 +885,9 @@ def restore(root, key, api, runner_temp, downloader=None):
                 raise SeedPayloadRejected(str(error), artifact) from error
             require(api.get(f"actions/artifacts/{artifact['id']}") == artifact, "artifact_changed_after_download")
             current, current_anchor = landed_native(api, producer["sha"])
-            require(NATIVE.run_identity(current, producer["sha"]) == NATIVE.run_identity(run, producer["sha"])
-                    and current_anchor == anchor, "producer_superseded_after_download")
+            identity_matches = NATIVE.run_identity(current, producer["sha"]) == NATIVE.run_identity(run, producer["sha"])
+            if not identity_matches or current_anchor != anchor:
+                raise SeedProducerSuperseded(artifact["id"], producer["run_id"], anchor, current_anchor, identity_matches)
             promote_without_replacement(staging, target)
             return {"status": "hit", "artifact_id": artifact["id"], "artifact_digest": artifact["digest"],
                     "producer": producer, "main_anchor": anchor, "members": len(inventory),
@@ -968,6 +977,8 @@ def main():
         receipt.update(status="miss" if args.operation == "restore" else "not_produced", reason=str(error))
         if isinstance(error, SeedPayloadRejected):
             receipt["rejected_artifact"] = error.artifact
+        elif isinstance(error, SeedProducerSuperseded):
+            receipt["producer_recheck"] = error.recheck
     receipt["elapsed_seconds"] = round(time.monotonic() - started, 3)
     write_receipt(args.receipt, receipt)
     return 0

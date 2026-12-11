@@ -19,6 +19,15 @@ WORKFLOW = ROOT / '.github/workflows/routed-rust.yml'
 HEAD = 'a' * 40
 
 
+def job_block(source: str, name: str) -> str:
+    """Extract one top-level job; refuse missing or duplicated job markers."""
+    marker = f'\n  {name}:\n'
+    if source.count(marker) != 1:
+        raise ValueError(f'exactly one job required: {name}')
+    rest = source.split(marker, 1)[1]
+    return re.split(r'\n  [A-Za-z0-9_-]+:\n', rest, maxsplit=1)[0]
+
+
 def step_block(source: str, name: str) -> str:
     """Extract one literal run block; refuse missing/ambiguous markers."""
     marker = f'      - name: {name}\n'
@@ -86,7 +95,7 @@ class WorkflowFixture(unittest.TestCase):
                       DOCS_DETECT_RESULT='success', DOCS_ONLY='false',
                       DOCS_GATE_RESULT='skipped', ELIGIBILITY_RESULT='success',
                       VSCODE_CHECK_RESULT='success', GITHUB_RESULT='success',
-                      GITHUB_TESTS_RESULT='success',
+                      GITHUB_TESTS_RESULT='success', POLICY_PREFLIGHT_RESULT='skipped',
                       GITHUB_PR_EVIDENCE='generated',
                       ADMISSION_HISTORY_SYNC='not_requested', ADMISSION_HEAD=HEAD,
                       HISTORY_SYNC_LIVE_RESULT='skipped',
@@ -97,6 +106,8 @@ class WorkflowFixture(unittest.TestCase):
                 overrides.get('DOCS_ONLY', 'false')) == ('qualification', 'false')
         values['FORMATTING_RECEIPT'] = receipt if full else ''
         values.update(overrides)
+        if values['EVENT_NAME'] == 'merge_group' and 'POLICY_PREFLIGHT_RESULT' not in overrides:
+            values['POLICY_PREFLIGHT_RESULT'] = 'success'
         # The test driver owns these paths, not the workflow fixture data.
         values.pop('GITHUB_STEP_SUMMARY', None)
         values.pop('GITHUB_OUTPUT', None)
@@ -298,10 +309,12 @@ class NativeAdmissionTests(WorkflowFixture):
         values = dict(ADMISSION_RESULT='success', PROOF_PHASE='qualification',
                       ADMISSION_STATUS='admitted', DOCS_DETECT_RESULT='success',
                       DOCS_ONLY='false', EVENT_NAME='merge_group', LABEL_NAME='',
-                      SELECT_RESULT='success', SELECTED='true', CANCELLED='false')
+                      SELECT_RESULT='success', SELECTED='true', CANCELLED='false',
+                      POLICY_PREFLIGHT_RESULT='success')
         values.update(overrides)
         atoms = {
             'needs.admission.result': 'ADMISSION_RESULT',
+            'needs.policy-preflight.result': 'POLICY_PREFLIGHT_RESULT',
             'needs.admission.outputs.proof_phase': 'PROOF_PHASE',
             'needs.admission.outputs.status': 'ADMISSION_STATUS',
             'needs.admission.outputs.docs_only': 'DOCS_ONLY',
@@ -322,7 +335,8 @@ class NativeAdmissionTests(WorkflowFixture):
             self.assertIsNotNone(needs, job)
             outcomes = {'admission': 'ADMISSION_RESULT',
                         'detect-docs-only': 'DOCS_DETECT_RESULT',
-                        'vscode-select': 'SELECT_RESULT'}
+                        'vscode-select': 'SELECT_RESULT',
+                        'policy-preflight': 'POLICY_PREFLIGHT_RESULT'}
             if any(values[outcomes[need.strip()]] != 'success'
                    for need in needs.group(1).split(',')):
                 return False
@@ -429,7 +443,7 @@ class NativeAdmissionTests(WorkflowFixture):
                                False, 'scope is missing or unknown')
 
     def test_h_cannot_claim_allocated_or_borrowed_product_evidence(self) -> None:
-        for name in ('GITHUB_RESULT', 'GITHUB_TESTS_RESULT', 'DOCS_GATE_RESULT',
+        for name in ('POLICY_PREFLIGHT_RESULT', 'GITHUB_RESULT', 'GITHUB_TESTS_RESULT', 'DOCS_GATE_RESULT',
                      'VSCODE_SELECT_RESULT', 'VSCODE_E2E_RESULT', 'VSCODE_CHECK_RESULT'):
             for value in ('success', 'failure', 'cancelled', ''):
                 self.assert_result(self.admitted(**{name: value}), False, 'no product jobs')
@@ -478,13 +492,49 @@ class NativeAdmissionTests(WorkflowFixture):
         self.assert_result(self.results(), True, 'proof phase: `qualification`')
 
 
+    def test_queue_preflight_failure_withholds_every_product_and_refuses_result(self) -> None:
+        self.assertTrue(self.allocated('policy-preflight'))
+        for status in ('failure', 'skipped', 'cancelled', ''):
+            for docs in ('false', 'true'):
+                with self.subTest(status=status, docs=docs):
+                    for job in ('rust-github', 'rust-github-tests', 'docs-gate', 'vscode-e2e'):
+                        self.assertFalse(self.allocated(job, POLICY_PREFLIGHT_RESULT=status,
+                                                        DOCS_ONLY=docs), job)
+                    self.assert_result(self.results(EVENT_NAME='merge_group', DOCS_ONLY=docs,
+                                                    DOCS_GATE_RESULT='success',
+                                                    POLICY_PREFLIGHT_RESULT=status),
+                                       False, 'queue policy preflight did not succeed')
+        for job, needs in (('rust-github', 'admission, detect-docs-only, policy-preflight'),
+                           ('rust-github-tests', 'admission, detect-docs-only, policy-preflight'),
+                           ('docs-gate', 'admission, detect-docs-only, policy-preflight'),
+                           ('vscode-e2e', 'vscode-select, policy-preflight')):
+            # Check the actual dependency line, including skipped-needs semantics.
+            self.assertIn(f'    needs: [{needs}]', self.source.split(f'  {job}:\n', 1)[1].split('    steps:', 1)[0])
+
+    def test_skipped_queue_preflight_preserves_non_group_qualification(self) -> None:
+        for event in ('pull_request', 'workflow_dispatch', 'push'):
+            self.assertFalse(self.allocated('policy-preflight', EVENT_NAME=event))
+            for job in ('rust-github', 'rust-github-tests', 'vscode-e2e'):
+                self.assertTrue(self.allocated(job, EVENT_NAME=event,
+                                              POLICY_PREFLIGHT_RESULT='skipped'), job)
+            self.assert_result(self.results(EVENT_NAME=event, WORKFLOW_REF='refs/heads/main'),
+                               True, 'selected implementation job succeeded')
+        self.assertTrue(self.allocated('docs-gate', EVENT_NAME='pull_request',
+                                       DOCS_ONLY='true', POLICY_PREFLIGHT_RESULT='skipped'))
+        self.assert_result(self.admitted(), True, 'current H admitted')
+        self.assert_result(self.synced(), True, 'selected implementation job succeeded')
+
+
 class FormattingPreflightTests(WorkflowFixture):
     @classmethod
     def setUpClass(cls) -> None:
         super().setUpClass()
         cls.gates = (ROOT / '.github/workflows/rust-gates.yml').read_text(encoding='utf-8')
-        cls.producer = step_block(cls.source, 'Format admitted integration before allocation')
-        cls.consumer = step_block(cls.gates, 'Formatting preflight')
+        cls.producer = step_block(job_block(cls.source, 'admission'),
+                                  'Format admitted integration before allocation')
+        cls.consumer = step_block(job_block(cls.gates, 'rust-gates'), 'Formatting preflight')
+        cls.preflight = step_block(job_block(cls.source, 'policy-preflight'),
+                                   'Validate current formatting proof')
 
     def observed(self, script: str, **overrides: str) -> tuple[int, str, str]:
         # Real Git supplies P/G distinct from its H parent. Only formatter exit
@@ -507,6 +557,13 @@ GITHUB_SHA=${FORMAT_CONTEXT_SHA-$integration}
 EXPECTED_FORMATTING_SHA=${FORMAT_SUBJECT-$integration}
 if [ "$FORMAT_SUBJECT_KIND" = head ]; then EXPECTED_FORMATTING_SHA=$head; fi
 NATIVE_FORMATTING_RECEIPT=${RECEIPT_OVERRIDE-rustfmt-v1:EffortlessMetrics/ripr-swarm:$integration:100:1:1.100.0}
+if [ "$RECEIPT_SUBJECT_KIND" = head ]; then
+  NATIVE_FORMATTING_RECEIPT="rustfmt-v1:EffortlessMetrics/ripr-swarm:$head:100:1:1.100.0"
+fi
+if [ -n "$RECEIPT_TOOLCHAIN" ]; then
+  NATIVE_FORMATTING_RECEIPT="${NATIVE_FORMATTING_RECEIPT%:*}:$RECEIPT_TOOLCHAIN"
+fi
+FORMATTING_RECEIPT=$NATIVE_FORMATTING_RECEIPT
 printf 'observed_sha=%s\n' "$integration" >> "$GITHUB_STEP_SUMMARY"
 mkdir .admission-trusted
 printf retained > .admission-trusted/marker
@@ -523,13 +580,14 @@ cargo() {
         values = dict(GITHUB_REPOSITORY='EffortlessMetrics/ripr-swarm',
                       GITHUB_RUN_ID='100', GITHUB_RUN_ATTEMPT='1',
                       FORMAT_EXIT='0', FORMAT_STATE='', FORMAT_SUBJECT_KIND='',
-                      USE_SCRATCH='false', TEST_SHARDS='2',
+                      RECEIPT_SUBJECT_KIND='', RECEIPT_TOOLCHAIN='',
+                      USE_SCRATCH='false', TEST_SHARDS='2', DOCS_ONLY='false',
                       GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL='/dev/null')
         values.update(overrides)
         return execute(prefix + script, values)
 
     def check_wiring(self, source: str) -> None:
-        admission = source.split('\n  admission:\n', 1)[1].split('\n  rust-github:\n', 1)[0]
+        admission = job_block(source, 'admission')
         names = ('Isolate formatting toolchain', 'Install formatting toolchain',
                  'Verify formatting toolchain', 'Format admitted integration before allocation')
         condition = ("        if: ${{ steps.phase.outputs.proof_phase == 'qualification' && "
@@ -549,11 +607,21 @@ cargo() {
         self.assertIn('uses: ./.github/actions/verify-hosted-rustup', admission)
         self.assertIn('          EXPECTED_FORMATTING_SHA: ${{ github.sha }}', admission)
         self.assertIn('      formatting_receipt: ${{ steps.formatting.outputs.receipt }}', admission)
-        self.assertEqual(source.count('          cargo fmt --check\n'), 1)
+        self.assertEqual(admission.count('          cargo fmt --check\n'), 1)
         self.assertIn('native-formatting-receipt: ${{ needs.admission.outputs.formatting_receipt }}',
                       source)
         self.assertIn("format('rustfmt-v1:{0}:{1}:{2}:{3}:1.100.0', github.repository, "
                       "github.sha, github.run_id, github.run_attempt)", source)
+        preflight = job_block(source, 'policy-preflight')
+        self.assertIn('          DOCS_ONLY: ${{ needs.admission.outputs.docs_only }}', preflight)
+        self.assertIn('          FORMATTING_RECEIPT: ${{ needs.admission.outputs.formatting_receipt }}',
+                      preflight)
+        proof = step_block(preflight, 'Validate current formatting proof')
+        self.assertEqual(proof.count('cargo fmt --check\n'), 1)
+        self.assertEqual(proof.count('[[ "$FORMATTING_RECEIPT" == "$expected" ]]'), 1)
+        self.assertEqual(proof.count('[[ -z "$FORMATTING_RECEIPT" ]]'), 1)
+        self.assertEqual(proof.count('[[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]'), 2)
+        self.assertEqual(proof.count('git diff --quiet HEAD --'), 2)
 
     def test_formatter_wiring_blocks_product_fanout(self) -> None:
         self.check_wiring(self.source)
@@ -563,6 +631,9 @@ cargo() {
              'EXPECTED_FORMATTING_SHA: ${{ steps.entry.outputs.head }}'),
             ('components: rustfmt', 'components: clippy'),
             ('needs.admission.outputs.formatting_receipt', "'invented'"),
+            ('DOCS_ONLY: ${{ needs.admission.outputs.docs_only }}', 'DOCS_ONLY: true'),
+            ('[[ "$FORMATTING_RECEIPT" == "$expected" ]]', ':'),
+            ('[[ -z "$FORMATTING_RECEIPT" ]]', ':'),
         ):
             with self.assertRaises(AssertionError):
                 self.check_wiring(self.source.replace(old, new))
@@ -602,6 +673,13 @@ cargo() {
             self.assertNotIn('receipt=', text)
             self.assertIn('trusted_bundle=retained', console)
 
+        for state in ('moved_before', 'dirty_before', 'moved_during', 'dirty_during'):
+            rc, text, console = self.observed(self.preflight, DOCS_ONLY='true',
+                                               RECEIPT_OVERRIDE='', FORMAT_STATE=state)
+            self.assertNotEqual(rc, 0, (state, console))
+            self.assertNotIn('receipt=', text)
+            self.assertIn('trusted_bundle=retained', console)
+
     def test_shared_receipt_avoids_duplicate_formatting_and_legacy_keeps_it(self) -> None:
         rc, _, console = self.observed(self.consumer)
         self.assertEqual(rc, 0, console)
@@ -614,6 +692,17 @@ cargo() {
                 self.assertEqual(rc, int(exit_code), console)
                 self.assertEqual(console.count('formatter_call=fmt --check\n'), 1)
 
+        rc, text, console = self.observed(self.preflight)
+        self.assertEqual(rc, 0, console)
+        self.assertNotIn('formatter_call=', console)
+        self.assertNotIn('receipt=', text)
+        for exit_code in ('0', '19'):
+            rc, text, console = self.observed(self.preflight, DOCS_ONLY='true',
+                                               RECEIPT_OVERRIDE='', FORMAT_EXIT=exit_code)
+            self.assertEqual(rc, int(exit_code), console)
+            self.assertEqual(console.count('formatter_call=fmt --check\n'), 1)
+            self.assertNotIn('receipt=', text)
+
     def test_shared_receipt_refuses_stale_or_incompatible_handoffs(self) -> None:
         for values in ({'RECEIPT_OVERRIDE': 'not-a-receipt'},
                        {'RECEIPT_OVERRIDE': 'rustfmt-v0:foreign'},
@@ -622,6 +711,16 @@ cargo() {
                        {'FORMAT_STATE': 'moved_before'}, {'FORMAT_STATE': 'dirty_before'},
                        {'USE_SCRATCH': 'true'}, {'TEST_SHARDS': '1'}):
             rc, _, console = self.observed(self.consumer, **values)
+            self.assertNotEqual(rc, 0, (values, console))
+            self.assertNotIn('formatter_call=', console)
+
+        for values in ({'RECEIPT_OVERRIDE': ''}, {'RECEIPT_OVERRIDE': 'not-a-receipt'},
+                       {'GITHUB_REPOSITORY': 'foreign/repository'}, {'GITHUB_RUN_ID': '101'},
+                       {'GITHUB_RUN_ATTEMPT': '2'}, {'FORMAT_CONTEXT_SHA': 'b' * 40},
+                       {'FORMAT_STATE': 'moved_before'}, {'FORMAT_STATE': 'dirty_before'},
+                       {'DOCS_ONLY': ''}, {'DOCS_ONLY': 'unknown'}, {'DOCS_ONLY': 'true'},
+                       {'RECEIPT_SUBJECT_KIND': 'head'}, {'RECEIPT_TOOLCHAIN': '1.95.0'}):
+            rc, _, console = self.observed(self.preflight, **values)
             self.assertNotEqual(rc, 0, (values, console))
             self.assertNotIn('formatter_call=', console)
 
@@ -660,6 +759,31 @@ cargo() {
         self.assertNotIn('formatter_call=', console)
         rc, _, _ = self.observed(self.consumer, RECEIPT_OVERRIDE='not-a-receipt')
         self.assertNotEqual(rc, 0)
+        check = '[[ "$FORMATTING_RECEIPT" == "$expected" ]]'
+        self.assertEqual(self.preflight.count(check), 1)
+        changed = self.preflight.replace(check, ':')
+        rc, _, console = self.observed(changed, RECEIPT_OVERRIDE='not-a-receipt')
+        self.assertEqual(rc, 0, console)
+        self.assertNotIn('formatter_call=', console)
+        rc, _, _ = self.observed(self.preflight, RECEIPT_OVERRIDE='not-a-receipt')
+        self.assertNotEqual(rc, 0)
+        check = '[[ -z "$FORMATTING_RECEIPT" ]]'
+        self.assertEqual(self.preflight.count(check), 1)
+        changed = self.preflight.replace(check, ':')
+        rc, _, console = self.observed(changed, DOCS_ONLY='true')
+        self.assertEqual(rc, 0, console)
+        self.assertEqual(console.count('formatter_call=fmt --check\n'), 1)
+        rc, _, _ = self.observed(self.preflight, DOCS_ONLY='true')
+        self.assertNotEqual(rc, 0)
+        self.assertEqual(self.preflight.count('cargo fmt --check\n'), 1)
+        changed = self.preflight.replace('cargo fmt --check\n', ':\n')
+        rc, _, console = self.observed(changed, DOCS_ONLY='true',
+                                       RECEIPT_OVERRIDE='', FORMAT_EXIT='19')
+        self.assertEqual(rc, 0, console)
+        self.assertNotIn('formatter_call=', console)
+        rc, _, _ = self.observed(self.preflight, DOCS_ONLY='true',
+                                 RECEIPT_OVERRIDE='', FORMAT_EXIT='19')
+        self.assertEqual(rc, 19)
 
 
 class DocsGateBaseTests(unittest.TestCase):

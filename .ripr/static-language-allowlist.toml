@@ -3,7 +3,7 @@
 # Files allowed to mention prohibited mutation-runtime vocabulary because they
 # define the language boundary, document calibration plans, or describe agent
 # rules. The exact prohibited term list lives in `forbidden_static_terms` in
-# `xtask/src/main.rs`.
+# `tools/repo-policy/src/static_language.rs`.
 #
 # Static product output, goldens, examples, generated reports, and source code
 # should never use the prohibited vocabulary unless real mutation data is
@@ -17,7 +17,7 @@
 # required; a bare marker does not suppress.
 #
 # Validated by `cargo xtask check-static-language` via
-# `parse_static_language_allowlist` in `xtask/src/main.rs`. Glob entries are
+# `parse_static_language_allowlist` in `tools/repo-policy/src/static_language.rs`. Glob entries are
 # currently restricted to `docs/*.md` and `docs/**/*.md`; broader Markdown
 # patterns are rejected.
 
@@ -247,3 +247,8 @@ reason = "The repo-policy docs-gate checker implementation contains the literal 
 path = "tools/repo-policy/tests/docs_gate.rs"
 owner = "maintainers"
 reason = "The docs-gate regression tests embed prohibited terms inside fixture documents that the checker must reject."
+
+[[allow]]
+path = "tools/repo-policy/src/static_language.rs"
+owner = "devtools"
+reason = "The canonical static-language owner retains the literal prohibited vocabulary and diagnostic alternatives moved from xtask (#14634)."
