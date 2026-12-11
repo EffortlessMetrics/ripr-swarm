@@ -27,11 +27,13 @@ use sha2::{Digest, Sha256};
 /// inline installer with the release's `ripr-check` action
 /// (`install-only`), moved the PR number and head SHA into job `env:`,
 /// used the runner's own `GITHUB_REPOSITORY`, and re-measured it.
+/// #17342 pointed the header's setup link at docs/ADOPTING_IN_CI.md
+/// instead of docs/CI.md (a link-only byte change) and re-measured it.
 /// The unrendered template is the stable identity:
 /// rendering additionally substitutes the install version, the pin
 /// first line, and artifact paths, which the `generated_workflow_*` and
 /// `install_version_*` tests pin at the rendered level.
-const TEMPLATE_SHA256: &str = "b325222e00542ccd687f8e3f0c24bdeee2280de5c03040361a31c2b8f2cefda2";
+const TEMPLATE_SHA256: &str = "af9b5bc89cc68a43dd59244197d08706d93b2325a4d019546d5ebe4f7dbe389f";
 
 #[test]
 fn template_matches_the_pinned_bytes() {
