@@ -246,7 +246,8 @@ fn declares_package(manifest: &Path) -> Result<bool, String> {
     if !manifest.is_file() {
         return Ok(false);
     }
-    let text = std::fs::read_to_string(manifest).map_err(|error| error.to_string())?;
+    let text =
+        crate::bounded_input::read_metadata_toml(manifest).map_err(|error| error.to_string())?;
     let table = text
         .parse::<toml::Table>()
         .map_err(|error| error.to_string())?;
