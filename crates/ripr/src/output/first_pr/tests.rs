@@ -2662,16 +2662,30 @@ fn check_output_no_action_keeps_unavailable_and_source_identity_explicit() -> Re
     fs::create_dir_all(&reports).map_err(|e| e.to_string())?;
     fs::create_dir_all(root.join("target/ripr/other")).map_err(|e| e.to_string())?;
     fs::write(reports.join("check.json"), b"{}").map_err(|e| e.to_string())?;
-    let mut spellings = vec![
+    // The symlink spelling exists only where symlinks do, so the extra
+    // spelling is produced by a platform-gated value rather than by a
+    // platform-gated push: a `mut` binding that only the unix branch
+    // mutates is an unused `mut` on Windows, and `cargo clippy --all-targets
+    // -- -D warnings` fails there while the Linux-only gate stays green
+    // (#5427).
+    let alias_spelling = {
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(reports.join("check.json"), root.join("alias.json"))
+                .map_err(|e| e.to_string())?;
+            Some("alias.json".to_string())
+        }
+        #[cfg(not(unix))]
+        {
+            None
+        }
+    };
+    let spellings = vec![
         "target/ripr/other/../reports/check.json".to_string(),
         "target/ripr/reports/CHECK.json".to_string(),
-    ];
-    #[cfg(unix)]
-    {
-        std::os::unix::fs::symlink(reports.join("check.json"), root.join("alias.json"))
-            .map_err(|e| e.to_string())?;
-        spellings.push("alias.json".to_string());
-    }
+    ]
+    .into_iter()
+    .chain(alias_spelling);
     for spelling in spellings {
         let respelled = FirstPrOptions {
             check_output: Some(spelling.clone()),

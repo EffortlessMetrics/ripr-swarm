@@ -30215,6 +30215,10 @@ fn incomplete_analysis_marker_count(params: &serde_json::Value) -> Option<usize>
 /// `unsupported_input` with no row and serves the incomplete-analysis scope
 /// marker (#13562) rather than the empty-scope one. A file-mode flip is no
 /// longer such a fixture: it changes no byte and is an empty scope (#17359).
+// Every caller is a unix-only test, so the helper is unix-only too: an
+// ungated helper is dead code on Windows and `cargo clippy --all-targets
+// -- -D warnings` fails there while the Linux-only gate stays green (#5427).
+#[cfg(unix)]
 fn incomplete_binary_only_push_root(name: &str) -> Result<TempLspRoot, String> {
     let temp = boundary_gap_git_fixture_root(name)?;
     commit_and_edit_binary_asset(temp.path())?;
