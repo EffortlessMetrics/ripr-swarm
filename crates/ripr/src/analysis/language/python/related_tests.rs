@@ -1259,17 +1259,21 @@ pub(super) fn python_repair_placement_on(
             }) else {
                 return true;
             };
-            owner
-                .qualified_name
-                .rsplit_once('.')
-                .is_some_and(|(class, method)| {
-                    repair_receiver::test_calls_method_on_repair_bound_receiver(
-                        candidate.test,
-                        owner,
-                        class,
-                        method,
-                    )
-                })
+            // A module whose bindings cannot be enumerated (a star import, a
+            // `globals()` write) may rebind the owner class out of sight, so
+            // it gets no runnable repair target (#18806 review).
+            !candidate.test.constant_rebinding.module_opaque
+                && owner
+                    .qualified_name
+                    .rsplit_once('.')
+                    .is_some_and(|(class, method)| {
+                        repair_receiver::test_calls_method_on_repair_bound_receiver(
+                            candidate.test,
+                            owner,
+                            class,
+                            method,
+                        )
+                    })
         })
         .find_map(|candidate| {
             verify_command_for_test_on(candidate.test, windows).map(|command| (candidate, command))
@@ -4348,14 +4352,22 @@ fn test_calls_method_on_bound_receiver(
     class: &str,
     method: &str,
 ) -> bool {
-    owner_class_locals(test, owner, class)
+    let locals = owner_class_locals(test, owner, class);
+    // A class name the test module binds again (`Stats = Other` after the
+    // import, or `mod = ...` for `mod.Stats`) may construct another class at
+    // run time. That holds for a local built in the body and for a `setUp` or
+    // fixture receiver alike (#18806 review). An opaque module is handled by
+    // the repair-placement caller only: `module_opaque` also covers reads
+    // such as `vars(obj)`, which must not remove relation-layer credit.
+    let rebinding = &test.constant_rebinding;
+    if locals
         .iter()
-        // A class name the test module binds again (`Stats = Other` after the
-        // import) may construct another class at run time (#18806 review).
-        .filter(|local| {
-            let root = local.split('.').next().unwrap_or(local);
-            !test.constant_rebinding.module_rebinds(root)
-        })
+        .any(|local| rebinding.module_rebinds(local.split('.').next().unwrap_or(local)))
+    {
+        return false;
+    }
+    locals
+        .iter()
         .any(|local| body_calls_method_on_owner_bound_receiver(&test.body_text, local, method))
         || !instance_bound_receivers(test, owner, class, method).is_empty()
 }

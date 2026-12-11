@@ -866,7 +866,9 @@ Relations, first match wins (rank, oracle-eligible):
 For a method or class-method owner, an R1 or R2 relation supplies a suggested
 repair target only when the test calls the changed owner's method on its class
 or on an instance bound to it. A class name that the test module binds again
-(`Stats = Other` after the import) is not such a binding. A same-named call can
+(`Stats = Other` after the import), or a module whose bindings cannot be
+enumerated (a star import, a `globals()` write), supplies no such binding for
+a local, `setUp` or fixture receiver. A same-named call can
 remain a related row without a runnable repair target (#11058).
 
 For that repair target only, the receiver may also be a declared or derived
