@@ -693,6 +693,9 @@ impl ClassifiedProbeEvidence {
                 "matches",
             ],
         );
+        let owner_file = context
+            .owner_fn
+            .and_then(|owner| context.index.files().get(&owner.file));
         // #17347: an owner that casts its enum receiver is folded at each
         // asserted variant's declared discriminant.
         let receiver_discriminants = context
@@ -723,6 +726,10 @@ impl ClassifiedProbeEvidence {
                 slice_counter_boundary: gathered.slice_counter_boundary.as_ref(),
                 unary_tail: context.unary_tail.as_ref(),
                 literal_condition: context.literal_condition.as_ref(),
+                owner_file_source: owner_file
+                    .as_ref()
+                    .zip(context.owner_file_changed_lines.as_deref())
+                    .map(|(file, lines)| (&*file.source, lines)),
                 receiver_discriminants: receiver_discriminants.as_ref(),
             },
             owner_has_other_callers,

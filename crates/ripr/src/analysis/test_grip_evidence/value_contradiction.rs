@@ -440,6 +440,29 @@ impl PointerReturnChange {
     }
 }
 
+/// #17347: [`change_is_invisible_to_every_assertion`] after the module
+/// integer consts the owner names are read as their literals; see
+/// [`module_const_inline`]. `changed_new_lines` are the new-side lines the
+/// diff adds or removes in the owner's file. `None` when the owner names none
+/// or any refusal there applies.
+pub(in crate::analysis) fn change_is_invisible_with_module_constants(
+    owner: &FunctionSummary,
+    before: &str,
+    after: &str,
+    tests: &[&TestSummary],
+    file_source: &str,
+    changed_new_lines: &[usize],
+) -> Option<InvisibilityReason> {
+    let (inlined, before, after) = module_const_inline::inline_module_integer_constants(
+        owner,
+        before,
+        after,
+        file_source,
+        changed_new_lines,
+    )?;
+    change_is_invisible_to_every_assertion(&inlined, &before, &after, tests)
+}
+
 /// Whether the changed expression is invisible to every call the related
 /// tests make (#8659): each test is a plain `#[test]` whose assertions are all
 /// equality assertions over one bare call of `owner` with literal arguments,
@@ -2373,6 +2396,7 @@ mod branch_line;
 mod call_wrapper_peel;
 mod enum_cast_receiver;
 pub(in crate::analysis) use enum_cast_receiver::ReceiverDiscriminants;
+mod module_const_inline;
 mod owner_fold;
 mod tuple_guard;
 pub(in crate::analysis) use branch_line::skipped_branch_change;
