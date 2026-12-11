@@ -1902,33 +1902,7 @@ impl PythonAdapter {
             "Raise RIPR_PYTHON_MAX_FILE_READ_BYTES and/or RIPR_PYTHON_MAX_WORKSPACE_READ_BYTES, then re-run the analysis.",
         )?);
 
-        // Read-failure disclosure (the TypeScript adapter's #4099 model):
-        // an unreadable CHANGED file is never classified and its tests
-        // vanish from the index, so the diff-scoped result names the path
-        // and the concrete read failure. Unreadable unchanged files are
-        // counted in `skipped_files` below but stay out of the diff-scoped
-        // limitation set.
-        for (file, error) in &workspace_read.io_failures {
-            if !changed_paths
-                .iter()
-                .any(|changed| changed == &normalized_path(file))
-            {
-                continue;
-            }
-            limitations.push(
-                AnalysisLimitation::new(
-                    AnalysisLimitationKind::LanguageScopeUnsupported,
-                    AnalysisStage::LanguageAdapter,
-                    AnalysisRecovery::new(
-                        AnalysisRecoveryKind::Retry,
-                        "Restore read access to the file (check permissions and UTF-8 encoding), then re-run the analysis.",
-                    )?,
-                )
-                .with_path(normalized_path(file))?
-                .with_affected_items(1)?
-                .with_detail(format!("read failed: {error}"))?,
-            );
-        }
+        limitations.extend(workspace_read.read_failure_limitations(&changed_paths)?);
         let skipped_files = workspace_read.io_failures.len();
 
         // Excluded subtrees and generated files are skipped before admission
