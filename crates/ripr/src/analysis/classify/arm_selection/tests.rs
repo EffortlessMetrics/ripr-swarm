@@ -1825,7 +1825,6 @@ fn computed_arm_input_names_only_a_computed_scrutinee_with_a_readable_arm() {
     let owner_of = |text: &str| self::owner(text, "reason");
     let found = |text: &str, expression: &str| {
         computed_arm_input(&arm_probe(expression, 3), &owner_of(text))
-            .map(|computed| computed.scrutinee)
     };
     assert_eq!(found(&body(computed, arm), arm).as_deref(), Some(computed));
     assert_eq!(
@@ -1976,18 +1975,43 @@ fn computed_arm_input_needs_a_scrutinee_derived_from_an_owner_input() {
     assert!(found(&shaped("let k = 3;")).is_none());
     assert!(found(&shaped("let n = 3; let k = n + LIMIT;")).is_none());
     assert!(found(&shaped("let k: usize = 3; let unused = a.len();")).is_none());
+    // A name any site binds from a non-input is not an input anywhere.
+    assert!(found(&shaped("for k in a.bytes() { drop(k); } let k = 3;")).is_none());
+    assert!(found(&shaped("let k = a.len(); let k = 3;")).is_none());
+    assert!(found(&shaped("let a = 3; let k = a;")).is_none());
+    assert!(found(&shaped("let k; k = 3;")).is_none());
+    assert!(found(&shaped("let k = a.len(); let f = |k| k + 1;")).is_none());
+    assert!(found(&shaped("let n = 3; let n = a.len(); let k = n;")).is_none());
 }
 
-/// #15320 review: the head line reported for a computed scrutinee is the line
-/// of the `match` block's opening brace.
+/// #15320 review: an arm that produces no value is not observed by an
+/// assertion on the owner's result.
 #[test]
-fn computed_arm_input_reports_the_match_head_line() -> Result<(), String> {
-    let text = "fn reason(a: &str, b: &str) -> u32 {\n    match (a.parse::<u32>(), b.parse::<u32>()) {\n        (Ok(x), Ok(y)) => x + y,\n        _ => 0,\n    }\n}";
-    let owner = self::owner(text, "reason");
-    let computed = computed_arm_input(&arm_probe("(Ok(x), Ok(y)) => x + y,", 3), &owner)
-        .ok_or("premise: the scrutinee is computed")?;
-    assert_eq!(computed.head_end_line, owner.start_line + 1);
-    Ok(())
+fn computed_arm_input_refuses_an_arm_that_diverges() {
+    let shaped = |arm: &str| {
+        format!(
+            "fn reason(a: &str) -> u32 {{\n    match a.trim().len() {{\n        {arm}\n        _ => 2,\n    }}\n}}"
+        )
+    };
+    let found = |arm: &str| {
+        let pattern = arm.split("=>").next().unwrap_or_default();
+        computed_arm_input(
+            &arm_probe(&format!("{pattern}=>"), 3),
+            &self::owner(&shaped(arm), "reason"),
+        )
+    };
+    assert!(found("0 => 1,").is_some());
+    assert!(found("0 => return 1,").is_some());
+    for arm in [
+        "0 => panic!(\"empty\"),",
+        "0 => unreachable!(),",
+        "0 => todo!(),",
+        "0 => unimplemented!(),",
+        "0 => { panic!(\"empty\") }",
+        "0 => {\n            panic!(\"empty\")\n        }",
+    ] {
+        assert!(found(arm).is_none(), "{arm}");
+    }
 }
 
 /// #15320 review: a shorthand field names the field it reads.

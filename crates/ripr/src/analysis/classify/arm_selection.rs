@@ -150,7 +150,7 @@ pub(in crate::analysis) fn unresolved_parameter_field_selector(
 pub(in crate::analysis) fn computed_arm_input(
     probe: &Probe,
     owner: &FunctionSummary,
-) -> Option<ComputedArmInput> {
+) -> Option<String> {
     if probe.family != ProbeFamily::MatchArm
         || probe.after.is_none()
         || probe.owner.as_ref() != Some(&owner.id)
@@ -173,21 +173,7 @@ pub(in crate::analysis) fn computed_arm_input(
         && contains_value_call(&mask_comments_and_strings(&raw.scrutinee))
         && scrutinee_reads_owner_input(&raw, owner)
         && arm_value_is_returned(&raw))
-    .then(|| ComputedArmInput {
-        head_end_line: owner.start_line + raw.masked[..raw.brace].matches('\n').count(),
-        scrutinee: raw.scrutinee_source,
-    })
-}
-
-/// The computed scrutinee [`computed_arm_input`] found.
-pub(in crate::analysis) struct ComputedArmInput {
-    /// The scrutinee's text, comments blanked, for display.
-    pub(in crate::analysis) scrutinee: String,
-    /// The file line of the `match` head's opening brace. A diff line from the
-    /// owner's start through this line changed what the scrutinee computes
-    /// (the head itself, or a binding feeding it), so an existing pin says
-    /// nothing about which input now takes the arm.
-    pub(in crate::analysis) head_end_line: usize,
+    .then_some(raw.scrutinee_source)
 }
 
 /// #15320: whether an assertion's compared operand is the call of `owner`
@@ -476,14 +462,22 @@ fn scrutinee_value_words(masked: &str) -> Vec<String> {
 /// name bound by a `let` whose initializer, a `for` whose iterated expression
 /// or an arm whose `match` input reads such a name. A local bound only from
 /// literals and constants (`let k = 3;`) is the same on every call, so it is
-/// not an input a test can vary. Closure parameters are not followed.
+/// not an input a test can vary.
+///
+/// Names are tracked for the whole owner, not per scope, so the reading fails
+/// closed on reuse: a name any site binds from something that is not an input
+/// (`for i in 0..3` beside `for i in items`, a `let x = 3;` that shadows a
+/// parameter, a `let` with no initializer, a closure parameter) is not an
+/// input anywhere in the owner.
 fn owner_input_bindings(masked_body: &str, inputs: Vec<String>) -> Vec<String> {
-    // (pattern, source expression) per binding site.
-    let mut sites: Vec<(&str, &str)> = Vec::new();
+    // (pattern, source expression) per binding site; `None` is a source this
+    // reading does not follow.
+    let mut sites: Vec<(&str, Option<&str>)> = Vec::new();
     for offset in whole_word_offsets(masked_body, "let") {
         let rest = &masked_body[offset + 3..];
         let end = rest.find(['=', ';']).unwrap_or(rest.len());
         if !rest[end..].starts_with('=') {
+            sites.push((&rest[..end], None));
             continue;
         }
         let pattern = &rest[..end];
@@ -522,14 +516,14 @@ fn owner_input_bindings(masked_body: &str, inputs: Vec<String>) -> Vec<String> {
                 _ => {}
             }
         }
-        sites.push((pattern, &init[..stop]));
+        sites.push((pattern, Some(&init[..stop])));
     }
     for offset in whole_word_offsets(masked_body, "for") {
         let rest = &masked_body[offset + 3..];
         if let Some(end) = whole_word_offsets(rest, "in").first() {
             let source = &rest[*end + 2..];
             let source = &source[..source.find('{').unwrap_or(source.len())];
-            sites.push((&rest[..*end], source));
+            sites.push((&rest[..*end], Some(source)));
         }
     }
     let mut line_start = 0usize;
@@ -537,30 +531,77 @@ fn owner_input_bindings(masked_body: &str, inputs: Vec<String>) -> Vec<String> {
         if let Some(arrow) = line.find("=>")
             && let Some(source) = enclosing_match_input(&masked_body[..line_start])
         {
-            sites.push((&line[..arrow], source));
+            sites.push((&line[..arrow], Some(source)));
         }
         line_start += line.len();
     }
-    let mut names = inputs;
+    let bytes = masked_body.as_bytes();
+    for (index, byte) in bytes.iter().enumerate() {
+        if *byte != b'|' || bytes.get(index + 1) == Some(&b'|') {
+            continue;
+        }
+        let before = masked_body[..index].trim_end();
+        if (before.ends_with(['(', ',', '=']) || before.ends_with("move"))
+            && let Some(len) = masked_body[index + 1..].find('|')
+        {
+            sites.push((&masked_body[index + 1..index + 1 + len], None));
+        }
+    }
+    let bound = |pattern: &str| -> Vec<String> {
+        pattern
+            .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .filter(|word| {
+                word.starts_with(|c: char| c.is_ascii_lowercase() || c == '_')
+                    && !matches!(*word, "_" | "ref" | "mut" | "if" | "true" | "false")
+            })
+            .map(str::to_string)
+            .collect()
+    };
+    // Names some site binds from a source that reads no input. Each round
+    // derives the input names without them, then blocks every name a
+    // non-input site binds; the blocked set only grows, so this ends.
+    let mut blocked: Vec<String> = Vec::new();
     loop {
-        let known = names.len();
+        let mut names: Vec<String> = inputs
+            .iter()
+            .filter(|name| !blocked.contains(name))
+            .cloned()
+            .collect();
+        let reads_input = |source: &Option<&str>, names: &[String]| {
+            source.is_some_and(|source| {
+                scrutinee_value_words(source)
+                    .iter()
+                    .any(|word| names.contains(word))
+            })
+        };
+        loop {
+            let known = names.len();
+            for (pattern, source) in &sites {
+                if !reads_input(source, &names) {
+                    continue;
+                }
+                for word in bound(pattern) {
+                    if !names.contains(&word) && !blocked.contains(&word) {
+                        names.push(word);
+                    }
+                }
+            }
+            if names.len() == known {
+                break;
+            }
+        }
+        let blocked_before = blocked.len();
         for (pattern, source) in &sites {
-            if !scrutinee_value_words(source)
-                .iter()
-                .any(|word| names.contains(word))
-            {
+            if reads_input(source, &names) {
                 continue;
             }
-            for word in pattern.split(|c: char| !(c.is_alphanumeric() || c == '_')) {
-                if word.starts_with(|c: char| c.is_ascii_lowercase() || c == '_')
-                    && !matches!(word, "_" | "ref" | "mut" | "if")
-                    && !names.iter().any(|name| name == word)
-                {
-                    names.push(word.to_string());
+            for word in bound(pattern) {
+                if !blocked.contains(&word) {
+                    blocked.push(word);
                 }
             }
         }
-        if names.len() == known {
+        if blocked.len() == blocked_before {
             return names;
         }
     }
@@ -619,6 +660,28 @@ fn arm_value_is_returned(raw: &RawMatch) -> bool {
         .next()
         .unwrap_or_default();
     if let Some(arrow) = find_fat_arrow(arm_line) {
+        // An arm that produces no value (it panics, or leaves a loop) is not
+        // observed by an assertion on the owner's result: an ordinary gap.
+        let produced = raw.masked[raw.arm_offset + arrow + 2..].trim_start();
+        let produced = produced.strip_prefix('{').map_or(produced, str::trim_start);
+        let first_word = produced
+            .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .next()
+            .unwrap_or_default();
+        if matches!(
+            first_word,
+            "panic"
+                | "unreachable"
+                | "todo"
+                | "unimplemented"
+                | "continue"
+                | "break"
+                | "bail"
+                | "assert"
+                | "debug_assert"
+        ) {
+            return false;
+        }
         let body = &arm_line[arrow + 2..];
         let body = body.trim();
         if let Some(operand) = body.strip_prefix("return")

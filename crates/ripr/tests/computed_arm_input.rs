@@ -922,10 +922,79 @@ fn a_changed_match_input_keeps_the_ordinary_gap() -> Result<(), String> {
     for moved in [
         ("let t = b.trim();", "let t = a.trim();"),
         ("match t.parse::<u64>() {", "match a.parse::<u64>() {"),
+        // An earlier arm changed too: it takes its inputs first.
+        ("Ok(x) => x + 1,", "Ok(x) => x + 3,"),
     ] {
+        if moved.0.starts_with("Ok") {
+            let later = "Err(_) => 0,";
+            let (limit, _) = limit_for(head, test, &[moved, (later, "Err(_) => 1,")], later)?;
+            assert_eq!(limit, None, "{moved:?}");
+            continue;
+        }
         let (limit, text) = limit_for(head, test, &[moved, (arm, "Ok(x) => x + 2,")], arm)?;
         assert_eq!(limit, None, "{moved:?}");
         assert!(!text.contains("is computed inside the function"), "{text}");
     }
+    Ok(())
+}
+
+#[test]
+fn a_reused_loop_name_bound_from_a_constant_range_is_not_an_owner_input() -> Result<(), String> {
+    let head = "pub fn scan(items: &[u64]) -> u64 {
+    let mut s = 0;
+    for i in items {
+        s += i;
+    }
+    for i in 0..3u64 {
+        match i.checked_sub(2) {
+            Some(_) => return 1,
+            None => {}
+        }
+    }
+    s
+}
+";
+    let test = "    #[test]\n    fn pinned() {\n        assert_eq!(scan(&[1]), 1);\n    }\n";
+    let arm = "Some(_) => return 1,";
+    // `i` in the second loop never depends on `items`.
+    let (limit, text) = limit_for(head, test, &[(arm, "Some(_) => return 5,")], arm)?;
+    assert_eq!(limit, None);
+    assert!(!text.contains("is computed inside the function"), "{text}");
+    // Control: the same match over an input-bound loop name of its own.
+    let derived = head
+        .replace("for i in 0..3u64 {", "for j in items {")
+        .replace("match i.checked_sub(2) {", "match j.checked_sub(2) {");
+    let (limit, _) = limit_for(&derived, test, &[(arm, "Some(_) => return 5,")], arm)?;
+    assert_eq!(limit, Some(StaticLimitKind::RustComputedArmInput));
+    Ok(())
+}
+
+#[test]
+fn an_arm_that_panics_keeps_its_ordinary_gap() -> Result<(), String> {
+    let head = "pub fn size(a: &str) -> u64 {
+    match a.trim().len() {
+        0 => panic!(\"blank\"),
+        _ => 2,
+    }
+}
+";
+    let test = "    #[test]\n    fn pinned() {\n        assert_eq!(size(\"x\"), 2);\n    }\n";
+    // A `should_panic` test closes this gap; an assertion on the result cannot.
+    let arm = "0 => panic!(\"blank\"),";
+    let source = with_tests(head, test);
+    let diff = line_diff(&source, &[(arm, "0 => panic!(\"empty\"),")])?;
+    let output = Fixture::new(&source, &diff)?.check()?;
+    for finding in &output.findings {
+        assert_ne!(
+            finding.static_limit_kind,
+            Some(StaticLimitKind::RustComputedArmInput),
+            "{:?}",
+            finding.probe
+        );
+    }
+    assert!(!agent(&output)?.contains("is computed inside the function"));
+    // Control: the value arm of the same owner names the limit.
+    let (limit, _) = limit_for(head, test, &[("_ => 2,", "_ => 3,")], "_ => 2,")?;
+    assert_eq!(limit, Some(StaticLimitKind::RustComputedArmInput));
     Ok(())
 }
