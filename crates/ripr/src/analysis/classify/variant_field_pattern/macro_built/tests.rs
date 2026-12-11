@@ -21,6 +21,8 @@ fn an_identifier_parameter_builder_is_counted() {
         ("$ v (1)", 1),
         // A Unicode metavariable is an identifier too.
         ("DecodeError::$変数 { c: 'g' }", 1),
+        ("DecodeError::$℘ { c: 'g' }", 1),
+        ("$v\u{301} { c: 1 }", 1),
         // A repetition is not a parameter name.
         ("$($t:tt)*", 0),
     ] {

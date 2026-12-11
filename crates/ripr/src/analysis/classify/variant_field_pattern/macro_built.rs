@@ -55,9 +55,11 @@ fn defines_macro(masked: &str, name: &str) -> bool {
     })
 }
 
-/// A Rust identifier character, Unicode letters included (`$変数`).
+/// A Rust identifier character. Every non-ASCII character counts: Rust
+/// identifiers also take `℘` and combining marks, which `is_alphanumeric`
+/// rejects, and reading too long a name can only add heads here.
 fn is_word(ch: char) -> bool {
-    ch.is_alphanumeric() || ch == '_'
+    ch.is_alphanumeric() || ch == '_' || !ch.is_ascii()
 }
 
 /// How many `$name {` or `$name(` builders `masked` spells. The builder may
