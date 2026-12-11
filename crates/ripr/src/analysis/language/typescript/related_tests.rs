@@ -7474,15 +7474,18 @@ fn normalized_relative_import_module_uncached(
         // A relative import of `tsc` build output whose target does not
         // exist maps back to its TypeScript source through the root
         // tsconfig.json `outDir`/`rootDir` (#4551). Any entry at the join
-        // wins and keeps the lexical module: a real emitted file, a
-        // directory, or a symlink to something else (#4800 review).
+        // wins and keeps the lexical module: a tracked or unignored file, a
+        // directory, or a symlink to something else (#4800 review). An
+        // emitted file the repository ignores and does not track is build
+        // output and reads as absent (#17559).
         if let Some(root) = workspace_root
             && !escaped_root
             && !absolute
             && let Some(out_dir_map) = out_dir_map_for(root)
             && out_dir_map.contains(&joined)
-            && std::fs::symlink_metadata(root.join(&joined)).is_err()
-            && !file_module_exists(root, &module)
+            && ((std::fs::symlink_metadata(root.join(&joined)).is_err()
+                && !file_module_exists(root, &module))
+                || super::ignored_emit::join_holds_only_ignored_emit(root, &joined, &module))
             && let Some(source_module) = out_dir_map.source_module_for(root, &joined)
         {
             return Some(source_module);
@@ -7642,6 +7645,11 @@ struct RunResolverCache {
         HashMap<PathBuf, Option<std::sync::Arc<crate::analysis::disk_spelling::DirNames>>>,
     /// Tracked `*.snap` files per analysis root (`None`: unknown).
     tracked_snapshots: HashMap<PathBuf, Option<std::sync::Arc<HashSet<String>>>>,
+    /// Untracked gitignored paths per analysis root (#17559; `None`: unknown).
+    ignored_untracked: HashMap<
+        PathBuf,
+        Option<std::sync::Arc<crate::analysis::committed_source::IgnoredUntrackedPaths>>,
+    >,
     /// Owning nearer-config directory (#12754), keyed by
     /// `(workspace root, importer directory)`.
     nearer_paths_config: HashMap<(PathBuf, PathBuf), Option<PathBuf>>,
@@ -7906,6 +7914,20 @@ pub(crate) fn run_cached_tracked_snapshots(
     run_memoized(
         &root.to_path_buf(),
         |cache| &mut cache.tracked_snapshots,
+        compute,
+    )
+}
+
+/// Per-run memo of the untracked gitignored paths under `root` (#17559).
+pub(crate) fn run_cached_ignored_untracked(
+    root: &Path,
+    compute: impl FnOnce() -> Option<
+        std::sync::Arc<crate::analysis::committed_source::IgnoredUntrackedPaths>,
+    >,
+) -> Option<std::sync::Arc<crate::analysis::committed_source::IgnoredUntrackedPaths>> {
+    run_memoized(
+        &root.to_path_buf(),
+        |cache| &mut cache.ignored_untracked,
         compute,
     )
 }

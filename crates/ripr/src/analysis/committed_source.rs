@@ -394,6 +394,87 @@ pub(crate) fn tracked_snapshot_files(root: &Path) -> Option<HashSet<String>> {
     tracked_files_matching(root, |path| path.ends_with(".snap"))
 }
 
+/// Untracked, gitignored paths under `root` (#17559), root-relative and
+/// `/`-separated: the routed ignored-file records plus every ignored
+/// directory record, less the tracked (force-added) files inside those
+/// directories. One `git status` and one `ls-files` call; `None` when the
+/// repository cannot answer for `root` (no repository, an inherited
+/// repository selector, a stub `.git`, nothing tracked, the tool
+/// unavailable, a malformed record). `None` means "unknown", never "not
+/// ignored" or "ignored".
+#[cfg(feature = "lang-typescript")]
+pub(crate) fn ignored_untracked_paths(root: &Path) -> Option<IgnoredUntrackedPaths> {
+    let status = git_bytes(
+        root,
+        &[
+            "status",
+            "--porcelain",
+            "-z",
+            "--untracked-files=all",
+            "--ignored=matching",
+            "--",
+            ".",
+        ],
+        None,
+    )
+    .ok()?;
+    let records = parse_porcelain_z(&status).ok()?;
+    let prefix =
+        String::from_utf8(git_bytes(root, &["rev-parse", "--show-prefix"], None).ok()?).ok()?;
+    let prefix = prefix.trim_end_matches(['\n', '\r']);
+    let below_root = |paths: Vec<String>| -> Vec<String> {
+        paths
+            .into_iter()
+            .filter_map(|path| path.strip_prefix(prefix).map(str::to_string))
+            .filter(|path| !path.is_empty())
+            .collect()
+    };
+    let files: HashSet<String> = below_root(records.ignored_files).into_iter().collect();
+    let directories = below_root(records.ignored_directories);
+    // The identity checks run here too: a status from another repository's
+    // work tree is discarded with this `None`.
+    let tracked_within = tracked_files_matching(root, |path| {
+        directories
+            .iter()
+            .any(|directory| path_is_under(path, directory))
+    })?;
+    Some(IgnoredUntrackedPaths {
+        files,
+        directories,
+        tracked_within,
+    })
+}
+
+/// The answer of [`ignored_untracked_paths`].
+#[cfg(feature = "lang-typescript")]
+#[derive(Debug, Default)]
+pub(crate) struct IgnoredUntrackedPaths {
+    files: HashSet<String>,
+    directories: Vec<String>,
+    tracked_within: HashSet<String>,
+}
+
+#[cfg(feature = "lang-typescript")]
+impl IgnoredUntrackedPaths {
+    /// Whether the root-relative `/`-separated `path` is untracked and
+    /// gitignored. A tracked file is never ignored, even inside an ignored
+    /// directory.
+    pub(crate) fn contains(&self, path: &str) -> bool {
+        self.files.contains(path)
+            || (!self.tracked_within.contains(path)
+                && self
+                    .directories
+                    .iter()
+                    .any(|directory| path_is_under(path, directory)))
+    }
+}
+
+#[cfg(feature = "lang-typescript")]
+fn path_is_under(path: &str, directory: &str) -> bool {
+    path.strip_prefix(directory)
+        .is_some_and(|rest| rest.starts_with('/'))
+}
+
 /// Select tracked paths under this workspace using the same repository identity checks.
 pub(crate) fn tracked_files_matching(
     root: &Path,

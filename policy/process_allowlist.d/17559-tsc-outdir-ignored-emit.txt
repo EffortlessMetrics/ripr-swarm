@@ -1,0 +1,2 @@
+crates/ripr/tests/typescript_tsc_outdir_ignored_emit.rs|Command::new|2|typescript-tests|#17559 black-box test: runs git to stage a scratch tsc outDir repro with an emitted lib/index.js and the built ripr binary on it with fixed `check --json` arguments; no shell or network.
+crates/ripr/tests/typescript_tsc_outdir_ignored_emit.rs|use std::process::Command|1|typescript-tests|Import for the two fixed git and ripr invocations above.
