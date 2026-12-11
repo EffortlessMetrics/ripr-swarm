@@ -322,7 +322,7 @@ ripr pilot [--root PATH] [--out PATH] [--mode MODE] [--max-seams N] [--timeout-m
 | Flag | Default | Notes |
 | --- | --- | --- |
 | `--root PATH` | current directory | Workspace root to analyze. |
-| `--out PATH` | `target/ripr/pilot` under `--root` | Directory for `repo-exposure.{json,md}`, `agent-seam-packets.json`, and `pilot-summary.{json,md}`. |
+| `--out PATH` | `target/ripr/pilot` under `--root` | Directory for `repo-exposure.{json,md}`, `agent-seam-packets.json`, and `pilot-summary.{json,md}`. A relative `--out` resolves against the current directory, not `--root`; pilot's printed retry and drill-in commands name the resulting absolute path. |
 | `--mode MODE` | `ripr.toml` `analysis.mode`, otherwise `draft` | One of `instant`, `draft`, `fast`, `deep`, `ready`. |
 | `--max-seams N` | `5` | Maximum ranked seams shown in the pilot summary. Must be positive. |
 | `--timeout-ms MS` | `30000` | Maximum analysis budget in milliseconds before pilot writes a partial summary. When the default passes, the same run continues for up to 240000 more; an explicit value is a hard limit. |

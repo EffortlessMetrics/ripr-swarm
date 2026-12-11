@@ -157,6 +157,7 @@ const LIMITATION_REASONS: &[&str] = &[
     "runner_shutdown",
     "missing_stryker_report",
     "invalid_stryker_report",
+    "instrument_baseline_failed",
 ];
 
 fn harness_owned_mutants_arg(arg: &str) -> bool {
@@ -3546,6 +3547,20 @@ mod tests {
         assert!(markdown.contains("Scored 0 of 1 selected repositories"));
         assert!(markdown.contains("ufo"));
         assert!(!markdown.contains("rust committed"));
+
+        // #17792: a package whose own tests fail unmutated is named, not scored.
+        let options = parse_options(&strings(&[
+            "--limitation",
+            "ohash=instrument_baseline_failed",
+        ]))?;
+        let mut report = build_report(&[], 5, TEST_ANALYZER);
+        apply_run_envelope(&mut report, &options);
+        assert_eq!(report["corpus"]["scored"], 0);
+        assert_eq!(report["limitations"][0]["name"], "ohash");
+        assert_eq!(
+            report["limitations"][0]["reason"],
+            "instrument_baseline_failed"
+        );
 
         let options = parse_options(&strings(&[
             "--repo",

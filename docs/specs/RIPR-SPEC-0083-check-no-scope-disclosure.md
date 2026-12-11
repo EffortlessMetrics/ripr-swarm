@@ -327,15 +327,24 @@ quotes a pointer line (a raw-string fixture, a docstring) also changes other
 lines, so it stays analyzed. LFS files in no routed language keep their
 existing handling.
 
-A well-formed diff whose only sections are binary or file-mode changes (no
-`@@` hunk) keeps the `malformed_diff` limitation token in JSON for schema
-stability, with the detail `The diff is well formed but contains only binary
+A well-formed diff whose only sections are file-mode changes changes no
+byte. It is a complete empty scope that exits 0, with the stderr note that
+the diff changes only binary files or file modes, so the `ripr` pre-commit
+hook does not refuse a `chmod +x` commit (#17359). A well-formed diff whose
+only sections are binary or file-mode changes, with at least one binary
+section (no `@@` hunk), keeps the `malformed_diff` limitation token in JSON
+for schema stability, with the detail `The diff is well formed but contains only binary
 or file-mode changes, so no text hunk was analyzed.` Its plain-word label in
 the human `check` limitation line, the editor incomplete-scope sentence and
 the task-first summary is `the diff has only binary or file-mode changes`,
 never `the diff could not be parsed`; input with no parseable section keeps
 the parse label. The stderr zero-findings hedge and the label share one
-classification, `AnalysisLimitation::is_non_text_only` (#15862). A section
+classification, `AnalysisLimitation::is_non_text_only` (#15862). The
+`--diff` zero-findings hedge ("if the diff file is not a valid unified diff")
+also stays silent for any complete empty-scope outcome, such as a
+deletion-only or mode-only patch: the pipeline has already named why nothing
+was analyzed, and garbage input carries `malformed_diff` instead. An empty
+`--diff` input gets its own stderr line saying the diff is empty (#17359). A section
 counts as a mode change only with six-digit octal `old mode`/`new mode`
 values, and as a binary change only with a `Binary files ... differ`
 sentinel or a complete `git diff --binary` patch: the `GIT binary patch`

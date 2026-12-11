@@ -32,6 +32,8 @@ mod agent;
 pub(crate) mod agent_card;
 #[path = "commands/agent_dispatch.rs"]
 mod agent_dispatch;
+#[path = "commands/agent_finish_verify_command.rs"]
+mod agent_finish_verify_command;
 #[path = "commands/agent_gap_packet.rs"]
 mod agent_gap_packet;
 #[path = "commands/agent_stub.rs"]
@@ -150,6 +152,8 @@ mod check;
 mod check_budget;
 #[path = "commands/check_fanout.rs"]
 mod check_fanout;
+#[path = "commands/check_positional_scope.rs"]
+mod check_positional_scope;
 pub(super) use check::check;
 #[cfg(unix)]
 pub(super) use check::check_with_interrupt_flags;

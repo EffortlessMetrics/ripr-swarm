@@ -49,7 +49,7 @@ fn catalog(dir: &PathBuf) -> Result<Vec<Value>, String> {
         .ok_or_else(|| "help --json has no commands array".to_string())
 }
 
-/// The code a row declares for "could not complete". `gate evaluate`,
+/// The code a row declares for "could not complete". `gate`, `gate evaluate`,
 /// `gate check` and `reports ci-packet` name that state `config_error`.
 fn declared_failure_code(row: &Value) -> Option<i64> {
     let exit = &row["exit"];
@@ -226,6 +226,7 @@ fn only_documented_commands_declare_a_decision_exit() -> Result<(), String> {
         "agent verify-execute",
         "continue",
         "doctor",
+        "gate",
         "gate check",
         "gate evaluate",
         "repair",
