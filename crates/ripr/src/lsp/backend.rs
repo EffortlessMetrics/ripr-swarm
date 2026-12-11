@@ -7424,6 +7424,13 @@ impl LanguageServer for Backend {
         }
         let open_matches_saved = self.open_document_matches_saved_content(&uri);
         let session_has_analysis = self.refresh_scheduler_has_analysis_state();
+        // Decide before the awaits below whether the open still needs a
+        // refresh (#18070): a refresh in flight now refused the non-Rust
+        // adoption above, and if it commits during those awaits without this
+        // document, a later check would see an idle scheduler and skip the
+        // refresh, leaving the document paused. The later check still runs,
+        // so this only adds refreshes.
+        let differed_at_open = self.opened_file_differs_from_committed_snapshot(&uri);
         self.handle_document_quarantine_transition(&uri, transition, decision_version)
             .await;
         if !matches!(transition, QuarantineTransition::Exited { .. }) {
@@ -7436,6 +7443,7 @@ impl LanguageServer for Backend {
         // failure does not see silence or a stale restore.
         if open_matches_saved
             && session_has_analysis
+            && !differed_at_open
             && !self.opened_file_differs_from_committed_snapshot(&uri)
             && self.configuration_failure().is_none()
         {
