@@ -71,7 +71,7 @@ Evidence
   - infection yes: Reachable tests can plausibly activate this changed behavior
   - propagation yes: Complete propagation witness reaches returned value: self.0 >= MIB
   - observation yes: A related test observes a value or effect near the changed behavior
-  - discriminator weak: Discriminator unconfirmed: the only assertion naming the changed expression's items is in a test that only shares this function's file or module and calls nothing that reaches it; a shared constant or type name does not show the assertion observes the function's result
+  - discriminator weak: Discriminator unconfirmed: the only assertion naming the changed expression's items is in a test that only shares this function's file or module and calls nothing that reaches it; a shared constant name does not show the assertion observes the function's result
   - local flow reaches returned value: self.0 >= MIB (line 11)
   - related test src/lib.rs:26 is_at_least_mib_smoke uses no oracle; misses: has no assertion
   - related test src/lib.rs:20 mib_constant uses strong exact value oracle: assert_eq!(units.len() as u64 * MIB, 2_097_152); unconfirmed: ripr could not confirm that this assertion observes the changed behavior

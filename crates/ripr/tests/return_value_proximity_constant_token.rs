@@ -45,6 +45,12 @@ impl Drop for Scratch {
 /// The `return_value` finding for `diff` over a one-file crate whose
 /// `src/lib.rs` is `lib`.
 fn return_value_finding_in(lib: &str, diff: &str) -> Result<Value, String> {
+    finding_in("return_value", lib, diff)
+}
+
+/// The finding of `family` for `diff` over a one-file crate whose
+/// `src/lib.rs` is `lib`.
+fn finding_in(family: &str, lib: &str, diff: &str) -> Result<Value, String> {
     let scratch = Scratch::create()?;
     let manifest =
         "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\npublish = false\n";
@@ -66,9 +72,9 @@ fn return_value_finding_in(lib: &str, diff: &str) -> Result<Value, String> {
         .as_array()
         .ok_or("missing findings")?
         .iter()
-        .find(|finding| finding["probe"]["family"] == "return_value")
+        .find(|finding| finding["probe"]["family"] == family)
         .cloned()
-        .ok_or_else(|| format!("no return_value finding: {json}"))
+        .ok_or_else(|| format!("no {family} finding: {json}"))
 }
 
 fn classification(finding: &Value) -> &str {
@@ -93,11 +99,20 @@ fn related_oracle(finding: &Value) -> String {
 /// A crate whose owner `is_at_least_mib` returns `self.0 >= MIB`, with the
 /// two test bodies spliced in. The diff adds the owner (lines 8-10).
 fn is_at_least_finding(smoke: &str) -> Result<Value, String> {
+    is_at_least_family_finding("return_value", smoke)
+}
+
+fn is_at_least_family_finding(family: &str, smoke: &str) -> Result<Value, String> {
+    is_at_least_expr_finding(family, "self.0 >= MIB", smoke)
+}
+
+fn is_at_least_expr_finding(family: &str, expr: &str, smoke: &str) -> Result<Value, String> {
     let lib = format!(
-        "pub const MIB: u64 = 1_048_576;\n\npub struct Size(pub u64);\n\nimpl Size {{\n    pub const fn mib(n: u64) -> Size {{\n        Size(n * MIB)\n    }}\n\n    pub const fn is_at_least_mib(&self) -> bool {{\n        self.0 >= MIB\n    }}\n}}\n\n#[cfg(test)]\nmod tests {{\n    use super::*;\n\n    #[test]\n    fn mib_constant() {{\n        let units = [1u64, 2];\n        assert_eq!(units.len() as u64 * MIB, 2_097_152);\n    }}\n\n    #[test]\n    fn is_at_least_mib_smoke() {{\n        {smoke}\n    }}\n}}\n"
+        "pub const MIB: u64 = 1_048_576;\n\npub struct Size(pub u64);\n\nimpl Size {{\n    pub const fn mib(n: u64) -> Size {{\n        Size(n * MIB)\n    }}\n\n    pub const fn is_at_least_mib(&self) -> bool {{\n        {expr}\n    }}\n}}\n\n#[cfg(test)]\nmod tests {{\n    use super::*;\n\n    #[test]\n    fn mib_constant() {{\n        let units = [1u64, 2];\n        assert_eq!(units.len() as u64 * MIB, 2_097_152);\n    }}\n\n    #[test]\n    fn is_at_least_mib_smoke() {{\n        {smoke}\n    }}\n}}\n"
     );
-    let diff = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -9,0 +10,3 @@\n+    pub const fn is_at_least_mib(&self) -> bool {\n+        self.0 >= MIB\n+    }\n";
-    return_value_finding_in(&lib, diff)
+    let diff = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -9,0 +10,3 @@\n+    pub const fn is_at_least_mib(&self) -> bool {\n+        {expr}\n+    }\n";
+    let diff = diff.replace("{expr}", expr);
+    finding_in(family, &lib, &diff)
 }
 
 #[test]
@@ -144,6 +159,49 @@ fn a_direct_caller_comparing_with_the_constant_keeps_its_credit() -> Result<(), 
     let lib = "pub const MIB: u64 = 1_048_576;\n\npub struct Size(pub u64);\n\nimpl Size {\n    pub const fn mib(n: u64) -> Size {\n        Size(n * MIB)\n    }\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn mib_constant() {\n        let units = [1u64, 2];\n        assert_eq!(units.len() as u64 * MIB, 2_097_152);\n    }\n\n    #[test]\n    fn mib_scales() {\n        assert_eq!(Size::mib(2).0, 2 * MIB);\n    }\n}\n";
     let diff = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -7,1 +7,1 @@\n-        Size(n * 1024)\n+        Size(n * MIB)\n";
     let finding = return_value_finding_in(lib, diff)?;
+    match classification(&finding) {
+        "exposed" => Ok(()),
+        other => Err(format!("expected exposed, found {other}: {finding}")),
+    }
+}
+
+/// The predicate probe on `self.0 >= MIB` reaches the same confirmation gate
+/// but cannot read `exposed` here: its infection stage needs a test input that
+/// matches the changed boundary, and a constant boundary is never matched
+/// (the stage stays `weak`, "no detected value matches changed boundary"), with
+/// or without boundary inputs or assertions. The withholding therefore stays on
+/// `return_value` (#18943); this pins the predicate below `exposed` for the
+/// shapes that would otherwise move it, so a future infection change that
+/// matches constant boundaries must revisit the predicate gate.
+#[test]
+fn a_predicate_probe_with_a_constant_boundary_stays_below_exposed() -> Result<(), String> {
+    let cases = [
+        // Boundary inputs, no assertion.
+        "let _ = Size(MIB).is_at_least_mib();\n        let _ = Size(MIB - 1).is_at_least_mib();",
+        // Literal boundary inputs, no assertion.
+        "let _ = Size(1048576).is_at_least_mib();\n        let _ = Size(1048575).is_at_least_mib();",
+        // The boundary asserted by the caller.
+        "assert!(Size(MIB).is_at_least_mib());\n        assert!(!Size(MIB - 1).is_at_least_mib());",
+    ];
+    for body in cases {
+        let finding = is_at_least_family_finding("predicate", body)?;
+        let class = classification(&finding);
+        if class == "exposed" || finding["ripr"]["infect"]["state"] != "weak" {
+            return Err(format!(
+                "expected the predicate below exposed with weak infection for {body}: {finding}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Control: the `return_value` finding on the same boundary assertions stays
+/// `exposed`.
+#[test]
+fn a_return_value_probe_with_an_asserted_boundary_stays_exposed() -> Result<(), String> {
+    let body =
+        "assert!(Size(MIB).is_at_least_mib());\n        assert!(!Size(MIB - 1).is_at_least_mib());";
+    let finding = is_at_least_family_finding("return_value", body)?;
     match classification(&finding) {
         "exposed" => Ok(()),
         other => Err(format!("expected exposed, found {other}: {finding}")),

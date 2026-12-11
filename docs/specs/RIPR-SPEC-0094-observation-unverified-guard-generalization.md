@@ -1454,7 +1454,18 @@ rule uses the same opaque-macro allowances as the proximity strength rule
 (#7763, #9167) and leaves shared-variant probes to their own gate (#6297,
 #7063). Owner-call pins are untouched: they need a call of the owner, which a
 proximity-only test does not make. When no related test reaches the owner by a
-call, the established reading is unchanged.
+call, the established reading is unchanged: the withholding needs another
+related test that reaches the owner by a call, and with only the proximity test
+related the established reading stands (a documented limit). A qualified
+spelling (`Self::MIB`, `Size::MIB`) is the same constant name and is withheld;
+a type name (`Size`) is not constant-like and is not covered.
+
+The `predicate` family shares the confirmation path but is not extended:
+its infection stage needs a test input matching the changed boundary, and a
+constant boundary is never matched, so `self.0 >= MIB` stays `weakly_exposed`
+(weak infection) with boundary inputs, assertions or neither. That is pinned by
+the public-API tests; a future infection change that matches constant
+boundaries must revisit the predicate gate.
 
 Control: the same crate whose smoke test asserts
 `assert!(Size::mib(2).is_at_least_mib()); assert!(!Size(1).is_at_least_mib());`

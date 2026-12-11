@@ -23,8 +23,11 @@ Reproduced on the `bytesize` crate, where an assertion-free smoke test read
 
 ## Then
 
-The `return_value` finding reads `weakly_exposed`, not `exposed`; the predicate finding
-for the same line is unchanged. A test related
+The `return_value` finding reads `weakly_exposed`, not `exposed`. The predicate finding for
+the same line also reads `weakly_exposed`, but for a different reason that this change does
+not touch: its infection stage needs a test input matching the changed boundary, and a
+constant boundary (`MIB`) is never matched, so it stays weak whatever the tests supply (its
+`observe yes` and `discriminate yes` through `mib_constant` are unchanged). A test related
 only by file or module cannot confirm a return value through a shared constant
 name while another related test reaches the owner by a call.
 

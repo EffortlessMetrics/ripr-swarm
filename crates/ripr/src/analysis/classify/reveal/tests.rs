@@ -6885,6 +6885,95 @@ fn proximity_test_constant_token_cannot_confirm_a_return_value_beside_a_reaching
     assert_eq!(called.state, StageState::Yes, "{}", called.summary);
 }
 
+/// #18943: the withholding is narrow. A qualified spelling of the constant is
+/// still the constant; a lower-case shared name, an opaque-macro body on
+/// either side keep their established credit.
+#[test]
+fn proximity_constant_token_withholding_covers_qualified_names_and_keeps_its_exemptions() {
+    let probe = probe(ProbeFamily::ReturnValue, "self.0 >= MIB");
+    let smoke = test_with_assertions("smoke", Vec::new());
+    let strong = |text: &str| vec![oracle(text, OracleKind::ExactValue, OracleStrength::Strong)];
+    for text in [
+        "assert_eq!(units.len() as u64 * Self::MIB, 2_097_152);",
+        "assert_eq!(units.len() as u64 * Size::MIB, 2_097_152);",
+    ] {
+        let constant = test_with_assertions("mib_constant", strong(text));
+        let (_, beside, _) = reveal_evidence_proximity_reach(
+            &probe,
+            &[
+                (&smoke, RelationReason::DirectOwnerCall),
+                (&constant, RelationReason::SameTestFile),
+            ],
+            &|_| true,
+        );
+        assert_ne!(beside.state, StageState::Yes, "{text}: {}", beside.summary);
+        assert_eq!(beside.summary, PROXIMITY_TOKEN_CONFIRMATION_WITHHELD);
+    }
+    // A lower-case shared token is not constant-like: same-file credit as before.
+    let lower_probe = probe_named_lower();
+    let lower = test_with_assertions(
+        "lower",
+        strong("assert_eq!(units.len() as u64 * limit, 2);"),
+    );
+    let (_, lower_beside, _) = reveal_evidence_proximity_reach(
+        &lower_probe,
+        &[
+            (&smoke, RelationReason::DirectOwnerCall),
+            (&lower, RelationReason::SameTestFile),
+        ],
+        &|_| true,
+    );
+    assert_eq!(
+        lower_beside.state,
+        StageState::Yes,
+        "{}",
+        lower_beside.summary
+    );
+    // An opaque macro in the proximity test's body may expand to an owner call.
+    let constant_assertion = "assert_eq!(units.len() as u64 * MIB, 2_097_152);";
+    let opaque = test_with_body_assertions(
+        "opaque_constant",
+        "run_cases!(units);",
+        strong(constant_assertion),
+    );
+    let (_, opaque_beside, _) = reveal_evidence_proximity_reach(
+        &probe,
+        &[
+            (&smoke, RelationReason::DirectOwnerCall),
+            (&opaque, RelationReason::SameTestFile),
+        ],
+        &|_| true,
+    );
+    assert_eq!(
+        opaque_beside.state,
+        StageState::Yes,
+        "{}",
+        opaque_beside.summary
+    );
+    // So may an opaque macro in the owner-reaching test.
+    let macro_reaching =
+        test_with_body_assertions("macro_reaching", "check_owner!(4);", Vec::new());
+    let constant = test_with_assertions("mib_constant", strong(constant_assertion));
+    let (_, macro_beside, _) = reveal_evidence_proximity_reach(
+        &probe,
+        &[
+            (&macro_reaching, RelationReason::DirectOwnerCall),
+            (&constant, RelationReason::SameTestFile),
+        ],
+        &|_| true,
+    );
+    assert_eq!(
+        macro_beside.state,
+        StageState::Yes,
+        "{}",
+        macro_beside.summary
+    );
+}
+
+fn probe_named_lower() -> Probe {
+    probe(ProbeFamily::ReturnValue, "self.0 >= limit")
+}
+
 /// #9167: beside a test that calls the owner, a same-file test that cannot
 /// reach the owner supplies no observation or oracle for any value
 /// family; one that may reach it, or an opaque-macro body, keeps crediting.
