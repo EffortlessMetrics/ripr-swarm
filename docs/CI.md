@@ -2606,8 +2606,12 @@ configure the workflow, so changing a mode never means editing the file:
   not judge (`infection_unknown`, `propagation_unknown`, `static_unknown`) are
   left out of the uploaded file, which records how many in its run property
   `ripr_omitted_unjudged_findings`; they stay in `target/ripr/pr/check.json`
-  and the `ripr-reports` artifact (#17422). `ripr check --format sarif` run
-  directly, for example through the `ripr-check` action, still lists them.
+  and the `ripr-reports` artifact (#17422). Findings that tests appear to
+  notice (`exposed`) are left out the same way, counted in
+  `ripr_omitted_exposed_findings`, so a code-scanning comment always names a
+  gap and a well-tested changed line gets none (#18963). `ripr check --format
+  sarif` run directly, for example through the `ripr-check` action, still
+  lists both kinds.
 
 Pilot deadline (#11205). Set the optional `RIPR_PILOT_TIMEOUT_MS` repository
 variable (positive milliseconds) when `ripr pilot` stops at its deadline on a

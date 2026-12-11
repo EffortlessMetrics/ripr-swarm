@@ -502,8 +502,9 @@ impl PacketRun {
     /// the shell redirect did.
     /// #17422: code scanning posts each uploaded result on a changed line as
     /// a review comment, so the uploaded diff SARIF keeps judged findings
-    /// only and states how many it left out (`sarif_upload`). A recorded run
-    /// wrote no file and has nothing to rewrite.
+    /// only, and of those only the ones that name a gap (#18963), and states
+    /// how many it left out (`sarif_upload`). A recorded run wrote no file
+    /// and has nothing to rewrite.
     fn keep_judged_findings_for_upload(&self) -> StageResult {
         if self.recorded.is_some() {
             return Ok(());
@@ -519,9 +520,16 @@ impl PacketRun {
                 "cannot write {DIFF_SARIF}: {err}; check you can write to that path, then rerun"
             )
         })?;
-        if omitted > 0 {
+        if omitted.unjudged > 0 {
             println!(
-                "Left {omitted} finding(s) ripr could not judge out of the uploaded SARIF, so code scanning does not comment on them; they stay in target/ripr/pr/check.json and the ripr-reports artifact."
+                "Left {} finding(s) ripr could not judge out of the uploaded SARIF, so code scanning does not comment on them; they stay in target/ripr/pr/check.json and the ripr-reports artifact.",
+                omitted.unjudged
+            );
+        }
+        if omitted.exposed > 0 {
+            println!(
+                "Left {} finding(s) that tests appear to notice out of the uploaded SARIF, so code scanning comments only where there is a gap; they stay in target/ripr/pr/check.json and the ripr-reports artifact.",
+                omitted.exposed
             );
         }
         Ok(())
