@@ -1159,7 +1159,7 @@ fn worktree_origin_cache_serves_the_second_save_after_one_probe() -> std::io::Re
     assert_eq!(first.effective_base.as_deref(), Some("base"));
     assert!(!first.text.is_empty(), "the worktree edit must appear");
 
-    let hits_before = worktree_origin_cache_hits();
+    let hits_before = worktree_origin_cache_hits(&dir, Some("base"));
     let second = load_worktree_diff_with_effective_base_core(&dir, Some("base"), None)
         .map_err(|error| std::io::Error::other(error.to_string()))?;
     assert_eq!(
@@ -1176,7 +1176,7 @@ fn worktree_origin_cache_serves_the_second_save_after_one_probe() -> std::io::Re
         "a cache hit must carry the same diff origin"
     );
     assert_eq!(
-        worktree_origin_cache_hits(),
+        worktree_origin_cache_hits(&dir, Some("base")),
         hits_before + 1,
         "the second save must be served from the validated origin cache"
     );
@@ -1202,7 +1202,7 @@ fn worktree_origin_cache_misses_when_head_advances() -> std::io::Result<()> {
     run_git_checked(&dir, &["add", "."])?;
     run_git_checked(&dir, &["commit", "-m", "second"])?;
 
-    let hits_before = worktree_origin_cache_hits();
+    let hits_before = worktree_origin_cache_hits(&dir, Some("base"));
     let second = load_worktree_diff_with_effective_base_core(&dir, Some("base"), None)
         .map_err(|error| std::io::Error::other(error.to_string()))?;
     assert!(
@@ -1211,7 +1211,7 @@ fn worktree_origin_cache_misses_when_head_advances() -> std::io::Result<()> {
         second.text
     );
     assert_eq!(
-        worktree_origin_cache_hits(),
+        worktree_origin_cache_hits(&dir, Some("base")),
         hits_before,
         "a HEAD move must miss the cache and re-resolve"
     );
@@ -1240,11 +1240,11 @@ fn worktree_origin_cache_misses_when_the_base_ref_moves() -> std::io::Result<()>
     // base commit and refuse the stale entry.
     run_git_checked(&dir, &["branch", "-f", "base", "HEAD"])?;
 
-    let hits_before = worktree_origin_cache_hits();
+    let hits_before = worktree_origin_cache_hits(&dir, Some("base"));
     let second = load_worktree_diff_with_effective_base_core(&dir, Some("base"), None)
         .map_err(|error| std::io::Error::other(error.to_string()))?;
     assert_eq!(
-        worktree_origin_cache_hits(),
+        worktree_origin_cache_hits(&dir, Some("base")),
         hits_before,
         "a base-ref move must miss the cache and re-resolve"
     );
@@ -1282,12 +1282,12 @@ fn worktree_origin_cache_serves_a_default_base_load_until_the_selection_changes(
     // The selection is unchanged: the second save is served from the
     // re-validated selection (name + commit + HEAD), one for-each-ref and
     // one rev-parse instead of the five-spawn full resolution (#10095).
-    let hits_before = worktree_origin_cache_hits();
+    let hits_before = worktree_origin_cache_hits(&dir, None);
     let second = load_worktree_diff_with_effective_base_core(&dir, None, None)
         .map_err(|error| std::io::Error::other(error.to_string()))?;
     assert_eq!(second.text, first.text);
     assert_eq!(
-        worktree_origin_cache_hits(),
+        worktree_origin_cache_hits(&dir, None),
         hits_before + 1,
         "an unchanged default-base selection must be served from the cache"
     );
@@ -1300,11 +1300,11 @@ fn worktree_origin_cache_serves_a_default_base_load_until_the_selection_changes(
         &dir,
         &["update-ref", "refs/remotes/origin/main", base_tip.as_str()],
     )?;
-    let hits_before = worktree_origin_cache_hits();
+    let hits_before = worktree_origin_cache_hits(&dir, None);
     let third = load_worktree_diff_with_effective_base_core(&dir, None, None)
         .map_err(|error| std::io::Error::other(error.to_string()))?;
     assert_eq!(
-        worktree_origin_cache_hits(),
+        worktree_origin_cache_hits(&dir, None),
         hits_before,
         "a new higher-priority candidate ref must miss the cache even though no cached \
              ref moved (#10095)"
@@ -1323,12 +1323,12 @@ fn worktree_origin_cache_serves_a_default_base_load_until_the_selection_changes(
 
     // The selection is stable again under the new name: the next save
     // hits, proving the re-stored entry validates on the selection.
-    let hits_before = worktree_origin_cache_hits();
+    let hits_before = worktree_origin_cache_hits(&dir, None);
     let fourth = load_worktree_diff_with_effective_base_core(&dir, None, None)
         .map_err(|error| std::io::Error::other(error.to_string()))?;
     assert_eq!(fourth.effective_base.as_deref(), Some("origin/main"));
     assert_eq!(
-        worktree_origin_cache_hits(),
+        worktree_origin_cache_hits(&dir, None),
         hits_before + 1,
         "a stable selection under the new name must be served from the cache"
     );
@@ -1377,11 +1377,11 @@ fn worktree_origin_cache_default_base_honors_the_origin_head_symref() -> std::io
     );
 
     // Same selection: served from cache.
-    let hits_before = worktree_origin_cache_hits();
+    let hits_before = worktree_origin_cache_hits(&dir, None);
     load_worktree_diff_with_effective_base_core(&dir, None, None)
         .map_err(|error| std::io::Error::other(error.to_string()))?;
     assert_eq!(
-        worktree_origin_cache_hits(),
+        worktree_origin_cache_hits(&dir, None),
         hits_before + 1,
         "an unchanged symref selection must be served from the cache"
     );
@@ -1404,16 +1404,48 @@ fn worktree_origin_cache_default_base_honors_the_origin_head_symref() -> std::io
             "refs/remotes/origin/other",
         ],
     )?;
-    let hits_before = worktree_origin_cache_hits();
+    let hits_before = worktree_origin_cache_hits(&dir, None);
     let third = load_worktree_diff_with_effective_base_core(&dir, None, None)
         .map_err(|error| std::io::Error::other(error.to_string()))?;
     assert_eq!(
-        worktree_origin_cache_hits(),
+        worktree_origin_cache_hits(&dir, None),
         hits_before,
         "retargeting origin/HEAD moves the selection; the cache must miss"
     );
     assert_eq!(third.effective_base.as_deref(), Some("origin/other"));
     ignore_remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
+fn worktree_origin_cache_hits_are_attributed_to_the_cache_slot() -> std::io::Result<()> {
+    let _cache_test_guard = worktree_origin_cache_test_lock();
+    let first_dir = unique_fixture_root("worktree-origin-cache-slot-first")?;
+    let second_dir = unique_fixture_root("worktree-origin-cache-slot-second")?;
+    for dir in [&first_dir, &second_dir] {
+        ignore_remove_dir_all(dir);
+        init_git_repo(dir, "main")?;
+        run_git_checked(dir, &["branch", "base"])?;
+        fs::write(dir.join("README"), "edited in the worktree\n")?;
+    }
+
+    // Both roots miss on the first load and hit on the second.
+    for dir in [&first_dir, &second_dir] {
+        load_worktree_diff_with_effective_base_core(dir, Some("base"), None)
+            .map_err(|error| std::io::Error::other(error.to_string()))?;
+    }
+    for dir in [&first_dir, &second_dir] {
+        let hits_before = worktree_origin_cache_hits(dir, Some("base"));
+        load_worktree_diff_with_effective_base_core(dir, Some("base"), None)
+            .map_err(|error| std::io::Error::other(error.to_string()))?;
+        assert_eq!(
+            worktree_origin_cache_hits(dir, Some("base")),
+            hits_before + 1,
+            "a verified serve on another root must not move this root's hit count"
+        );
+    }
+    ignore_remove_dir_all(&first_dir);
+    ignore_remove_dir_all(&second_dir);
     Ok(())
 }
 
