@@ -91,3 +91,14 @@ Command:
 
 Updated:
 - `expected/check.json`
+
+## Pending — javascript_mock_count_arguments (9)
+
+Reason:
+RIPR-SPEC-0243: an all-literal array is a fixed expected value for node:assert deepEqual (#17780)
+
+Command:
+`cargo xtask goldens bless javascript_mock_count_arguments --reason "..."`
+
+Updated:
+- `expected/check.json`
