@@ -123,6 +123,15 @@ fn line_can_raise(text: &str) -> bool {
 /// a walrus and a keyword argument sit after an earlier `(`, which the call
 /// check already reads, or are not followed by a plain `=`.
 fn unpacking_target(text: &str) -> bool {
+    // `a = 1; b, c = pair` holds two statements; each is read on its own.
+    // The split skips a `;` inside quotes or brackets.
+    super::guard_atoms::split_top_level(text, ";")
+        .into_iter()
+        .any(statement_unpacks)
+}
+
+/// [`unpacking_target`] for one simple statement.
+fn statement_unpacks(text: &str) -> bool {
     let bytes = text.as_bytes();
     let assignment = (0..bytes.len()).find(|&at| {
         bytes[at] == b'='

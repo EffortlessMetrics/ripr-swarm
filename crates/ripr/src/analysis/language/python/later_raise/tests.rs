@@ -114,6 +114,8 @@ fn an_unpacking_target_can_raise() -> Result<(), String> {
         "def f(pair):\n    first, *rest = pair\n    return first\n",
         "def f(pair):\n    (a, b) = pair\n    return a\n",
         "def f(pair):\n    total = 0\n    a, b = pair\n    return total\n",
+        // A second statement on the line is read too.
+        "def f(pair):\n    total = 0; a, b = pair\n    return total\n",
     ] {
         assert!(!no_raise_can_follow(source, 2), "{source}");
     }
@@ -123,6 +125,9 @@ fn an_unpacking_target_can_raise() -> Result<(), String> {
         "def f(a):\n    a *= 2\n    return a\n",
         "def f(a, b):\n    same = a == b\n    return same\n",
         "def f(a, b):\n    low = a <= b\n    return low\n",
+        // A `;` inside a string does not start a statement.
+        "def f(a):\n    text = \"x; a, b = 1\"\n    return text\n",
+        "def f(a):\n    one = 1; two = 2\n    return one\n",
     ] {
         assert!(no_raise_can_follow(source, 2), "{source}");
     }
