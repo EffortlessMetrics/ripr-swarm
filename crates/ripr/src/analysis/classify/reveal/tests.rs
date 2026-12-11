@@ -3421,6 +3421,7 @@ fn match_arm_literal_confirmation_respects_owner_ambiguity_and_guards() {
             arm_result_remapped: false,
             owner_scoped_tokens: &empty,
             owner_shadowed: false,
+            proximity_token_withheld: false,
             sibling_excluded: false,
             owner_pin_required: false,
             removed_variant_arm: None,
@@ -6843,6 +6844,45 @@ fn error_variant_proximity_test_cannot_confirm_beside_reaching_test() {
     );
     assert_ne!(ok_beside.summary, PROXIMITY_VARIANT_CONFIRMATION_WITHHELD);
     assert_eq!(ok_beside.state, StageState::Yes, "{}", ok_beside.summary);
+}
+
+/// #18943: a same-file test that may reach the owner through an unindexed call
+/// still credits strength, but its shared constant name (`MIB`) does not
+/// confirm that the assertion observes the owner's result beside a test that
+/// calls the owner. A lower-case shared name keeps the #4486 credit, and the
+/// owner-calling test keeps its own.
+#[test]
+fn proximity_test_constant_token_cannot_confirm_a_return_value_beside_a_reaching_test() {
+    let probe = probe(ProbeFamily::ReturnValue, "self.0 >= MIB");
+    let smoke = test_with_assertions("smoke", Vec::new());
+    let constant = test_with_assertions(
+        "mib_constant",
+        vec![oracle(
+            "assert_eq!(units.len() as u64 * MIB, 2_097_152);",
+            OracleKind::ExactValue,
+            OracleStrength::Strong,
+        )],
+    );
+    let (_, beside, _) = reveal_evidence_proximity_reach(
+        &probe,
+        &[
+            (&smoke, RelationReason::DirectOwnerCall),
+            (&constant, RelationReason::SameTestFile),
+        ],
+        &|_| true,
+    );
+    assert_ne!(beside.state, StageState::Yes, "{}", beside.summary);
+    assert_eq!(beside.summary, PROXIMITY_TOKEN_CONFIRMATION_WITHHELD);
+    // With no owner-calling test the established reading is unchanged.
+    let (_, alone, _) = reveal_evidence_proximity_reach(
+        &probe,
+        &[(&constant, RelationReason::SameTestFile)],
+        &|_| true,
+    );
+    assert_eq!(alone.state, StageState::Yes, "{}", alone.summary);
+    // The owner-calling test's own constant assertion keeps its credit.
+    let (_, called, _) = reveal_evidence(&probe, &[(&constant, RelationReason::DirectOwnerCall)]);
+    assert_eq!(called.state, StageState::Yes, "{}", called.summary);
 }
 
 /// #9167: beside a test that calls the owner, a same-file test that cannot

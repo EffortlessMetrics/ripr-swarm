@@ -558,6 +558,12 @@ pub(in crate::analysis) fn reveal_outcome(
                 PROXIMITY_VARIANT_CONFIRMATION_WITHHELD
             },
         )
+    } else if analysis.observation_unverified && analysis.proximity_token_withheld {
+        StageEvidence::new(
+            StageState::Weak,
+            Confidence::Medium,
+            PROXIMITY_TOKEN_CONFIRMATION_WITHHELD,
+        )
     } else if analysis.strongest_owner_value_masked {
         StageEvidence::new(StageState::Weak, Confidence::Medium, OWNER_VALUE_MASKED)
     } else {
@@ -595,6 +601,11 @@ const PROXIMITY_CONFIRMATION_WITHHELD: &str = "Discriminator unconfirmed: no ass
 /// function but its compared value does not carry the call's result.
 const OWNER_VALUE_MASKED: &str = "Discriminator unconfirmed: the related assertion calls the changed function but discards or masks the call's value before comparing, so it cannot tell the changed behavior apart (observation_unverified)";
 
+/// #18943: the wording when a same-file test's assertion shares a name (a
+/// crate constant) with the changed return expression but calls nothing that
+/// reaches the function.
+const PROXIMITY_TOKEN_CONFIRMATION_WITHHELD: &str = "Discriminator unconfirmed: the only assertion naming the changed expression's items is in a test that only shares this function's file or module and calls nothing that reaches it; a shared constant or type name does not show the assertion observes the function's result (observation_unverified)";
+
 const PROXIMITY_VARIANT_CONFIRMATION_WITHHELD: &str = "Discriminator unconfirmed: no assertion in a test that calls or otherwise reaches this function names the changed error variant; a test that only shares its file or module pins that variant on another function's result (observation_unverified)";
 
 struct RevealAssertionAnalysis {
@@ -621,6 +632,10 @@ struct RevealAssertionAnalysis {
     /// but could not confirm a match arm, because another related test reaches
     /// the owner (#6297).
     proximity_confirmation_withheld: bool,
+    /// #18943: a test related only by file or module matched an assertion but
+    /// its shared token could not confirm a return value, because another
+    /// related test reaches the owner by a call.
+    proximity_token_withheld: bool,
     /// #14206: the selected oracle is an assertion that calls the owner and
     /// discards or masks the call's value before comparing.
     strongest_owner_value_masked: bool,
@@ -2566,6 +2581,7 @@ fn analyze_related_assertions(
         arm_lent_selected: false,
         owner_scoped_tokens: &owner_scoped_tokens,
         owner_shadowed: false,
+        proximity_token_withheld: false,
         sibling_excluded: false,
         owner_pin_required,
         removed_variant_arm: removed_variant
@@ -2684,6 +2700,9 @@ fn analyze_related_assertions(
     // match arm (#6297), so the unconfirmed summary can say why rather than
     // claim no assertion names the arm.
     let mut proximity_confirmation_withheld = false;
+    // #18943: a proximity-only test's shared token was refused as a
+    // return-value confirmation, so the summary can say why.
+    let mut proximity_token_named_expression = false;
     // #14206: the selected oracle calls the owner but cannot observe the
     // call's value, so the summary can say that.
     let mut strongest_owner_value_masked = false;
@@ -2751,6 +2770,21 @@ fn analyze_related_assertions(
             && !invokes_opaque_macro(&test.body)
             && !(return_admission.proximity_may_reach_owner)(test);
         let credits_oracle = credits(*reason) && !unrelated_proximity;
+        // #18943: `proximity_may_reach_owner` stays true for any unindexed
+        // lowercase call (`units.len()`), so a same-file test calling no
+        // indexed function still credits strength above. Its shared token
+        // (a crate constant the owner uses) must not also confirm that its
+        // assertion observes the owner's result, while another related test
+        // reaches the owner by a call. Only constant-like tokens are refused,
+        // so the established same-file credit through other names stays
+        // (#4486, #9167). Share the opaque-macro allowances of
+        // `unrelated_proximity`; shared-variant probes keep their own gate.
+        let proximity_token_withheld = matches!(probe.family, ProbeFamily::ReturnValue)
+            && owner_reaching_related
+            && !names_shared_variant
+            && is_proximity_only(*reason)
+            && !reaching_test_has_opaque_macro
+            && !invokes_opaque_macro(&test.body);
         // #6297: a match arm's variant (`Unit::Fortnight`) names an enum value
         // that every function handling the enum shares, so unlike a
         // return-value token it does not tie an assertion to the owner (the
@@ -2908,6 +2942,7 @@ fn analyze_related_assertions(
             owner_shadowed: match_context
                 .owner_callee
                 .is_some_and(|owner| test_body_shadows_owner(test, owner)),
+            proximity_token_withheld,
             ..match_context
         };
         // Refusing credit must not manufacture the singleton-test fallback
@@ -3093,6 +3128,24 @@ fn analyze_related_assertions(
                 owner_pinned,
                 owner_bound,
             );
+            // #18943: name the refusal only when the shared token is what the
+            // proximity-only test lost; an assertion that never named the
+            // changed expression keeps the generic unconfirmed wording.
+            if proximity_token_withheld && !has_token_match && !owner_bound {
+                let (_, unwithheld) = assertion_matches_probe_detail_with_literals(
+                    &RevealMatchContext {
+                        proximity_token_withheld: false,
+                        ..assertion_context
+                    },
+                    assertion,
+                    assertion_count,
+                    import_defeats_owner,
+                    cross_package_defeats_owner,
+                    owner_pinned,
+                    owner_bound,
+                );
+                proximity_token_named_expression |= unwithheld;
+            }
             // A read of the written field collection matches the probe even
             // when it shares no name with the changed line
             // (`inv.history()` for `self.log.push(..)`).
@@ -3714,6 +3767,7 @@ fn analyze_related_assertions(
         refused_context,
         observation_unverified,
         proximity_confirmation_withheld,
+        proximity_token_withheld: proximity_token_named_expression,
         strongest_owner_value_masked,
         override_defeated,
     }
@@ -3998,6 +4052,13 @@ struct RevealMatchContext<'a> {
     /// owner's bare name, so a bare call to it may not reach the owner
     /// (RIPR-SPEC-0231 sibling exclusion).
     owner_shadowed: bool,
+    /// #18943: the current test is related to the owner only by proximity
+    /// (same file or module) while another related test reaches the owner by
+    /// a call. A shared constant name (`MIB`, an upper-case token) in such a
+    /// test's assertion names an item the owner merely uses; the assertion
+    /// never observes the owner's result, so the token does not confirm a
+    /// value probe. Other shared tokens and owner-call pins keep their gates.
+    proximity_token_withheld: bool,
     /// Whether the current assertion is an admitted RIPR-SPEC-0231
     /// sibling exclusion on the owner call (`excludes_only_sibling_variant`
     /// under standard macro bindings), decided once per assertion.
@@ -5117,6 +5178,7 @@ fn assertion_matches_probe_detail_with_literals(
         arm_result_remapped,
         owner_scoped_tokens,
         owner_shadowed,
+        proximity_token_withheld,
         sibling_excluded,
         owner_pin_required,
         removed_variant_arm: _,
@@ -5162,7 +5224,8 @@ fn assertion_matches_probe_detail_with_literals(
         .flatten();
     let confirmation_text = return_operands.as_deref().unwrap_or(&assertion.text);
     let confirming_token_match = probe_tokens.iter().any(|token| {
-        contains_as_whole_word(confirmation_text, token)
+        !(proximity_token_withheld && super::argument_fold::is_const_like(token))
+            && contains_as_whole_word(confirmation_text, token)
             && (owner_bound || !owner_scoped_tokens.contains(token))
     });
     let effect_literal_match = !effect_literals.is_empty()
@@ -5432,6 +5495,7 @@ fn assertion_matches_probe_detail(
             arm_result_remapped: false,
             owner_scoped_tokens: &[],
             owner_shadowed: false,
+            proximity_token_withheld: false,
             sibling_excluded: false,
             owner_pin_required: false,
             removed_variant_arm: None,
