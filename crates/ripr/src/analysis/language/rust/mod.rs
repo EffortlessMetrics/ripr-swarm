@@ -4152,7 +4152,7 @@ fn unresolved_route_limitations<'a>(
                 AnalysisLimitationKind::LanguageScopeUnsupported,
                 AnalysisStage::LanguageAdapter,
                 AnalysisRecovery::new(
-                    AnalysisRecoveryKind::InspectFailure,
+                    AnalysisRecoveryKind::EditSource,
                     format!(
                         "{named} is reached only through the `mod` at {declaration}, whose \
                          `#[path]` target ripr cannot resolve (a `cfg_attr` or non-literal \
@@ -4197,7 +4197,7 @@ fn unreached_module_limitations<'a>(
                 AnalysisLimitationKind::LanguageScopeUnsupported,
                 AnalysisStage::LanguageAdapter,
                 AnalysisRecovery::new(
-                    AnalysisRecoveryKind::InspectFailure,
+                    AnalysisRecoveryKind::EditSource,
                     format!(
                         "No `mod`, `#[path]` or `include!` from a Cargo target reaches \
                          {named}, so rustc does not compile it and its change was not \
@@ -4248,7 +4248,7 @@ fn non_utf8_name_limitations<'a>(
             let (kind, recovery_kind, template, detail) = if present {
                 (
                     AnalysisLimitationKind::LanguageScopeUnsupported,
-                    AnalysisRecoveryKind::InspectFailure,
+                    AnalysisRecoveryKind::EditSource,
                     "The changed Rust file {name} has a name that is not valid UTF-8 \
                      ({escapes}), so no `mod`, `#[path]` or Cargo target can compile it \
                      and its change was not analyzed. Rename the file to a UTF-8 name and \
@@ -4396,7 +4396,7 @@ fn verification_only_limitation(
             AnalysisLimitationKind::VerificationOnlyChange,
             AnalysisStage::ProbeGeneration,
             AnalysisRecovery::new(
-                AnalysisRecoveryKind::InspectFailure,
+                AnalysisRecoveryKind::VerifySeparately,
                 "Verification contract or proof text changed. ripr does not evaluate contracts, \
                  proofs or ghost code and a test cannot observe them; re-run the verifier \
                  (for example cargo kani, cargo creusot or cargo prusti) on the affected items.",

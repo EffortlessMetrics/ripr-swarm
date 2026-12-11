@@ -1484,7 +1484,10 @@ Options:
                            run partial. A scope that
                            leaves no changed file is an error. Not supported
                            for repo-scoped formats. A bare PATH argument
-                           (`ripr check src/lib.rs`) is the same as --path.
+                           (`ripr check src/lib.rs`) is the same as --path,
+                           and may also be an absolute path under the root or
+                           an existing path relative to the current directory.
+                           Patterns match letter case exactly.
   --exclude GLOB           Skip changed files matching GLOB (repeatable;
                            wins over --path). Same pattern shapes, same
                            disclosure as --path.
@@ -2952,7 +2955,8 @@ Options:
                     takes it. Defaults to the detected default branch.
   --out PATH        Output directory for the pilot packet. Defaults to
                     target/ripr/pilot under the resolved root (`--root .` pins
-                    this directory).
+                    this directory). A relative --out resolves against the
+                    current directory, not the root.
   --mode MODE       instant, draft, fast, deep, or ready. Defaults to draft unless ripr.toml sets one.
   --max-seams N     Maximum ranked gaps in the pilot summary. Defaults to 5.
   --timeout-ms MS   Maximum analysis budget before writing a partial summary. Defaults to
@@ -3904,7 +3908,8 @@ Options:
                         so the default path is portable across platforms. The
                         complete relative default path is capped at 260 bytes;
                         long IDs use a bounded prefix and digest.
-  --json                Print JSON output to stdout (also written to --out path).
+  --json                Print the receipt JSON to stdout (also written to --out path).
+                        Without --json, stdout is one `Wrote <path>` line.
 
 Fail-closed:
   Missing --gap or --verify-command or --status -> error, no receipt written.
@@ -4597,16 +4602,17 @@ Examples:
 ```text
 Queue GapRecord-backed repair packets for safe agent assignment.
 
-Usage: ripr swarm queue [--root PATH] [--gap-ledger PATH] [--language python] [--top N] [--format json]
+Usage: ripr swarm queue [--root PATH] [--gap-ledger PATH] [--language NAME] [--top N] [--format json]
 
 Options:
   --root PATH        Workspace root. Defaults to current directory.
   --gap-ledger PATH  Gap decision ledger JSON. Defaults to target/ripr/reports/gap-decision-ledger.json.
   --language NAME    Language filter, matched exactly against the lowercase
                      language of each gap record (rust, typescript, python or
-                     perl). Defaults to python. A value that matches no
-                     assignable gap, including an unknown one, yields an empty
-                     queue.
+                     perl). Defaults to all, which applies no language
+                     filter and considers every record in the ledger. A value
+                     that matches no assignable gap, including an unknown one,
+                     yields an empty queue.
   --top N            Maximum assignable frontier candidates to return. Defaults to 10.
   --format json      Explicit JSON output. JSON is the only queue format.
   --json             Compatibility alias for JSON output.
