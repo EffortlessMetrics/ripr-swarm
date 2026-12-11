@@ -1315,6 +1315,29 @@ Candidates come from the first non-empty tier:
    moves 296 caught mutants and 49 missed ones from `no_static_path` to
    `static_unknown` against main with #13719, and changes no other verdict.
    File-fact schema 13 carries the `closure` flag.
+   **Exported object properties (#18333).** A function value stored as a
+   property of an exported `const` object literal (`export const util = {
+   dbl: (n) => twice(n), inc(n) { return bump(n) } }`, arrow, function
+   expression or method shorthand, `as const` and `satisfies` unwrapped) is a
+   same-module entry of what it bare-calls, within `MODULE_ENTRY_MAX_HOPS`,
+   and the entry records the property name. A test reaches it only by calling
+   `local.property(...)` on the single named import of that object from the
+   owner's module, where every other mention of the local in the test file is
+   the import binding itself, the module is not mocked, and the module is not
+   bound a second time. The object records no property entries when it is
+   `let`/`var`, has a spread, computed, numeric or `__proto__` key, a getter,
+   a setter, a repeated key, or mentions `this`, or when its module writes,
+   `Object.assign`s, deletes, aliases, re-exports by specifier or passes the
+   object along. A destructured property, bracket or optional call,
+   `.call`/`.apply`, `Reflect.set`, `delete`, a spy, a namespace or default
+   import, a local shadow, and a call of another property all withhold the
+   relation. Object property entries do not continue across importers. Reach
+   reads as a same-module entry (`weakly_exposed` or `static_unknown`, never
+   `exposed`). Limits: a write to the object from another production module
+   or from a test setup file is not seen, and a call-built object
+   (`Object.assign(f, {...})`, a chainable factory product) is not followed.
+   File-fact schema 19 carries `object_property` and the test file's
+   member-call-only named imports.
 3. **Heuristic relations** when tiers 1 and 2 are empty, package-filtered,
    for function, arrow and component owners, when the test body
    references the owner name and does not import that name from an

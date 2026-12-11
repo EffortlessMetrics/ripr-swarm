@@ -339,6 +339,11 @@ fn extract_tests_expanding_suite_factories(
         }
         let mut member_only = default_member_only_locals(&imports, &code);
         member_only.extend(namespace_member_call_locals(&imports, &code));
+        member_only.extend(named_member_only_locals(
+            &imports,
+            &code,
+            &named_import_binding_starts(&ret.program.body),
+        ));
         if !member_only.is_empty() {
             let member_only: Shared<_> = member_only.into();
             for test in &mut tests {
@@ -2190,54 +2195,112 @@ fn default_member_only_locals(imports: &[TypeScriptImport], code: &str) -> Vec<(
     if file_is_opaque(code) {
         return Vec::new();
     }
-    let ident = |ch: char| ch == '_' || ch == '$' || ch.is_alphanumeric();
     let mut pairs = Vec::new();
     for import in imports
         .iter()
         .filter(|import| !import.namespace && import.imported.as_deref() == Some("default"))
     {
-        let mut members: Vec<String> = Vec::new();
-        let mut clean = true;
-        for at in word_occurrences(code, &import.local) {
-            let before = code[..at].trim_end();
-            if before.ends_with("import") {
-                continue;
-            }
-            let rest = &code[at + import.local.len()..];
-            let after = ["?.", "!.", "."]
-                .iter()
-                .find_map(|dot| rest.strip_prefix(dot));
-            let name = after.map(|after| {
-                after
-                    .chars()
-                    .take_while(|ch| ident(*ch))
-                    .collect::<String>()
-            });
-            let called = after.zip(name.as_ref()).is_some_and(|(after, name)| {
-                !name.is_empty() && after[name.len()..].starts_with('(')
-            });
-            if before.ends_with('.') || !called {
-                clean = false;
-                break;
-            }
-            match name {
-                Some(name) if !members.contains(&name) => members.push(name),
-                Some(_) => {}
-                None => {
-                    clean = false;
-                    break;
-                }
-            }
-        }
-        if clean {
-            pairs.extend(
-                members
-                    .into_iter()
-                    .map(|member| (import.local.clone(), member)),
-            );
-        }
+        let members = member_call_only_members(code, &import.local, |at| {
+            code[..at].trim_end().ends_with("import")
+        });
+        pairs.extend(
+            members
+                .into_iter()
+                .flatten()
+                .map(|member| (import.local.clone(), member)),
+        );
     }
     pairs
+}
+
+/// `(local, member)` for each named ES import (`import { util } from`,
+/// `import { util as u } from`) whose local is used, across the whole file,
+/// only as its own import binding (at a parsed specifier offset in
+/// `binding_starts`) and as direct calls `local.member(` (#18333). Any other
+/// use withholds every pair of that local, as for a default import.
+fn named_member_only_locals(
+    imports: &[TypeScriptImport],
+    code: &str,
+    binding_starts: &std::collections::HashSet<usize>,
+) -> Vec<(String, String)> {
+    if file_is_opaque(code) {
+        return Vec::new();
+    }
+    let mut pairs = Vec::new();
+    for import in imports.iter().filter(|import| {
+        !import.namespace
+            && import
+                .imported
+                .as_deref()
+                .is_some_and(|name| name != "default")
+    }) {
+        let members =
+            member_call_only_members(code, &import.local, |at| binding_starts.contains(&at));
+        pairs.extend(
+            members
+                .into_iter()
+                .flatten()
+                .map(|member| (import.local.clone(), member)),
+        );
+    }
+    pairs
+}
+
+/// Parsed offsets of every named import specifier's local binding.
+fn named_import_binding_starts(body: &[Statement<'_>]) -> std::collections::HashSet<usize> {
+    body.iter()
+        .filter_map(|statement| match statement {
+            Statement::ImportDeclaration(import) => import.specifiers.as_ref(),
+            _ => None,
+        })
+        .flatten()
+        .filter_map(|specifier| match specifier {
+            ImportDeclarationSpecifier::ImportSpecifier(specifier) => {
+                Some(specifier.local.span.start as usize)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// The distinct members `local` is called through, when every occurrence of
+/// `local` in `code` is either a binding `is_binding` accepts or a direct
+/// member call `local.member(`; `None` on any other use.
+fn member_call_only_members(
+    code: &str,
+    local: &str,
+    is_binding: impl Fn(usize) -> bool,
+) -> Option<Vec<String>> {
+    let ident = |ch: char| ch == '_' || ch == '$' || ch.is_alphanumeric();
+    let mut members: Vec<String> = Vec::new();
+    for at in word_occurrences(code, local) {
+        if is_binding(at) {
+            continue;
+        }
+        let before = code[..at].trim_end();
+        let rest = &code[at + local.len()..];
+        let after = ["?.", "!.", "."]
+            .iter()
+            .find_map(|dot| rest.strip_prefix(dot));
+        let name = after.map(|after| {
+            after
+                .chars()
+                .take_while(|ch| ident(*ch))
+                .collect::<String>()
+        });
+        let called = after
+            .zip(name.as_ref())
+            .is_some_and(|(after, name)| !name.is_empty() && after[name.len()..].starts_with('('));
+        if before.ends_with('.') || !called {
+            return None;
+        }
+        match name {
+            Some(name) if !members.contains(&name) => members.push(name),
+            Some(_) => {}
+            None => return None,
+        }
+    }
+    Some(members)
 }
 
 /// `(local, member)` for each member the file directly calls

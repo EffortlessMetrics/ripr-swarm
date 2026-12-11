@@ -15952,7 +15952,11 @@ fn module_entry_reach_summary(
     called_entries.dedup();
     let called: Vec<String> = called_entries
         .iter()
-        .map(|entry| format!("`{}`", entry.name))
+        .map(|entry| match entry.object_property.as_deref() {
+            // An object property entry (#18333) is called as `object.property`.
+            Some(property) => format!("`{}.{property}`", entry.name),
+            None => format!("`{}`", entry.name),
+        })
         .collect();
     let entries = if called.is_empty() {
         "an exported caller".to_string()
