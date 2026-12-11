@@ -5,6 +5,8 @@ use crate::core_error::CoreError;
 use crate::domain::LanguageId;
 
 mod base_advice;
+mod outside_git;
+pub(crate) use outside_git::root_is_outside_git;
 mod binary_rendering;
 #[cfg(test)]
 mod contract_tests;
@@ -102,6 +104,17 @@ fn decode_utf16_diff_text(source: &str, bytes: &[u8]) -> Option<Result<String, S
         [0xFE, 0xFF, payload @ ..] => (payload, false),
         _ => return None,
     };
+    if payload.is_empty() {
+        // A mark with no text after it decodes to an empty diff, which the
+        // run would report as "nothing was in scope (analysis complete)": a
+        // misleading-clean result for a file that holds no diff at all
+        // (#17739). A zero-byte file stays the explicit empty diff.
+        return Some(Err(format!(
+            "failed to read {source}: the input is only a UTF-16 byte-order mark with no \
+             diff text after it, so nothing can be analyzed; regenerate the diff as UTF-8 \
+             with `git diff --output=<file> ...` and pass that file"
+        )));
+    }
     let (pairs, trailing) = payload.as_chunks::<2>();
     let units = pairs.iter().map(|pair| {
         if little_endian {
@@ -1151,6 +1164,54 @@ pub(crate) fn bare_repository_message(root: &Path) -> String {
         "This root is a bare Git repository with no work tree (the analysis did not run). \
          {}, {CLI_BARE_WORK_TREE_REMEDY}. Root: `{}`",
         crate::work_tree_route::bare_root_work_tree_route_or_plain(root),
+        root.display(),
+    )
+}
+
+/// Git says "must be run in a work tree" both for a bare repository and for
+/// a non-bare one whose `core.worktree` names a directory it cannot use
+/// (#17408). Only the first is fixed by checking out a work tree; the second
+/// is a broken setting, so name it. Anything Git does not confirm (a failed
+/// probe, no `core.worktree`) keeps the bare-repository message.
+pub(crate) fn no_work_tree_message(root: &Path, deadline: Option<Duration>) -> String {
+    let probe = |args: &[&str]| {
+        crate::git::run_git_output_with_deadline(root, args, deadline)
+            .ok()
+            .filter(|output| output.status.success())
+            .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
+    };
+    if probe(&["rev-parse", "--is-bare-repository"]).as_deref() == Some("false")
+        && let Some(worktree) =
+            probe(&["config", "--get", "core.worktree"]).filter(|worktree| !worktree.is_empty())
+    {
+        return broken_core_worktree_message(root, &worktree);
+    }
+    bare_repository_message(root)
+}
+
+/// The most characters of a repository-supplied `core.worktree` value the
+/// message quotes; a longer value is cut with `...`.
+const MAX_QUOTED_CORE_WORKTREE_CHARS: usize = 200;
+
+/// The refusal for a non-bare repository whose `core.worktree` setting
+/// points at a missing or unusable directory (#17408). The value is
+/// repository configuration, so it is quoted on one line and bounded.
+pub(crate) fn broken_core_worktree_message(root: &Path, worktree: &str) -> String {
+    let mut quoted: String = worktree
+        .chars()
+        .take(MAX_QUOTED_CORE_WORKTREE_CHARS)
+        .collect();
+    if worktree.chars().count() > MAX_QUOTED_CORE_WORKTREE_CHARS {
+        quoted.push_str("...");
+    }
+    let root_text = root.to_string_lossy();
+    format!(
+        "This repository's `core.worktree` setting points at `{}`, which Git cannot use as \
+         a work tree, so there is no source to read (the analysis did not run). Fix that \
+         path, or remove the setting with `git -C '{}' config --unset core.worktree`, then \
+         re-run. Root: `{}`",
+        crate::terminal_text::single_line(&quoted),
+        crate::terminal_text::single_line(&root_text.replace('\'', "'\\''")),
         root.display(),
     )
 }
@@ -2562,7 +2623,36 @@ fn missing_ref_repair(
         return advice;
     }
     let plain_branch = branch_like && !missing_ref.contains('/');
-    match remotes.as_deref() {
+    // A first run often guesses the wrong default branch name (`main` in a
+    // `master` repository) or mistypes a branch. A close local name leads as
+    // the did-you-mean; a remote branch stays the conditional alternative.
+    if plain_branch
+        && base_advice::is_plain_ref_name(missing_ref)
+        && let Some(near) = base_advice::near_miss_ref(root, missing_ref, git_timeout)
+            .or_else(|| base_advice::default_branch_counterpart(root, missing_ref, git_timeout))
+    {
+        let did_you_mean = format!(
+            "No ref named `{missing_ref}` exists here; did you mean `{near}` (`{flag} {near}`)"
+        );
+        return match remotes.as_deref() {
+            Some([]) => did_you_mean,
+            remotes => format!(
+                "{did_you_mean}. If `{missing_ref}` is a branch on a remote instead: {}",
+                remote_fetch_advice(missing_ref, remotes, plain_branch)
+            ),
+        };
+    }
+    remote_fetch_advice(missing_ref, remotes.as_deref(), plain_branch)
+}
+
+/// The fetch or add-remote repair for a missing ref, by the configured
+/// remotes (`None` when the probe could not answer).
+fn remote_fetch_advice(
+    missing_ref: &str,
+    remotes: Option<&[String]>,
+    plain_branch: bool,
+) -> String {
+    match remotes {
         Some([]) if !plain_branch => format!(
             "Check the spelling of `{missing_ref}` (`git branch --list` shows this repository's local branches). No git remote is configured: if it lives on a remote, add that remote (for example `git remote add <name> <url>`), then fetch it"
         ),
@@ -3089,12 +3179,12 @@ fn working_tree_probe_within(root: &Path, deadline: Option<Duration>) -> Working
 
 /// Disclose repository operation state before a live git diff is analyzed.
 ///
-/// During an interrupted rebase, merge, or cherry-pick, the worktree can
-/// contain conflict markers; a rebase may also leave `HEAD` at an ephemeral
-/// replay commit. The diff may still be loadable, but presenting its findings
-/// without this context would make the result look more authoritative than
-/// the input warrants. The probe is fail-closed: an unavailable git invocation
-/// does not fabricate an in-progress operation.
+/// During an interrupted rebase, `git am`, merge, cherry-pick, or revert, the
+/// worktree can contain conflict markers; a rebase or `git am` may also leave
+/// `HEAD` at an ephemeral replay commit. The diff may still be loadable, but
+/// presenting its findings without this context would make the result look
+/// more authoritative than the input warrants. The probe is fail-closed: an
+/// unavailable git invocation does not fabricate an in-progress operation.
 fn warn_if_git_operation_in_progress(root: &Path, git_timeout: Option<Duration>) {
     if let Some(operation) = git_operation_in_progress(root, git_timeout) {
         eprintln!("{}", git_operation_warning(operation));
@@ -3106,6 +3196,11 @@ fn warn_if_git_operation_in_progress(root: &Path, git_timeout: Option<Duration>)
 /// `git rev-parse --git-path` is intentional instead of `root/.git/<marker>`:
 /// linked worktrees may use a `.git` file and Git can place operation state in
 /// a worktree-specific git directory.
+///
+/// `rebase-apply` is shared by `git am` and the apply-backend rebase; Git
+/// itself tells them apart by the `applying` file inside it (see
+/// `wt-status.c`), so the probe reads the same file. Their finish and abort
+/// commands differ, and `git rebase --continue` refuses during an `am`.
 fn git_operation_in_progress(root: &Path, git_timeout: Option<Duration>) -> Option<GitOperation> {
     let output = crate::git::run_git_output_with_deadline(
         root,
@@ -3119,6 +3214,8 @@ fn git_operation_in_progress(root: &Path, git_timeout: Option<Duration>) -> Opti
             "MERGE_HEAD",
             "--git-path",
             "CHERRY_PICK_HEAD",
+            "--git-path",
+            "REVERT_HEAD",
         ],
         git_timeout,
     )
@@ -3127,18 +3224,29 @@ fn git_operation_in_progress(root: &Path, git_timeout: Option<Duration>) -> Opti
         return None;
     }
 
-    let operations = [
+    let markers = [
         GitOperation::RebaseMerge,
         GitOperation::RebaseApply,
         GitOperation::Merge,
         GitOperation::CherryPick,
+        GitOperation::Revert,
     ];
     String::from_utf8_lossy(&output.stdout)
         .lines()
-        .zip(operations)
+        .zip(markers)
         .find_map(|(path, operation)| {
             let path = path.trim();
-            (!path.is_empty() && root.join(path).exists()).then_some(operation)
+            if path.is_empty() {
+                return None;
+            }
+            let marker = root.join(path);
+            if !marker.exists() {
+                return None;
+            }
+            if operation == GitOperation::RebaseApply && marker.join("applying").exists() {
+                return Some(GitOperation::Am);
+            }
+            Some(operation)
         })
 }
 
@@ -3146,8 +3254,30 @@ fn git_operation_in_progress(root: &Path, git_timeout: Option<Duration>) -> Opti
 enum GitOperation {
     RebaseMerge,
     RebaseApply,
+    Am,
     Merge,
     CherryPick,
+    Revert,
+}
+
+impl GitOperation {
+    /// The operation's name as Git's own status names it, and its finish and
+    /// abort commands.
+    fn name_and_commands(self) -> (&'static str, &'static str, &'static str) {
+        match self {
+            GitOperation::RebaseMerge | GitOperation::RebaseApply => {
+                ("rebase", "git rebase --continue", "git rebase --abort")
+            }
+            GitOperation::Am => ("am", "git am --continue", "git am --abort"),
+            GitOperation::Merge => ("merge", "git merge --continue", "git merge --abort"),
+            GitOperation::CherryPick => (
+                "cherry-pick",
+                "git cherry-pick --continue",
+                "git cherry-pick --abort",
+            ),
+            GitOperation::Revert => ("revert", "git revert --continue", "git revert --abort"),
+        }
+    }
 }
 
 /// Doctor's advisory for an interrupted Git operation, or `None` when none is
@@ -3156,17 +3286,7 @@ enum GitOperation {
 /// step once: finish or abort the operation, then rerun.
 pub(crate) fn git_operation_advisory(root: &Path, git_timeout: Option<Duration>) -> Option<String> {
     let operation = git_operation_in_progress(root, git_timeout)?;
-    let (name, finish, abort) = match operation {
-        GitOperation::RebaseMerge | GitOperation::RebaseApply => {
-            ("rebase", "git rebase --continue", "git rebase --abort")
-        }
-        GitOperation::Merge => ("merge", "git merge --continue", "git merge --abort"),
-        GitOperation::CherryPick => (
-            "cherry-pick",
-            "git cherry-pick --continue",
-            "git cherry-pick --abort",
-        ),
-    };
+    let (name, finish, abort) = operation.name_and_commands();
     Some(format!(
         "this repository is mid-{name}: while conflict markers remain, `ripr check` does not read \
          their regions as changes and exits 2 (analysis incomplete); \
@@ -3175,18 +3295,16 @@ pub(crate) fn git_operation_advisory(root: &Path, git_timeout: Option<Duration>)
 }
 
 fn git_operation_warning(operation: GitOperation) -> String {
-    let (operation, context) = match operation {
-        GitOperation::RebaseMerge | GitOperation::RebaseApply => (
-            "rebase",
-            "HEAD may identify an ephemeral replay commit and the working tree may contain conflict markers",
-        ),
-        GitOperation::Merge => ("merge", "the working tree may contain conflict markers"),
-        GitOperation::CherryPick => (
-            "cherry-pick",
-            "the working tree may contain conflict markers",
-        ),
+    let (name, _, _) = operation.name_and_commands();
+    let context = match operation {
+        GitOperation::RebaseMerge | GitOperation::RebaseApply | GitOperation::Am => {
+            "HEAD may identify an ephemeral replay commit and the working tree may contain conflict markers"
+        }
+        GitOperation::Merge | GitOperation::CherryPick | GitOperation::Revert => {
+            "the working tree may contain conflict markers"
+        }
     };
-    format!("ripr: git repository is mid-{operation}; {context}. Results may be distorted.")
+    format!("ripr: git repository is mid-{name}; {context}. Results may be distorted.")
 }
 
 fn run_git_diff(

@@ -1,0 +1,54 @@
+ripr static RIPR exposure analysis
+mode: fast
+root: fixtures/associated_call_beside_owner_std_import_control/input
+
+Summary: 1 changed behavior(s) checked: 0 exposed, 1 weakly_exposed, 0 reachable_unrevealed, 0 no_static_path, 0 infection_unknown, 0 propagation_unknown, 0 static_unknown; 1 of 1 finding(s) unsuppressed
+Terms: exposed = tests appear to notice the change; weakly_exposed = linked to a test, but checked
+  only loosely; reachable_unrevealed = linked to a test, but nothing appears to notice a change
+  (both can rest on a test link ripr could not confirm; the reach stage says which); no_static_path
+  = no test path found; infection_unknown, propagation_unknown, static_unknown = ripr could not tell
+  from the code (analysis limited, not a verdict); finding = one reported gap; unsuppressed = not
+  hidden by your suppression policy
+
+Analysis outcome: findings below (analysis complete; complete_with_findings)
+  Counts: 1 changed file(s), 2 changed line(s), 1 candidate line(s), 1 changed behavior(s) checked, 1 finding(s)
+
+WARNING ./src/lib.rs:5
+  id: probe:src_lib.rs:return_value:f52c260a
+
+Changed
+  before: n * 1000
+  after:  n * 1024
+
+Change type
+  a returned value changed
+  family: return_value
+  delta:  value (changes a computed value)
+  owner:  src/lib.rs::impl Duration::from_secs
+  gap id (for scripts): gap:rust:src/lib.rs:impl Duration::from_secs:return_value:return_value:n*1024
+
+Static exposure
+  weakly_exposed (warning, confidence 0.92)
+
+Evidence
+  - reach yes: Related tests appear to reach from_secs: two_seconds
+  - infection yes: Reachable tests can plausibly activate this changed behavior
+  - propagation yes: Complete propagation witness reaches returned value: n * 1024
+  - observation yes: A related test observes a value or effect near the changed behavior
+  - discriminator weak: Discriminator unconfirmed: no assertion text references the changed expression
+  - local flow reaches returned value: n * 1024 (line 5)
+  - related test src/lib.rs:14 two_seconds uses strong exact value oracle: assert_eq!(Duration::from_secs(2), Duration::new(2, 0)); unconfirmed: ripr could not confirm that this assertion observes the changed behavior
+  - source function argument value n = 2 at line 15
+  - source assertion argument value 0 at line 16
+  - source assertion argument value 2 at line 16
+  - source function argument value n = 2 at line 16
+
+Weakness
+  - No strong discriminator was detected
+
+Next step
+  The related test `two_seconds` already has an exact assertion; this does not establish observation of the returned value. Check whether the change can affect the returned value. If it can, add a separating input and assert the exact returned value. If it cannot, test the changed effect separately; another input cannot distinguish unchanged returns
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/associated_call_beside_owner_std_import_control/input --diff <cwd>/fixtures/associated_call_beside_owner_std_import_control/diff.patch --mode fast probe:src_lib.rs:return_value:f52c260a
+  ripr context --root <cwd>/fixtures/associated_call_beside_owner_std_import_control/input --diff <cwd>/fixtures/associated_call_beside_owner_std_import_control/diff.patch --mode fast --at probe:src_lib.rs:return_value:f52c260a

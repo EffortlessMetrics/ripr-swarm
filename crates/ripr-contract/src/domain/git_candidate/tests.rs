@@ -189,3 +189,70 @@ fn treeish_length_limit_admits_exactly_the_maximum() {
         })
     );
 }
+
+#[test]
+fn each_failure_class_has_its_own_reason_label() {
+    let cases = [
+        (
+            GitCandidateSubjectError::ObjectIdMalformed {
+                value: "zz".to_string(),
+            },
+            "object_id_malformed",
+        ),
+        (
+            GitCandidateSubjectError::TreeishMalformed {
+                value: "-x".to_string(),
+            },
+            "treeish_malformed",
+        ),
+        (
+            GitCandidateSubjectError::RepositoryRootInvalid {
+                root: "/gone".to_string(),
+            },
+            "repository_root_invalid",
+        ),
+        (
+            GitCandidateSubjectError::DiffFileConflict {
+                diff_file: "a.diff".to_string(),
+            },
+            "diff_file_conflict",
+        ),
+        (
+            GitCandidateSubjectError::BaseConflict {
+                base: "origin/main".to_string(),
+            },
+            "base_conflict",
+        ),
+        (
+            GitCandidateSubjectError::ExecutionFailed {
+                detail: "git read-tree failed".to_string(),
+            },
+            "execution_failed",
+        ),
+        (
+            GitCandidateSubjectError::ExecutionTimedOut {
+                operation: "git show".to_string(),
+                timeout_ms: 30_000,
+                spawned: true,
+            },
+            "execution_timed_out",
+        ),
+        (
+            GitCandidateSubjectError::ExecutionUnsupported,
+            "execution_unsupported",
+        ),
+    ];
+    for (error, label) in cases {
+        assert_eq!(error.as_str(), label, "{error:?}");
+    }
+}
+
+#[test]
+fn object_ids_and_treeishes_display_as_their_stored_value() -> Result<(), String> {
+    let upper = SHA1_OID.to_ascii_uppercase();
+    let object = GitObjectId::parse(&upper).map_err(|error| error.to_string())?;
+    assert_eq!(object.to_string(), SHA1_OID, "displays the normalized hex");
+    let treeish = GitTreeish::new("origin/main~2").map_err(|error| error.to_string())?;
+    assert_eq!(treeish.to_string(), "origin/main~2");
+    Ok(())
+}

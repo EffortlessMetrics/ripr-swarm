@@ -1,0 +1,2 @@
+<!-- section: Changed -->
+- Python: a finding with no related test now says "ripr found no Python test that references `owner(`" and asks you to check the existing tests before adding one, instead of stating that no test references the code and telling you to add a test. In real mutation runs the existing tests caught most changes ripr read this way, so the old instruction usually asked for a test you already had (#2379).
