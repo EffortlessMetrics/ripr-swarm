@@ -243,6 +243,52 @@ fn is_control_flow_change_line(line_text: &str) -> bool {
         || (trimmed.starts_with("with ") && trimmed.contains("raises("))
 }
 
+/// Python builtin functions and types (three or more characters, the length
+/// [`significant_change_tokens`] keeps). On a changed line they name no owner
+/// entity, so the empty-delta control-flow fallback never credits one as the
+/// changed sink (#19068). Builtins that are also common attribute or method
+/// names (`type`, `format`, `set`, `max`, `next`, `filter`) are left out, so a
+/// field such as `self.type` keeps its token.
+const PYTHON_BUILTIN_NAMES: &[&str] = &[
+    "abs",
+    "all",
+    "any",
+    "ascii",
+    "bin",
+    "bool",
+    "bytearray",
+    "bytes",
+    "callable",
+    "chr",
+    "classmethod",
+    "complex",
+    "delattr",
+    "dict",
+    "divmod",
+    "enumerate",
+    "float",
+    "frozenset",
+    "getattr",
+    "hasattr",
+    "int",
+    "isinstance",
+    "issubclass",
+    "len",
+    "list",
+    "ord",
+    "pow",
+    "repr",
+    "reversed",
+    "round",
+    "setattr",
+    "sorted",
+    "staticmethod",
+    "str",
+    "sum",
+    "tuple",
+    "zip",
+];
+
 /// Parse a dict-literal line (a `return {...}` or `lhs = {...}`) into its top-level
 /// `(key, value)` pairs. Keys are unquoted; values keep their source text. Returns
 /// `None` if the line has no `{...}` body or no parseable fields.
@@ -1314,7 +1360,16 @@ pub(super) fn sink_alignment_and_rows(
             // for non-control empty deltas we credit nothing rather than the operands.
             if delta.is_empty() {
                 if changed_line_is_control_flow {
-                    change_only.clone()
+                    // A builtin name or builtin type on the line (`str` in an
+                    // annotation or a `str(flags)` call, `len`, `isinstance`)
+                    // names no entity of the owner. An assertion that merely
+                    // spells it, such as `Regex(str("foo"))`, does not observe
+                    // the changed branch (#19068).
+                    change_only
+                        .iter()
+                        .filter(|token| !PYTHON_BUILTIN_NAMES.contains(&token.as_str()))
+                        .cloned()
+                        .collect()
                 } else {
                     Vec::new()
                 }

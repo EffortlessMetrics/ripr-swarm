@@ -1,0 +1,23 @@
+{
+  "id": "python_builtin_name_operand_not_changed_sink",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_builtin_name_operand_not_changed_sink",
+  "vector": "builtin_name_on_control_flow_line_must_not_credit_changed_sink_token",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "maximum_class",
+      "class": "weakly_exposed"
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "must_not_report_clean"
+    }
+  ]
+}

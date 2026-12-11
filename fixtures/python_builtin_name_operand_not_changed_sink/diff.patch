@@ -1,0 +1,12 @@
+diff --git a/src/rx.py b/src/rx.py
+--- a/src/rx.py
++++ b/src/rx.py
+@@ -4,7 +4,7 @@ import re
+ class Regex:
+     def __init__(self, pattern, flags=0):
+         self._pattern_str = pattern
+-        self._label: str = "flags=" + str(flags) if flags else ""
++        self._label: str = "flags=" - str(flags) if flags else ""
+         self._pattern = re.compile(pattern, flags=flags)
+ 
+     def __repr__(self):
