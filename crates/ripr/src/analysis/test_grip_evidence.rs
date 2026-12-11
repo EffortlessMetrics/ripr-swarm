@@ -1283,8 +1283,14 @@ fn credited_related_tests<'a>(
     // Opaque macros keep the established allowance, as in `ripr check`, and
     // so does a test with a named call path to the owner (it calls the owner
     // or an indexed helper that reaches it, the #18943 review's allowance).
+    // An owner the name walk cannot follow (`From::from` run by `.into()`,
+    // `Default::default`, a macro body naming it) is left alone: dropping
+    // the oracle of a test that does run it would publish a seam with no
+    // oracle, where `ripr check` only weakens the same assertion.
     let constant_name_refusal = (seam_kind == SeamKind::ReturnValue
-        && owner_reach.is_some()
+        && owner_reach
+            .as_ref()
+            .is_some_and(|(_, reach)| !reach.name_walk_is_blind())
         && !related.iter().any(|(test, reason)| {
             reason.establishes_reach(true) && super::classify::invokes_opaque_macro(&test.body)
         }))

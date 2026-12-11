@@ -1758,6 +1758,14 @@ impl OwnerReach<'_, '_> {
         })
     }
 
+    /// Whether the name walk cannot see every call of the owner (#19151):
+    /// the language can dispatch into it without naming it (`.into()` for a
+    /// `From::from` owner, `Default::default`), or a macro body may name it.
+    /// A test with no named call may still run such an owner.
+    pub(in crate::analysis) fn name_walk_is_blind(&self) -> bool {
+        self.implicit_dispatch || self.path_untraced
+    }
+
     /// Supplemental negative evidence for a changed field assignment. Keep
     /// the established opaque/deep and implicit dispatch allowances (#9225).
     pub(in crate::analysis) fn only_other_tests_use_owner(&self, test: &TestFact) -> bool {

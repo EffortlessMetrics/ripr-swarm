@@ -426,8 +426,10 @@ fn a_same_file_helper_that_does_not_reach_the_owner_does_not_grip_the_repo_seam(
 -> Result<(), String> {
     let helpers = "fn doubled(x: u32) -> u32 {\n    x * 2\n}\n";
     match repo_clamp_grip(helpers, "assert_eq!(doubled(5), LIMIT);")?.as_str() {
-        "strongly_gripped" => Err("a helper that never runs the owner gripped it".to_string()),
-        _ => Ok(()),
+        "reachable_unrevealed" => Ok(()),
+        other => Err(format!(
+            "a helper that never runs the owner read {other}, want reachable_unrevealed"
+        )),
     }
 }
 
@@ -453,4 +455,16 @@ fn a_wrapped_signature_exempts_the_owner_parameters_too() -> Result<(), String> 
         }
     }
     Ok(())
+}
+
+/// A `From::from` owner runs through `.into()`, which names no call the walk
+/// can follow. The rule leaves such an owner alone, so the test that observes
+/// it through the conversion keeps the seam's grip (#19151 review).
+#[test]
+fn a_conversion_owner_observed_through_into_keeps_the_repo_grip() -> Result<(), String> {
+    let lib = "pub const MIB: u64 = 1_048_576;\n\npub struct Size(pub u64);\n\nimpl From<u64> for Size {\n    fn from(n: u64) -> Size {\n        Size(n * MIB)\n    }\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn smoke() {\n        let _ = Size::from(1);\n    }\n\n    #[test]\n    fn via_into() {\n        let s: Size = 2u64.into();\n        assert_eq!(s.0, 2 * MIB);\n    }\n}\n";
+    match repo_seam_grip_in("Size::from", lib)?.as_str() {
+        "strongly_gripped" => Ok(()),
+        other => Err(format!("expected strongly_gripped, found {other}")),
+    }
 }

@@ -72,6 +72,8 @@
     "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-owner-value-masked.json",
     "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-owner-value-observed.json",
     "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-owner-value-ignoring-helper.json",
+    "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-proximity-constant-token.json",
+    "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-proximity-constant-token-helper-path.json",
     "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-owner-value-if-condition-masked.json",
     "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-exposure-macro-held-owner-result-local.json",
     "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-exposure-macro-held-owner-call.json",
