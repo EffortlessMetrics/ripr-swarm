@@ -203,6 +203,27 @@ pub(crate) use ripr_contract::domain::{
 /// and renderer share one spelling.
 pub(crate) const PROXIMITY_ONLY_REACH_MARKER: &str = "; tests share only ";
 
+/// The Python producer's `python -m unittest` verify prefix.
+pub(crate) const PYTHON_UNITTEST_VERIFY_PREFIX: &str = "python -m unittest ";
+/// Django's own runner (#18098): `manage.py test` takes the same dotted
+/// unittest label, so the producer swaps only this prefix for a Django test
+/// module whose project `manage.py` names the settings module.
+pub(crate) const PYTHON_DJANGO_MANAGE_TEST_PREFIX: &str = "python manage.py test ";
+
+/// The `python manage.py test` spelling of a `python -m unittest` display:
+/// the same shell-quoted label after the runner prefix.
+pub(crate) fn python_django_manage_test_display(unittest_display: &str) -> Option<String> {
+    let label = unittest_display.strip_prefix(PYTHON_UNITTEST_VERIFY_PREFIX)?;
+    Some(format!("{PYTHON_DJANGO_MANAGE_TEST_PREFIX}{label}"))
+}
+
+/// A Python verify command run by a unittest-style runner: `python -m
+/// unittest` or Django's `python manage.py test` (#18098).
+pub(crate) fn is_python_unittest_style_verify_command(command: &str) -> bool {
+    command.starts_with(PYTHON_UNITTEST_VERIFY_PREFIX)
+        || command.starts_with(PYTHON_DJANGO_MANAGE_TEST_PREFIX)
+}
+
 #[doc(hidden)]
 pub mod context_packet;
 mod diagnostic_witness;

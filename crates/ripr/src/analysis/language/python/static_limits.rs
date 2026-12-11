@@ -372,12 +372,7 @@ pub(super) fn static_limit_for_focused_change(
         });
     }
     if related_candidates_have_property_based_test_limit(related_candidates, focus) {
-        return Some(PythonStaticLimit {
-            kind: StaticLimitKind::PropertyBasedTest,
-            evidence: "static_limit property_based_test: related test uses generated inputs"
-                .to_string(),
-            missing: "Static limit `property_based_test`: a related Python test uses property-based generated inputs such as `@given(...)`; syntax-first preview evidence cannot prove whether the generated cases include the changed discriminator.".to_string(),
-        });
+        return Some(property_based_test_limit());
     }
     if related_candidates_have_unresolved_pytest_fixture_limit(owner, related_candidates) {
         return Some(PythonStaticLimit {
@@ -405,7 +400,7 @@ pub(super) fn static_limit_for_focused_change(
             kind: StaticLimitKind::UnsupportedSyntax,
             evidence: "static_limit unsupported_syntax: related test compares through an `approx` tolerance band"
                 .to_string(),
-            missing: "Static limit `unsupported_syntax`: a related Python test compares the result with `approx(..., rel=..., abs=...)`; the preview adapter does not evaluate the tolerance band, so it cannot tell whether a numeric edit stays inside it. Verify with a runtime test or tighten the tolerance.".to_string(),
+            missing: "Static limit `unsupported_syntax`: a related Python test compares the result with `approx(...)` (an explicit `rel=`/`abs=` band, or pytest's default `rel=1e-6`); the preview adapter does not evaluate the tolerance band here, so it cannot tell whether a numeric edit stays inside it. Verify with a runtime test or tighten the tolerance.".to_string(),
         });
     }
     // #15250: for a logging-only edit the selection keeps a result-pin shape
@@ -1294,6 +1289,30 @@ fn http_client_receiver(before: &str) -> bool {
     })
 }
 
+fn property_based_test_limit() -> PythonStaticLimit {
+    PythonStaticLimit {
+        kind: StaticLimitKind::PropertyBasedTest,
+        evidence: "static_limit property_based_test: related test uses generated inputs"
+            .to_string(),
+        missing: "Static limit `property_based_test`: a related Python test uses property-based generated inputs such as `@given(...)`; syntax-first preview evidence cannot prove whether the generated cases include the changed discriminator.".to_string(),
+    }
+}
+
+/// The `property_based_test` limit for an activation gap read off Hypothesis
+/// `@example` rows (#17847). The rows are the explicit cases only: the
+/// generate phase feeds the same parameters strategy values, so "no observed
+/// input reaches the changed line" is not established when an oracle-bearing
+/// related test binds a generated input through its examples. A row that does
+/// reach the line is still credited; only the negative reading abstains.
+pub(super) fn example_rows_leave_generated_inputs_open(
+    related_candidates: &[PythonRelatedCandidate<'_>],
+) -> Option<PythonStaticLimit> {
+    related_candidates
+        .iter()
+        .any(|candidate| candidate.relation.uses_oracle() && has_example_rows(candidate.test))
+        .then(property_based_test_limit)
+}
+
 fn related_candidates_have_property_based_test_limit(
     related_candidates: &[PythonRelatedCandidate<'_>],
     focus: &PythonAssertionFocus,
@@ -1356,6 +1375,9 @@ fn test_uses_property_based_inputs(test: &PythonTest) -> bool {
             || decorator == "hypothesis.given"
             || decorator == "example"
             || decorator.ends_with(".example")
+            // An aliased import (`from hypothesis import given as g`, #17846).
+            || super::hypothesis::is_hypothesis_decorator(decorator, "given", &test.imports)
+            || super::hypothesis::is_hypothesis_decorator(decorator, "example", &test.imports)
     })
 }
 
