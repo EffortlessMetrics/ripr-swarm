@@ -53,6 +53,50 @@ pub(crate) fn ts_dropped_additive_term(old_line: &str, new_line: &str) -> Option
         .filter(|term| names_something(term))
 }
 
+/// RIPR-SPEC-0248 rule 1, string amendment (#17784): `true` when `term` is
+/// one owner parameter the body never rebinds and the observed call passes
+/// it a plain string literal that no arithmetic reads as a number.
+///
+/// `ch + str + ch` against `ch + str` with `wrap('a', '*')`: `+` appends
+/// `'*'`, so the two versions differ for that call, and `-` would turn the
+/// result into `NaN`. A string that is empty or blank appends nothing a
+/// trimmed comparison sees and subtracts as `0`; one that holds a digit, or
+/// spells `Infinity`, can subtract as a number (`total - '0'`). Those, a
+/// template with an interpolation, an escape, and any argument that is not
+/// a literal stay with the numeric fold.
+pub(crate) fn ts_string_argument_witnesses_term(
+    term: &str,
+    params: &[String],
+    stable: &[bool],
+    arguments: &[String],
+) -> bool {
+    let term = term.trim();
+    params
+        .iter()
+        .position(|name| name == term)
+        .filter(|&index| stable.get(index).copied().unwrap_or(false))
+        .and_then(|index| arguments.get(index))
+        .and_then(|argument| non_numeric_string_literal(argument))
+        .is_some()
+}
+
+/// The content of a plain string literal (no escape, no inner quote, no
+/// template interpolation) that is not blank and that `Number(...)` reads
+/// as `NaN`: it holds no digit and is not a spelling of `Infinity`.
+fn non_numeric_string_literal(argument: &str) -> Option<&str> {
+    let argument = argument.trim();
+    let quote = argument
+        .chars()
+        .next()
+        .filter(|c| matches!(c, '"' | '\'' | '`'))?;
+    let inner = argument.strip_prefix(quote)?.strip_suffix(quote)?;
+    let plain = !inner.contains(['"', '\'', '`', '\\']) && !inner.contains("${");
+    let content = inner.trim();
+    let numeric = content.chars().any(|c| c.is_ascii_digit())
+        || content.trim_start_matches(['+', '-']) == "Infinity";
+    (plain && !content.is_empty() && !numeric).then_some(inner)
+}
+
 /// `true` when `term` has an identifier outside its literals; the `x` of
 /// `0x10` or the `e` of `1e3` continues a number and names nothing.
 fn names_something(term: &str) -> bool {
@@ -219,7 +263,16 @@ pub(crate) fn ts_parameter_is_stable(owner_source: &str, name: &str) -> bool {
     for keyword in ["let", "const", "var", "catch", "class"] {
         for at in identifier_offsets(&body, keyword) {
             let declarator = &body[at + keyword.len()..];
-            let end = declarator.find(['=', ';']).unwrap_or(declarator.len());
+            // A `catch` binds only inside its parentheses; a bare `catch {`
+            // binds nothing, and its arm is not a declarator (#17777).
+            let end = if keyword == "catch" {
+                match declarator.trim_start().strip_prefix('(') {
+                    Some(_) => declarator.find(')').unwrap_or(declarator.len()),
+                    None => 0,
+                }
+            } else {
+                declarator.find(['=', ';']).unwrap_or(declarator.len())
+            };
             if !identifier_offsets(&declarator[..end], name).is_empty() {
                 return false;
             }
@@ -632,7 +685,8 @@ fn owner_module_source(
     if let Some(root) = workspace_root
         && let Ok(Some(bytes)) =
             crate::analysis::committed_source::read_source_bytes(root, &owner.file)
-        && let Some(text) = super::decode_source_bytes(bytes)
+        && let Some(text) =
+            super::decode_source_bytes(bytes).map(super::bounded_read::normalize_crlf)
         && same_module_function_source(&text, callee).is_some()
     {
         return Some(text);

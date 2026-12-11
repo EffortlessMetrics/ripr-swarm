@@ -160,7 +160,8 @@ pub(crate) fn ts_boundary_fact_for_change(
         return None;
     }
     let root = workspace_root?;
-    let source = super::read_source_text(&root.join(&owner.file))?;
+    let source =
+        super::bounded_read::normalize_crlf(super::read_source_text(&root.join(&owner.file))?);
     ts_boundary_fact_in_source(&source, line, line_text, owner)
 }
 
