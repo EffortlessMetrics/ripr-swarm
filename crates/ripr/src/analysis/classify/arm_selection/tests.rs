@@ -1825,6 +1825,7 @@ fn computed_arm_input_names_only_a_computed_scrutinee_with_a_readable_arm() {
     let owner_of = |text: &str| self::owner(text, "reason");
     let found = |text: &str, expression: &str| {
         computed_arm_input(&arm_probe(expression, 3), &owner_of(text))
+            .map(|computed| computed.scrutinee)
     };
     assert_eq!(found(&body(computed, arm), arm).as_deref(), Some(computed));
     assert_eq!(
@@ -1929,4 +1930,76 @@ fn arm_pattern_unchanged_pairs_one_removed_arm_or_a_clean_addition() {
     let mut removed_only = probe(Some("Ok(0) => 1,"), "Ok(0) =>");
     removed_only.after = None;
     assert!(!arm_pattern_unchanged(&removed_only, Some(1)));
+}
+
+/// #15320 review: a pin must compare the owner call itself, not a value
+/// derived from it or a call that wraps it.
+#[test]
+fn oracle_pins_owner_result_needs_the_call_as_the_compared_operand() {
+    let pins = |oracle: &str| oracle_pins_owner_result(oracle, "f");
+    assert!(pins("assert_eq!(f(\"1\", \"2\"), vec![1]);"));
+    assert!(pins("assert_eq!(Ok(1), f(a, b));"));
+    assert!(pins("assert_eq!(limiter.f(\"a\"), 0);"));
+    assert!(pins("assert_eq!(Self::f(1), 2);"));
+    assert!(pins("assert_eq!(&f(1), &2);"));
+    assert!(pins("assert_eq!(f::<u8>(1).unwrap(), 2);"));
+    assert!(pins("assert_ne!(f(g(1)), 2);"));
+    // Derived, wrapped or combined values, other names, and non-comparisons.
+    assert!(!pins("assert_eq!(f(\"1\", \"2\").len(), 1);"));
+    assert!(!pins("assert_eq!(f(1).0, 1);"));
+    assert!(!pins("assert_eq!(wrap(f(1)), 1);"));
+    assert!(!pins("assert_eq!(Some(f(1)), None);"));
+    assert!(!pins("assert_eq!(g(2) * f(1), 0);"));
+    assert!(!pins("assert_eq!(f(1) + 1, 2);"));
+    assert!(!pins("assert_eq!(of(1), 2);"));
+    assert!(!pins("assert_eq!(state.budget, 10);"));
+    assert!(!pins("assert_eq!(\"f(1)\", name);"));
+    assert!(!pins("assert!(f(1));"));
+    assert!(!oracle_pins_owner_result("assert_eq!(f(1), 2);", ""));
+}
+
+/// #15320 review: a local counts as an owner input only when its value
+/// derives, transitively, from a parameter or `self`.
+#[test]
+fn computed_arm_input_needs_a_scrutinee_derived_from_an_owner_input() {
+    let arm = "Some(x) => x + 1,";
+    let found = |text: &str| computed_arm_input(&arm_probe(arm, 4), &self::owner(text, "reason"));
+    let shaped = |binding: &str| {
+        format!(
+            "fn reason(a: &str) -> u32 {{\n    {binding}\n    match lookup(k) {{\n        {arm}\n        None => 0,\n    }}\n}}"
+        )
+    };
+    assert!(found(&shaped("let k = a.len();")).is_some());
+    assert!(found(&shaped("let n = a.len(); let k = n + 1;")).is_some());
+    assert!(found(&shaped("let k: usize = a.len();")).is_some());
+    // Bound from literals or constants only: the same value on every call.
+    assert!(found(&shaped("let k = 3;")).is_none());
+    assert!(found(&shaped("let n = 3; let k = n + LIMIT;")).is_none());
+    assert!(found(&shaped("let k: usize = 3; let unused = a.len();")).is_none());
+}
+
+/// #15320 review: the head line reported for a computed scrutinee is the line
+/// of the `match` block's opening brace.
+#[test]
+fn computed_arm_input_reports_the_match_head_line() -> Result<(), String> {
+    let text = "fn reason(a: &str, b: &str) -> u32 {\n    match (a.parse::<u32>(), b.parse::<u32>()) {\n        (Ok(x), Ok(y)) => x + y,\n        _ => 0,\n    }\n}";
+    let owner = self::owner(text, "reason");
+    let computed = computed_arm_input(&arm_probe("(Ok(x), Ok(y)) => x + y,", 3), &owner)
+        .ok_or("premise: the scrutinee is computed")?;
+    assert_eq!(computed.head_end_line, owner.start_line + 1);
+    Ok(())
+}
+
+/// #15320 review: a shorthand field names the field it reads.
+#[test]
+fn normalize_arm_pattern_keeps_shorthand_field_names() {
+    let n = normalize_arm_pattern;
+    assert_ne!(n("P { x, .. } =>"), n("P { y, .. } =>"));
+    assert_ne!(n("P { x, y: 0 } =>"), n("P { y, y: 0 } =>"));
+    assert_ne!(n("P { ref x } =>"), n("P { ref y } =>"));
+    assert_eq!(n("P { x, .. } =>"), n("P {x, ..} =>"));
+    // A binding in a field's value position, or in a tuple, is still free.
+    assert_eq!(n("P { x: a, .. } =>"), n("P { x: b, .. } =>"));
+    assert_eq!(n("P { x: (a, b) } =>"), n("P { x: (c, d) } =>"));
+    assert_eq!(n("(a, b) =>"), n("(c, d) =>"));
 }

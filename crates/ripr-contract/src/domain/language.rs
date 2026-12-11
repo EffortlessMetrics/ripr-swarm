@@ -657,7 +657,7 @@ pub enum StaticLimitKind {
     /// direct-call assertion, so the gap is not a missing assertion. The
     /// class stays `weakly_exposed`: this label names the unknown arm
     /// selection, not a coverage claim, and no repair packet is offered.
-    /// See RIPR-SPEC-0472 / #15320.
+    /// See RIPR-SPEC-0229 / #15320.
     RustComputedArmInput,
 }
 

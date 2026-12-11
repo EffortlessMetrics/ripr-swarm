@@ -150,7 +150,7 @@ pub(in crate::analysis) fn unresolved_parameter_field_selector(
 pub(in crate::analysis) fn computed_arm_input(
     probe: &Probe,
     owner: &FunctionSummary,
-) -> Option<String> {
+) -> Option<ComputedArmInput> {
     if probe.family != ProbeFamily::MatchArm
         || probe.after.is_none()
         || probe.owner.as_ref() != Some(&owner.id)
@@ -173,7 +173,102 @@ pub(in crate::analysis) fn computed_arm_input(
         && contains_value_call(&mask_comments_and_strings(&raw.scrutinee))
         && scrutinee_reads_owner_input(&raw, owner)
         && arm_value_is_returned(&raw))
-    .then_some(raw.scrutinee_source)
+    .then(|| ComputedArmInput {
+        head_end_line: owner.start_line + raw.masked[..raw.brace].matches('\n').count(),
+        scrutinee: raw.scrutinee_source,
+    })
+}
+
+/// The computed scrutinee [`computed_arm_input`] found.
+pub(in crate::analysis) struct ComputedArmInput {
+    /// The scrutinee's text, comments blanked, for display.
+    pub(in crate::analysis) scrutinee: String,
+    /// The file line of the `match` head's opening brace. A diff line from the
+    /// owner's start through this line changed what the scrutinee computes
+    /// (the head itself, or a binding feeding it), so an existing pin says
+    /// nothing about which input now takes the arm.
+    pub(in crate::analysis) head_end_line: usize,
+}
+
+/// #15320: whether an assertion's compared operand is the call of `owner`
+/// itself: `owner(..)`, `x.owner(..)` or `Self::owner(..)`, optionally behind
+/// `&` and followed only by `?`, `.unwrap()` or `.await`. A value derived from
+/// the call (`owner(..).len()`), the call nested in another call
+/// (`wrap(owner(..))`) or beside an operator, and an assertion that is not an
+/// `assert_eq!`/`assert_ne!` comparison do not pin what the arm returns.
+pub(in crate::analysis) fn oracle_pins_owner_result(oracle: &str, owner: &str) -> bool {
+    if owner.is_empty() {
+        return false;
+    }
+    let masked = mask_comments_and_strings(oracle);
+    assertion_comparison_operands(&masked).is_some_and(|operands| {
+        operands
+            .iter()
+            .any(|operand| operand_is_owner_call(operand, owner))
+    })
+}
+
+fn operand_is_owner_call(operand: &str, owner: &str) -> bool {
+    let operand = operand.trim().trim_start_matches('&').trim();
+    whole_word_offsets(operand, owner).into_iter().any(|at| {
+        // Everything before the name is a receiver or path at depth 0.
+        let mut depth = 0i32;
+        for ch in operand[..at].chars() {
+            match ch {
+                '(' | '[' => depth += 1,
+                ')' | ']' => depth -= 1,
+                _ if depth > 0 => {}
+                _ if ch.is_alphanumeric() || matches!(ch, '_' | ':' | '.' | '<' | '>') => {}
+                _ => return false,
+            }
+            if depth < 0 {
+                return false;
+            }
+        }
+        if depth != 0 {
+            return false;
+        }
+        let mut rest = operand[at + owner.len()..].trim_start();
+        if let Some(generic) = rest.strip_prefix("::<") {
+            let Some(close) = generic.find(">(") else {
+                return false;
+            };
+            rest = &generic[close + 1..];
+        }
+        if !rest.starts_with('(') {
+            return false;
+        }
+        let mut depth = 0i32;
+        let mut close = None;
+        for (index, ch) in rest.char_indices() {
+            match ch {
+                '(' | '[' | '{' => depth += 1,
+                ')' | ']' | '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        close = Some(index);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let Some(close) = close else {
+            return false;
+        };
+        let mut tail = rest[close + 1..].trim();
+        loop {
+            let next = tail
+                .strip_prefix('?')
+                .or_else(|| tail.strip_prefix(".unwrap()"))
+                .or_else(|| tail.strip_prefix(".await"));
+            match next {
+                Some(next) => tail = next.trim(),
+                None => break,
+            }
+        }
+        tail.is_empty()
+    })
 }
 
 /// #15320: the arm line the diff removed for this changed arm, judged against
@@ -238,6 +333,8 @@ fn normalize_bindings(pattern: &str) -> String {
     let bytes = pattern.as_bytes();
     let mut out = String::new();
     let mut index = 0usize;
+    // Open delimiters around the current position, innermost last.
+    let mut open: Vec<u8> = Vec::new();
     while index < bytes.len() {
         let byte = bytes[index];
         if byte == b'"' || byte == b'\'' {
@@ -281,7 +378,15 @@ fn normalize_bindings(pattern: &str) -> String {
                 && !after.starts_with(['(', '{', '!'])
                 && !after.starts_with("::")
                 && !(after.starts_with(':') && !after.starts_with("::"));
-            if binding {
+            // A shorthand field (`P { x, .. }`) names the field it reads, so
+            // renaming it reads another field: it is not a free binding name.
+            let field_position = before
+                .trim_end_matches(|c: char| c.is_alphanumeric() || c == '_' || c.is_whitespace())
+                .ends_with(['{', ',']);
+            let shorthand_field = open.last() == Some(&b'{')
+                && field_position
+                && (after.starts_with(',') || after.starts_with('}'));
+            if binding && !shorthand_field {
                 out.push('_');
             } else {
                 out.push_str(word);
@@ -293,6 +398,13 @@ fn normalize_bindings(pattern: &str) -> String {
             }
             index += 1;
         } else {
+            match byte {
+                b'(' | b'[' | b'{' => open.push(byte),
+                b')' | b']' | b'}' => {
+                    open.pop();
+                }
+                _ => {}
+            }
             let ch = pattern[index..].chars().next().unwrap_or(' ');
             out.push(ch);
             index += ch.len_utf8();
@@ -359,68 +471,139 @@ fn scrutinee_value_words(masked: &str) -> Vec<String> {
     words
 }
 
-/// Names the owner's own text binds: `let` patterns, `for` patterns, closure
-/// parameters and the pattern of every arm that starts a line.
-fn owner_local_bindings(masked_body: &str) -> Vec<String> {
-    let mut patterns: Vec<&str> = Vec::new();
+/// Names in the owner's text that hold a value derived from the owner's
+/// inputs: `inputs` (the parameters and `self`) plus, transitively, every
+/// name bound by a `let` whose initializer, a `for` whose iterated expression
+/// or an arm whose `match` input reads such a name. A local bound only from
+/// literals and constants (`let k = 3;`) is the same on every call, so it is
+/// not an input a test can vary. Closure parameters are not followed.
+fn owner_input_bindings(masked_body: &str, inputs: Vec<String>) -> Vec<String> {
+    // (pattern, source expression) per binding site.
+    let mut sites: Vec<(&str, &str)> = Vec::new();
     for offset in whole_word_offsets(masked_body, "let") {
         let rest = &masked_body[offset + 3..];
         let end = rest.find(['=', ';']).unwrap_or(rest.len());
-        patterns.push(&rest[..end]);
+        if !rest[end..].starts_with('=') {
+            continue;
+        }
+        let pattern = &rest[..end];
+        let pattern = match pattern.find(':') {
+            // Drop a type annotation; a struct pattern keeps its field colons.
+            Some(colon) if !pattern.contains('{') && !pattern[colon..].starts_with("::") => {
+                &pattern[..colon]
+            }
+            _ => pattern,
+        };
+        let conditional = {
+            let before = masked_body[..offset].trim_end();
+            before.ends_with("if") || before.ends_with("while")
+        };
+        let init = &rest[end + 1..];
+        let mut depth = 0i32;
+        let mut stop = init.len();
+        for (index, ch) in init.char_indices() {
+            match ch {
+                '{' if depth == 0 && conditional => {
+                    stop = index;
+                    break;
+                }
+                '(' | '[' | '{' => depth += 1,
+                ')' | ']' | '}' => {
+                    depth -= 1;
+                    if depth < 0 {
+                        stop = index;
+                        break;
+                    }
+                }
+                ';' if depth == 0 => {
+                    stop = index;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        sites.push((pattern, &init[..stop]));
     }
     for offset in whole_word_offsets(masked_body, "for") {
         let rest = &masked_body[offset + 3..];
         if let Some(end) = whole_word_offsets(rest, "in").first() {
-            patterns.push(&rest[..*end]);
+            let source = &rest[*end + 2..];
+            let source = &source[..source.find('{').unwrap_or(source.len())];
+            sites.push((&rest[..*end], source));
         }
     }
-    for line in masked_body.lines() {
-        if let Some(arrow) = line.find("=>") {
-            patterns.push(&line[..arrow]);
-        }
-    }
-    let bytes = masked_body.as_bytes();
-    for (index, byte) in bytes.iter().enumerate() {
-        if *byte != b'|' || bytes.get(index + 1) == Some(&b'|') {
-            continue;
-        }
-        let before = masked_body[..index].trim_end();
-        if (before.ends_with(['(', ',', '=']) || before.ends_with("move"))
-            && let Some(len) = masked_body[index + 1..].find('|')
+    let mut line_start = 0usize;
+    for line in masked_body.split_inclusive('\n') {
+        if let Some(arrow) = line.find("=>")
+            && let Some(source) = enclosing_match_input(&masked_body[..line_start])
         {
-            patterns.push(&masked_body[index + 1..index + 1 + len]);
+            sites.push((&line[..arrow], source));
+        }
+        line_start += line.len();
+    }
+    let mut names = inputs;
+    loop {
+        let known = names.len();
+        for (pattern, source) in &sites {
+            if !scrutinee_value_words(source)
+                .iter()
+                .any(|word| names.contains(word))
+            {
+                continue;
+            }
+            for word in pattern.split(|c: char| !(c.is_alphanumeric() || c == '_')) {
+                if word.starts_with(|c: char| c.is_ascii_lowercase() || c == '_')
+                    && !matches!(word, "_" | "ref" | "mut" | "if")
+                    && !names.iter().any(|name| name == word)
+                {
+                    names.push(word.to_string());
+                }
+            }
+        }
+        if names.len() == known {
+            return names;
         }
     }
-    patterns
-        .into_iter()
-        .flat_map(|pattern| {
-            pattern
-                .split(|c: char| !(c.is_alphanumeric() || c == '_'))
-                .filter(|word| {
-                    word.starts_with(|c: char| c.is_ascii_lowercase() || c == '_')
-                        && !matches!(*word, "_" | "ref" | "mut" | "if")
-                })
-                .map(str::to_string)
-                .collect::<Vec<_>>()
-        })
-        .collect()
+}
+
+/// The input text of the `match` whose block is open at the end of `before`
+/// (masked text), or `None` when the innermost open block is not a `match`.
+fn enclosing_match_input(before: &str) -> Option<&str> {
+    let mut depth = 0usize;
+    let mut open = None;
+    for (index, byte) in before.bytes().enumerate().rev() {
+        match byte {
+            b'}' => depth += 1,
+            b'{' if depth == 0 => {
+                open = Some(index);
+                break;
+            }
+            b'{' => depth -= 1,
+            _ => {}
+        }
+    }
+    let head = &before[..open?];
+    let start = head.rfind([';', '{', '}']).map_or(0, |at| at + 1);
+    let head = &head[start..];
+    let keyword = *whole_word_offsets(head, "match").last()?;
+    Some(&head[keyword + "match".len()..])
 }
 
 /// Whether the scrutinee reads at least one value the owner receives or
-/// binds (a parameter, `self` or a local), so a test's input can reach it.
-/// A scrutinee built only from literals, constants and paths is the same on
-/// every call.
+/// derives from them (a parameter, `self`, or a local bound from one), so a
+/// test's input can reach it. A scrutinee built only from literals, constants,
+/// paths and locals bound from those is the same on every call.
 fn scrutinee_reads_owner_input(raw: &RawMatch, owner: &FunctionSummary) -> bool {
     let words = scrutinee_value_words(&raw.scrutinee);
     if words.is_empty() {
         return false;
     }
-    let self_receiver = owner.item.has_self_param || owner_has_self_parameter(owner);
-    let parameters = signature_parameters(owner);
-    let locals = owner_local_bindings(&mask_comments_and_strings(&owner.body));
-    words.iter().any(|word| {
-        (word == "self" && self_receiver) || parameters.contains(word) || locals.contains(word)
-    })
+    let mut inputs = signature_parameters(owner);
+    if owner.item.has_self_param || owner_has_self_parameter(owner) {
+        inputs.push("self".to_string());
+    }
+    let derived = owner_input_bindings(&mask_comments_and_strings(&owner.body), inputs);
+    words.iter().any(|word| derived.contains(word))
 }
 
 /// Whether the changed arm's value reaches the owner's result: the arm body

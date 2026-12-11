@@ -106,7 +106,7 @@ pub(in crate::analysis) use activation::{
 pub(in crate::analysis) use arm_selection::{
     ArmSelector, arm_pattern_unchanged, computed_arm_input, error_path_arm_probe,
     match_arm_selection_witness_linkage, match_arm_selection_witness_schema_version,
-    unresolved_parameter_field_selector,
+    oracle_pins_owner_result, unresolved_parameter_field_selector,
 };
 pub(in crate::analysis) use binding_return_flow::{
     BindingReturnFlow, TupleFlowContext, evaluate_binding_return_flow, same_file_binding_helpers,

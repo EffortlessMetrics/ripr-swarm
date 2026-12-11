@@ -12,4 +12,7 @@
   result and the arm's pattern to be unchanged apart from binding names (or the
   arm to be new); a narrowed or widened pattern such as `Ok(0) | Err(_)` ->
   `Err(_)` keeps its ordinary gap, because the discriminating input no longer
-  takes the arm (#15320).
+  takes the arm. An assertion on a value derived from the call
+  (`owner(..).len()`), a local bound only from literals, and a diff that also
+  changes the match input or a binding before it keep their ordinary gap
+  (#15320).

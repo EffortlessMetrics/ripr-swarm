@@ -285,18 +285,6 @@ pub(super) fn apply_rust_field_match_selector_limit(
     ));
 }
 
-/// Whether an assertion's text contains a call of `owner` (`owner(`,
-/// `x.owner(`, `Self::owner(`), not a longer name that merely ends with it.
-fn oracle_calls_owner(oracle: &str, owner: &str) -> bool {
-    let masked = mask_rust_comments_and_strings(oracle);
-    masked.match_indices(owner).any(|(at, _)| {
-        let before = masked[..at].chars().next_back();
-        let after = masked[at + owner.len()..].trim_start();
-        !before.is_some_and(|c| c.is_alphanumeric() || c == '_')
-            && (after.starts_with('(') || after.starts_with("::<"))
-    })
-}
-
 /// #15320: a changed `match` arm whose input is computed inside the owner
 /// (from a parameter, `self` or a local) and whose value reaches the owner's
 /// returned result cannot be matched statically against a test's input. When a
@@ -338,13 +326,16 @@ pub(super) fn apply_rust_computed_arm_input_limit(
     if owners.next().is_some() {
         return;
     }
-    // The pin every surface cites must assert the owner call's own result: a
+    // The pin every surface cites must compare the owner call's own result: a
     // strong assertion on state (`assert_eq!(limiter.budget, 10)`) beside a
-    // direct call is not an exact assertion on what the arm returns.
+    // direct call, or on a value derived from the call (`owner(..).len()`),
+    // is not an exact assertion on what the arm returns.
     if !finding
         .exact_owner_pin()
         .and_then(|pin| pin.oracle.as_deref())
-        .is_some_and(|oracle| oracle_calls_owner(oracle, &owner.name))
+        .is_some_and(|oracle| {
+            crate::analysis::classify::oracle_pins_owner_result(oracle, &owner.name)
+        })
     {
         return;
     }
@@ -366,10 +357,27 @@ pub(super) fn apply_rust_computed_arm_input_limit(
     if !crate::analysis::classify::arm_pattern_unchanged(probe, removed_arm_lines) {
         return;
     }
-    let Some(scrutinee) = crate::analysis::classify::computed_arm_input(probe, owner) else {
+    let Some(computed) = crate::analysis::classify::computed_arm_input(probe, owner) else {
         return;
     };
-    let scrutinee = scrutinee.split_whitespace().collect::<Vec<_>>().join(" ");
+    // A diff line at or before the `match` head (the scrutinee itself, or a
+    // binding that feeds it) changes which inputs take the arm, so the
+    // existing pin says nothing about it: an ordinary gap. Without the diff
+    // the arm-pattern gate above has already returned.
+    if changed.is_some_and(|changed| {
+        changed
+            .added_lines
+            .iter()
+            .chain(&changed.removed_lines)
+            .any(|line| (owner.start_line..=computed.head_end_line).contains(&line.new_side_line))
+    }) {
+        return;
+    }
+    let scrutinee = computed
+        .scrutinee
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
     let scrutinee = if scrutinee.chars().count() > 60 {
         format!("{}...", scrutinee.chars().take(57).collect::<String>())
     } else {

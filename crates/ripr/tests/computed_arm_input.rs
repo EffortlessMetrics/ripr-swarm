@@ -827,3 +827,105 @@ fn a_new_arm_beside_a_removed_arm_line_is_not_named() -> Result<(), String> {
     }
     Ok(())
 }
+
+const VEC_HEAD: &str = "pub fn pair(a: &str, b: &str) -> Vec<u64> {
+    match (a.parse::<u64>(), b.parse::<u64>()) {
+        (Ok(x), Ok(y)) => vec![x, y],
+        _ => vec![],
+    }
+}
+";
+
+/// The limit state of the one changed arm of `source`, checked with `test`.
+fn limit_for(
+    source: &str,
+    test: &str,
+    changes: &[(&str, &str)],
+    arm: &str,
+) -> Result<(Option<StaticLimitKind>, String), String> {
+    let source = with_tests(source, test);
+    let diff = line_diff(&source, changes)?;
+    let output = Fixture::new(&source, &diff)?.check()?;
+    let finding = arm_at(&output, line_of(&source, arm)?)?;
+    Ok((finding.static_limit_kind, agent(&output)?))
+}
+
+#[test]
+fn an_assertion_on_a_value_derived_from_the_owner_call_is_not_a_result_pin() -> Result<(), String> {
+    let arm = "(Ok(x), Ok(y)) => vec![x, y],";
+    let changes = [(arm, "(Ok(x), Ok(y)) => vec![x],")];
+    // `.len()` of the result, and the call wrapped in another call, are exact
+    // assertions that do not compare what the arm returns.
+    for test in [
+        "    #[test]\n    fn length() {\n        assert_eq!(pair(\"1\", \"2\").len(), 2);\n    }\n",
+        "    #[test]\n    fn wrapped() {\n        assert_eq!(Some(pair(\"1\", \"2\")).is_some(), true);\n    }\n",
+    ] {
+        let (limit, text) = limit_for(VEC_HEAD, test, &changes, arm)?;
+        assert_eq!(limit, None, "{test}");
+        assert!(!text.contains("is computed inside the function"), "{text}");
+        assert!(!text.contains(" gaps=0"), "{text}");
+    }
+    // Control: the same owner with the call's own result compared.
+    let (limit, _) = limit_for(
+        VEC_HEAD,
+        "    #[test]\n    fn whole() {\n        assert_eq!(pair(\"x\", \"2\"), vec![]);\n    }\n",
+        &changes,
+        arm,
+    )?;
+    assert_eq!(limit, Some(StaticLimitKind::RustComputedArmInput));
+    Ok(())
+}
+
+#[test]
+fn a_local_bound_only_from_literals_is_not_an_owner_input() -> Result<(), String> {
+    let literal = "pub fn pick(a: &str) -> u64 {
+    let k = \"3\";
+    match k.parse::<u64>() {
+        Ok(x) => x + 1,
+        Err(_) => 0,
+    }
+}
+";
+    let test = "    #[test]\n    fn pinned() {\n        assert_eq!(pick(\"9\"), 4);\n    }\n";
+    let arm = "Ok(x) => x + 1,";
+    let changes = [(arm, "Ok(x) => x + 2,")];
+    // No test input changes `k`, so "use inputs that take this arm" is not
+    // advice a test can follow.
+    let (limit, text) = limit_for(literal, test, &changes, arm)?;
+    assert_eq!(limit, None);
+    assert!(!text.contains("is computed inside the function"), "{text}");
+    // Control: the same shape with the local bound from the parameter.
+    let derived = literal.replace("let k = \"3\";", "let k = a.trim();");
+    let (limit, _) = limit_for(&derived, test, &changes, arm)?;
+    assert_eq!(limit, Some(StaticLimitKind::RustComputedArmInput));
+    Ok(())
+}
+
+#[test]
+fn a_changed_match_input_keeps_the_ordinary_gap() -> Result<(), String> {
+    let head = "pub fn width(a: &str, b: &str) -> u64 {
+    let t = b.trim();
+    match t.parse::<u64>() {
+        Ok(x) => x + 1,
+        Err(_) => 0,
+    }
+}
+";
+    let test =
+        "    #[test]\n    fn pinned() {\n        assert_eq!(width(\"1\", \"x\"), 0);\n    }\n";
+    let arm = "Ok(x) => x + 1,";
+    // Control: only the arm changed.
+    let (limit, _) = limit_for(head, test, &[(arm, "Ok(x) => x + 2,")], arm)?;
+    assert_eq!(limit, Some(StaticLimitKind::RustComputedArmInput));
+    // The diff also changes the binding that feeds the match input, or the
+    // match head itself: a different input now selects the arm.
+    for moved in [
+        ("let t = b.trim();", "let t = a.trim();"),
+        ("match t.parse::<u64>() {", "match a.parse::<u64>() {"),
+    ] {
+        let (limit, text) = limit_for(head, test, &[moved, (arm, "Ok(x) => x + 2,")], arm)?;
+        assert_eq!(limit, None, "{moved:?}");
+        assert!(!text.contains("is computed inside the function"), "{text}");
+    }
+    Ok(())
+}

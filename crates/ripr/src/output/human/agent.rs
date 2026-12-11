@@ -214,6 +214,7 @@ fn render_report(
                 repair_start
                     .as_ref()
                     .and_then(|start| start.command.as_deref()),
+                triage.selected.is_some_and(is_computed_arm_input),
             );
         }
         if incomplete {
@@ -917,6 +918,7 @@ fn render_limited_records(
     drill_in: Option<&FindingDrillIn>,
     terminal: &str,
     repair_command: Option<&str>,
+    computed_arm_stop: bool,
 ) -> String {
     // #13594: a record with `missing=-` names nothing to fix, so only a
     // finding carrying a concrete producer discriminator earns one. The rest
@@ -924,12 +926,15 @@ fn render_limited_records(
     // drill-in, which still names the first limited finding.
     // #15320: a computed-arm-input limit has no discriminator to project, but
     // its record names the line `stop=` is about and the exact test that pins
-    // the owner.
+    // the owner. It is printed only when `stop=` is about that limit (the
+    // selected finding carries it): under another finding's `stop=` a
+    // `missing=-` record would be left unexplained.
     let records: Vec<&Finding> = limited
         .iter()
         .copied()
         .filter(|finding| {
-            limited_record_projects_missing(finding) || is_computed_arm_input(finding)
+            limited_record_projects_missing(finding)
+                || (computed_arm_stop && is_computed_arm_input(finding))
         })
         .collect();
     let mut tests: Vec<TestRef> = Vec::new();
