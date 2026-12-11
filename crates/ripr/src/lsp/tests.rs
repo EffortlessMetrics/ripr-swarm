@@ -28709,14 +28709,27 @@ fn framed_lsp_saved_workspace_session_serves_saved_state_across_dirty_save() -> 
         }
 
         // hover on the saved-state diagnostic answers with its evidence.
-        let evidence_character = saved_items
+        let evidence_item = saved_items
             .iter()
             .find(|item| {
                 item.get("source").and_then(serde_json::Value::as_str) == Some("ripr")
                     && item["range"]["start"]["line"].as_u64() == Some(1)
             })
-            .and_then(|item| item["range"]["start"]["character"].as_u64())
+            .ok_or_else(|| format!("no ripr diagnostic on line 1: {re_served}"))?;
+        let evidence_character = evidence_item["range"]["start"]["character"]
+            .as_u64()
             .ok_or_else(|| format!("line 1 diagnostic carried no start character: {re_served}"))?;
+        let evidence_message = evidence_item["message"]
+            .as_str()
+            .filter(|message| !message.is_empty())
+            .ok_or_else(|| format!("line 1 diagnostic carried no message: {re_served}"))?;
+        // The paired control below hovers the `if` keyword at character 4;
+        // the fixture geometry must keep it before the diagnostic (#17622).
+        if evidence_character <= 4 {
+            return Err(format!(
+                "the line 1 diagnostic must start after the `if` keyword at character 4: {re_served}"
+            ));
+        }
         write_lsp_message(
             &mut client_write,
             serde_json::json!({
@@ -28735,35 +28748,37 @@ fn framed_lsp_saved_workspace_session_serves_saved_state_across_dirty_save() -> 
         let hover_value = hover["result"]["contents"]["value"]
             .as_str()
             .ok_or_else(|| format!("expected hover markdown value: {hover}"))?;
-        if hover_value.is_empty() {
-            return Err("hover on the saved-state diagnostic must carry its evidence".to_string());
+        // The finding and gap hovers both render the diagnostic's own
+        // message, which a status-only hover never carries (#17622).
+        if !hover_value.contains(evidence_message) {
+            return Err(format!(
+                "hover on the saved-state diagnostic must carry its evidence message {evidence_message:?}: {hover}"
+            ));
         }
 
         // Paired control (#17338): the `if` keyword sits before the
         // diagnostic's range on the same analyzed line, so it has no
         // evidence; the server answers null rather than the generic
         // "ripr estimates static RIPR exposure" pointer.
-        if evidence_character > 4 {
-            write_lsp_message(
-                &mut client_write,
-                serde_json::json!({
-                    "jsonrpc": "2.0",
-                    "id": next_id,
-                    "method": "textDocument/hover",
-                    "params": {
-                        "textDocument": { "uri": text_uri },
-                        "position": { "line": 1, "character": 4 }
-                    }
-                }),
-            )
-            .await?;
-            let quiet = read_lsp_response(&mut client_read, next_id).await?;
-            next_id += 1;
-            if !quiet["result"].is_null() {
-                return Err(format!(
-                    "a position without evidence in an analyzed file must not repeat the generic hover: {quiet}"
-                ));
-            }
+        write_lsp_message(
+            &mut client_write,
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": next_id,
+                "method": "textDocument/hover",
+                "params": {
+                    "textDocument": { "uri": text_uri },
+                    "position": { "line": 1, "character": 4 }
+                }
+            }),
+        )
+        .await?;
+        let quiet = read_lsp_response(&mut client_read, next_id).await?;
+        next_id += 1;
+        if !quiet["result"].is_null() {
+            return Err(format!(
+                "a position without evidence in an analyzed file must not repeat the generic hover: {quiet}"
+            ));
         }
 
         // Explicit refresh: the full scope runs the deferred seam inventory
