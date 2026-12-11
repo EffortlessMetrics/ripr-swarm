@@ -977,7 +977,8 @@ fn reference_shaped_outside_code(source: &str, at: usize, ident: &str) -> bool {
 /// lines rustdoc joins into one doc block; a ``` or `~~~` anywhere in a line
 /// of it (leading, in a list item, in a blockquote or in a `#[doc = ..]`
 /// attribute) keeps the naming, closed or not. A code line bounds the run
-/// only when it ends in `;`, `}`, `{` or `,`; any other line (the tail of a
+/// only when it ends in `;`, `}`, `{` or `,`, and a fence in that line (a
+/// doc comment trailing the code) keeps the naming as well; any other line (the tail of a
 /// multi-line attribute or of a block comment) keeps the naming too.
 ///
 /// Fail closed: a trailing comment after code, a block comment, a string and
@@ -1000,12 +1001,13 @@ fn on_line_comment_that_cannot_run(source: &str, at: usize) -> bool {
     }
     for line in source[..line_start].lines().rev() {
         let trimmed = line.trim();
-        let in_run = trimmed.is_empty() || trimmed.starts_with("//") || trimmed.starts_with('#');
-        if in_run {
-            // A doc line, or a `#[doc = "```"]` attribute, opening a fence.
-            if trimmed.contains("```") || trimmed.contains("~~~") {
-                return false;
-            }
+        // A doc line, a `#[doc = "```"]` attribute, or a doc comment trailing
+        // the code line that bounds the run (`fn a() {} /// ```\n`, which
+        // rustdoc joins to the doc lines below it) opening a fence.
+        if trimmed.contains("```") || trimmed.contains("~~~") {
+            return false;
+        }
+        if trimmed.is_empty() || trimmed.starts_with("//") || trimmed.starts_with('#') {
             continue;
         }
         // Only a line that closes or continues an item (`;`, `}`, `{`, `,`

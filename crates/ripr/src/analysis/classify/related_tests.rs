@@ -9804,7 +9804,7 @@ fn primitive_name_in_type_position(text: &str, before: usize, after: usize) -> b
     // The text may be raw source, so a comment can sit on either side of the
     // name. One after it can hide a call paren (`a < f32 /* c */ ()`), and
     // the tail of a `//` line before it can end in `->`, `as` or `:`
-    // (`g( // x:\n f32 )`): keep the naming. A `*/` before the name matches
+    // (`g( // ->\n f32 )`): keep the naming. A `*/` before the name matches
     // no rule below.
     if next_at.is_some_and(|at| matches!(bytes.get(at..at + 2), Some(b"/*" | b"//"))) {
         return false;

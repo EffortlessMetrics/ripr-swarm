@@ -1379,6 +1379,9 @@ fn inert_comment_lines_and_type_positions_are_not_unseen_callers_of_a_free_fn() 
         "/** ```\n */\n/// kb(4);\n/// ```\n",
         "/// ```\n#[cfg_attr(\n    docsrs,\n    doc(cfg(feature = \"std\"))\n)] // only std\n/// kb(4);\n/// ```\n",
         "/** ```\n */ // x\n/// kb(4);\n/// ```\n",
+        "pub fn a() {} /// ```\n/// kb(4);\n/// ```\n",
+        "pub const X: u8 = 1; /// ~~~\n/// kb(4);\n/// ~~~\n",
+        "pub mod m { //! ```\n//! kb(4);\n//! ```\n}\n",
         "/// ```\n/// let n = 4;\n/// ```\n/// After the block, `kb()` stays a naming.\n",
         // A trailing comment, a block comment and a one-line string are
         // left as they were.
@@ -1422,7 +1425,7 @@ fn inert_comment_lines_and_type_positions_are_not_unseen_callers_of_a_free_fn() 
         "fn t() -> bool { 1 < f32::<{ 1 > 0 }>() }\n",
         "fn t() { f32::<{ '>' == '>' }>(); }\n",
         "fn t() { g( // ->\n f32 ); }\n",
-        "fn t() { g( // x:\n f32 ); }\n",
+        "fn t() { g( // x :\n f32 ); }\n",
         "fn t() { g( // as\n f32 ); }\n",
         "macro_rules! m { ($x:expr) => { $x < f32() }; }\n",
         "fn t() { let s = S { cb: f32() }; g(s); }\n",
