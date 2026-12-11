@@ -181,7 +181,9 @@ fn windows_rename_succeeds_once_a_reader_without_delete_sharing_lets_go() -> Res
         drop(reader);
     });
     let renamed = rename_replacing(&from, &to);
-    release.join().map_err(|_| "release thread failed")?;
+    release
+        .join()
+        .map_err(|panic| format!("release thread panicked: {panic:?}"))?;
     renamed.map_err(|err| err.to_string())?;
     let read = std::fs::read(&to).map_err(|err| err.to_string())?;
     let _ = std::fs::remove_dir_all(&dir);

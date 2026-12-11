@@ -1,4 +1,4 @@
-use super::{collect_args, routed_mcp_args};
+use super::routed_mcp_args;
 
 fn args(values: &[&str]) -> Vec<String> {
     values.iter().map(|value| value.to_string()).collect()
@@ -73,6 +73,8 @@ fn startup_treats_a_repeated_global_verbose_as_one_enable() {
 fn startup_refuses_a_non_utf8_argument_instead_of_panicking() -> Result<(), String> {
     use std::ffi::OsString;
     use std::os::unix::ffi::OsStringExt;
+
+    use super::collect_args;
     let bad = OsString::from_vec(b"bad\xff.diff".to_vec());
     let os_args = vec![
         OsString::from("ripr"),
