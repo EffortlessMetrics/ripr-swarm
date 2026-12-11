@@ -605,3 +605,15 @@ fn added_file_mentioning_include_extends_in_place_and_real_include_rebuilds() ->
     let _ = fs::remove_dir_all(&root);
     Ok(())
 }
+
+/// An include literal climbing past the repository root refuses rather than
+/// folding a leading `..` away (#19173).
+#[test]
+fn repository_relative_target_refuses_an_escaping_literal() {
+    let parent = Path::new("src/lib.rs");
+    assert_eq!(repository_relative_target(parent, Path::new("../../x.rs")), None);
+    assert_eq!(
+        repository_relative_target(parent, Path::new("../x.rs")),
+        Some(PathBuf::from("x.rs"))
+    );
+}

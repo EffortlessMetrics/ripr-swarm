@@ -318,7 +318,7 @@ impl MemberCrates {
         Some(
             roots
                 .iter()
-                .filter_map(|file| file.strip_prefix(&root).ok().map(Path::to_path_buf))
+                .filter_map(|file| below_root(file, &root).map(Path::to_path_buf))
                 .collect(),
         )
     }
@@ -425,7 +425,7 @@ impl MemberCrates {
             // The shared negative inventory includes possible library roots
             // outside this workspace. They cannot be a local export witness;
             // an unrelated external declaration must not hide a bound local one.
-            let Ok(relative) = library.strip_prefix(&listed_root) else {
+            let Some(relative) = below_root(library, &listed_root) else {
                 continue;
             };
             let absolute = lexical(&root.join(relative));
@@ -965,7 +965,7 @@ fn read_tree_manifests(read_root: &Path) -> Option<TreeManifests> {
     let canonical = lexical(read_root);
     let mut manifests = Vec::new();
     for directory in crate::analysis::workspace::target_manifest_directories(read_root)? {
-        let relative = directory.strip_prefix(&canonical).ok()?.to_path_buf();
+        let relative = below_root(&directory, &canonical)?.to_path_buf();
         match read_manifest(read_root, &read_root.join(&relative), true) {
             Ok(Some(text)) => manifests.push((relative, text.parse::<toml::Table>().ok()?)),
             Ok(None) => {}
@@ -984,7 +984,7 @@ fn selected_library_roots(read_root: &Path) -> Option<BTreeSet<PathBuf>> {
     let root = lexical(read_root);
     let mut roots = BTreeSet::new();
     for directory in crate::analysis::workspace::target_manifest_directories(read_root)? {
-        let relative = directory.strip_prefix(&root).ok()?.join("Cargo.toml");
+        let relative = below_root(&directory, &root)?.join("Cargo.toml");
         let Some(bytes) =
             crate::analysis::committed_source::read_source_bytes(read_root, &relative).ok()?
         else {
@@ -1213,7 +1213,7 @@ impl MemberCrates {
     /// `None` when it cannot be read or has no `[package]`.
     fn analyzed_manifest(&self, package: &Package) -> Option<toml::Table> {
         let root = self.root.as_ref()?;
-        let relative = package.directory.strip_prefix(lexical(root)).ok()?;
+        let relative = below_root(&package.directory, &lexical(root))?;
         let read_root = snapshot_root(root)?;
         let text = read_manifest(&read_root, &read_root.join(relative), true).ok()??;
         let manifest = text.parse::<toml::Table>().ok()?;
@@ -1304,7 +1304,7 @@ impl MemberCrates {
         let file = lexical(&root.join(file));
         let (package, chain) = nearest_package_snapshot(&root, file.parent()?, true)?;
         let read_root = snapshot_root(&root)?;
-        let owner = package.directory.strip_prefix(&root).ok()?.to_path_buf();
+        let owner = below_root(&package.directory, &root)?.to_path_buf();
         let package_table = package.manifest.get("package")?.as_table()?;
         if package_table
             .get("build")
@@ -1782,10 +1782,10 @@ fn committed_package(
 ) -> Option<(PathBuf, Arc<toml::Table>)> {
     for candidate in directory
         .ancestors()
-        .take_while(|candidate| candidate.starts_with(root))
+        .take_while(|candidate| below_root(candidate, root).is_some())
     {
-        let relative = candidate.strip_prefix(root).map_or_else(
-            |_| PathBuf::from("Cargo.toml"),
+        let relative = below_root(candidate, root).map_or_else(
+            || PathBuf::from("Cargo.toml"),
             |rel| rel.join("Cargo.toml"),
         );
         match crate::analysis::committed_source::read_cargo_manifest(read_root, &relative) {
@@ -2192,7 +2192,7 @@ fn custom_lib_path_root_in(root: &Path, directory: &Path) -> Option<CustomLibRoo
     };
     let crate_root = resolved(&target).unwrap_or_else(|| target.clone());
     let module_dir = resolved(target_dir).unwrap_or_else(|| target_dir.to_path_buf());
-    let relative = |path: &Path| path.strip_prefix(root).ok().map(Path::to_path_buf);
+    let relative = |path: &Path| below_root(path, root).map(Path::to_path_buf);
     let answer = CustomLibRoot {
         package: relative(&package.directory)?,
         crate_root: relative(&crate_root)?,
@@ -2219,7 +2219,7 @@ fn nearest_package_snapshot(
 ) -> Option<(Package, Vec<PathBuf>)> {
     let chain: Vec<PathBuf> = directory
         .ancestors()
-        .take_while(|candidate| candidate.starts_with(root))
+        .take_while(|candidate| below_root(candidate, root).is_some())
         .map(Path::to_path_buf)
         .collect();
     for candidate in &chain {
@@ -2285,9 +2285,8 @@ fn read_manifest(root: &Path, directory: &Path, snapshot: bool) -> std::io::Resu
     let Some(read_root) = snapshot_root(root) else {
         return Err(std::io::Error::other("workspace root unavailable"));
     };
-    let relative = directory
-        .strip_prefix(root)
-        .map_err(std::io::Error::other)?
+    let relative = below_root(directory, root)
+        .ok_or_else(|| std::io::Error::other("manifest directory leaves the workspace root"))?
         .join("Cargo.toml");
     crate::analysis::committed_source::read_cargo_manifest(&read_root, &relative)?
         .map(|bytes| {
@@ -2307,7 +2306,7 @@ fn cargo_config_differs(root: &Path, directory: &Path) -> bool {
     let Some(read_root) = snapshot_root(root) else {
         return true;
     };
-    let Ok(relative) = directory.strip_prefix(root) else {
+    let Some(relative) = below_root(directory, root) else {
         return true;
     };
     let config_dir = relative.join(".cargo");
@@ -2416,6 +2415,18 @@ fn test_dependency_tables(manifest: &toml::Table, library_edge: bool) -> Vec<&to
                 .filter_map(|name| target.get(*name).and_then(toml::Value::as_table))
         });
     direct.chain(targets).collect()
+}
+
+/// `path` relative to `root` when it lies strictly below it with only named
+/// segments left over. `starts_with`/`strip_prefix` alone accept a relative
+/// `root` of `..` against `../..`, so an escaping declared path would read as
+/// contained and a manifest above the root would be read (#19173).
+fn below_root<'a>(path: &'a Path, root: &Path) -> Option<&'a Path> {
+    let relative = path.strip_prefix(root).ok()?;
+    relative
+        .components()
+        .all(|part| matches!(part, Component::Normal(_)))
+        .then_some(relative)
 }
 
 /// `path` with `.` dropped and `..` folded into its parent, without touching

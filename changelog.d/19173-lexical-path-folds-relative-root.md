@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- A relative analysis root no longer lets a declared path escape it: the manifest walk, snapshot manifest reads and library-root listing under a root such as `..` (or `.`) now refuse a directory with more leading `..` than the root instead of reading a `Cargo.toml` above it. The diff-artifact anchoring fold and the LSP path normalizer also keep a leading `..` chain (`../..`) rather than collapsing it to an empty path (#19173).
