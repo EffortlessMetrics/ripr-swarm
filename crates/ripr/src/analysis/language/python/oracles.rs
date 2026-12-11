@@ -9,6 +9,7 @@ use rustpython_parser::text_size::TextRange;
 mod handler_types;
 pub(super) mod stock_receivers;
 pub(super) mod unittest_list;
+mod wildcard;
 
 pub(super) fn collect_assertions_from_statements(
     statements: &[Stmt],
@@ -995,7 +996,7 @@ fn iterates_captured_records(generators: &[ast::Comprehension]) -> bool {
 
 fn oracle_for_assert_expr(
     expr: &Expr,
-    source: &str,
+    source: &SourceText<'_>,
 ) -> (OracleKind, OracleStrength, PythonOracleShape) {
     match expr {
         Expr::Compare(compare) => oracle_for_compare(compare, source),
@@ -1154,7 +1155,7 @@ fn independent_outer_callee(compare: &ast::ExprCompare, source: &str) -> Option<
 
 fn oracle_for_compare(
     compare: &ast::ExprCompare,
-    source: &str,
+    source: &SourceText<'_>,
 ) -> (OracleKind, OracleStrength, PythonOracleShape) {
     // RIPR-SPEC-0238 rule 2: a single `is` against the `True`/`False` singleton
     // pins the value exactly like `== True|False`, whatever the owner returns.
@@ -1344,7 +1345,7 @@ fn expr_observes_field(expr: &Expr) -> bool {
 
 fn oracle_for_call(
     call: &ast::ExprCall,
-    source: &str,
+    source: &SourceText<'_>,
 ) -> Option<(OracleKind, OracleStrength, PythonOracleShape)> {
     let name = expr_full_name(call.func.as_ref())?;
     let last_segment = name.rsplit('.').next().unwrap_or(name.as_str());
@@ -1592,30 +1593,16 @@ fn compared_operands(call: &ast::ExprCall) -> Option<(&Expr, &Expr)> {
 }
 
 /// Whether an equality between `left` and `right` pins no value: the two are
-/// the same token sequence, or one side is made only of `ANY`
+/// the same token sequence, or one side is made only of `unittest.mock.ANY`
 /// (RIPR-SPEC-0238 rule 1).
-fn pins_no_value(source: &str, left: &Expr, right: &Expr) -> bool {
-    same_tokens(source, left, right) || is_wildcard_only(left) || is_wildcard_only(right)
-}
-
-/// Whether `expr` is `ANY` / `mock.ANY`, or a non-empty list, tuple or dict
-/// display whose every element or value is (#17967). `unittest.mock.ANY`
-/// compares equal to everything, so such a side fixes a shape and dict keys
-/// but no value. The name is read as spelled: an alias of `ANY`, and a
-/// display that mixes `ANY` with pinned values, keep the exact reading.
-fn is_wildcard_only(expr: &Expr) -> bool {
-    match expr {
-        Expr::Name(name) => name.id.as_str() == "ANY",
-        Expr::Attribute(attribute) => attribute.attr.as_str() == "ANY",
-        Expr::List(list) => !list.elts.is_empty() && list.elts.iter().all(is_wildcard_only),
-        Expr::Tuple(tuple) => !tuple.elts.is_empty() && tuple.elts.iter().all(is_wildcard_only),
-        Expr::Dict(dict) => {
-            !dict.values.is_empty()
-                && dict.keys.iter().all(Option::is_some)
-                && dict.values.iter().all(is_wildcard_only)
-        }
-        _ => false,
-    }
+fn pins_no_value(source: &SourceText<'_>, left: &Expr, right: &Expr) -> bool {
+    same_tokens(source, left, right)
+        || [left, right].into_iter().any(|side| {
+            // The shape check comes first so a file is scanned for its
+            // bindings only when some side could be a wildcard at all.
+            wildcard::could_be_wildcard_only(side)
+                && wildcard::is_wildcard_only(side, source.wildcard_bindings(wildcard::scan))
+        })
 }
 
 /// Whether two expressions are the same token sequence, ignoring whitespace

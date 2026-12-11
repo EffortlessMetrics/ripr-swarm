@@ -252,9 +252,16 @@ one changed raise only (#12952); the general class-only table row stays weak.
    `assertEqual(f(2), mock.ANY)`, `f(2) == [ANY]` and
    `f(2) == {"size": ANY}` (a non-empty list, tuple or dict display whose
    every element or value is `ANY`) fix a shape and dict keys but no value.
-   The name is read as spelled (`ANY`, `<x>.ANY`); an alias of `ANY`, a
-   hand-written matcher object and a display that mixes `ANY` with pinned
-   values keep the exact reading. A comparison chain that mixes `==` with any
+   The reading follows the binding, not the spelling: a bare name counts
+   only when a module-level `from unittest.mock import ANY [as X]` or
+   `from mock import ANY [as X]` binds it, and `<r>.ANY` only when `<r>` is
+   bound to the mock module by a module-level import (`mock`, `unittest.mock`
+   or an import alias). The bound name must be bound once in the file, with
+   no rebinding, no function or class body binding the same name and no
+   assignment to an `ANY` attribute. An enum member or project constant named
+   `ANY`, a conditional or function-local import, a hand-written matcher
+   object and a display that mixes `ANY` with pinned values keep the exact
+   reading. A comparison chain that mixes `==` with any
    other operator (`int('1') == 1 < parse('x')`) also assigns
    `relational_check` / weak: the operand the owner result sits in may be
    compared only by the other operator.

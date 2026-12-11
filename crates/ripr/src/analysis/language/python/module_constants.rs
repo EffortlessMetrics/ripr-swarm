@@ -1354,6 +1354,29 @@ fn function_scope_names(args: &ast::Arguments, body: &[Stmt]) -> Option<Vec<Stri
     Some(locals.names)
 }
 
+/// Whether a function or class body at any depth may bind `name` itself, so
+/// the name read there need not be the module's binding. A body whose
+/// bindings cannot be enumerated counts as binding it.
+pub(super) fn nested_scope_may_bind(statements: &[Stmt], name: &str) -> bool {
+    let mut binds = false;
+    visit_statements(statements, &mut |stmt| {
+        let names = match stmt {
+            Stmt::FunctionDef(function) => function_scope_names(&function.args, &function.body),
+            Stmt::AsyncFunctionDef(function) => {
+                function_scope_names(&function.args, &function.body)
+            }
+            Stmt::ClassDef(class) => {
+                let mut scope = ScopeBindings::default();
+                collect_scope_bindings(&class.body, &mut scope);
+                (!scope.opaque).then_some(scope.names)
+            }
+            _ => return,
+        };
+        binds |= names.is_none_or(|names| names.iter().any(|bound| bound == name));
+    });
+    binds
+}
+
 /// Whether `statements` (through compound statements) define a nested
 /// function or class.
 fn contains_nested_scope(statements: &[Stmt]) -> bool {
