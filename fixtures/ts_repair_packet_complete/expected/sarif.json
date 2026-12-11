@@ -174,7 +174,7 @@
               "static_limits": [],
               "suggested_assertion_shape": "Add an exact boundary assertion for `amount == threshold`.",
               "verify": {
-                "command": "npx --no-install jest tests/discount.test.ts"
+                "command": "npx --no-install jest --coverage=false tests/discount.test.ts"
               },
               "why_not_actionable": "complete repair packet — package root, runner, owner, oracle target, verify, receipt, and edit cage all resolved; delegatable (advisory)"
             }

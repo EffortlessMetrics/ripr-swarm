@@ -1,0 +1,2 @@
+<!-- section: Changed -->
+- `ripr check` no longer keeps a second copy of every finding's observed test values just to remember which file each value came from; it keeps a SHA-256 digest of the list instead. ripr-swarm's own `ripr check --base HEAD~5` peaks about 90 MB lower (1.69 GB to 1.60 GB with mimalloc) with byte-identical output ([#18035](https://github.com/EffortlessMetrics/ripr-swarm/issues/18035)).

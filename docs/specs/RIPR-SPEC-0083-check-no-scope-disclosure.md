@@ -199,7 +199,8 @@ same edit. The note does not change the exit code or pass/fail status.
 ### JSON output (`--json`)
 
 When `no_scope_provided` is true, an additive `scope_disclosures` array is
-emitted after `findings`. It is absent when `no_scope_provided` is false.
+emitted after `findings`. It is absent when `no_scope_provided` is false,
+except for a deletion-only Git range (#17931, below).
 No schema version bump is required per the additive field policy in
 [`docs/OUTPUT_SCHEMA.md`](../OUTPUT_SCHEMA.md).
 
@@ -231,6 +232,14 @@ base instead of claiming no scope was provided:
 When changed files were analyzed (real analyzed-empty), `scope_disclosures` is absent.
 The `why` string is advisory prose, not an identity or a stable machine key;
 consumers use the structured `base` and `scope_status` fields instead.
+
+Deletion-only Git range (#17931): when an explicit base's range only deletes
+files, nothing is analyzed, so one entry with `scope_status`
+`deleted_files_not_analyzed` and `category` `deleted_files_disclosure` names
+the deleted-file count and first path. It is emitted only when the loader read
+a Git range; a `--diff` file gets no entry. Consumers that filter on
+`no_scope_provided` are unaffected. A deletion-only run with no scope
+provided keeps `no_scope_provided` and names the deleted files in its `why`.
 
 ### Explicit base with an empty range (#9033)
 
@@ -327,15 +336,24 @@ quotes a pointer line (a raw-string fixture, a docstring) also changes other
 lines, so it stays analyzed. LFS files in no routed language keep their
 existing handling.
 
-A well-formed diff whose only sections are binary or file-mode changes (no
-`@@` hunk) keeps the `malformed_diff` limitation token in JSON for schema
-stability, with the detail `The diff is well formed but contains only binary
+A well-formed diff whose only sections are file-mode changes changes no
+byte. It is a complete empty scope that exits 0, with the stderr note that
+the diff changes only binary files or file modes, so the `ripr` pre-commit
+hook does not refuse a `chmod +x` commit (#17359). A well-formed diff whose
+only sections are binary or file-mode changes, with at least one binary
+section (no `@@` hunk), keeps the `malformed_diff` limitation token in JSON
+for schema stability, with the detail `The diff is well formed but contains only binary
 or file-mode changes, so no text hunk was analyzed.` Its plain-word label in
 the human `check` limitation line, the editor incomplete-scope sentence and
 the task-first summary is `the diff has only binary or file-mode changes`,
 never `the diff could not be parsed`; input with no parseable section keeps
 the parse label. The stderr zero-findings hedge and the label share one
-classification, `AnalysisLimitation::is_non_text_only` (#15862). A section
+classification, `AnalysisLimitation::is_non_text_only` (#15862). The
+`--diff` zero-findings hedge ("if the diff file is not a valid unified diff")
+also stays silent for any complete empty-scope outcome, such as a
+deletion-only or mode-only patch: the pipeline has already named why nothing
+was analyzed, and garbage input carries `malformed_diff` instead. An empty
+`--diff` input gets its own stderr line saying the diff is empty (#17359). A section
 counts as a mode change only with six-digit octal `old mode`/`new mode`
 values, and as a binary change only with a `Binary files ... differ`
 sentinel or a complete `git diff --binary` patch: the `GIT binary patch`
@@ -381,7 +399,7 @@ parse label.
 | Output | Schema impact | Notes |
 | --- | --- | --- |
 | Human text `Note:` line | None | Additive; absent when scope was provided, except the narrower explicit-base empty-range note (#9033); does not change exit code |
-| JSON `scope_disclosures[]` | Additive field | Absent when scope was provided (including an explicit base with an empty range); no schema version bump |
+| JSON `scope_disclosures[]` | Additive field | Absent when scope was provided (including an explicit base with an empty range), except a deletion-only Git range, which gets one `deleted_files_not_analyzed` entry (#17931); no schema version bump |
 
 ## Acceptance Examples
 
@@ -393,7 +411,7 @@ parse label.
    (#9033) the narrower human-only note that `origin/main...HEAD` has no
    analyzable changed files and that this does NOT mean no behavior changed;
    NO `Note: no analysis scope was provided` guidance; NO `scope_disclosures`
-   in JSON.
+   in JSON unless the range only deletes files (#17931).
 3. **Scope provided via diff**: `ripr check --diff comment.diff` produces 0
    probes → no disclosure and no range note: the supplied diff, not a Git
    range, was analyzed, even when `--base` is also given
