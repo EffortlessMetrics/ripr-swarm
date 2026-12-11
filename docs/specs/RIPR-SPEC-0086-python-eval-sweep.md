@@ -318,6 +318,20 @@ validates and publishes.
   clone/checkout infrastructure failure is `tempfail` (state `failed`), and
   an unusable synthetic diff is `tempfail` with materialization state
   `skipped` — no clone is spent on an input that cannot be analyzed.
+- **Synthetic diff replay.** Both analyzer passes use the same snapshotted
+  diff bytes. For regular in-place text edits, the refresh checks the old
+  and new hunk contents at their declared coordinates across all files.
+  When the pin already contains the post-image, it runs directly on the pin.
+  When only the pre-image matches, it applies the diff in a private local
+  clone and verifies the resulting post-image before running. Pinned trees
+  remain clean. Missing, ambiguous, mixed, or unsupported source evidence
+  becomes a selected `tempfail` row with a named reason and no credited run.
+  Replay admits at most 1 MiB of diff and 8 MiB total of touched source per
+  subject per verification. Temporary replay trees and inputs are discarded
+  before the candidate receipt is published. Raw analyzer output preserves
+  those paths as observed. To reproduce the run, use the managed refresh
+  command with the manifest, binary, checkout root, and authorization from
+  the execution receipt. The candidate rows bind the subject pin and diff digest.
 - **Terminal states stay distinct.** The eight 0.3 statuses are derived from
   producer facts with no two merged: `timed-out` (rail-enforced deadline),
   `crashed` (failure exit or malformed analyzer stdout), `unsupported`
