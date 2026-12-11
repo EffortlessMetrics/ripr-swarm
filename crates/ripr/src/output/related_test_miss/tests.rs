@@ -1513,3 +1513,62 @@ mod python_production {
         Ok(())
     }
 }
+
+/// #17145: an exposed finding whose headline abstains must not say that no
+/// discriminating test exists; a non-exposed one keeps the abstention text.
+#[test]
+fn abstaining_headline_does_not_deny_an_observer_for_an_exposed_finding() {
+    let rows = vec![
+        python_row("tests/test_a.py", "test_alpha", 10),
+        python_row("tests/test_b.py", "test_beta", 20),
+    ];
+    let mut finding = python_finding(rows, Vec::new());
+    finding.class = crate::domain::ExposureClass::Exposed;
+    let exposed = finding.missing_related_test_headline();
+    assert!(
+        exposed.starts_with("Observing test not singled out:"),
+        "{exposed}"
+    );
+    assert!(
+        !exposed.contains("No discriminating test identified"),
+        "{exposed}"
+    );
+    assert!(
+        exposed.contains("(2 matched before the display limit)"),
+        "{exposed}"
+    );
+    assert!(
+        exposed.contains("do not say which test observes the change"),
+        "{exposed}"
+    );
+    assert!(
+        !exposed.contains("related tests observe the change"),
+        "{exposed}"
+    );
+
+    // Location-only rows: the exposed text must not claim an observer either.
+    let mut named = python_row("tests/test_c.py", "test_gamma", 30);
+    named.relation_reason = Some(crate::domain::RelationReason::OwnerNamedTest);
+    let mut located = python_finding(vec![named], Vec::new());
+    located.class = crate::domain::ExposureClass::Exposed;
+    let location_only = located.missing_related_test_headline();
+    assert!(
+        location_only.starts_with("Observing test not singled out:"),
+        "{location_only}"
+    );
+    assert!(
+        location_only.contains("only name or file matches"),
+        "{location_only}"
+    );
+    assert!(
+        !location_only.contains("do not say which test observes"),
+        "{location_only}"
+    );
+
+    finding.class = crate::domain::ExposureClass::WeaklyExposed;
+    let weak = finding.missing_related_test_headline();
+    assert!(
+        weak.starts_with("No discriminating test identified:"),
+        "{weak}"
+    );
+}
