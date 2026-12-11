@@ -103,3 +103,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_adversarial_stubbed_namespace_owner (9)
+
+Reason:
+RIPR-SPEC-0122: formatting-only re-bless; the no-related-test headline says it in plain words (#12907)
+
+Command:
+`cargo xtask goldens bless typescript_adversarial_stubbed_namespace_owner --reason "..."`
+
+Updated:
+- `expected/human.txt`

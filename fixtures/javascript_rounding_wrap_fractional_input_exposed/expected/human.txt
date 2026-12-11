@@ -22,7 +22,7 @@ Start here:
   Check (observed, advisory): Related test reaches `clamp` with an `exact_value` oracle. Static
     evidence suggests the changed behavior is observed under an exact-value or exact-error-variant
     check
-  No discriminating test identified: the retained rows do not identify an observer (2 matched before the display limit).
+  ripr found no test that checks this change: no related test is seen observing the changed behavior (2 matched).
   Next step — JavaScript preview advisory: changed behavior is observed under a strong oracle; verify the assertion targets the changed boundary value
   Evidence: reach yes · infection unknown · propagation unknown · observation yes · assertion yes
     Terms: rerun with `--legend` for the stage, state and summary definitions

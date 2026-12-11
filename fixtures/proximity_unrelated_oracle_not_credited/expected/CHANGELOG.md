@@ -235,3 +235,14 @@ Command:
 
 Updated:
 - `expected/check.json`
+
+## Pending — proximity_unrelated_oracle_not_credited (21)
+
+Reason:
+RIPR-SPEC-0122: formatting-only re-bless; the no-related-test headline says it in plain words (#12907)
+
+Command:
+`cargo xtask goldens bless proximity_unrelated_oracle_not_credited --reason "..."`
+
+Updated:
+- `expected/human.txt`

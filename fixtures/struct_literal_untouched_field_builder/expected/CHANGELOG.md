@@ -282,3 +282,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — struct_literal_untouched_field_builder (24)
+
+Reason:
+RIPR-SPEC-0122: formatting-only re-bless; the no-related-test headline says it in plain words (#12907)
+
+Command:
+`cargo xtask goldens bless struct_literal_untouched_field_builder --reason "..."`
+
+Updated:
+- `expected/human.txt`

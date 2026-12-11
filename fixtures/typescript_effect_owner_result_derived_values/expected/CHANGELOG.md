@@ -22,3 +22,14 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — typescript_effect_owner_result_derived_values (3)
+
+Reason:
+RIPR-SPEC-0122: formatting-only re-bless; the no-related-test headline says it in plain words (#12907)
+
+Command:
+`cargo xtask goldens bless typescript_effect_owner_result_derived_values --reason "..."`
+
+Updated:
+- `expected/human.txt`

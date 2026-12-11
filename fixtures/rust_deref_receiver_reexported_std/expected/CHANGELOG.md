@@ -80,3 +80,14 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human-full.txt`
+
+## Pending — rust_deref_receiver_reexported_std (8)
+
+Reason:
+RIPR-SPEC-0122: formatting-only re-bless; the no-related-test headline says it in plain words (#12907)
+
+Command:
+`cargo xtask goldens bless rust_deref_receiver_reexported_std --reason "..."`
+
+Updated:
+- `expected/human.txt`

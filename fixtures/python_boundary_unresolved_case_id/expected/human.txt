@@ -22,7 +22,7 @@ Start here:
   Changed behavior: if amount >= 100:
   Analyzer limit: Python evaluates the pytest.param case ID while importing the test module. Use a
     defined string ID or None and run pytest --collect-only to check that the module collects
-  No discriminating test identified: the retained rows do not identify an observer (2 matched before the display limit).
+  ripr found no test that checks this change: no related test is seen observing the changed behavior (2 matched).
   Evidence: reach weak · infection unknown · propagation unknown · observation weak · assertion unknown
     Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach weak: 2 heuristic Python test link(s) found for owner `price`; relation is uncertain

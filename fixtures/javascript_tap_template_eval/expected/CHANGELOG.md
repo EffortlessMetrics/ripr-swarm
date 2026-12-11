@@ -104,3 +104,14 @@ Command:
 
 Updated:
 - `expected/check.json`
+
+## Pending — javascript_tap_template_eval (10)
+
+Reason:
+RIPR-SPEC-0122: formatting-only re-bless; the no-related-test headline says it in plain words (#12907)
+
+Command:
+`cargo xtask goldens bless javascript_tap_template_eval --reason "..."`
+
+Updated:
+- `expected/human.txt`

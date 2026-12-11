@@ -943,3 +943,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_strict_actionability (50)
+
+Reason:
+RIPR-SPEC-0122: formatting-only re-bless; the no-related-test headline says it in plain words (#12907)
+
+Command:
+`cargo xtask goldens bless typescript_strict_actionability --reason "..."`
+
+Updated:
+- `expected/human.txt`

@@ -353,3 +353,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_competing_direct_effect_oracle (29)
+
+Reason:
+RIPR-SPEC-0122: formatting-only re-bless; the no-related-test headline says it in plain words (#12907)
+
+Command:
+`cargo xtask goldens bless rust_competing_direct_effect_oracle --reason "..."`
+
+Updated:
+- `expected/human.txt`

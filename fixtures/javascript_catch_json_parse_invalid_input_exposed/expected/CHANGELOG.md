@@ -12,3 +12,14 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — javascript_catch_json_parse_invalid_input_exposed (2)
+
+Reason:
+RIPR-SPEC-0122: formatting-only re-bless; the no-related-test headline says it in plain words (#12907)
+
+Command:
+`cargo xtask goldens bless javascript_catch_json_parse_invalid_input_exposed --reason "..."`
+
+Updated:
+- `expected/human.txt`

@@ -610,3 +610,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — oracle_confirmation_mixed (47)
+
+Reason:
+RIPR-SPEC-0122: formatting-only re-bless; the no-related-test headline says it in plain words (#12907)
+
+Command:
+`cargo xtask goldens bless oracle_confirmation_mixed --reason "..."`
+
+Updated:
+- `expected/human.txt`

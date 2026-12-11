@@ -233,3 +233,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — inherent_receiver_free_helper_identity (21)
+
+Reason:
+RIPR-SPEC-0122: formatting-only re-bless; the no-related-test headline says it in plain words (#12907)
+
+Command:
+`cargo xtask goldens bless inherent_receiver_free_helper_identity --reason "..."`
+
+Updated:
+- `expected/human.txt`

@@ -716,3 +716,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — ts_heuristic_relation (45)
+
+Reason:
+RIPR-SPEC-0122: formatting-only re-bless; the no-related-test headline says it in plain words (#12907)
+
+Command:
+`cargo xtask goldens bless ts_heuristic_relation --reason "..."`
+
+Updated:
+- `expected/human.txt`

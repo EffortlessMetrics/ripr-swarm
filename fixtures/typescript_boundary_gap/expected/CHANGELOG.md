@@ -993,3 +993,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_boundary_gap (48)
+
+Reason:
+RIPR-SPEC-0122: formatting-only re-bless; the no-related-test headline says it in plain words (#12907)
+
+Command:
+`cargo xtask goldens bless typescript_boundary_gap --reason "..."`
+
+Updated:
+- `expected/human.txt`

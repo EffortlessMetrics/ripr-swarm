@@ -16,7 +16,7 @@ Start here:
   Gap ID (for scripts): gap:rust:src/lib.rs:digit_tier:return_value:return_value:3
   Changed behavior: 3
   Missing check: No assertion was tied to the changed value
-  No discriminating test identified: the retained rows do not identify an observer (3 matched before the display limit).
+  ripr found no test that checks this change: no related test is seen observing the changed behavior (3 matched).
   Next step: The related test `a_rewritten_binding_pins_the_changed_value` already has an exact
     assertion; this does not establish observation of the returned value. Check whether the change
     can affect the returned value. If it can, add a separating input and assert the exact returned

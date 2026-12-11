@@ -644,3 +644,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — wrapper_seam_callee_call_attribution (50)
+
+Reason:
+RIPR-SPEC-0122: formatting-only re-bless; the no-related-test headline says it in plain words (#12907)
+
+Command:
+`cargo xtask goldens bless wrapper_seam_callee_call_attribution --reason "..."`
+
+Updated:
+- `expected/human.txt`
