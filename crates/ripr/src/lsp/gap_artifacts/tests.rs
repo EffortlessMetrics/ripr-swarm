@@ -2720,11 +2720,18 @@ fn bind_portable_command_for_withholds_apostrophe_escape_on_both_hosts() {
             "windows={windows}"
         );
     }
-    let plain = "ripr agent verify --note 'path\\file' --root sub --json";
-    assert_eq!(
-        bind_portable_command_for(&root, plain, true),
-        Some(plain.to_string())
+    // The plain separator keeps binding; the route uses the portable root
+    // because any other `--root` is withheld (#17999).
+    let plain = "ripr agent verify --note 'path\\file' --root . --json";
+    let bound = bind_portable_command_for(&root, plain, true);
+    assert!(
+        bound.as_deref().is_some_and(
+            |bound| bound.contains("--note 'path\\file'") && !bound.contains("--root . ")
+        ),
+        "{bound:?}"
     );
+    let foreign = "ripr agent verify --note 'path\\file' --root sub --json";
+    assert_eq!(bind_portable_command_for(&root, foreign, true), None);
 }
 
 /// #8153: substring decode of a simple Windows console token; `""`
