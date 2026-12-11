@@ -205,6 +205,10 @@ impl WitnessMemo {
 struct ReachGraph<'a> {
     isolated_test_uses: OnceLock<Option<isolated_calls::TestUses>>,
     all_tests: Vec<&'a TestFact>,
+    /// Names of every indexed test function, filled on first use. Test
+    /// functions are not in `by_name`, yet a test may call another one as a
+    /// helper (#17469 review), so such a call keeps the unindexed allowance.
+    test_names: OnceLock<HashSet<&'a str>>,
     /// Each test body with comments and strings masked, aligned with
     /// `all_tests` and filled on first use. Witness corroboration reads a
     /// test's body for every reaching callee of every owner, and masking it
@@ -466,6 +470,20 @@ impl InheritedGraphCounter {
 }
 
 impl<'a> ReachGraph<'a> {
+    /// Whether some indexed test function is named `name`. Calling another
+    /// `#[test]` fn is legal Rust, and its body may reach the owner, so the
+    /// call keeps the unindexed allowance whatever the owner's container.
+    fn is_test_name(&self, name: &str) -> bool {
+        self.test_names
+            .get_or_init(|| {
+                self.all_tests
+                    .iter()
+                    .map(|test| test.name.trim_start_matches("r#"))
+                    .collect()
+            })
+            .contains(name.trim_start_matches("r#"))
+    }
+
     fn build(index: &'a RustIndex) -> Self {
         #[cfg(test)]
         GRAPH_BUILD_COUNT.with(|count| {
@@ -563,6 +581,7 @@ impl<'a> ReachGraph<'a> {
         Self {
             all_tests,
             isolated_test_uses: OnceLock::new(),
+            test_names: OnceLock::new(),
             masked_test_bodies,
             test_identifiers,
             receiver_checks,
@@ -1754,7 +1773,8 @@ impl OwnerReach<'_, '_> {
     /// with no indexed function: a std or trait method such as `parse` or
     /// `to_string` can dispatch into the owner unseen, but only when the
     /// owner is, or is reached from, a trait method (#17469): std code does
-    /// not name an inherent crate function. Only constructors, indexed
+    /// not name an inherent crate function. A call to another test function
+    /// (also absent from the production index) keeps the allowance. Only constructors, indexed
     /// functions with no name path to the owner, and unindexed calls when no
     /// trait method leads to the owner rule it out. Macro bodies are the
     /// caller's concern.
@@ -1772,9 +1792,9 @@ impl OwnerReach<'_, '_> {
                 && !own_declaration
                 && (name == self.owner_name
                     || self.reaching.contains(name)
-                    || (self.trait_dispatch_reachable
-                        && !self.graph.by_name.contains_key(name)
-                        && name.starts_with(|c: char| c.is_ascii_lowercase() || c == '_')))
+                    || (!self.graph.by_name.contains_key(name)
+                        && name.starts_with(|c: char| c.is_ascii_lowercase() || c == '_')
+                        && (self.trait_dispatch_reachable || self.graph.is_test_name(name))))
         })
     }
 
