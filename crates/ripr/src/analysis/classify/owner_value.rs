@@ -148,6 +148,9 @@ pub(super) struct ClosedOwner {
     range: (i128, i128),
     guards: Vec<(Cond, Ret)>,
     tail: Ret,
+    /// The declared return type when the signature ends in exactly
+    /// `-> <one type name>` (#19142 reads it to match a helper's parameter).
+    returns: Option<String>,
 }
 
 struct Parser<'a> {
@@ -374,6 +377,10 @@ impl ClosedOwner {
         if signature.get(at + 1) != Some(&Token::Sym("->")) {
             return None;
         }
+        let returns = match (signature.get(at + 2), signature.len() == at + 3) {
+            (Some(Token::Ident(returned)), true) => Some(returned.clone()),
+            _ => None,
+        };
         let body = lex(&masked[open + 1..close])?;
         let mut parser = Parser {
             tokens: &body,
@@ -425,6 +432,7 @@ impl ClosedOwner {
             range,
             guards,
             tail,
+            returns,
         })
     }
 
@@ -698,6 +706,17 @@ impl ClosedChange {
             return false;
         }
         after != before && (pinned == after || pinned == before)
+    }
+
+    /// #19142: the one declared return type both versions share, when it is a
+    /// bare fixed-width integer name (`u8`..`u64`, `i8`..`i64`).
+    pub(super) fn fixed_width_return_type(&self) -> Option<&str> {
+        const FIXED_WIDTH: [&str; 8] = ["u8", "u16", "u32", "u64", "i8", "i16", "i32", "i64"];
+        let (after, before) = (
+            self.after.returns.as_deref()?,
+            self.before.returns.as_deref()?,
+        );
+        (after == before && FIXED_WIDTH.contains(&after)).then_some(after)
     }
 
     /// #19142: the owner-level value an exact pin of `expected` on

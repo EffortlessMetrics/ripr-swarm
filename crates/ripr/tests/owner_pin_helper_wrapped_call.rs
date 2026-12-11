@@ -349,3 +349,106 @@ fn a_helper_that_cannot_carry_the_pin_keeps_the_weak_reading() -> Result<(), Str
     });
     check(rows)
 }
+
+/// Reviewer shapes that must never read `exposed`: another assertion of the
+/// same test can contradict the pin, and a helper that does not compile or may
+/// be compiled out is not the function the fold read. Each row keeps the
+/// parent's reading.
+#[test]
+fn a_second_mention_or_an_unreadable_helper_signature_never_reads_exposed() -> Result<(), String> {
+    use ExposureClass::{ReachableUnrevealed, WeaklyExposed as Weak};
+    let weak = |name, module, body| row(name, module, body, Weak);
+    let mut rows = vec![
+        // Another assertion of the same test mentions the helper and owner.
+        weak(
+            "second_assertion_other_input",
+            INC,
+            "assert_eq!(inc(weight(4)), 13); assert_eq!(inc(weight(5)), 99);",
+        ),
+        weak(
+            "second_assertion_contradicts_old",
+            INC,
+            "assert_eq!(inc(weight(4)), 13); assert_eq!(inc(weight(4)), 10);",
+        ),
+        weak(
+            "second_assertion_contradicts_old_again",
+            INC,
+            "assert_eq!(inc(weight(4)), 13); assert_eq!(inc(weight(4)), 9);",
+        ),
+        weak(
+            "second_assertion_assert_ne",
+            INC,
+            "assert_eq!(inc(weight(4)), 13); assert_ne!(inc(weight(4)), 13);",
+        ),
+        weak(
+            "first_assertion_wrong_second_right",
+            INC,
+            "assert_eq!(inc(weight(4)), 99); assert_eq!(inc(weight(4)), 13);",
+        ),
+        weak(
+            "owner_mentioned_again_by_a_let",
+            INC,
+            "assert_eq!(inc(weight(4)), 13); let _ = weight(5);",
+        ),
+        weak(
+            "helper_mentioned_again_by_a_let",
+            INC,
+            "assert_eq!(inc(weight(4)), 13); let _ = inc(7);",
+        ),
+        // Helper signature.
+        weak(
+            "helper_i64_for_an_i32_owner",
+            "fn inc(x: i64) -> i64 { x + 1 }",
+            "assert_eq!(inc(weight(4)), 13);",
+        ),
+        weak(
+            "helper_u32_for_an_i32_owner",
+            "fn inc(x: u32) -> u32 { x + 1 }",
+            "assert_eq!(inc(weight(4)), 13);",
+        ),
+        weak(
+            "unsafe_helper",
+            "unsafe fn inc(x: i32) -> i32 { x + 1 }",
+            "assert_eq!(inc(weight(4)), 13);",
+        ),
+        weak(
+            "async_helper",
+            "async fn inc(x: i32) -> i32 { x + 1 }",
+            "assert_eq!(inc(weight(4)), 13);",
+        ),
+        // Attributes the line scan cannot see.
+        weak(
+            "two_attributes_on_one_line",
+            "#[inline] #[cfg(any())] fn inc(x: i32) -> i32 { x + 1 }",
+            "assert_eq!(inc(weight(4)), 13);",
+        ),
+        weak(
+            "cfg_then_doc_comment_then_fn",
+            "#[cfg(not(test))]\n    /// doc\n    fn inc(x: i32) -> i32 { x + 1 }",
+            "assert_eq!(inc(weight(4)), 13);",
+        ),
+        weak(
+            "cfg_then_multiline_allow_then_fn",
+            "#[cfg(not(test))]\n    #[allow(\n        dead_code\n    )]\n    fn inc(x: i32) -> i32 { x + 1 }",
+            "assert_eq!(inc(weight(4)), 13);",
+        ),
+        // Only `assert_eq!` is read through the helper.
+        row(
+            "debug_assert_eq_keeps_the_parent_reading",
+            INC,
+            "debug_assert_eq!(inc(weight(4)), 13);",
+            ReachableUnrevealed,
+        ),
+    ];
+    // The owner's two versions disagree with the helper's parameter type.
+    rows.push(Row {
+        ty: "u32",
+        top: "fn inc(x: u64) -> u32 { 1 }",
+        ..weak(
+            "helper_parameter_wider_than_the_owner_return",
+            "",
+            "assert_eq!(inc(weight(4)), 1);",
+        )
+    });
+    check(rows)
+}

@@ -4610,17 +4610,28 @@ unmet condition keeps today's reading:
 
 1. The probe is a plain-tail integer owner called by its bare name and both
    of its versions are read by the closed subset (`ClosedChange`).
-2. The assertion is the test's own `assert_eq!`, one operand is exactly
-   `helper(owner(<decimal literals>))` and the other a plain literal, in
-   either order.
+2. The assertion is the test's own `assert_eq!` (`debug_assert_eq!`,
+   `assert_ne!` and every other macro keep their reading), one operand is
+   exactly `helper(owner(<decimal literals>))` and the other a plain literal,
+   in either order. The wrapped call is the only mention of the helper name
+   and the only mention of the owner name in the whole test body (comments and
+   strings masked, whole words): a second assertion, a `let` or a discard that
+   names either keeps today's reading, because no other assertion is read
+   through the helper.
 3. `helper` is the only function of that name in the workspace; it is a free
-   `fn` with a body in the test's own file and inline module; it carries no
-   attribute beyond `inline`, `must_use`, `allow`, `warn`, `deny`, `doc` (a
-   `cfg` pair may hide another body); its return type is one of `u8`..`u64`,
-   `i8`..`i64`; the file binds no integer type name and glob-imports nothing
-   but its parent (`type u32 = u8;` changes the width); the shared same-file
-   call identity settles the bare call on it; and the test body mentions the
-   name only as bare calls (no binding, closure, nested `fn`, path or method).
+   plain `fn` with a body in the test's own file and inline module. Read from
+   the parsed syntax tree: not `unsafe`, `async`, `extern` or `default`
+   (`const fn` is allowed), no generics or `where`; one by-name parameter
+   whose type text equals the owner's declared return type on both owner
+   versions, and the helper's return type is that same bare integer, one of
+   `u8`..`u64`, `i8`..`i64`; every outer attribute on it, wherever it sits and
+   however many share a line, is `inline`, `must_use`, `allow`, `warn`, `deny`
+   or `doc` (a `cfg` or `cfg_attr` may hide another body); every enclosing
+   module carries at most `#[cfg(test)]`. The file binds no integer type name
+   and glob-imports nothing but its parent (`type u32 = u8;` changes the
+   width); the shared same-file call identity settles the bare call on it; and
+   the test body mentions the name only as bare calls (no binding, closure,
+   nested `fn`, path or method).
 4. The closed subset reads the helper itself: one integer parameter, guards
    and an integer tail, no call, loop, panic or method, and no overflow or
    division by zero on either input.
@@ -4633,9 +4644,13 @@ unmet condition keeps today's reading:
    a constant, `weight(0)` at an absorbing input).
 
 The literal is then restated as the owner-level value that produces it, and
-every bare-call gate (identity, shadowing, imports, expected-operand and
-self-comparison refusals, the neither-version check) runs on that pin
-unchanged. A helper the subset cannot read, a second helper level
+the bare-call identity, shadowing, import, expected-operand and
+self-comparison gates run on that restated pin. The bare path's
+cross-assertion neither-version check does not see a helper-wrapped assertion,
+which is why condition 2 requires the single mention instead. A helper the
+subset cannot read, a second assertion or `let` naming the helper or owner, a
+helper whose parameter or return type differs from the owner's return type, an
+`unsafe`/`async` helper, a helper with a `cfg` attribute, a second helper level
 (`inc(inc(weight(4)))`), a two-argument helper, `weight(4).inc()`,
 `assert!(inc(weight(4)) == 13)`, a helper in a parent module reached through a
 glob and a helper another module imports by name all keep `weakly_exposed`.

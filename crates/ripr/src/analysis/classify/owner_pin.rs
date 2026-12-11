@@ -6685,12 +6685,17 @@ impl OwnerReturnPin {
         &self,
         test: &TestSummary,
         assertion: &OracleFact,
+        spelling: &str,
         index: &RustIndex,
         syntax: &OwnerPinSyntax,
         operands: [&'a str; 2],
     ) -> Option<(CallShape<'a>, &'a str, String)> {
         let closed = self.closed_owner.as_ref()?;
-        if !(matches!(self.call, PinCall::Bare)
+        // Only the plain `assert_eq!` reads through a helper: every other
+        // spelling keeps its reading unchanged.
+        let owner_type = closed.fixed_width_return_type()?;
+        if !(spelling == "assert_eq"
+            && matches!(self.call, PinCall::Bare)
             && matches!(self.path, ReturnPathGate::Any)
             && self.returns_integer
             && !self.awaited
@@ -6716,7 +6721,17 @@ impl OwnerReturnPin {
             if !matches!(shape, CallShape::Bare) {
                 return None;
             }
-            let helper = unique_same_file_integer_helper(test, helper_name, index, syntax)?;
+            // The wrapped call is the only mention of the helper and of the
+            // owner in the whole test: another assertion could contradict the
+            // pin, and nothing here reads one through the helper.
+            let masked = mask_comments_and_strings(&test.body);
+            if whole_word_offsets(&masked, helper_name).len() != 1
+                || whole_word_offsets(&masked, &self.name).len() != 1
+            {
+                return None;
+            }
+            let helper =
+                unique_same_file_integer_helper(test, helper_name, owner_type, index, syntax)?;
             let reader = super::owner_value::ClosedOwner::read(&helper.body, helper_name)?;
             let owner_expected =
                 closed.through_helper_value(&self.name, inner, &reader, operands[other])?;
@@ -7220,7 +7235,8 @@ impl OwnerReturnPin {
                     _ => None,
                 }
             });
-            let helper_wrapped = self.helper_wrapped_pin(test, assertion, index, syntax, operands);
+            let helper_wrapped =
+                self.helper_wrapped_pin(test, assertion, spelling, index, syntax, operands);
             match (
                 self.awaited_call_shape(poll_context, operands[0], &self.name),
                 self.awaited_call_shape(poll_context, operands[1], &self.name),
@@ -13915,18 +13931,19 @@ pub(in crate::analysis) fn same_file_free_helper_call_reaches_owner(
 
 /// #19142: the one function named `name` in the workspace, when it is a
 /// plain free integer `fn` of the test's own file that a bare call from the
-/// test provably reaches: no same-named rival anywhere, no attribute beyond
-/// inert ones (a `cfg` pair may hide another body), a fixed-width integer
-/// return, a file that leaves integer type names unbound, and a test body
-/// that mentions the name only as a bare call (no binding, path or method).
+/// test provably reaches: no same-named rival anywhere, a plain `fn` whose one
+/// parameter and return are both `owner_type` (the owner's own bare
+/// fixed-width integer return type), only inert attributes on it and on every
+/// enclosing module (a `cfg` may hide another body), a file that leaves
+/// integer type names unbound, and a test body that mentions the name only as
+/// a bare call (no binding, path or method).
 fn unique_same_file_integer_helper<'a>(
     test: &TestSummary,
     name: &str,
+    owner_type: &str,
     index: &'a RustIndex,
     syntax: &OwnerPinSyntax,
 ) -> Option<&'a FunctionSummary> {
-    const FIXED_WIDTH: [&str; 8] = ["u8", "u16", "u32", "u64", "i8", "i16", "i32", "i64"];
-    const INERT: [&str; 6] = ["inline", "must_use", "allow", "warn", "deny", "doc"];
     let mut named = index
         .functions()
         .iter()
@@ -13937,8 +13954,6 @@ fn unique_same_file_integer_helper<'a>(
     if helper.file != test.file
         || helper.item.container != FunctionContainer::Free
         || !helper.item.has_body
-        || !declared_return_type(&helper.body)
-            .is_some_and(|returned| FIXED_WIDTH.contains(&returned.as_str()))
         || !owner_file_keeps_integer_names(helper, index)
         || !same_file_free_helper_call_reaches_owner(test, helper, None, index, syntax)
     {
@@ -13956,24 +13971,8 @@ fn unique_same_file_integer_helper<'a>(
     {
         return None;
     }
-    // Attributes on the `fn` line or directly above it.
     let source = &index.files().get(&helper.file)?.source;
-    let lines: Vec<&str> = source.lines().collect();
-    let at = helper.start_line.checked_sub(1)?;
-    let mut attributes = Vec::new();
-    if lines.get(at)?.trim_start().starts_with("#[") {
-        attributes.push(lines[at]);
-    }
-    for line in lines[..at].iter().rev() {
-        if !line.trim_start().starts_with("#[") {
-            break;
-        }
-        attributes.push(line);
-    }
-    if attributes.iter().any(|line| {
-        let name = line.trim_start().trim_start_matches("#[");
-        !INERT.iter().any(|inert| starts_with_word(name, inert))
-    }) {
+    if !helper_item_is_plain_integer_fn(source, name, owner_type) {
         return None;
     }
     let masked = mask_comments_and_strings(&test.body);
@@ -13983,6 +13982,73 @@ fn unique_same_file_integer_helper<'a>(
             && !masked[..offset].trim_end().ends_with("fn")
     });
     bare_calls_only.then_some(helper)
+}
+
+/// #19142: whether `source` declares exactly one `fn name`, a plain
+/// (not `unsafe`, `async`, `extern`, `default`, generic or `where`-bound) free
+/// function of one by-name parameter whose type and whose return type are both
+/// the bare integer `owner_type`, read from the parsed syntax tree. Every outer
+/// attribute of the item must be inert (`inline`, `must_use`, `allow`, `warn`,
+/// `deny`, `doc`), wherever it sits and however many share a line; every
+/// enclosing module may carry only `#[cfg(test)]`. A parse with errors refuses.
+fn helper_item_is_plain_integer_fn(source: &str, name: &str, owner_type: &str) -> bool {
+    const INERT: [&str; 6] = ["inline", "must_use", "allow", "warn", "deny", "doc"];
+    const FIXED_WIDTH: [&str; 8] = ["u8", "u16", "u32", "u64", "i8", "i16", "i32", "i64"];
+    let Some(parse) = parse_clean_source_file(source) else {
+        return false;
+    };
+    let file = parse.tree();
+    let mut named = file
+        .syntax()
+        .descendants()
+        .filter_map(ast::Fn::cast)
+        .filter(|function| function.name().is_some_and(|found| found.text() == name));
+    let (Some(function), None) = (named.next(), named.next()) else {
+        return false;
+    };
+    let type_text = |ty: Option<ast::Type>| ty.map(|ty| ty.syntax().text().to_string());
+    let one_parameter = function.param_list().and_then(|list| {
+        let mut params = list.params();
+        match (list.self_param(), params.next(), params.next()) {
+            (None, Some(param), None) => type_text(param.ty()),
+            _ => None,
+        }
+    });
+    let returned = function.ret_type().and_then(|ret| type_text(ret.ty()));
+    let in_item_list = function.syntax().parent().is_some_and(|parent| {
+        matches!(
+            parent.kind(),
+            ra_ap_syntax::SyntaxKind::SOURCE_FILE | ra_ap_syntax::SyntaxKind::ITEM_LIST
+        )
+    });
+    if !(in_item_list
+        && FIXED_WIDTH.contains(&owner_type)
+        && function.unsafe_token().is_none()
+        && function.async_token().is_none()
+        && function.abi().is_none()
+        && function.default_token().is_none()
+        && function.generic_param_list().is_none()
+        && function.where_clause().is_none()
+        && one_parameter.as_deref().map(str::trim) == Some(owner_type)
+        && returned.as_deref().map(str::trim) == Some(owner_type))
+    {
+        return false;
+    }
+    let inert = function.attrs().all(|attr| {
+        attr.meta()
+            .and_then(|meta| meta.simple_name())
+            .is_some_and(|attr_name| INERT.contains(&attr_name.as_str()))
+    });
+    let modules_plain = function
+        .syntax()
+        .ancestors()
+        .filter_map(ast::Module::cast)
+        .all(|module| {
+            module.attrs().all(|attr| {
+                crate::analysis::attribute_is_plain_test_gate(&attr.syntax().text().to_string())
+            })
+        });
+    inert && modules_plain
 }
 
 /// Whether the file declares a type alias `type name`.
