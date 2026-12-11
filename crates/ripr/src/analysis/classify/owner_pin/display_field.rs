@@ -23,7 +23,7 @@
 //! also refuses when a cfg may drop a file holding the impl or the type
 //! ([`DisplayPin::sources`]) and, for the `.to_string()` spelling, when the
 //! call may resolve to something other than the standard `ToString`
-//! ([`to_string_may_be_rebound`]).
+//! ([`DisplayPin::to_string_rebound`]).
 
 use super::super::owner_value::ClosedChange;
 use super::declares_type;
@@ -54,6 +54,10 @@ pub(super) struct DisplayPin {
     /// The files holding what the rendering reads besides the constructor:
     /// the `Display` impl and the type's definition.
     sources: Vec<PathBuf>,
+    /// `.to_string()` may run something other than the standard `ToString`
+    /// ([`to_string_may_be_rebound`]); the `format!("{}", ..)` spelling
+    /// names `Display` itself and does not read this.
+    to_string_rebound: bool,
 }
 
 impl DisplayPin {
@@ -63,6 +67,11 @@ impl DisplayPin {
     /// not known to be the one the test's build compiles.
     pub(super) fn sources(&self) -> &[PathBuf] {
         &self.sources
+    }
+
+    /// Whether a `.to_string()` rendering may not be the `Display` one.
+    pub(super) fn to_string_rebound(&self) -> bool {
+        self.to_string_rebound
     }
 
     /// Whether the diff leaves the `Display` impl and the type definition as
@@ -119,101 +128,136 @@ impl DisplayPin {
     }
 }
 
-/// Whether `value.to_string()` in `test_file` may run something other than the
-/// standard `ToString` over `Display`. A trait in scope with a by-value
-/// `to_string(self)` and a blanket impl (`impl<T> Ext for T`) wins method
-/// resolution over `ToString::to_string(&self)`, and no impl names the type.
-/// Lexical and fail-closed, so it over-refuses:
+/// Whether a `value.to_string()` somewhere in the workspace may run something
+/// other than the standard `ToString` over `Display`. A trait in scope with a
+/// by-value `to_string(self)` and a blanket impl (`impl<T> Ext for T`) wins
+/// method resolution over `ToString::to_string(&self)`, and no impl names the
+/// type. Which traits a test has in scope is not resolved here, so the read
+/// is of the whole workspace, token-based (not line-based) and over-refuses.
+/// It answers `true` when any indexed file:
 ///
-/// - any indexed file declares a function named `to_string` (a workspace
-///   trait, impl or free function);
-/// - the test's file is not indexed, or imports from a path that is not
-///   `std`/`core`/`alloc`, `crate`/`self`/`super` or a workspace package (an
-///   outside crate may bring such a trait into scope);
-/// - any indexed file re-exports (`pub use`) from such a path or names an
-///   `extern crate` other than `std`/`core`/`alloc`;
-/// - the test's file imports through `crate`/`self`/`super` (which reach
-///   private imports) while any indexed file imports from such a path.
+/// - names `to_string` other than as a method call `.to_string(` (a
+///   declaration, a path, a macro argument that may become a declaration);
+/// - has a `use` or `extern crate`, at any depth or visibility, whose first
+///   segment is not `crate`/`self`/`super`, a workspace package, or a sysroot
+///   crate (`std`/`core`/`alloc`) no dependency key of the file's package
+///   takes: an outside crate may bring such a trait into scope, directly or
+///   through a re-export;
+/// - invokes a macro through a path that starts anywhere else, or carries an
+///   attribute that spells a `::` path (an outside derive or attribute macro)
+///   or a `path = ..` (a module file the index may not hold), or uses
+///   `include!`.
 ///
-/// A trait a macro invocation defines or imports is not seen.
-pub(super) fn to_string_may_be_rebound(index: &RustIndex, test_file: &Path) -> bool {
-    let own = |segment: &str| {
-        matches!(
-            segment,
-            "std" | "core" | "alloc" | "crate" | "self" | "super"
-        ) || index
-            .package_names
-            .iter()
-            .any(|name| name == segment || name.replace('-', "_") == segment)
-    };
-    let foreign = |statement: &str| {
-        use_statement_first_segment(statement).is_none_or(|segment| !own(segment))
-    };
-    let test_file = normalize_path(test_file);
-    let (mut test_seen, mut private_reach, mut any_foreign) = (false, false, false);
-    for (path, facts) in index.files().iter() {
+/// Known limits: an identifier a macro assembles from pieces, and an outside
+/// macro reached with no path (`#[macro_use]` needs the `extern crate` this
+/// refuses, so that leaves a workspace macro forwarding to one).
+fn to_string_may_be_rebound(index: &RustIndex) -> bool {
+    index.files().iter().any(|(path, facts)| {
+        let declared = &index.member_crates.foreign_dependency_names(path).declared;
+        let own = |segment: &str| {
+            matches!(segment, "crate" | "self" | "super")
+                || (matches!(segment, "std" | "core" | "alloc") && !declared.contains(segment))
+                || index
+                    .package_names
+                    .iter()
+                    .any(|name| name == segment || name.replace('-', "_") == segment)
+        };
         let masked = mask_comments_and_strings(&facts.source);
-        if declares_to_string(&masked) || publishes_outside_item(&masked, &foreign) {
-            return true;
-        }
-        let statements = file_use_statements(&facts.source);
-        let imports_foreign = statements.iter().any(|statement| foreign(statement));
-        if normalize_path(path) == test_file {
-            if imports_foreign {
-                return true;
-            }
-            test_seen = true;
-            private_reach = statements.iter().any(|statement| {
-                matches!(
-                    use_statement_first_segment(statement),
-                    Some("crate" | "self" | "super")
-                )
-            });
-        } else {
-            any_foreign |= imports_foreign;
-        }
-    }
-    !test_seen || (private_reach && any_foreign)
-}
-
-/// Whether masked source declares `fn to_string` (or `fn r#to_string`).
-fn declares_to_string(masked: &str) -> bool {
-    masked.match_indices("to_string").any(|(at, name)| {
-        let (before, after) = masked.split_at(at);
-        let after = after.strip_prefix(name).unwrap_or(after);
-        let before = before.strip_suffix("r#").unwrap_or(before).trim_end();
-        let ident = |c: char| c.is_alphanumeric() || c == '_';
-        !after.starts_with(ident)
-            && before
-                .strip_suffix("fn")
-                .is_some_and(|head| !head.ends_with(ident))
+        names_to_string_outside_a_call(&masked)
+            || file_use_statements(&facts.source).iter().any(|statement| {
+                use_statement_first_segment(statement).is_none_or(|segment| !own(segment))
+            })
+            || names_outside_crate(&masked, "extern crate", &own)
+            || masked.contains("include!")
+            || outside_macro_path(&masked, &own)
+            || attribute_reaches_outside(&masked)
     })
 }
 
-/// Whether masked source has a `pub use` (any visibility restriction) of a
-/// path `foreign` flags, or an `extern crate` other than `std`/`core`/`alloc`.
-fn publishes_outside_item(masked: &str, foreign: &impl Fn(&str) -> bool) -> bool {
-    masked.lines().any(|line| {
-        let line = line.trim_start();
-        if let Some((_, rest)) = line.split_once("extern crate ") {
-            let name = rest
-                .trim_start()
-                .split(|c: char| !(c.is_alphanumeric() || c == '_'))
-                .next()
-                .unwrap_or("");
-            return !matches!(name, "std" | "core" | "alloc");
-        }
-        let Some(rest) = line.strip_prefix("pub") else {
+fn is_ident(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+/// Whether masked source names `to_string` anywhere but in `.to_string(`.
+fn names_to_string_outside_a_call(masked: &str) -> bool {
+    masked.match_indices("to_string").any(|(at, name)| {
+        let (before, after) = masked.split_at(at);
+        let after = after.strip_prefix(name).unwrap_or(after);
+        if before.ends_with(is_ident) || after.starts_with(is_ident) {
+            // Part of a longer identifier (`to_string_lossy`).
             return false;
-        };
-        let rest = rest.trim_start();
-        let rest = if rest.starts_with('(') {
-            rest.split_once(')')
-                .map_or("", |(_, tail)| tail.trim_start())
-        } else {
-            rest
-        };
-        rest.starts_with("use ") && foreign(rest)
+        }
+        !(before.trim_end().ends_with('.') && after.trim_start().starts_with('('))
+    })
+}
+
+/// Whether the identifier after any whole-word `keyword` in masked source is
+/// one `own` does not accept (`extern crate serde;`).
+fn names_outside_crate(masked: &str, keyword: &str, own: &impl Fn(&str) -> bool) -> bool {
+    masked.match_indices(keyword).any(|(at, word)| {
+        let (before, after) = masked.split_at(at);
+        let after = after.strip_prefix(word).unwrap_or(after);
+        if before.ends_with(is_ident) || !after.starts_with(char::is_whitespace) {
+            return false;
+        }
+        let name = after
+            .trim_start()
+            .split(|c: char| !is_ident(c))
+            .next()
+            .unwrap_or("");
+        !own(name)
+    })
+}
+
+/// Whether masked source invokes a macro through a path (`a::b::name!`)
+/// whose first segment `own` does not accept.
+fn outside_macro_path(masked: &str, own: &impl Fn(&str) -> bool) -> bool {
+    masked.match_indices('!').any(|(at, _)| {
+        let (before, after) = masked.split_at(at);
+        if after.starts_with("!=") {
+            return false;
+        }
+        let path = before
+            .rsplit(|c: char| !(is_ident(c) || c == ':'))
+            .next()
+            .unwrap_or("");
+        let path = path.trim_start_matches(':');
+        path.contains("::") && !path.split("::").next().is_some_and(own)
+    })
+}
+
+/// Whether any attribute of masked source spells a `::` path or a
+/// `path = ..`: `#[derive(serde::Serialize)]`, `#[path = ".."] mod x;`,
+/// `#[cfg_attr(unix, path = "..")]`.
+fn attribute_reaches_outside(masked: &str) -> bool {
+    masked.match_indices('#').any(|(at, _)| {
+        let rest = masked.get(at + 1..).unwrap_or("").trim_start();
+        let rest = rest.strip_prefix('!').map_or(rest, str::trim_start);
+        if !rest.starts_with('[') {
+            return false;
+        }
+        let mut depth = 0usize;
+        let mut end = rest.len();
+        for (index, c) in rest.char_indices() {
+            match c {
+                '[' => depth += 1,
+                ']' => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        end = index;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let attribute = rest.get(..end).unwrap_or(rest);
+        attribute.contains("::")
+            || attribute.match_indices("path").any(|(at, word)| {
+                let (before, after) = attribute.split_at(at);
+                let after = after.strip_prefix(word).unwrap_or(after);
+                !before.ends_with(is_ident) && after.trim_start().starts_with('=')
+            })
     })
 }
 
@@ -299,6 +343,7 @@ pub(super) fn display_pin(
         template,
         values,
         sources,
+        to_string_rebound: to_string_may_be_rebound(index),
     })
 }
 

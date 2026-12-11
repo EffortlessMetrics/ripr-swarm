@@ -7785,8 +7785,7 @@ impl OwnerReturnPin {
                             .sources()
                             .iter()
                             .any(|source| syntax.file_cfg_gated(index, source))
-                        || (display_to_string.get()
-                            && display_field::to_string_may_be_rebound(index, &test.file))
+                        || (display_to_string.get() && display.to_string_rebound())
                         || !display.pins_rendering(
                             &self.name,
                             self.closed_call_text(call),

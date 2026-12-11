@@ -580,14 +580,19 @@ rejected alternative. Any can be reversed later without touching the rest.
     rebound. The `.to_string()` spelling must also be the standard
     `ToString`: a trait in scope with a by-value `to_string(self)` and a
     blanket impl wins method resolution and no impl names `T`, so that
-    spelling (not `format!("{}", ..)`) is refused when any analyzed file
-    declares a function named `to_string`; when the test's file imports from
-    a path outside `std`/`core`/`alloc`, `crate`/`self`/`super` and the
-    workspace's packages; when any analyzed file re-exports from such a path
-    or names another `extern crate`; or when the test's file imports through
-    `crate`/`self`/`super` while any analyzed file imports from such a path
-    (2026-12-11 publication review; a trait a macro invocation defines or
-    imports is a known limit). The text is then rendered exactly: every printed field is read
+    spelling (not `format!("{}", ..)`) is refused by a workspace-wide,
+    token-based read that does not resolve which traits a test has in scope:
+    when any analyzed file names `to_string` other than as a method call
+    `.to_string(` (a declaration, a path, a macro argument); has a `use` or
+    `extern crate`, at any depth or visibility, whose first segment is not
+    `crate`/`self`/`super`, a workspace package, or `std`/`core`/`alloc`
+    with no dependency key of the file's package taking that name; invokes a
+    macro through a path starting anywhere else; carries an attribute that
+    spells a `::` path or a `path = ..`; or uses `include!` (2026-12-11
+    publication review). This over-refuses: a workspace that imports any
+    outside crate keeps the gap for the `.to_string()` spelling. Known
+    limits: an identifier a macro assembles from pieces, and a workspace
+    macro forwarding to an outside one. The text is then rendered exactly: every printed field is read
     by the closed owner subset for the call's literal arguments on the old
     and the new constructor (the changed field from the diff, the others
     from their unchanged initializers, a shorthand `minor,` reading as

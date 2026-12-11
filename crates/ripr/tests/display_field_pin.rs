@@ -746,7 +746,84 @@ impl<T> Ext for T {
 
     let reexported = format!("{}pub use dep2::Ext;\n", lib(READS_MINOR));
     let finding = TempRepo::create(&reexported, &test_file(ISSUE_DISPLAY))?.field()?;
-    assert_gap_survives(&finding, "outside trait re-exported by the library");
+    assert_gap_survives(&finding, "outside import the test does not name");
+
+    // Re-exports no line-based read finds, each imported by the test, and
+    // names the token read must catch. Every library keeps the constructor
+    // on its lines: additions go after it.
+    let through_lib = "use f1::Version;\nuse f1::Ext;\n#[test]\nfn t() {\n    assert_eq!(Version::new(1, 2, 3).to_string(), \"1.2.3\");\n}\n";
+    for (label, tail, test) in [
+        (
+            "attribute before the re-export",
+            "#[doc(hidden)] pub use dep2::Ext;\n",
+            through_lib.to_string(),
+        ),
+        (
+            "re-export split over two lines",
+            "pub\nuse dep2::Ext;\n",
+            through_lib.to_string(),
+        ),
+        (
+            "re-export inside a one-line module",
+            "pub mod prelude { pub use dep2::Ext; }\n",
+            through_lib.replace("f1::Ext", "f1::prelude::Ext"),
+        ),
+        (
+            "re-export a macro writes",
+            "macro_rules! m { () => { pub use dep2::Ext; } }\nm!();\n",
+            through_lib.to_string(),
+        ),
+        (
+            "trait a macro declares from its argument",
+            "macro_rules! mk { ($n:ident) => { pub trait Ext { fn $n(self) -> String; } impl<T> Ext for T { fn $n(self) -> String { String::new() } } } }\nmk!(to_string);\n",
+            through_lib.to_string(),
+        ),
+        (
+            "module file outside the workspace",
+            "#[path = \"../../outside/ext.rs\"]\npub mod ext;\npub use self::ext::Ext;\n",
+            through_lib.to_string(),
+        ),
+        (
+            "outside macro invoked by path",
+            "dep2::declare_ext!();\n",
+            through_lib.to_string(),
+        ),
+        (
+            "outside attribute path",
+            "#[dep2::with_ext]\npub struct Marker;\n",
+            test_file(ISSUE_DISPLAY),
+        ),
+        (
+            "extern crate",
+            "extern crate dep2;\n",
+            test_file(ISSUE_DISPLAY),
+        ),
+    ] {
+        let lib = format!("{}{tail}", lib(READS_MINOR));
+        let finding = TempRepo::create(&lib, &test)?.field()?;
+        assert_gap_survives(&finding, label);
+    }
+
+    // A dependency keyed `core` is not the sysroot crate: `use core::Ext`
+    // then names the outside trait. The same import with no such key reads
+    // the sysroot and keeps the credit.
+    let core_import = "use f1::Version;\nuse core::fmt::Debug;\n#[test]\nfn t() {\n    assert_eq!(Version::new(1, 2, 3).to_string(), \"1.2.3\");\n}\n";
+    let finding = TempRepo::create(&lib(READS_MINOR), core_import)?.field()?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    let renamed = "[package]\nname = \"f1\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[dependencies]\ncore = { package = \"dep2\", path = \"../dep2\" }\n\n[workspace]\n";
+    let library = lib(READS_MINOR);
+    let finding = TempRepo::create_files(
+        &[("Cargo.toml", renamed), ("src/lib.rs", library.as_str())],
+        core_import,
+        DIFF,
+    )?
+    .field()?;
+    assert_gap_survives(&finding, "dependency keyed core");
+
+    // Standard-library imports and other `.to_string()` calls change nothing.
+    let std_only = "use f1::Version;\nuse std::string::ToString;\n#[test]\nfn t() {\n    let _ = 7.to_string();\n    assert_eq!(Version::new(1, 2, 3).to_string(), \"1.2.3\");\n}\n";
+    let finding = TempRepo::create(&lib(READS_MINOR), std_only)?.field()?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
 
     // `format!("{}", ..)` names `Display` itself: an outside import beside it
     // changes nothing.
