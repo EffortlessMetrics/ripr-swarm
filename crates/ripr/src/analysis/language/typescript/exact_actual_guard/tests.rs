@@ -128,6 +128,12 @@ fn an_initializer_is_read_to_its_statement_end() {
     assert!(!lossy_init(" await score(1)\n expect(ok)"));
     assert!(!lossy_init(" score(1);"));
     assert_eq!(extent(" 1\n expect(a)").0, " 1");
+    // An unclosed initializer keeps the one-line extent, so a later owner
+    // mention cannot widen the alias credit (graphite review of #18797).
+    assert_eq!(
+        extent(" foo(1\n expect(score(1)).toBe(2);"),
+        (" foo(1", false)
+    );
 }
 
 #[test]

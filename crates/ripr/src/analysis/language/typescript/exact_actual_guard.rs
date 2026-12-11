@@ -628,11 +628,12 @@ fn callee_start_before(code: &[u8], open: usize) -> usize {
 /// to a `;` or an unbracketed newline that does not continue the expression
 /// (a trailing or leading operator, `.`, `,`, `?`, `:`). `complete` is `false`
 /// when the text ends inside open brackets or the masking could not be
-/// aligned to the source; the caller then keeps its prior reading.
+/// aligned to the source; the extent is then the pre-#18185 one-line read and
+/// the caller keeps its prior reading.
 pub(super) fn initializer_extent(tail: &str) -> (&str, bool) {
     let masked = ts_mask_literals_and_comments(tail);
     if masked.len() != tail.len() {
-        return (tail, false);
+        return (first_line_statement(tail), false);
     }
     let bytes = masked.as_bytes();
     let mut depth = 0i32;
@@ -652,7 +653,18 @@ pub(super) fn initializer_extent(tail: &str) -> (&str, bool) {
             _ => {}
         }
     }
-    (tail, depth == 0)
+    if depth == 0 {
+        (tail, true)
+    } else {
+        (first_line_statement(tail), false)
+    }
+}
+
+/// The pre-#18185 extent, to a `;` or newline: an incomplete reading must not
+/// widen the initializer the caller still uses for its owner and
+/// changed-token credit beyond what it read before.
+fn first_line_statement(tail: &str) -> &str {
+    &tail[..tail.find([';', '\n']).unwrap_or(tail.len())]
 }
 
 /// Whether the expression before the newline at `at` carries on after it.
