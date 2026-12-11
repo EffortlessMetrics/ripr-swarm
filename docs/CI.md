@@ -2391,6 +2391,29 @@ ripr review-comments \
   --out target/ripr/review/comments.json
 ```
 
+That base/head route projects Rust seams only. When the pull request changed
+only Python, TypeScript or JavaScript files (the report warns
+`preview_language_findings_not_projected` and lists no changed Rust production
+file), `ripr reports ci-packet` renders the same `comments.json` from the pull
+request's own `check.json` through the gap-ledger route, so the summary
+comment, the annotations, the inline-comment plan and the gate read those
+languages' cards (#17926):
+
+```bash
+ripr reports gap-ledger --root . \
+  --check-output target/ripr/pr/check.json \
+  --out target/ripr/pr/gap-decision-ledger.json \
+  --out-md target/ripr/pr/gap-decision-ledger.md
+ripr review-comments --root . --base "origin/$GITHUB_BASE_REF" --head HEAD \
+  --gap-ledger target/ripr/pr/gap-decision-ledger.json \
+  --out target/ripr/review/comments.json
+```
+
+A gap record that gets no card (no repair route, not eligible for a PR comment)
+is reported as a changed-line finding to review by hand, never as a clean
+result. If either command fails, the base/head report is written again. A pull
+request that changed Rust as well keeps the base/head report and its warning.
+
 To honor a repository suppression policy in the gate, add
 `--suppression-policy .ripr/suppressions.toml` here and to the `ripr check`
 step. The default `.ripr/suppressions.toml` is never applied implicitly;

@@ -342,6 +342,43 @@ pub(crate) fn render_gap_record_review_comments_json(
     gap_ledger_path: &str,
     records: &[GapRecord],
 ) -> Result<String, String> {
+    render_gap_record_review_comments_json_with_outcome(
+        root,
+        base,
+        head,
+        mode,
+        gap_ledger_path,
+        records,
+        None,
+    )
+}
+
+/// The ledger's `analysis_outcome` projection, when it is one: an object
+/// whose `analysis_complete` is a boolean and whose `outcome` is an object.
+/// Anything else is dropped, so a consumer reads the document as it would
+/// without the field (not complete).
+pub(crate) fn gap_ledger_analysis_outcome(ledger: &Value) -> Option<Value> {
+    let projection = ledger.get("analysis_outcome")?;
+    (projection
+        .get("analysis_complete")
+        .is_some_and(Value::is_boolean)
+        && projection.get("outcome").is_some_and(Value::is_object))
+    .then(|| projection.clone())
+}
+
+/// [`render_gap_record_review_comments_json`] carrying the source ledger's
+/// `analysis_outcome` projection (#17926). The ledger records are the whole
+/// result of the analysis that wrote them, so a summary reader can tell a
+/// finished PR ledger with no records from an analysis that did not finish.
+pub(crate) fn render_gap_record_review_comments_json_with_outcome(
+    root: &Path,
+    base: &str,
+    head: &str,
+    mode: &Mode,
+    gap_ledger_path: &str,
+    records: &[GapRecord],
+    analysis_outcome: Option<&Value>,
+) -> Result<String, String> {
     let (causal_projection, causal_projection_warning) = load_causal_projection_for_review(root);
     let mut comments = Vec::new();
     let mut summary_only = Vec::new();
@@ -432,6 +469,14 @@ pub(crate) fn render_gap_record_review_comments_json(
         "limits_note": "Advisory static evidence only; gap-ledger repair cards do not edit source, generate tests, run mutation testing, or change CI/gate authority.",
     });
     let mut value = value;
+    if let Some(projection) = analysis_outcome
+        && let Some(object) = value.as_object_mut()
+    {
+        if projection["analysis_complete"] == false {
+            object.insert("status".to_string(), json!("incomplete"));
+        }
+        object.insert("analysis_outcome".to_string(), projection.clone());
+    }
     if let Some(projection) = &causal_projection
         && let Some(object) = value.as_object_mut()
     {
@@ -520,10 +565,17 @@ pub(crate) fn render_gap_record_review_comments_markdown(
     mode: &Mode,
     gap_ledger_path: &str,
     records: &[GapRecord],
+    analysis_outcome: Option<&Value>,
 ) -> String {
-    let Ok(rendered) =
-        render_gap_record_review_comments_json(root, base, head, mode, gap_ledger_path, records)
-    else {
+    let Ok(rendered) = render_gap_record_review_comments_json_with_outcome(
+        root,
+        base,
+        head,
+        mode,
+        gap_ledger_path,
+        records,
+        analysis_outcome,
+    ) else {
         return "# RIPR PR Guidance\n\nUnable to render gap-ledger PR guidance.\n".to_string();
     };
     let Ok(value) = serde_json::from_str::<Value>(&rendered) else {

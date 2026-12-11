@@ -1428,6 +1428,40 @@ fn a_clean_run_is_not_reported_as_an_unfinished_one() -> TestResult {
     Ok(())
 }
 
+/// #17926: a gap-ledger report's card has no seam or owner; the headline
+/// names its placement and the missing check instead of `unknown:0`.
+#[test]
+fn a_gap_ledger_card_heads_the_summary_at_its_placement() -> TestResult {
+    let fixture = Fixture::new("headline-gap-ledger")?;
+    fixture.json(
+        "target/ripr/review/comments.json",
+        &json!({
+            "analysis_scope": {"scope": "gap_ledger_artifact"},
+            "analysis_outcome": {"analysis_complete": true},
+            "comments": [{
+                "source": "gap_decision_ledger",
+                "gap_id": "gap:pr:gap:python:src/calc.py:discount",
+                "kind": "MissingBoundaryAssertion",
+                "placement": {"path": "src/calc.py", "line": 2, "mode": "gap_record_anchor"},
+                "missing_discriminator": "predicate_boundary changed at src/calc.py:2",
+            }],
+        }),
+    )?;
+    let summary = fixture.render(&[])?;
+    let head = block(&summary, HEADLINE);
+    assert!(
+        head.contains("**1 changed-behavior spot where the tests may not notice a wrong result.**"),
+        "{head}"
+    );
+    assert!(head.contains("- First: `src/calc.py:2`\n"), "{head}");
+    assert!(
+        head.contains("- Missing check: `predicate_boundary changed at src/calc.py:2`"),
+        "{head}"
+    );
+    assert!(!head.contains("did not complete"), "{head}");
+    Ok(())
+}
+
 #[test]
 fn no_review_report_means_no_headline_and_a_cut_command_is_not_shown() -> TestResult {
     let none = Fixture::new("headline-none")?;

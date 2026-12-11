@@ -170,19 +170,16 @@ fn render_body(
         ));
         body.push_str("| Where | Behavior | Missing check |\n| --- | --- | --- |\n");
         for row in rows.iter().take(MAX_ROWS) {
-            let place = format!(
-                "{}:{}",
-                text(&row["seam"]["file"]),
-                row["seam"]["line"].as_u64().unwrap_or(0)
-            );
-            let owner = text(&row["owner"]);
+            let (file, line) = crate::output::review_comments::digest::row_location(row);
+            let place = format!("{}:{line}", clean(&file));
+            let behavior = crate::output::review_comments::digest::row_behavior(row);
             let discriminator = row["missing_discriminator"]
                 .as_str()
                 .unwrap_or("see the full report");
             body.push_str(&format!(
                 "| {} | {} | {} |\n",
                 code(&place),
-                code(&format!("{} in {}", text(&row["kind"]), owner)),
+                code(&clean(&behavior)),
                 code(discriminator)
             ));
         }

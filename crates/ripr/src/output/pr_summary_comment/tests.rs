@@ -453,3 +453,122 @@ fn changed_line_limitation_survives_off_line_context_and_a_bounded_report() -> R
     assert!(body.contains("reported subset") && !body.contains("found no weak-evidence"));
     Ok(())
 }
+
+/// A report from `review-comments --gap-ledger`, as the generated workflow
+/// writes for a pull request that changed only Python or TypeScript
+/// (#17926): cards carry no seam or owner, and the ledger's outcome.
+fn gap_ledger_guidance(comments: Vec<Value>, suppressed: Vec<Value>) -> Value {
+    json!({
+        "analysis_scope": { "scope": "gap_ledger_artifact" },
+        "inputs": { "gap_ledger": "target/ripr/pr/gap-decision-ledger.json" },
+        "comments": comments,
+        "summary_only": [],
+        "suppressed": suppressed,
+        "summary": { "comments": 0, "summary_only": 0, "suppressed": 0 },
+        "analysis_outcome": { "analysis_complete": true, "outcome": {} },
+    })
+}
+
+fn gap_card(file: &str, line: u64) -> Value {
+    json!({
+        "source": "gap_decision_ledger",
+        "gap_id": "gap:pr:gap:python:src/calc.py:discount:predicate_boundary",
+        "gap_state": "actionable",
+        "kind": "MissingBoundaryAssertion",
+        "placement": { "path": file, "line": line, "side": "RIGHT", "mode": "gap_record_anchor" },
+        "missing_discriminator": "predicate_boundary changed at src/calc.py:2",
+    })
+}
+
+fn withheld(reason: &str) -> Value {
+    json!({
+        "gap_id": "gap:pr:gap:typescript:typescript_preview:16eece1a",
+        "file": "src/calc.ts",
+        "line": 2,
+        "reason": reason,
+        "message": "not_actionable_gap",
+    })
+}
+
+fn gap_body(guidance: &Value) -> Option<String> {
+    summary_request(guidance, &json!([]), "7", "ab", RUN, &GateState::default())
+        .and_then(|request| request.payload["body"].as_str().map(str::to_owned))
+}
+
+#[test]
+fn a_gap_ledger_card_is_a_changed_behavior_row() -> Result<(), String> {
+    let body = gap_body(&gap_ledger_guidance(
+        vec![gap_card("src/calc.py", 2)],
+        vec![],
+    ))
+    .ok_or("a Python card must post the summary comment")?;
+    assert!(body.contains("1 changed-behavior spot(s)"), "{body}");
+    assert!(
+        body.contains("| `src/calc.py:2` | `MissingBoundaryAssertion` | `predicate_boundary changed at src/calc.py:2` |"),
+        "{body}"
+    );
+    assert!(
+        !body.contains("lack verified changed-line placement"),
+        "{body}"
+    );
+    assert!(!body.contains("did not complete"), "{body}");
+    Ok(())
+}
+
+#[test]
+fn a_gap_record_without_a_card_is_never_reported_as_clean() -> Result<(), String> {
+    for reason in [
+        "not_pr_comment_eligible",
+        "missing_repair_route",
+        "summary_cap",
+    ] {
+        let body = gap_body(&gap_ledger_guidance(vec![], vec![withheld(reason)]))
+            .ok_or("a withheld record must post the summary comment")?;
+        assert!(
+            body.contains("Changed-line findings requiring manual review: 1. First: `src/calc.ts:2` — `No repair card for this finding; see the gap ledger`."),
+            "{reason}: {body}"
+        );
+        assert!(!body.contains("found no weak-evidence"), "{reason}: {body}");
+    }
+    // A duplicate of a rendered card and a waived record are not open.
+    for reason in [
+        "duplicate_dedupe_fingerprint",
+        "policy_state_not_commentable",
+    ] {
+        assert_eq!(
+            gap_body(&gap_ledger_guidance(vec![], vec![withheld(reason)])),
+            None
+        );
+    }
+    // A finished ledger with no record is a clean pull request.
+    assert_eq!(gap_body(&gap_ledger_guidance(vec![], vec![])), None);
+    Ok(())
+}
+
+/// The gap-ledger reading is bound to a gap-ledger report: the same rows in
+/// a base/head report keep their unverified placement.
+#[test]
+fn gap_rows_outside_a_gap_ledger_report_stay_unverified() -> Result<(), String> {
+    let mut guidance = gap_ledger_guidance(vec![gap_card("src/calc.py", 2)], vec![]);
+    guidance["analysis_scope"]["scope"] = json!("diff_scoped_changed_files");
+    let body = gap_body(&guidance).ok_or("expected a comment")?;
+    assert!(
+        body.contains("1 item(s) lack verified changed-line placement"),
+        "{body}"
+    );
+    assert!(!body.contains("changed-behavior spot"), "{body}");
+    Ok(())
+}
+
+/// Without the ledger's outcome the report cannot say the analysis finished.
+#[test]
+fn a_gap_ledger_report_without_an_outcome_is_not_clean() -> Result<(), String> {
+    let mut guidance = gap_ledger_guidance(vec![], vec![]);
+    guidance
+        .as_object_mut()
+        .ok_or("object")?
+        .remove("analysis_outcome");
+    let body = gap_body(&guidance).ok_or("expected a comment")?;
+    assert!(body.contains("did not complete"), "{body}");
+    Ok(())
+}

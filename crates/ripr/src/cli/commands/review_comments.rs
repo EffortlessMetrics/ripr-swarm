@@ -638,6 +638,11 @@ fn review_comments_with_admission(
                     ),
                 )
             })?;
+        // The ledger's own outcome travels with its records (#17926); the
+        // records parser has already refused text that is not JSON.
+        let ledger_outcome = serde_json::from_str::<serde_json::Value>(&gap_ledger_text)
+            .ok()
+            .and_then(|ledger| output::review_comments::gap_ledger_analysis_outcome(&ledger));
         let records = output::gap_decision_ledger::parse_gap_records_json(&gap_ledger_text)
             .map_err(|err| {
                 record_review_comments_error(
@@ -685,17 +690,19 @@ fn review_comments_with_admission(
             ledger.as_path()
         };
         let gap_ledger_path = output::pr_inline_comment_publish_plan::display_path(ledger_path);
-        let rendered_json = output::review_comments::render_gap_record_review_comments_json(
-            render_root,
-            &options.base,
-            &options.head,
-            &input.mode,
-            &gap_ledger_path,
-            &records,
-        )
-        .map_err(|error| {
-            record_review_comments_error(&mut receipt, &receipt_path, "static_rendering", error)
-        })?;
+        let rendered_json =
+            output::review_comments::render_gap_record_review_comments_json_with_outcome(
+                render_root,
+                &options.base,
+                &options.head,
+                &input.mode,
+                &gap_ledger_path,
+                &records,
+                ledger_outcome.as_ref(),
+            )
+            .map_err(|error| {
+                record_review_comments_error(&mut receipt, &receipt_path, "static_rendering", error)
+            })?;
         let rendered_md = output::review_comments::render_gap_record_review_comments_markdown(
             render_root,
             &options.base,
@@ -703,6 +710,7 @@ fn review_comments_with_admission(
             &input.mode,
             &gap_ledger_path,
             &records,
+            ledger_outcome.as_ref(),
         );
         enforce_review_comments_deadline(
             &mut receipt,

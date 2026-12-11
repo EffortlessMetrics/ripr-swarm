@@ -70,6 +70,8 @@ const MUTATION_CALIBRATION: &str = "target/ripr/reports/mutation-calibration.jso
 const COVERAGE_FRONTIER: &str = "target/ripr/reports/coverage-grip-frontier.json";
 const ASSISTANT_PROOF: &str = "target/ripr/reports/test-oracle-assistant-proof.json";
 const POLICY_OPERATIONS: &str = "target/ripr/reports/policy-operations.json";
+const PR_CHECK: &str = "target/ripr/pr/check.json";
+const PR_GAP_LEDGER: &str = "target/ripr/pr/gap-decision-ledger.json";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct CiPacketOptions {
@@ -1455,7 +1457,7 @@ impl PacketRun {
         let base = format!("origin/{}", self.settings.base_ref);
         if let Err(err) = self.ripr_to_env(
             &args(&["check", "--root", ".", "--base", &base, "--format", "json"]),
-            "target/ripr/pr/check.json",
+            PR_CHECK,
             &[(CHECK_FINDINGS_BYTES_ENV, "0")],
         ) {
             println!(
@@ -1463,7 +1465,7 @@ impl PacketRun {
                 workflow_data(&err)
             );
         }
-        self.ripr(&args(&[
+        let seam_route = args(&[
             "review-comments",
             "--root",
             ".",
@@ -1472,10 +1474,74 @@ impl PacketRun {
             "--head",
             "HEAD",
             "--check-output",
-            "target/ripr/pr/check.json",
+            PR_CHECK,
             "--out",
             COMMENTS_JSON,
-        ]))
+        ]);
+        self.ripr(&seam_route)?;
+        self.preview_gap_ledger_route(&base, &seam_route)
+    }
+
+    /// #17926: the base/head route projects Rust seams only. When it says
+    /// changed preview-language files were left out and it had no Rust
+    /// production file to judge, the pull request's own `check --base`
+    /// result is rendered through the route that route's warning names:
+    /// a gap ledger from `check.json`, then `review-comments --gap-ledger`
+    /// into the same `comments.json`. The summary comment, the annotations,
+    /// the inline-comment plan and the gate then read the Python or
+    /// TypeScript cards. A pull request that also changed Rust keeps the
+    /// base/head report and its warning.
+    ///
+    /// The ledger is written under `target/ripr/pr`, apart from the
+    /// repository gap ledger. If either child fails, the base/head report
+    /// is written again, so `comments.json` and its run receipt still
+    /// describe one run.
+    fn preview_gap_ledger_route(&mut self, base: &str, seam_route: &[String]) -> StageResult {
+        let report = fs::read(self.path(COMMENTS_JSON))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+        if !report.as_ref().is_some_and(preview_only_seam_report) {
+            return Ok(());
+        }
+        println!(
+            "RIPR changed preview-language files only: rendering the review comments from the pull request's gap ledger."
+        );
+        let routed = self
+            .ripr(&args(&[
+                "reports",
+                "gap-ledger",
+                "--root",
+                ".",
+                "--check-output",
+                PR_CHECK,
+                "--out",
+                PR_GAP_LEDGER,
+                "--out-md",
+                "target/ripr/pr/gap-decision-ledger.md",
+            ]))
+            .and_then(|()| {
+                self.ripr(&args(&[
+                    "review-comments",
+                    "--root",
+                    ".",
+                    "--base",
+                    base,
+                    "--head",
+                    "HEAD",
+                    "--gap-ledger",
+                    PR_GAP_LEDGER,
+                    "--out",
+                    COMMENTS_JSON,
+                ]))
+            });
+        if let Err(err) = routed {
+            println!(
+                "RIPR kept the base/head review comments: the gap-ledger route failed ({}).",
+                workflow_data(&err)
+            );
+            return self.ripr(seam_route);
+        }
+        Ok(())
     }
 
     fn plan_inline_comments(&mut self) -> StageResult {
@@ -1936,6 +2002,17 @@ fn gate_stage_result(
         }
         None => format!("{shown} exited {code}"),
     })
+}
+
+/// A base/head review-comments report that says changed preview-language
+/// files were left out and had no Rust production file in scope (#17926).
+pub(super) fn preview_only_seam_report(report: &Value) -> bool {
+    let warned = crate::output::review_comments::digest::preview_files_unlisted(report);
+    let no_rust = report
+        .pointer("/analysis_scope/changed_production_files")
+        .and_then(Value::as_array)
+        .is_some_and(Vec::is_empty);
+    warned && no_rust
 }
 
 fn args(values: &[&str]) -> Vec<String> {

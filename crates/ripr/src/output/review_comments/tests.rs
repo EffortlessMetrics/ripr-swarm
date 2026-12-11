@@ -2279,6 +2279,7 @@ fn review_comments_gap_ledger_renders_only_eligible_repair_cards() -> Result<(),
         &Mode::Draft,
         "target/ripr/reports/gap-decision-ledger.json",
         &records,
+        None,
     );
     assert!(markdown.contains("seam:pricing:threshold-boundary"));
     assert!(markdown.contains("analysis scope: `gap_ledger_artifact`"));
@@ -2330,6 +2331,7 @@ fn review_comments_gap_ledger_without_seam_identity_renders_gap_keyed_card() -> 
         &Mode::Draft,
         "target/ripr/reports/gap-decision-ledger.json",
         &records,
+        None,
     );
     assert!(markdown.contains("- `gap:missing-seam` @ "), "{markdown}");
     Ok(())
@@ -3896,5 +3898,60 @@ fn working_set_card_projects_first_related_test_oracle_when_no_strong() -> Resul
         saw_card = true;
     }
     assert!(saw_card, "expected at least one working-set card");
+    Ok(())
+}
+
+/// #17926: the gap-ledger route carries the source ledger's outcome, so a
+/// summary can tell a finished PR ledger from an unfinished analysis; a
+/// malformed outcome is dropped rather than copied.
+#[test]
+fn review_comments_gap_ledger_carries_the_ledger_outcome() -> Result<(), String> {
+    let records = crate::output::gap_decision_ledger::parse_gap_records_json(
+        gap_record_review_comments_fixture(),
+    )?;
+    let render = |outcome: Option<&Value>| -> Result<Value, String> {
+        let rendered = render_gap_record_review_comments_json_with_outcome(
+            Path::new("."),
+            "main",
+            "HEAD",
+            &Mode::Draft,
+            "target/ripr/pr/gap-decision-ledger.json",
+            &records,
+            outcome,
+        )?;
+        serde_json::from_str(&rendered).map_err(|err| format!("parse JSON: {err}"))
+    };
+    let complete = json!({"analysis_outcome": {"analysis_complete": true, "outcome": {"kind": "complete_with_findings"}}});
+    let projection = gap_ledger_analysis_outcome(&complete).ok_or("complete outcome dropped")?;
+    let value = render(Some(&projection))?;
+    assert_eq!(value["analysis_outcome"], complete["analysis_outcome"]);
+    assert_eq!(value["status"], "advisory");
+
+    let partial =
+        json!({"analysis_outcome": {"analysis_complete": false, "outcome": {"kind": "partial"}}});
+    let projection = gap_ledger_analysis_outcome(&partial).ok_or("partial outcome dropped")?;
+    assert_eq!(render(Some(&projection))?["status"], "incomplete");
+
+    for malformed in [
+        json!({}),
+        json!({"analysis_outcome": {"analysis_complete": "yes", "outcome": {}}}),
+        json!({"analysis_outcome": {"analysis_complete": true}}),
+    ] {
+        assert_eq!(gap_ledger_analysis_outcome(&malformed), None, "{malformed}");
+    }
+    let without = render(None)?;
+    assert!(without.get("analysis_outcome").is_none());
+    assert_eq!(
+        without,
+        serde_json::from_str::<Value>(&render_gap_record_review_comments_json(
+            Path::new("."),
+            "main",
+            "HEAD",
+            &Mode::Draft,
+            "target/ripr/pr/gap-decision-ledger.json",
+            &records,
+        )?)
+        .map_err(|err| err.to_string())?
+    );
     Ok(())
 }

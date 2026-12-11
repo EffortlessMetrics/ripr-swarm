@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Generated workflow: a pull request that changed only Python, TypeScript or JavaScript files now gets RIPR's summary comment, check annotations and inline-comment plan. `ripr reports ci-packet` renders `comments.json` from the pull request's own `check.json` through the gap-ledger route when the base/head report had no Rust to project; a gap record with no repair card reads as a changed-line finding to review by hand, not a clean result (#17926).

@@ -21,16 +21,114 @@ pub(crate) fn exact_changed_line(row: &Value) -> bool {
             .is_some_and(|s| !s.trim().is_empty())
 }
 
+/// A report rendered by `review-comments --gap-ledger`. Its cards come from
+/// a gap ledger, not seams: each is anchored at its record's line with
+/// `gap_record_anchor`, and first-pr already reads them as the pull
+/// request's changed-line cards. The generated workflow renders one from the
+/// pull request's own `check --base` ledger when the diff changed only
+/// preview-language files (#17926).
+pub(crate) fn gap_ledger_report(report: &Value) -> bool {
+    report
+        .pointer("/analysis_scope/scope")
+        .and_then(Value::as_str)
+        == Some("gap_ledger_artifact")
+}
+
+fn anchored_gap_card(row: &Value) -> bool {
+    row.pointer("/placement/mode").and_then(Value::as_str) == Some("gap_record_anchor")
+        && row
+            .pointer("/placement/line")
+            .and_then(Value::as_u64)
+            .is_some_and(|n| n > 0)
+        && row
+            .pointer("/placement/path")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty())
+}
+
+/// `file:line` of a changed-line row: the seam for a seam card, the
+/// placement for a gap-ledger card, which carries no seam.
+pub(crate) fn row_location(row: &Value) -> (String, u64) {
+    let (file, line) = if row.get("seam").is_some_and(Value::is_object) {
+        (&row["seam"]["file"], &row["seam"]["line"])
+    } else {
+        (&row["placement"]["path"], &row["placement"]["line"])
+    };
+    (
+        file.as_str().unwrap_or("unknown").to_owned(),
+        line.as_u64().unwrap_or(0),
+    )
+}
+
+/// The behavior a changed-line row names: `kind in owner`, or the kind
+/// alone for a gap-ledger card, which carries no owner field.
+pub(crate) fn row_behavior(row: &Value) -> String {
+    let kind = row["kind"].as_str().unwrap_or("unknown");
+    match row["owner"]
+        .as_str()
+        .filter(|owner| !owner.trim().is_empty())
+    {
+        Some(owner) => format!("{kind} in {owner}"),
+        None if row.get("seam").is_some_and(Value::is_object) => format!("{kind} in unknown"),
+        None => kind.to_owned(),
+    }
+}
+
+/// A gap record the gap-ledger route did not render as a card, for a reason
+/// that leaves the finding open: no repair card or route, ineligible for a
+/// PR comment, or past the cap. A duplicate of a rendered card, and a
+/// record already suppressed, waived or resolved, are not open findings.
+fn withheld_gap_record(row: &Value) -> bool {
+    row.get("gap_id").is_some_and(Value::is_string)
+        && !matches!(
+            row["reason"].as_str(),
+            Some("duplicate_dedupe_fingerprint" | "policy_state_not_commentable")
+        )
+}
+
+/// `None` when a suppressed row is not an open limitation; otherwise
+/// `Some(Some(true))` on a changed line, `Some(Some(false))` elsewhere and
+/// `Some(None)` unplaced. A gap-ledger report's withheld records are this
+/// pull request's findings, placed at their record's anchor (#17926).
+fn limitation_placement(report_is_gap_ledger: bool, row: &Value) -> Option<Option<bool>> {
+    if row["reason"] == "static_limitation" {
+        return Some(limitation_on_changed_line(row));
+    }
+    if report_is_gap_ledger && withheld_gap_record(row) {
+        let placed = row["file"]
+            .as_str()
+            .is_some_and(|file| !file.trim().is_empty())
+            && row["line"].as_u64().unwrap_or(0) > 0;
+        return Some(placed.then_some(true));
+    }
+    None
+}
+
 pub(crate) fn changed_limitations(report: &Value) -> impl Iterator<Item = &Value> {
-    rows(report, "suppressed").iter().filter(|row| {
-        row["reason"] == "static_limitation" && limitation_on_changed_line(row) == Some(true)
-    })
+    let gap_ledger = gap_ledger_report(report);
+    rows(report, "suppressed")
+        .iter()
+        .filter(move |row| limitation_placement(gap_ledger, row) == Some(Some(true)))
+}
+
+/// The sentence an annotation prints for a changed-line limitation: the
+/// row's own message, or the label for a withheld gap record, whose
+/// message is a ledger token.
+pub(crate) fn limitation_message(row: &Value) -> Value {
+    if row["reason"] != "static_limitation" && withheld_gap_record(row) {
+        Value::String(limitation_label(row))
+    } else {
+        row["message"].clone()
+    }
 }
 
 pub(crate) fn limitation_label(row: &Value) -> String {
     if let (Some(owner), Some(class)) = (row["owner"].as_str(), row["class"].as_str()) {
         let exposure = crate::output::gap_vocabulary::present_exposure_class(class);
         format!("{exposure} in {owner}")
+    } else if row["reason"] != "static_limitation" && withheld_gap_record(row) {
+        // The row's message is a ledger token, not a sentence.
+        "No repair card for this finding; see the gap ledger".to_owned()
     } else {
         row["message"]
             .as_str()
@@ -40,9 +138,10 @@ pub(crate) fn limitation_label(row: &Value) -> String {
 }
 
 pub(crate) fn has_unplaced_limitation(report: &Value) -> bool {
-    rows(report, "suppressed").iter().any(|row| {
-        row["reason"] == "static_limitation" && limitation_on_changed_line(row).is_none()
-    })
+    let gap_ledger = gap_ledger_report(report);
+    rows(report, "suppressed")
+        .iter()
+        .any(|row| limitation_placement(gap_ledger, row) == Some(None))
 }
 
 fn limitation_on_changed_line(row: &Value) -> Option<bool> {
@@ -119,26 +218,24 @@ impl<'a> ReviewDigest<'a> {
         let mut changed = Vec::new();
         let mut context = 0;
         let mut unverified = unlisted_count(report);
+        let gap_cards = gap_ledger_report(report);
         for bucket in ["comments", "summary_only"] {
             let listed = rows(report, bucket);
             for row in listed {
                 if outside_changed_lines(row) {
                     context += 1;
-                } else if exact_changed_line(row) {
+                } else if exact_changed_line(row) || (gap_cards && anchored_gap_card(row)) {
                     changed.push(row);
                 } else {
                     unverified = unverified.saturating_add(1);
                 }
             }
         }
-        for row in rows(report, "suppressed")
-            .iter()
-            .filter(|row| row["reason"] == "static_limitation")
-        {
-            match limitation_on_changed_line(row) {
-                Some(true) => {}
-                Some(false) => context += 1,
-                _ => unverified = unverified.saturating_add(1),
+        for row in rows(report, "suppressed") {
+            match limitation_placement(gap_cards, row) {
+                None | Some(Some(true)) => {}
+                Some(Some(false)) => context += 1,
+                Some(None) => unverified = unverified.saturating_add(1),
             }
         }
         Self {

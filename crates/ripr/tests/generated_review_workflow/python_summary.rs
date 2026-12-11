@@ -464,3 +464,80 @@ fn stale_action_withholds_the_copy_and_reports_the_current_blocked_gate() -> Res
     }
     Ok(())
 }
+
+/// #17926: on a pull request that changed only Python, the generated
+/// workflow's PR-guidance step renders `comments.json` from the pull
+/// request's own `check.json` through the gap-ledger route, so the summary
+/// comment and the annotations carry the Python card.
+#[test]
+fn python_only_pull_request_guidance_carries_the_python_card() -> Result<()> {
+    let temp = fixture()?;
+    let root = temp.path();
+    git(root, &["update-ref", "refs/remotes/origin/main", "HEAD~1"])?;
+    let pr = [
+        ("GITHUB_EVENT_NAME", "pull_request"),
+        ("GITHUB_BASE_REF", "main"),
+    ];
+    let step = |name: &str| -> Result<String> {
+        run_with_env(
+            root,
+            &["reports", "ci-packet", "--root", ".", "--step", name],
+            &pr,
+        )
+    };
+    let log = step("Run RIPR PR guidance report")?;
+    assert!(
+        log.contains("rendering the review comments from the pull request's gap ledger"),
+        "{log}"
+    );
+    let comments = report(root, "target/ripr/review/comments.json")?;
+    assert_eq!(comments["analysis_scope"]["scope"], "gap_ledger_artifact");
+    assert_eq!(
+        comments["inputs"]["gap_ledger"],
+        "target/ripr/pr/gap-decision-ledger.json"
+    );
+    assert_eq!(comments["analysis_outcome"]["analysis_complete"], true);
+    let card = &comments["comments"][0];
+    assert_eq!(card["language"], "python", "{comments}");
+    assert_eq!(card["placement"]["path"], "calculator.py");
+    assert_eq!(card["placement"]["line"], 2);
+    // The repository gap ledger is not overwritten by the PR's.
+    assert!(
+        root.join("target/ripr/pr/gap-decision-ledger.json")
+            .is_file()
+    );
+
+    let annotations = step("Emit RIPR PR guidance annotations")?;
+    assert!(
+        annotations.contains("file=calculator.py,line=2,title=RIPR targeted test guidance::"),
+        "{annotations}"
+    );
+    // The head the producer resolved, which the summary checks it against.
+    let head = comments["run_receipt"]["head_sha"]
+        .as_str()
+        .ok_or("comments.json names no resolved head")?
+        .to_owned();
+    run(
+        root,
+        &[
+            "pr-comments",
+            "summary",
+            "--root",
+            ".",
+            "--pull-request",
+            "7",
+            "--head-sha",
+            head.trim(),
+            "--run-url",
+            "https://github.com/o/r/actions/runs/1",
+        ],
+    )?;
+    let body = report(root, "target/ripr/review/summary/summary-request.json")?["body"]
+        .as_str()
+        .ok_or("summary request has no body")?
+        .to_owned();
+    assert!(body.contains("1 changed-behavior spot(s)"), "{body}");
+    assert!(body.contains("| `calculator.py:2` |"), "{body}");
+    assert!(!body.contains("did not complete"), "{body}");
+    Ok(())
+}

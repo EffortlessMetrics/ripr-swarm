@@ -376,3 +376,25 @@ fn withheld_findings_become_notices_only_on_confirmed_changed_lines() {
         )
     );
 }
+
+/// #17926: a gap record the gap-ledger route rendered no card for is a
+/// notice on its line in words, not its ledger token; a duplicate is not.
+#[test]
+fn a_withheld_gap_record_is_a_worded_notice() -> Result<(), String> {
+    let record = |reason: &str| json!({"gap_id": "gap:pr:x", "file": "src/calc.ts", "line": 2, "reason": reason, "message": "not_actionable_gap"});
+    let document = json!({
+        "analysis_scope": {"scope": "gap_ledger_artifact"},
+        "comments": [],
+        "suppressed": [record("not_pr_comment_eligible"), record("duplicate_dedupe_fingerprint")],
+    });
+    assert_eq!(
+        rendered(&document)?,
+        format!(
+            "::notice file=src/calc.ts,line=2,{TITLE}::No repair card for this finding; see the gap ledger\n"
+        )
+    );
+    let mut base_head = document.clone();
+    base_head["analysis_scope"]["scope"] = json!("diff_scoped_changed_files");
+    assert_eq!(rendered(&base_head)?, "");
+    Ok(())
+}
