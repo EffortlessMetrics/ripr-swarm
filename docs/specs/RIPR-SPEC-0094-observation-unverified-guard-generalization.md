@@ -1517,4 +1517,8 @@ seam and, with the only owner-calling test asserting nothing, both read
 `weakly_exposed`: it keeps the withheld assertion as a weak oracle). The
 controls hold: a test that calls the owner and asserts its result keeps
 `is_at_least_mib` `strongly_gripped`, and `assert_eq!(Size::mib(2).0, 2 * MIB)`
-keeps `Size::mib` `strongly_gripped`.
+keeps `Size::mib` `strongly_gripped`. The honesty corpus pins both readings
+on committed repo-exposure reports: `rust_repo_proximity_constant_token_withheld`
+(`Size::mib` reads `reachable_unrevealed`, with `mib_constant` supplying no
+oracle) and `rust_repo_proximity_constant_token_helper_path_grips` (the
+named-call-path allowance keeps `clamp` `strongly_gripped`).
