@@ -12195,6 +12195,12 @@ fn whole_collection_compare_reads_expected_first_display_too() {
     assert!(oracle_compares_whole_collection(
         "assert [1, 2, 3] == list(build())"
     ));
+    assert!(!oracle_compares_whole_collection(
+        "assert (1, 2, 3) == tuple(sorted(build()))"
+    ));
+    assert!(!oracle_compares_whole_collection(
+        "assert [1, 2] == list(set(build()))"
+    ));
     // A non-literal operand still ends at the message or comment, so a call in
     // the tail does not supply the data operand.
     assert!(!oracle_compares_whole_collection(

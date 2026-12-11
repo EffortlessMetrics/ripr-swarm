@@ -473,11 +473,24 @@ fn leading_operand(text: &str) -> Option<&str> {
 /// Whether `operand` is wrapped in a call that erases order or multiplicity
 /// (`set(build())`), so the comparison cannot observe a reorder or duplicate.
 fn erases_order(operand: &str) -> bool {
-    let operand = operand.trim_start();
-    let operand = operand
+    fn call_of<'a>(text: &'a str, wrapper: &str) -> Option<&'a str> {
+        text.strip_prefix(wrapper)
+            .and_then(|rest| rest.trim_start().strip_prefix('('))
+            .map(str::trim_start)
+    }
+    let mut operand = operand.trim_start();
+    operand = operand
         .strip_prefix("await ")
         .unwrap_or(operand)
         .trim_start();
+    // An order-keeping `list(...)` / `tuple(...)` layer keeps the inner
+    // erasure: `tuple(sorted(build()))`.
+    while let Some(inner) = ["list", "tuple"]
+        .iter()
+        .find_map(|wrapper| call_of(operand, wrapper))
+    {
+        operand = inner;
+    }
     [
         "set",
         "frozenset",
@@ -486,11 +499,7 @@ fn erases_order(operand: &str) -> bool {
         "collections.Counter",
     ]
     .iter()
-    .any(|wrapper| {
-        operand
-            .strip_prefix(wrapper)
-            .is_some_and(|rest| rest.trim_start().starts_with('('))
-    })
+    .any(|wrapper| call_of(operand, wrapper).is_some())
 }
 
 /// `operand` without the `f`/`b`/`r`/`u` prefix letters of its (blanked)
