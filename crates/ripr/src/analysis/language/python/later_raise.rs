@@ -147,10 +147,12 @@ fn statement_unpacks(text: &str) -> bool {
             .checked_sub(1)
             .and_then(|before| bytes.get(before))
             .is_some_and(|byte| b"+-*/%&|^@".contains(byte));
+        // A target that opens with `)` or `]` closes a target list spread
+        // over earlier lines (`(\n    a,\n    b,\n) = pair`).
         !augmented
-            && text
-                .get(..at)
-                .is_some_and(|target| target.contains([',', '*']))
+            && text.get(..at).is_some_and(|target| {
+                target.contains([',', '*']) || target.trim_start().starts_with([')', ']'])
+            })
     })
 }
 

@@ -114,6 +114,9 @@ fn an_unpacking_target_can_raise() -> Result<(), String> {
         "def f(pair):\n    first, *rest = pair\n    return first\n",
         "def f(pair):\n    (a, b) = pair\n    return a\n",
         "def f(pair):\n    total = 0\n    a, b = pair\n    return total\n",
+        // A target list spread over several lines closes on the `=` line.
+        "def f(pair):\n    total = 0\n    (\n        a,\n        b,\n    ) = pair\n    return total\n",
+        "def f(pair):\n    total = 0\n    [\n        a,\n        b,\n    ] = pair\n    return total\n",
         // A second statement on the line is read too.
         "def f(pair):\n    total = 0; a, b = pair\n    return total\n",
     ] {
