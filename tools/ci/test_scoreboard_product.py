@@ -191,6 +191,26 @@ class ScoreboardProduct(unittest.TestCase):
         self.assertTrue(calls)
         self.assertFalse(any(Path(call[0]).name.startswith("cargo") for call in calls))
 
+    def test_custody_record_is_one_bounded_read(self):
+        with tempfile.TemporaryDirectory() as raw:
+            directory = Path(raw)
+            record = directory / "record.json"
+            record.write_text('{"a": 1}\n')
+            self.assertEqual(LEASE.read_record(record), {"a": 1})
+            record.write_bytes(b"{" + b" " * LEASE.RECORD_LIMIT + b"}")
+            with self.assertRaises(ValueError):
+                LEASE.read_record(record)
+            record.write_text('{"a": 1, "a": 2}\n')
+            with self.assertRaises(ValueError):
+                LEASE.read_record(record)
+            alias = directory / "alias.json"
+            record.write_text('{"a": 1}\n')
+            alias.symlink_to(record)
+            with self.assertRaises(ValueError):
+                LEASE.read_record(alias)
+            with self.assertRaises(ValueError):
+                LEASE.read_record(directory / "absent.json")
+
     def test_absence_has_no_reuse_credit(self):
         self.lease_path.unlink()
         self.assertIsNone(self.selected())

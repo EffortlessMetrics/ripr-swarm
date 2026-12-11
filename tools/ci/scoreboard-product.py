@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import sys
 import uuid
 
@@ -88,9 +89,21 @@ def unique_object(pairs):
     return result
 
 
+RECORD_LIMIT = 65536
+
+
 def read_record(path):
-    CUSTODY.read_json(path)
-    value = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique_object)
+    # One bounded read: the bytes checked are the bytes parsed.
+    try:
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError:
+        require(False, "missing regular custody record")
+    with os.fdopen(descriptor, "rb") as stream:
+        require(stat.S_ISREG(os.fstat(stream.fileno()).st_mode),
+                "missing regular custody record")
+        data = stream.read(RECORD_LIMIT + 1)
+    require(len(data) <= RECORD_LIMIT, "oversized custody record")
+    value = json.loads(data.decode("utf-8"), object_pairs_hook=unique_object)
     require(isinstance(value, dict), "custody record is not an object")
     return value
 
