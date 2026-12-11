@@ -2508,12 +2508,12 @@ struct SeamWindowKill {
     label: &'static str,
     mode: SeamMode,
     format: &'static str,
-    /// Layers removed after the warm run so the killed run republishes them.
+    /// Layers removed after the warm run so the interrupted run republishes them.
     republished: &'static [&'static str],
     /// Make the fingerprint write fail so the kill reaches the layer after it.
     block_fingerprint: bool,
     /// The layer whose publish the kill must land in.
-    killed_layer: &'static str,
+    interrupted_layer: &'static str,
 }
 
 #[cfg(debug_assertions)]
@@ -2527,7 +2527,7 @@ fn seam_layer_publish_window_kill_strands_a_temp_and_later_runs_still_match_cold
             format: SEAM_FORMAT,
             republished: &["repo-corpus-fingerprint"],
             block_fingerprint: false,
-            killed_layer: "repo-corpus-fingerprint",
+            interrupted_layer: "repo-corpus-fingerprint",
         },
         SeamWindowKill {
             label: "seam facts",
@@ -2535,7 +2535,7 @@ fn seam_layer_publish_window_kill_strands_a_temp_and_later_runs_still_match_cold
             format: SEAM_FORMAT,
             republished: &["repo-seam-facts", "repo-compact-classified-seams"],
             block_fingerprint: true,
-            killed_layer: "repo-seam-facts",
+            interrupted_layer: "repo-seam-facts",
         },
         SeamWindowKill {
             label: "compact classified",
@@ -2543,7 +2543,7 @@ fn seam_layer_publish_window_kill_strands_a_temp_and_later_runs_still_match_cold
             format: SEAM_SUMMARY_FORMAT,
             republished: &["repo-compact-classified-seams"],
             block_fingerprint: true,
-            killed_layer: "repo-compact-classified-seams",
+            interrupted_layer: "repo-compact-classified-seams",
         },
         SeamWindowKill {
             label: "sharded seam facts generation",
@@ -2554,7 +2554,7 @@ fn seam_layer_publish_window_kill_strands_a_temp_and_later_runs_still_match_cold
                 "repo-compact-classified-seams-sharded",
             ],
             block_fingerprint: true,
-            killed_layer: "repo-seam-facts-sharded",
+            interrupted_layer: "repo-seam-facts-sharded",
         },
         SeamWindowKill {
             label: "sharded compact classified generation",
@@ -2562,13 +2562,13 @@ fn seam_layer_publish_window_kill_strands_a_temp_and_later_runs_still_match_cold
             format: SEAM_SUMMARY_FORMAT,
             republished: &["repo-compact-classified-seams-sharded"],
             block_fingerprint: true,
-            killed_layer: "repo-compact-classified-seams-sharded",
+            interrupted_layer: "repo-compact-classified-seams-sharded",
         },
     ];
     // No corpus fingerprint is written off Unix, so there is no window to hit.
     for kill in kills
         .into_iter()
-        .filter(|kill| cfg!(unix) || kill.killed_layer != "repo-corpus-fingerprint")
+        .filter(|kill| cfg!(unix) || kill.interrupted_layer != "repo-corpus-fingerprint")
     {
         let SeamWindowKill {
             label,
@@ -2576,7 +2576,7 @@ fn seam_layer_publish_window_kill_strands_a_temp_and_later_runs_still_match_cold
             format,
             republished,
             block_fingerprint,
-            killed_layer,
+            interrupted_layer,
         } = kill;
         let fixture = Fixture::new_seam("window-seam")?;
         let cold = seam_cold_reference(&fixture, mode, format)?;
@@ -2599,7 +2599,7 @@ fn seam_layer_publish_window_kill_strands_a_temp_and_later_runs_still_match_cold
 
         let marker = fixture.base.join("window.marker");
         terminate_tree_in_publish_window(fixture.seam_command(mode, format), &marker)?;
-        let layer_dir = fixture.cache.join(killed_layer);
+        let layer_dir = fixture.cache.join(interrupted_layer);
         let stranded: Vec<PathBuf> = fixture
             .cache_files()
             .into_iter()
@@ -2615,11 +2615,11 @@ fn seam_layer_publish_window_kill_strands_a_temp_and_later_runs_still_match_cold
             .collect();
         assert!(
             !stranded.is_empty(),
-            "{label}: the kill did not land in the {killed_layer} publish window"
+            "{label}: the kill did not land in the {interrupted_layer} publish window"
         );
         assert!(
-            fixture.layer_entries(killed_layer).is_empty(),
-            "{label}: {killed_layer} holds a published entry although its publish was killed"
+            fixture.layer_entries(interrupted_layer).is_empty(),
+            "{label}: {interrupted_layer} holds a published entry although its publish was interrupted"
         );
 
         for path in &blocked {
