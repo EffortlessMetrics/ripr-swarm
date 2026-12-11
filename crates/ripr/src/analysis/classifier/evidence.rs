@@ -711,6 +711,7 @@ impl ClassifiedProbeEvidence {
             &activation,
             gathered.unresolved_boundary.as_deref(),
             OwnerInputs {
+                index: Some(context.index),
                 integer_names_rebound: context.probe.family == ProbeFamily::ReturnValue
                     && context.owner_fn.is_some_and(|owner| {
                         crate::analysis::classify::owner_uses_rebound_integer_name(
@@ -3757,6 +3758,7 @@ fn forwarding_wrapper_invisibility(
         &before,
         &after,
         test_summaries,
+        Some(index),
     )? {
         crate::analysis::test_grip_evidence::InvisibilityReason::SameValueAtEveryAssertedInput => {
             Some(StageEvidence::new(
@@ -3768,6 +3770,13 @@ fn forwarding_wrapper_invisibility(
                 ),
             ))
         }
+        crate::analysis::test_grip_evidence::InvisibilityReason::BoundMultiplierInput {
+            every_input_zero,
+        } => Some(
+            crate::analysis::test_grip_evidence::InvisibilityReason::bound_multiplier_stage(
+                every_input_zero,
+            ),
+        ),
         crate::analysis::test_grip_evidence::InvisibilityReason::RelationalTruthUnchanged => {
             Some(StageEvidence::new(
                 StageState::Weak,

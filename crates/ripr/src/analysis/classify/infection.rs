@@ -695,6 +695,7 @@ pub(in crate::analysis) fn infection_evidence_with_boundary_input(
 /// travel together: both come from the owner's own source.
 #[derive(Clone, Copy, Default)]
 pub(in crate::analysis) struct OwnerInputs<'a> {
+    pub(in crate::analysis) index: Option<&'a crate::analysis::rust_index::RustIndex>,
     pub(in crate::analysis) integer_names_rebound: bool,
     pub(in crate::analysis) owner: Option<&'a FunctionSummary>,
     pub(in crate::analysis) literal_length_boundary:
@@ -968,6 +969,7 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
     assertion_macros_rebound: bool,
 ) -> StageEvidence {
     let OwnerInputs {
+        index,
         integer_names_rebound,
         owner,
         literal_length_boundary,
@@ -1344,6 +1346,7 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                         &probe.expression,
                         related_tests,
                         receiver_discriminants,
+                        index,
                     )
                 })
             {
@@ -1363,6 +1366,9 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                             Confidence::Medium,
                             "Every related test calls the owner with literal inputs at which the changed expression and its baseline evaluate to the same value, so no test input reaches a difference",
                         )
+                    }
+                    crate::analysis::test_grip_evidence::InvisibilityReason::BoundMultiplierInput { every_input_zero } => {
+                        crate::analysis::test_grip_evidence::InvisibilityReason::bound_multiplier_stage(every_input_zero)
                     }
                     crate::analysis::test_grip_evidence::InvisibilityReason::RelationalTruthUnchanged => {
                         StageEvidence::new(
