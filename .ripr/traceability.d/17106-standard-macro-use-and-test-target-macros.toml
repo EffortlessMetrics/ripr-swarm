@@ -10,4 +10,6 @@ code = [
 tests = [
   "crates/ripr/src/analysis/classify/owner_pin/tests.rs::a_standard_crate_glob_does_not_rebind_the_standard_assertion_macros",
   "crates/ripr/src/analysis/classify/owner_pin/tests.rs::an_integration_test_macro_argument_does_not_rebind_library_unit_test_assertions",
+  "crates/ripr/src/analysis/facts/member_crates/tests.rs::test_target_macro_boundaries_refuse_sibling_library_targets",
+  "crates/ripr/tests/rust_macro_crate_scope.rs::test_file_a_sibling_library_mounts_keeps_its_exported_shadow",
 ]
