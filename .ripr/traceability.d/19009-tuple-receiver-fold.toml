@@ -1,0 +1,22 @@
+# A tuple field read on a tuple-struct literal receiver is folded on both
+# versions like a named field on a record literal (#19009).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/invisible_change.rs::a_tuple_receiver_at_which_both_operators_agree_does_not_expose_the_swap",
+  "crates/ripr/tests/invisible_change.rs::a_tuple_receiver_at_which_the_operators_differ_keeps_the_credit",
+  "crates/ripr/tests/invisible_change.rs::a_tuple_receiver_the_assertion_does_not_spell_keeps_its_reading",
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/owner_fold/tests.rs::a_tuple_field_is_read_from_a_tuple_struct_literal_receiver",
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/owner_fold/tests.rs::only_a_tuple_struct_literal_of_the_self_type_is_a_read_receiver",
+]
+fixtures = [
+  "fixtures/invisible_change_tuple_receiver_agreeing_operators",
+  "fixtures/invisible_change_tuple_receiver_separating_input",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/invisible_change_tuple_receiver_agreeing_operators",
+  "fixtures/invisible_change_tuple_receiver_separating_input",
+]
