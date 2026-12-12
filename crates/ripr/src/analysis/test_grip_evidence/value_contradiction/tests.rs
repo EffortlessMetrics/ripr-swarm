@@ -1048,6 +1048,78 @@ fn a_literal_beyond_the_declared_width_refuses_the_fold() {
     );
 }
 
+#[test]
+fn range_tail_literals_obey_the_scrutinee_element_and_return_widths() {
+    for (body, arguments, expected) in [
+        (
+            "fn f(x:i8)->bool { (0..300).contains(&x) }",
+            vec![120],
+            None,
+        ),
+        (
+            "fn f(x:i8,y:i8)->bool { (x..300).contains(&y) }",
+            vec![100, 120],
+            None,
+        ),
+        (
+            "fn f(x:i8)->bool { (-128..=127).contains(&x) }",
+            vec![127],
+            Some(Value::Bool(true)),
+        ),
+        (
+            "fn f(x:i8)->i16 { match x { 128 => 1, _ => 0 } }",
+            vec![-128],
+            None,
+        ),
+        (
+            "fn f(x:i8)->i16 { match x { 0..300 => 1, _ => 0 } }",
+            vec![60],
+            None,
+        ),
+        (
+            "fn f(x:i8)->i16 { match x { -128..=127 => 300, _ => 0 } }",
+            vec![-128],
+            Some(Value::Int(300)),
+        ),
+        (
+            "fn f(x:i16)->i8 { match x { 300 => 128, _ => 0 } }",
+            vec![300],
+            None,
+        ),
+        (
+            "fn f(x:i16)->i8 { match x { 0 => 1, _ => 128 } }",
+            vec![0],
+            None,
+        ),
+        ("fn f()->u8 { (260..8).sum() }", vec![], None),
+        ("fn f()->u8 { (260..6).product() }", vec![], None),
+        ("fn f()->u8 { (4..8).sum() }", vec![], Some(Value::Int(22))),
+        (
+            "fn f(x:u8)->u32 { (x..257).count() as u32 }",
+            vec![254],
+            None,
+        ),
+        ("fn f()->u32 { (0..300u8).count() as u32 }", vec![], None),
+        (
+            "fn f()->u32 { (0..4294967298).count() as u32 }",
+            vec![],
+            None,
+        ),
+        (
+            "fn f()->u8 { (300..302).count() as u8 }",
+            vec![],
+            Some(Value::Int(2)),
+        ),
+        (
+            "fn f(n:u16)->u8 { (300..n).count() as u8 }",
+            vec![302],
+            Some(Value::Int(2)),
+        ),
+    ] {
+        assert_eq!(fold_function_value(body, &arguments), expected, "{body}");
+    }
+}
+
 /// #16772: the typed statement fold's range is the narrowest width the owner
 /// spells anywhere. A legal unsuffixed `i32` literal beyond it still folds,
 /// while an arithmetic result beyond it is refused as before.

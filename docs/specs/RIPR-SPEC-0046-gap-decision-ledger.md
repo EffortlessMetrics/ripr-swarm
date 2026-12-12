@@ -604,6 +604,18 @@ Expected implementation files, once the code slice starts:
 
 ## Metrics
 
+The ledger summary classifies each record into exactly one of five buckets,
+checked in this order: `missing_artifact_total` (scope `artifact_missing`),
+`static_limitation_total` (kind `StaticLimitation`), `no_action_total`
+(repairability `no_action` or a `NoAction*` kind), `repairable_total`
+(repairability `repairable`), then `unknown_total` for every other record
+(kind `Unknown`, repairability `unknown` or `needs_human_design`, or an
+unrecognized value). The five totals therefore sum to `records_total`, in JSON
+and in the Markdown Summary line. The ledger is rebuilt from its records, so a
+saved ledger written before `unknown_total` existed still reads and gains the
+field. Projection, preview and receipt counters are separate metrics that
+overlap these buckets.
+
 The ledger should expose or feed these metrics when implemented:
 
 - `gap_decision_records_total`;
@@ -611,6 +623,7 @@ The ledger should expose or feed these metrics when implemented:
 - `gap_decision_static_limitation_total`;
 - `gap_decision_no_action_total`;
 - `gap_decision_missing_artifact_total`;
+- `gap_decision_unknown_total`;
 - `gap_decision_projection_pr_comment_eligible`;
 - `gap_decision_projection_gate_candidate`;
 - `gap_decision_projection_agent_packet_eligible`;

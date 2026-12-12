@@ -102,7 +102,7 @@ pub(crate) fn unresolved_edge_guidance(finding: &Finding) -> Option<String> {
         .map(|boundary| format!(" ({boundary})"))
         .unwrap_or_default();
     Some(format!(
-        "Tests cannot close this static-analysis limitation: ripr cannot trace {edge}{boundary}. Inspect the named path and existing assertions through the public API; add a test only for an independently confirmed gap. This limitation does not establish a missing test."
+        "Tests through the public API cannot close this static-analysis limitation: ripr cannot trace {edge}{boundary}. Inspect the named path and existing assertions through the public API; add a test only for an independently confirmed gap. This limitation does not establish a missing test."
     ))
 }
 

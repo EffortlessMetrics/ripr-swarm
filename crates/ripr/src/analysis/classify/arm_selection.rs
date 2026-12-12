@@ -149,6 +149,7 @@ pub(in crate::analysis) use witness::{
 };
 
 mod guard_entry;
+mod literal_payload;
 pub(in crate::analysis) use guard_entry::{GuardEntry, GuardEntryEvidence, named_integer_bound};
 
 /// RIPR-SPEC-0229 decision 6: an integer scrutinee computed from its
@@ -338,10 +339,13 @@ enum PatternHead {
     },
     /// A tuple/struct/unit variant. `irrefutable` is true when the payload
     /// (if any) is made only of `_`, `..` and plain bindings, so the
-    /// variant name alone decides selection.
+    /// variant name alone decides selection. `literals` holds a refutable
+    /// tuple payload of literals and bindings (`Some(0)`), or an input's
+    /// all-literal payload, read by `literal_payload` (#17419).
     Variant {
         name: String,
         irrefutable: bool,
+        literals: Option<literal_payload::LiteralPayload>,
     },
     /// `_`: matches every input.
     CatchAll,
@@ -816,7 +820,11 @@ impl ArmSelector {
                 .as_ref()
                 .is_some_and(|variants| variants.contains(&name))
         {
-            PatternHead::Variant { name, irrefutable }
+            PatternHead::Variant {
+                name,
+                irrefutable,
+                literals: None,
+            }
         } else {
             PatternHead::Opaque
         }
@@ -1469,15 +1477,23 @@ fn judge_alternative(alternative: &PatternHead, input: &PatternHead) -> ArmSelec
             }
         }
         (
-            PatternHead::Variant { name, irrefutable },
             PatternHead::Variant {
-                name: input_name, ..
+                name,
+                irrefutable,
+                literals,
+            },
+            PatternHead::Variant {
+                name: input_name,
+                literals: input_literals,
+                ..
             },
         ) => {
             if name != input_name {
                 ArmSelection::SelectsOther
             } else if *irrefutable {
                 ArmSelection::Selects
+            } else if let (Some(pattern), Some(input)) = (literals, input_literals) {
+                literal_payload::judge_literal_payload(pattern, input)
             } else {
                 ArmSelection::Unknown
             }
@@ -1644,14 +1660,25 @@ fn pattern_head(alternative: &str) -> PatternHead {
             qualifier,
             name,
             payload,
-        }) => variant_head(qualifier, name, payload.is_none_or(payload_is_irrefutable)),
+        }) => {
+            let irrefutable = payload.is_none_or(payload_is_irrefutable);
+            let literals = payload
+                .filter(|_| !irrefutable)
+                .and_then(|payload| literal_payload::pattern_literal_payload(alternative, payload));
+            variant_head(qualifier, name, irrefutable, literals)
+        }
         None => PatternHead::Opaque,
     }
 }
 
 /// A CamelCase name is a variant by its case alone; an uncased one waits
 /// for `ArmSelector::resolve_head`. "CamelCase" is `is_variant_name`.
-fn variant_head(qualifier: Option<&str>, name: &str, irrefutable: bool) -> PatternHead {
+fn variant_head(
+    qualifier: Option<&str>,
+    name: &str,
+    irrefutable: bool,
+    literals: Option<literal_payload::LiteralPayload>,
+) -> PatternHead {
     match qualifier {
         Some(qualifier) if !is_variant_name(name) => PatternHead::UncasedVariant {
             qualifier: qualifier.to_string(),
@@ -1661,6 +1688,7 @@ fn variant_head(qualifier: Option<&str>, name: &str, irrefutable: bool) -> Patte
         _ => PatternHead::Variant {
             name: name.to_string(),
             irrefutable,
+            literals,
         },
     }
 }
@@ -2452,8 +2480,15 @@ fn input_head(input: &str) -> PatternHead {
     }
     match variant_parts(input) {
         Some(VariantParts {
-            qualifier, name, ..
-        }) => variant_head(qualifier, name, true),
+            qualifier,
+            name,
+            payload,
+        }) => variant_head(
+            qualifier,
+            name,
+            true,
+            payload.and_then(|payload| literal_payload::input_literal_payload(input, payload)),
+        ),
         None => PatternHead::Opaque,
     }
 }
