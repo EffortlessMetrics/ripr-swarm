@@ -3208,10 +3208,12 @@ fn human_note(output: &CheckOutput) -> String {
 fn analyzer_limitation_agent_and_human_surfaces_name_one_route() {
     let limited = analyzer_limited_no_path("probe:np", 7);
     // The finding's own next step (the semantic owner's text) says tests
-    // cannot close the limitation.
+    // through the public API cannot close the limitation (#17919).
     let step = crate::output::next_step::reconcile_next_step(&limited);
     assert!(
-        step.starts_with("Tests cannot close this static-analysis limitation"),
+        step.starts_with(
+            "Tests through the public API cannot close this static-analysis limitation"
+        ),
         "{step}"
     );
     let output = output(vec![limited.clone()]);
@@ -3225,7 +3227,9 @@ fn analyzer_limitation_agent_and_human_surfaces_name_one_route() {
             .find(|line| line.starts_with("stop="))
             .unwrap_or_default();
         assert!(
-            stop.starts_with("stop=Tests cannot close this static-analysis limitation"),
+            stop.starts_with(
+                "stop=Tests through the public API cannot close this static-analysis limitation"
+            ),
             "{text}"
         );
         assert!(!stop.contains("co-located test"), "{stop}");
