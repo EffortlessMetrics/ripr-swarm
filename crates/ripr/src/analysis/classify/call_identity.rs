@@ -90,13 +90,20 @@ type LocalRivalKey = (String, std::path::PathBuf, String, usize, u64);
 /// owner's id, the test's file, start line and name, and a hash of the body.
 pub(super) type ItemBindingsKey = (String, std::path::PathBuf, usize, String, u64);
 
+mod local_macro_items;
 mod rename_spellings;
+pub(super) use local_macro_items::local_macros_cannot_rebind_path_root;
 
 /// `(bare name, enum name, test file)`.
-type EnumVariantValueKey = (String, String, std::path::PathBuf);
+type EnumVariantValueKey = (String, String, std::path::PathBuf, String);
 
 /// Per-index memos for the call-identity family (#7716 residual).
 ///
+/// Owner span (file, start line, end line) to each body text seen on that
+/// span and whether it uses a rebound integer type name.
+pub(super) type ReboundIntegerUseByOwner =
+    BTreeMap<(PathBuf, usize, usize), Vec<(crate::analysis::rust_index::SourceText, bool)>>;
+
 /// Every producer that classifies probes rebuilds its [`RustIndex`] per
 /// analysis run (the CLI diff pass, an MCP refresh, an LSP analysis), so a
 /// memo held here lives exactly one run and can never outlive the sources it
@@ -116,6 +123,12 @@ pub(crate) struct CallIdentityMemos {
     identities: Mutex<SharedIdentities>,
     pub(super) bound_integer_names_by_file:
         crate::analysis::sync_memo::SyncMemo<BTreeMap<PathBuf, Vec<&'static str>>>,
+    /// #13577: [`super::owner_uses_rebound_integer_name`] per owner, keyed by
+    /// file and line span and checked against the owner's body text. The
+    /// value checks ask once per (seam, related test, assertion), and each
+    /// ask masked and searched the whole owner body.
+    pub(super) rebound_integer_use_by_owner:
+        crate::analysis::sync_memo::SyncMemo<ReboundIntegerUseByOwner>,
     /// Lexical source facts shared by all short-lived owner-pin syntax contexts.
     pub(super) owner_file_scopes: Mutex<SharedOwnerScopes>,
     /// One syntax owner for every inherent-receiver query of the run, so the
@@ -141,6 +154,12 @@ pub(crate) struct CallIdentityMemos {
             crate::analysis::syntax::MacroBindingSite,
         )>,
     >,
+    /// #6900: every binding site in the workspace that may rebind a trusted
+    /// non-returning macro name, for the owner-side return-path gate. Parsed
+    /// once per index; files whose stored candidates rule every name out
+    /// are skipped.
+    pub(super) owner_macro_binding_sites:
+        std::sync::OnceLock<Vec<super::owner_pin::OwnerMacroBindingSite>>,
     /// #9218: the same per owner, built even when the owner has no
     /// same-named rival, for resolving a qualified call's spelled path.
     solo_identities: Mutex<SoloIdentities>,
@@ -169,6 +188,10 @@ pub(crate) struct CallIdentityMemos {
     /// #10625: derive, blanket-impl and macro sources the index cannot list,
     /// read once per index for the sole-method credit.
     hidden_impls: std::sync::OnceLock<super::implicit_call::HiddenImpls>,
+    /// Whole-index assertion binding decisions. The invisible-change reading
+    /// can follow a macro-use module into its indexed file (#17911).
+    pub(super) input_assertion_rebinding:
+        std::sync::OnceLock<super::infection::InputAssertionRebinding>,
     /// #10977: whole-index macro-rebound answers keyed by requested name
     /// set, so the fixed-set production callers share one parser-backed
     /// scan per set instead of rescanning the corpus per probe.
@@ -249,6 +272,11 @@ pub(crate) struct CallIdentityMemos {
     /// #11738: per test file, the text prefilters of the bare-call binding
     /// checks, read once per file source instead of once per (owner, test).
     file_spellings: rename_spellings::FileSpellingsMemo,
+    /// #8664: the use-statement and macro-site scans behind
+    /// `ProbeContext::test_file_imports_foreign_callee_name` for contexts the
+    /// classifier did not attach a run-scoped scan to (the repo-seam arm
+    /// readings). Without it each such question re-parsed the test file.
+    pub(super) file_use_statements: super::FileUseStatements,
 }
 
 impl CallIdentityMemos {
@@ -379,20 +407,22 @@ impl CallIdentityMemos {
         answer
     }
 
-    /// The memoized answer for one `(name, enum, test file)` variant query,
-    /// computed by `compute` on first use (recomputed, not cached, if the
+    /// The memoized answer for one `(name, enum, test file, test)` variant
+    /// query (the answer depends on the test's own module scope), computed by `compute` on first use (recomputed, not cached, if the
     /// lock is poisoned).
     pub(super) fn enum_variant_value(
         &self,
         name: &str,
         enum_name: &str,
         test_file: &std::path::Path,
+        test_key: &str,
         compute: impl FnOnce() -> bool,
     ) -> bool {
         let key = (
             name.to_string(),
             enum_name.to_string(),
             test_file.to_path_buf(),
+            test_key.to_string(),
         );
         if let Ok(cache) = self.enum_variant_values.lock()
             && let Some(found) = cache.get(&key)
@@ -541,6 +571,51 @@ struct PackageCallIdentityShape {
     layout: CrateLayout,
 }
 
+/// What [`scan_call_identity_shapes`] reads from one indexed file.
+struct CallIdentityFileReading {
+    package: Option<String>,
+    includes_source: bool,
+    mounts_outside_directory: bool,
+    /// A `#[path]` remap that may move a module: `Some(true)` when it only
+    /// rearranges an integration-test crate.
+    remap: Option<bool>,
+    root: Option<(CrateRootSource, std::sync::Arc<str>)>,
+}
+
+enum CrateRootSource {
+    Lib,
+    Main,
+}
+
+fn read_call_identity_file(
+    index: &RustIndex,
+    path: &Path,
+    facts: crate::analysis::facts::FileFactsView<'_>,
+) -> CallIdentityFileReading {
+    let source = &facts.data().source;
+    let remap = (has_path_attribute(source)
+        && !path_attributes_only_select_cfg_alternatives(source))
+    // A `tests/` file whose remaps stay in its own directory can only
+    // rearrange that integration-test crate (#12771).
+    .then(|| under_tests_dir(path) && path_attributes_stay_in_test_dir(source));
+    let root = if under_tests_dir(path) {
+        None
+    } else {
+        match src_body(&super::related_tests::normalize_path(path)) {
+            Some("lib.rs") => Some((CrateRootSource::Lib, std::sync::Arc::clone(source))),
+            Some("main.rs") => Some((CrateRootSource::Main, std::sync::Arc::clone(source))),
+            _ => None,
+        }
+    };
+    CallIdentityFileReading {
+        package: package_key_in(index, path),
+        includes_source: source_includes_a_file(source),
+        mounts_outside_directory: has_path_attribute(source) && !path_literals_stay_below(source),
+        remap,
+        root,
+    }
+}
+
 /// One workspace pass over `index.files()`, grouping the `#[path]` remap
 /// flag and the crate-root sources by package key. Mirrors the per-package
 /// scans it replaces exactly: `has_path_attribute` over every file of the
@@ -557,24 +632,26 @@ fn scan_call_identity_shapes(
     let mut mounts: BTreeSet<Option<String>> = BTreeSet::new();
     let mut libs: BTreeMap<Option<String>, Vec<std::sync::Arc<str>>> = BTreeMap::new();
     let mut mains: BTreeMap<Option<String>, Vec<std::sync::Arc<str>>> = BTreeMap::new();
-    for (path, facts) in index.files().iter() {
-        let package = package_key_in(index, path);
+    // #18222: each file's reading is independent and some parse the file,
+    // so they fan out where that is safe; the fold below stays in index order.
+    let read_file = |(path, facts): (&PathBuf, _)| read_call_identity_file(index, path, facts);
+    let files: Vec<_> = index.files().iter().collect();
+    let read: Vec<CallIdentityFileReading> = if super::owner_pin::nested_parallelism_allowed() {
+        use rayon::prelude::*;
+        files.into_par_iter().map(read_file).collect()
+    } else {
+        files.into_iter().map(read_file).collect()
+    };
+    for file in read {
+        let package = file.package;
         remaps.entry(package.clone()).or_insert((false, false));
-        if source_includes_a_file(&facts.data().source) {
+        if file.includes_source {
             includes.insert(package.clone());
         }
-        if has_path_attribute(&facts.data().source)
-            && !path_literals_stay_below(&facts.data().source)
-        {
+        if file.mounts_outside_directory {
             mounts.insert(package.clone());
         }
-        if has_path_attribute(&facts.data().source)
-            && !path_attributes_only_select_cfg_alternatives(&facts.data().source)
-        {
-            // A `tests/` file whose remaps stay in its own directory can only
-            // rearrange that integration-test crate (#12771).
-            let in_tests =
-                under_tests_dir(path) && path_attributes_stay_in_test_dir(&facts.data().source);
+        if let Some(in_tests) = file.remap {
             let flags = remaps.entry(package.clone()).or_insert((false, false));
             if in_tests {
                 flags.1 = true;
@@ -582,19 +659,10 @@ fn scan_call_identity_shapes(
                 flags.0 = true;
             }
         }
-        if under_tests_dir(path) {
-            continue;
-        }
-        match src_body(&super::related_tests::normalize_path(path)) {
-            Some("lib.rs") => libs
-                .entry(package)
-                .or_default()
-                .push(std::sync::Arc::clone(&facts.data().source)),
-            Some("main.rs") => mains
-                .entry(package)
-                .or_default()
-                .push(std::sync::Arc::clone(&facts.data().source)),
-            _ => {}
+        match file.root {
+            Some((CrateRootSource::Lib, source)) => libs.entry(package).or_default().push(source),
+            Some((CrateRootSource::Main, source)) => mains.entry(package).or_default().push(source),
+            None => {}
         }
     }
     // Every file's package key is inserted into `remaps` above, so it
@@ -3951,14 +4019,28 @@ fn names_other_crate(
         {
             return false;
         }
-        let imports: Vec<&UseBinding> = scope.imports_of(name).collect();
-        if !imports.is_empty() {
+        let mut imports = scope
+            .imports
+            .iter()
+            .filter(|import| import.bound == name)
+            .peekable();
+        if imports.peek().is_some() {
+            // A `cfg`-gated import may be compiled out and leave the name to
+            // an enclosing scope, so it settles nothing.
             return follow_use
-                && imports.iter().all(|import| match import {
-                    UseBinding::Path(path) => path.first().is_some_and(|first| {
+                && imports.all(|import| match (&import.absolute_path, &import.binding) {
+                    _ if import.conditional => false,
+                    // `use ::pricing::discount;` starts in the extern
+                    // prelude, which no scope here rebinds.
+                    (Some(path), _) => {
+                        path.len() > 1
+                            && path.last().is_some_and(|last| last == name)
+                            && extern_path_names_other_crate(&path[0], scopes, dependencies)
+                    }
+                    (None, UseBinding::Path(path)) => path.first().is_some_and(|first| {
                         path.len() > 1 && names_other_crate(first, scopes, dependencies, false)
                     }),
-                    UseBinding::Renamed(_) | UseBinding::Opaque => false,
+                    (None, UseBinding::Renamed(_) | UseBinding::Opaque) => false,
                 });
         }
         // `use super::*;` brings in what the enclosing module binds, which
@@ -3974,16 +4056,76 @@ fn names_other_crate(
             return false;
         }
     }
+    crate_holds_no_indexed_function(name, dependencies)
+}
+
+/// Whether the crate the extern prelude names `name` holds no indexed
+/// function: `std`, `core` or `alloc` while the manifest binds no crate of
+/// that name, or a registry or git dependency nothing redirects (#16078).
+fn crate_holds_no_indexed_function(
+    name: &str,
+    dependencies: &crate::analysis::facts::member_crates::ForeignDependencies,
+) -> bool {
     (matches!(name, "std" | "core" | "alloc") && !dependencies.declared.contains(name))
         || dependencies.foreign.contains(name)
 }
 
+/// Whether `name`, the first segment after a leading `::`
+/// (`::pricing::discount(..)`, `use ::pricing::discount;`), is a crate that
+/// holds no indexed function (#16078). From edition 2018 such a path starts
+/// in the extern prelude, which no local item, module, `use` or binding
+/// enters, so a module of the test file named like the dependency does not
+/// redirect it. An `extern crate .. as name;` can add `name` to that prelude,
+/// so any import of `name` in scope fails open, as does edition 2015, where
+/// `::` starts at the crate root.
+fn extern_path_names_other_crate(
+    name: &str,
+    scopes: &NameScopes,
+    dependencies: &crate::analysis::facts::member_crates::ForeignDependencies,
+) -> bool {
+    dependencies.extern_prelude_paths
+        && !scopes
+            .scopes
+            .iter()
+            .any(|scope| scope.imports_of(name).next().is_some())
+        && crate_holds_no_indexed_function(name, dependencies)
+}
+
+/// The first segment of an extern-prelude path (`::pricing::discount`) that
+/// ends `head`, the text before a call's name: `pricing`. A head that does
+/// not end in such a path answers `None`, and so does a qualified-type head
+/// (`<T as ::pricing::Price>::`) or a raw identifier segment.
+fn extern_path_first_segment(head: &str) -> Option<&str> {
+    let mut rest = head.trim_end();
+    let mut first = None;
+    while let Some(before) = rest.strip_suffix("::") {
+        let before = before.trim_end();
+        let word = head_word(before);
+        if word.is_empty() {
+            let opens_path = before
+                .chars()
+                .next_back()
+                .is_none_or(|c| !matches!(c, '>' | '#' | ':'));
+            return first.filter(|_| opens_path);
+        }
+        let ahead = &before[..before.len() - word.len()];
+        if ahead.ends_with('#') {
+            return None;
+        }
+        first = Some(word);
+        rest = ahead.trim_end();
+    }
+    None
+}
+
 /// The first path segment of the `use` item that holds offset `at` of
 /// `masked` (a body with comments and strings blanked), when `at` sits in
-/// one: `pricing` for either name in `use pricing::{discount, tax};`. A
-/// `use` that opens with `::` or a brace group has no single first segment
-/// and answers `None`, as does an offset outside any `use` item.
-fn use_item_first_segment(masked: &str, at: usize) -> Option<&str> {
+/// one: `pricing` for either name in `use pricing::{discount, tax};`, and
+/// whether a leading `::` puts it in the extern prelude
+/// (`use ::pricing::discount;`). A `use` that opens with a brace group has
+/// no single first segment and answers `None`, as does an offset outside any
+/// `use` item.
+fn use_item_first_segment(masked: &str, at: usize) -> Option<(&str, bool)> {
     let before = &masked[..at];
     let keyword = before
         .rmatch_indices("use")
@@ -4017,10 +4159,14 @@ fn use_item_first_segment(masked: &str, at: usize) -> Option<&str> {
     if !opens_statement || !path_text_only {
         return None;
     }
+    let (path, extern_prelude) = match path.strip_prefix("::") {
+        Some(rest) => (rest.trim_start(), true),
+        None => (path, false),
+    };
     let end = path
         .find(|c: char| !(c.is_alphanumeric() || c == '_'))
         .unwrap_or(path.len());
-    (end > 0 && path[end..].trim_start().starts_with("::")).then(|| &path[..end])
+    (end > 0 && path[end..].trim_start().starts_with("::")).then(|| (&path[..end], extern_prelude))
 }
 
 /// #16078: whether every call site of the free owner's name in `test` names
@@ -4081,16 +4227,21 @@ pub(super) fn test_calls_only_name_other_crates(
             && !ident_char_at(&masked, at + owner.name.len())
             && !quoted.iter().any(|range| range.contains(&at))
             && !read.iter().any(|(_, site)| *site == at)
-            && !use_item_first_segment(&masked, at)
-                .is_some_and(|first| names_other_crate(first, &scopes, &dependencies, false))
+            && !use_item_first_segment(&masked, at).is_some_and(|(first, extern_prelude)| {
+                if extern_prelude {
+                    extern_path_names_other_crate(first, &scopes, &dependencies)
+                } else {
+                    names_other_crate(first, &scopes, &dependencies, false)
+                }
+            })
     });
     if unread_mention {
         return false;
     }
-    let sites: Vec<Option<Vec<String>>> =
-        read.into_iter().map(|(qualifier, _)| qualifier).collect();
-    sites.iter().all(|site| match site.as_deref() {
-        None => false,
+    read.iter().all(|(site, at)| match site.as_deref() {
+        // An unread qualifier; a leading `::` path still names its crate.
+        None => extern_path_first_segment(&masked[..*at])
+            .is_some_and(|first| extern_path_names_other_crate(first, &scopes, &dependencies)),
         Some([]) => {
             // A bare call is what a `use` of the name binds; with no such
             // import the call keeps the name-only reading.
@@ -4910,11 +5061,11 @@ fn names_a_type(qualifier: &[String]) -> bool {
 
 /// One `use` leaf: its full path (the last segment is a name or `*`) and
 /// the name it is renamed to, if any, and whether its path is external.
-type UseLeaf = (Vec<String>, Option<String>, bool);
+pub(super) type UseLeaf = (Vec<String>, Option<String>, bool);
 
 /// Walk parsed groups, inheriting the path and external marker only into
 /// their own descendants. Sibling leaves cannot change each other's origin.
-fn expand_use_tree(
+pub(super) fn expand_use_tree(
     tree: &ra_ap_syntax::ast::UseTree,
     prefix: &[String],
     external: bool,

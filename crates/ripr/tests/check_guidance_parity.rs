@@ -891,3 +891,326 @@ mod tests {
     }
     Ok(())
 }
+
+/// #6589: compare the actual check producer and the guidance that gate check
+/// consumes. The same Rust commit is used in both single- and mixed-language ranges.
+#[test]
+fn gate_check_guidance_keeps_unsupported_scope_without_adding_comments() -> Result<(), String> {
+    let fixture = build_repo_from_source(
+        "excluded-language",
+        "pub fn eligible(x: i32) -> bool { x > 1 }\n",
+        "x > 1",
+        "x >= 1",
+    )?;
+    let root = &fixture.0;
+    let capture = |base: &str, expect_go: bool| -> Result<Value, String> {
+        let check = run_ripr(
+            root,
+            &["check", "--base", base, "--committed", "--format", "json"],
+        )?;
+        if !check.status.success() {
+            return Err(diagnose("check", &check));
+        }
+        let check: Value = serde_json::from_slice(&check.stdout).map_err(|err| err.to_string())?;
+        let gate = run_ripr(
+            root,
+            &[
+                "gate",
+                "check",
+                "--base",
+                base,
+                "--head",
+                "HEAD",
+                "--mode",
+                "acknowledgeable",
+            ],
+        )?;
+        if !gate.status.success() {
+            return Err(diagnose("gate check", &gate));
+        }
+        let guidance = read_json(&root.join(COMMENTS_JSON))?;
+        let markdown = std::fs::read_to_string(root.join(COMMENTS_JSON).with_extension("md"))
+            .map_err(|err| err.to_string())?;
+        let rows = check["language_completeness"]["languages"]
+            .as_array()
+            .ok_or("missing check language rows")?;
+        let go = rows.iter().find(|row| row["language"] == "go");
+        let excluded = guidance["analysis_scope"].get("excluded_languages");
+        if expect_go {
+            let row = go.ok_or("fixture did not reach the unsupported Go producer")?;
+            assert_eq!(row["status"], "unsupported");
+            assert_eq!(row["findings"], 0);
+            assert_eq!(
+                row["limitations"],
+                serde_json::json!(["1 changed file(s) in a language with no ripr adapter"])
+            );
+            assert_eq!(excluded, Some(&serde_json::json!([row])));
+        } else {
+            assert!(go.is_none());
+            assert!(excluded.is_none());
+        }
+        assert_eq!(
+            markdown.contains("excluded language: go (unsupported)"),
+            expect_go
+        );
+        Ok(guidance)
+    };
+
+    let rust = capture("HEAD^", false)?;
+    assert_eq!(rust["summary"]["comments"], 2);
+    std::fs::write(
+        root.join("check.go"),
+        "package edge\nfunc eligible(x int) bool { return x >= 1 }\n",
+    )
+    .map_err(|err| err.to_string())?;
+    fixture_git_ok(root, &["add", "check.go"])?;
+    commit(root, "add Go source")?;
+
+    let go = capture("HEAD^", true)?;
+    for lane in ["comments", "summary_only", "suppressed"] {
+        assert_eq!(go[lane], serde_json::json!([]), "{lane}");
+    }
+    let mixed = capture("HEAD~2", true)?;
+    for lane in ["summary", "comments", "summary_only", "suppressed"] {
+        assert_eq!(mixed[lane], rust[lane], "{lane}");
+    }
+
+    let empty = capture("HEAD", false)?;
+    assert_eq!(
+        empty["analysis_scope"]["changed_files"],
+        serde_json::json!([])
+    );
+    assert_eq!(empty["summary"], go["summary"]);
+    Ok(())
+}
+
+/// #17623: a changed file in a language ripr does not analyze is a scope
+/// disclosure, not a failure. The recovery names another check
+/// (`verify_separately`) on the JSON and human surfaces instead of telling
+/// the user to "inspect the failure" when nothing failed.
+#[test]
+fn unsupported_language_recovery_names_another_check_not_a_failure() -> Result<(), String> {
+    let fixture = build_repo_from_source(
+        "unsupported-language-recovery",
+        "pub fn eligible(x: i32) -> bool { x > 1 }\n",
+        "x > 1",
+        "x >= 1",
+    )?;
+    let root = &fixture.0;
+    std::fs::write(
+        root.join("check.go"),
+        "package edge\nfunc eligible(x int) bool { return x >= 1 }\n",
+    )
+    .map_err(|err| err.to_string())?;
+    fixture_git_ok(root, &["add", "check.go"])?;
+    commit(root, "add Go source")?;
+
+    let json = check_output(root, "json")?;
+    let report: Value =
+        serde_json::from_str(&json).map_err(|error| format!("parse check json: {error}"))?;
+    let limitations = report["analysis_outcome"]["outcome"]["limitations"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let go = limitations
+        .iter()
+        .find(|limitation| {
+            limitation["bounded_detail"]
+                .as_str()
+                .is_some_and(|detail| detail.contains("check.go"))
+        })
+        .ok_or_else(|| format!("no limitation names check.go: {limitations:#?}"))?;
+    assert_eq!(go["kind"], "language_scope_unsupported", "{go:#}");
+    assert_eq!(go["recovery"]["kind"], "verify_separately", "{go:#}");
+
+    let human = check_output(root, "human")?;
+    let line = human
+        .lines()
+        .find(|line| line.contains("Limitation:") && line.contains("check.go"))
+        .ok_or_else(|| format!("human output has no limitation line for check.go:\n{human}"))?;
+    assert!(
+        line.contains("recovery: check these changes another way"),
+        "{line}"
+    );
+    assert!(!human.contains("inspect the failure"), "{human}");
+    Ok(())
+}
+
+/// #17623: a changed Rust file no Cargo target compiles is out of reach
+/// until the source changes; nothing failed. The recovery names the edit
+/// (`edit_source`) rather than "inspect the failure".
+#[test]
+fn uncompiled_module_recovery_names_the_edit_not_a_failure() -> Result<(), String> {
+    let fixture = build_repo_from_source(
+        "uncompiled-module-recovery",
+        "pub fn eligible(x: i32) -> bool { x > 1 }\n",
+        "x > 1",
+        "x >= 1",
+    )?;
+    let root = &fixture.0;
+    std::fs::write(
+        root.join("src/orphan.rs"),
+        "pub fn orphan(x: i32) -> bool { x >= 1 }\n",
+    )
+    .map_err(|err| err.to_string())?;
+    fixture_git_ok(root, &["add", "src/orphan.rs"])?;
+    commit(root, "add a module no target declares")?;
+
+    let json = check_output(root, "json")?;
+    let report: Value =
+        serde_json::from_str(&json).map_err(|error| format!("parse check json: {error}"))?;
+    let limitations = report["analysis_outcome"]["outcome"]["limitations"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let orphan = limitations
+        .iter()
+        .find(|limitation| limitation["path"].as_str() == Some("src/orphan.rs"))
+        .ok_or_else(|| format!("no limitation names src/orphan.rs: {limitations:#?}"))?;
+    assert_eq!(orphan["kind"], "language_scope_unsupported", "{orphan:#}");
+    assert_eq!(orphan["recovery"]["kind"], "edit_source", "{orphan:#}");
+
+    let human = check_output(root, "human")?;
+    let line = human
+        .lines()
+        .find(|line| line.contains("Limitation:") && line.contains("src/orphan.rs"))
+        .ok_or_else(|| {
+            format!("human output has no limitation line for src/orphan.rs:\n{human}")
+        })?;
+    assert!(
+        line.contains("recovery: edit the file or diff as described"),
+        "{line}"
+    );
+    assert!(!human.contains("inspect the failure"), "{human}");
+    Ok(())
+}
+
+/// Run the ordinary gate → baseline delta → RIPR Zero route against an
+/// empty reviewed baseline and return the Zero report.
+fn ripr_zero_after_gate(root: &Path, base: &str) -> Result<Value, String> {
+    const BASELINE: &str = "target/ripr/zero-fixture/baseline.json";
+    const DECISION: &str = "target/ripr/zero-fixture/decision.json";
+    const GUIDANCE: &str = "target/ripr/zero-fixture/guidance.json";
+    const DELTA: &str = "target/ripr/zero-fixture/delta.json";
+    const ZERO: &str = "target/ripr/zero-fixture/zero.json";
+    std::fs::create_dir_all(root.join("target/ripr/zero-fixture")).map_err(|e| e.to_string())?;
+    std::fs::write(
+        root.join(BASELINE),
+        r#"{"schema_version":"0.1","tool":"ripr","kind":"gate_baseline","reviewed":true,"entries":[]}"#,
+    )
+    .map_err(|e| e.to_string())?;
+    let steps: [(&str, Vec<&str>); 3] = [
+        (
+            "gate check",
+            vec![
+                "gate",
+                "check",
+                "--base",
+                base,
+                "--head",
+                "HEAD",
+                "--mode",
+                "acknowledgeable",
+                "--guidance-out",
+                GUIDANCE,
+                "--out",
+                DECISION,
+            ],
+        ),
+        (
+            "baseline diff",
+            vec![
+                "baseline",
+                "diff",
+                "--baseline",
+                BASELINE,
+                "--current",
+                DECISION,
+                "--out",
+                DELTA,
+            ],
+        ),
+        (
+            "zero status",
+            vec![
+                "zero",
+                "status",
+                "--baseline",
+                BASELINE,
+                "--delta",
+                DELTA,
+                "--gate",
+                DECISION,
+                "--pr-guidance",
+                GUIDANCE,
+                "--out",
+                ZERO,
+            ],
+        ),
+    ];
+    for (label, args) in steps {
+        let output = run_ripr(root, &args)?;
+        if !output.status.success() {
+            return Err(diagnose(label, &output));
+        }
+    }
+    read_json(&root.join(ZERO))
+}
+
+#[test]
+fn ripr_zero_never_certifies_changed_source_excluded_from_analysis() -> Result<(), String> {
+    let fixture = build_repo_from_source(
+        "zero-excluded-language",
+        "pub fn eligible(x: i32) -> bool { x > 1 }\n",
+        "x > 1",
+        "x >= 1",
+    )?;
+    let root = &fixture.0;
+    let excluded_warning = |zero: &Value| {
+        zero["warnings"].as_array().is_some_and(|warnings| {
+            warnings.iter().any(|warning| {
+                warning
+                    .as_str()
+                    .is_some_and(|text| text.contains("excluded from analysis (go)"))
+            })
+        })
+    };
+
+    // Rust only: visible debt, complete scope.
+    let rust = ripr_zero_after_gate(root, "HEAD^")?;
+    assert_eq!(rust["ripr_zero"]["state"], "not_yet", "{rust:#}");
+    assert_eq!(rust["status"], "advisory", "{rust:#}");
+    assert!(!excluded_warning(&rust), "{rust:#}");
+
+    std::fs::write(
+        root.join("check.go"),
+        "package edge\nfunc eligible(x int) bool { return x >= 1 }\n",
+    )
+    .map_err(|err| err.to_string())?;
+    fixture_git_ok(root, &["add", "check.go"])?;
+    commit(root, "add Go source")?;
+
+    // Go only: nothing analyzed, so zero findings is not a zero claim.
+    let go = ripr_zero_after_gate(root, "HEAD^")?;
+    assert_eq!(go["ripr_zero"]["state"], "unknown", "{go:#}");
+    assert_eq!(go["ripr_zero"]["visible_unresolved"], 0, "{go:#}");
+    assert_eq!(go["status"], "incomplete", "{go:#}");
+    assert!(excluded_warning(&go), "{go:#}");
+
+    // Rust + Go: the Rust debt signal survives; the Go exclusion is disclosed.
+    let mixed = ripr_zero_after_gate(root, "HEAD~2")?;
+    assert_eq!(mixed["ripr_zero"]["state"], "not_yet", "{mixed:#}");
+    assert_eq!(
+        mixed["ripr_zero"]["visible_unresolved"], rust["ripr_zero"]["visible_unresolved"],
+        "{mixed:#}"
+    );
+    assert_eq!(mixed["status"], "incomplete", "{mixed:#}");
+    assert!(excluded_warning(&mixed), "{mixed:#}");
+
+    // No changed source: the clean control still certifies.
+    let empty = ripr_zero_after_gate(root, "HEAD")?;
+    assert_eq!(empty["ripr_zero"]["state"], "achieved", "{empty:#}");
+    assert_eq!(empty["status"], "advisory", "{empty:#}");
+    assert!(!excluded_warning(&empty), "{empty:#}");
+    Ok(())
+}

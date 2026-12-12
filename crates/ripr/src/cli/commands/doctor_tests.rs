@@ -1,5 +1,8 @@
 use super::super::tests::{args, unique_command_test_dir};
 use super::*;
+use crate::process_owner::program_path::{
+    is_cwd_path_entry, path_command_candidates, path_command_in,
+};
 
 #[test]
 fn rust_scope_skip_reason_matches_only_non_rust_scope_reasons() {
@@ -136,9 +139,85 @@ fn pytest_probe_follows_the_verify_route_interpreter() -> std::io::Result<()> {
     assert_eq!(status, output::doctor::DoctorStatus::Pass);
     assert_eq!(evidence, "pytest 9.1.1 (PATH `python -m pytest`)");
     assert_eq!(*calls.borrow(), ["python -m pytest"]);
+    // #17729: a PATH with no `python` at all names the missing command and
+    // the routes that work, not a `python -m pip` install that cannot run.
+    let mut never_launched = |tool: &str| {
+        (
+            output::doctor::DoctorStatus::Fail,
+            format!("{tool} not available"),
+        )
+    };
+    let (status, evidence) = python_pytest_runtime_probe(&none, &mut never_launched);
+    assert_eq!(status, output::doctor::DoctorStatus::Fail);
+    assert!(
+        evidence.starts_with("no `python` command on PATH, which the printed verify command runs")
+            && evidence.contains("`python3 -m venv .venv`")
+            && evidence.contains("with `python3` in place of `python`"),
+        "{evidence}"
+    );
+    // A `python` that launched but cannot import pytest keeps its evidence.
+    let mut import_failed = |_: &str| {
+        (
+            output::doctor::DoctorStatus::Fail,
+            "python -m pytest --version failed (exit status: 1): Traceback".to_string(),
+        )
+    };
+    let (_, evidence) = python_pytest_runtime_probe(&none, &mut import_failed);
+    assert!(
+        evidence.starts_with("python -m pytest --version failed"),
+        "{evidence}"
+    );
     let _ = std::fs::remove_dir_all(with);
     let _ = std::fs::remove_dir_all(without);
     let _ = std::fs::remove_dir_all(none);
+    Ok(())
+}
+
+// #17729: with no `python` on PATH the line carries its own routes once and
+// drops the generic `python -m pip install pytest` hint, at the same
+// advisory severity.
+#[cfg(all(not(windows), feature = "lang-python"))]
+#[test]
+fn missing_path_python_gives_one_route_message_with_unchanged_severity() -> Result<(), String> {
+    let root = unique_command_test_dir("pytest-no-path-python");
+    std::fs::create_dir_all(&root).map_err(|e| format!("mkdir: {e}"))?;
+    std::fs::write(root.join("pyproject.toml"), "[tool.pytest.ini_options]\n")
+        .map_err(|e| format!("write: {e}"))?;
+    let mut report = output::doctor::DoctorReport::new(&root.display().to_string());
+    let ok = add_language_runtime_probes(
+        &root,
+        &[LanguageId::Python],
+        &[LanguageId::Rust],
+        &mut report,
+        false,
+        |tool| {
+            if tool == PYTHON_PYTEST_PROBE {
+                (
+                    output::doctor::DoctorStatus::Fail,
+                    format!("{tool} not available"),
+                )
+            } else {
+                (output::doctor::DoctorStatus::Pass, "ok".to_string())
+            }
+        },
+    );
+    assert!(ok);
+    let probe = report
+        .runtime_probes
+        .iter()
+        .find(|p| p.tool == "pytest")
+        .ok_or_else(|| "missing pytest probe".to_string())?;
+    assert_eq!(probe.status, output::doctor::DoctorStatus::Fail);
+    assert!(!probe.required);
+    assert!(probe.hint.is_empty(), "{}", probe.hint);
+    let line = language_runtime_probe_display_line(probe);
+    assert!(
+        line.starts_with("- python verify-route runtime: no `python` command on PATH"),
+        "{line}"
+    );
+    assert!(!line.contains("python -m pip install pytest)"), "{line}");
+    assert!(!line.contains("optional;"), "{line}");
+    let _ = std::fs::remove_dir_all(&root);
     Ok(())
 }
 
@@ -418,6 +497,44 @@ fn final_line_names_a_segment_when_it_is_the_slowest_measured() {
         "{lines:?}"
     );
     assert_fits_one_screen(&lines);
+}
+
+#[test]
+fn failing_final_line_puts_the_timing_beside_failed_not_after_fix() {
+    // #17835: the timing suffix used to follow the whole sentence, which
+    // read "names the check and its fix in 4.9s". Injected durations only.
+    let mut report = passing_report();
+    report.add_check(
+        "cargo_toml",
+        output::doctor::DoctorStatus::Fail,
+        Some("no Cargo.toml found at .; run `cargo init`".to_string()),
+    );
+    report.elapsed_ms = Some(4_900);
+    report.mark_check_elapsed("tool_cargo", std::time::Duration::from_millis(3_100));
+    let environment = empty_environment();
+    let lines = render_screen(&report, &environment, false, false);
+    assert_eq!(
+        lines.last().map(String::as_str),
+        Some(
+            "! doctor checks failed in 4.9s (slowest: tool_cargo 3.1s); each problem above is on a `!` line with its fix"
+        ),
+        "{lines:?}"
+    );
+    // An un-timed failing report renders the same sentence with no timing.
+    report.elapsed_ms = None;
+    let lines = render_screen(&report, &environment, false, false);
+    assert_eq!(
+        lines.last().map(String::as_str),
+        Some("! doctor checks failed; each problem above is on a `!` line with its fix"),
+        "{lines:?}"
+    );
+    // The sentence names the problems in words, so it still reads when a
+    // screen reader does not speak the `!` mark.
+    let spoken = lines.last().map(|line| line.replace(['!', '`'], ""));
+    assert_eq!(
+        spoken.as_deref().map(str::trim),
+        Some("doctor checks failed; each problem above is on a  line with its fix"),
+    );
 }
 
 #[test]
@@ -816,9 +933,17 @@ fn compact_discloses_ignored_perl_executable() {
     let compact = render_screen(&report, &environment, false, true);
     assert_fits_one_screen(&compact);
     let text = compact.join("\n");
+    let disclosure = "- ignoring [perl].executable `sh` from ripr.toml (not run)";
+    let recovery = "  set RIPR_ALLOW_REPO_PERL_EXECUTABLE=1 to trust it";
     assert!(
-        text.contains("ignoring [perl].executable `sh` from ripr.toml (not run)"),
-        "compact doctor must keep the opt-in refusal visible:\n{text}"
+        compact
+            .windows(2)
+            .any(|window| window[0] == disclosure && window[1] == recovery),
+        "the recovery route must belong to the configured-executable refusal:\n{text}"
+    );
+    assert!(
+        disclosure.len() <= 80 && recovery.len() <= 80,
+        "the shortest configured-executable refusal must not wrap on an 80-column terminal:\n{disclosure}\n{recovery}"
     );
     assert!(
         !text.contains("- Perl preview:"),
@@ -2873,7 +2998,7 @@ fn mcp_config_verdict_accepts_what_init_writes_and_names_each_problem() -> Resul
     )?;
     assert!(
         ok.as_ref()
-            .is_some_and(|(ok, text)| *ok && text.contains("runs `ripr mcp --stdio`")),
+            .is_some_and(|(ok, text)| *ok && text.contains("specifies `ripr mcp --stdio`")),
         "{ok:?}"
     );
 
@@ -3042,7 +3167,7 @@ fn language_runtime_probes_follow_detected_languages() -> Result<(), String> {
         .iter()
         .map(|(_, tool, _)| *tool)
         .collect();
-    assert_eq!(tools, vec!["node", "bun"]);
+    assert_eq!(tools, vec!["node", "node_modules", "bun"]);
     std::fs::remove_dir_all(&root).map_err(|err| format!("remove root: {err}"))?;
 
     // #2183 review: a bare pyproject.toml is PEP 517 packaging, not
@@ -3084,7 +3209,11 @@ fn language_runtime_probes_follow_detected_languages() -> Result<(), String> {
             .iter()
             .map(|(_, candidate, _)| *candidate)
             .collect();
-        assert_eq!(tools, vec!["node", tool], "lockfile {lockfile}");
+        assert_eq!(
+            tools,
+            vec!["node", "node_modules", tool],
+            "lockfile {lockfile}"
+        );
         std::fs::remove_dir_all(&root).map_err(|err| format!("remove root: {err}"))?;
     }
     Ok(())
@@ -4530,6 +4659,11 @@ fn doctor_reports_a_missing_root_value_when_a_known_flag_follows() {
     }
 }
 
+/// Doctor on the default root reads this repository's own `ripr.toml`, which
+/// enables TypeScript and Python. A `--no-default-features` build refuses that
+/// config as its own (only an inherited config degrades), so the pass these
+/// tests assert needs both adapters compiled.
+#[cfg(all(feature = "lang-typescript", feature = "lang-python"))]
 #[test]
 fn doctor_accepts_default_root() {
     assert_eq!(doctor(&args(&[])), Ok(()));
@@ -4837,6 +4971,7 @@ fn doctor_json_flag_accepts_explicit_root() -> Result<(), String> {
 /// accepts flags: alongside `--json` it opts into the volatile timing
 /// fields, and alone it leaves the human output (which already prints
 /// its run-time summary) unchanged.
+#[cfg(all(feature = "lang-typescript", feature = "lang-python"))]
 #[test]
 fn doctor_timings_flag_is_accepted_with_and_without_json() -> Result<(), String> {
     doctor(&args(&["--json", "--timings", "--root", "."]))
@@ -5350,10 +5485,28 @@ fn mcp_config_problem_classifies_each_refusal_with_its_repair() {
         ),
         Ok(())
     );
+    assert_eq!(
+        mcp_config_problem(
+            r#"{"mcpServers":{"ripr":{"type":"stdio","command":"ripr","args":["mcp","--stdio"]}}}"#
+        ),
+        Ok(())
+    );
     let problem = |text: &str| mcp_config_problem(text).err();
     let fix_file = "fix or remove the file, then run `ripr init --mcp`";
     let init = "run `ripr init --mcp`";
     let force = "run `ripr init --mcp --force` to replace the customized entry";
+    for entry in [
+        r#"{"mcpServers":{"ripr":{"type":"http","command":"ripr","args":["mcp","--stdio"]}}}"#,
+        r#"{"mcpServers":{"ripr":{"url":"https://example.invalid","command":"ripr","args":["mcp","--stdio"]}}}"#,
+    ] {
+        assert_eq!(
+            problem(entry),
+            Some((
+                "`ripr` server entry specifies a URL or a transport other than stdio".to_string(),
+                force
+            ))
+        );
+    }
     assert_eq!(
         problem("[]"),
         Some(("is not a JSON object".to_string(), fix_file))
@@ -5560,4 +5713,115 @@ fn refused_output_location_replaces_the_cache_lines_with_a_failure() {
         text.contains("- Cache check skipped: the default output location is refused"),
         "{text}"
     );
+}
+
+/// A TypeScript package root without installed dependencies cannot run the
+/// printed `npx --no-install <runner>` verify command, so doctor names the
+/// missing node_modules with the lockfile's install command, on the compact
+/// screen, without failing the run. Installed dependencies read as found.
+#[test]
+fn node_modules_probe_names_missing_dependencies_with_the_install_command() -> Result<(), String> {
+    for (lockfile, install) in [
+        (None, "npm install"),
+        (Some("pnpm-lock.yaml"), "pnpm install"),
+        (Some("yarn.lock"), "yarn install"),
+        (Some("bun.lock"), "bun install"),
+    ] {
+        let root = unique_command_test_dir("probe-node-modules");
+        // Its own repository top, so a node_modules in the checkout that
+        // holds the test directory is never inherited.
+        std::fs::create_dir_all(root.join(".git")).map_err(|err| format!("create root: {err}"))?;
+        std::fs::write(root.join("package.json"), "{}")
+            .map_err(|err| format!("write pkg: {err}"))?;
+        if let Some(lockfile) = lockfile {
+            std::fs::write(root.join(lockfile), "").map_err(|err| format!("write lock: {err}"))?;
+        }
+        let mut report = output::doctor::DoctorReport::new(&root.display().to_string());
+        let ok = add_language_runtime_probes(
+            &root,
+            &[LanguageId::TypeScript],
+            &[LanguageId::Rust, LanguageId::TypeScript],
+            &mut report,
+            false,
+            |_| (output::doctor::DoctorStatus::Pass, "v22.0.0".to_string()),
+        );
+        assert!(ok, "missing dependencies stay advisory");
+        let probe = report
+            .runtime_probes
+            .iter()
+            .find(|p| p.tool == "node_modules")
+            .ok_or_else(|| "missing node_modules probe".to_string())?;
+        assert_eq!(probe.status, output::doctor::DoctorStatus::Fail);
+        assert!(!probe.required);
+        assert!(
+            probe
+                .evidence
+                .contains(&format!("install dependencies with `{install}`")),
+            "{lockfile:?}: {}",
+            probe.evidence
+        );
+        let compact = render_screen(&report, &empty_environment(), false, true).join("\n");
+        assert!(
+            compact.contains("node_modules not found at the package root"),
+            "the missing dependencies stay on the compact screen:\n{compact}"
+        );
+
+        std::fs::create_dir_all(root.join("node_modules"))
+            .map_err(|err| format!("create node_modules: {err}"))?;
+        let mut report = output::doctor::DoctorReport::new(&root.display().to_string());
+        add_language_runtime_probes(
+            &root,
+            &[LanguageId::TypeScript],
+            &[LanguageId::TypeScript],
+            &mut report,
+            false,
+            |_| (output::doctor::DoctorStatus::Pass, "v22.0.0".to_string()),
+        );
+        let probe = report
+            .runtime_probes
+            .iter()
+            .find(|p| p.tool == "node_modules")
+            .ok_or_else(|| "missing node_modules probe".to_string())?;
+        assert_eq!(probe.status, output::doctor::DoctorStatus::Pass);
+        std::fs::remove_dir_all(&root).map_err(|err| format!("remove root: {err}"))?;
+    }
+    Ok(())
+}
+
+/// Yarn Plug'n'Play and dependencies hoisted to a parent workspace inside the
+/// repository count as installed; a node_modules above the repository top
+/// does not.
+#[test]
+fn node_modules_probe_accepts_pnp_and_hoisted_workspace_dependencies() -> Result<(), String> {
+    let outer = unique_command_test_dir("probe-node-modules-hoisted");
+    let repo = outer.join("repo");
+    let member = repo.join("packages/app");
+    std::fs::create_dir_all(&member).map_err(|err| format!("create member: {err}"))?;
+    std::fs::create_dir_all(repo.join(".git")).map_err(|err| format!("create .git: {err}"))?;
+    std::fs::write(member.join("package.json"), "{}").map_err(|err| format!("write: {err}"))?;
+    // Above the repository top: never counts.
+    std::fs::create_dir_all(outer.join("node_modules"))
+        .map_err(|err| format!("create outer node_modules: {err}"))?;
+    let (status, evidence) = node_modules_runtime_probe(&member);
+    assert_eq!(status, output::doctor::DoctorStatus::Fail, "{evidence}");
+
+    std::fs::create_dir_all(repo.join("node_modules"))
+        .map_err(|err| format!("create hoisted node_modules: {err}"))?;
+    let (status, evidence) = node_modules_runtime_probe(&member);
+    assert_eq!(status, output::doctor::DoctorStatus::Pass, "{evidence}");
+    assert!(evidence.contains("parent directory"), "{evidence}");
+    // The repository top itself has no parent to inherit from.
+    std::fs::remove_dir_all(repo.join("node_modules"))
+        .map_err(|err| format!("remove hoisted node_modules: {err}"))?;
+    std::fs::write(repo.join("package.json"), "{}").map_err(|err| format!("write: {err}"))?;
+    let (status, _) = node_modules_runtime_probe(&repo);
+    assert_eq!(status, output::doctor::DoctorStatus::Fail);
+
+    std::fs::write(member.join(".pnp.cjs"), "").map_err(|err| format!("write pnp: {err}"))?;
+    let (status, evidence) = node_modules_runtime_probe(&member);
+    assert_eq!(status, output::doctor::DoctorStatus::Pass, "{evidence}");
+    assert!(evidence.contains("Plug'n'Play"), "{evidence}");
+
+    std::fs::remove_dir_all(&outer).map_err(|err| format!("remove: {err}"))?;
+    Ok(())
 }

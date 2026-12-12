@@ -2205,7 +2205,7 @@ const REPAIR_REFUSAL_RULES: &[RefusalRule] = &[
 ///
 /// Masking the whole tail of every refusal let wording regress with the gate
 /// green (#12003), so only an arm whose sentence embeds a language, file or
-/// command (`REPAIR_REFUSAL_RULES`) and the seam count keep a `<reason>` mask;
+/// command (`REPAIR_REFUSAL_RULES`) keep a `<reason>` mask and the seam count is masked alone;
 /// all other arms, including their evidence lists and advice, are compared
 /// verbatim. A repair start that flips to a refusal, or the refusal line
 /// disappearing, is also drift.
@@ -2280,7 +2280,8 @@ fn transitional_refusal_aliases_apply(
 }
 
 /// Replace the seam count of the untied-seams opening so the count (which
-/// moves with unrelated seams) is not golden-pinned.
+/// moves with unrelated seams) is not golden-pinned. The rest of the sentence,
+/// including its advice, is kept verbatim so rewording it is golden drift.
 fn normalize_seam_count(body: &str) -> Option<String> {
     let rest = body.strip_prefix("ripr found ")?;
     let digits = rest.chars().take_while(char::is_ascii_digit).count();
@@ -2293,10 +2294,11 @@ fn normalize_seam_count(body: &str) -> Option<String> {
         .or_else(|| after.strip_prefix(" spot"))
         .or_else(|| after.strip_prefix(" seams"))
         .or_else(|| after.strip_prefix(" seam"))?;
-    after.strip_prefix(
+    let tail = after.strip_prefix(
         " in this finding's file, but could not tie one to this finding's changed line",
     )?;
-    Some(format!("{SEAMS_UNTIED_OPENING}<reason>"))
+    // Only the count is masked; the advice tail stays compared verbatim (#17303).
+    Some(format!("{SEAMS_UNTIED_OPENING}{tail}"))
 }
 
 /// Opening of the `PreviewPacketNotComplete` sentence (#12086). It embeds the
@@ -2606,7 +2608,34 @@ fn project_renderer_cwd(text: &str) -> String {
         // comparison fails loudly instead of passing on machine paths.
         return text.to_string();
     };
-    project_cwd_prefix(text, &format!("{}/", normalize_path(&cwd)))
+    let root = normalize_path(&cwd);
+    project_bare_root(&project_cwd_prefix(text, &format!("{root}/")), &root)
+}
+
+/// Replace the checkout path itself, with no path after it, by `<cwd>`. A
+/// withheld repair start names the Git top-level a fixture's `input/` root
+/// sits in, which is the checkout (#16428), so the rendered line carries the
+/// bare path: `(… top-level (/w), … rerun `ripr check` from /w, …`. Only an
+/// occurrence followed by a character that cannot continue a path segment
+/// is projected, so `/w-other` or `/w/x` (already projected) stay as they are.
+fn project_bare_root(text: &str, root: &str) -> String {
+    if root.is_empty() {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find(root) {
+        let after = &rest[at + root.len()..];
+        let ends_path = after
+            .chars()
+            .next()
+            .is_none_or(|c| !(c.is_alphanumeric() || matches!(c, '/' | '\\' | '-' | '_' | '.')));
+        out.push_str(&rest[..at]);
+        out.push_str(if ends_path { "<cwd>" } else { root });
+        rest = after;
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Replace `prefix` with `<cwd>/`. A checkout path that needs shell quoting
@@ -4358,6 +4387,19 @@ mod tests {
     }
 
     #[test]
+    fn bare_root_projection_names_only_the_whole_checkout_path() {
+        let line = "not the exact Git top-level (/w/repo), rerun `ripr check` from /w/repo, then";
+        assert_eq!(
+            project_bare_root(line, "/w/repo"),
+            "not the exact Git top-level (<cwd>), rerun `ripr check` from <cwd>, then"
+        );
+        assert_eq!(project_bare_root("at /w/repo", "/w/repo"), "at <cwd>");
+        for kept in ["/w/repo-other", "/w/repo/x", "/w/repo.bak", "/w/repo_2"] {
+            assert_eq!(project_bare_root(kept, "/w/repo"), kept, "{kept}");
+        }
+    }
+
+    #[test]
     fn human_normalizer_never_rewrites_source_text_backslashes() {
         let human = [
             "root: \\u{7b}",
@@ -5127,6 +5169,38 @@ mod tests {
         );
     }
 
+    /// #17303: only the untied-seams count is masked; the advice tail is pinned.
+    #[test]
+    fn untied_seams_mask_hides_only_the_count() {
+        let wrap = |body: &str| format!("  {REPAIR_REFUSAL_MARKER}{body}\n");
+        let sentence = |count: &str, noun: &str, tail: &str| {
+            format!(
+                "ripr found {count} {noun} in this finding's file, but could not tie one to this finding's changed line{tail}"
+            )
+        };
+        let tail = ", so it cannot pick one for you; `ripr pilot` lists them, or follow the Next step above";
+        let masked = |count: &str, noun: &str, tail: &str| {
+            mask_repair_refusal_reason(&wrap(&sentence(count, noun, tail)))
+        };
+        // The count (and its plural) varies: equal.
+        assert_eq!(masked("3", "spots", tail), masked("12", "spots", tail));
+        assert_eq!(masked("1", "spot", tail), masked("7", "spots", tail));
+        // The masked line keeps the advice tail verbatim.
+        assert!(masked("3", "spots", tail).ends_with(&format!("{tail}\n")));
+        // Negative experiment: advice reworded, truncated or dropped is drift.
+        for changed in [
+            ", so it cannot pick one for you; run `ripr pilot`",
+            ", so it cannot pick one for you",
+            "",
+        ] {
+            assert_ne!(
+                masked("3", "spots", tail),
+                masked("3", "spots", changed),
+                "tail `{changed}` must be drift"
+            );
+        }
+    }
+
     #[test]
     fn annotation_goldens_are_optional_but_compare_both_surfaces() -> Result<(), String> {
         let dir = unique_temp_path("12925-annotation-goldens");
@@ -5826,9 +5900,9 @@ mod tests {
         let gripped = line(&format!("{} but", transitional::SEAM_GRIPPED));
         let untied_list = transitional::NO_SEAM_UNTIED_SURFACES;
         let gripped_list = transitional::NO_SEAM_GRIPPED_SURFACES;
-        if untied_list.len() != 44 || gripped_list.len() != 94 {
+        if untied_list.len() != 44 || gripped_list.len() != 93 {
             return Err(format!(
-                "expected 44 untied and 94 gripped surfaces, got {} and {}",
+                "expected 44 untied and 93 gripped surfaces, got {} and {}",
                 untied_list.len(),
                 gripped_list.len()
             ));

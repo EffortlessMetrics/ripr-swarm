@@ -94,6 +94,8 @@ fn tool_dir(root: &Path) -> TestResult<PathBuf> {
         "cat",
         "head",
         "wc",
+        "find",
+        "sleep",
     ] {
         let real = ["/usr/bin", "/bin", "/usr/local/bin"]
             .iter()
@@ -494,6 +496,25 @@ mod zip_route {
         ])
     }
 
+    /// Whether the `unzip`-backed tar double extracted the symlink entry at
+    /// `path` as a symlink. When it did not, the installer's link refusal was
+    /// never exercised: that is an error under GitHub Actions and a printed
+    /// NOT OBSERVED line elsewhere, never a silent pass.
+    fn symlink_materialized(path: &Path) -> TestResult<bool> {
+        if fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink()) {
+            return Ok(true);
+        }
+        let why = format!(
+            "this host's unzip did not extract the symlink entry as a symlink ({}), so the installer's link refusal was not exercised",
+            path.display()
+        );
+        if std::env::var_os("GITHUB_ACTIONS").is_some() {
+            return Err(why.into());
+        }
+        eprintln!("NOT OBSERVED zip symlink refusal: {why}");
+        Ok(false)
+    }
+
     /// Fail-closed: exit 1, nothing extracted, no cargo, no ambient ripr.
     fn assert_rejected(fake: &Fake, run: &Run, label: &str, message: &str) {
         let text = run.text();
@@ -679,23 +700,33 @@ mod zip_route {
         }
 
         // A symlink entry named ripr.exe passes the listing but is not a
-        // regular file once extracted.
+        // regular file once extracted. The link points at a regular file
+        // inside the archive root: the installer refuses any link (`-L`)
+        // whatever its target, and some hosts' `unzip` saves a link that
+        // leads outside the folder as a plain file holding its target, which
+        // would test nothing.
         let link = Fake::new("zip-symlink")?;
+        let exe = good_exe();
         link.serve_verified(
             &zip_asset(),
-            &zip_bytes(&[Entry {
-                name: "ripr.exe",
-                data: b"/bin/sh",
-                mode: 0o120_777,
-            }])?,
+            &zip_bytes(&[
+                file("ripr-real", exe.as_bytes()),
+                Entry {
+                    name: "ripr.exe",
+                    data: b"ripr-real",
+                    mode: 0o120_777,
+                },
+            ])?,
         )?;
         let run = link.run("Windows", "X64")?;
         let text = run.text();
-        assert_eq!(run.output.status.code(), Some(1), "{text}");
-        assert!(
-            text.contains("did not extract a regular file named ripr.exe"),
-            "{text}"
-        );
+        if symlink_materialized(&link.root.join("runner-temp/ripr-bin/ripr.exe"))? {
+            assert_eq!(run.output.status.code(), Some(1), "{text}");
+            assert!(
+                text.contains("did not extract a regular file named ripr.exe"),
+                "{text}"
+            );
+        }
         assert!(link.cargo_calls().is_empty() && !text.contains("AMBIENT"));
         Ok(())
     }
@@ -1101,6 +1132,116 @@ fn a_completed_check_lands_in_the_job_summary_and_outputs() -> TestResult {
         "report file {report}"
     );
     assert!(!run.text().contains("::error"), "{}", run.text());
+    Ok(())
+}
+
+/// Runs the check with `RIPR_CACHE_DIR` set, as the Action's step env does,
+/// and returns the step's `cache-written` output. `restored` seeds the cache
+/// directory first, dated an hour back, as a fallback-key restore leaves it.
+fn cache_written_after(label: &str, restored: bool, ripr: &str) -> TestResult<String> {
+    let root = scratch(label)?;
+    let bin = tool_dir(&root)?;
+    stand_in(&bin, "ripr", ripr)?;
+    let work = single_branch_clone(&root)?;
+    let output = work.join("step-output.txt");
+    let output_env = output.to_str().ok_or("path")?.to_string();
+    let cache = root.join("ripr-cache");
+    let cache_env = cache.to_str().ok_or("path")?.to_string();
+    if restored {
+        let entry = cache.join("repo-file-facts").join("old.json");
+        fs::create_dir_all(entry.parent().ok_or("parent")?)?;
+        fs::write(&entry, "restored")?;
+        let hour_ago = SystemTime::now() - std::time::Duration::from_secs(3600);
+        fs::File::options()
+            .write(true)
+            .open(&entry)?
+            .set_modified(hour_ago)?;
+    }
+    let run = check_steps(
+        &work,
+        &bin,
+        &[
+            ("RIPR_INPUT_BASE", "origin/feature~1"),
+            ("RIPR_INPUT_MODE", "draft"),
+            ("RIPR_INPUT_FORMAT", "human"),
+            ("RIPR_CACHE_DIR", &cache_env),
+            ("GITHUB_OUTPUT", &output_env),
+        ],
+    )?;
+    assert!(run.ok(), "{}", run.text());
+    let output = fs::read_to_string(&output)?;
+    Ok(output
+        .lines()
+        .find_map(|line| line.strip_prefix("cache-written="))
+        .ok_or_else(|| format!("no cache-written output in {output}"))?
+        .to_string())
+}
+
+/// #18041: ripr 0.10.0 (the Action's pinned default until 0.11.0 ships)
+/// never writes `RIPR_CACHE_DIR`, so a save step that always ran warned
+/// "Path Validation Error" on every run. The check reports whether this run
+/// wrote a cache file, and the save step runs only then: entries restored
+/// from a fallback key that the check left untouched are not saved again
+/// under the new key.
+#[test]
+fn the_cache_is_saved_only_when_ripr_wrote_one() -> TestResult {
+    let write = "mkdir -p \"$RIPR_CACHE_DIR/repo-file-facts\" && echo entry > \"$RIPR_CACHE_DIR/repo-file-facts/a.json\"";
+    let rewrite = "echo changed > \"$RIPR_CACHE_DIR/repo-file-facts/old.json\"";
+    for (label, restored, ripr, expected) in [
+        ("cache-none", false, "echo 'no cache support'", "false"),
+        ("cache-written", false, write, "true"),
+        // An empty directory is not a cache worth saving.
+        (
+            "cache-empty",
+            false,
+            "mkdir -p \"$RIPR_CACHE_DIR\"",
+            "false",
+        ),
+        // A fallback restore followed by a check that wrote nothing.
+        ("cache-restored-noop", true, "echo 'all hits'", "false"),
+        ("cache-restored-new", true, write, "true"),
+        ("cache-restored-rewrite", true, rewrite, "true"),
+        // A warm run refreshes only its retention marker.
+        (
+            "cache-restored-use-marker",
+            true,
+            "mkdir -p \"$RIPR_CACHE_DIR/repo-file-facts/.build-use\" && : > \"$RIPR_CACHE_DIR/repo-file-facts/.build-use/564916a7acf5e690\"",
+            "false",
+        ),
+    ] {
+        assert_eq!(
+            cache_written_after(label, restored, ripr)?,
+            expected,
+            "{label}"
+        );
+    }
+
+    let save = ACTION
+        .split("- name: Save ripr analysis cache")
+        .nth(1)
+        .ok_or("no save step")?;
+    let save = save.split("\n    - name: ").next().unwrap_or(save);
+    assert!(
+        save.contains("steps.check.outputs.cache-written == 'true'"),
+        "{save}"
+    );
+    assert!(
+        save.contains("steps.restore.outputs.cache-hit != 'true'"),
+        "{save}"
+    );
+    assert!(save.contains("uses: actions/cache/save@"), "{save}");
+    // macOS find has no GNU `-quit`; an unsupported primary would silently
+    // read as "nothing written" there and never save.
+    let check = run_block(ACTION, "Run ripr check")?;
+    assert!(!check.contains("-quit"), "{check}");
+    assert!(
+        ACTION.contains("uses: actions/cache/restore@"),
+        "restore must not save in a post step"
+    );
+    assert!(
+        !ACTION.contains("uses: actions/cache@"),
+        "the combined cache action saves in a post step that cannot be skipped"
+    );
     Ok(())
 }
 
@@ -1515,6 +1656,85 @@ fn a_first_push_to_the_default_branch_leaves_the_base_to_ripr() -> TestResult {
         recorded_argv(&work)?,
         "check --root . --mode draft --format human"
     );
+    Ok(())
+}
+
+#[test]
+fn a_run_with_no_push_on_another_ref_compares_with_the_fetched_default_branch() -> TestResult {
+    // #17884: a manual run on a feature branch and a merge queue group have
+    // no pull request base and no push; with the default shallow checkout
+    // ripr found no base branch and the step failed with exit 2.
+    for (label, event, git_ref) in [
+        ("manual-branch", "workflow_dispatch", "refs/heads/feature"),
+        (
+            "merge-group",
+            "merge_group",
+            "refs/heads/gh-readonly-queue/main/pr-7-0123abc",
+        ),
+        ("review", "pull_request_review", "refs/pull/7/merge"),
+    ] {
+        let root = scratch(label)?;
+        let bin = tool_dir(&root)?;
+        stand_in(&bin, "ripr", "echo \"$@\" > \"$PWD/ripr.argv\"")?;
+        let work = shallow_clone(&root)?;
+        assert!(
+            !git_succeeds(&work, &["rev-parse", "--verify", "origin/main^{commit}"])?,
+            "{label}: fixture must start without origin/main"
+        );
+        let run = check_event(
+            &work,
+            &bin,
+            "",
+            &[
+                ("GITHUB_EVENT_NAME", event),
+                ("GITHUB_REF", git_ref),
+                ("RIPR_DEFAULT_BRANCH", "main"),
+                ("RIPR_EVENT_BEFORE", ""),
+            ],
+        )?;
+        assert!(run.ok(), "{label}: {}", run.text());
+        assert!(
+            git_succeeds(&work, &["merge-base", "HEAD", "origin/main"])?,
+            "{label}: {}",
+            run.text()
+        );
+        assert_eq!(
+            recorded_argv(&work)?,
+            "check --root . --mode draft --format human --base origin/main",
+            "{label}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_run_with_no_push_on_the_default_branch_leaves_the_base_to_ripr() -> TestResult {
+    // A manual or scheduled run on the default branch has no earlier commit
+    // to compare with; a stray `before` value must not become the base.
+    for event in ["workflow_dispatch", "schedule"] {
+        let root = scratch(&format!("default-{event}"))?;
+        let bin = tool_dir(&root)?;
+        stand_in(&bin, "ripr", "echo \"$@\" > \"$PWD/ripr.argv\"")?;
+        let work = shallow_default_clone(&root)?;
+        let before = origin_rev(&root, "main~2")?;
+        let run = check_event(
+            &work,
+            &bin,
+            "",
+            &[
+                ("GITHUB_EVENT_NAME", event),
+                ("GITHUB_REF", "refs/heads/main"),
+                ("RIPR_DEFAULT_BRANCH", "main"),
+                ("RIPR_EVENT_BEFORE", &before),
+            ],
+        )?;
+        assert!(run.ok(), "{event}: {}", run.text());
+        assert_eq!(
+            recorded_argv(&work)?,
+            "check --root . --mode draft --format human",
+            "{event}"
+        );
+    }
     Ok(())
 }
 

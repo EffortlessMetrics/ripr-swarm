@@ -126,10 +126,7 @@ fn audited_version_locked(directory: &Path, krate: &str) -> bool {
         })
 }
 
-type LiteralJsonMemo = Option<(
-    String,
-    Option<crate::analysis::workspace::LiteralJsonIdentity>,
-)>;
+use crate::analysis::workspace::ProviderPass;
 
 /// The key a binding scan passes to its verification callback for a plain
 /// `use alloc::<macro>;` import (#15263). It is not a crate name (it holds
@@ -138,13 +135,16 @@ type LiteralJsonMemo = Option<(
 /// `alloc` (asking for plain `alloc`) does not receive.
 pub(crate) const ALLOC_MACRO_IMPORT_ROOT: &str = "alloc::<macro import>";
 
+/// A rustdoc example links normal and dev dependencies, never a build-only or
+/// inactive target dependency. Cache this narrower proof separately.
+pub(crate) const DOCTEST_CLAIMS_ROOT: &str = "claims::<doc example>";
+
 /// Per-analysis cache of drop-in crate verdicts, keyed by the importing
 /// file's directory. Clones share the cache.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct DropInManifests {
-    root: Option<PathBuf>,
+    providers: Option<Arc<ProviderPass>>,
     json_root_eligibility: Arc<crate::analysis::workspace::JsonRootEligibilityMemo>,
-    json: Arc<Mutex<LiteralJsonMemo>>,
     json_verdicts: Arc<Mutex<BTreeMap<PathBuf, bool>>>,
     verdicts: Arc<Mutex<BTreeMap<(PathBuf, String), bool>>>,
     standard_roots: Arc<Mutex<BTreeMap<(PathBuf, String), bool>>>,
@@ -154,18 +154,35 @@ impl DropInManifests {
     /// The workspace root the manifests are read under, `None` for an index
     /// assembled without one.
     pub(crate) fn root(&self) -> Option<&Path> {
-        self.root.as_deref()
+        self.providers.as_deref().map(ProviderPass::root)
     }
 
     pub(crate) fn new(root: &Path) -> Self {
+        Self::with_providers(Arc::new(ProviderPass::new(root)))
+    }
+
+    pub(crate) fn with_providers(providers: Arc<ProviderPass>) -> Self {
         Self {
-            root: Some(root.to_path_buf()),
+            providers: Some(providers),
             json_root_eligibility: Arc::default(),
-            json: Arc::default(),
             json_verdicts: Arc::default(),
             verdicts: Arc::default(),
             standard_roots: Arc::default(),
         }
+    }
+
+    pub(crate) fn providers_for(&self, root: &Path) -> Arc<ProviderPass> {
+        self.providers
+            .as_ref()
+            .filter(|pass| {
+                pass.root() == root
+                    || pass
+                        .root()
+                        .canonicalize()
+                        .is_ok_and(|canonical| canonical == root)
+            })
+            .cloned()
+            .unwrap_or_else(|| Arc::new(ProviderPass::new(root)))
     }
 
     /// Closed literal json! admission requires a fresh resolved registry edge
@@ -177,7 +194,7 @@ impl DropInManifests {
     /// snapshot for each question made a check of ripr's own tree ten times
     /// slower (#16038).
     pub(crate) fn verified_literal_json(&self, file: &Path) -> bool {
-        let Some(root) = &self.root else {
+        let Some(root) = self.root() else {
             return false;
         };
         let key = root.join(file);
@@ -204,37 +221,26 @@ impl DropInManifests {
         let Some(directory) = directory else {
             return false;
         };
-        let Some(snapshot) = crate::analysis::workspace::config_snapshot_identity(root) else {
+        let Some(providers) = &self.providers else {
             return false;
         };
-        let Ok(mut memo) = self.json.lock() else {
-            return false;
-        };
-        if memo
-            .as_ref()
-            .is_none_or(|(previous, _)| *previous != snapshot)
-        {
-            let identity = crate::analysis::workspace::verified_json_identity(root);
-            if crate::analysis::workspace::config_snapshot_identity(root).as_ref()
-                != Some(&snapshot)
-            {
-                return false;
-            }
-            *memo = Some((snapshot, identity));
-        }
-        if crate::analysis::workspace::config_snapshot_identity(&directory).is_none() {
-            return false;
-        }
-        memo.as_ref()
-            .and_then(|(_, identity)| identity.as_ref())
-            .is_some_and(|identity| identity.admits_file(root, file))
+        providers
+            .json()
+            .result()
+            .ok()
+            .flatten()
+            .is_some_and(|identity| {
+                identity.snapshot_matches(root)
+                    && crate::analysis::workspace::config_snapshot_identity(&directory).is_some()
+                    && identity.admits_file(root, file)
+            })
     }
 
     /// Whether `krate`, imported by `file`, is the plain registry package of
     /// that name. `file` is root-relative, as index and dependent-scope paths
     /// are; an absolute path is used as is.
     pub(crate) fn verified(&self, file: &Path, krate: &str) -> bool {
-        let Some(root) = &self.root else {
+        let Some(root) = self.root() else {
             return false;
         };
         let file = root.join(file);
@@ -287,7 +293,9 @@ impl DropInManifests {
     }
 
     fn manifest_unbound_root(&self, file: &Path, krate: &str) -> bool {
-        let Some(root) = &self.root else { return false };
+        let Some(root) = self.root() else {
+            return false;
+        };
         let file = root.join(file);
         let Some(directory) = file.parent() else {
             return false;
@@ -384,7 +392,7 @@ fn manifests(root: &Path, directory: &Path, krate: &str) -> Option<Vec<toml::Tab
         if config_mentions(dir, krate) {
             return None;
         }
-        match std::fs::read_to_string(dir.join("Cargo.toml")) {
+        match crate::bounded_input::read_metadata_toml(dir.join("Cargo.toml")) {
             Ok(text) => match text.parse::<toml::Table>() {
                 Ok(manifest) => manifests.push(manifest),
                 Err(_) => return None,
@@ -396,7 +404,9 @@ fn manifests(root: &Path, directory: &Path, krate: &str) -> Option<Vec<toml::Tab
     Some(manifests)
 }
 
-fn verify(root: &Path, directory: &Path, krate: &str) -> bool {
+fn verify(root: &Path, directory: &Path, requested: &str) -> bool {
+    let doctest_claims = requested == DOCTEST_CLAIMS_ROOT;
+    let krate = if doctest_claims { "claims" } else { requested };
     let Some(manifests) = manifests(root, directory, krate) else {
         return false;
     };
@@ -425,31 +435,90 @@ fn verify(root: &Path, directory: &Path, krate: &str) -> bool {
                 continue;
             }
             declared = true;
-            if !plain(spec, krate, workspace) {
+            if !plain(spec, krate, workspace)
+                || (doctest_claims && !doctest_claims_requirement(spec, workspace))
+            {
                 return false;
             }
         }
     }
-    declared
+    declared && (!doctest_claims || doctest_claims_dependency(own, workspace))
+}
+
+/// Cargo prefers the hyphenated dev table when both spellings exist. Legacy
+/// underscored sections, including those under `target`, are errors in 2024.
+fn doctest_claims_dependency(own: &toml::Table, workspace: Option<&toml::Table>) -> bool {
+    if !standard_manifest_shape(own) {
+        return false;
+    }
+    let has_legacy = dependency_scopes(own).any(|scope| {
+        scope.contains_key("dev_dependencies") || scope.contains_key("build_dependencies")
+    });
+    if has_legacy {
+        let edition = own
+            .get("package")
+            .and_then(|package| package.get("edition"));
+        let year = match edition {
+            None => Some("2015"), // Cargo's default when the edition is omitted.
+            Some(value) if value.get("workspace").and_then(toml::Value::as_bool) == Some(true) => {
+                workspace.and_then(|ws| ws.get("package")?.get("edition")?.as_str())
+            }
+            Some(value) => value.as_str(),
+        };
+        if !matches!(year, Some("2015" | "2018" | "2021")) {
+            return false;
+        }
+    }
+    [
+        own.get("dependencies"),
+        own.get("dev-dependencies")
+            .or_else(|| own.get("dev_dependencies")),
+    ]
+    .into_iter()
+    .flatten()
+    .any(|table| table.get("claims").is_some())
+}
+
+/// Read Cargo's version requirement in an unconditional declaration. Keep
+/// optional/feature-dependent or otherwise unfamiliar declarations opaque.
+fn doctest_claims_requirement(spec: &toml::Value, workspace: Option<&toml::Table>) -> bool {
+    let version = match spec {
+        toml::Value::String(version) => version.as_str(),
+        toml::Value::Table(table) if table.len() == 1 => {
+            if table.get("workspace").and_then(toml::Value::as_bool) == Some(true) {
+                return workspace
+                    .and_then(|ws| ws.get("dependencies")?.get("claims"))
+                    .is_some_and(|inherited| doctest_claims_requirement(inherited, None));
+            }
+            let Some(version) = table.get("version").and_then(toml::Value::as_str) else {
+                return false;
+            };
+            version
+        }
+        _ => return false,
+    };
+    semver::VersionReq::parse(version).is_ok()
 }
 
 /// Every dependency table of one manifest, including `[target.*]` ones.
 fn dependency_tables(manifest: &toml::Table) -> Vec<&toml::Table> {
-    let direct = DEPENDENCY_TABLES
-        .iter()
-        .filter_map(|name| manifest.get(*name).and_then(toml::Value::as_table));
+    dependency_scopes(manifest)
+        .flat_map(|scope| {
+            DEPENDENCY_TABLES
+                .iter()
+                .filter_map(|name| scope.get(*name)?.as_table())
+        })
+        .collect()
+}
+
+fn dependency_scopes(manifest: &toml::Table) -> impl Iterator<Item = &toml::Table> {
     let targets = manifest
         .get("target")
         .and_then(toml::Value::as_table)
         .into_iter()
         .flat_map(|targets| targets.values())
-        .filter_map(toml::Value::as_table)
-        .flat_map(|target| {
-            DEPENDENCY_TABLES
-                .iter()
-                .filter_map(|name| target.get(*name).and_then(toml::Value::as_table))
-        });
-    direct.chain(targets).collect()
+        .filter_map(toml::Value::as_table);
+    std::iter::once(manifest).chain(targets)
 }
 
 fn plain(spec: &toml::Value, krate: &str, workspace: Option<&toml::Table>) -> bool {
@@ -510,7 +579,7 @@ pub(super) fn patches(manifest: &toml::Table, krate: &str) -> bool {
 pub(super) fn config_mentions(directory: &Path, krate: &str) -> bool {
     let hyphenated = krate.replace('_', "-");
     ["config.toml", "config"].iter().any(|name| {
-        match std::fs::read_to_string(directory.join(".cargo").join(name)) {
+        match crate::bounded_input::read_metadata_toml(directory.join(".cargo").join(name)) {
             Ok(text) => {
                 text.contains(krate)
                     || text.contains(&hyphenated)

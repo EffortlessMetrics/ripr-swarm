@@ -5,7 +5,7 @@ pub(crate) enum XtaskCommand {
     Shape,
     FixPr,
     InstallHooks(Vec<String>),
-    Commands,
+    Commands(Vec<String>),
     PrSummary,
     Proof(Vec<String>),
     PrReady(Vec<String>),
@@ -20,6 +20,7 @@ pub(crate) enum XtaskCommand {
     FirstRun(Vec<String>),
     PublicProof(Vec<String>),
     ModuleHealth(Vec<String>),
+    CheckParallelBuildDir(Vec<String>),
     WindowsAdvisorySummary(Vec<String>),
     WindowsAdvisoryRun(Vec<String>),
     WindowsAdvisoryAclEvidence(Vec<String>),
@@ -108,7 +109,6 @@ pub(crate) enum XtaskCommand {
     ReleaseServerArchive(Vec<String>),
     ReleaseServerManifest(Vec<String>),
     ReleaseBindServerDescriptor(Vec<String>),
-    ReleaseUploadAssets(Vec<String>),
     ReleaseGithubTransactionPlan(Vec<String>),
     ReleaseGithubTransactionObserve(Vec<String>),
     ReleaseGithubTransactionRehearse(Vec<String>),
@@ -221,7 +221,9 @@ pub(crate) enum XtaskCommand {
     Package,
     PublishDryRun(Vec<String>),
     PublishPrecheck(Vec<String>),
+    PublishStageVerify(Vec<String>),
     Help(Vec<String>),
+    Version,
     IssueIntake(Vec<String>),
     WorkPortfolio(Vec<String>),
     WorkCandidates(Vec<String>),
@@ -246,11 +248,17 @@ impl XtaskCommand {
             return Self::Help(Vec::new());
         };
         let rest: Vec<String> = args.collect();
+        if matches!(command.as_str(), "--version" | "-V") && rest.is_empty() {
+            return Self::Version;
+        }
+        if let Some(query) = informational_help_query(&command, &rest) {
+            return Self::Help(query);
+        }
         match command.as_str() {
             "shape" => Self::Shape,
             "fix-pr" => Self::FixPr,
             "install-hooks" => Self::InstallHooks(rest),
-            "commands" => Self::Commands,
+            "commands" => Self::Commands(rest),
             "pr-summary" => Self::PrSummary,
             "proof" => Self::Proof(rest),
             "pr-ready" => Self::PrReady(rest),
@@ -265,6 +273,7 @@ impl XtaskCommand {
             "first-run" => Self::FirstRun(rest),
             "public-proof" => Self::PublicProof(rest),
             "module-health" => Self::ModuleHealth(rest),
+            "check-parallel-build-dir" => Self::CheckParallelBuildDir(rest),
             "windows-advisory-summary" => Self::WindowsAdvisorySummary(rest),
             "windows-advisory-run" => Self::WindowsAdvisoryRun(rest),
             "windows-advisory-acl-evidence" => Self::WindowsAdvisoryAclEvidence(rest),
@@ -359,7 +368,6 @@ impl XtaskCommand {
             "release-server-archive" => Self::ReleaseServerArchive(rest),
             "release-server-manifest" => Self::ReleaseServerManifest(rest),
             "release-bind-server-descriptor" => Self::ReleaseBindServerDescriptor(rest),
-            "release-upload-assets" => Self::ReleaseUploadAssets(rest),
             "release-github-transaction-plan" => Self::ReleaseGithubTransactionPlan(rest),
             "release-github-transaction-observe" => Self::ReleaseGithubTransactionObserve(rest),
             "release-github-transaction-rehearse" => Self::ReleaseGithubTransactionRehearse(rest),
@@ -482,6 +490,7 @@ impl XtaskCommand {
             "package" => Self::Package,
             "publish-dry-run" => Self::PublishDryRun(rest),
             "publish-precheck" => Self::PublishPrecheck(rest),
+            "publish-stage-verify" => Self::PublishStageVerify(rest),
             "issue-intake" => Self::IssueIntake(rest),
             "work" => match rest.first().map(|arg| arg.as_str()) {
                 Some("portfolio") => Self::WorkPortfolio(rest[1..].to_vec()),
@@ -568,6 +577,161 @@ impl XtaskCommand {
     }
 }
 
+// Commands whose modules render richer help successfully keep ownership of it.
+// Every other catalog-known command receives catalog help before dispatch: the
+// #16549 full-surface sweep found usage-as-error, plain argument errors, and
+// command-body execution across the unowned surface.
+const COMMAND_OWNED_HELP_COMMANDS: &[&str] = &[
+    "agent-eval",
+    "agentic-bench",
+    "bench-agent-surfaces",
+    "cache",
+    "ci-budget",
+    "dx-scoreboard",
+    "first-pr",
+    "fixtures",
+    "impacted-evidence",
+    "merge-queue",
+    "module-health",
+    "muse-plugin-setup",
+    "mutation-spot-check",
+    "perl-migration-refresh",
+    "pilot-ranking",
+    "real-crate-dogfood",
+    "release-authority",
+    "ripr-annotations",
+    "ripr-pr",
+    "ripr-pr-summary",
+    "ripr-review-comments",
+    "rust-corpus",
+    "scale-cliff-benchmark",
+    "seam-inventory-scaling-benchmark",
+    "slow-test-report",
+    "targeted-rerun-benchmark",
+];
+
+fn informational_help_query(command: &str, rest: &[String]) -> Option<Vec<String>> {
+    let option_end = rest
+        .iter()
+        .position(|argument| argument == "--")
+        .unwrap_or(rest.len());
+    let option_args = &rest[..option_end];
+    let help_index = option_args
+        .iter()
+        .position(|argument| matches!(argument.as_str(), "--help" | "-h"));
+    let last = option_args.last();
+    let long_version = last.is_some_and(|argument| argument == "--version");
+    let trailing_version = long_version || last.is_some_and(|argument| argument == "-V");
+    if help_index.is_none() && !trailing_version {
+        return None;
+    }
+    // The sweep parsers accept flag-shaped paths. Only a standalone query
+    // for an actual sweep route is metadata; mixed input belongs to its parser.
+    if command == "eval-sweep" {
+        match rest {
+            [_] => {}
+            [subcommand, _] if matches!(subcommand.as_str(), "check" | "refresh" | "report") => {}
+            _ => return None,
+        }
+    }
+    if command == "help" {
+        // `help proof route --help` keeps the requested topic.
+        return Some(
+            option_args
+                .iter()
+                .take_while(|argument| !argument.starts_with('-'))
+                .cloned()
+                .collect(),
+        );
+    }
+    if !known_commands()
+        .iter()
+        .any(|entry| known_command_root(entry) == command)
+    {
+        return None;
+    }
+    if help_index.is_some() && command_owns_help(command, rest, help_index) {
+        return None;
+    }
+    // No-argument commands treat only a lone flag as metadata; mixed input
+    // returns to their dispatch guard, which refuses it before the body.
+    if rest.len() > 1 && NO_ARGUMENT_COMMANDS.contains(&command) {
+        return None;
+    }
+    // Transaction commands accept only a lone flag as metadata; mixed input
+    // returns to the command parser so malformed requests stay refused, even
+    // when an operand is spelled like a help or version flag.
+    if rest.len() > 1 && TRANSACTION_HELP_COMMANDS.contains(&command) {
+        return None;
+    }
+
+    let meta_index = help_index.unwrap_or(option_args.len() - 1);
+    let mut query = vec![command.to_string()];
+    for argument in &option_args[..meta_index] {
+        if argument.starts_with('-') {
+            break;
+        }
+        query.push(argument.clone());
+    }
+    if long_version && command_declares_version_argument(&query) {
+        return None;
+    }
+    Some(query)
+}
+
+/// True when the command's own module renders the requested help. `fixtures`
+/// answers help only as its first argument (`fixtures new --help` would
+/// scaffold a fixture named `--help`), and under `specs` only the
+/// `maintenance`, `digest` and `close` subcommands print their own usage.
+fn command_owns_help(command: &str, rest: &[String], help_index: Option<usize>) -> bool {
+    match command {
+        "fixtures" => help_index == Some(0),
+        "specs" => rest
+            .first()
+            .is_some_and(|sub| matches!(sub.as_str(), "maintenance" | "digest" | "close")),
+        _ => COMMAND_OWNED_HELP_COMMANDS.contains(&command),
+    }
+}
+
+// Commands that take no arguments (`no_arg_command` in dispatch).
+const NO_ARGUMENT_COMMANDS: &[&str] = &[
+    "commands",
+    "publish-dry-run",
+    "publish-precheck",
+    "publish-stage-verify",
+];
+
+// Release transaction commands whose lone `--help`/`-h` renders catalog help.
+const TRANSACTION_HELP_COMMANDS: &[&str] = &[
+    "release-github-transaction-plan",
+    "release-github-transaction-observe",
+    "release-github-transaction-rehearse",
+    "release-crates-io-transaction-plan",
+    "release-crates-io-transaction-observe",
+    "release-crates-io-transaction-prepare",
+    "release-crates-io-transaction-rehearse",
+];
+
+/// True when the catalog entry for the invoked command path (root plus the
+/// leading positional subcommands) declares a `--version` input. `back-sync
+/// --version` is a root-level metadata query; only `back-sync verify
+/// --version` carries a command-owned value.
+fn command_declares_version_argument(query: &[String]) -> bool {
+    command_catalog().into_iter().any(|entry| {
+        let mut words = entry.command.split(' ');
+        let root = words.next().unwrap_or_default();
+        let path: Vec<&str> = words
+            .take_while(|word| !word.starts_with(['-', '<', '[']))
+            .collect();
+        root == query[0]
+            && path
+                .iter()
+                .copied()
+                .eq(query[1..].iter().map(String::as_str))
+            && entry.command.contains("--version")
+    })
+}
+
 pub(crate) fn print_help(args: &[String]) -> Result<(), String> {
     println!("{}", help_message(args)?);
     Ok(())
@@ -598,12 +762,20 @@ fn help_entries_for_query(query: &str) -> Vec<CommandCatalogEntry> {
     command_catalog()
         .into_iter()
         .filter(|entry| {
+            if normalized.starts_with("eval-sweep ") {
+                return entry
+                    .command
+                    .strip_prefix(normalized)
+                    .is_some_and(|suffix| suffix.is_empty() || suffix.starts_with(' '));
+            }
             entry.command == normalized
                 || known_command_root(entry.command) == root
                 || known_command_root(entry.command) == normalized
         })
         .collect()
 }
+
+pub(crate) const PLANNED_SPEC_COMPARISON: &str = "source-promotion compare-planned-specs <inventory|integrated> <swarm-repo> <swarm-sha> <source-repo> <source-sha>";
 
 pub(crate) fn known_commands() -> Vec<&'static str> {
     vec![
@@ -631,7 +803,10 @@ pub(crate) fn known_commands() -> Vec<&'static str> {
         "release-authority prepare-tag --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> --remote <remote> --executor-id <id> [--push exact-tag] [--fixture <dir>] [--out <dir>]",
         "release-authority verify-event --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> --remote <remote> --event-name <name> --event-payload <event.json> --actor-id <id> --workflow-sha <sha> [--request <request.json>] [--pre-event-receipt <receipt.json>] [--fixture <dir>] [--out <dir>]",
         "release-authority record-publication-start --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> --remote <remote> --ship-packet <ship.json> --retained-catalog <catalog.json> --transaction-request <request.json> [--out <dir>]",
+        "release-authority publish-github --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> --remote <remote> --ship-packet <ship.json> --retained-catalog <catalog.json> --transaction-request <request.json> [--out <dir>]",
+        "release-authority publish-crates-io --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> --remote <remote> --ship-packet <ship.json> --retained-catalog <catalog.json> --transaction-request <request.json> [--out <dir>]",
         "module-health [--threshold <n>]",
+        "check-parallel-build-dir",
         "windows-advisory-summary --run1 <path> --run1-status <path> --run2 <path> --run2-status <path> [--run1-part <log> <status>]... [--run2-part <log> <status>]... [--expected-targets <build-log> <build-status>]",
         "windows-advisory-run --timeout-minutes <n> --log <path> --status <path> -- <program> [args...]",
         "windows-advisory-acl-evidence --log <path> --status <path> --expect <test-path> [--expect <test-path>...]",
@@ -639,6 +814,10 @@ pub(crate) fn known_commands() -> Vec<&'static str> {
         "verify-test-shards --dir <path> --artifact <name> --attempt <n> --repository <owner/name> --sha <sha> --run-id <id> --shards <n> --out <path> [--all-features]",
         "windows-advisory-isolated-summary --dir <path>",
         "windows-advisory-feature-rows --join <label> [--row <label> <status>]... --part <label> <status> [--part <label> <status>]...",
+        "eval-sweep [--manifest <path>] [--clone] [--checkout-root <dir>] [--repo <id>] [--timeout-secs <secs>] [--json-only]",
+        "eval-sweep check [--manifest <path>] [--runs <path>]",
+        "eval-sweep refresh --manifest <path> --ripr-bin <path> --out <dir> --allow-network [--checkout-root <dir>] [--timeout-secs <secs>] [--clone-timeout-secs <secs>]",
+        "eval-sweep report (--candidate <receipt.json> [--dispositions <path>] [--accept] | --check-currentness [--ripr-bin <path>] [--ripr-source-sha <sha>]) [--manifest <path>] [--state-dir <dir>] [--as-of <string>]",
         "suggested-fixes",
         "precommit",
         "check-fast",
@@ -673,12 +852,13 @@ pub(crate) fn known_commands() -> Vec<&'static str> {
         "check-release-challenge-selection",
         "check-release-challenge-judgments",
         "python-judged-panel check [--check]",
-        "python-judged-panel replay [--check] [--limit <n>] [--network]",
+        "python-judged-panel replay --ripr-bin <path> [--out <dir>] [--check] [--limit <n>] [--network]",
         "python-judged-panel report [--records <dir>] [--adjudications <dir>] [--threshold-policy <path>] [--out <dir>] [--check]",
         "python-judged-panel adjudicate --case <id> --verdict <classification> --role <role> (--reviewer <identity> | env RIPR_PANEL_ADJUDICATOR) --evidence <ref> [--adjudications <dir>] [--records <dir>]",
         "python-judged-panel feedback [--records <dir>] [--adjudications <dir>] [--out <dir>] [--check]",
         "check-python-judged-panel",
         "python-repair-trust check [--manifest <path>] [--attempts <dir-or-file>]",
+        "python-repair-trust report [--manifest <path>] [--attempts <dir-or-file>] [--receipts <dir-or-file>]",
         "python-repair-trust check-driver [--manifest <path>] --bindings <dir-or-file>",
         "python-repair-trust check-verification [--manifest <path>] --receipts <dir-or-file>",
         "verdict-corpus validate [--language <language>]",
@@ -708,7 +888,7 @@ pub(crate) fn known_commands() -> Vec<&'static str> {
         "agentic-bench [--bench <id>]",
         "muse-plugin-setup [--scenario <id>] [--setup <missing-ripr|unapproved-capability>] [--muse <path>] [--suite <dir>] [--plugin-dir <dir>] [--expose-ripr <dir>] [--bundle-dir <dir>] [--read-only] | --evaluate-only <bundle-dir>",
         "seam-inventory-scaling-benchmark [--sizes <n,n,n>] [--samples <n>] [--timeout-ms <n>] [--keep-workspaces]",
-        "mutation-spot-check --repo <name>=<checkout> [--mutants-out <name>=<dir>] [--run-mutants] [--mutants-arg <name>=<arg>] [--jobs <n>] [--mutant-timeout-secs <n>] [--examples <n>] [--ripr <binary>] | mutation-spot-check --repo <name>=<checkout> --stryker-report <name>=<mutation.json> [--max-mutants <n>] | mutation-spot-check --repo <name>=<checkout> --cosmic-ray-dump <name>=<dump> [--cosmic-ray-version <v>] [--max-mutants <n>] | mutation-spot-check --repo <name>=<checkout> --mutmut-dump <name>=<dump> [--mutmut-version <v>] [--mutmut-test-args <name>=<pytest args>] [--max-mutants <n>] | mutation-spot-check --rederive-summaries <mutation-spot-check.json>",
+        "mutation-spot-check --repo <name>=<checkout> [--mutants-out <name>=<dir>] [--run-mutants] [--mutants-arg <name>=<arg>] [--limitation <name>=<reason>] [--jobs <n>] [--mutant-timeout-secs <n>] [--examples <n>] [--ripr <binary>] | mutation-spot-check --repo <name>=<checkout> --stryker-report <name>=<mutation.json> [--max-mutants <n>] | mutation-spot-check --repo <name>=<checkout> --cosmic-ray-dump <name>=<dump> [--cosmic-ray-version <v>] [--max-mutants <n>] | mutation-spot-check --repo <name>=<checkout> --mutmut-dump <name>=<dump> [--mutmut-version <v>] [--mutmut-test-args <name>=<pytest args>] [--max-mutants <n>] | mutation-spot-check --rederive-summaries <mutation-spot-check.json> [--committed-language <language>] | mutation-spot-check --validate-stryker-report <mutation.json>",
         "pilot-ranking check|fetch|label|score [--manifest <path>] [--root <dir>] [--repo <id>]... [--allow-network] [--mutants-out <id>=<dir>] [--ripr <binary>]",
         "real-crate-dogfood check|fetch|run [--manifest <path>] [--root <dir>] [--case <id>]... [--allow-network] [--ripr <binary>]",
         "dx-scoreboard [--boards <list>] [--repo <id>] [--include-heavy] [--corpus-dir <dir>] [--clone] [--ripr-bin <path>] [--ingest <file>] [--baseline <report.json>] [--gate] [--timeout-ms <n>] [--samples <n>]",
@@ -752,13 +932,13 @@ pub(crate) fn known_commands() -> Vec<&'static str> {
         "release-ledger capture --base <sha> [--cut <rev>] [--main <rev>] [--repo <dir>] [--repository <owner/name>] --output <facts.json>",
         "release-ledger derive --facts <facts.json> --packet <release-selection.json> [--overrides <overrides.json>] [--audit <file>] [--stage <dry_run|final>] --output <ledger.json>",
         "release-ledger finalize --cut <full-sha> --packet <release-selection.json> --audit <file> [--overrides <overrides.json>] [--base <sha>] [--manifest <manifest.json>] [--repo <dir>] [--repository <owner/name>] [--outdir <dir>]",
+        PLANNED_SPEC_COMPARISON,
         "source-promotion preflight --source-parent <sha> --swarm-parent <sha> --swarm-ref <protected-tag-ref> --source-repo <path> --swarm-repo <path> --version <version> --controller-root <path> --candidate-manifest <relative-path> --selection-decision <native-1609-comment> --qualification-bundle <relative-path> --qualification-decision <native-2769-comment> [--resolved-tree <full-tree-sha>] [--swarm-main <rev>] [--source-main <rev>] [--out <dir>]",
         "back-sync verify --swarm-before <sha> --source-release-head <sha> --source-release-tag <tag> --join <sha> --tree <tree-sha> --swarm-repo <path> --source-repo <path> --version <version> --release-receipt <path> --policy-before <path> --policy-exception <path> --policy-after <path> [--swarm-main <rev>] [--source-main <rev>] [--out <dir>]",
         "release-scope --input <scope.json>",
         "release-server-archive --version <version> --target <triple> --executable <name> --archive <zip|tar.gz>",
         "release-server-manifest --version <version> --repository <owner/repo>",
         "release-bind-server-descriptor --version <version> --manifest <path> --manifest-sha256 <hex>",
-        "release-upload-assets --version <version>",
         "release-github-transaction-plan --request <request.json> --authorization <authorization.json> --inventory <inventory.json>",
         "release-github-transaction-observe --request <request.json>",
         "release-github-transaction-rehearse --request <request.json> --authorization <authorization.json> [--fault <fault> | --resume-after <uploads>]",
@@ -792,6 +972,7 @@ pub(crate) fn known_commands() -> Vec<&'static str> {
         "doctor",
         "worktree doctor",
         "specs next",
+        "specs fixture-links RIPR-SPEC-NNNN",
         "generations next [--base <ref>]",
         "specs maintenance --as-of YYYY-MM-DD [--json] [--receipts <dir>]",
         "specs digest --as-of YYYY-MM-DD [--json] [--receipts <dir>]",
@@ -880,6 +1061,7 @@ pub(crate) fn known_commands() -> Vec<&'static str> {
         "package",
         "publish-dry-run",
         "publish-precheck",
+        "publish-stage-verify",
         "issue-intake --issue <number>",
         "work portfolio [--captured <dir>] [--json]",
         "work candidates [--captured <dir>] [--campaign <id>] [--surface <id>] [--limit <n>] [--json]",
@@ -1093,12 +1275,36 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             "Revalidates the live workflow, authenticated input bytes, fixed environment and control account. Records or verifies the exact run's execution start before any publication. An uncertain POST is reconciled by fresh readback.",
         ),
         command_entry(
+            "release-authority publish-github --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> --remote <remote> --ship-packet <ship.json> --retained-catalog <catalog.json> --transaction-request <request.json> [--out <dir>]",
+            "external_state_mutating",
+            "<out>/github-publication-receipt.json and, when admitted, one GitHub draft release, its exact assets and its finalization",
+            true,
+            false,
+            "Inside the admitted GitHub environment job after record-publication-start, drives the GitHub release transaction (ripr#1644) with the reviewed route's publication credential. Every write follows a fresh revalidation of the event, start and retained inputs and a fresh read that decides exactly that step. It never creates or moves a tag, never replaces an asset and never retries a write whose outcome is unknown; exit is zero only when a fresh read shows the release complete.",
+        ),
+        command_entry(
+            "release-authority publish-crates-io --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> --remote <remote> --ship-packet <ship.json> --retained-catalog <catalog.json> --transaction-request <request.json> [--out <dir>]",
+            "external_state_mutating",
+            "<out>/crates-io-publication-receipt.json; crates.io uploads of the exact retained packages; a per-package attempt record in RUNNER_TEMP",
+            true,
+            false,
+            "Inside the admitted crates.io environment job, after record-publication-start: revalidates the live workflow, inputs and route, requires this run's durable execution start, then drives the crates.io transaction (ripr#1649). Each upload is decided from a fresh registry read, recorded durably before it starts, sends only the captured exact payload and is never retried. Judgment required: this publishes to crates.io.",
+        ),
+        command_entry(
             "module-health [--threshold <n>]",
             "report_only",
             "target/ripr/reports/module-health.{json,md}",
             false,
             false,
             "Walks crates/ripr/src/ and xtask/src/ for *.rs files, counts lines per file, and writes an advisory ranked report flagging files over the configurable line threshold (default 2000); always exits 0, never mutates source, and is never wired into CI gates.",
+        ),
+        command_entry(
+            "check-parallel-build-dir",
+            "mutating",
+            "<target-or-build-dir>/.ripr-build-dir-owner when that directory lies outside every registered worktree and is unclaimed",
+            false,
+            false,
+            "Reads `cargo metadata --no-deps` (workspace_root, target_directory, build_directory) and `git worktree list --porcelain`, canonicalizes every path (symlinks and junctions resolve to their destination), and refuses when the effective target or build directory lies inside another registered worktree, contains a worktree, or carries an ownership marker naming another worktree (#18026). A private directory outside every worktree is claimed with a `.ripr-build-dir-owner` marker. Operator helper; not part of precommit.",
         ),
         command_entry(
             "windows-advisory-summary --run1 <path> --run1-status <path> --run2 <path> --run2-status <path> [--run1-part <log> <status>]... [--run2-part <log> <status>]... [--expected-targets <build-log> <build-status>]",
@@ -1155,6 +1361,38 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             false,
             true,
             "Prints the Windows Advisory feature-combination rows (#2400, #16036) from captured step status files: PASS for 0, FAIL for another exit code, INCOMPLETE for 124 (cut at its deadline), 127 (did not start), an unparsable status or no status file. The `--part` rows are the parts of one split step; the `--join` row after them is FAIL when any part failed, PASS only when every part passed, and INCOMPLETE otherwise. Outcomes are advisory: exits non-zero only for a malformed invocation or a status file that exists but cannot be read. Reads only the supplied files and writes none.",
+        ),
+        command_entry(
+            "eval-sweep [--manifest <path>] [--clone] [--checkout-root <dir>] [--repo <id>] [--timeout-secs <secs>] [--json-only]",
+            "argument_dependent",
+            "target/ripr/reports/eval-sweep.{json,md}, build outputs and optional checkouts",
+            false,
+            false,
+            "Reports on pinned repositories. By default missing checkouts are skipped. Use --clone to materialize them.",
+        ),
+        command_entry(
+            "eval-sweep check [--manifest <path>] [--runs <path>]",
+            "report_only",
+            "target/ripr/reports/eval-sweep-check.{json,md}",
+            false,
+            false,
+            "Validates the accepted manifest and an optional retained receipt offline.",
+        ),
+        command_entry(
+            "eval-sweep refresh --manifest <path> --ripr-bin <path> --out <dir> --allow-network [--checkout-root <dir>] [--timeout-secs <secs>] [--clone-timeout-secs <secs>]",
+            "mutating",
+            "candidate output directory and checkout cache",
+            false,
+            false,
+            "Runs the managed refresh only with explicit network authorization.",
+        ),
+        command_entry(
+            "eval-sweep report (--candidate <receipt.json> [--dispositions <path>] [--accept] | --check-currentness [--ripr-bin <path>] [--ripr-source-sha <sha>]) [--manifest <path>] [--state-dir <dir>] [--as-of <string>]",
+            "argument_dependent",
+            "report outputs and, with --accept, receipts and current pointer",
+            true,
+            false,
+            "Validates candidate receipts or checks currentness with --check-currentness. Publishing accepted state requires --accept.",
         ),
         command_entry(
             "suggested-fixes",
@@ -1413,12 +1651,12 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             "Validates the retained Python judged PR panel inventory (RIPR-SPEC-0092 seed plus the two historical judged panels): envelope identity, judgment and direction contracts, derived totals, and diff/anchor proofs. Read-only over immutable fixtures; replay and report land in later #3555 slices.",
         ),
         command_entry(
-            "python-judged-panel replay [--check] [--limit <n>] [--network]",
+            "python-judged-panel replay --ripr-bin <path> [--out <dir>] [--check] [--limit <n>] [--network]",
             "report_only",
-            "target/ripr/python-judged-panel/replay/<case_id>.json",
+            "<out>/replay/<case_id>.json (default <out>: target/ripr/python-judged-panel)",
             false,
             false,
-            "Replays the retained Python judged-panel inventory against the real ripr check binary over diff-proved temp workspaces (offline; --network is declared and refused until a later #3555 slice) and writes typed candidate records outside the accepted panel; accepted judgments are never rewritten.",
+            "Replays the retained Python judged-panel inventory against one explicit ripr check binary over diff-proved temp workspaces (offline; --network is declared and refused until a later #3555 slice) and writes typed candidate records outside the accepted panel; accepted judgments are never rewritten.",
         ),
         command_entry(
             "python-judged-panel report [--records <dir>] [--adjudications <dir>] [--threshold-policy <path>] [--out <dir>] [--check]",
@@ -1442,7 +1680,7 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             "target/ripr/python-judged-panel/feedback/",
             false,
             false,
-            "Stages deterministic regression-feedback proposals for confirmed over-credits (two independent roles agreeing verdict exposed with false_exposed decided true on a should_gap/should_limit row, replay still current) with full provenance and a promotion recipe; proposals never write the evidence-promotion corpus and never change analyzer behaviour - promotion is a human-reviewed PR.",
+            "Stages advisory proposals for independently confirmed over-credits, wrong targets, invalid verification commands, and promoted limitations on completed current replays. The index preserves the selected-case denominator and counts each family separately. Each proposal identifies its provenance and repair recipe.",
         ),
         command_entry(
             "check-python-judged-panel",
@@ -1459,6 +1697,14 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             false,
             false,
             "Validates the accepted Python repair-trust selection manifest and retained attempt envelopes offline (RIPR-SPEC-0176): immutable selection digests, lifecycle state machine, movement/execution separation, transition-required identities, unsafe edit surfaces, and row-derived aggregates. With no corpus the check reports not_run and never a vacuous pass; it executes no external command and makes no support-tier or repair-correctness claim.",
+        ),
+        command_entry(
+            "python-repair-trust report [--manifest <path>] [--attempts <dir-or-file>] [--receipts <dir-or-file>]",
+            "report_only",
+            "target/ripr/reports/python-repair-trust/report.{json,md}",
+            false,
+            false,
+            "Reports governed Python repair selections, lifecycle evidence and verified receipt observations. Unmeasured outcomes remain unavailable.",
         ),
         command_entry(
             "python-repair-trust check-driver [--manifest <path>] --bindings <dir-or-file>",
@@ -1693,7 +1939,7 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             "Times cold repo-seams-json and repo-exposure-json inventory runs on deterministic generated workspaces across file counts; the cost curve backs the seam-inventory construction-cap issues (#1887/#4996/#4997).",
         ),
         command_entry(
-            "mutation-spot-check --repo <name>=<checkout> [--mutants-out <name>=<dir>] [--run-mutants] [--mutants-arg <name>=<arg>] [--jobs <n>] [--mutant-timeout-secs <n>] [--examples <n>] [--ripr <binary>] | mutation-spot-check --repo <name>=<checkout> --stryker-report <name>=<mutation.json> [--max-mutants <n>] | mutation-spot-check --repo <name>=<checkout> --cosmic-ray-dump <name>=<dump> [--cosmic-ray-version <v>] [--max-mutants <n>] | mutation-spot-check --repo <name>=<checkout> --mutmut-dump <name>=<dump> [--mutmut-version <v>] [--mutmut-test-args <name>=<pytest args>] [--max-mutants <n>] | mutation-spot-check --rederive-summaries <mutation-spot-check.json>",
+            "mutation-spot-check --repo <name>=<checkout> [--mutants-out <name>=<dir>] [--run-mutants] [--mutants-arg <name>=<arg>] [--limitation <name>=<reason>] [--jobs <n>] [--mutant-timeout-secs <n>] [--examples <n>] [--ripr <binary>] | mutation-spot-check --repo <name>=<checkout> --stryker-report <name>=<mutation.json> [--max-mutants <n>] | mutation-spot-check --repo <name>=<checkout> --cosmic-ray-dump <name>=<dump> [--cosmic-ray-version <v>] [--max-mutants <n>] | mutation-spot-check --repo <name>=<checkout> --mutmut-dump <name>=<dump> [--mutmut-version <v>] [--mutmut-test-args <name>=<pytest args>] [--max-mutants <n>] | mutation-spot-check --rederive-summaries <mutation-spot-check.json> [--committed-language <language>] | mutation-spot-check --validate-stryker-report <mutation.json>",
             "report_only",
             "target/ripr/reports/mutation-spot-check.{json,md} and mutation-spot-check-records.jsonl",
             false,
@@ -2045,6 +2291,14 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             "Produces and validates the final direct-main release ledger at the frozen cut in one run (capture, derive at stage final, render Markdown, validate --final); it reads local Git and the named files only and never freezes, selects, qualifies, tags or publishes a candidate.",
         ),
         command_entry(
+            PLANNED_SPEC_COMPARISON,
+            "external_state_read",
+            "stdout only",
+            false,
+            false,
+            "Compare the planned ecosystem spec families at two local commits for the integration resolution manifest.",
+        ),
+        command_entry(
             "source-promotion preflight --source-parent <sha> --swarm-parent <sha> --swarm-ref <protected-tag-ref> --source-repo <path> --swarm-repo <path> --version <version> --controller-root <path> --candidate-manifest <relative-path> --selection-decision <native-1609-comment> --qualification-bundle <relative-path> --qualification-decision <native-2769-comment> [--resolved-tree <full-tree-sha>] [--swarm-main <rev>] [--source-main <rev>] [--out <dir>]",
             "external_state_read",
             "<out>/source-promotion-preflight.{json,md}",
@@ -2091,14 +2345,6 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             false,
             true,
             "Verifies a published server manifest against its receipted digest and writes the editor descriptor at package time.",
-        ),
-        command_entry(
-            "release-upload-assets --version <version>",
-            "external_state_mutating",
-            "GitHub release assets",
-            true,
-            false,
-            "Source-repo release command; uploads assets only with explicit release approval.",
         ),
         command_entry(
             "release-github-transaction-plan --request <request.json> --authorization <authorization.json> --inventory <inventory.json>",
@@ -2373,6 +2619,14 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             "Prints the next available RIPR-SPEC ID.",
         ),
         command_entry(
+            "specs fixture-links RIPR-SPEC-NNNN",
+            "report_only",
+            "stdout",
+            false,
+            false,
+            "Prints a reviewable traceability extension for fixture declarations missing from the named behavior.",
+        ),
+        command_entry(
             "generations next [--base <ref>]",
             "report_only",
             "stdout",
@@ -2442,7 +2696,7 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             "target/ripr/reports/agent-skills.{md,json}",
             false,
             true,
-            "Checks Codex, Claude, and ZCode instruction roots and their seven canonical skills for structural validity, provider separation, retired orchestration drift, sibling references, required yielding states, and required architecture-map module tokens in AGENTS.md, CLAUDE.md, and docs/ARCHITECTURE.md; it does not enforce prose symmetry or model choices.",
+            "Checks Codex, Claude, and ZCode instruction roots and their seven canonical skills for structural validity, provider separation, retired orchestration drift, sibling references, required yielding states, required architecture-map module tokens, required precommit inventories against the canonical source table, and equality of the marked shared evidence block; it does not establish semantic correctness, full prose symmetry, runtime loading or model compliance.",
         ),
         command_entry(
             "check-admission-incident-route",
@@ -3077,6 +3331,14 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             "Refuses to proceed unless a fresh registry-mode ripr package from the retained stage matches the rehearsal receipt's ripr_sha256.",
         ),
         command_entry(
+            "publish-stage-verify",
+            "non_mutating_check",
+            "none",
+            false,
+            false,
+            "Verifies the retained rehearsal source and receipt offline, without packaging or qualifying publication.",
+        ),
+        command_entry(
             "issue-intake --issue <number>",
             "external_state_read",
             "target/ripr/reports/issue-intake-<number>.json",
@@ -3211,6 +3473,9 @@ const fn command_entry(
 
 pub(crate) fn unknown_command_message(command: &str) -> String {
     let normalized = command.trim();
+    if normalized == "version" {
+        return "unknown xtask command `version`. Did you mean `cargo xtask --version`? Run `cargo xtask help --all` for the full list.".to_string();
+    }
     // Retired commands: point users to the GitHub-based reconciliation flow.
     if matches!(
         normalized,
@@ -3273,7 +3538,379 @@ fn levenshtein(lhs: &str, rhs: &str) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::{command_catalog, help_message, levenshtein};
+    use super::{
+        XtaskCommand, command_catalog, help_message, known_command_root, known_commands,
+        levenshtein,
+    };
+
+    fn parse_args(args: &[&str]) -> XtaskCommand {
+        XtaskCommand::parse(args.iter().map(|arg| (*arg).to_string()))
+    }
+
+    #[test]
+    fn global_version_tokens_parse_to_the_version_surface() {
+        assert_eq!(parse_args(&["--version"]), XtaskCommand::Version);
+        assert_eq!(parse_args(&["-V"]), XtaskCommand::Version);
+    }
+
+    #[test]
+    fn bare_version_is_not_a_subcommand_but_points_to_the_flag() {
+        assert_eq!(
+            parse_args(&["version"]),
+            XtaskCommand::Unknown("version".to_string())
+        );
+        assert!(
+            super::unknown_command_message("version").contains("cargo xtask --version"),
+            "bare-version error must name the supported flag"
+        );
+    }
+
+    #[test]
+    fn trailing_help_routes_a_no_arg_release_command_to_help() {
+        assert_eq!(
+            parse_args(&["publish-dry-run", "--help"]),
+            XtaskCommand::Help(vec!["publish-dry-run".to_string()])
+        );
+        assert_eq!(
+            parse_args(&["publish-precheck", "-h"]),
+            XtaskCommand::Help(vec!["publish-precheck".to_string()])
+        );
+    }
+
+    #[test]
+    fn trailing_informational_flags_never_enter_command_bodies() {
+        assert_eq!(
+            parse_args(&["release-github-transaction-plan", "--help"]),
+            XtaskCommand::Help(vec!["release-github-transaction-plan".to_string()])
+        );
+        assert_eq!(
+            parse_args(&["doctor", "--version"]),
+            XtaskCommand::Help(vec!["doctor".to_string()])
+        );
+        assert_eq!(
+            parse_args(&["check-pr", "-V"]),
+            XtaskCommand::Help(vec!["check-pr".to_string()])
+        );
+        assert_eq!(
+            parse_args(&["commands", "--help"]),
+            XtaskCommand::Help(vec!["commands".to_string()])
+        );
+        assert_eq!(
+            parse_args(&["back-sync", "verify", "-V"]),
+            XtaskCommand::Help(vec!["back-sync".to_string(), "verify".to_string()])
+        );
+    }
+
+    #[test]
+    fn catalog_known_commands_without_help_owners_use_the_catalog_fallback() {
+        for command in ["check-pr-shape", "actionable-gap-outcomes", "badge-basis"] {
+            assert_eq!(
+                parse_args(&[command, "--help"]),
+                XtaskCommand::Help(vec![command.to_string()])
+            );
+        }
+    }
+
+    #[test]
+    fn every_catalog_known_help_request_is_owned_or_uses_the_catalog_fallback() {
+        for entry in command_catalog() {
+            let root = super::known_command_root(entry.command);
+            let parsed = parse_args(&[root, "--help"]);
+            if super::COMMAND_OWNED_HELP_COMMANDS.contains(&root) {
+                assert!(
+                    !matches!(parsed, XtaskCommand::Help(_)),
+                    "help-owning command `{root}` was preempted by catalog help"
+                );
+            } else {
+                assert_eq!(
+                    parsed,
+                    XtaskCommand::Help(vec![root.to_string()]),
+                    "catalog-known command `{root}` lost the help fallback"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn every_known_command_root_has_catalog_help_for_the_fallback() -> Result<(), String> {
+        for entry in known_commands() {
+            let root = super::known_command_root(entry);
+            help_message(&[root.to_string()])
+                .map_err(|error| format!("catalog-known command `{root}` has no help: {error}"))?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn mixed_input_on_no_argument_commands_returns_to_the_dispatch_guard() {
+        for flag in ["--help", "-h", "--version", "-V"] {
+            for args in [
+                ["publish-dry-run", flag, "unexpected"],
+                ["publish-dry-run", "unexpected", flag],
+            ] {
+                assert_eq!(
+                    parse_args(&args),
+                    XtaskCommand::PublishDryRun(args[1..].iter().map(|s| s.to_string()).collect()),
+                    "{args:?}"
+                );
+            }
+            assert_eq!(
+                parse_args(&["publish-precheck", "unexpected", flag]),
+                XtaskCommand::PublishPrecheck(vec!["unexpected".to_string(), flag.to_string()])
+            );
+            assert_eq!(
+                parse_args(&["publish-stage-verify", flag, "unexpected"]),
+                XtaskCommand::PublishStageVerify(vec![flag.to_string(), "unexpected".to_string()])
+            );
+            assert_eq!(
+                parse_args(&["commands", "unexpected", flag]),
+                XtaskCommand::Commands(vec!["unexpected".to_string(), flag.to_string()])
+            );
+        }
+    }
+
+    #[test]
+    fn unknown_commands_keep_version_tokens_for_the_unknown_command_error() {
+        assert_eq!(
+            parse_args(&["not-an-xtask-command", "--version"]),
+            XtaskCommand::Unknown("not-an-xtask-command".to_string())
+        );
+    }
+
+    #[test]
+    fn informational_tokens_after_the_separator_remain_command_input() {
+        assert_eq!(
+            parse_args(&["proof", "--", "--help"]),
+            XtaskCommand::Proof(vec!["--".to_string(), "--help".to_string()])
+        );
+        assert_eq!(
+            parse_args(&["proof", "--", "--version"]),
+            XtaskCommand::Proof(vec!["--".to_string(), "--version".to_string()])
+        );
+    }
+
+    #[test]
+    fn nested_catalog_help_and_owned_help_survive_the_front_door() {
+        assert_eq!(
+            parse_args(&["proof", "route", "--help"]),
+            XtaskCommand::Help(vec!["proof".to_string(), "route".to_string()])
+        );
+        assert_eq!(
+            parse_args(&["cache", "--help"]),
+            XtaskCommand::Cache(vec!["--help".to_string()])
+        );
+    }
+
+    #[test]
+    fn declared_version_arguments_stay_with_the_command_even_when_missing() {
+        assert_eq!(
+            parse_args(&["back-sync", "verify", "--version"]),
+            XtaskCommand::BackSync(vec!["verify".to_string(), "--version".to_string()])
+        );
+    }
+
+    #[test]
+    fn root_version_query_on_a_nested_version_owner_reaches_catalog_help() {
+        for flag in ["-V", "--version"] {
+            assert_eq!(
+                parse_args(&["back-sync", flag]),
+                XtaskCommand::Help(vec!["back-sync".to_string()]),
+                "back-sync {flag} must behave the same for both spellings"
+            );
+        }
+    }
+
+    #[test]
+    fn root_version_query_on_source_promotion_reaches_catalog_help() {
+        for flag in ["-V", "--version"] {
+            assert_eq!(
+                parse_args(&["source-promotion", flag]),
+                XtaskCommand::Help(vec!["source-promotion".to_string()]),
+                "source-promotion {flag} must behave the same for both spellings"
+            );
+        }
+        for args in [
+            &["source-promotion", "preflight", "--version"][..],
+            &["source-promotion", "preflight", "--version", "0.11.0"][..],
+        ] {
+            assert_eq!(
+                parse_args(args),
+                XtaskCommand::SourcePromotion(args[1..].iter().map(|s| s.to_string()).collect()),
+                "{args:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn help_topic_survives_a_trailing_informational_flag() {
+        for flag in ["--help", "-h", "--version", "-V"] {
+            assert_eq!(
+                parse_args(&["help", "proof", "route", flag]),
+                XtaskCommand::Help(vec!["proof".to_string(), "route".to_string()]),
+                "help proof route {flag}"
+            );
+            assert_eq!(parse_args(&["help", flag]), XtaskCommand::Help(Vec::new()));
+        }
+    }
+
+    #[test]
+    fn eval_sweep_metadata_is_standalone_on_its_four_routes() {
+        for flag in ["--help", "-h", "--version", "-V"] {
+            assert_eq!(
+                parse_args(&["eval-sweep", flag]),
+                XtaskCommand::Help(vec!["eval-sweep".to_string()])
+            );
+            for subcommand in ["check", "refresh", "report"] {
+                assert_eq!(
+                    parse_args(&["eval-sweep", subcommand, flag]),
+                    XtaskCommand::Help(vec!["eval-sweep".to_string(), subcommand.to_string()])
+                );
+            }
+            for args in [
+                &["eval-sweep", "--manifest", flag][..],
+                &["eval-sweep", "typo", flag][..],
+                &["eval-sweep", "check", "--manifest", flag][..],
+            ] {
+                assert_eq!(
+                    parse_args(args),
+                    XtaskCommand::EvalSweep(args[1..].iter().map(|s| s.to_string()).collect()),
+                    "{args:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn help_ownership_follows_where_the_command_actually_renders_it() {
+        for flag in ["--help", "-h"] {
+            assert_eq!(
+                parse_args(&["fixtures", flag]),
+                XtaskCommand::Fixtures(vec![flag.to_string()])
+            );
+            assert_eq!(
+                parse_args(&["fixtures", "new", flag]),
+                XtaskCommand::Help(vec!["fixtures".to_string(), "new".to_string()]),
+                "fixtures new {flag} must not scaffold a fixture named like the flag"
+            );
+            assert_eq!(
+                parse_args(&["specs", flag]),
+                XtaskCommand::Help(vec!["specs".to_string()])
+            );
+            assert_eq!(
+                parse_args(&["specs", "next", flag]),
+                XtaskCommand::Help(vec!["specs".to_string(), "next".to_string()])
+            );
+            for sub in ["maintenance", "digest", "close"] {
+                assert_eq!(
+                    parse_args(&["specs", sub, flag]),
+                    XtaskCommand::Specs(vec![sub.to_string(), flag.to_string()])
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn transaction_help_requires_a_lone_flag() {
+        use XtaskCommand::*;
+        type Route = fn(Vec<String>) -> XtaskCommand;
+        let routes: &[(&str, Route)] = &[
+            (
+                "release-github-transaction-plan",
+                ReleaseGithubTransactionPlan,
+            ),
+            (
+                "release-github-transaction-observe",
+                ReleaseGithubTransactionObserve,
+            ),
+            (
+                "release-github-transaction-rehearse",
+                ReleaseGithubTransactionRehearse,
+            ),
+            (
+                "release-crates-io-transaction-plan",
+                ReleaseCratesIoTransactionPlan,
+            ),
+            (
+                "release-crates-io-transaction-observe",
+                ReleaseCratesIoTransactionObserve,
+            ),
+            (
+                "release-crates-io-transaction-prepare",
+                ReleaseCratesIoTransactionPrepare,
+            ),
+            (
+                "release-crates-io-transaction-rehearse",
+                ReleaseCratesIoTransactionRehearse,
+            ),
+        ];
+        assert_eq!(routes.len(), super::TRANSACTION_HELP_COMMANDS.len());
+        for &(root, route) in routes {
+            for flag in ["--help", "-h"] {
+                assert_eq!(
+                    parse_args(&[root, flag]),
+                    XtaskCommand::Help(vec![root.into()])
+                );
+                for args in [
+                    [root, flag, "--invalid-option"],
+                    [root, "--invalid-option", flag],
+                    [root, flag, "--"],
+                    [root, "--", flag],
+                    [root, "--request", flag],
+                ] {
+                    assert_eq!(
+                        parse_args(&args),
+                        route(args[1..].iter().map(|s| s.to_string()).collect()),
+                        "{args:?}"
+                    );
+                }
+            }
+            for flag in ["--version", "-V"] {
+                assert_eq!(
+                    parse_args(&[root, flag]),
+                    XtaskCommand::Help(vec![root.into()])
+                );
+                for args in [[root, "--invalid-option", flag], [root, "--request", flag]] {
+                    assert_eq!(
+                        parse_args(&args),
+                        route(args[1..].iter().map(|s| s.to_string()).collect()),
+                        "{args:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn valued_version_arguments_remain_command_input() {
+        assert_eq!(
+            parse_args(&["back-sync", "verify", "--version", "0.11.0"]),
+            XtaskCommand::BackSync(vec![
+                "verify".to_string(),
+                "--version".to_string(),
+                "0.11.0".to_string()
+            ])
+        );
+    }
+
+    #[test]
+    fn legacy_release_upload_has_no_dispatch_or_catalog_entry() {
+        let legacy = "release-upload-assets";
+        let args = [legacy, "--version", "0.11.0"].map(String::from);
+        assert_eq!(
+            XtaskCommand::parse(args),
+            XtaskCommand::Unknown(legacy.into())
+        );
+        assert!(
+            known_commands()
+                .iter()
+                .all(|command| known_command_root(command) != legacy)
+        );
+        assert!(
+            command_catalog()
+                .iter()
+                .all(|entry| known_command_root(entry.command) != legacy)
+        );
+    }
 
     #[test]
     fn top_level_help_pins_start_here_front_door_language() -> Result<(), String> {

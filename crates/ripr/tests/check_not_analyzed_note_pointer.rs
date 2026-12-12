@@ -144,6 +144,35 @@ fn rust_switched_off_prints_its_recovery_instead_of_a_pointer() -> Result<(), St
     require_no_dangling_pointer(&screen)
 }
 
+/// A `ripr.toml` written only to tune another setting has no language list,
+/// so the Python this root detects stays enabled: adding the file must not
+/// silently narrow what `ripr check` analyzed with no file. The explicit
+/// Rust-only list is the alternate that still switches Python off.
+#[test]
+fn a_config_without_a_language_list_keeps_detected_python() -> Result<(), String> {
+    let repo = Repo::create()?;
+    repo.write(
+        "ripr.toml",
+        "[severity.findings]\nweakly_exposed = \"note\"\n",
+    )?;
+    repo.write("over.py", NEW_PYTHON)?;
+    let screen = repo.check_change()?;
+    require(&screen, "Changed file(s) by language: python = 1\n", true)?;
+    require(&screen, "1 changed behavior checked", true)?;
+    require(&screen, "  Not analyzed: ", false)?;
+    require(&screen, PYTHON_NOTE, false)?;
+
+    let explicit = Repo::create()?;
+    explicit.write(
+        "ripr.toml",
+        "[severity.findings]\nweakly_exposed = \"note\"\n\n[languages]\nenabled = [\"rust\"]\n",
+    )?;
+    explicit.write("over.py", NEW_PYTHON)?;
+    let screen = explicit.check_change()?;
+    require(&screen, "0 changed behaviors checked", true)?;
+    require(&screen, PYTHON_NOTE, true)
+}
+
 #[test]
 fn a_preview_language_keeps_the_pointer_and_its_note() -> Result<(), String> {
     let repo = Repo::create()?;

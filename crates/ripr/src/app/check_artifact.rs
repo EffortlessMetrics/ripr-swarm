@@ -129,6 +129,34 @@ fn rewrite_non_utf8_finding_paths(findings: &[Finding]) -> Vec<Finding> {
                     crate::analysis::stable_path_text(&finding.probe.location.file),
                 );
             }
+            if finding
+                .related_tests
+                .iter()
+                .any(|row| row.file.to_str().is_none())
+            {
+                for reference in &mut finding.evidence {
+                    if !reference.starts_with("related_test_observer: ") {
+                        continue;
+                    }
+                    let mut matches = finding
+                        .related_tests
+                        .iter()
+                        .filter(|row| row.headline_observer_evidence() == *reference);
+                    let Some(row) = matches.next() else {
+                        continue;
+                    };
+                    if matches.next().is_some() {
+                        *reference =
+                            "related_test_observer_missing: ambiguous source location".to_string();
+                    } else if row.file.to_str().is_none() {
+                        *reference = format!(
+                            "related_test_observer: {}:{}",
+                            crate::analysis::stable_path_text(&row.file),
+                            row.line
+                        );
+                    }
+                }
+            }
             for related in &mut finding.related_tests {
                 if related.file.to_str().is_none() {
                     related.file =

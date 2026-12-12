@@ -36,6 +36,15 @@ fn return_evidence_in(
     tests: &[(&str, &str)],
     returned: &str,
 ) -> Result<(TestGripEvidence, TestGripEvidence, [SeamGripClass; 2]), String> {
+    seam_evidence_in(source, tests, SeamKind::ReturnValue, returned)
+}
+
+fn seam_evidence_in(
+    source: &str,
+    tests: &[(&str, &str)],
+    kind: SeamKind,
+    returned: &str,
+) -> Result<(TestGripEvidence, TestGripEvidence, [SeamGripClass; 2]), String> {
     let mut files: Vec<(PathBuf, &str)> = vec![(PathBuf::from("src/lib.rs"), source)];
     files.extend(
         tests
@@ -47,8 +56,8 @@ fn return_evidence_in(
     let seams = inventory_seams_from_index(&[PathBuf::from("src/lib.rs")], &index);
     let seam = seams
         .iter()
-        .find(|seam| seam.kind() == SeamKind::ReturnValue && seam.expression().contains(returned))
-        .ok_or_else(|| format!("expected the `{returned}` return seam: {seams:?}"))?;
+        .find(|seam| seam.kind() == kind && seam.expression().contains(returned))
+        .ok_or_else(|| format!("expected the `{returned}` {kind:?} seam: {seams:?}"))?;
     let full = evidence_for_seam(seam, &index);
     let context = CompactGripContext::new(&index);
     let compact = compact_evidence_for_seam(seam, &context);
@@ -538,5 +547,176 @@ fn an_ignored_test_credits_no_shared_reading_arm() -> Result<(), String> {
     let tests = with_selecting_test(&base, "", call);
     let (_, _, class) = return_evidence(PRICES, &tests, "450")?;
     assert_eq!(class, [SeamGripClass::StronglyGripped; 2]);
+    Ok(())
+}
+
+/// #16945: two emptiness arms on one line. Each `return` belongs to its own
+/// arm by column, so a test that selects only the second arm credits its
+/// seam and not the first arm's.
+const CMP_PRE_SHARED_LINE: &str = "use std::cmp::Ordering;\n\n\
+pub fn cmp_pre(left: &str, right: &str) -> Ordering {\n    \
+match (left.is_empty(), right.is_empty()) {\n        \
+(true, true) => return Ordering::Equal, (true, false) => return Ordering::Greater,\n        \
+(false, true) => return Ordering::Less,\n        \
+(false, false) => {}\n    }\n    \
+left.cmp(right)\n}\n";
+
+#[test]
+fn arms_sharing_a_line_each_take_their_own_reading() -> Result<(), String> {
+    let tests = cmp_pre_tests(CMP_PRE_BODY);
+    let (full, compact, class) = return_evidence(CMP_PRE_SHARED_LINE, &tests, "Ordering::Greater")?;
+    for evidence in [&full, &compact] {
+        assert_eq!(evidence.activate.state, StageState::Yes, "{evidence:?}");
+    }
+    assert_eq!(class, [SeamGripClass::StronglyGripped; 2]);
+    // The arm before it on the same line is not entered.
+    let (_, _, class) = return_evidence(CMP_PRE_SHARED_LINE, &tests, "Ordering::Equal")?;
+    assert_eq!(class, [SeamGripClass::ActivationUnknown; 2]);
+    Ok(())
+}
+
+/// #16945: enum arms on one line. The shared selector reads a line's text up
+/// to its first `=>`, so a later arm on the line never takes that reading:
+/// an input that selects `Size::Small` must not credit the `Size::Medium`
+/// arm beside it. (The selector does not read a line holding two arms at
+/// all yet, so the first arm stays unread too; that only withholds credit.)
+const PRICES_SHARED_LINE: &str = "pub enum Size {\n    Small,\n    Medium,\n    Large,\n}\n\n\
+pub fn price_cents(size: Size) -> u32 {\n    match size {\n        \
+Size::Small => return 300, Size::Medium => return 450,\n        \
+Size::Large => 500,\n    }\n}\n";
+
+#[test]
+fn a_later_arm_on_a_line_never_takes_the_first_arms_reading() -> Result<(), String> {
+    for (input, expected) in [("Small", "300"), ("Medium", "450")] {
+        let tests = price_tests(&format!(
+            "    assert_eq!(price_cents(Size::{input}), {expected});"
+        ));
+        for returned in ["300", "450"] {
+            let (_, _, class) = return_evidence(PRICES_SHARED_LINE, &tests, returned)?;
+            assert_eq!(
+                class,
+                [SeamGripClass::ActivationUnknown; 2],
+                "{input} {returned}"
+            );
+        }
+    }
+    Ok(())
+}
+
+fn cmp_pre_with_disabled_arm(attribute: &str) -> String {
+    format!(
+        "use std::cmp::Ordering;\n\n\
+pub fn cmp_pre(left: &str, right: &str) -> Ordering {{\n    \
+match (left.is_empty(), right.is_empty()) {{\n        \
+(true, true) => return Ordering::Equal,\n        \
+{attribute}\n        \
+(true, false) => return Ordering::Less,\n        \
+(true, false) => return Ordering::Greater,\n        \
+(false, _) => {{}}\n    }}\n    \
+left.cmp(right)\n}}\n"
+    )
+}
+
+#[test]
+fn an_arm_no_build_compiles_takes_no_input() -> Result<(), String> {
+    let tests = cmp_pre_tests("    assert_eq!(cmp_pre(\"\", \"rc.1\"), Ordering::Greater);");
+    let source = cmp_pre_with_disabled_arm("#[cfg(any())]");
+    let (full, compact, class) = return_evidence(&source, &tests, "Ordering::Greater")?;
+    for evidence in [&full, &compact] {
+        assert_eq!(evidence.activate.state, StageState::Yes, "{evidence:?}");
+    }
+    assert_eq!(class, [SeamGripClass::StronglyGripped; 2]);
+    // The stripped arm itself never runs.
+    let (_, _, class) = return_evidence(&source, &tests, "Ordering::Less")?;
+    assert_ne!(class[0], SeamGripClass::StronglyGripped);
+    assert_ne!(class[1], SeamGripClass::StronglyGripped);
+    Ok(())
+}
+
+#[test]
+fn an_arm_under_an_unsettled_cfg_may_take_the_input_first() -> Result<(), String> {
+    let tests = cmp_pre_tests("    assert_eq!(cmp_pre(\"\", \"rc.1\"), Ordering::Greater);");
+    for attribute in [
+        "#[cfg(feature = \"legacy\")]",
+        "#[cfg_attr(any(), allow(unused))]",
+    ] {
+        let source = cmp_pre_with_disabled_arm(attribute);
+        for returned in ["Ordering::Greater", "Ordering::Less"] {
+            let (_, _, class) = return_evidence(&source, &tests, returned)?;
+            assert_eq!(
+                class,
+                [SeamGripClass::ActivationUnknown; 2],
+                "{attribute} {returned}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// #16945 review: a seam in an arm's own guard, on the arm's body line or on
+/// a line of its own above the body, still sits in that arm: the guard runs
+/// only when the `match` reaches the arm, so a call that takes another arm
+/// does not activate it.
+fn guarded(guard_line_break: &str) -> String {
+    format!(
+        "pub fn doubled(v: Option<u32>) -> u32 {{\n    match v {{\n        \
+None => 0,\n        Some(x){guard_line_break} if x > 3 => x * 2,\n        \
+Some(x) => x,\n    }}\n}}\n"
+    )
+}
+
+#[test]
+fn a_seam_in_an_arms_guard_keeps_that_arm() -> Result<(), String> {
+    let tests = price_tests("    assert_eq!(doubled(None), 0);");
+    for line_break in ["", "\n           "] {
+        let source = guarded(line_break);
+        let (_, _, class) = seam_evidence_in(
+            &source,
+            &[("tests/prices.rs", tests.as_str())],
+            SeamKind::PredicateBoundary,
+            "x > 3",
+        )?;
+        assert_eq!(class, [SeamGripClass::ActivationUnknown; 2], "{source}");
+    }
+    Ok(())
+}
+
+/// #16945 review: an arm a `#[cfg(..)]` no build satisfies never runs, so the
+/// shared line reading cannot select it either, even when its attribute and
+/// pattern share a line.
+const PRICES_STRIPPED_ARM: &str = "pub enum Size {\n    Small,\n    Medium,\n}\n\n\
+pub fn price_cents(size: Size) -> u32 {\n    match size {\n        \
+#[cfg(any())] Size::Small => return 300,\n        \
+Size::Small => return 350,\n        Size::Medium => 450,\n    }\n}\n";
+
+#[test]
+fn a_stripped_arm_is_never_selected() -> Result<(), String> {
+    let tests = price_tests("    assert_eq!(price_cents(Size::Small), 350);");
+    let (_, _, class) = return_evidence(PRICES_STRIPPED_ARM, &tests, "return 300")?;
+    assert_eq!(class, [SeamGripClass::ActivationUnknown; 2]);
+    Ok(())
+}
+
+/// `PRICES` with a block comment ahead of each enum arm's pattern on its head
+/// line. The comment is not another arm, so each arm is still its line's
+/// first and keeps the shared reading.
+const PRICES_COMMENTED_ARMS: &str = "pub enum Size {\n    Small,\n    Medium,\n    Large,\n}\n\n\
+pub fn price_cents(size: Size) -> u32 {\n    match size {\n        /* small */ Size::Small => {\n            \
+return 300;\n        }\n        /* medium */ Size::Medium => {\n            \
+return 450;\n        }\n        Size::Large => 500,\n    }\n}\n";
+
+#[test]
+fn a_comment_before_an_arm_keeps_its_reading() -> Result<(), String> {
+    let tests = price_tests("    assert_eq!(price_cents(Size::Medium), 450);");
+    let (full, compact, class) = return_evidence(PRICES_COMMENTED_ARMS, &tests, "450")?;
+    for evidence in [&full, &compact] {
+        assert_eq!(evidence.activate.state, StageState::Yes, "{evidence:?}");
+    }
+    assert_eq!(class, [SeamGripClass::StronglyGripped; 2]);
+    let (full, compact, class) = return_evidence(PRICES_COMMENTED_ARMS, &tests, "300")?;
+    for evidence in [&full, &compact] {
+        assert_eq!(evidence.activate.state, StageState::Unknown, "{evidence:?}");
+    }
+    assert_eq!(class, [SeamGripClass::ActivationUnknown; 2]);
     Ok(())
 }

@@ -115,6 +115,65 @@ fn given_related_tests_with_missing_boundary_discriminator_then_seam_is_weakly_g
 }
 
 #[test]
+fn filesystem_withdrawal_never_raises_a_seam_class() {
+    // #4292: a stale terminal recapture withdraws target-bearing facts,
+    // including `missing_discriminators`. Clearing that list alone would lift
+    // an all-`Yes` weak grip to `StronglyGripped`; withdrawal demotes the
+    // stages instead, so every input classifies `Opaque` (never stronger).
+    use crate::analysis::test_grip_evidence::{EvidencePass, FILESYSTEM_CURRENTNESS_WITHDRAWN};
+    let weak = evidence_with(
+        StageState::Yes,
+        StageState::Yes,
+        StageState::Yes,
+        StageState::Yes,
+        StageState::Yes,
+        one_missing(),
+    );
+    assert_eq!(
+        classify_seam(&sample_seam(), &weak),
+        SeamGripClass::WeaklyGripped
+    );
+    let strong = evidence_with(
+        StageState::Yes,
+        StageState::Yes,
+        StageState::Yes,
+        StageState::Yes,
+        StageState::Yes,
+        no_missing(),
+    );
+    let ungripped = evidence_with(
+        StageState::No,
+        StageState::No,
+        StageState::No,
+        StageState::No,
+        StageState::No,
+        no_missing(),
+    );
+    let mut withdrawn = vec![weak, strong, ungripped];
+    EvidencePass::withdraw_target_bearing_evidence(&mut withdrawn);
+    // A second withdrawal (first stage, then the joined rest) is idempotent.
+    EvidencePass::withdraw_target_bearing_evidence(&mut withdrawn);
+    for evidence in &withdrawn {
+        assert!(evidence.missing_discriminators.is_empty());
+        assert!(evidence.new_test_target.is_none());
+        assert_eq!(evidence.reach.state, StageState::Opaque);
+        assert_eq!(evidence.reach.summary, FILESYSTEM_CURRENTNESS_WITHDRAWN);
+        for stage in [
+            &evidence.activate,
+            &evidence.propagate,
+            &evidence.observe,
+            &evidence.discriminate,
+        ] {
+            assert_eq!(stage.state, StageState::Unknown);
+        }
+        assert_eq!(
+            classify_seam(&sample_seam(), evidence),
+            SeamGripClass::Opaque
+        );
+    }
+}
+
+#[test]
 fn given_activation_unknown_then_weak_evidence_is_activation_unknown_not_weak_grip() {
     // The mutation spot check found pilot's top `weakly_gripped` seams of
     // these shapes mostly caught by real mutants: a boundary hint with no

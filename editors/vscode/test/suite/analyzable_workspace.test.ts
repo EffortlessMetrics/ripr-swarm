@@ -125,7 +125,12 @@ suite('Analyzable workspace markers', () => {
   });
 
   test('a project marker a few folders below the root is analyzable', async () => {
-    for (const marker of ['backend/Cargo.toml', 'packages/app/tsconfig.json', 'services/api/v1/pyproject.toml']) {
+    for (const marker of [
+      'backend/Cargo.toml',
+      'packages/app/tsconfig.json',
+      'services/deno.json',
+      'services/api/v1/pyproject.toml',
+    ]) {
       const root = tempWorkspaceDir('ripr-analyzable-nested-');
       try {
         writeNestedFile(root, marker);
@@ -282,6 +287,29 @@ suite('Activation server start gate', () => {
           line.includes('If TypeScript is missing') && line.includes('ripr: Show Status') &&
           line.includes('[languages] enabled') && line.includes('ripr.toml') &&
           line.includes('ripr: Restart Server')), needsDepthHint);
+      } finally {
+        fs.rmSync(root, { force: true, recursive: true });
+      }
+    });
+  }
+
+  for (const [marker, expectedStarts] of [
+    ['deno.json', 1],
+    ['deno.jsonc', 1],
+    ['package.json', 0],
+    ['settings.jsonc', 0],
+  ] as const) {
+    test(`activation with only ${marker} requests ${expectedStarts} server starts (#15649)`, async () => {
+      const root = tempWorkspaceDir('ripr-activation-json-');
+      const lines: string[] = [];
+      const output = { appendLine: (line: string) => { lines.push(line); } } as unknown as vscode.LogOutputChannel;
+      let starts = 0;
+      const controller = { start: async () => { starts += 1; } };
+      try {
+        fs.writeFileSync(path.join(root, marker), '{}\n');
+        await startServerOnActivationIfAnalyzable(controller, output, [workspaceFolder(root)]);
+        assert.strictEqual(starts, expectedStarts);
+        assert.strictEqual(lines.some((line) => line.includes('staying idle')), expectedStarts === 0);
       } finally {
         fs.rmSync(root, { force: true, recursive: true });
       }

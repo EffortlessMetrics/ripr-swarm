@@ -1581,7 +1581,7 @@ mod build_tests;
 mod tests {
     use std::fs;
     use std::path::{Path, PathBuf};
-    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+    use std::time::Duration;
 
     use super::{
         BuildIdentity, CaseReceipt, CurrentRun, ExecutionPlan, InputDigest, RawEvidence,
@@ -1598,13 +1598,10 @@ mod tests {
     }
 
     pub(super) fn scratch(label: &str) -> Result<PathBuf, String> {
-        let nonce = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(|error| error.to_string())?
-            .as_nanos();
+        let suffix = crate::tests::unique_temp_suffix();
         let path = repository_root()?
             .join("target/ripr/rust-judged-panel-host-tests")
-            .join(format!("{label}-{nonce}"));
+            .join(format!("{label}-{suffix}"));
         fs::create_dir_all(&path).map_err(|error| error.to_string())?;
         Ok(path)
     }

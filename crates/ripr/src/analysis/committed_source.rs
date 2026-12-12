@@ -144,7 +144,9 @@ impl CommittedSourceOverlay {
             &directories,
             &self.ignored.tracked_within,
         ));
-        out.into_iter().collect()
+        out.into_iter()
+            .filter(|path| !declares_generated_output(&self.root, path))
+            .collect()
     }
 
     /// Dirty paths that exist at `HEAD` but are missing from the working
@@ -448,7 +450,66 @@ pub(crate) fn tracked_files_matching(
 /// path, `Ok(None)` for a dirty path with no content at `HEAD`, and the
 /// working-tree bytes otherwise.
 pub(crate) fn read_source_bytes(root: &Path, relative: &Path) -> std::io::Result<Option<Vec<u8>>> {
-    read_selected_bytes(root, relative, |path| std::fs::read(path))
+    read_selected_bytes(root, relative, |path| {
+        crate::bounded_input::read_repository_file_bytes(path)
+    })
+}
+
+/// Whether a regular file exists at the `HEAD` snapshot for name-only layout
+/// resolution. Worktree-only alternates (untracked under a committed-source
+/// overlay) are absent; clean tracked paths not listed in the overlay match
+/// `HEAD` through the worktree.
+pub(crate) fn head_regular_file_present(workspace_root: &Path, file: &Path) -> Option<bool> {
+    let relative = file.strip_prefix(workspace_root).ok()?;
+    if let Some(overlay) = current_overlay()
+        && overlay.serves(workspace_root)
+    {
+        let key = normalized_key(relative)?;
+        if overlay.untracked.contains(&key) {
+            return Some(false);
+        }
+        if let Some(content) = overlay.entries.get(&key) {
+            return Some(content.is_some());
+        }
+        return regular_file_at_head_snapshot(workspace_root, relative);
+    }
+    match lookup(workspace_root, relative) {
+        CommittedSourceRead::Committed(_) => Some(true),
+        CommittedSourceRead::AbsentAtHead => Some(false),
+        CommittedSourceRead::Worktree => worktree_regular_file_present(workspace_root, relative),
+    }
+}
+
+fn worktree_regular_file_present(workspace_root: &Path, relative: &Path) -> Option<bool> {
+    match std::fs::symlink_metadata(workspace_root.join(relative)) {
+        Ok(meta) if meta.is_file() => Some(true),
+        Ok(_) => Some(false),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(false),
+        Err(_) => None,
+    }
+}
+
+fn regular_file_at_head_snapshot(workspace_root: &Path, relative: &Path) -> Option<bool> {
+    let key = normalized_key(relative)?;
+    let listing = git_bytes(
+        workspace_root,
+        &[
+            "--literal-pathspecs",
+            "ls-tree",
+            "-z",
+            "HEAD",
+            "--",
+            key.as_str(),
+        ],
+        None,
+    )
+    .ok()?;
+    for (path, entry) in parse_ls_tree_z(&listing).ok()? {
+        if path == key {
+            return Some(is_regular_file_mode(&entry.mode));
+        }
+    }
+    Some(false)
 }
 
 fn read_selected_bytes(
@@ -707,19 +768,37 @@ pub(crate) fn untracked_and_ignored_routed_paths(
         &directories,
         &tracked_within,
     ));
-    Ok((untracked, ignored.into_iter().collect()))
+    let ignored = ignored
+        .into_iter()
+        .filter(|path| !declares_generated_output(root, path))
+        .collect();
+    Ok((untracked, ignored))
 }
 
 /// Cargo's root-level `target/` build directory. Generated build output there
 /// (for example `target/release/build/*/out/lib.rs`) is never a source file a
 /// developer could stage, so the gitignored-files disclosure leaves it out
 /// rather than naming paths the suggested `git add -f` repair should not apply
-/// to. Cargo marks the directory it generates with `CACHEDIR.TAG`; a `target/`
-/// without that marker is authored content and stays disclosed, as do genuine
-/// ignored sources elsewhere, including a nested `target/` inside a crate.
+/// to. Cargo marks the directory it generates with `CACHEDIR.TAG`, but only
+/// when cargo itself creates `target/`: when ripr's own `target/ripr` cache
+/// came first, cargo writes no tag (#17333). Cargo's `.rustc_info.json` at the
+/// target root (absent under `CARGO_CACHE_RUSTC_INFO=0`) and the
+/// `<profile>/.cargo-lock` every build takes mark the directory too. A
+/// `target/` without any of these markers is authored content and stays
+/// disclosed, as do genuine ignored sources elsewhere, including a nested
+/// `target/` inside a crate.
 fn is_cargo_build_output(root: &Path, path: &str) -> bool {
-    (path == "target" || path.starts_with("target/"))
-        && root.join("target").join("CACHEDIR.TAG").is_file()
+    if path != "target" && !path.starts_with("target/") {
+        return false;
+    }
+    let target = root.join("target");
+    target.join("CACHEDIR.TAG").is_file()
+        || target.join(".rustc_info.json").is_file()
+        || std::fs::read_dir(&target).is_ok_and(|entries| {
+            entries
+                .flatten()
+                .any(|entry| entry.path().join(".cargo-lock").is_file())
+        })
 }
 
 /// Vendored dependency and generated-output directories (#13597). Files under
@@ -729,14 +808,26 @@ fn is_cargo_build_output(root: &Path, path: &str) -> bool {
 /// wrong and floods the output. `dist` and `build` count only at the root of
 /// the checked-out tree, where they are conventional output directories; a
 /// nested `build/` stays listed because it may hold hand-written sources.
+/// Build-tool cache directories (#17575) count anywhere: Playwright component
+/// tests rebuild `playwright/.cache/` on every run, and `.next/`, `.nuxt/`,
+/// `.svelte-kit/`, `.turbo/`, `.parcel-cache/`, `.vite/` and `.angular/`
+/// hold framework bundles, so advising `git add -f` on them is wrong too.
 fn is_vendored_dependency_path(path: &str) -> bool {
-    const ANYWHERE: [&str; 6] = [
+    const ANYWHERE: [&str; 14] = [
         "node_modules",
         ".venv",
         "venv",
         "site-packages",
         "bower_components",
         "vendor",
+        ".cache",
+        ".next",
+        ".nuxt",
+        ".svelte-kit",
+        ".turbo",
+        ".parcel-cache",
+        ".vite",
+        ".angular",
     ];
     let mut components = path.split('/').filter(|part| !part.is_empty());
     if let Some(first) = components.clone().next()
@@ -745,6 +836,59 @@ fn is_vendored_dependency_path(path: &str) -> bool {
         return true;
     }
     components.any(|part| ANYWHERE.contains(&part))
+}
+
+/// Bytes read from the top of an ignored file when looking for a generator
+/// marker. Generators put the marker in the first lines; the cap keeps the
+/// disclosure from reading whole files.
+const GENERATED_MARKER_BYTES: u64 = 4 * 1024;
+/// Lines searched for a generator marker, the same window rustfmt uses.
+const GENERATED_MARKER_LINES: usize = 5;
+
+/// Whether a gitignored file says, in a comment among its first lines, that a
+/// tool generated it (#17747). Examples: the `_version.py` that
+/// setuptools-scm, hatch-vcs and vcs-versioning write ("file generated by
+/// setuptools-scm / don't change, don't track in version control"), protobuf
+/// and bindgen output (`@generated`, "automatically generated by"), and Go-style
+/// `Code generated ... DO NOT EDIT` banners. A file that is both ignored and
+/// marked generated is build output: the gitignored-files note would tell the
+/// user to force-add it with `git add -f`, which leads to committing build
+/// output, so it is left out of the disclosure. A hand-written ignored file
+/// carries no such marker and stays disclosed (#7467). Unreadable files stay
+/// disclosed too.
+fn declares_generated_output(root: &Path, path: &str) -> bool {
+    use std::io::{BufRead, Read};
+
+    let Ok(file) = std::fs::File::open(root.join(path)) else {
+        return false;
+    };
+    std::io::BufReader::new(file.take(GENERATED_MARKER_BYTES))
+        .split(b'\n')
+        .take(GENERATED_MARKER_LINES)
+        .map_while(Result::ok)
+        .any(|line| is_generator_marker_line(&String::from_utf8_lossy(&line)))
+}
+
+/// A comment line (`#`, `//`, `/*` or `*`) carrying a generator's own marker.
+/// A code line that merely mentions one is not a marker.
+fn is_generator_marker_line(line: &str) -> bool {
+    let line = line.trim_start();
+    let is_comment = line.starts_with('#')
+        || line.starts_with("//")
+        || line.starts_with("/*")
+        || line.starts_with('*');
+    if !is_comment {
+        return false;
+    }
+    let lower = line.to_ascii_lowercase();
+    // A bare "do not edit" is also a hand-written warning ("# do not edit
+    // below this line"), so it counts only beside the word "generated", as
+    // in Go's `Code generated ... DO NOT EDIT.` banner.
+    lower.contains("@generated")
+        || (lower.contains("do not edit") && lower.contains("generated"))
+        || lower.contains("don't track in version control")
+        || lower.contains("file generated by")
+        || lower.contains("automatically generated by")
 }
 
 const MAX_IGNORED_WALK_ENTRIES: usize = 200_000;
@@ -842,10 +986,12 @@ fn git_bytes(root: &Path, args: &[&str], deadline: Option<Duration>) -> Result<V
         let detail = stderr.lines().next().unwrap_or("unknown git error").trim();
         // A bare repository resolves a base and then has no work tree to
         // read status from. That state has its own next action (check out a
-        // work tree), not a probe failure to print raw (#14104).
+        // work tree), not a probe failure to print raw (#14104). A non-bare
+        // repository with a broken `core.worktree` says the same; it gets its
+        // own repair (#17408).
         if output.status.code() == Some(128) && stderr.contains("must be run in a work tree") {
             return Err(CoreError::repository_root_unusable(
-                crate::analysis::bare_repository_message(root),
+                crate::analysis::no_work_tree_message(root, deadline),
             ));
         }
         // Exit 128 is Git's generic fatal. Only a diagnostic that says the

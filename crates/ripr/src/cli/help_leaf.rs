@@ -16,7 +16,8 @@ use crate::cli::suggest::{option_section, usage_line_belongs_to_command};
 
 /// Families whose leaves get scoped help. `gate` also has per-subcommand
 /// option sections, but `gate check` documents most of its flags as "As for
-/// gate evaluate", so its body stays shared (`shared_help_body`, #14086).
+/// gate evaluate", so its human page stays shared. The JSON catalog scopes
+/// those references with the same option-section mapping as flag suggestions.
 const LEAF_SCOPED_FAMILIES: &[&str] = &[
     "assistant-loop",
     "baseline",
@@ -111,7 +112,7 @@ fn leaf_note_openings(path: &str) -> &'static [&'static str] {
         "reports ci-packet" => &["The CI packet runs"],
         "reports ci-summary" => &["The CI summary prints"],
         "reports gap-ledger" => &["The gap decision ledger"],
-        "reports kani" => &["The Kani report imports"],
+        "reports kani" => &["The binding JSON requires", "The Kani report imports"],
         "reports ts-limitations" => &["The TypeScript limitation leaderboard"],
         "reports ts-false-actionable" => &["The TypeScript false-actionable audit report"],
         "policy readiness" => &["The policy readiness report", POLICY_LIMITS],

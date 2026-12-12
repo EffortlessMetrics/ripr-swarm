@@ -312,6 +312,7 @@ cargo xtask check-local-context
 cargo xtask check-network-policy
 cargo xtask check-no-panic-family [--propose]
 cargo xtask check-output-contracts
+cargo xtask check-parallel-build-dir
 cargo xtask check-identity-registry
 cargo xtask check-positioning-language
 cargo xtask check-pr
@@ -380,7 +381,6 @@ cargo xtask recommendation-calibration [--root <path>] [--pr-guidance <path>] [-
 cargo xtask release-readiness --version <version>
 cargo xtask release-server-archive --version <version> --target <triple> --executable <name> --archive <zip\|tar.gz>
 cargo xtask release-server-manifest --version <version> --repository <owner/repo>
-cargo xtask release-upload-assets --version <version>
 cargo xtask release-crates-io-transaction-observe --request <request.json>
 cargo xtask release-crates-io-transaction-plan --request <request.json> --authorization <authorization.json> --inventory <inventory.json>
 cargo xtask release-crates-io-transaction-prepare --source <root> --stage <root> --packages <directory> --ship-packet <file> --stable-decision <file>
@@ -1028,8 +1028,8 @@ state files. It writes `target/ripr/reports/local-context.md` and
 
 `check-supply-chain` runs `cargo deny check advisories licenses bans sources`
 using `deny.toml` and writes `target/ripr/reports/supply-chain.md`. It is a
-local and CI security preflight; duplicate dependency findings are warnings
-until the dependency graph baseline is stable.
+local and CI security preflight; a crate built at two versions fails unless
+it is in the reasoned `[bans] skip` baseline in `deny.toml` (#17933).
 
 `ci-fast` is the current non-mutating local and CI check lane. It runs the Rust
 checks plus the existing policy checks for static language, panic-family usage,

@@ -2602,6 +2602,330 @@
           "maxLength": 512
         }
       }
+    },
+    "prepared_next": {
+      "description": "The prepared before-phase continuation: a start attempt has taken no snapshot, so every snapshot, verify, outcome and receipt command is null, and the only command is the `--phase after` run that finishes the attempt (with the authorization placeholder suffix on a trust-bound attempt and ` --test-result FILE` after a new-test proposal). Present only when the packet's task is `write_targeted_test`.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "before_snapshot_command",
+        "after_snapshot_command",
+        "analysis_outcome_command",
+        "verify_after_edit",
+        "receipt_after_verify",
+        "repair_after_command"
+      ],
+      "properties": {
+        "before_snapshot_command": {
+          "type": "null"
+        },
+        "after_snapshot_command": {
+          "type": "null"
+        },
+        "analysis_outcome_command": {
+          "type": "null"
+        },
+        "verify_after_edit": {
+          "type": "null"
+        },
+        "receipt_after_verify": {
+          "type": "null"
+        },
+        "repair_after_command": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^ripr agent repair .*--phase after"
+        }
+      }
+    },
+    "repair_attempt": {
+      "description": "The durable transaction the start packet was prepared for, so a driver that captures only stdout can finish the before, edit, after loop. Added by the start renderer around the saved packet; the saved `agent-packet.json` does not carry it.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "attempt_id",
+        "manifest_path",
+        "next_command",
+        "packet_path"
+      ],
+      "properties": {
+        "attempt_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "manifest_path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "next_command": {
+          "description": "The exact `--phase after` command; equal to the packet's `next.repair_after_command` whenever that block is present.",
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^ripr agent repair .*--phase after"
+        },
+        "packet_path": {
+          "description": "The root-resolved workflow packet path the document was rendered from.",
+          "type": "string",
+          "minLength": 1,
+          "pattern": "target/ripr/workflow/agent-packet\\.json$"
+        },
+        "baseline_ambiguous": {
+          "description": "Present only when true (#7204): the captured edit-cage baseline was ambiguous, so the after phase refuses the attempt as incomparable.",
+          "const": true
+        },
+        "test_runner_cache_guidance": {
+          "description": "Present only for a TypeScript test-runner cache caveat, which only the gap-bound `--gap-id` start emits; that route's stdout is not covered by repair_start (#17044).",
+          "type": "string",
+          "minLength": 1
+        },
+        "focused_result_requirement": {
+          "description": "Present only for an attempt that follows a new-test proposal (#16164).",
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "repair_start_scope": {
+      "description": "Present only on a bare `ripr repair --json` start that was not narrowed to the change (#13701).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "narrowed_to_change",
+        "note",
+        "base_command"
+      ],
+      "properties": {
+        "narrowed_to_change": {
+          "const": false
+        },
+        "note": {
+          "type": "string",
+          "minLength": 1
+        },
+        "base_command": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "repair_saved_packet": {
+      "description": "The saved packet a repair start renders from: `target/ripr/workflow/agent-packet.json` and the attempt's `artifacts/agent-packet.json`. It carries the prepared `next` block and no `repair_attempt`. The start stdout (`#/$defs/repair_start`) is this document plus the `repair_attempt` block.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "scope",
+        "analysis_outcome_status",
+        "analysis_outcome_error",
+        "analysis_outcome",
+        "run_status",
+        "packets_total",
+        "packets"
+      ],
+      "properties": {
+        "schema_version": {
+          "const": "0.5"
+        },
+        "scope": {
+          "const": "repo"
+        },
+        "analysis_outcome_status": {
+          "description": "The seam route never requires an AnalysisOutcome artifact.",
+          "const": "not_applicable"
+        },
+        "analysis_outcome_error": {
+          "type": "null"
+        },
+        "analysis_outcome": {
+          "type": "null"
+        },
+        "run_status": {
+          "description": "One selected seam is never capped, bounded or declined.",
+          "const": "complete"
+        },
+        "packets_total": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "packets": {
+          "description": "The selected seam's packet; empty only when the seam is outside the packet queue (for example strongly gripped under a policy that includes it).",
+          "type": "array",
+          "maxItems": 1,
+          "items": {
+            "$ref": "#/$defs/packet"
+          }
+        },
+        "next": {
+          "$ref": "#/$defs/prepared_next"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "packets": {
+                "minItems": 1
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "packets_total": {
+                "const": 1
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "packets_total": {
+                "const": 0
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "packets": {
+                "minItems": 1,
+                "items": {
+                  "properties": {
+                    "task": {
+                      "const": "write_targeted_test"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "next"
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "next"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "repair_start": {
+      "description": "The document `ripr repair --json` and `ripr agent repair --phase before --json` write to stdout when they start a repair attempt (exit 0): the agent-packet envelope for the selected seam, with the prepared `next` block (only the `--phase after` command is set) and the additive `repair_attempt` continuation block. The saved packet artifact is `#/$defs/repair_saved_packet`. A repeated `ripr repair --json` that resumes an attempt prints the `agent_attempt_status` document instead. Static advisory evidence only: a conforming document is not runtime proof, coverage, or mutation adequacy.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "scope",
+        "analysis_outcome_status",
+        "analysis_outcome_error",
+        "analysis_outcome",
+        "run_status",
+        "packets_total",
+        "packets",
+        "repair_attempt"
+      ],
+      "properties": {
+        "schema_version": {
+          "const": "0.5"
+        },
+        "scope": {
+          "const": "repo"
+        },
+        "analysis_outcome_status": {
+          "description": "The seam route never requires an AnalysisOutcome artifact.",
+          "const": "not_applicable"
+        },
+        "analysis_outcome_error": {
+          "type": "null"
+        },
+        "analysis_outcome": {
+          "type": "null"
+        },
+        "run_status": {
+          "description": "One selected seam is never capped, bounded or declined.",
+          "const": "complete"
+        },
+        "packets_total": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "packets": {
+          "description": "The selected seam's packet; empty only when the seam is outside the packet queue (for example strongly gripped under a policy that includes it).",
+          "type": "array",
+          "maxItems": 1,
+          "items": {
+            "$ref": "#/$defs/packet"
+          }
+        },
+        "next": {
+          "$ref": "#/$defs/prepared_next"
+        },
+        "repair_attempt": {
+          "$ref": "#/$defs/repair_attempt"
+        },
+        "repair_start_scope": {
+          "$ref": "#/$defs/repair_start_scope"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "packets": {
+                "minItems": 1
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "packets_total": {
+                "const": 1
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "packets_total": {
+                "const": 0
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "packets": {
+                "minItems": 1,
+                "items": {
+                  "properties": {
+                    "task": {
+                      "const": "write_targeted_test"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "next"
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "next"
+              ]
+            }
+          }
+        }
+      ]
     }
   }
 }

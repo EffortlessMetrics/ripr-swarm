@@ -1,6 +1,6 @@
 use super::{
-    SharedWorkflowArtifacts, WORKFLOW_ARTIFACT_BACKUP_SUFFIX, gap_closure_summary_lines,
-    repair_after_summary_lines, repair_receipt_summary_lines,
+    OpenAttemptEnd, SharedWorkflowArtifacts, WORKFLOW_ARTIFACT_BACKUP_SUFFIX,
+    gap_closure_summary_lines, repair_after_summary_lines, repair_receipt_summary_lines,
 };
 
 #[test]
@@ -8,7 +8,7 @@ fn repair_after_summary_names_a_receipt_it_could_not_read() {
     let missing = std::env::temp_dir()
         .join(format!("ripr-missing-receipt-{}", std::process::id()))
         .join("agent-receipt.json");
-    let lines = repair_after_summary_lines(&missing, None);
+    let lines = repair_after_summary_lines(&missing, None, None);
     assert_eq!(lines.len(), 1, "expected one read-failure line: {lines:?}");
     // Diagnostics print through human_path: `/` separators on Windows,
     // the native spelling on Unix.
@@ -35,7 +35,7 @@ fn repair_summary_names_movement_and_next_action_from_the_receipt() {
             "summary": {"next_action": {"summary": "Static grip improved.", "recommended_action": "Run the focused test and keep it only if it passes; ripr did not run it. Then include this receipt in review."}}
         }"#;
     assert_eq!(
-        repair_receipt_summary_lines(receipt, None),
+        repair_receipt_summary_lines(receipt, None, None),
         vec![
             "result for gap `67fc764ba37d77bd`: weak -> exposed (weakly_gripped -> strongly_gripped, improved). Static grip improved.".to_string(),
             "next: Run the focused test and keep it only if it passes; ripr did not run it. Then include this receipt in review.".to_string(),
@@ -62,7 +62,7 @@ fn repair_summary_reports_a_recorded_caller_run_instead_of_none_recorded() {
         edited_test: None,
     };
     let line = |run: Option<&ReportedTestRun>| {
-        repair_receipt_summary_lines(receipt, run)
+        repair_receipt_summary_lines(receipt, run, None)
             .into_iter()
             .find(|line| line.starts_with("test run: "))
     };
@@ -93,11 +93,75 @@ fn repair_summary_reports_unchanged_movement_verbatim() {
             "provenance": {"before_class": "weakly_gripped", "after_class": "weakly_gripped", "movement": "unchanged"}
         }"#;
     assert_eq!(
-        repair_receipt_summary_lines(receipt, None),
+        repair_receipt_summary_lines(receipt, None, None),
         vec![
             "result for gap `s`: weak -> weak (weakly_gripped -> weakly_gripped, unchanged)."
                 .to_string()
         ]
+    );
+}
+
+/// #17339: an `unchanged` finish ends its attempt. Neither branch may
+/// forward the receipt's `rerun agent verify`, which needs `--before` and
+/// `--after` paths the facade never names; the withheld branch names the
+/// edited test file and the by-hand recheck instead of a restart, and never
+/// reads the gap as closed.
+#[test]
+fn repair_summary_routes_an_ended_unchanged_attempt_away_from_agent_verify() {
+    let receipt = r#"{
+            "status": "advisory",
+            "test_changed": "tests/pricing.rs",
+            "seam": {"seam_id": "s", "guidance_note": "the discriminate leg is still weak."},
+            "provenance": {"before_class": "weakly_gripped", "after_class": "weakly_gripped", "movement": "unchanged"},
+            "summary": {"next_action": {"summary": "Static grip did not improve.", "recommended_action": "Strengthen the oracle asserting the changed behavior, then rerun agent verify."}}
+        }"#;
+    // Without a gap-open reading for the attempt, the receipt's step is
+    // forwarded as before (the advanced verify flow owns it).
+    assert!(
+        repair_receipt_summary_lines(receipt, None, None)
+            .iter()
+            .any(|line| line.contains("rerun agent verify"))
+    );
+    let withheld = OpenAttemptEnd {
+        restart: None,
+        root_arg: "/repo".to_string(),
+        base_arg: None,
+    };
+    let lines = repair_receipt_summary_lines(receipt, None, Some(&withheld));
+    assert_eq!(
+        lines,
+        vec![
+            "result for gap `s`: weak -> weak (weakly_gripped -> weakly_gripped, unchanged). Static grip did not improve.".to_string(),
+            "the discriminate leg is still weak.".to_string(),
+            "next: this attempt has ended with the gap still open, and ripr offers no new repair attempt for it, so `ripr continue` has nothing left to run. By hand, make the test you added in `tests/pricing.rs` assert the exact value the changed code produces now at the changed input, then rerun `ripr check --root /repo --base <commit before your source change>` to re-read the gap; `ripr status --root /repo` says why no new attempt is offered.".to_string(),
+        ]
+    );
+    // A gap-bound attempt recorded its diff base: the recheck names it.
+    let gap_bound = OpenAttemptEnd {
+        base_arg: Some("abc123".to_string()),
+        ..withheld
+    };
+    let lines = repair_receipt_summary_lines(receipt, None, Some(&gap_bound));
+    assert!(
+        lines.iter().any(|line| line
+            .contains("rerun `ripr check --root /repo --base abc123` to re-read the gap"))
+            && !lines
+                .iter()
+                .any(|line| line.contains("<commit before your source change>")),
+        "{lines:?}"
+    );
+    let admitted = OpenAttemptEnd {
+        restart: Some("ripr repair s --root /repo".to_string()),
+        root_arg: "/repo".to_string(),
+        base_arg: None,
+    };
+    let lines = repair_receipt_summary_lines(receipt, None, Some(&admitted));
+    assert!(
+        lines
+            .iter()
+            .any(|line| line == "restart: ripr repair s --root /repo")
+            && !lines.iter().any(|line| line.contains("rerun agent verify")),
+        "{lines:?}"
     );
 }
 
@@ -113,7 +177,7 @@ fn repair_summary_forwards_the_receipt_owned_next_step_for_a_non_advisory_receip
         r#"{{"status": "invalid", {movement}, "summary": {{"next_action": {{"summary": "Static grip improved.", "recommended_action": "{step}"}}}}}}"#
     );
     assert_eq!(
-        repair_receipt_summary_lines(&invalid, None),
+        repair_receipt_summary_lines(&invalid, None, None),
         vec![result.clone(), format!("next: {step}")]
     );
     // Without a status nothing vouches for the receipt, so its
@@ -121,13 +185,16 @@ fn repair_summary_forwards_the_receipt_owned_next_step_for_a_non_advisory_receip
     let unstated = format!(
         r#"{{{movement}, "summary": {{"next_action": {{"summary": "Static grip improved.", "recommended_action": "Run the focused test and keep it only if it passes; ripr did not run it. Then include this receipt in review."}}}}}}"#
     );
-    assert_eq!(repair_receipt_summary_lines(&unstated, None), vec![result]);
+    assert_eq!(
+        repair_receipt_summary_lines(&unstated, None, None),
+        vec![result]
+    );
 }
 
 #[test]
 fn repair_summary_is_empty_when_the_receipt_lacks_movement() {
-    assert!(repair_receipt_summary_lines(r#"{"seam": {"seam_id": "s"}}"#, None).is_empty());
-    assert!(repair_receipt_summary_lines("not json", None).is_empty());
+    assert!(repair_receipt_summary_lines(r#"{"seam": {"seam_id": "s"}}"#, None, None).is_empty());
+    assert!(repair_receipt_summary_lines("not json", None, None).is_empty());
 }
 
 fn temp_root(label: &str) -> Result<std::path::PathBuf, String> {

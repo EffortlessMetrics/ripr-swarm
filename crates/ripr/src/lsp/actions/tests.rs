@@ -788,6 +788,60 @@ fn python_snapshot() -> AnalysisSnapshot {
     }
 }
 
+/// Capability matrix for the related-test navigation route owner
+/// (RIPR-SPEC-0129): client command, server showDocument, unbindable
+/// showDocument, and neither capability.
+#[test]
+fn navigation_route_capability_matrix() -> Result<(), String> {
+    let target = || serde_json::json!({"uri": "file:///src/lib.rs", "line": 3});
+    let mut client_command = ClientFeatureProfile::unsupported();
+    client_command.ripr_editor = Some(crate::lsp::client_features::RiprEditorClientCapabilities {
+        version: "test".to_string(),
+        commands: vec![OPEN_RELATED_TEST_COMMAND.to_string()],
+        guarded_test_edit: false,
+    });
+    let route = related_test_navigation_route(target(), None, &client_command);
+    assert_eq!(
+        route.map(|(command, name, _)| (command, name)),
+        Some((OPEN_RELATED_TEST_COMMAND, "open_related_test"))
+    );
+
+    // showDocument without a bindable snapshot identity has no route.
+    let mut show_document = ClientFeatureProfile::unsupported();
+    show_document.show_document = true;
+    assert!(related_test_navigation_route(target(), None, &show_document).is_none());
+    assert!(
+        related_test_navigation_route(target(), None, &ClientFeatureProfile::unsupported())
+            .is_none()
+    );
+
+    // The unbindable showDocument case keeps a visible inert action for a
+    // disabled-capable client, and the compatible omission otherwise.
+    let diagnostic = Diagnostic::default();
+    assert!(
+        open_related_test_action(target(), &diagnostic, None, &show_document).is_none(),
+        "no disabled support keeps the omission"
+    );
+    let mut show_document_disabled = show_document.clone();
+    show_document_disabled.code_action_disabled = true;
+    let action = open_related_test_action(target(), &diagnostic, None, &show_document_disabled)
+        .ok_or_else(|| "unbindable showDocument still offers guidance".to_string())?;
+    let CodeActionOrCommand::CodeAction(action) = action else {
+        return Err("expected a code action".to_string());
+    };
+    assert!(action.command.is_none(), "inert action executes nothing");
+    assert!(action.disabled.is_some(), "inert action names its reason");
+    assert!(
+        action
+            .data
+            .as_ref()
+            .and_then(|data| data.get("disabled_reason"))
+            .and_then(serde_json::Value::as_str)
+            == Some("stale_snapshot")
+    );
+    Ok(())
+}
+
 fn action_titles(actions: &[CodeActionOrCommand]) -> Vec<&str> {
     actions
         .iter()
@@ -801,4 +855,116 @@ fn action_titles(actions: &[CodeActionOrCommand]) -> Vec<&str> {
 fn test_uri(uri: &str) -> Result<Uri, String> {
     uri.parse::<Uri>()
         .map_err(|err| format!("failed to parse test URI: {err}"))
+}
+
+/// #15500: a nested Python record's copied skeleton shows the verify command
+/// rooted in its project directory, never the bare project-relative command;
+/// with no confined clipboard form it is withheld.
+#[test]
+fn nested_python_skeleton_shows_the_rooted_verify_or_nothing() -> Result<(), String> {
+    let snapshot = python_snapshot();
+    let bare = "python -m pytest tests/test_pricing.py::test_boundary";
+    let rooted = "(cd -P -- /work/py && python -m pytest tests/test_pricing.py::test_boundary)";
+    let mut data = serde_json::json!({
+        "language": "python",
+        "canonical_gap_id": "gap:python:pricing",
+        "missing_discriminator": "amount == DISCOUNT_THRESHOLD",
+        "repair_route": {
+            "route_kind": "existing_test_strengthening",
+            "target_file": "py/tests/test_pricing.py",
+            "assertion_shape": "assert result == expected"
+        },
+        "verification_commands": [bare],
+        "verify_cwd": "py",
+        "verify_command_clipboard": rooted
+    });
+    let target = python_pytest_skeleton_target(&snapshot, &data)
+        .ok_or_else(|| "nested skeleton was omitted".to_string())?;
+    let brief = target["brief"]
+        .as_str()
+        .ok_or_else(|| "skeleton target must contain a text brief".to_string())?;
+    if !brief.contains(&format!("# Verify: {rooted}")) || !brief.contains("def test_boundary") {
+        return Err(format!("skeleton must show the rooted verify: {brief}"));
+    }
+    if let Some(object) = data.as_object_mut() {
+        object.remove("verify_command_clipboard");
+    }
+    if python_pytest_skeleton_target(&snapshot, &data).is_some() {
+        return Err("an unconfined nested verify must not be shown bare".to_string());
+    }
+    Ok(())
+}
+
+#[test]
+fn two_findings_on_one_line_each_get_an_inspect_action() -> Result<(), String> {
+    // #18817: a changed comparison in a `return` is a predicate and a
+    // return_value finding on one line. The editor sends both diagnostics,
+    // and each finding needs its own Inspect action, told apart by family.
+    let finding = |id: &str, family: &str| Diagnostic {
+        source: Some("ripr".to_string()),
+        code: Some(tower_lsp_server::ls_types::NumberOrString::String(
+            "no_static_path".to_string(),
+        )),
+        data: Some(serde_json::json!({
+            "finding_id": id,
+            "probe_id": id,
+            "probe_family": family,
+        })),
+        ..Default::default()
+    };
+    let predicate = finding("probe:src_eval.rs:predicate:a3120ca3", "predicate");
+    let return_value = finding("probe:src_eval.rs:return_value:12c954c4", "return_value");
+    let mut features = ClientFeatureProfile::unsupported();
+    features.ripr_editor = Some(
+        super::super::client_features::RiprEditorClientCapabilities {
+            version: "test".to_string(),
+            commands: vec![COPY_CONTEXT_COMMAND.to_string()],
+            guarded_test_edit: false,
+        },
+    );
+    let params = code_action_params(vec![predicate.clone(), return_value, predicate.clone()])?;
+    let actions = code_action_response(&params, None, &features);
+    let predicate_title = format!("{INSPECT_FINDING_CONTEXT_TITLE} (predicate)");
+    let return_title = format!("{INSPECT_FINDING_CONTEXT_TITLE} (return_value)");
+    assert_eq!(
+        action_titles(&actions),
+        vec![
+            predicate_title.as_str(),
+            return_title.as_str(),
+            REFRESH_ANALYSIS_TITLE
+        ],
+        "one action per finding id, in request order; the repeated id collapses"
+    );
+    let targets: Vec<Option<String>> = actions
+        .iter()
+        .filter_map(|action| match action {
+            CodeActionOrCommand::CodeAction(action) => action.command.as_ref(),
+            CodeActionOrCommand::Command(_) => None,
+        })
+        .filter(|command| command.command == COPY_CONTEXT_COMMAND)
+        .map(|command| {
+            command
+                .arguments
+                .as_ref()
+                .and_then(|arguments| arguments.first())
+                .and_then(|target| target.get("finding_id"))
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_string)
+        })
+        .collect();
+    assert_eq!(
+        targets,
+        vec![
+            Some("probe:src_eval.rs:predicate:a3120ca3".to_string()),
+            Some("probe:src_eval.rs:return_value:12c954c4".to_string()),
+        ]
+    );
+
+    // One finding keeps the plain title.
+    let single = code_action_response(&code_action_params(vec![predicate])?, None, &features);
+    assert_eq!(
+        action_titles(&single),
+        vec![INSPECT_FINDING_CONTEXT_TITLE, REFRESH_ANALYSIS_TITLE]
+    );
+    Ok(())
 }

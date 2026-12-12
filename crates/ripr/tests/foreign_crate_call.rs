@@ -180,6 +180,42 @@ fn a_call_through_another_crate_is_not_a_call_of_the_workspace_function() -> Res
             app_test("use std::cmp;\n\n", "    assert!(cmp::discount(5) > 0);\n"),
         ),
         (
+            "an extern-prelude path",
+            app_test("", "    assert!(::pricing::discount(5) > 0);\n"),
+        ),
+        (
+            "an extern-prelude std path",
+            app_test("", "    assert!(::std::cmp::discount(5) > 0);\n"),
+        ),
+        (
+            "an extern-prelude import from a registry dependency",
+            app_test(
+                "use ::pricing::discount;\n\n",
+                "    assert!(discount(5) > 0);\n",
+            ),
+        ),
+        (
+            "an extern-prelude import of a registry module",
+            app_test(
+                "use ::pricing::rates;\n\n",
+                "    assert!(rates::discount(5) > 0);\n",
+            ),
+        ),
+        (
+            "an extern-prelude import inside the body beside its path call",
+            app_test(
+                "",
+                "    use ::pricing::discount as cut;\n    assert!(cut(5) > pricing::discount(5));\n",
+            ),
+        ),
+        (
+            "an extern-prelude path past a module named like the dependency",
+            app_test(
+                "mod pricing {\n    pub use wscore::discount;\n}\n\n",
+                "    assert!(::pricing::discount(5) > 0);\n",
+            ),
+        ),
+        (
             "a core path with the owner only quoted",
             app_test(
                 "",
@@ -292,6 +328,27 @@ fn a_call_that_may_be_the_workspace_function_keeps_its_relation() -> Result<(), 
             APP_DEPENDENCIES,
             app_test("use wscore::*;\n\n", "    assert!(discount(5) > 0);\n"),
         ),
+        (
+            "an extern-prelude path through the owner's crate",
+            ROOT_TOML,
+            APP_DEPENDENCIES,
+            app_test("", "    assert!(::wscore::discount(5) > 0);\n"),
+        ),
+        (
+            "an extern-prelude path through a path dependency on the owner",
+            ROOT_TOML,
+            "pricing = { path = \"../wscore\", package = \"wscore\" }\n",
+            app_test("", "    assert!(::pricing::discount(5) > 0);\n"),
+        ),
+        (
+            "an extern crate alias takes the dependency's name",
+            ROOT_TOML,
+            APP_DEPENDENCIES,
+            app_test(
+                "extern crate wscore as pricing;\n\n",
+                "    assert!(::pricing::discount(5) > 0);\n",
+            ),
+        ),
     ];
     let mut dropped = Vec::new();
     for (case, root, dependencies, test) in &cases {
@@ -388,10 +445,6 @@ fn a_body_use_that_may_bind_the_function_keeps_its_relation() -> Result<(), Stri
         (
             "the function imported in a nested block",
             "    {\n        use wscore::discount;\n        assert_eq!(discount(1), 3);\n    }\n    assert!(pricing::discount(5) > 0);\n",
-        ),
-        (
-            "an absolute path import",
-            "    use ::pricing::discount as cut;\n    assert!(cut(5) > pricing::discount(5));\n",
         ),
         (
             "a brace-first import",
@@ -504,5 +557,97 @@ fn a_unit_test_calling_a_std_namesake_is_not_related() -> Result<(), String> {
     ] {
         assert_eq!(single(uses, body)?, t1(), "{case}");
     }
+    Ok(())
+}
+
+/// Edition 2015 reads a leading `::` from the crate root, where an
+/// `extern crate` or a module of the test file may bind the segment, so the
+/// same extern-prelude spellings keep their relation there, both on the
+/// package's own edition and with no edition declared.
+#[test]
+fn a_leading_path_separator_under_edition_2015_keeps_its_relation() -> Result<(), String> {
+    let cases = [
+        (
+            "a call",
+            app_test("", "    assert!(::pricing::discount(5) > 0);\n"),
+        ),
+        (
+            "an import",
+            app_test(
+                "use ::pricing::discount;\n\n",
+                "    assert!(discount(5) > 0);\n",
+            ),
+        ),
+    ];
+    let manifests = [
+        app_toml(APP_DEPENDENCIES).replace("edition = \"2021\"\n", "edition = \"2015\"\n"),
+        app_toml(APP_DEPENDENCIES).replace("edition = \"2021\"\n", ""),
+    ];
+    let mut dropped = Vec::new();
+    for manifest in &manifests {
+        for (case, test) in &cases {
+            let related = related(
+                &[
+                    ("Cargo.toml", ROOT_TOML),
+                    ("wscore/Cargo.toml", CORE_TOML),
+                    ("wscore/src/lib.rs", CORE_LIB),
+                    ("app/Cargo.toml", manifest),
+                    ("app/src/lib.rs", ""),
+                    ("app/tests/t.rs", test),
+                ],
+                "wscore/src/lib.rs",
+            )
+            .map_err(|error| format!("{case}: {error}"))?;
+            if related != t1() {
+                dropped.push((*case, related));
+            }
+        }
+    }
+    assert_eq!(dropped, Vec::new());
+    Ok(())
+}
+
+/// An edition inherited from `[workspace.package]` reads `::` as the
+/// extern prelude just as the package's own edition does.
+#[test]
+fn an_inherited_edition_reads_the_extern_prelude() -> Result<(), String> {
+    let root = format!("{ROOT_TOML}\n[workspace.package]\nedition = \"2021\"\n");
+    let manifest =
+        app_toml(APP_DEPENDENCIES).replace("edition = \"2021\"\n", "edition.workspace = true\n");
+    let related = related(
+        &[
+            ("Cargo.toml", &root),
+            ("wscore/Cargo.toml", CORE_TOML),
+            ("wscore/src/lib.rs", CORE_LIB),
+            ("app/Cargo.toml", &manifest),
+            ("app/src/lib.rs", ""),
+            (
+                "app/tests/t.rs",
+                &app_test("", "    assert!(::pricing::discount(5) > 0);\n"),
+            ),
+        ],
+        "wscore/src/lib.rs",
+    )?;
+    assert_eq!(related, Vec::<String>::new());
+    Ok(())
+}
+
+/// A `cfg`-gated import of another crate's function in a module may be
+/// compiled out, leaving the name to the enclosing file's import of the
+/// workspace function through `use super::*;`, so the test keeps its
+/// relation: absolute or relative, the gated import settles nothing.
+#[test]
+fn a_conditional_module_import_keeps_its_relation() -> Result<(), String> {
+    let mut dropped = Vec::new();
+    for import in ["::pricing::discount", "pricing::discount"] {
+        let test = format!(
+            "use wscore::discount;\n\nmod inner {{\n    use super::*;\n    #[cfg(feature = \"foreign\")]\n    use {import};\n\n    #[test]\n    fn t1() {{\n        assert_eq!(discount(1), 3);\n    }}\n}}\n"
+        );
+        let related = across_packages(ROOT_TOML, APP_DEPENDENCIES, &test)?;
+        if related.is_empty() {
+            dropped.push(import);
+        }
+    }
+    assert_eq!(dropped, Vec::<&str>::new());
     Ok(())
 }

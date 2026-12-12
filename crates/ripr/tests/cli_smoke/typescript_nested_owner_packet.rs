@@ -8,111 +8,141 @@ use std::fs;
 fn nested_owner_packet_refuses_unverified_calls() -> Result<(), Box<dyn std::error::Error>> {
     let fixture = workspace_root().join("fixtures/typescript_vitest_wrapped_owner_call_boundary");
     let source = fs::read_to_string(fixture.join("input/src/price.ts"))?;
-    let tests = fs::read_to_string(fixture.join("input/test/price.test.ts"))?;
+    // The boundary test stays beside the nested one but asserts weakly, so the
+    // nested test is the unique strongest row: the packet's target and the
+    // producer's proof are one registration, and the arguments in each case
+    // are judged in the test that holds them.
+    let tests = fs::read_to_string(fixture.join("input/test/price.test.ts"))?
+        .replace("100), 100)).toBe(100)", "100), 100)).toBeDefined()");
     let diff = fs::read_to_string(fixture.join("diff.patch"))?;
     let original = "discount(90, discount(100))";
     assert_eq!(tests.matches(original).count(), 1);
-    for (observed, signature, helper, ready_shape) in [
-        (original, "discount(total: number)", "", None),
-        ("d(90, discount(100))", "discount(total: number)", "", None),
-        ("discount(90, d(100))", "discount(total: number)", "", None),
-        ("d(90, price(100))", "discount(total: number)", "", None),
+    for (observed, signature, helper, expected) in [
+        (
+            original,
+            "discount(total: number)",
+            "",
+            Err(Refusal::NestedCall),
+        ),
+        (
+            "d(90, discount(100))",
+            "discount(total: number)",
+            "",
+            Err(Refusal::NestedCall),
+        ),
+        (
+            "discount(90, d(100))",
+            "discount(total: number)",
+            "",
+            Err(Refusal::NestedCall),
+        ),
+        (
+            "d(90, price(100))",
+            "discount(total: number)",
+            "",
+            Err(Refusal::NestedCall),
+        ),
         (
             "price(90, applyDiscount(100))",
             "discount(total: number)",
             "",
-            None,
+            Err(Refusal::NestedCall),
         ),
         (
             "discount(90, \"discount(100)\")",
             "discount(total: number, label?: string)",
             "",
-            Some("expect(discount(100, \"discount(100)\")).toBe(expected)"),
+            Ok("expect(discount(100, \"discount(100)\")).toBe(expected)"),
         ),
-        ("price(90, price(100))", "discount(total: number)", "", None),
+        (
+            "price(90, price(100))",
+            "discount(total: number)",
+            "",
+            Err(Refusal::NoDeclarationProof),
+        ),
         (
             "Math.max(discount<number>(90, discount(100)), 90)",
             "discount<T = number>(total: number)",
             "",
-            None,
+            Err(Refusal::NestedCall),
         ),
         (
             "Math.max(price<number>(90, price(100)), 90)",
             "discount<T = number>(total: number)",
             "",
-            None,
+            Err(Refusal::NoDeclarationProof),
         ),
         (
             "discount(90, { deferred: () => discount(100) })",
             "discount(total: number, options?: { deferred: () => number })",
             "",
-            Some("expect(discount(100, { deferred: () => discount(100) })).toBe(expected)"),
+            Ok("expect(discount(100, { deferred: () => discount(100) })).toBe(expected)"),
         ),
         (
             "discount(90, { immediate: (() => discount(100))() })",
             "discount(total: number, options?: { immediate: number })",
             "",
-            None,
+            Err(Refusal::NestedCall),
         ),
         (
             "price(90)",
             "discount(total: number)",
             "",
-            Some("expect(price(90)).toBe(expected)"),
+            Ok("expect(price(100)).toBe(expected)"),
         ),
         (
             "Math.max(discount(90), 90)",
             "discount(total: number)",
             "",
-            Some("expect(discount(100)).toBe(expected)"),
+            Ok("expect(discount(100)).toBe(expected)"),
         ),
         (
             "discount(90, discount /* note */ (100))",
             "discount(total: number)",
             "",
-            None,
+            Err(Refusal::NestedCall),
         ),
         (
             "discount(90, discount<number>(100))",
             "discount<T = number>(total: number)",
             "",
-            None,
+            Err(Refusal::NestedCall),
         ),
         (
             "discount(90, discount<number, number>(100))",
             "discount<T = number, U = number>(total: number)",
             "",
-            None,
+            Err(Refusal::NestedCall),
         ),
         (
             "discount<number>(90, discount(100))",
             "discount<T = number>(total: number)",
             "",
-            None,
+            Err(Refusal::NestedCall),
         ),
         (
             "discount(90, () => discount(100))",
             "discount(total: number, deferred?: () => number)",
             "",
-            Some("expect(discount(100, () => discount(100))).toBe(expected)"),
+            Ok("expect(discount(100, () => discount(100))).toBe(expected)"),
         ),
         (
             "discount(90, 10)",
             "discount(total: number, tier?: number)",
             "",
-            Some("expect(discount(100, 10)).toBe(expected)"),
+            Ok("expect(discount(100, 10)).toBe(expected)"),
         ),
         (
             "discount(90, getTier())",
             "discount(total: number, tier?: number)",
             "const getTier = () => 10;\n",
-            Some("expect(discount(100, getTier())).toBe(expected)"),
+            Ok("expect(discount(100, getTier())).toBe(expected)"),
         ),
         (
             "discount(90, other.discount(100))",
             "discount(total: number, tier?: number)",
             "const other = { discount: (total: number) => total };\n",
-            Some("expect(discount(100, other.discount(100))).toBe(expected)"),
+            Ok("expect(discount(100, other.discount(100))).toBe(expected)"),
         ),
     ] {
         let root = tempfile::tempdir()?;
@@ -163,7 +193,7 @@ fn nested_owner_packet_refuses_unverified_calls() -> Result<(), Box<dyn std::err
         assert_packet(
             root.path(),
             observed,
-            ready_shape,
+            expected,
             observed == original || observed == "d(90, discount(100))",
         )?;
     }
@@ -174,98 +204,86 @@ fn nested_owner_packet_refuses_unverified_calls() -> Result<(), Box<dyn std::err
 fn nested_owner_packet_checks_the_selected_constructed_method()
 -> Result<(), Box<dyn std::error::Error>> {
     let fixture = workspace_root().join("fixtures/typescript_vitest_class_method_boundary");
-    for (observed, setup, ready_shape) in [
+    for (observed, setup, refusal) in [
         (
             "Math.max(new Cart(new (class extends (class extends (class {}) { value = new Cart().discount<number>(50); constructor() { return {}; } }) {})()).discount<number>(100), 90)",
             "",
-            Some(
-                "expect(Math.max(new Cart(new (class extends (class extends (class {}) { value = new Cart().discount<number>(50); constructor() { return {}; } }) {})()).discount<number>(100), 90)).toBe(expected)",
-            ),
+            Refusal::NoDeclarationProof,
         ),
         (
             "Math.max(new Cart(new (class extends (class { value = new Cart().discount<number>(50); constructor() { return {}; } }) {})()).discount<number>(100), 90)",
             "",
-            None,
+            Refusal::NestedCall,
         ),
         (
             "Math.max(new Cart(new (class extends (class extends (class { value = new Cart().discount<number>(50); }) {}) {})()).discount<number>(100), 90)",
             "",
-            None,
+            Refusal::NestedCall,
         ),
         (
             "new Cart(new (class extends (class { value = new Cart().discount<number>(50) }) {})()).discount<number>(90)",
             "",
-            None,
+            Refusal::NestedCall,
         ),
         (
             "new Cart(class extends (class { value = new Cart().discount<number>(50) }) {}).discount<number>(90)",
             "",
-            Some(
-                "expect(new Cart(class extends (class { value = new Cart().discount<number>(50) }) {}).discount<number>(90)).toBe(expected)",
-            ),
+            Refusal::NoDeclarationProof,
         ),
         (
             "new Cart(class { value = new Cart().discount<number>(50) }).discount<number>(90)",
             "",
-            Some(
-                "expect(new Cart(class { value = new Cart().discount<number>(50) }).discount<number>(90)).toBe(expected)",
-            ),
+            Refusal::NoDeclarationProof,
         ),
         (
             "new Cart(class { static value = new Cart().discount<number>(50) }).discount<number>(90)",
             "",
-            None,
+            Refusal::NestedCall,
         ),
         (
             "new Cart(new (class { value = new Cart().discount<number>(50) })()).discount<number>(90)",
             "",
-            None,
+            Refusal::NestedCall,
         ),
         (
             "new Cart(new (class { value = class { value = new Cart().discount<number>(50) } })()).discount<number>(90)",
             "",
-            Some(
-                "expect(new Cart(new (class { value = class { value = new Cart().discount<number>(50) } })()).discount<number>(90)).toBe(expected)",
-            ),
+            Refusal::NoDeclarationProof,
         ),
         (
             "new carts.Cart().discount<number>(90, new carts.Cart().discount<number>(100))",
             "",
-            None,
+            Refusal::NestedCall,
         ),
         (
             "new Cart().discount<number>(90, new Cart(new Cart().discount<number>(100)).tier)",
             "",
-            None,
+            Refusal::NestedCall,
         ),
         (
             "new Cart(new Cart().discount<number>(100)).discount<number>(90)",
             "",
-            None,
+            Refusal::NestedCall,
         ),
         (
             "new Cart().discount<number>(100, $riprNew$.discount<number>(100))",
             "const $riprNew$ = { discount: <T>(n: number) => n };",
-            Some(
-                "expect(new Cart().discount<number>(100, $riprNew$.discount<number>(100))).toBe(expected)",
-            ),
+            Refusal::NoDeclarationProof,
         ),
         (
             "new Cart().discount<number>(90, new Cart().discount<number>(100))",
             "",
-            None,
+            Refusal::NestedCall,
         ),
         (
             "new Cart().discount<number>(90, cart.discount<number>(100))",
             "const cart = new Cart();",
-            None,
+            Refusal::NestedCall,
         ),
         (
             "new Cart().discount<number>(90, new Other().discount<number>(100))",
             "class Other { discount<T>(n: number) { return n } }",
-            Some(
-                "expect(new Cart().discount<number>(90, new Other().discount<number>(100))).toBe(expected)",
-            ),
+            Refusal::NoDeclarationProof,
         ),
     ] {
         let root = tempfile::tempdir()?;
@@ -275,7 +293,7 @@ fn nested_owner_packet_checks_the_selected_constructed_method()
         for directory in ["src", "test"] {
             fs::create_dir(root.path().join(directory))?;
         }
-        let signature = if ready_shape.is_some() && !observed.contains("class {") {
+        let signature = if refusal == Refusal::NoDeclarationProof && !observed.contains("class {") {
             "discount<T = number>(total: number, tier?: number)"
         } else {
             "discount<T = number>(total: number)"
@@ -325,17 +343,29 @@ fn nested_owner_packet_checks_the_selected_constructed_method()
             tests
         };
         fs::write(root.path().join("test/cart.test.ts"), tests)?;
-        assert_packet(root.path(), observed, ready_shape, true)?;
+        assert_packet(root.path(), observed, Err(refusal), true)?;
     }
     Ok(())
+}
+
+/// Why a withheld packet is withheld.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Refusal {
+    /// The selected assertion nests the owner call (#16458).
+    NestedCall,
+    /// No declaration witness proves the selected callable (#16708): a
+    /// constructed-receiver method call carries none, and a spelling-only
+    /// nested match cannot rule out a shadowing local.
+    NoDeclarationProof,
 }
 
 fn assert_packet(
     root: &std::path::Path,
     observed: &str,
-    ready_shape: Option<&str>,
+    expected: Result<&str, Refusal>,
     check_human: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    let ready_shape = expected.ok();
     let output = run_command(
         env!("CARGO_BIN_EXE_ripr"),
         Some(root),
@@ -407,19 +437,30 @@ fn assert_packet(
                     String::from_utf8_lossy(&output.stderr)
                 );
                 let stdout = String::from_utf8(output.stdout)?;
-                assert!(stdout.contains("do not replay the nested call"), "{stdout}");
+                assert_eq!(
+                    stdout.contains("do not replay the nested call"),
+                    expected == Err(Refusal::NestedCall),
+                    "{stdout}"
+                );
                 assert!(
                     !stdout.contains(&format!("expect({observed}).toBe(expected)")),
                     "{stdout}"
                 );
             }
         }
-        assert!(
-            action["why_not_actionable"].as_str().is_some_and(|reason| {
-                reason.contains("do not replay the nested call") && reason.contains("total == 100")
-            }),
-            "{observed}: {action}"
-        );
+        let reason = action["why_not_actionable"].as_str().unwrap_or_default();
+        if expected == Err(Refusal::NestedCall) {
+            assert!(
+                reason.contains("do not replay the nested call") && reason.contains("total == 100"),
+                "{observed}: {action}"
+            );
+        } else {
+            assert!(
+                reason.contains("lacks a complete repair packet contract")
+                    && !reason.contains("validator:"),
+                "{observed}: {action}"
+            );
+        }
     }
     Ok(())
 }

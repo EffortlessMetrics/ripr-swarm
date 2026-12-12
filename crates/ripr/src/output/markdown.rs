@@ -346,6 +346,13 @@ pub(crate) fn inline_prose_literal(text: &str) -> String {
     inline_prose_with(text, true)
 }
 
+/// [`inline_prose_literal`] for a GFM table cell: `|` also becomes `\|`, so
+/// repository free text (an owner, a reason) renders neither a link, emphasis
+/// nor a new column (#17514).
+pub(crate) fn table_cell_literal(text: &str) -> String {
+    inline_prose_literal(text).replace('|', "\\|")
+}
+
 /// [`inline_prose`] for a GFM table cell: `|` also becomes `\|`.
 pub(crate) fn table_cell_text(text: &str) -> String {
     inline_prose(text).replace('|', "\\|")
@@ -587,14 +594,24 @@ fn python_verify_cwd_unconfined(
         && confined_typescript_package_directory(workspace_root, record).is_none()
 }
 
-/// Clipboard verify command for nested TypeScript packages when a rooted Bash
-/// form exists; otherwise withhold the clipboard value (#5439).
+/// Clipboard verify command for nested TypeScript packages (#5439) and nested
+/// Python projects (`verify_cwd`, #15500) when a rooted Bash form exists;
+/// otherwise withhold the clipboard value. A Python directory that cannot be
+/// confined under `workspace_root` yields nothing, never a root-bound command
+/// that cannot find its test.
 pub(crate) fn verify_command_clipboard_for_record(
     workspace_root: &std::path::Path,
     record: &serde_json::Value,
     verify: &str,
 ) -> Option<String> {
-    typescript_package_root_from_gap_record(record)?;
+    if typescript_package_root_from_gap_record(record).is_none() {
+        let cwd = record
+            .get("verify_cwd")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())?;
+        confined_nested_directory(workspace_root, cwd)?;
+    }
     let directory = command_context_directory(workspace_root, record);
     let context = selected_command_context(&directory, verify, verify);
     let bash = context

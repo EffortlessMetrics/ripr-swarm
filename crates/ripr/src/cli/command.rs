@@ -123,6 +123,9 @@ impl CliCommand {
                 if let Some(error) = unknown_help_topic_error(&target) {
                     return Err(error);
                 }
+                if let Some(error) = help_leaf_extra_words_error(&target, &rest) {
+                    return Err(error);
+                }
                 Self::from_parts(Some(&target), help_request_args(rest))
             }
             Some("--version" | "-V") => Ok(Self::Version),
@@ -325,9 +328,29 @@ pub(super) fn strict_route_usage(route: &str, extras: &[String]) -> String {
 
 fn unknown_command_error(command: &str, command_typed: bool) -> String {
     let message = unknown_command_message(command, command_typed);
-    // #11584: typed code and token for a JSON-requested boundary.
-    crate::cli::usage_refusal::note_unknown_command(command, &message);
+    // #11584: typed code and token for a JSON-requested boundary. A stray
+    // option with no command typed (`ripr --bogus`, `ripr help --bogus`) is an
+    // unknown argument, not an unknown command: the prose already says
+    // "unknown option", so the typed code must agree with it.
+    if is_unplaced_unknown_option(command, command_typed) {
+        crate::cli::usage_refusal::note_unknown_argument(command, &message, "ripr --help");
+    } else {
+        crate::cli::usage_refusal::note_unknown_command(command, &message);
+    }
     message
+}
+
+/// The `unknown option` branch of [`unknown_command_message`]: a flag in
+/// command position that is no top-level flag slip, no option `check` takes,
+/// and is not followed by a typed command.
+fn is_unplaced_unknown_option(command: &str, command_typed: bool) -> bool {
+    !command_typed
+        && command.starts_with('-')
+        && closest_flag(command).is_none()
+        && matches!(
+            crate::cli::suggest::flag_placement("check", command),
+            crate::cli::suggest::FlagPlacement::Unknown
+        )
 }
 
 /// `ripr help <topic>` where the topic is a plain word that is neither a
@@ -356,6 +379,51 @@ fn unknown_help_topic_error(topic: &str) -> Option<String> {
     );
     crate::cli::usage_refusal::note_unknown_help_topic(topic, &message);
     Some(message)
+}
+
+/// `ripr help <command path> <word>` where the path is already a leaf
+/// command. The `help` rewrite passes leading words on as positionals, and a
+/// leaf's `--help` branch ignores them, so `ripr help check extra` used to
+/// print check's help and exit 0 with `extra` silently dropped (#17342).
+/// A family path keeps its own unknown-subcommand refusal downstream.
+fn help_leaf_extra_words_error(target: &str, rest: &[String]) -> Option<String> {
+    let catalog = crate::cli::command_catalog::catalog();
+    let mut path = crate::cli::command_catalog::resolve_top_level(target)?
+        .path
+        .to_string();
+    let has_children = |path: &str| {
+        let prefix = format!("{path} ");
+        catalog.iter().any(|entry| entry.path.starts_with(&prefix))
+    };
+    for (index, word) in rest.iter().enumerate() {
+        if word.starts_with('-') {
+            return None;
+        }
+        let nested = format!("{path} {word}");
+        if catalog.iter().any(|entry| {
+            entry.path == nested
+                || (entry.path.rsplit_once(' ').map(|(parent, _)| parent) == Some(path.as_str())
+                    && entry.aliases.contains(&word.as_str()))
+        }) {
+            path = nested;
+            continue;
+        }
+        if has_children(&path) {
+            return None;
+        }
+        let extras = &rest[index..];
+        let message = format!(
+            "`ripr help {path}` takes no further words; got {:?}. Run `ripr help {path}`, or `ripr {path} --help`.",
+            extras.join(" ")
+        );
+        crate::cli::usage_refusal::note_unknown_argument(
+            word,
+            &message,
+            &format!("ripr help {path}"),
+        );
+        return Some(message);
+    }
+    None
 }
 
 fn unknown_command_message(command: &str, command_typed: bool) -> String {
@@ -392,6 +460,7 @@ fn unknown_command_message(command: &str, command_typed: bool) -> String {
             ),
             // No command was typed, so naming `ripr check` would claim a
             // command the user never ran (#15257).
+            // Keep in step with `is_unplaced_unknown_option`.
             FlagPlacement::Unknown if !command_typed => {
                 format!("unknown option {command}; run `ripr --help` to list commands and options")
             }

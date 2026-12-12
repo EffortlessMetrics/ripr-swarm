@@ -2,8 +2,9 @@ use super::first_pr::{ProofPathLabels, REPAIR_AFTER_PHASE_LABEL, REPAIR_AFTER_PH
 use super::gap_decision_ledger::{self, GapRecord};
 use super::gate::{
     GATE_DECISION_KNOWN_STATUSES, GATE_STATUS_CONFIG_ERROR, blocked_producer_warnings,
-    discloses_blocked_producer_outcome, discloses_bounded_analysis_document,
-    discloses_limited_findings_bound, discloses_limited_partial_scope,
+    disclosed_excluded_languages, discloses_blocked_producer_outcome,
+    discloses_bounded_analysis_document, discloses_limited_findings_bound,
+    discloses_limited_partial_scope, discloses_malformed_excluded_languages,
     incomplete_analysis_outcome_kind,
 };
 use serde_json::{Value, json};
@@ -688,6 +689,9 @@ fn parse_delta(path: &str, text: Result<String, String>) -> DeltaParse {
     {
         malformed_disclosures.push("analysis_scope.run_status");
     }
+    if discloses_malformed_excluded_languages(&value) {
+        malformed_disclosures.push("analysis_scope.excluded_languages");
+    }
     if let Some(limitations) = value.get("run_limitations").and_then(Value::as_array)
         && limitations.iter().any(|entry| {
             if entry.is_null() {
@@ -803,6 +807,19 @@ fn parse_delta(path: &str, text: Result<String, String>) -> DeltaParse {
         warnings.push(format!(
             "required baseline debt delta input {path} discloses an incomplete analysis outcome ({}); an incomplete denominator can never yield achieved",
             incomplete_analysis_outcome_kind(&value)
+        ));
+    }
+    // Changed source in a language without an analyzer (for example
+    // preview Go, #6591) sits outside the evaluated denominator. Zero
+    // findings over the remaining scope is not an all-language zero, so the
+    // exclusion keeps the report incomplete and blocks bare achieved while
+    // visible debt in the analyzed languages keeps its not_yet signal.
+    let excluded_languages = disclosed_excluded_languages(&value);
+    if !excluded_languages.is_empty() {
+        partial_denominator = true;
+        warnings.push(format!(
+            "required baseline debt delta input {path} discloses changed source excluded from analysis ({}); an excluded changed scope can never yield achieved",
+            excluded_languages.join(", ")
         ));
     }
     // A failed current evaluation has no decisions (#6257 review): the delta

@@ -161,8 +161,8 @@ fn nested_project_verify_runs_from_the_project_directory_on_every_surface() -> R
         .find(|line| line.contains("verify (Bash):"))
         .ok_or_else(|| format!("no verify line:\n{human}"))?;
     assert!(
-        verify.contains(&format!("cd -P -- {root_text}/./py && {command}"))
-            || verify.contains(&format!("cd -P -- '{root_text}/./py' && {command}")),
+        verify.contains(&format!("cd -P -- {root_text}/py && {command}"))
+            || verify.contains(&format!("cd -P -- '{root_text}/py' && {command}")),
         "{verify}"
     );
     assert!(
@@ -379,5 +379,142 @@ fn tool_only_setup_cfg_in_tests_does_not_move_the_root_project_cwd() -> Result<(
         None,
         "{json}"
     );
+    Ok(())
+}
+
+const UNITTEST: &str = "import unittest\n\nfrom pkg.price import discount\n\n\nclass TestPrice(unittest.TestCase):\n    def test_discount(self):\n        self.assertTrue(discount(10, 10) > 0)\n";
+
+/// #15500: the unittest route of a nested project runs from the project
+/// directory too. Run from the root, `python -m unittest
+/// py.tests.test_price...` cannot import `pkg`; from `py/` the module path
+/// below the project does.
+#[cfg(not(windows))]
+#[test]
+fn nested_project_unittest_route_runs_from_the_project_directory() -> Result<(), String> {
+    // `py work` needs shell quoting for the directory but not for the
+    // module below it, so the moved command is the plain one either way.
+    for (project, shown) in [("py", "py"), ("py work", "'py work'")] {
+        let init = format!("{project}/tests/__init__.py");
+        let test = format!("{project}/tests/test_price.py");
+        let (_guard, root) = materialize(project, &[(&init, ""), (&test, UNITTEST)])?;
+        let json = check(&root, "json")?;
+        let finding = weak_python_finding(&json)?;
+        let command = "python -m unittest tests.test_price.TestPrice.test_discount";
+        assert_eq!(
+            evidence_line(&finding, "suggested_verify_command: "),
+            Some(command),
+            "{json}"
+        );
+        assert_eq!(
+            evidence_line(&finding, "suggested_verify_cwd: "),
+            Some(project)
+        );
+        assert_eq!(finding["python_repair_card"]["verify"]["command"], command);
+        assert_eq!(finding["python_repair_card"]["verify"]["cwd"], project);
+
+        for format in ["human", "human-full"] {
+            let human = check(&root, format)?;
+            let suggested = human
+                .lines()
+                .find(|line| {
+                    line.to_lowercase()
+                        .contains("suggested command (unverified")
+                })
+                .ok_or_else(|| format!("no suggested command line in {format}:\n{human}"))?;
+            assert!(
+                suggested.ends_with(&format!("(cd -- {shown} && {command})")),
+                "{format}: {suggested}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Control: a root-level unittest project keeps its root-relative module
+/// path, no cwd and an unwrapped suggested command.
+#[cfg(not(windows))]
+#[test]
+fn root_level_unittest_route_stays_root_relative() -> Result<(), String> {
+    let (_guard, root) = materialize(
+        "",
+        &[("tests/__init__.py", ""), ("tests/test_price.py", UNITTEST)],
+    )?;
+    let json = check(&root, "json")?;
+    let finding = weak_python_finding(&json)?;
+    let command = "python -m unittest tests.test_price.TestPrice.test_discount";
+    assert_eq!(
+        evidence_line(&finding, "suggested_verify_command: "),
+        Some(command),
+        "{json}"
+    );
+    assert_eq!(evidence_line(&finding, "suggested_verify_cwd: "), None);
+    let human = check(&root, "human")?;
+    let suggested = human
+        .lines()
+        .find(|line| {
+            line.to_lowercase()
+                .contains("suggested command (unverified")
+        })
+        .ok_or_else(|| format!("no suggested command line:\n{human}"))?;
+    assert!(
+        suggested.ends_with(&format!("selected root): {command}")),
+        "{suggested}"
+    );
+    Ok(())
+}
+
+const UV_WORKSPACE: &str =
+    "[project]\nname = \"ws\"\nversion = \"0.0.0\"\n\n[tool.uv.workspace]\nmembers = [\"py\"]\n";
+
+/// #17535: `uv sync` installs a uv workspace's members into the root venv, so
+/// a member without a venv of its own keeps the root-relative route with the
+/// root interpreter, the same route its exposed findings get. Moving it into
+/// `py/` would name PATH `python`, which lacks the workspace packages.
+#[cfg(not(windows))]
+#[test]
+fn uv_workspace_member_runs_from_the_root_in_the_root_venv() -> Result<(), String> {
+    let mut extra = venv_files("", true);
+    extra.push(("pyproject.toml".to_string(), UV_WORKSPACE.to_string()));
+    let (_guard, root) = materialize_with("py", &extra)?;
+    let json = check(&root, "json")?;
+    let finding = weak_python_finding(&json)?;
+    assert_eq!(
+        evidence_line(&finding, "suggested_verify_command: "),
+        Some(".venv/bin/python -m pytest py/tests/test_price.py::test_discount"),
+        "{json}"
+    );
+    assert_eq!(evidence_line(&finding, "suggested_verify_cwd: "), None);
+    assert_eq!(
+        evidence_line(&finding, "suggested_verify_command_confidence: "),
+        Some("high"),
+        "{json}"
+    );
+    Ok(())
+}
+
+/// Control: a uv workspace that excludes the project, and one that does not
+/// list it, leave the nested route of #15302 unchanged.
+#[cfg(not(windows))]
+#[test]
+fn uv_workspace_route_needs_the_project_to_be_a_member() -> Result<(), String> {
+    for workspace in [
+        "[tool.uv.workspace]\nmembers = [\"*\"]\nexclude = [\"py\"]\n",
+        "[tool.uv.workspace]\nmembers = [\"libs/*\"]\n",
+    ] {
+        let mut extra = venv_files("", true);
+        extra.push(("pyproject.toml".to_string(), workspace.to_string()));
+        let (_guard, root) = materialize_with("py", &extra)?;
+        let json = check(&root, "json")?;
+        let finding = weak_python_finding(&json)?;
+        assert_eq!(
+            evidence_line(&finding, "suggested_verify_command: "),
+            Some("python -m pytest tests/test_price.py::test_discount"),
+            "{workspace}\n{json}"
+        );
+        assert_eq!(
+            evidence_line(&finding, "suggested_verify_cwd: "),
+            Some("py")
+        );
+    }
     Ok(())
 }

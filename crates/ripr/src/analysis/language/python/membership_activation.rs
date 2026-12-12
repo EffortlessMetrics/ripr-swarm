@@ -370,6 +370,7 @@ fn member_gap(
     reason.push_str(&format!(". Add a test case that passes {}", first.text));
     Some(PythonBoundaryEvidence {
         activation: BoundaryActivation::Missing,
+        observed_calls: Default::default(),
         discriminator: Some(format!("{} == {}", subject_text(new), first.text)),
         observed_values,
         reason,
@@ -383,6 +384,7 @@ fn forced_gap(site: &Site, first: Option<&Member>, why: &str) -> PythonBoundaryE
     let operator = if site.negated { "not in" } else { "in" };
     PythonBoundaryEvidence {
         activation: BoundaryActivation::Missing,
+        observed_calls: Default::default(),
         discriminator: first.map(|member| format!("{subject} == {}", member.text)),
         observed_values: Vec::new(),
         reason: format!(
@@ -636,6 +638,7 @@ fn element_line_fallback(
     let first = altered.first()?;
     Some(PythonBoundaryEvidence {
         activation: BoundaryActivation::Missing,
+        observed_calls: Default::default(),
         discriminator: Some(format!("{} == {first}", subject_text(site))),
         observed_values: Vec::new(),
         reason: format!(

@@ -1,5 +1,4 @@
 use super::*;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 // Regression guard for #2449: the agent-brief `--files` and `--brief-diff`
 // confinement helpers must reject paths that escape the workspace root.
@@ -13,10 +12,7 @@ struct ScratchDir {
 
 impl ScratchDir {
     fn new(label: &str) -> Self {
-        let suffix = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
+        let suffix = crate::testing::unique_temp_suffix();
         let path = std::env::temp_dir().join(format!("ripr-agent-brief-{label}-{suffix}"));
         let _ = std::fs::create_dir_all(&path);
         Self { path }
@@ -373,4 +369,23 @@ fn unreadable_ripr_toml_lookup_is_not_built_in_defaults() -> Result<(), String> 
             "an unreadable ripr.toml lookup must name ripr.toml: {error}"
         )),
     }
+}
+
+#[test]
+fn agent_root_identity_never_empty_for_current_dir_spellings() {
+    // #18301: `--root ./` used to strip to an empty provenance repo_root.
+    assert_eq!(agent_root_identity_for_host("./", false), ".");
+    assert_eq!(agent_root_identity_for_host(".", false), ".");
+    assert_eq!(agent_root_identity_for_host("", false), ".");
+    assert_eq!(agent_root_identity_for_host(".\\", true), ".");
+    assert_eq!(agent_root_identity_for_host("./", true), ".");
+    // Non-empty roots keep the existing single leading `./` omission, and
+    // Unix filename backslashes are not rewritten.
+    assert_eq!(agent_root_identity_for_host("./sub", false), "sub");
+    assert_eq!(
+        agent_root_identity_for_host("/abs/root", false),
+        "/abs/root"
+    );
+    assert_eq!(agent_root_identity_for_host("a\\b", false), "a\\b");
+    assert_eq!(agent_root_identity_path(Path::new("./")), ".");
 }

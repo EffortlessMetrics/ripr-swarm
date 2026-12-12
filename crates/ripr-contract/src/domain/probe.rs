@@ -158,11 +158,9 @@ pub enum StopReason {
     /// the ambiguous name but cannot bind it to one workspace function.
     /// Classification is `static_unknown`. See RIPR-SPEC-0159 / #7272.
     HelperIdentityUnresolved,
-    /// The changed line is a compile-time assertion (`const _: () = assert!(..)`,
-    /// `static_assertions::const_assert!`). A violating edit fails to build; it
-    /// is not a test-kill question, so ripr states that instead of placing the
-    /// line in a function. Classification stays `static_unknown`, never
-    /// `exposed` (#11547).
+    /// The change involves a potential compile-time assertion. A violation
+    /// can prevent a build that evaluates the assertion. Classification
+    /// stays `static_unknown` (#11547).
     CompileTimeInvariant,
     /// The changed code states an unsafe contract the compiler does not
     /// check: an `unsafe fn` (callers now carry a safety obligation) or an
@@ -257,8 +255,8 @@ impl StopReason {
                  is not unique"
             }
             StopReason::CompileTimeInvariant => {
-                "the changed line is a compile-time assertion, so a violating edit fails to \
-                 build instead of failing a test"
+                "the change involves a possible compile-time assertion, and a violation can prevent \
+                 builds that evaluate it"
             }
             StopReason::UnsafeObligation => {
                 "the change adds or alters an unsafe contract (an unsafe function or an \
@@ -1098,6 +1096,10 @@ pub struct Finding {
     /// Stable snake_case reason token explaining the `oracle_alignment` value.
     /// Additive optional per RIPR-SPEC-0028.
     pub alignment_reason: Option<String>,
+    /// When family selection replaces `alignment_reason`, the strength-only
+    /// sink-alignment reason before the override (#6910).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub superseded_alignment_reason: Option<String>,
     /// Producer-owned resolution of this finding's source against the
     /// candidate (head-side) revision (#3212 / #3280). Set by the producer
     /// that observed the diff evidence; `UnresolvedSubject` is the explicit

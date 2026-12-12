@@ -695,7 +695,7 @@ fn non_git_root_warning_stays_quiet_inside_a_work_tree() -> Result<(), String> {
 #[test]
 fn first_commit_check_keeps_the_bound_root_and_names_worktree() {
     // #16959: the PowerShell variant init prints for an unborn HEAD comes
-    // from this command, so it must be the staged-first-commit form, not a
+    // from this command, so it must be the first-commit `--worktree` form, not a
     // bare `ripr check` that refuses there.
     assert_eq!(
         init_first_commit_check("ripr check --root '/my repo'"),
@@ -726,7 +726,7 @@ fn next_step_line_names_commit_first_only_for_a_repository_without_commits() {
     // #16959: the same shared route doctor/check/pilot print, bound to the root.
     assert!(
         unborn.contains(
-            "analyze the staged first commit with `ripr check --root /r --base HEAD --worktree`, or commit once first"
+            "analyze the files you have `git add`-ed, as they are now in the working tree, with `ripr check --root /r --base HEAD --worktree`, or commit once first"
         ),
         "{unborn}"
     );

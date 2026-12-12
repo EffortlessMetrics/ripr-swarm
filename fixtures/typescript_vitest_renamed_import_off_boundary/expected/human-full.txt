@@ -39,7 +39,7 @@ Preview actionability
   category: complete_repair_packet
   repair packet ready: true
   why actionable: complete repair packet — package root, runner, owner, oracle target, verify, receipt, and edit cage all resolved; delegatable (advisory)
-  repair action: add a focused assertion for the missing check `total == 100` in the related test, shaped like `expect(applyDiscount(200)).toBe(expected)`
+  repair action: add a focused assertion for the missing check `total == 100` in the related test, shaped like `expect(applyDiscount(100)).toBe(expected)`
   raw evidence: src/price.ts:2 (typescript_preview_probe) source=probe:src_price.ts:typescript_preview:9795f3c2 owner=discount
 
 Static exposure
@@ -71,7 +71,7 @@ TypeScript preview card (advisory)
   verify: npx --no-install vitest run test/price.test.ts
   repair packet ready: true
   why actionable: complete repair packet — package root, runner, owner, oracle target, verify, receipt, and edit cage all resolved; delegatable (advisory)
-  repair action: add a focused assertion for the missing check `total == 100` in the related test, shaped like `expect(applyDiscount(200)).toBe(expected)`
+  repair action: add a focused assertion for the missing check `total == 100` in the related test, shaped like `expect(applyDiscount(100)).toBe(expected)`
   limits:
     - Syntax-first TypeScript/JavaScript preview evidence only.
     - No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.
@@ -81,7 +81,7 @@ TypeScript repair packet (advisory)
   canonical gap: gap:typescript:typescript_preview:9795f3c2
   source: discount at src/price.ts:2
   related test: test/price.test.ts::discount discounts an order of 200
-  oracle: expect(applyDiscount(200)).toBe(expected)
+  oracle: expect(applyDiscount(100)).toBe(expected)
   edit surface: test/price.test.ts
   verify: npx --no-install vitest run test/price.test.ts
   receipt: ripr receipt write --gap gap:typescript:typescript_preview:9795f3c2 --verify-command 'npx --no-install vitest run test/price.test.ts' --status not_run --out target/ripr/receipts/gap-typescript-typescript_preview-9795f3c2.json

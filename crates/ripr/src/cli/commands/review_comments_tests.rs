@@ -3305,3 +3305,248 @@ fn review_comments_cli_gap_markdown_path_swaps_only_the_extension() {
         PathBuf::from("out/comments.md")
     );
 }
+
+#[test]
+fn provisional_review_refuses_cancelled_publication() -> Result<(), String> {
+    assert_provisional_review_refusal(false)
+}
+
+#[test]
+fn provisional_review_refuses_stale_publication() -> Result<(), String> {
+    assert_provisional_review_refusal(true)
+}
+
+fn assert_provisional_review_refusal(stale: bool) -> Result<(), String> {
+    use std::cell::Cell;
+    use std::io::Write as _;
+    use std::rc::Rc;
+
+    let root = unique_command_test_dir(if stale {
+        "review-stale"
+    } else {
+        "review-cancel"
+    });
+    let _cleanup = OwnedDeadlineFixture(root.clone());
+    let src = root.join("src");
+    std::fs::create_dir_all(&src).map_err(|e| e.to_string())?;
+    let manifest = root.join("Cargo.toml");
+    std::fs::write(
+        &manifest,
+        "[package]\nname='boundary'\nversion='0.1.0'\nedition='2024'\n",
+    )
+    .map_err(|e| e.to_string())?;
+    let before = "pub fn eligible(n: i32) -> bool { n >= 10 }";
+    let after = "pub fn eligible(n: i32) -> bool { n > 10 }";
+    let source = format!(
+        "{after}\n#[cfg(test)]\nmod tests {{\n    use super::*;\n    #[test]\n    fn boundary() {{ assert!(eligible(11)); }}\n}}\n"
+    );
+    std::fs::write(src.join("lib.rs"), source).map_err(|e| e.to_string())?;
+    let diff = format!(
+        "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1 +1 @@\n-{before}\n+{after}\n"
+    );
+    let out = root.join("target/review/comments.json");
+    let run = |head: &str| {
+        review_comments_with_diff_loader(
+            &args(&[
+                "--root",
+                &root.to_string_lossy(),
+                "--base",
+                "BASE",
+                "--head",
+                head,
+                "--out",
+                &out.to_string_lossy(),
+            ]),
+            |_, _, _| Ok(diff.clone()),
+        )
+    };
+    let pair = || -> Result<_, String> {
+        Ok((
+            std::fs::read(&out).map_err(|e| e.to_string())?,
+            std::fs::read(review_comments_markdown_path(&out)).map_err(|e| e.to_string())?,
+        ))
+    };
+    run("seed")?;
+    let prior = pair()?;
+    let seed = read_receipt(&out)?;
+    assert_eq!(seed["status"], "complete");
+    assert_eq!(seed["head_sha"], "seed");
+    assert_eq!(
+        seed["completed_artifacts"].as_array().map(Vec::len),
+        Some(2)
+    );
+
+    let observed = Rc::new(Cell::new(false));
+    let progress = observed.clone();
+    analysis::evaluation_probe::on_next_observation(move || {
+        progress.set(true);
+        if !stale {
+            let cancelled = analysis::cancellation::current_token().is_some_and(|token| {
+                token.cancel(analysis::cancellation::AnalysisAbortKind::Cancelled)
+            });
+            assert!(cancelled, "expected an active review token to cancel");
+        }
+    });
+    let injected = Rc::new(Cell::new(false));
+    if stale {
+        let injected = injected.clone();
+        let progress = observed.clone();
+        analysis::evaluation_probe::on_next_outer_guard(move |captured_paths| {
+            assert!(
+                progress.get(),
+                "expected a classified seam before the outer guard"
+            );
+            assert!(
+                captured_paths > 0,
+                "this pass must have captured a generation"
+            );
+            // Every captured path includes its ancestor Cargo.toml in the fingerprint.
+            let wrote = std::fs::OpenOptions::new()
+                .append(true)
+                .open(manifest)
+                .and_then(|mut file| file.write_all(b"\n# new generation\n"));
+            injected.set(wrote.is_ok());
+        });
+    }
+    let result = run("attempt");
+    assert!(observed.get(), "dispatch must consume a classified seam");
+    if stale {
+        assert!(
+            injected.get(),
+            "expected the edit after the second classifier returned"
+        );
+    }
+    let Err(error) = result else {
+        return Err("a provisional review cannot complete after this fault".into());
+    };
+    let expected = if stale {
+        "filesystem generation changed during evidence pass"
+    } else {
+        "analysis cancelled: Cancelled"
+    };
+    assert!(error.contains(expected), "{error}");
+    assert_eq!(prior, pair()?);
+    let receipt = read_receipt(&out)?;
+    assert_eq!(receipt["head_sha"], "attempt");
+    assert_eq!(receipt["status"], "failed");
+    assert_eq!(receipt["active_phase"], "canonical_analysis");
+    assert_eq!(receipt["completed_artifacts"], serde_json::json!([]));
+    assert_eq!(receipt["missing_artifacts"], seed["completed_artifacts"]);
+    assert_eq!(receipt["limitations"][0]["repair_route"], error);
+    Ok(())
+}
+
+#[test]
+fn provisional_review_refuses_stale_first_stage_sufficient_publication() -> Result<(), String> {
+    use crate::analysis::evaluation_probe as probe;
+    use std::{cell::Cell, io::Write as _, rc::Rc};
+
+    let root = unique_command_test_dir("review-stale-first-stage");
+    let _cleanup = OwnedDeadlineFixture(root.clone());
+    std::fs::create_dir_all(root.join("src")).map_err(|e| e.to_string())?;
+    let manifest = root.join("Cargo.toml");
+    std::fs::write(
+        &manifest,
+        "[package]\nname='boundary'\nversion='0.1.0'\nedition='2024'\n",
+    )
+    .map_err(|e| e.to_string())?;
+    // Enough changed owners to fill the real selection, plus an admitted test target.
+    let count = 2 * output::review_comments::DEFAULT_REVIEW_MAX_SUMMARY_ITEMS;
+    let mut source = String::new();
+    let mut removed = String::new();
+    let mut added = String::new();
+    for i in 0..count {
+        let line = format!("pub fn eligible_{i}(n: i32) -> bool {{ n > 10 }}\n");
+        source.push_str(&line);
+        removed.push_str(&format!("-{}", line.replace("> 10", ">= 10")));
+        added.push_str(&format!("+{line}"));
+    }
+    source.push_str("#[cfg(test)]\nmod tests {\nuse super::*;\n#[test]\nfn boundary() { assert!(eligible_0(11)); }\n}\n");
+    std::fs::write(root.join("src/lib.rs"), source).map_err(|e| e.to_string())?;
+    let diff = format!(
+        "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,{count} +1,{count} @@\n{removed}{added}"
+    );
+    let out = root.join("target/review/comments.json");
+    let run = |head: &str| {
+        review_comments_with_diff_loader(
+            &args(&[
+                "--root",
+                &root.to_string_lossy(),
+                "--base",
+                "BASE",
+                "--head",
+                head,
+                "--out",
+                &out.to_string_lossy(),
+            ]),
+            |_, _, _| Ok(diff.clone()),
+        )
+    };
+    let pair = || -> Result<_, String> {
+        Ok((
+            std::fs::read(&out).map_err(|e| e.to_string())?,
+            std::fs::read(review_comments_markdown_path(&out)).map_err(|e| e.to_string())?,
+        ))
+    };
+    let (guards, sufficient) = probe::stage_counts();
+    run("seed")?;
+    assert_eq!(
+        probe::stage_counts(),
+        (guards + 1, sufficient + 1),
+        "clean fixture must take the sufficient return after exactly one stage"
+    );
+    let prior = pair()?;
+    let seed = read_receipt(&out)?;
+    assert_eq!(seed["head_sha"], "seed");
+    assert_eq!(seed["status"], "complete");
+    assert_eq!(
+        seed["completed_artifacts"].as_array().map(Vec::len),
+        Some(2)
+    );
+
+    let observed = Rc::new(Cell::new(false));
+    let progress = observed.clone();
+    probe::on_next_observation(move || progress.set(true));
+    let injected = Rc::new(Cell::new(false));
+    let wrote = injected.clone();
+    probe::on_next_stage_recapture(move |captured| {
+        assert!(
+            observed.get(),
+            "expected real consumer progress before recapture"
+        );
+        assert!(captured > 0, "expected a captured filesystem generation");
+        wrote.set(
+            std::fs::OpenOptions::new()
+                .append(true)
+                .open(manifest)
+                .and_then(|mut f| f.write_all(b"\n# first-stage generation change\n"))
+                .is_ok(),
+        );
+    });
+    let result = run("attempt");
+    assert!(
+        injected.get(),
+        "expected the manifest edit before the first recapture"
+    );
+    assert_eq!(
+        probe::stage_counts(),
+        (guards + 2, sufficient + 1),
+        "faulted run must stop in the first stage"
+    );
+    let Err(error) = result else {
+        return Err("expected stale first-stage refusal".into());
+    };
+    assert!(
+        error.contains("filesystem generation changed during evidence pass"),
+        "{error}"
+    );
+    assert_eq!(prior, pair()?);
+    let receipt = read_receipt(&out)?;
+    assert_eq!(receipt["head_sha"], "attempt");
+    assert_eq!(receipt["status"], "failed");
+    assert_eq!(receipt["active_phase"], "canonical_analysis");
+    assert_eq!(receipt["completed_artifacts"], serde_json::json!([]));
+    assert_eq!(receipt["missing_artifacts"], seed["completed_artifacts"]);
+    assert_eq!(receipt["limitations"][0]["repair_route"], error);
+    Ok(())
+}

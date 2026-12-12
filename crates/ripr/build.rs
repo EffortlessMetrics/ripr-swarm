@@ -23,6 +23,8 @@ use std::process::{Command, Stdio};
 
 #[path = "src/build_commit_record.rs"]
 mod build_commit_record;
+#[path = "src/build_compiler_record.rs"]
+mod build_compiler_record;
 
 use build_commit_record::{
     PUBLISH_STAGE_MARKER, is_full_commit_id, parse_cargo_vcs_info, publish_stage_identity,
@@ -30,6 +32,19 @@ use build_commit_record::{
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=src/build_compiler_record.rs");
+    println!("cargo:rerun-if-env-changed=RUSTC");
+    select_lib_test_areas();
+    // Cargo passes its resolved compiler, including build.rustc selection.
+    // The scoreboard consumes this record from Cargo's build-script-executed
+    // JSON, which also retains the record for up-to-date build artifacts.
+    // https://doc.rust-lang.org/cargo/reference/environment-variables.html
+    // https://doc.rust-lang.org/cargo/reference/external-tools.html
+    println!(
+        "cargo:rustc-env={}={}",
+        build_compiler_record::ENV,
+        compiler_record().unwrap_or_default()
+    );
     let manifest_dir = std::env::var_os("CARGO_MANIFEST_DIR");
     let identity = manifest_dir.as_deref().map(Path::new).and_then(|dir| {
         let vcs_info = dir.join(".cargo_vcs_info.json");
@@ -69,6 +84,34 @@ fn main() {
     println!("cargo:rustc-env=RIPR_BUILD_SOURCE_DIGEST={source_digest}");
 }
 
+fn compiler_record() -> Option<String> {
+    let compiler = std::env::var_os("RUSTC").filter(|path| !path.is_empty())?;
+    let output = Command::new(compiler)
+        .arg("-vV")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    if !output.status.success() || output.stdout.len() > 8192 {
+        return None;
+    }
+    let text = std::str::from_utf8(&output.stdout).ok()?;
+    let field = |name: &str| {
+        let mut matches = text.lines().filter_map(|line| line.strip_prefix(name));
+        let value = matches.next()?.trim();
+        (matches.next().is_none()).then_some(value)
+    };
+    let record = format!(
+        "rustc-v1|{}|{}|{}|{}",
+        field("release: ")?,
+        field("commit-hash: ")?,
+        field("host: ")?,
+        field("LLVM version: ")?,
+    );
+    build_compiler_record::parse(&record)?;
+    Some(record)
+}
+
 /// FNV-1a over the crate sources and the nearest workspace manifest and
 /// lockfile: each file's path relative to that workspace root, its length and
 /// its bytes, in sorted path order. `None` when any input cannot be read, so
@@ -79,7 +122,7 @@ fn source_digest(dir: &Path) -> Option<String> {
         .find(|ancestor| ancestor.join("Cargo.lock").is_file())
         .unwrap_or(dir);
     let mut files = Vec::new();
-    for source in CRATE_SOURCES {
+    for source in source_inputs(dir) {
         let path = dir.join(source);
         println!("cargo:rerun-if-changed={}", path.display());
         collect_files(&path, &mut files)?;
@@ -125,7 +168,16 @@ fn collect_files(path: &Path, files: &mut Vec<PathBuf>) -> Option<()> {
 
 /// Crate sources that decide whether the built binary differs from the
 /// commit, relative to the manifest directory.
-const CRATE_SOURCES: [&str; 4] = ["src", "Cargo.toml", "build.rs", "vendor"];
+fn source_inputs(dir: &Path) -> Vec<&'static str> {
+    let mut inputs = vec!["src", "Cargo.toml", "build.rs", "vendor"];
+    // Source builds use the path dependency; packaged manifests use the
+    // versioned registry dependency recorded by Cargo.
+    let contract_manifest = "../ripr-contract/Cargo.toml";
+    if !dir.join(".cargo_vcs_info.json").is_file() && dir.join(contract_manifest).is_file() {
+        inputs.extend([contract_manifest, "../ripr-contract/src"]);
+    }
+    inputs
+}
 
 /// Repository-root Cargo inputs a workspace member inherits: the package
 /// version, lints and profiles, the lockfile, and Cargo configuration.
@@ -159,7 +211,8 @@ fn checkout_identity(dir: &Path) -> Option<(String, bool)> {
             path.parent().map(Path::to_path_buf)
         });
     }
-    watched.extend(CRATE_SOURCES.iter().map(|source| dir.join(source)));
+    let sources = source_inputs(dir);
+    watched.extend(sources.iter().map(|source| dir.join(source)));
     let top = git(dir, &["rev-parse", "--show-toplevel"]).map(PathBuf::from);
     watched.extend(
         top.iter()
@@ -180,7 +233,7 @@ fn checkout_identity(dir: &Path) -> Option<(String, bool)> {
         "--untracked-files=normal",
         "--",
     ];
-    status.extend(CRATE_SOURCES);
+    status.extend(sources);
     status.extend(top_inputs.iter().map(String::as_str));
     let dirty = !git(dir, &status)?.is_empty();
     Some((commit, dirty))
@@ -206,4 +259,131 @@ fn git(dir: &Path, args: &[&str]) -> Option<String> {
     String::from_utf8(output.stdout)
         .ok()
         .map(|text| text.trim().to_string())
+}
+
+/// Environment variable naming the lib-test areas to compile (#17707).
+const LIB_TEST_AREAS_ENV: &str = "RIPR_LIB_TEST_AREAS";
+
+/// Opening of the first line of every area-gated lib test module file; the
+/// area name and `"))]` follow. `xtask check-architecture` keeps the line and
+/// its area in step with the file's path.
+const LIB_TEST_AREA_GATE: &str = "#![cfg(not(ripr_lib_test_skip = \"";
+
+/// Lets a low-memory build of the lib unit tests compile only some areas
+/// (#17707). Unset or empty (every CI, queue and ordinary build), nothing is
+/// emitted and every test module compiles. Set to comma-separated module
+/// paths such as `lsp` or `analysis::language::python`, it emits
+/// `ripr_lib_tests` plus `ripr_lib_test_skip = "<area>"` for every gated area
+/// no value names. A value names an area inside it (`analysis` selects every
+/// `analysis::..` area) or an area containing it (`lsp::diagnostics` selects
+/// `lsp`); `none` selects only the shared test helpers, which are not gated
+/// and compile in every partial build. A value that selects no area is a
+/// build error, never a silent empty selection.
+fn select_lib_test_areas() {
+    println!("cargo::rustc-check-cfg=cfg(ripr_lib_tests)");
+    println!("cargo::rustc-check-cfg=cfg(ripr_lib_test_skip, values(any()))");
+    println!("cargo:rerun-if-env-changed={LIB_TEST_AREAS_ENV}");
+    let requested = std::env::var(LIB_TEST_AREAS_ENV).unwrap_or_default();
+    let requested = requested
+        .split(',')
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .collect::<Vec<_>>();
+    if requested.is_empty() {
+        return;
+    }
+    let src = std::env::var_os("CARGO_MANIFEST_DIR")
+        .map(|dir| Path::new(&dir).join("src"))
+        .unwrap_or_default();
+    println!("cargo:rerun-if-changed={}", src.display());
+    let mut files = Vec::new();
+    let mut known = Vec::new();
+    if collect_files(&src, &mut files).is_some() {
+        for file in files {
+            if file.extension().is_none_or(|extension| extension != "rs") {
+                continue;
+            }
+            let Ok(text) = fs::read_to_string(&file) else {
+                continue;
+            };
+            let area = text
+                .lines()
+                .next()
+                .and_then(|line| line.strip_prefix(LIB_TEST_AREA_GATE))
+                .and_then(|rest| rest.strip_suffix("\"))]"));
+            if let Some(area) = area {
+                known.push(area.to_string());
+            }
+        }
+    }
+    known.sort();
+    known.dedup();
+    let within = |outer: &str, inner: &str| {
+        inner == outer
+            || inner
+                .strip_prefix(outer)
+                .is_some_and(|rest| rest.starts_with("::"))
+    };
+    let mut selected = Vec::new();
+    for value in &requested {
+        if *value == "none" {
+            continue;
+        }
+        let matched = known
+            .iter()
+            .filter(|area| within(value, area) || within(area, value))
+            .collect::<Vec<_>>();
+        if matched.is_empty() {
+            let head = value.split("::").next().unwrap_or_default();
+            let mut hints = known
+                .iter()
+                .filter(|area| area.split("::").next() == Some(head))
+                .map(String::as_str)
+                .collect::<Vec<_>>();
+            if hints.is_empty() {
+                hints = known
+                    .iter()
+                    .filter_map(|area| area.split("::").next())
+                    .collect();
+                hints.dedup();
+            }
+            println!(
+                "cargo::error={LIB_TEST_AREAS_ENV} value `{value}` names no lib test area; \
+                 use a module path such as `lsp` or `analysis::language::python` \
+                 (areas: {}), or `none`",
+                hints.join(", ")
+            );
+            return;
+        }
+        selected.extend(matched);
+    }
+    selected.sort();
+    selected.dedup();
+    println!("cargo:rustc-cfg=ripr_lib_tests");
+    // Skipping, not selecting: an area this scan misses still compiles.
+    for area in known.iter().filter(|area| !selected.contains(area)) {
+        println!("cargo:rustc-cfg=ripr_lib_test_skip=\"{area}\"");
+    }
+    let names = match selected.len() {
+        0 => "no area".to_string(),
+        1..=6 => selected
+            .iter()
+            .map(|area| area.as_str())
+            .collect::<Vec<_>>()
+            .join(", "),
+        count => format!(
+            "{count} of {} areas ({}, ...)",
+            known.len(),
+            selected
+                .iter()
+                .take(3)
+                .map(|area| area.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    };
+    println!(
+        "cargo:warning=partial lib tests: {LIB_TEST_AREAS_ENV} compiles only shared test helpers \
+         and {names}; unset it to build every lib test"
+    );
 }

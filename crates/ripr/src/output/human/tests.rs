@@ -212,6 +212,13 @@ fn a_base_that_already_contains_head_names_that_cause_in_the_headline() -> Resul
             render_full_with_config(output, &config),
         ] {
             assert!(rendered.contains(headline), "{label}: {rendered}");
+            if (headline == CONTAINED || headline == EMPTY_DIFF)
+                && rendered.contains("submodule pointer changes")
+            {
+                return Err(format!(
+                    "{label}: skipped-file caveat on an empty range: {rendered}"
+                ));
+            }
             for other in [CONTAINED, EMPTY_DIFF, NO_LANGUAGE] {
                 if other != headline {
                     assert!(!rendered.contains(other), "{label}: {rendered}");
@@ -252,14 +259,16 @@ fn explicit_base_with_an_empty_range_explains_the_empty_result() -> Result<(), S
             // #13036: a Git range whose base commit is HEAD is empty by
             // construction, so the headline names the empty diff.
             "Nothing to check: the diff against the comparison base is empty",
+            false,
         ),
         (
             &worktree,
             "Note: the working tree has no analyzable changed files against `HEAD`, so there was nothing to analyze.",
             "Nothing to check: no changed source file in a language ripr analyzes was available",
+            true,
         ),
     ];
-    for (output, expected, headline) in cases {
+    for (output, expected, headline, needs_caveat) in cases {
         for rendered in [
             render_with_config(output, &config),
             render_full_with_config(output, &config),
@@ -269,10 +278,9 @@ fn explicit_base_with_an_empty_range_explains_the_empty_result() -> Result<(), S
             // not open with an all-clear style "No findings".
             assert!(rendered.contains(headline), "{rendered}");
             assert!(!rendered.contains("No findings:"), "{rendered}");
-            assert!(
-                rendered.contains("does NOT mean no behavior changed"),
-                "{rendered}"
-            );
+            if rendered.contains("submodule pointer changes") != needs_caveat {
+                return Err(format!("unexpected skipped-file caveat: {rendered}"));
+            }
             assert!(
                 !rendered.contains("contains no changed files"),
                 "{rendered}"
@@ -2774,7 +2782,7 @@ fn hidden_block_selected_all_lower_priority_omitted_keeps_legacy_line() {
 /// `HIDDEN_FINDINGS_LISTED` row cap it discloses the remainder instead of
 /// printing every identity, keeping the default surface bounded.
 #[test]
-fn hidden_block_list_discloses_remainder_beyond_its_window() {
+fn hidden_block_list_discloses_remainder_beyond_its_window() -> Result<(), &'static str> {
     let findings = (0..26)
         .map(|index| {
             let mut finding = sample_finding();
@@ -2800,14 +2808,21 @@ fn hidden_block_list_discloses_remainder_beyond_its_window() {
     );
     assert!(
         rendered.contains(
-            "    - … and 5 more omitted finding(s): 5 weak; every identity is in --format json with RIPR_CHECK_FINDINGS_BYTES=0.\n"
+            "    - … and 5 more omitted finding(s): 5 weak. For all JSON IDs, set RIPR_CHECK_FINDINGS_BYTES=0.\n"
         ),
         "{rendered}"
     );
+    let start = rendered
+        .find("    - … and ")
+        .ok_or("missing hidden remainder")?;
+    let footer = &rendered[start..];
+    assert_eq!(footer.matches("--format json").count(), 1, "{footer}");
+    assert!(footer.len() <= 190, "hidden recovery footer grew: {footer}");
     assert!(
         rendered.lines().count() < 150,
         "the default surface stays bounded with many findings"
     );
+    Ok(())
 }
 
 /// On a diff with more omitted findings than the `Hidden:` window, the
@@ -2860,7 +2875,7 @@ fn hidden_block_window_names_gap_findings_before_already_noticed_ones() {
     let exposed_label = ExposureClass::Exposed.plain_label_with_stage();
     assert!(
         rendered.contains(&format!(
-            "    - … and 7 more omitted finding(s): 7 {exposed_label}; every identity is in --format json with RIPR_CHECK_FINDINGS_BYTES=0.\n"
+            "    - … and 7 more omitted finding(s): 7 {exposed_label}. For all JSON IDs, set RIPR_CHECK_FINDINGS_BYTES=0.\n"
         )),
         "{rendered}"
     );
@@ -3010,7 +3025,7 @@ fn hidden_block_window_counts_grouped_rows_and_remainder_findings() {
     let exposed = ExposureClass::Exposed.plain_label_with_stage();
     assert!(
         rendered.contains(&format!(
-            "    - … and 6 more omitted finding(s): 6 {exposed}; "
+            "    - … and 6 more omitted finding(s): 6 {exposed}. "
         )),
         "{rendered}"
     );
@@ -3995,7 +4010,7 @@ fn empty_working_tree_read_describes_the_working_tree_and_names_untracked_files(
     output.untracked_working_tree_source_paths = vec!["src/new.rs".to_string()];
     let rendered = render(&output);
     assert!(
-        rendered.contains("head: working tree (uncommitted changes on HEAD 1a2b3c4)\n"),
+        rendered.contains("head: working tree (HEAD 1a2b3c4 plus any uncommitted changes)\n"),
         "{rendered}"
     );
     assert!(
@@ -4954,6 +4969,24 @@ fn preview_limited_safe_action_names_limitation_block_when_no_fields_missing() {
     assert!(!rendered.contains("the repair packet is complete but remains advisory"));
 }
 
+// #17693: a TypeScript limit raised from the changed production code is not
+// cleared by a test change, so the triage line must not say "rerun". A
+// test-side kind (MockedModule above) keeps the rerun wording.
+#[test]
+fn preview_limited_safe_action_says_test_cannot_clear_production_side_limit() {
+    let mut finding = typescript_preview_finding(false);
+    finding
+        .evidence
+        .retain(|line| !line.starts_with("missing_actionability_fields: "));
+    finding.static_limit_kind = Some(crate::domain::StaticLimitKind::DynamicDispatch);
+    let rendered = render(&single_finding_output(finding));
+
+    assert!(rendered.contains(
+        "  Safe next action: preview-language evidence is advisory; the repair packet is blocked by a named static limitation that comes from the changed production code, so a test change will not clear it; check the changed behavior by hand\n"
+    ), "{rendered}");
+    assert!(!rendered.contains("resolve the limitation and rerun preview evidence"));
+}
+
 // Guard against over-crediting the limitation arm: the same blocked
 // packet WITHOUT a structured static-limit kind is not framed as a named
 // limitation; it gets the terminal closed-packet line (e.g. a strong-oracle
@@ -4998,7 +5031,7 @@ fn preview_limited_python_no_static_path_names_untested_code() {
         "{rendered}"
     );
     assert!(rendered.contains(
-        "  Safe next action: this Python preview finding has no repair card (no Python test reaches this code), so `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; add a test that calls it by hand, then rerun `ripr check`\n"
+        "  Safe next action: this Python preview finding has no repair card (ripr found no Python test that reaches this code), so `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; check whether an existing test already runs it, and add one that calls it only if none does, then rerun `ripr check`\n"
     ), "{rendered}");
     assert!(!rendered.contains("complete the missing repair-packet fields"));
 }
@@ -5076,7 +5109,7 @@ fn repo_scoped_python_no_static_path_keeps_test_gap_reason() {
     finding.mark_repo_scoped();
     let rendered = render(&single_finding_output(finding));
     assert!(
-        rendered.contains("no Python test reaches this code"),
+        rendered.contains("ripr found no Python test that reaches this code"),
         "{rendered}"
     );
     assert!(!rendered.contains("repo-mode findings have no repair routing"));
@@ -7852,7 +7885,15 @@ fn bounded_evidence_legend_collapses_to_one_pointer_line() {
             .any(|line| Some(line) == evidence.as_deref()),
         "{pointer}"
     );
-    assert_eq!(full.lines().count() - 10, pointer.lines().count());
+    // Full keeps the digest pointer line plus the `Evidence terms:` header
+    // and the ten legend lines after the finding; pointer keeps only the
+    // pointer line. (One further line is the legend block's trailing split.)
+    assert_eq!(full.lines().count() - 12, pointer.lines().count());
+    assert_eq!(
+        full.matches("    Terms: rerun with `--legend`").count(),
+        1,
+        "{full}"
+    );
 }
 
 /// #9373 item 1: stage names and conservative state words are explained
@@ -7887,7 +7928,11 @@ fn bounded_evidence_legend_explains_stages_and_states_once() {
 
     assert_eq!(rendered.matches("  Evidence: reach ").count(), 1);
     assert_eq!(rendered.matches("    Stages (static evidence):").count(), 1);
-    assert!(rendered.contains("· assertion no\n    Stages (static evidence):"));
+    // The glossary no longer sits between the evidence line and the finding's
+    // next step: the pointer line follows the evidence, and the full legend
+    // prints once after the finding under its own header.
+    assert!(rendered.contains("· assertion no\n    Terms: rerun with `--legend`"));
+    assert!(rendered.contains("  Evidence terms:\n    Stages (static evidence):"));
     for meaning in [
         "reach = test path to changed owner",
         "infection = inputs can activate change",
@@ -8005,8 +8050,12 @@ fn bounded_evidence_legend_observation_does_not_claim_changed_arm_execution() ->
     assert!(digest.contains(
         "  Evidence: reach yes · infection weak · propagation yes · observation yes · assertion weak\n"
     ));
-    assert!(digest.contains("observation = related test/assertion evidence"));
-    assert!(!digest.contains("observation = assertion observes changed effect"));
+    // The definition lives in the once-per-report legend block, not the digest.
+    let legend = super::sections::evidence_legend_block(&RiprConfig::default())
+        .ok_or("first-run legend block must render")?;
+    assert!(legend.contains("observation = related test/assertion evidence"));
+    assert!(!legend.contains("observation = assertion observes changed effect"));
+    assert!(digest.contains("Terms: rerun with `--legend`"));
     Ok(())
 }
 
@@ -8042,8 +8091,10 @@ fn bounded_evidence_legend_observation_allows_relation_only_preview() -> Result<
         Path::new("."),
     );
     assert!(digest.contains("observation yes"));
-    assert!(digest.contains("observation = related test/assertion evidence"));
-    assert!(!digest.contains("observation = assertion observes changed effect"));
+    let legend = super::sections::evidence_legend_block(&RiprConfig::default())
+        .ok_or("first-run legend block must render")?;
+    assert!(legend.contains("observation = related test/assertion evidence"));
+    assert!(!legend.contains("observation = assertion observes changed effect"));
     Ok(())
 }
 
@@ -8098,7 +8149,7 @@ fn bounded_evidence_legend_keeps_empty_full_and_json_surfaces() -> Result<(), St
 /// compact token keeps the full evidence line's semantic and must not
 /// read `discriminator yes` in that case.
 #[test]
-fn digest_compact_discriminator_token_mirrors_the_full_evidence_line() {
+fn digest_compact_discriminator_token_mirrors_the_full_evidence_line() -> Result<(), String> {
     let mut finding = sample_finding();
     finding.ripr.reveal.discriminate =
         stage(StageState::Yes, Confidence::High, "strong oracle grade");
@@ -8127,13 +8178,15 @@ fn digest_compact_discriminator_token_mirrors_the_full_evidence_line() {
         "the compact line must not contradict the missing-discriminator wording; got:\n{digest}"
     );
 
+    let legend = super::sections::evidence_legend_block(&crate::config::RiprConfig::default())
+        .ok_or("the default config is a first run, so the legend block must render")?;
     assert!(
-        digest.contains("missing = a needed test input or assertion is absent"),
-        "{digest}"
+        legend.contains("missing = a needed test input or assertion is absent"),
+        "{legend}"
     );
     assert!(
-        !digest.contains("missing = no matching assertion in tests"),
-        "{digest}"
+        !legend.contains("missing = no matching assertion in tests"),
+        "{legend}"
     );
 
     // Missing facts also come from assertion gaps, even when the test
@@ -8152,10 +8205,10 @@ fn digest_compact_discriminator_token_mirrors_the_full_evidence_line() {
     );
     assert!(digest.contains("· assertion missing\n"), "{digest}");
     assert!(
-        digest.contains("missing = a needed test input or assertion is absent"),
-        "{digest}"
+        legend.contains("missing = a needed test input or assertion is absent"),
+        "{legend}"
     );
-    assert!(!digest.contains("missing = no matching assertion in tests"));
+    assert!(!legend.contains("missing = no matching assertion in tests"));
 
     let missing = finding.activation.missing_discriminators.clone();
     finding.activation.missing_discriminators = Vec::new();
@@ -8186,6 +8239,7 @@ fn digest_compact_discriminator_token_mirrors_the_full_evidence_line() {
         Path::new("."),
     );
     assert!(digest.contains("· assertion weak\n"), "{digest}");
+    Ok(())
 }
 
 // RIPR-SPEC-0115: a transitive-reach witness line in `evidence` (recognized
@@ -8750,6 +8804,7 @@ pub(super) fn sample_finding() -> Finding {
         observed_sink: None,
         oracle_alignment: None,
         alignment_reason: None,
+        superseded_alignment_reason: None,
         source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
         base_line: None,
     }
@@ -8801,6 +8856,7 @@ fn unknown_finding() -> Finding {
         observed_sink: None,
         oracle_alignment: None,
         alignment_reason: None,
+        superseded_alignment_reason: None,
         source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
         base_line: None,
     }
@@ -8952,6 +9008,64 @@ fn render_python_not_enabled_note_uses_typed_nested_packages() {
     );
     let none = render_with(".", &[], "services/a/x.py");
     assert!(!none.contains("--root"), "got:\n{none}");
+    // #17537: the one-package hint says the other packages' tests go unread.
+    assert!(
+        picked.contains("`; tests in the other packages are then not read."),
+        "got:\n{picked}"
+    );
+}
+
+/// #17537: changes in two nested packages name both and point back at
+/// enabling Python at this root; no single `--root <package>` is offered.
+#[test]
+fn render_python_not_enabled_note_names_every_changed_package() {
+    if !cfg!(feature = "lang-python") {
+        return;
+    }
+    let mut output = CheckOutput {
+        value_origins: Default::default(),
+        harness_projections: Vec::new(),
+        schema_version: "0.1".to_string(),
+        tool: "ripr".to_string(),
+        mode: Mode::Draft,
+        root: PathBuf::from("."),
+        base: None,
+        summary: Summary::default(),
+        findings: vec![],
+        preview_language_advisories: vec![PreviewLanguageAdvisory {
+            language: "python".to_string(),
+            file_count: 2,
+            sample_paths: vec![
+                "services/a/src/x.py".to_string(),
+                "services/b/src/y.py".to_string(),
+            ],
+            javascript_file_count: 0,
+            enabled: false,
+            nested_packages: vec!["services/a".to_string(), "services/b".to_string()],
+        }],
+        language_runs: Vec::new(),
+        no_scope_provided: false,
+        unanalyzed_working_tree: false,
+        untracked_working_tree_source_paths: Vec::new(),
+        ignored_working_tree_source_paths: Vec::new(),
+        unlinked_python_tests: None,
+        outside_root_changes: None,
+        owner_opt_outs: Vec::new(),
+        file_fact_cache: None,
+        suppression: None,
+        analysis_outcome: None,
+        partial_scope: None,
+        analyzed_revisions: None,
+    };
+    let rendered = render(&output);
+    assert!(
+        rendered.contains("Your changes are in `services/a`, `services/b`;"),
+        "got:\n{rendered}"
+    );
+    assert!(!rendered.contains("ripr check --root "), "got:\n{rendered}");
+    output.preview_language_advisories[0].sample_paths = vec!["services/b/src/y.py".to_string()];
+    let one = render(&output);
+    assert!(!one.contains("Your changes are in"), "got:\n{one}");
 }
 
 #[test]
@@ -10565,9 +10679,10 @@ fn typescript_advisory_names_javascript_and_mixed_files() {
     }
 }
 
-/// #5510: the human digest names the first related test with the shared
-/// sentence when that row owns a miss, and with no reason when the first
-/// row is the packet-backed finding's advisory row.
+/// #5510, #15347: the human digest names the selected related test with its
+/// shared sentence. A Perl miss is evidence only, so the unconfirmed direct row
+/// stays selected over the oracle-free advisory row in either order, and the
+/// advisory row never borrows its reason.
 #[cfg(feature = "lang-perl")]
 #[test]
 fn perl_packet_backed_digest_reason_follows_the_named_row() -> Result<(), String> {
@@ -10597,16 +10712,18 @@ fn perl_packet_backed_digest_reason_follows_the_named_row() -> Result<(), String
         Path::new("."),
     );
     assert!(
-        digest.contains(&format!(" {}\n", advisory.name)),
+        digest.contains(&format!(" {} ({why})\n", direct.name)),
         "{digest}"
     );
-    assert!(!digest.contains(&why), "{digest}");
+    assert!(
+        !digest.contains(&format!(" {}\n", advisory.name)),
+        "{digest}"
+    );
     Ok(())
 }
 
-/// #5496: the human digest names a related test with the shared sentence
-/// when that row owns a miss, and with no reason when the first row is the
-/// withheld mock-oracle row.
+/// #5496, #15347: the digest uses only the selected row's miss. Reordering
+/// the weak sibling must not transfer its explanation to the mock row.
 #[cfg(feature = "lang-python")]
 #[test]
 fn python_production_digest_reason_follows_the_named_row() -> Result<(), String> {
@@ -10636,19 +10753,106 @@ fn python_production_digest_reason_follows_the_named_row() -> Result<(), String>
         "{digest}"
     );
     assert!(!digest.contains(&why), "{digest}");
-    let mut explained_first = finding.clone();
-    explained_first
+    let mut reordered = finding.clone();
+    reordered
         .related_tests
-        .retain(|row| row.name != explained.name);
-    explained_first.related_tests.insert(0, explained.clone());
-    let digest = super::sections::render_finding_digest_with_config(
-        &explained_first,
-        &config,
-        Path::new("."),
-    );
+        .sort_by_key(|row| row.name != explained.name);
+    let reordered_digest =
+        super::sections::render_finding_digest_with_config(&reordered, &config, Path::new("."));
     assert!(
-        digest.contains(&format!(" {} ({why})\n", explained.name)),
-        "{digest}"
+        reordered_digest.contains(&format!(" {}\n", withheld.name)),
+        "{reordered_digest}"
+    );
+    assert!(!reordered_digest.contains(&why), "{reordered_digest}");
+
+    // When the weak row alone is selected, its actual reason must survive.
+    reordered
+        .related_tests
+        .retain(|row| row.name == explained.name);
+    let single_digest =
+        super::sections::render_finding_digest_with_config(&reordered, &config, Path::new("."));
+    assert!(
+        single_digest.contains(&format!(" {} ({why})\n", explained.name)),
+        "{single_digest}"
     );
     Ok(())
+}
+
+// Replay 2026-12-05: a `no_static_path` finding whose producer names a test
+// entry it could not trace to the change (RIPR-SPEC-0114) must not say that
+// no test reaches the change, in its Why line or in the Summary count. The
+// same class without the reach stop reason keeps both plain readings.
+#[test]
+fn untraced_reach_no_path_finding_does_not_claim_no_test_reaches_it() {
+    let render_with = |finding: &Finding| {
+        let output = CheckOutput {
+            value_origins: Default::default(),
+            harness_projections: Vec::new(),
+            schema_version: "0.1".to_string(),
+            tool: "ripr".to_string(),
+            mode: Mode::Draft,
+            root: PathBuf::from("repo"),
+            base: None,
+            summary: Summary {
+                probes: 1,
+                findings: 1,
+                no_static_path: 1,
+                ..Summary::default()
+            },
+            findings: vec![finding.clone()],
+            preview_language_advisories: Vec::new(),
+            language_runs: Vec::new(),
+            no_scope_provided: false,
+            unanalyzed_working_tree: false,
+            untracked_working_tree_source_paths: Vec::new(),
+            ignored_working_tree_source_paths: Vec::new(),
+            unlinked_python_tests: None,
+            outside_root_changes: None,
+            owner_opt_outs: Vec::new(),
+            suppression: None,
+            analysis_outcome: None,
+            partial_scope: None,
+            file_fact_cache: None,
+
+            analyzed_revisions: None,
+        };
+        render(&output)
+    };
+    let mut finding = sample_finding();
+    finding.class = ExposureClass::NoStaticPath;
+    finding.ripr.reach = stage(
+        StageState::No,
+        Confidence::Medium,
+        "No static test path found for the changed owner",
+    );
+    finding.stop_reasons = vec![crate::domain::StopReason::TransitiveReachUnresolved];
+    finding.static_limit_kind =
+        Some(crate::domain::StaticLimitKind::RustIntegrationPublicApiPathUnresolved);
+    let untraced = render_with(&finding);
+    assert!(
+        untraced.contains("1 no test path (1 through a call path ripr could not trace)"),
+        "{untraced}"
+    );
+    assert!(
+        untraced.contains(&format!(
+            "Why no path: {}",
+            super::sections::UNTRACED_REACH_NO_PATH_HINT
+        )),
+        "{untraced}"
+    );
+    assert!(
+        !untraced.contains("no related test was found that reaches this change"),
+        "{untraced}"
+    );
+    // Control: without the producer's reach stop reason the plain reading
+    // stands.
+    finding.stop_reasons.clear();
+    finding.static_limit_kind = None;
+    let plain = render_with(&finding);
+    assert!(plain.contains(", 1 no test path. "), "{plain}");
+    assert!(!plain.contains("could not trace"), "{plain}");
+    assert!(
+        plain.contains("Why no path: no related test was found that reaches this change"),
+        "{plain}"
+    );
 }

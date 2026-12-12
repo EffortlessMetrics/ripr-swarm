@@ -1530,7 +1530,7 @@ fn changed_oversized_unknown_ignored_output_fails_closed() -> Result<(), String>
 #[test]
 fn ignored_inventory_path_limit_fails_closed_for_ignored_entries() -> Result<(), String> {
     let ignored = b"target/a\0target/b\0target/c\0";
-    let (inventory, ambiguous) = inventory_paths(&[], &[], ignored, 2, |_: &str| false)?;
+    let (inventory, ambiguous) = inventory_paths(&[], &[], ignored, 2, |_: &str, _: bool| false)?;
     assert!(ambiguous);
     assert_eq!(inventory.len(), 2);
     assert!(inventory.values().all(|ignored_path| *ignored_path));
@@ -1745,7 +1745,7 @@ fn python_cache_exemption_test_run_caches_are_not_an_attempt_edit() -> Result<()
 }
 
 /// Vitest cache writes after the verdict are not drift for a TypeScript
-/// repair (#11534); the live cage and every other path keep their reading.
+/// repair (#11534); every other path keeps its reading.
 #[test]
 fn typescript_vitest_cache_is_not_later_drift_but_other_paths_are() -> Result<(), String> {
     let (_fixture, mut policy) = python_fixture("ts-cache-later", "")?;
@@ -1791,6 +1791,33 @@ fn typescript_vitest_cache_is_not_later_drift_but_other_paths_are() -> Result<()
     assert!(!policy.expects_typescript_test_runner_caches());
     assert_eq!(project(&policy, &caches[..1], &[]).len(), 2);
     Ok(())
+}
+
+/// #17725: the live cage's Vitest path shape. The capture applies it only to
+/// Git-ignored, untracked paths of a TypeScript/JavaScript repair; the shape
+/// itself never matches a dependency's own files or the bare directories.
+#[test]
+fn live_cage_vitest_cache_shape_matches_only_runner_cache_files() {
+    for cache in [
+        "node_modules/.vitest-cache/abc",
+        "node_modules/.vite/vitest/x/results.json",
+        "packages/app/node_modules/.vitest-cache/CACHEDIR.TAG",
+        "node_modules/.vitest/.vitest-secret-token",
+    ] {
+        assert!(is_ignored_vitest_cache_path(cache), "{cache}");
+    }
+    for other in [
+        "node_modules/pkg/index.js",
+        "node_modules/.vitest-cache",
+        "node_modules/.vite",
+        "node_modules/.vitest/other",
+        "vendor/.vitest-cache/abc",
+        ".vite/vitest/results.json",
+        "src/pricing.ts",
+        "test/pricing.test.ts",
+    ] {
+        assert!(!is_ignored_vitest_cache_path(other), "{other}");
+    }
 }
 
 /// A `.pyi` selected target is a Python repair too: the same caches are
@@ -1953,10 +1980,12 @@ fn python_tool_cache_exemption_skips_ignored_paths_before_capture_cap() -> Resul
     ]);
     const CAP: usize = 2;
     let (_, ambiguous_without_exemption) =
-        inventory_paths(&[], &[], &ignored, CAP, |_: &str| false)?;
+        inventory_paths(&[], &[], &ignored, CAP, |_: &str, _: bool| false)?;
     assert!(ambiguous_without_exemption);
     let (inventory, ambiguous_with_exemption) =
-        inventory_paths(&[], &[], &ignored, CAP, is_python_tool_cache)?;
+        inventory_paths(&[], &[], &ignored, CAP, |path: &str, _: bool| {
+            is_python_tool_cache(path)
+        })?;
     assert!(!ambiguous_with_exemption);
     assert!(inventory.is_empty());
     Ok(())
@@ -3368,13 +3397,17 @@ fn inventory_flags_non_ascii_case_pairs_as_ambiguous() {
         b"",
         b"",
         10,
-        |_: &str| false,
+        |_: &str, _: bool| false,
     )
     .unwrap_or_default();
     assert!(ambiguous);
-    let (_, distinct) = inventory_paths("\u{e9}.rs\0e.rs\0".as_bytes(), b"", b"", 10, |_: &str| {
-        false
-    })
+    let (_, distinct) = inventory_paths(
+        "\u{e9}.rs\0e.rs\0".as_bytes(),
+        b"",
+        b"",
+        10,
+        |_: &str, _: bool| false,
+    )
     .unwrap_or_default();
     assert!(!distinct);
 }
@@ -4005,13 +4038,12 @@ fn committed_changes_keep_a_gitlink_bump_under_ignore_submodules_all() -> Result
     Ok(())
 }
 
-/// #15488: a Cargo workspace member is still a subdirectory of the work
-/// tree the attempt refuses, so its printed start must stay withheld. A
-/// nested Cargo project the enclosing workspace does not claim is a
-/// standalone project and keeps its start.
+/// #15488, #16428: the attempt refuses every root that is not the exact Git
+/// top-level, so a Cargo workspace member and a nested Cargo project the
+/// enclosing workspace does not claim both name the top-level, and the
+/// top-level itself names nothing.
 #[test]
-fn a_workspace_member_root_is_still_a_subdirectory_but_an_unclaimed_project_is_not()
--> Result<(), String> {
+fn every_root_below_the_git_top_level_names_the_top_level() -> Result<(), String> {
     let fixture = git_fixture("workspace-member")?;
     let top =
         fs::canonicalize(&fixture.root).map_err(|err| format!("canonicalize fixture: {err}"))?;
@@ -4043,34 +4075,19 @@ fn a_workspace_member_root_is_still_a_subdirectory_but_an_unclaimed_project_is_n
     git_ok(&top, &["commit", "-qm", "workspace"])?;
 
     assert_eq!(
-        enclosing_git_top_level_above(&member),
+        exact_git_top_level_above(&member),
         Some(top.clone()),
         "a workspace member root must stay a subdirectory root"
     );
     assert_eq!(
-        enclosing_git_top_level_above(&standalone),
+        exact_git_top_level_above(&standalone),
+        Some(top.clone()),
+        "an unclaimed nested Cargo project is still below the top-level the attempt needs"
+    );
+    assert_eq!(
+        exact_git_top_level_above(&top),
         None,
-        "an unclaimed nested Cargo project is its own root"
+        "the top-level itself names nothing"
     );
     Ok(())
-}
-
-/// The member matcher decides the literal and single-trailing-glob shapes
-/// Cargo manifests use, and treats any other glob as covering so an
-/// undecidable pattern keeps the root a subdirectory root.
-#[test]
-fn member_patterns_decide_literals_and_trailing_globs() {
-    assert!(member_pattern_covers("crates/ripr", "crates/ripr"));
-    assert!(!member_pattern_covers(
-        "crates/ripr",
-        "crates/ripr-contract"
-    ));
-    assert!(!member_pattern_covers("crates/ripr", "fixtures/x/input"));
-    assert!(member_pattern_covers("crates/*", "crates/ripr"));
-    assert!(!member_pattern_covers("crates/*", "fixtures/x/input"));
-    assert!(member_pattern_covers("tools/**", "tools/repo-policy"));
-    assert!(!member_pattern_covers("tools/**", "fixtures/x/input"));
-    // An undecidable glob covers, so the root stays a subdirectory root.
-    assert!(member_pattern_covers("crates/*/nested", "crates/a/nested"));
-    assert!(member_pattern_covers("*", "fixtures/x/input"));
 }

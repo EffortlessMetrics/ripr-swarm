@@ -28,7 +28,7 @@ fn limited_journey_names_the_edge_and_does_not_prescribe_tests_to_close_it() {
     finding.recommended_next_step = Some("add a direct test for parse_unit".to_string());
     let step = reconcile_next_step(&finding);
     assert!(
-        step.contains("Tests cannot close this static-analysis limitation"),
+        step.contains("Tests through the public API cannot close this static-analysis limitation"),
         "{step}"
     );
     assert!(
@@ -85,11 +85,12 @@ fn limited_journey_absent_next_step_stays_absent_with_a_typed_edge() {
     let human = human_render_with_config(&output, &config);
     let json = json_render_with_config(&output, &config, None);
     assert!(
-        !human.contains("Tests cannot close this static-analysis limitation"),
+        !human
+            .contains("Tests through the public API cannot close this static-analysis limitation"),
         "{human}"
     );
     assert!(
-        !json.contains("Tests cannot close this static-analysis limitation"),
+        !json.contains("Tests through the public API cannot close this static-analysis limitation"),
         "{json}"
     );
     assert!(json.contains("\"recommended_next_step\": \"\""), "{json}");
@@ -156,6 +157,7 @@ fn complete_ts_finding() -> Finding {
             "typescript_package_confidence: high".to_string(),
             "typescript_verify_command: jest tests/discount.test.ts".to_string(),
             "typescript_oracle_observed: applyDiscount(100, 100)".to_string(),
+            "typescript_repair_witness: applyDiscount = applyDiscount(100, 100)".to_string(),
             "typescript_oracle_expected: 50".to_string(),
             "typescript_oracle_confidence: high".to_string(),
             "typescript_oracle_evidence_ref: tests/discount.test.ts:3".to_string(),
@@ -202,6 +204,7 @@ fn complete_ts_finding() -> Finding {
         observed_sink: None,
         oracle_alignment: None,
         alignment_reason: None,
+        superseded_alignment_reason: None,
         source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
         base_line: None,
     }
@@ -483,4 +486,29 @@ fn next_step_parity_blocked_packet_all_surfaces_disclose() {
         github_out.contains("no actionable repair packet is emitted"),
         "GitHub surface must preserve blocked-case disclosure for incomplete packet.\nGitHub output: {github_out}"
     );
+}
+
+/// #16708: the same complete evidence without the producer's declaration
+/// witness, or with a witness for another call, is not a complete packet.
+#[test]
+fn reconcile_next_step_withholds_tail_without_repair_witness() {
+    for witness in [
+        None,
+        Some("typescript_repair_witness: applyDiscount = applyDiscount(90, 100)"),
+    ] {
+        let mut finding = complete_ts_finding();
+        finding
+            .evidence
+            .retain(|line| !line.starts_with("typescript_repair_witness: "));
+        finding.evidence.extend(witness.map(str::to_string));
+        let step = reconcile_next_step(&finding);
+        assert!(
+            !step.contains("the repair packet is complete (advisory"),
+            "{witness:?}: {step}"
+        );
+        assert!(
+            step.contains("no actionable repair packet is emitted"),
+            "{witness:?}: {step}"
+        );
+    }
 }

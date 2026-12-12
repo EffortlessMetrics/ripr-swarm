@@ -1622,11 +1622,12 @@ impl OwnerOptOutAbsence {
 ///
 /// A seam id hashes its byte offset, so inserting the attribute line gives
 /// the owner's seams new ids; the owner is matched too, by the rule `ripr
-/// outcome` uses. A same-named owner (`cfg` twins) carries a `#L<line>`
-/// suffix the inserted line moves, so a base-only or suffixed match names
-/// no single owner: that entry is disclosed as ambiguous rather than read as
-/// the opted-out owner's (a sibling's genuine change stays visible as not
-/// evaluated, never resolved and never silently opted out).
+/// outcome` uses. A same-named owner (`cfg` twins) carries a `#<n>` suffix
+/// (`#L<line>` before #18075) that adding or removing a twin renumbers, so a
+/// base-only or suffixed match names no single owner: that entry is disclosed
+/// as ambiguous rather than read as the opted-out owner's (a sibling's genuine
+/// change stays visible as not evaluated, never resolved and never silently
+/// opted out).
 pub(super) fn owner_opt_out_absence(
     analysis_scope: &PreparedAnalysisScope<'_>,
     entry: &AbsentBaselineEntry<'_>,
@@ -1769,32 +1770,59 @@ pub(super) fn absence_not_evaluated_reason(
             "the current gate decision's analysis scope `{kind}` is not recognized, so file coverage is not established"
         ));
     }
-    // `unevaluated_seams` is emitted only when above zero, so absent means
-    // zero; present must be a nonnegative integer.
-    match scope.get("unevaluated_seams") {
-        None => {}
-        Some(value) => match value.as_u64() {
-            Some(0) => {}
-            Some(_) => {
-                return Some(
-                    "the current analysis did not evaluate every seam in its scope (`unevaluated_seams` > 0), so absence is not evidence of resolution"
-                        .to_string(),
-                );
-            }
-            None => {
-                return Some(
-                    "the current gate decision's analysis scope has a malformed `unevaluated_seams`, so coverage is not established"
-                        .to_string(),
-                );
-            }
-        },
+    // `unevaluated_seams` and `budget_stopped_seams` (#12940) are emitted
+    // only when above zero, so absent means zero; present must be a
+    // nonnegative integer.
+    for key in ["unevaluated_seams", "budget_stopped_seams"] {
+        match scope.get(key) {
+            None => {}
+            Some(value) => match value.as_u64() {
+                Some(0) => {}
+                Some(_) => {
+                    return Some(format!(
+                        "the current analysis did not evaluate every seam in its scope (`{key}` > 0), so absence is not evidence of resolution"
+                    ));
+                }
+                None => {
+                    return Some(format!(
+                        "the current gate decision's analysis scope has a malformed `{key}`, so coverage is not established"
+                    ));
+                }
+            },
+        }
     }
     // These two are always emitted by a current producer (0 when nothing was
     // dropped); a missing key means the document predates the disclosure, so
     // dropped seams cannot be ruled out.
+    // #18050: the strongly gripped part of `omitted_by_policy` (optional,
+    // present only when nonzero) was evaluated and found a discriminating
+    // test, so it is not a dropped seam. A malformed value, or one above the
+    // policy count, establishes nothing and leaves the whole count standing.
+    let strongly_gripped_omitted = match scope.get("strongly_gripped_omitted_seams") {
+        None => 0,
+        Some(value) => match value.as_u64() {
+            Some(count) => count,
+            None => {
+                return Some(
+                    "the current gate decision's analysis scope has a malformed `strongly_gripped_omitted_seams`, so coverage is not established"
+                        .to_string(),
+                );
+            }
+        },
+    };
     for key in ["cap_omitted_seams", "omitted_by_policy"] {
+        let not_dropped = if key == "omitted_by_policy" {
+            strongly_gripped_omitted
+        } else {
+            0
+        };
         match scope.get(key).map(Value::as_u64) {
-            Some(Some(0)) => {}
+            Some(Some(count)) if count == not_dropped => {}
+            Some(Some(count)) if count < not_dropped => {
+                return Some(format!(
+                    "the current gate decision's analysis scope reports more `strongly_gripped_omitted_seams` than `{key}`, so coverage is not established"
+                ));
+            }
             Some(Some(_)) => {
                 return Some(format!(
                     "the current analysis dropped seams (`{key}` > 0), so absence is not evidence of resolution"

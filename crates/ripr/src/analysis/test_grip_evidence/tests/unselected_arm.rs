@@ -39,13 +39,20 @@ fn arm_evidence_with_tests(
     // The fixture crate is `prices`, so `use prices::*;` globs in the
     // workspace's own items, not a foreign crate's macros (#15022).
     index.package_names = ["prices".to_string()].into_iter().collect();
-    let seams = inventory_seams_from_index(&[PathBuf::from("src/lib.rs")], &index);
+    arm_evidence_from_index(&index, arm)
+}
+
+fn arm_evidence_from_index(
+    index: &RustIndex,
+    arm: &str,
+) -> Result<(TestGripEvidence, TestGripEvidence, [SeamGripClass; 2]), String> {
+    let seams = inventory_seams_from_index(&[PathBuf::from("src/lib.rs")], index);
     let seam = seams
         .iter()
         .find(|seam| seam.kind() == SeamKind::MatchArm && seam.expression().starts_with(arm))
         .ok_or_else(|| format!("expected the `{arm}` match-arm seam: {seams:?}"))?;
-    let full = evidence_for_seam(seam, &index);
-    let context = CompactGripContext::new(&index);
+    let full = evidence_for_seam(seam, index);
+    let context = CompactGripContext::new(index);
     let compact = compact_evidence_for_seam(seam, &context);
     let classes = [classify_seam(seam, &full), classify_seam(seam, &compact)];
     Ok((full, compact, classes))
@@ -117,6 +124,69 @@ fn a_constant_table_row_selects_the_arm() -> Result<(), String> {
     }
     assert_ne!(class[0], SeamGripClass::StronglyGripped, "{full:?}");
     assert_ne!(class[1], SeamGripClass::StronglyGripped, "{compact:?}");
+    Ok(())
+}
+
+/// A helper-only call reaches exactly the arm selected by its literal. When
+/// the caller also takes the owner as a value, its helper loan is refused.
+#[test]
+fn a_check_helper_loan_selects_only_its_arm() -> Result<(), String> {
+    let source = r#"pub fn price_cents(size: char) -> u32 {
+    match size {
+        'M' => 450,
+        'L' => 500,
+        _ => 300,
+    }
+}
+"#;
+    let root = authority_fixture_root("helper-arm-selection")?;
+    let files = [
+        PathBuf::from("src/lib.rs"),
+        PathBuf::from("tests/prices.rs"),
+    ];
+    fs::create_dir(root.join("tests")).map_err(|e| e.to_string())?;
+    fs::write(root.join(&files[0]), source).map_err(|e| e.to_string())?;
+    for (body, arm, expected) in [
+        ("assert_price('M', 450);", "'M'", StageState::Yes),
+        ("assert_price('M', 450);", "'L'", StageState::Unknown),
+        (
+            "let _saved = price_cents;\n    assert_price('M', 450);",
+            "'M'",
+            StageState::Unknown,
+        ),
+    ] {
+        let tests = format!(
+            r#"use fixture::price_cents;
+
+fn assert_price(size: char, expected: u32) {{
+    assert_eq!(price_cents(size), expected);
+}}
+
+#[test]
+fn prices() {{
+    {body}
+}}
+"#
+        );
+        fs::write(root.join(&files[1]), tests).map_err(|e| e.to_string())?;
+        // The production index attaches the helper's assertion to the caller.
+        let index = build_index(&root, &files)?;
+        assert_eq!(index.tests().len(), 1);
+        let test = index.tests().first().ok_or("missing pricing test")?;
+        assert!(
+            test.assertions
+                .iter()
+                .any(|fact| fact.line < test.start_line)
+        );
+        let (full, compact, _) = arm_evidence_from_index(&index, arm)?;
+        for evidence in [&full, &compact] {
+            assert_eq!(
+                evidence.activate.state, expected,
+                "{body} / {arm}: {evidence:?}"
+            );
+            assert!(!missing_values(evidence).contains(&arm), "{evidence:?}");
+        }
+    }
     Ok(())
 }
 
@@ -1080,6 +1150,83 @@ fn a_same_named_method_on_the_same_bare_type_leaves_the_arm_activation_unknown()
         }
         assert_ne!(class[0], SeamGripClass::StronglyGripped, "{full:?}");
         assert_ne!(class[1], SeamGripClass::StronglyGripped, "{compact:?}");
+    }
+    Ok(())
+}
+
+fn arm_start_reasons(evidence: &TestGripEvidence) -> Vec<&str> {
+    evidence
+        .missing_discriminators
+        .iter()
+        .filter(|fact| fact.reason == MATCH_ARM_START_REASON)
+        .map(|fact| fact.value.as_str())
+        .collect()
+}
+
+/// A qualified enum-variant arm whose one owner call in a test selects it
+/// (by `check`'s shared arm reading) and whose result is only weakly
+/// asserted starts a repair, as a plain literal arm already did. Before,
+/// only plain literal arms could start, so an agent got "unsupported" for
+/// `assert!(price_cents(Size::Medium) > 0)` against a changed arm.
+#[test]
+fn a_selected_variant_arm_with_a_weak_assertion_starts_a_repair() -> Result<(), String> {
+    let (full, _, class) = arm_evidence(
+        "    assert!(price_cents(Size::Medium) > 0);",
+        "Size::Medium",
+    )?;
+    assert_eq!(class[0], SeamGripClass::WeaklyGripped);
+    assert_eq!(arm_start_reasons(&full), ["Size::Medium =>"]);
+    Ok(())
+}
+
+/// Each control differs from the start above by one fact, and none starts:
+/// the test's input selects another arm, a second owner call in the test
+/// means the asserted result may be another arm's, an earlier guarded arm
+/// may take the input first, the arm's value is consumed before the owner
+/// returns, and the assertion already pins the value exactly.
+#[test]
+fn a_variant_arm_start_needs_one_selecting_call_and_a_tail_match() -> Result<(), String> {
+    for (label, source, body) in [
+        (
+            "other arm",
+            PRICES.to_string(),
+            "    assert!(price_cents(Size::Small) > 0);",
+        ),
+        (
+            "second call",
+            PRICES.to_string(),
+            "    let _small = price_cents(Size::Small);\n    assert!(price_cents(Size::Medium) > 0);",
+        ),
+        (
+            "guard first",
+            PRICES.replace(
+                "    match size {\n",
+                "    match size {\n        _ if cents_override() => 1,\n",
+            ) + "\nfn cents_override() -> bool {\n    false\n}\n",
+            "    assert!(price_cents(Size::Medium) > 0);",
+        ),
+        (
+            "not tail",
+            PRICES
+                .replace("    match size {\n", "    let cents = match size {\n")
+                .replace(
+                    "        Size::Large => 500,\n    }\n",
+                    "        Size::Large => 500,\n    };\n    cents.min(400)\n",
+                ),
+            "    assert!(price_cents(Size::Medium) > 0);",
+        ),
+        (
+            "already pinned",
+            PRICES.to_string(),
+            "    assert_eq!(price_cents(Size::Medium), 450);",
+        ),
+    ] {
+        let (full, _, _) = arm_evidence_in(&source, body, "Size::Medium")?;
+        assert!(
+            arm_start_reasons(&full).is_empty(),
+            "{label}: {:?}",
+            full.missing_discriminators
+        );
     }
     Ok(())
 }

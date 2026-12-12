@@ -494,7 +494,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
         Some("adjudicate") => super::python_judged_panel_report::run_adjudicate(&args[1..]),
         Some("feedback") => super::python_judged_panel_feedback::run_feedback(&args[1..]),
         _ => Err(format!(
-            "python-judged-panel requires `check [--check]`, `replay [--check] [--limit <n>] [--network]`, `report [--records <dir>] [--adjudications <dir>] [--threshold-policy <path>] [--out <dir>] [--check]`, `feedback [--records <dir>] [--adjudications <dir>] [--out <dir>] [--check]`, or `adjudicate --case <id> --verdict <classification> --role <role> (--reviewer <identity> | env RIPR_PANEL_ADJUDICATOR) --evidence <ref> [--adjudications <dir>] [--records <dir>]`\nrerun: {RERUN_COMMAND}"
+            "python-judged-panel requires `check [--check]`, `replay --ripr-bin <path> [--out <dir>] [--check] [--limit <n>] [--network]`, `report [--records <dir>] [--adjudications <dir>] [--threshold-policy <path>] [--out <dir>] [--check]`, `feedback [--records <dir>] [--adjudications <dir>] [--out <dir>] [--check]`, or `adjudicate --case <id> --verdict <classification> --role <role> (--reviewer <identity> | env RIPR_PANEL_ADJUDICATOR) --evidence <ref> [--adjudications <dir>] [--records <dir>]`\nrerun: {RERUN_COMMAND}"
         )),
     }
 }
@@ -1821,7 +1821,10 @@ mod tests {
                 "retained inventory aggregates drifted from the historical n=7 record: {aggregates:?}"
             ));
         }
-        if !missing_directions(aggregates).is_empty() || report.warnings.len() != 3 {
+        // Two historical hand-trimmed sweep renditions (click, six) keep a
+        // one-line anchor drift. The synthetic direct-boundary seed now flips
+        // the anchored line itself, so it no longer drifts.
+        if !missing_directions(aggregates).is_empty() || report.warnings.len() != 2 {
             return Err(format!(
                 "retained inventory lost coverage or drifted warnings: {:?}",
                 report.warnings

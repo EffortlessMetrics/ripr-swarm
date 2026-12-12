@@ -25,6 +25,10 @@ use ra_ap_syntax::{
 use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
 
+/// Stack of the workers that read declaring files in parallel; the same
+/// headroom the probe-classification pool gets.
+const DECLARING_READ_STACK_BYTES: usize = 16 * 1024 * 1024;
+
 /// A function whose base-side item is verified to be the same item.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct BaseOwner {
@@ -174,6 +178,17 @@ pub(crate) fn verified_base_owner(
 /// its attribute-free path (a `cfg` twin), when `modules` reports a gated
 /// or changed declaration on the owner file's module chain, or when any of
 /// that cannot be read (fail closed).
+///
+/// #17464: a `cfg` gate settled by the package's features does not swap the
+/// owner. `may_be_enabled` (asked only for a gated owner or one with twins)
+/// returns every feature a default `cargo test` may enable, or `None` when
+/// that is not established. With it, the owner is kept when every `cfg` on
+/// it, its enclosing items and its own inner attributes is provably on, and
+/// every twin carries a `cfg` there that is provably off (see
+/// [`crate::analysis::facts::cfg_predicates::attribute_availability_with_features_off`]):
+/// the `cfg(not(feature = "x"))` twin of a `cfg(feature = "x")` function
+/// when nothing may enable `x`. Any `cfg_attr`, `test`, target or custom
+/// atom, or feature that may be on leaves the gate undecided (swapped).
 pub(crate) fn owner_may_be_swapped(
     new_source: &str,
     owner_file: &Path,
@@ -181,6 +196,7 @@ pub(crate) fn owner_may_be_swapped(
     name: &str,
     start_line: usize,
     end_line: usize,
+    may_be_enabled: impl FnOnce() -> Option<BTreeSet<String>>,
 ) -> bool {
     let name = unraw(name);
     let Some(parse) = crate::analysis::syntax::parse_clean_source_file(new_source) else {
@@ -207,7 +223,70 @@ pub(crate) fn owner_may_be_swapped(
     let Some(bare) = bare_path(new_source, &function) else {
         return true;
     };
-    cfg_gated(&function) || !unique_under(new_source, &root, name, &bare)
+    if !cfg_gated(&function) && unique_under(new_source, &root, name, &bare) {
+        return false;
+    }
+    let Some(enabled) = may_be_enabled() else {
+        return true;
+    };
+    !gates_settle(function.syntax(), &enabled, true)
+        || named_functions(&root, name)
+            .filter(|twin| twin.syntax() != function.syntax())
+            .filter(|twin| bare_path(new_source, twin).as_deref() == Some(bare.as_slice()))
+            .any(|twin| !gates_settle(twin.syntax(), &enabled, false))
+}
+
+/// #17464: with `on` true, whether every `cfg` on the innermost function
+/// `name` spanning `line` of `source`, its enclosing items and its own inner
+/// attributes is provably on when only `enabled` features may be on (see
+/// [`owner_may_be_swapped`]): the function is compiled into the default
+/// test build, so no complementary `cfg` item takes its place. With `on`
+/// false, whether one of them is provably off: the function is compiled
+/// out, so it cannot compete with another of its name. An unparsable
+/// source, no such function, a `cfg_attr` (for `on`) or a gate the features
+/// do not settle answers false.
+pub(crate) fn function_gates_provably(
+    source: &str,
+    name: &str,
+    line: usize,
+    enabled: &BTreeSet<String>,
+    on: bool,
+) -> bool {
+    let name = unraw(name);
+    let Some(parse) = crate::analysis::syntax::parse_clean_source_file(source) else {
+        return false;
+    };
+    let root = parse.tree().syntax().clone();
+    named_functions(&root, name)
+        .rfind(|function| {
+            node_lines(source, function.syntax())
+                .is_some_and(|(first, last)| first <= line && line <= last)
+        })
+        .is_some_and(|function| gates_settle(function.syntax(), enabled, on))
+}
+
+/// #17464: with `want` true, whether every `cfg`/`cfg_attr` [`cfg_gated_node`]
+/// reads for `node` is provably on when only `enabled` features may be on
+/// (vacuously true without one); with `want` false, whether one of them is
+/// provably off.
+fn gates_settle(node: &SyntaxNode, enabled: &BTreeSet<String>, want: bool) -> bool {
+    let mut values = node
+        .ancestors()
+        .chain(own_inner_attribute_holders(node))
+        .filter_map(ast::AnyHasAttrs::cast)
+        .flat_map(|owner| ast::HasAttrs::attrs(&owner).collect::<Vec<_>>())
+        .filter(is_cfg_attr)
+        .map(|attr| {
+            crate::analysis::facts::cfg_predicates::attribute_availability_with_features_off(
+                &attr.syntax().text().to_string(),
+                enabled,
+            )
+        });
+    if want {
+        values.all(|value| value == Some(true))
+    } else {
+        values.any(|value| value == Some(false))
+    }
 }
 
 fn named_functions<'a>(
@@ -740,6 +819,154 @@ impl ModuleDeclarations {
             || has_word(source, "extern")
     }
 
+    /// Read each declaring file into its own partial reading. Every field is a
+    /// set or a flag, merged by union or `||`, so the parts merge in any
+    /// order to the same reading; they are still returned in input order.
+    /// Files are read on a worker pool with the classification stack size
+    /// (a parse and tree walk recurse over source nesting) when `parallel`
+    /// and more than one file is given.
+    fn read_declaring_parts(declaring: &[(&Path, &str)], parallel: bool) -> Vec<Self> {
+        if parallel && declaring.len() > 1 {
+            let pool = rayon::ThreadPoolBuilder::new()
+                .stack_size(DECLARING_READ_STACK_BYTES)
+                .thread_name(|worker| format!("ripr-modread-{worker}"))
+                .build();
+            if let Ok(pool) = pool {
+                use rayon::prelude::*;
+                return pool.install(|| {
+                    declaring
+                        .par_iter()
+                        .map(|(file, source)| Self::read_declaring_file(file, source))
+                        .collect()
+                });
+            }
+        }
+        declaring
+            .iter()
+            .map(|(file, source)| Self::read_declaring_file(file, source))
+            .collect()
+    }
+
+    /// The reading of one declaring file alone.
+    fn read_declaring_file(file: &Path, source: &str) -> Self {
+        let mut reading = Self::default();
+        let Some(parse) = crate::analysis::syntax::parse_clean_source_file(source) else {
+            reading.unreadable = true;
+            return reading;
+        };
+        let root = parse.tree().syntax().clone();
+        // An inline module's `#[path]` moves its children's directory;
+        // which files that reaches is not read, so it gates every owner.
+        if inline_retargets(&root) {
+            reading.retargeted = true;
+            reading.retarget_opaque = true;
+        }
+        for module in root.descendants().filter_map(ast::Module::cast) {
+            let Some(name) = module.name() else {
+                reading.unreadable = true;
+                continue;
+            };
+            let name = unraw(name.text()).to_string();
+            reading.modules.insert(name.clone());
+            if module.item_list().is_some() {
+                continue;
+            }
+            reading.declared.insert(name.clone());
+            if module_retargets(&module) {
+                reading.retargeted = true;
+                reading.note_retarget_targets(file, &module);
+            }
+            if cfg_gated_node(module.syntax()) {
+                reading.gated.insert(name);
+            }
+        }
+        let gates = OutsideGates::read(&root, file, |_| true);
+        reading.macro_scopes.extend(gates.macro_scopes);
+        reading.gated.extend(gates.modules);
+        reading.gated_names.extend(gates.names);
+        reading.gated_files.extend(gates.files);
+        reading.sysroot_gated.extend(gates.sysroot);
+        // An `include!` naming a file its tokens do not spell may
+        // compile any owner's file, so it reaches every owner.
+        reading.retargeted |= gates.opaque_include;
+        reading.retarget_opaque |= gates.opaque_include;
+        reading.sysroot_shadowed |= gates.shadows_sysroot;
+        if gates.defines_concat {
+            reading.concat_shadowed.insert(concat_scope(file, source));
+        }
+        if gates.bare_concat {
+            reading
+                .bare_concat_include
+                .insert(concat_package(file, false));
+        }
+        reading.qualified_concat_include |= gates.qualified_concat;
+        reading.binds_sysroot |= gates.binds_sysroot;
+        reading
+    }
+
+    /// Fold the reading of one declaring file into this one.
+    fn merge_declaring(&mut self, part: Self) {
+        let Self {
+            gated,
+            gated_names,
+            gated_files,
+            declared,
+            modules,
+            macro_scopes,
+            retargeted,
+            sysroot_gated,
+            sysroot_shadowed,
+            retarget_targets,
+            retarget_names,
+            retarget_opaque,
+            changed,
+            changed_names,
+            changed_files,
+            changed_macro_scopes,
+            changed_retarget,
+            changed_sysroot,
+            changed_sysroot_shadow,
+            concat_shadowed,
+            changed_concat_shadow,
+            bare_concat_include,
+            changed_bare_concat_include,
+            qualified_concat_include,
+            changed_qualified_concat_include,
+            binds_sysroot,
+            changed_binds_sysroot,
+            unreadable,
+        } = part;
+        self.gated.extend(gated);
+        self.gated_names.extend(gated_names);
+        self.gated_files.extend(gated_files);
+        self.declared.extend(declared);
+        self.modules.extend(modules);
+        self.macro_scopes.extend(macro_scopes);
+        self.retargeted |= retargeted;
+        self.sysroot_gated.extend(sysroot_gated);
+        self.sysroot_shadowed |= sysroot_shadowed;
+        self.retarget_targets.extend(retarget_targets);
+        self.retarget_names.extend(retarget_names);
+        self.retarget_opaque |= retarget_opaque;
+        self.changed.extend(changed);
+        self.changed_names.extend(changed_names);
+        self.changed_files.extend(changed_files);
+        self.changed_macro_scopes.extend(changed_macro_scopes);
+        self.changed_retarget |= changed_retarget;
+        self.changed_sysroot.extend(changed_sysroot);
+        self.changed_sysroot_shadow |= changed_sysroot_shadow;
+        self.concat_shadowed.extend(concat_shadowed);
+        self.changed_concat_shadow.extend(changed_concat_shadow);
+        self.bare_concat_include.extend(bare_concat_include);
+        self.changed_bare_concat_include
+            .extend(changed_bare_concat_include);
+        self.qualified_concat_include |= qualified_concat_include;
+        self.changed_qualified_concat_include |= changed_qualified_concat_include;
+        self.binds_sysroot |= binds_sysroot;
+        self.changed_binds_sysroot |= changed_binds_sysroot;
+        self.unreadable |= unreadable;
+    }
+
     /// Read `declaring_files` (each workspace file that may declare a module
     /// or hold a gate, as its path and new-side text; a superset is fine)
     /// and `changed_files` (each changed file with its new-side text, `None`
@@ -748,59 +975,20 @@ impl ModuleDeclarations {
         declaring_files: impl IntoIterator<Item = (&'a Path, &'a str)>,
         changed_files: impl IntoIterator<Item = (&'a ChangedFile, Option<&'a str>)>,
     ) -> Self {
+        Self::read_with(declaring_files, changed_files, true)
+    }
+
+    /// [`Self::read`], with the declaring files read on a worker pool only
+    /// when `parallel`. The reading is the same either way.
+    fn read_with<'a>(
+        declaring_files: impl IntoIterator<Item = (&'a Path, &'a str)>,
+        changed_files: impl IntoIterator<Item = (&'a ChangedFile, Option<&'a str>)>,
+        parallel: bool,
+    ) -> Self {
+        let declaring: Vec<(&Path, &str)> = declaring_files.into_iter().collect();
         let mut reading = Self::default();
-        for (file, source) in declaring_files {
-            let Some(parse) = crate::analysis::syntax::parse_clean_source_file(source) else {
-                reading.unreadable = true;
-                continue;
-            };
-            let root = parse.tree().syntax().clone();
-            // An inline module's `#[path]` moves its children's directory;
-            // which files that reaches is not read, so it gates every owner.
-            if inline_retargets(&root) {
-                reading.retargeted = true;
-                reading.retarget_opaque = true;
-            }
-            for module in root.descendants().filter_map(ast::Module::cast) {
-                let Some(name) = module.name() else {
-                    reading.unreadable = true;
-                    continue;
-                };
-                let name = unraw(name.text()).to_string();
-                reading.modules.insert(name.clone());
-                if module.item_list().is_some() {
-                    continue;
-                }
-                reading.declared.insert(name.clone());
-                if module_retargets(&module) {
-                    reading.retargeted = true;
-                    reading.note_retarget_targets(file, &module);
-                }
-                if cfg_gated_node(module.syntax()) {
-                    reading.gated.insert(name);
-                }
-            }
-            let gates = OutsideGates::read(&root, file, |_| true);
-            reading.macro_scopes.extend(gates.macro_scopes);
-            reading.gated.extend(gates.modules);
-            reading.gated_names.extend(gates.names);
-            reading.gated_files.extend(gates.files);
-            reading.sysroot_gated.extend(gates.sysroot);
-            // An `include!` naming a file its tokens do not spell may
-            // compile any owner's file, so it reaches every owner.
-            reading.retargeted |= gates.opaque_include;
-            reading.retarget_opaque |= gates.opaque_include;
-            reading.sysroot_shadowed |= gates.shadows_sysroot;
-            if gates.defines_concat {
-                reading.concat_shadowed.insert(concat_scope(file, source));
-            }
-            if gates.bare_concat {
-                reading
-                    .bare_concat_include
-                    .insert(concat_package(file, false));
-            }
-            reading.qualified_concat_include |= gates.qualified_concat;
-            reading.binds_sysroot |= gates.binds_sysroot;
+        for part in Self::read_declaring_parts(&declaring, parallel) {
+            reading.merge_declaring(part);
         }
         for (changed, new_source) in changed_files {
             if changed
@@ -955,19 +1143,34 @@ impl ModuleDeclarations {
         // inner on its body) the diff touched: removing `#[cfg(..)]` from a
         // `mod api { pub use .. }` changes its unchanged re-export's gate
         // (#15035 round-7 review). Under a touched file attribute, every one.
+        //
+        // The items whose own attribute the diff touched are read once:
+        // asking each node's ancestors for a touched attribute child walked
+        // the file's top-level items for every node, quadratic in a file of
+        // many items (#11738).
+        let attr_touched_owners: std::collections::HashSet<SyntaxNode> = root
+            .descendants()
+            .filter(|node| {
+                #[cfg(test)]
+                ATTR_GATE_STEPS.with(|steps| steps.set(steps.get() + 1));
+                node.kind() == SyntaxKind::ATTR
+            })
+            .filter(|attr| {
+                let range = attr.text_range();
+                touches(usize::from(range.start()), usize::from(range.end()))
+            })
+            .filter_map(|attr| attr.parent())
+            .collect();
         let gates = OutsideGates::read(&root, file, |node| {
             let range = node.text_range();
             file_attrs_touched
                 || touches(usize::from(range.start()), usize::from(range.end()))
-                || node.ancestors().skip(1).any(|ancestor| {
-                    ancestor
-                        .children()
-                        .filter(|child| child.kind() == SyntaxKind::ATTR)
-                        .any(|attr| {
-                            let range = attr.text_range();
-                            touches(usize::from(range.start()), usize::from(range.end()))
-                        })
-                })
+                || (!attr_touched_owners.is_empty()
+                    && node.ancestors().skip(1).any(|ancestor| {
+                        #[cfg(test)]
+                        ATTR_GATE_STEPS.with(|steps| steps.set(steps.get() + 1));
+                        attr_touched_owners.contains(&ancestor)
+                    }))
         });
         self.changed.extend(gates.modules);
         self.changed_names.extend(gates.names);
@@ -1417,9 +1620,15 @@ impl OutsideGates {
                     .insert(MacroScope::of(file, definition.visibility().is_some()));
             }
         }
-        gates.shadows_sysroot = renames_to_sysroot(root, &select);
-        gates.defines_concat = defines_concat_macro(root, &select);
-        gates.binds_sysroot = binds_sysroot_name(root, &select);
+        // All three checks read the same ordered tokens from this invocation.
+        let tokens: Vec<_> = root
+            .descendants_with_tokens()
+            .filter_map(|element| element.into_token())
+            .filter(|token| !token.kind().is_trivia())
+            .collect();
+        gates.shadows_sysroot = renames_to_sysroot(&tokens, &select);
+        gates.defines_concat = defines_concat_macro(root, &select, &tokens);
+        gates.binds_sysroot = binds_sysroot_name(root, &select, &tokens);
         gates
     }
 
@@ -1618,7 +1827,11 @@ fn trailing_literal_path(arguments: &[ra_ap_syntax::SyntaxElement]) -> Option<(S
 /// Whether something `select` keeps may bind a macro named `concat` and
 /// shadow the built-in (#15035): a definition, a rename `as concat`, a
 /// `use` leaf `concat`, or any `#[macro_use] extern crate`.
-fn defines_concat_macro(root: &SyntaxNode, select: &impl Fn(&SyntaxNode) -> bool) -> bool {
+fn defines_concat_macro(
+    root: &SyntaxNode,
+    select: &impl Fn(&SyntaxNode) -> bool,
+    tokens: &[SyntaxToken],
+) -> bool {
     let imported = root.descendants().any(|node| {
         if ast::Use::can_cast(node.kind()) {
             select(&node) && use_leaf_binds(&node, &["concat"])
@@ -1634,7 +1847,7 @@ fn defines_concat_macro(root: &SyntaxNode, select: &impl Fn(&SyntaxNode) -> bool
             false
         }
     });
-    imported || defines_concat_by_tokens(root, select)
+    imported || defines_concat_by_tokens(tokens, select)
 }
 
 /// Whether a leaf of the `use` item `node` binds one of `names`, by its
@@ -1663,7 +1876,11 @@ fn use_leaf_binds(node: &SyntaxNode, names: &[&str]) -> bool {
 /// core;`; inside macro tokens, any `as core`) or a `mod core`/`mod std`,
 /// which a qualified `core::concat!` may then name. A cast `x as core`
 /// outside macro tokens is no binding.
-fn binds_sysroot_name(root: &SyntaxNode, select: &impl Fn(&SyntaxNode) -> bool) -> bool {
+fn binds_sysroot_name(
+    root: &SyntaxNode,
+    select: &impl Fn(&SyntaxNode) -> bool,
+    tokens: &[SyntaxToken],
+) -> bool {
     const NAMES: [&str; 2] = ["core", "std"];
     let items = root.descendants().any(|node| {
         select(&node)
@@ -1672,11 +1889,6 @@ fn binds_sysroot_name(root: &SyntaxNode, select: &impl Fn(&SyntaxNode) -> bool) 
                     .and_then(|module| module.name())
                     .is_some_and(|name| NAMES.contains(&unraw(name.text()))))
     });
-    let tokens: Vec<_> = root
-        .descendants_with_tokens()
-        .filter_map(|element| element.into_token())
-        .filter(|token| !token.kind().is_trivia())
-        .collect();
     items
         || tokens.windows(2).any(|pair| {
             matches!(pair, [keyword, name] if macro_token_as(keyword)
@@ -1687,12 +1899,7 @@ fn binds_sysroot_name(root: &SyntaxNode, select: &impl Fn(&SyntaxNode) -> bool) 
 
 /// The token half of [`defines_concat_macro`]: a `concat` after `macro`,
 /// `macro_rules !` or (inside macro tokens) `as`.
-fn defines_concat_by_tokens(root: &SyntaxNode, select: &impl Fn(&SyntaxNode) -> bool) -> bool {
-    let tokens: Vec<_> = root
-        .descendants_with_tokens()
-        .filter_map(|element| element.into_token())
-        .filter(|token| !token.kind().is_trivia())
-        .collect();
+fn defines_concat_by_tokens(tokens: &[SyntaxToken], select: &impl Fn(&SyntaxNode) -> bool) -> bool {
     tokens.iter().enumerate().any(|(index, token)| {
         if unraw(token.text()) != "concat" {
             return false;
@@ -1739,12 +1946,7 @@ fn string_literal_value(text: &str) -> Option<&str> {
 /// Whether some `extern crate` (an item, or tokens of a macro body or call
 /// spelling one) that `select` keeps renames a crate to a sysroot crate's
 /// name, or to a macro fragment (`as $name`) that may be one.
-fn renames_to_sysroot(root: &SyntaxNode, select: &impl Fn(&SyntaxNode) -> bool) -> bool {
-    let tokens: Vec<_> = root
-        .descendants_with_tokens()
-        .filter_map(|element| element.into_token())
-        .filter(|token| !token.kind().is_trivia())
-        .collect();
+fn renames_to_sysroot(tokens: &[SyntaxToken], select: &impl Fn(&SyntaxNode) -> bool) -> bool {
     tokens.iter().enumerate().any(|(index, token)| {
         if token.text() != "extern"
             || tokens
@@ -2158,7 +2360,69 @@ fn has_cfg(node: &SyntaxNode) -> bool {
 }
 
 fn is_cfg_attr(attr: &ast::Attr) -> bool {
-    matches!(attr_name(attr).as_deref(), Some("cfg" | "cfg_attr"))
+    match attr_name(attr).as_deref() {
+        Some("cfg") => true,
+        Some("cfg_attr") => !cfg_attr_only_lints_or_docs(attr),
+        _ => false,
+    }
+}
+
+/// Conditional attributes that cannot remove, rename or redefine an item, a
+/// path or a value: lint levels, docs, `no_std` and code-generation hints.
+/// `derive`, `path`, `cfg`, macros and anything unlisted still gate
+/// (`track_caller` too: it changes the `Location::caller()` a test reads).
+///
+/// This is an allowlist over the parsed payload. owner_pin's
+/// `has_cfg_that_may_drop` reads the same attribute as a text denylist
+/// (`cfg`, `cfg_attr`, `path`) because it asks only whether the owner may be
+/// dropped; base-owner identity also refuses a redefined item (`derive`), so
+/// it stays the stricter reader.
+const NON_GATING_CFG_ATTR_ATTRIBUTES: [&str; 11] = [
+    "no_std",
+    "doc",
+    "allow",
+    "warn",
+    "deny",
+    "forbid",
+    "expect",
+    "deprecated",
+    "must_use",
+    "inline",
+    "cold",
+];
+
+/// #15274: whether a `cfg_attr(predicate, attr, ..)` applies only
+/// [`NON_GATING_CFG_ATTR_ATTRIBUTES`], so no configuration changes which
+/// code a test runs (`#![cfg_attr(not(feature = "std"), no_std)]` in
+/// `rust-lang/log`). Anything unreadable gates (fail closed).
+fn cfg_attr_only_lints_or_docs(attr: &ast::Attr) -> bool {
+    let Some(ast::Meta::CfgAttrMeta(meta)) = attr.meta() else {
+        return false;
+    };
+    let mut attributes = meta.metas().peekable();
+    attributes.peek().is_some()
+        && attributes.all(|attribute| {
+            let name = match &attribute {
+                ast::Meta::PathMeta(inner) => inner.path(),
+                ast::Meta::KeyValueMeta(inner) => inner.path(),
+                ast::Meta::TokenTreeMeta(inner) => inner.path(),
+                _ => None,
+            };
+            name.filter(|path| path.qualifier().is_none())
+                .and_then(|path| path.segment())
+                .and_then(|segment| segment.name_ref())
+                .is_some_and(|name| NON_GATING_CFG_ATTR_ATTRIBUTES.contains(&unraw(name.text())))
+        })
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test-only count of the nodes the touched-attribute gate in
+    /// [`ModuleDeclarations::note_touched`] inspects: each node read for a
+    /// touched attribute, and each ancestor asked about one. A test pins
+    /// that it grows linearly with the file (#11738); asking each ancestor's
+    /// children instead counts every top-level item once per node.
+    static ATTR_GATE_STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]

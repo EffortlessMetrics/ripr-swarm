@@ -1,18 +1,14 @@
 use super::*;
 use crate::config::CONFIG_FILE_NAME;
 use std::fs;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 fn args(values: &[&str]) -> Vec<String> {
     values.iter().map(|value| value.to_string()).collect()
 }
 
 fn temp_dir(label: &str) -> PathBuf {
-    let nonce = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_nanos())
-        .unwrap_or(0);
-    std::env::temp_dir().join(format!("ripr-config-{label}-{nonce}"))
+    let suffix = crate::testing::unique_temp_suffix();
+    std::env::temp_dir().join(format!("ripr-config-{label}-{suffix}"))
 }
 
 #[test]

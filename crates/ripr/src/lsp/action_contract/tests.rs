@@ -381,3 +381,32 @@ fn parse_validated_action_data_round_trips_and_rejects_cross_class_action_id() -
         Err(error) => Err(format!("unexpected parse rejection: {error}")),
     }
 }
+
+#[test]
+fn parse_rejects_unadvertised_action_kinds() -> Result<(), String> {
+    let diagnostic = gap_diagnostic();
+    let mut inputs = inputs_for(Some(&diagnostic));
+    let payload = action_data(&inputs);
+    parse_validated_action_data(&payload, inputs.command_id)?;
+
+    // These substitutions preserve the inspect fingerprint. A filter
+    // prefix may match emitted kinds without being emitted itself.
+    for kind in ["quickfix.ripr", "quickfix.ripr.inspect.unknown"] {
+        let mut tampered = payload.clone();
+        tampered["action_kind"] = Value::String(kind.to_string());
+        let error = parse_validated_action_data(&tampered, inputs.command_id)
+            .err()
+            .ok_or_else(|| format!("unadvertised action kind `{kind}` was accepted"))?;
+        assert!(error.contains("unsupported action_kind"), "{error}");
+    }
+
+    // Verify already has a class mapping. A payload with a matching
+    // verify fingerprint must still fail until the kind is advertised.
+    inputs.action_kind = "quickfix.ripr.verify";
+    let reserved = action_data(&inputs);
+    let error = parse_validated_action_data(&reserved, inputs.command_id)
+        .err()
+        .ok_or_else(|| "reserved verify kind was accepted".to_string())?;
+    assert!(error.contains("unsupported action_kind"), "{error}");
+    Ok(())
+}

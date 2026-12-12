@@ -164,6 +164,35 @@ pub(crate) const VERIFICATION_CORPUS_BINDINGS: &[Binding] = &[
         )],
     },
     Binding {
+        schema_path: "schemas/ripr/agent-receipt.schema.json",
+        pointer: None,
+        corpus: Corpus::Authority(
+            "narrower authority: issued_agent_receipts_conform_to_the_published_schema in crates/ripr/tests/agent_receipt_json_schema.rs validates real receipts from ripr agent receipt for every seam of a fixture with improved, regressed, unchanged (with a guidance note), new and resolved seams and the complete, incomplete, missing and invalid producer outcomes, and from seam and gap-bound ripr agent repair attempts, and published_receipt_schema_rejects_documents_it_forbids is the negative experiment; receipts name the host's root and carry a wall-clock generated_at, so the committed captures are portable edge fixtures",
+        ),
+        edge_fixtures: &[
+            "tests/fixtures/verification/ripr/agent-receipt.valid.json",
+            "tests/fixtures/verification/ripr/agent-receipt-gap-bound.valid.json",
+            "tests/fixtures/verification/ripr/agent-receipt-incomplete.valid.json",
+            "tests/fixtures/verification/ripr/agent-receipt-invalid.valid.json",
+            "tests/fixtures/verification/ripr/agent-receipt-missing-outcome.valid.json",
+            "tests/fixtures/verification/ripr/agent-receipt-new-gap.valid.json",
+        ],
+        excluded: &[
+            (
+                "fixtures/boundary_gap/expected/assistant-loop-health/regressed/agent-receipt.json",
+                "hand-written assistant-loop-health stimulus: it has no `verification.status` or `seam.guidance_note`, a `receipt_movement_regressed` state no producer emits, and placeholder digests and timestamps; not ripr output",
+            ),
+            (
+                "fixtures/boundary_gap/expected/editor-agent-loop/agent-receipt.json",
+                "normalized golden: digests, the timestamp and the outcome error are replaced by `<sha256>`, `<generated_at>` and `<analysis_outcome_error>` placeholders, which the published patterns refuse",
+            ),
+            (
+                "fixtures/boundary_gap/expected/first-useful-action/unchanged-after-attempt/agent-receipt.json",
+                "normalized golden: the timestamp is replaced by a `<generated_at>` placeholder, which the published pattern refuses",
+            ),
+        ],
+    },
+    Binding {
         schema_path: "schemas/ripr/help.schema.json",
         pointer: None,
         corpus: Corpus::Authority(
@@ -179,6 +208,22 @@ pub(crate) const VERIFICATION_CORPUS_BINDINGS: &[Binding] = &[
             "narrower authority: rerun_json_conforms_for_every_selector_and_option in crates/ripr/tests/rerun_json_schema.rs validates the real CLI bytes for eighteen runs (one over the TypeScript preview fixture) across both selectors, --before movement and --check-parity, and published_rerun_schema_rejects_documents_it_forbids is the negative experiment; the report carries host paths and input hashes, so the committed fixture is a portable capture kept as an edge fixture",
         ),
         edge_fixtures: &["tests/fixtures/verification/ripr/rerun.valid.json"],
+        excluded: &[],
+    },
+    Binding {
+        schema_path: "schemas/ripr/badge.schema.json",
+        pointer: None,
+        corpus: Corpus::Authority(
+            "narrower authority: badge_json_formats_conform_to_the_published_schema in crates/ripr/tests/badge_json_schema.rs validates the real CLI bytes of badge-json, badge-plus-json, repo-badge-json and repo-badge-plus-json, including the no-analysis-subject, limited, missing test-efficiency, gap-ledger and refusal forms, and published_badge_schema_rejects_documents_it_forbids is the negative experiment; no producer corpus is committed because the repo badges carry a wall-clock generated_at, so the committed captures are edge fixtures",
+        ),
+        edge_fixtures: &[
+            "tests/fixtures/verification/ripr/badge-diff.valid.json",
+            "tests/fixtures/verification/ripr/badge-diff-incomplete.valid.json",
+            "tests/fixtures/verification/ripr/badge-gap-ledger.valid.json",
+            "tests/fixtures/verification/ripr/badge-plus-missing-report.valid.json",
+            "tests/fixtures/verification/ripr/badge-refusal.valid.json",
+            "tests/fixtures/verification/ripr/badge-repo.valid.json",
+        ],
         excluded: &[],
     },
     Binding {
@@ -287,10 +332,16 @@ pub(crate) const VERIFICATION_CORPUS_BINDINGS: &[Binding] = &[
             "tests/fixtures/verification/ripr/agent-packet.valid.json",
             "fixtures/boundary_gap/expected/editor-agent-loop/agent-packet.json",
         ],
-        excluded: &[(
-            "tests/fixtures/verification/ripr/agent-seam-packets.valid.json",
-            "a `ripr check --format agent-seam-packets-json` document, owned by agent-seam-packets.schema.json",
-        )],
+        excluded: &[
+            (
+                "tests/fixtures/verification/ripr/agent-seam-packets.valid.json",
+                "a `ripr check --format agent-seam-packets-json` document, owned by agent-seam-packets.schema.json",
+            ),
+            (
+                "tests/fixtures/verification/ripr/repair-start.valid.json",
+                "a `ripr repair --json` start document with the prepared `next` block and `repair_attempt`, owned by agent-packet.schema.json#/$defs/repair_start",
+            ),
+        ],
     },
     Binding {
         schema_path: "schemas/ripr/agent-seam-packets.schema.json",
@@ -308,10 +359,23 @@ pub(crate) const VERIFICATION_CORPUS_BINDINGS: &[Binding] = &[
                 "a `ripr agent packet --seam-id` document, owned by agent-packet.schema.json",
             ),
             (
+                "tests/fixtures/verification/ripr/repair-start.valid.json",
+                "a `ripr repair --json` start document with the prepared `next` block and `repair_attempt`, owned by agent-packet.schema.json#/$defs/repair_start",
+            ),
+            (
                 "fixtures/boundary_gap/expected/editor-agent-loop/agent-packet.json",
                 "a `ripr agent packet --seam-id` document, owned by agent-packet.schema.json",
             ),
         ],
+    },
+    Binding {
+        schema_path: "schemas/ripr/agent-packet.schema.json",
+        pointer: Some("/$defs/repair_start"),
+        corpus: Corpus::Authority(
+            "narrower authority: repair_start_stdout_conforms_for_both_start_routes and saved_start_packets_conform_and_match_the_stdout_without_the_attempt_block in crates/ripr/tests/repair_start_json_schema.rs validate the real CLI bytes of `ripr repair --json`, `ripr agent repair --phase before --json` and both saved agent-packet.json files and assert the run reached the prepared next block and the repair_attempt block, the start definitions live inside agent-packet.schema.json and reference its packet definitions, and published_start_schema_rejects_documents_it_forbids is the negative experiment; the document names the host's root, so the committed fixture is a portable capture kept as an edge fixture",
+        ),
+        edge_fixtures: &["tests/fixtures/verification/ripr/repair-start.valid.json"],
+        excluded: &[],
     },
     Binding {
         schema_path: "schemas/ripr/agent-gap-packet.schema.json",

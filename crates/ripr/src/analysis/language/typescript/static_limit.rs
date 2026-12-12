@@ -548,7 +548,7 @@ pub(crate) fn alias_gap_for_unresolved_import(
             let tsconfig_map = nested_map.or_else(|| alias_map.filter(|map| map.has_tsconfig()));
             let (cause_text, recovery_hint) = match (tsconfig_map, alias_unavailable) {
                 _ if nested_unavailable => (
-                    "the importing file's nearest package tsconfig.json/jsconfig.json declares compilerOptions.paths but cannot be followed exactly (a references or package-name extends form, an unreadable or invalid config, or both tsconfig.json and jsconfig.json declaring paths)".to_string(),
+                    "the importing file's nearest package tsconfig.json/jsconfig.json declares compilerOptions.paths but cannot be followed exactly (an unreadable references entry, a package-name extends form, an unreadable or invalid config, or both tsconfig.json and jsconfig.json declaring paths)".to_string(),
                     "declare compilerOptions.paths together with compilerOptions.baseUrl in that package config, or extend only relative config files inside the workspace, for credit".to_string(),
                 ),
                 _ if package_dir.is_some() => {
@@ -866,7 +866,11 @@ pub(crate) fn named_limitations_for_oracle_candidates(
                 limitations.push(TypeScriptNamedLimitation {
                     name: "typescript_snapshot_discriminator_unresolved",
                     sample_source: sample,
-                    why_not_actionable: "the test uses toMatchSnapshot/toMatchInlineSnapshot; the available snapshot evidence does not establish an expected value for the changed behavior, which may not be caught by a stale snapshot".to_string(),
+                    why_not_actionable: if assertion.matcher == "snapshot" {
+                        "the test uses AVA t.snapshot; the stored snapshot is not read, so it does not establish an expected value for the changed behavior".to_string()
+                    } else {
+                        "the test uses toMatchSnapshot/toMatchInlineSnapshot; the available snapshot evidence does not establish an expected value for the changed behavior, which may not be caught by a stale snapshot".to_string()
+                    },
                     repair_route: "analysis/typescript-snapshot-oracle-hardening",
                 });
                 saw_snapshot = true;

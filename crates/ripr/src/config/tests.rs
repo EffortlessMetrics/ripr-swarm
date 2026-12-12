@@ -215,10 +215,7 @@ fn perl_producer_diagnostic_expected_values_match_managed_allowlist() -> Result<
 }
 
 fn temp_root(name: &str) -> Result<PathBuf, String> {
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_nanos())
-        .unwrap_or(0);
+    let stamp = crate::testing::unique_temp_suffix();
     let root = std::env::temp_dir().join(format!("ripr-config-{name}-{stamp}"));
     fs::create_dir_all(&root).map_err(|err| format!("create temp root failed: {err}"))?;
     Ok(root)
@@ -1529,6 +1526,7 @@ fn check_artifact_identity_fields_classify_every_config_field() -> Result<(), St
         "typescript.resolve_tsconfig_paths",
     ];
     let captured_elsewhere = [
+        "analysis.base_ref",
         "analysis.include_unchanged_tests",
         "analysis.mode",
         "languages.enabled",
@@ -1570,7 +1568,7 @@ fn check_artifact_identity_fields_classify_every_config_field() -> Result<(), St
         "source_path",
         "source_text",
         "languages_enabled_explicit",
-        "deprecation_warnings",
+        "load_warnings",
         "workspace_crates",
         "verification_contract_decision",
     ] {
@@ -1737,6 +1735,7 @@ proptest! {
             analysis: Some(RawAnalysisConfig {
                 mode: spanned_value(mode),
                 include_unchanged_tests,
+                base_ref: None,
                 production_like_targets: None,
                 test_harnesses: None,
             }),

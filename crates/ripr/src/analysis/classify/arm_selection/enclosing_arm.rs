@@ -20,6 +20,14 @@ use crate::analysis::classify::activation::function_parameters;
 pub(in crate::analysis) struct EnclosingArm {
     /// The line the arm starts on: the head `ArmSelector` reads.
     pub(in crate::analysis) head_line: usize,
+    /// Whether the arm is the first arm to start on `head_line`. The shared
+    /// `ArmSelector` reads a line's text up to its first `=>`, which on a
+    /// line holding several arms (`true => 1, false => 2,`) is the first
+    /// arm's pattern, so only that arm may take its reading (#16945).
+    pub(in crate::analysis) first_on_head_line: bool,
+    /// Whether a `#[cfg(..)]` no build satisfies strips the arm: it never
+    /// runs, so no input selects it (#16945).
+    pub(in crate::analysis) stripped: bool,
     /// The arm's reading as a tuple of emptiness probes, when its match
     /// scrutinee is one.
     pub(in crate::analysis) emptiness: Option<EmptinessTupleArm>,
@@ -290,24 +298,54 @@ pub(in crate::analysis) fn owner_local_roots(
     roots
 }
 
-/// Every `match` arm of `owner` whose body holds `line`, outermost first.
-/// Empty when the line sits in no arm, or when the body does not parse.
+/// Every `match` arm of `owner` whose body holds the seam at `line`,
+/// outermost first. Empty when the line sits in no arm, or when the body
+/// does not parse.
+///
+/// `column` is the seam's 1-based character column on `line`, when known.
+/// Several arms can share one line (`true => return 1, false => return 2,`),
+/// so the column keeps only the arm whose body actually holds the seam
+/// (#16945). Without a column, or on the owner's first line (whose text in
+/// the body may not start at the source line's first column), every arm
+/// whose body spans the line is kept: an extra arm only withholds credit.
 #[cfg(feature = "lang-rust")]
 pub(in crate::analysis) fn enclosing_arms(
     owner: &FunctionSummary,
     line: usize,
+    column: Option<usize>,
 ) -> Vec<EnclosingArm> {
     use ra_ap_syntax::{AstNode, ast};
     let Some(parse) = crate::analysis::syntax::parse_clean_source_file(&owner.body) else {
         return Vec::new();
     };
     let tree = parse.tree();
+    let body = owner.body.as_str();
     let line_at = |offset: ra_ap_syntax::TextSize| {
         owner.start_line
-            + owner.body[..usize::from(offset)]
+            + body[..usize::from(offset)]
                 .bytes()
                 .filter(|b| *b == b'\n')
                 .count()
+    };
+    // The 1-based character column of a body offset on its source line, or
+    // `None` on the body's first line.
+    let column_at = |offset: ra_ap_syntax::TextSize| {
+        let offset = usize::from(offset);
+        let line_start = body[..offset].rfind('\n')? + 1;
+        Some(body[line_start..offset].chars().count() + 1)
+    };
+    // Whether the code between the start of `offset`'s line and `offset` is
+    // only whitespace: no other arm (or other code) precedes it there.
+    // Comments do not count (`/* small */ Size::Small => ...` is still the
+    // line's first arm), so the prefix is read from the masked body, whose
+    // byte offsets and newlines match `body`.
+    let masked_for_prefix = mask_comments_and_strings(body);
+    let first_on_line = |offset: ra_ap_syntax::TextSize| {
+        let offset = usize::from(offset);
+        let line_start = body[..offset].rfind('\n').map_or(0, |at| at + 1);
+        masked_for_prefix
+            .get(line_start..offset)
+            .is_some_and(|prefix| prefix.trim().is_empty())
     };
     let mut arms = Vec::new();
     for node in tree.syntax().descendants() {
@@ -318,12 +356,31 @@ pub(in crate::analysis) fn enclosing_arms(
             continue;
         };
         let range = expr.syntax().text_range();
-        let (first, last) = (line_at(range.start()), line_at(range.end()));
+        // The arm spans from its head (attributes, pattern and guard) to the
+        // end of its body: a seam in a guard on its own line above the body
+        // runs only when the `match` reaches the arm too (#16945 review).
+        let head = arm.syntax().text_range().start();
+        let (first, last) = (line_at(head), line_at(range.end()));
         if line < first || line > last {
             continue;
         }
+        if let Some(column) = column {
+            // The arm's body ends before the seam starts on the shared line,
+            // or the whole arm (its pattern and guard included) starts after
+            // it: the seam belongs to another arm. A seam in the arm's own
+            // pattern or guard keeps the arm, since it runs only when the
+            // `match` reaches that arm.
+            if line == last && column_at(range.end()).is_some_and(|end| column >= end) {
+                continue;
+            }
+            if line == line_at(head) && column_at(head).is_some_and(|start| column < start) {
+                continue;
+            }
+        }
         arms.push(EnclosingArm {
-            head_line: line_at(arm.syntax().text_range().start()),
+            head_line: line_at(head),
+            first_on_head_line: first_on_line(head),
+            stripped: arm_configuration(&arm) == ArmConfiguration::Stripped,
             emptiness: emptiness_tuple_arm(owner, &arm),
         });
     }
@@ -334,6 +391,7 @@ pub(in crate::analysis) fn enclosing_arms(
 pub(in crate::analysis) fn enclosing_arms(
     _owner: &FunctionSummary,
     _line: usize,
+    _column: Option<usize>,
 ) -> Vec<EnclosingArm> {
     Vec::new()
 }
@@ -418,6 +476,15 @@ fn emptiness_tuple_arm(
     let width = parameters.len();
     let mut patterns = Vec::new();
     for candidate in list.arms() {
+        // rustc strips an arm whose `#[cfg(..)]` no build satisfies
+        // (`#[cfg(any())]`), so it takes no input and a later arm with the
+        // same pattern is the first match (#16945). An arm under any other
+        // `cfg` or `cfg_attr` may or may not exist, so nothing reads.
+        match arm_configuration(&candidate) {
+            ArmConfiguration::Present => {}
+            ArmConfiguration::Stripped if candidate.syntax() != arm.syntax() => continue,
+            ArmConfiguration::Stripped | ArmConfiguration::Unknown => return None,
+        }
         // An earlier arm that cannot be read may take any input first.
         if candidate.guard().is_some() {
             return None;
@@ -448,4 +515,43 @@ fn emptiness_tuple_arm(
         }
     }
     None
+}
+
+/// Whether a match arm is compiled, read from its outer attributes.
+#[cfg(feature = "lang-rust")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ArmConfiguration {
+    /// No `cfg` or `cfg_attr` attribute: the arm is always compiled.
+    Present,
+    /// A `#[cfg(..)]` that no build satisfies strips the arm.
+    Stripped,
+    /// A `cfg` or `cfg_attr` the reading cannot settle, or an attribute
+    /// that is not a lint level: the arm may or may not be compiled.
+    Unknown,
+}
+
+#[cfg(feature = "lang-rust")]
+fn arm_configuration(arm: &ra_ap_syntax::ast::MatchArm) -> ArmConfiguration {
+    use ra_ap_syntax::{AstNode, ast::HasAttrs};
+    let mut configuration = ArmConfiguration::Present;
+    for attr in arm.attrs() {
+        let text = attr.syntax().text().to_string();
+        if crate::analysis::facts::cfg_predicates::attribute_disables_every_build(&text) {
+            configuration = ArmConfiguration::Stripped;
+            continue;
+        }
+        let name = attr
+            .path()
+            .and_then(|path| path.as_single_name_ref())
+            .map(|name| name.text().to_string());
+        // A lint level changes no input the arm takes; anything else, a
+        // `cfg` with an unsettled predicate included, may.
+        if !matches!(
+            name.as_deref(),
+            Some("allow" | "warn" | "deny" | "forbid" | "expect")
+        ) {
+            return ArmConfiguration::Unknown;
+        }
+    }
+    configuration
 }

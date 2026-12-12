@@ -5,16 +5,12 @@ use super::validate_config;
 use crate::config::CONFIG_FILE_NAME;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 const VALID_MANIFEST: &str = "schema_version = 1\n[[suppressions]]\nkind = \"exposure_gap\"\npath = \"src/lib.rs\"\nreason = \"accepted debt\"\nowner = \"team\"\n";
 
 fn workspace(label: &str) -> Result<PathBuf, String> {
-    let nonce = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_nanos())
-        .unwrap_or(0);
-    let root = std::env::temp_dir().join(format!("ripr-config-suppr-{label}-{nonce}"));
+    let suffix = crate::testing::unique_temp_suffix();
+    let root = std::env::temp_dir().join(format!("ripr-config-suppr-{label}-{suffix}"));
     fs::create_dir_all(root.join(".ripr")).map_err(|error| error.to_string())?;
     Ok(root)
 }

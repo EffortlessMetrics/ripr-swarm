@@ -241,8 +241,10 @@ official SDK transport:
   makes without `--worktree` or `--committed`) and runs `worktree` when the
   tree holds a staged or unstaged tracked edit, `committed` otherwise
   (a clean or untracked-only tree, an unborn `HEAD`, or a probe that could
-  not run). The selected attempt is exactly the explicit request of that
-  source: same producer, custody, scope and identity. A value
+  not run). The refresh claims the session before this probe, so status can
+  report it in flight and a repeated refresh cannot overtake it. The selected
+  attempt uses the same producer, custody, scope and identity as an explicit
+  request for that source. A value
   outside the closed set, including an empty string, a different case, a
   non-string or an explicit null, is Invalid Params (`-32602`); nothing is
   coerced. `worktree` routes the same attempt through the shared
@@ -1001,6 +1003,9 @@ strings and are not URI-decoded. RIPR-SPEC-0283 owns the decoding contract.
 - `crates/ripr/tests/mcp_stdio.rs::optional_tool_arguments_reject_null_and_recover_over_stdio`
   — the #7314 schema/dispatch contract for all six optional argument
   positions, with omission, valid-type, wrong-type and recovery controls.
+- `crates/ripr/tests/mcp_stdio.rs::omitted_source_claims_refresh_before_its_probe`
+  (Unix) holds the default-source Git status probe, checks the refusal of a
+  later explicit refresh, and follows the first caller’s worktree snapshot.
 - `crates/ripr/tests/mcp_stdio.rs::running_refresh_answers_status_and_orders_snapshot_reads`
   (Unix) — #15983 over real stdio with the refresh held inside its own
   `git diff`: status (tool and resource) and `tools/list` answer during the

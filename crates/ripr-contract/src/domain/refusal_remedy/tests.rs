@@ -391,6 +391,20 @@ fn a_sentence_end_or_semicolon_closes_an_earlier_condition() {
 }
 
 #[test]
+fn a_semicolon_inside_an_earlier_backtick_span_keeps_the_condition_open() {
+    // The `;` sits inside a quoted shell line before the command, so it is
+    // not a clause end and the `If ...,` condition still governs the step.
+    let remedy = RefusalRemedy::from_prose("If `cargo build; cargo test` fails, run `ripr doctor`");
+    assert_eq!(remedy.kind, RemedyKind::Command);
+    assert_eq!(remedy.command.as_deref(), Some("ripr doctor"));
+    assert!(remedy.conditional);
+    // Control: the same `;` outside backticks ends the condition.
+    let remedy = RefusalRemedy::from_prose("If cargo build fails; run `ripr doctor`");
+    assert_eq!(remedy.command.as_deref(), Some("ripr doctor"));
+    assert!(!remedy.conditional);
+}
+
+#[test]
 fn a_mention_after_a_copula_is_an_instruction_only_with_an_imperative_word() {
     let explanatory = RefusalRemedy::from_prose(&format!(
         "{} is a {} finding ID",
@@ -458,6 +472,16 @@ fn flags_inside_a_command_span_belong_to_the_command() {
 }
 
 #[test]
+fn a_command_span_after_earlier_backtick_spans_still_owns_its_trailing_flag() {
+    // Two quoted values before the command move its byte range; the range
+    // must still cover the flag at the end of the span.
+    let remedy = RefusalRemedy::from_prose("Neither `a` nor `b` helped; run `ripr check --all`.");
+    assert_eq!(remedy.command.as_deref(), Some("ripr check --all"));
+    assert_eq!(remedy.flags, Vec::<String>::new());
+    assert!(!remedy.prose_has_more);
+}
+
+#[test]
 fn without_a_step_only_instructed_or_listed_flags_count() {
     assert_eq!(
         flags("pass --before, --after"),
@@ -483,6 +507,19 @@ fn without_a_step_only_instructed_or_listed_flags_count() {
     // A flag that is only described is not a remedy.
     assert_eq!(flags("the --before value is stale"), Vec::<String>::new());
     assert_eq!(flags("and --after"), Vec::<String>::new());
+}
+
+#[test]
+fn an_open_paren_semicolon_or_colon_glued_to_the_verb_still_separates_it() {
+    for prose in [
+        "missing root (pass --root)",
+        "missing root;pass --root",
+        "missing root:pass --root",
+    ] {
+        assert_eq!(flags(prose), strings(&["--root"]), "{prose}");
+    }
+    // Control: a glued word that is not a separator hides the verb.
+    assert_eq!(flags("missing root/pass --root"), Vec::<String>::new());
 }
 
 #[test]

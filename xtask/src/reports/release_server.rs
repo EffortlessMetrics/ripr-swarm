@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
-use crate::{command_success_owned, run_owned};
+use crate::run_owned;
 
 pub(crate) fn release_server_archive(args: &[String]) -> Result<(), String> {
     if let Some(artifacts) = optional_release_arg(args, "packages-from") {
@@ -391,33 +391,6 @@ pub(crate) fn bound_descriptor_source(
         generation,
         expected_sha256,
     ))
-}
-
-pub(crate) fn release_upload_assets(args: &[String]) -> Result<(), String> {
-    let version = normalize_release_version(&required_release_arg(args, "version", "RAW_VERSION")?);
-    let tag = format!("v{version}");
-    if !command_success_owned(
-        "gh",
-        &["release".to_string(), "view".to_string(), tag.clone()],
-    )? {
-        run_owned(
-            "gh",
-            &[
-                "release".to_string(),
-                "create".to_string(),
-                tag.clone(),
-                "--title".to_string(),
-                format!("ripr {version}"),
-            ],
-        )?;
-    }
-
-    let mut upload_args = vec!["release".to_string(), "upload".to_string(), tag];
-    for path in sorted_dist_files(Path::new("dist"))? {
-        upload_args.push(path.to_string_lossy().to_string());
-    }
-    upload_args.push("--clobber".to_string());
-    run_owned("gh", &upload_args)
 }
 
 #[derive(Debug, Eq, PartialEq)]

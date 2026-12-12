@@ -575,6 +575,58 @@ fn repair_with_python_not_enabled_says_it_was_not_analyzed() -> Result<(), Strin
     Ok(())
 }
 
+#[test]
+fn flat_python_names_a_missing_build_before_the_config_step()
+-> Result<(), Box<dyn std::error::Error>> {
+    let fixture = Fixture::dir("flat-python-build-step")?;
+    let root = &fixture.root;
+    run_git(root, &["init", "-q", "-b", "main"])?;
+    std::fs::create_dir(root.join("lib"))?;
+    let source = root.join("lib/pricing.py");
+    std::fs::write(&source, "def fee(amount):\n    return amount * 3\n")?;
+    run_git(root, &["add", "lib/pricing.py"])?;
+    git_commit(root, "add flat Python source")?;
+    std::fs::write(source, "def fee(amount):\n    return amount * 4\n")?;
+
+    let brief = run_ripr(
+        root,
+        &[
+            "agent",
+            "brief",
+            "--root",
+            ".",
+            "--files",
+            "lib/pricing.py",
+            "--json",
+        ],
+    )?;
+    assert_exit(&brief, 0, "flat Python brief");
+    let json: serde_json::Value = serde_json::from_slice(&brief.stdout)?;
+    let warning = json["warnings"]
+        .as_array()
+        .ok_or("brief warnings")?
+        .iter()
+        .filter_map(serde_json::Value::as_str)
+        .find(|warning| warning.contains("the changed code is Python"))
+        .ok_or("missing Python warning")?;
+    let repair = nonrust_repair_stderr(root, ".")?;
+    for (message, config_step) in [
+        (warning, "add \"python\""),
+        (repair.as_str(), "[languages]\nenabled"),
+    ] {
+        let (before_config, _) = message
+            .split_once(config_step)
+            .ok_or_else(|| format!("missing config step in {message}"))?;
+        assert!(before_config.contains("did not analyze it"), "{message}");
+        assert_eq!(
+            before_config.contains("rebuild ripr with Cargo feature `lang-python`"),
+            !cfg!(feature = "lang-python"),
+            "{message}"
+        );
+    }
+    Ok(())
+}
+
 /// #13571: the printed `ripr.toml` line still names `rust` when the root has a
 /// space in it (the message quotes the root; the Rust marker probe must use
 /// the real path), and a second disabled language is named too.
@@ -651,6 +703,39 @@ fn repair_with_changed_non_rust_code_says_rust_only() -> Result<(), String> {
     assert!(
         !stderr.contains("analyze the workspace") && !stderr.contains("ripr pilot"),
         "must not loop back through pilot:\n{stderr}"
+    );
+    Ok(())
+}
+
+/// A JavaScript-only change keeps its own output label in the same repair
+/// guidance and still carries the TypeScript-family gap-bound start (#17224).
+/// The positive text is mutation-sensitive: path routing alone would say
+/// TypeScript, while dropping the JavaScript start arm would omit the start.
+#[test]
+#[cfg(feature = "lang-typescript")]
+fn repair_with_changed_javascript_names_javascript_gap_start() -> Result<(), String> {
+    let fixture = Fixture::empty("facade-javascript-repair-guidance")?;
+    let root = &fixture.root;
+    let root_arg = root.to_string_lossy().into_owned();
+    std::fs::write(
+        root.join("ripr.toml"),
+        "[languages]\nenabled = [\"rust\", \"typescript\"]\n",
+    )
+    .map_err(|e| e.to_string())?;
+    std::fs::write(root.join("pricing.js"), "export const t = 10;\n").map_err(|e| e.to_string())?;
+    run_git(root, &["add", "ripr.toml", "pricing.js"])?;
+    git_commit(root, "add javascript source")?;
+    std::fs::write(root.join("pricing.js"), "export const t = 11;\n").map_err(|e| e.to_string())?;
+    let repair = run_ripr(root, &["repair", "--root", &root_arg])?;
+    assert_exit(&repair, 3, "repair with changed JavaScript");
+    let stderr = stderr_text(&repair);
+    assert!(
+        stderr.contains("is JavaScript.\nThe `ripr repair` seam flow is Rust only.")
+            && stderr.contains(
+                "JavaScript preview gaps start with the `ripr agent repair --gap-id ...` command"
+            )
+            && !stderr.contains("is TypeScript."),
+        "must name JavaScript and keep the family start route:\n{stderr}"
     );
     Ok(())
 }
@@ -1652,7 +1737,6 @@ fn member_directory_root_resolution_failure_keeps_the_json_refusal_envelope() ->
     Ok(())
 }
 
-#[cfg(unix)]
 fn tree_snapshot(dir: &Path) -> Result<Vec<(PathBuf, Vec<u8>)>, String> {
     let mut files = Vec::new();
     let mut pending = vec![dir.to_path_buf()];
@@ -1777,14 +1861,21 @@ fn run_ripr_env(
     args: &[&str],
     envs: &[(&str, &str)],
 ) -> Result<Output, String> {
-    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_ripr"));
-    command.current_dir(current_dir).args(args);
+    let mut command = ripr_command(current_dir);
+    command.args(args);
     for (key, value) in envs {
         command.env(key, value);
     }
     command
         .output()
         .map_err(|error| format!("spawn ripr {args:?}: {error}"))
+}
+
+/// The worktree-built CLI binary, run from `current_dir`.
+fn ripr_command(current_dir: &Path) -> std::process::Command {
+    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_ripr"));
+    command.current_dir(current_dir);
+    command
 }
 
 /// Weaken the boundary predicate (`>=` becomes `>`) as an uncommitted
@@ -2199,6 +2290,62 @@ fn static_unknown_range_id_routes_to_inspection() -> Result<(), String> {
                 && !message.contains("ripr pilot"),
             "{message}"
         );
+    }
+    // #17156: the canonical gap ID `ripr check` prints for the same finding
+    // carries the static_unknown family too. Every surface names the
+    // terminal state and the inspection route instead of calling the
+    // current ID stale and pointing at the pilot listing.
+    let json = run_ripr(
+        root,
+        &["check", "--quiet", "--base", "HEAD~1", "--format", "json"],
+    )?;
+    assert_exit(&json, 0, "check the committed range change as JSON");
+    let json: serde_json::Value =
+        serde_json::from_str(&stdout_text(&json)).map_err(|e| e.to_string())?;
+    let gap = json["findings"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|finding| finding["id"] == id)
+        .and_then(|finding| finding["canonical_gap_id"].as_str())
+        .ok_or_else(|| format!("missing canonical gap ID: {json}"))?
+        .to_string();
+    assert!(
+        gap.starts_with("gap:rust:src/lib.rs:sum_to:static_unknown:static_unknown:"),
+        "{gap}"
+    );
+    for args in [
+        vec!["repair", gap.as_str()],
+        vec!["agent", "repair", "--seam-id", &gap, "--phase", "before"],
+        vec!["agent", "card", "--seam-id", &gap, "--json"],
+        vec!["agent", "packet", "--seam-id", &gap, "--json"],
+    ] {
+        let refused = run_ripr(root, &args)?;
+        let message = stderr_text(&refused);
+        assert!(
+            !refused.status.success()
+                && message.contains("static_unknown gap ID has no repair seam")
+                && message.contains("ripr explain")
+                && !message.contains("stale")
+                && !message.contains("ripr pilot"),
+            "{args:?}: {message}"
+        );
+        // The structured remedy on the JSON surfaces is the inspection
+        // command, not the pilot listing.
+        if args.contains(&"--json") {
+            let document: serde_json::Value =
+                serde_json::from_str(&stdout_text(&refused)).map_err(|e| e.to_string())?;
+            let remedy = document["error"]["remedy"]
+                .as_object()
+                .or_else(|| document["run_limitations"][0]["remedy"].as_object())
+                .ok_or_else(|| format!("{args:?}: missing remedy: {document}"))?;
+            assert_eq!(remedy["command"], "ripr explain", "{args:?}: {document}");
+            assert_eq!(
+                remedy["alternatives"],
+                serde_json::json!([]),
+                "{args:?}: {document}"
+            );
+        }
     }
     assert!(
         attempt_ids(root).is_empty(),
@@ -3064,6 +3211,91 @@ fn repair_refuses_an_ambiguous_probe_id() -> Result<(), String> {
     Ok(())
 }
 
+const TWIN_ARMS_LIB: &str = "pub fn later(minor: Option<u32>, patch: Option<u32>) -> bool {\n    match minor {\n        None => return false,\n        Some(m) if m > 1 => return true,\n        Some(_) => {}\n    }\n    match patch {\n        None => return false,\n        Some(p) => p > 0,\n    }\n}\n";
+
+/// The `match_arm` probe id `ripr check --worktree --json` reports.
+fn match_arm_probe_id(root: &Path, root_arg: &str) -> Result<String, String> {
+    let check = run_ripr(root, &["check", "--root", root_arg, "--worktree", "--json"])?;
+    let json: serde_json::Value =
+        serde_json::from_str(&stdout_text(&check)).map_err(|e| e.to_string())?;
+    json["findings"]
+        .as_array()
+        .and_then(|findings| {
+            findings
+                .iter()
+                .filter_map(|finding| finding["id"].as_str())
+                .find(|id| id.starts_with("probe:src_lib.rs:match_arm:"))
+        })
+        .map(str::to_string)
+        .ok_or_else(|| format!("check must report a match_arm probe:\n{json}"))
+}
+
+/// #18062: two `None => return false,` arms in one function re-mint one
+/// `match_arm` probe id. When only the first arm changed, the id names the
+/// arm on the change instead of refusing as ambiguous; when both changed,
+/// the refusal stays and each candidate carries its line.
+#[test]
+fn a_probe_id_shared_by_identical_arms_names_the_changed_arm() -> Result<(), String> {
+    let fixture = Fixture::dir("facade-probe-twin-arms")?;
+    let root = &fixture.root;
+    std::fs::create_dir_all(root.join("src")).map_err(|e| e.to_string())?;
+    std::fs::write(root.join("Cargo.toml"), FIXTURE_CARGO_TOML).map_err(|e| e.to_string())?;
+    std::fs::write(root.join("src/lib.rs"), TWIN_ARMS_LIB).map_err(|e| e.to_string())?;
+    init_repo(root)?;
+    run_git(root, &["add", "Cargo.toml", "src"])?;
+    git_commit(root, "twin arms")?;
+    let root_arg = root.to_string_lossy().into_owned();
+    let lib = root.join("src/lib.rs");
+
+    // Control: both arms changed, so the shared id stays ambiguous, and the
+    // two candidates read differently through their lines.
+    std::fs::write(
+        &lib,
+        TWIN_ARMS_LIB.replace("None => return false", "None => return true"),
+    )
+    .map_err(|e| e.to_string())?;
+    let both = match_arm_probe_id(root, &root_arg)?;
+    let card = run_ripr(
+        root,
+        &["agent", "card", "--seam-id", &both, "--root", &root_arg],
+    )?;
+    let refusal = stderr_text(&card);
+    assert!(refusal.contains("names 2 gaps"), "{refusal}");
+    // Each candidate reads `<id> (match_arm `None =>` in <owner>, line N)`.
+    let candidate_on = |line: usize| {
+        let end = refusal.find(&format!(", line {line})"))?;
+        let head = &refusal[..end];
+        let open = head.rfind(" (")?;
+        head[..open].rsplit(' ').next().map(str::to_string)
+    };
+    assert!(
+        refusal.contains(", line 3)") && refusal.contains(", line 8)"),
+        "{refusal}"
+    );
+
+    // Only the first arm changed: the same id names the line-3 arm.
+    std::fs::write(
+        &lib,
+        TWIN_ARMS_LIB.replacen("None => return false", "None => return true", 1),
+    )
+    .map_err(|e| e.to_string())?;
+    let first = match_arm_probe_id(root, &root_arg)?;
+    assert_eq!(first, both, "both arms re-mint one probe id");
+    let card = run_ripr(
+        root,
+        &["agent", "card", "--seam-id", &first, "--root", &root_arg],
+    )?;
+    let text = format!("{}{}", stdout_text(&card), stderr_text(&card));
+    assert!(!text.contains("names 2 gaps"), "{text}");
+    let changed_arm =
+        candidate_on(3).ok_or_else(|| format!("no line-3 candidate in:\n{refusal}"))?;
+    let unchanged_arm =
+        candidate_on(8).ok_or_else(|| format!("no line-8 candidate in:\n{refusal}"))?;
+    assert!(text.contains(&changed_arm), "{text}");
+    assert!(!text.contains(&unchanged_arm), "{text}");
+    Ok(())
+}
+
 /// #8166 residual (F3): a static-limited top finding (no static test path)
 /// keeps its limitation guidance and prints no runnable `ripr repair` line,
 /// while its explain/context drill-down stays. #14919: the base names
@@ -3761,6 +3993,246 @@ fn pilot_and_brief_withhold_the_should_panic_limitation() -> Result<(), String> 
     Ok(())
 }
 
+#[test]
+fn unchanged_continue_restarts_only_the_selected_seam_and_preserves_the_attempt()
+-> Result<(), String> {
+    let fixture = Fixture::two_seam("unchanged continue")?;
+    let root = &fixture.root;
+    let lib = root.join("src/lib.rs");
+    let changed = std::fs::read_to_string(&lib).map_err(|e| e.to_string())?;
+    assert_eq!(changed.matches(">=").count(), 2);
+    std::fs::write(&lib, changed.replace(">=", ">")).map_err(|e| e.to_string())?;
+    run_git(root, &["add", "src/lib.rs"])?;
+    git_commit(root, "baseline before both boundary changes")?;
+    std::fs::write(&lib, changed).map_err(|e| e.to_string())?;
+    run_git(root, &["add", "src/lib.rs"])?;
+    git_commit(root, "include equality at both boundaries")?;
+
+    let start = run_ripr(root, &["repair", FIXTURE_SEAM, "--root", "."])?;
+    assert_exit(&start, 0, "start selected seam");
+    let old_id = attempt_id_from_before(&start)?;
+    let tests = root.join("tests/pricing.rs");
+    let original = std::fs::read_to_string(&tests).map_err(|e| e.to_string())?;
+    let weak = FIXTURE_BOUNDARY_TEST.replace(
+        "assert_eq!(discounted_total(100, 100), 90)",
+        "assert_eq!(discounted_total(200, 100), 190)",
+    );
+    std::fs::write(&tests, format!("{original}{weak}")).map_err(|e| e.to_string())?;
+    let first = run_ripr(root, &["continue", "--root", "."])?;
+    assert_exit(&first, 0, "finish weak edit");
+    let text = stdout_text(&first);
+    assert!(
+        text.contains("weak -> weak") && text.contains("unchanged"),
+        "{text}"
+    );
+    let retained = root.join("target/ripr/repair-attempts").join(&old_id);
+    let old_files = tree_snapshot(&retained)?;
+    assert!(!old_files.is_empty());
+    let next = text
+        .lines()
+        .find_map(|line| line.strip_prefix("Restart: "))
+        .ok_or_else(|| format!("missing restart command for the terminal attempt:\n{text}"))?;
+    assert!(
+        text.contains("stash")
+            && text.contains("tests/pricing.rs")
+            && !text.contains("rerun agent verify"),
+        "{text}"
+    );
+    let words = printed_words::printed_words(next)?;
+    let (program, args) = words.split_first().ok_or("empty restart command")?;
+    assert_eq!(program, "ripr");
+
+    run_git(root, &["stash", "push", "--", "tests/pricing.rs"])?;
+    let restart = run_ripr(
+        root.parent().ok_or("fixture has no parent")?,
+        &args.iter().map(String::as_str).collect::<Vec<_>>(),
+    )?;
+    assert_exit(
+        &restart,
+        0,
+        "follow printed restart from outside the repository",
+    );
+    let new_id = attempt_id_from_before(&restart)?;
+    assert_ne!(new_id, old_id);
+    assert_eq!(read_manifest(root, &new_id)?["seam_id"], FIXTURE_SEAM);
+    run_git(root, &["stash", "apply"])?;
+    assert_eq!(
+        std::fs::read_to_string(&tests).map_err(|e| e.to_string())?,
+        format!("{original}{weak}")
+    );
+    std::fs::write(&tests, format!("{original}{FIXTURE_BOUNDARY_TEST}"))
+        .map_err(|e| e.to_string())?;
+    let strong = run_ripr(root, &["continue", "--attempt", &new_id, "--root", "."])?;
+    assert_exit(&strong, 0, "finish strengthened test");
+    let improved = stdout_text(&strong);
+    assert!(
+        improved.contains("weak -> exposed") && !improved.contains("Restart: "),
+        "{improved}"
+    );
+    assert_eq!(
+        tree_snapshot(&retained)?,
+        old_files,
+        "the completed attempt must remain byte-identical"
+    );
+    Ok(())
+}
+
+/// Control for the restart above: a weak edit at the changed boundary leaves
+/// a related weakly asserting test, so the repair gate refuses a new attempt
+/// for the seam and status withholds its restart. The finish must not print a
+/// start the same build refuses. #17339: nor may it point at the receipt's
+/// `rerun agent verify` (which needs `--before`/`--after` paths) or at another
+/// `continue`; it names the edited test file and the by-hand recheck with an
+/// explicit base, and never reads the gap as closed.
+#[test]
+fn unchanged_continue_withholds_the_restart_the_gate_refuses() -> Result<(), String> {
+    let fixture = Fixture::two_seam("unchanged continue withheld")?;
+    let root = &fixture.root;
+    let lib = root.join("src/lib.rs");
+    let changed = std::fs::read_to_string(&lib).map_err(|e| e.to_string())?;
+    std::fs::write(&lib, changed.replace(">=", ">")).map_err(|e| e.to_string())?;
+    run_git(root, &["add", "src/lib.rs"])?;
+    git_commit(root, "baseline before both boundary changes")?;
+    std::fs::write(&lib, changed).map_err(|e| e.to_string())?;
+    run_git(root, &["add", "src/lib.rs"])?;
+    git_commit(root, "include equality at both boundaries")?;
+
+    let start = run_ripr(root, &["repair", FIXTURE_SEAM, "--root", "."])?;
+    assert_exit(&start, 0, "start selected seam");
+    let attempt_id = attempt_id_from_before(&start)?;
+    let tests = root.join("tests/pricing.rs");
+    let original = std::fs::read_to_string(&tests).map_err(|e| e.to_string())?;
+    let weak = FIXTURE_BOUNDARY_TEST.replace(
+        "assert_eq!(discounted_total(100, 100), 90)",
+        "assert!(discounted_total(100, 100) > 0)",
+    );
+    std::fs::write(&tests, format!("{original}{weak}")).map_err(|e| e.to_string())?;
+    let finish = run_ripr(root, &["continue", "--root", "."])?;
+    assert_exit(&finish, 0, "finish weak boundary edit");
+    let text = stdout_text(&finish);
+    assert!(
+        text.contains("weak -> weak") && text.contains("unchanged"),
+        "{text}"
+    );
+    assert!(
+        !text.contains("Restart: ") && !text.contains("--phase before"),
+        "the finish printed a start the repair gate refuses:\n{text}"
+    );
+    assert!(
+        !text.contains("rerun agent verify") && !text.contains("closed"),
+        "an ended attempt must not point at agent verify or read as closed:\n{text}"
+    );
+    assert!(
+        text.contains("this attempt has ended with the gap still open")
+            && text.contains("the test you added in `tests/pricing.rs`")
+            && text.contains("ripr check --root")
+            && text.contains("--base <commit before your source change>"),
+        "the next step names the edited test file and the by-hand recheck:\n{text}"
+    );
+    // The named route is honest: a second continue has nothing to run.
+    let second = run_ripr(root, &["continue", "--root", "."])?;
+    assert_exit(&second, 3, "second continue on the ended attempt");
+    assert_refusal_code(
+        &second,
+        "no_current_attempt",
+        "not_started",
+        "second continue",
+    );
+    // Status names the test the attempt added, not an existing related test
+    // the edit cage forbids changing, and rechecks with an explicit base.
+    let status = run_ripr(root, &["status", "--root", "."])?;
+    assert_exit(&status, 0, "status after the ended attempt");
+    let status_text = stdout_text(&status);
+    assert!(
+        status_text
+            .contains("strengthening the assertion of the test you added (`tests/pricing.rs`)")
+            && status_text.contains("leaving the existing tests unchanged")
+            && status_text.contains("--base <commit before your source change>")
+            && !status_text.contains("the oracle of the related test"),
+        "{status_text}"
+    );
+    // The selected-attempt reading (`status --attempt`, its JSON, and MCP
+    // `ripr_get_repair_attempt`) names the same added test (#17339 review).
+    let added_test_note = |note: &str| {
+        note.contains("strengthening the assertion of the test you added (`tests/pricing.rs`)")
+            && note.contains("--base <commit before your source change>")
+            && !note.contains("the oracle of the related test")
+    };
+    let selected = run_ripr(root, &["status", "--attempt", &attempt_id, "--root", "."])?;
+    assert_exit(&selected, 0, "status --attempt after the ended attempt");
+    let selected_text = stdout_text(&selected);
+    assert!(added_test_note(&selected_text), "{selected_text}");
+    let selected_json = run_ripr(
+        root,
+        &["status", "--attempt", &attempt_id, "--root", ".", "--json"],
+    )?;
+    assert_exit(&selected_json, 0, "status --attempt --json");
+    let report: serde_json::Value = serde_json::from_slice(&selected_json.stdout)
+        .map_err(|error| format!("status --attempt JSON: {error}"))?;
+    let withheld = report["claim_boundary"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(serde_json::Value::as_str)
+        .filter(|line| line.contains("no new repair attempt is offered"))
+        .collect::<Vec<_>>();
+    assert!(
+        matches!(withheld.as_slice(), [note] if added_test_note(note)),
+        "{report}"
+    );
+    let mcp = mcp_get_repair_attempt(root, &attempt_id)?;
+    let withheld = mcp["limitations"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(serde_json::Value::as_str)
+        .filter(|line| line.contains("no new repair attempt is offered"))
+        .collect::<Vec<_>>();
+    assert!(
+        matches!(withheld.as_slice(), [note] if added_test_note(note)),
+        "{mcp}"
+    );
+    Ok(())
+}
+
+/// One `ripr_get_repair_attempt` call over `ripr mcp --stdio`, returning its
+/// structured content.
+fn mcp_get_repair_attempt(root: &Path, attempt_id: &str) -> Result<serde_json::Value, String> {
+    use std::io::Write as _;
+    let requests = [
+        serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "protocolVersion": "2025-06-18", "capabilities": {},
+            "clientInfo": {"name": "task-first-facade", "version": "0"}}}),
+        serde_json::json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+        serde_json::json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {
+            "name": "ripr_get_repair_attempt", "arguments": {"attempt_id": attempt_id}}}),
+    ];
+    let mut child = ripr_command(root)
+        .args(["mcp", "--stdio"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|error| format!("spawn ripr mcp: {error}"))?;
+    {
+        let mut stdin = child.stdin.take().ok_or("mcp stdin")?;
+        for request in &requests {
+            writeln!(stdin, "{request}").map_err(|error| format!("write mcp: {error}"))?;
+        }
+    }
+    let output = child
+        .wait_with_output()
+        .map_err(|error| format!("wait ripr mcp: {error}"))?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    stdout
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .find(|reply| reply["id"] == 2)
+        .map(|reply| reply["result"]["structuredContent"].clone())
+        .filter(|content| content.is_object())
+        .ok_or_else(|| format!("no ripr_get_repair_attempt result:\n{stdout}"))
+}
+
 /// Control 4: one current attempt — `ripr continue` advances that exact
 /// attempt through the accepted after path.
 #[test]
@@ -4147,8 +4619,8 @@ fn continue_two_attempts_requires_explicit_selection() -> Result<(), String> {
 }
 
 /// #11111 review: `ripr continue` shares only the retry template with the
-/// repair selection; its choices stay the bare current attempt ids (an
-/// attempt has no separate change description to show). With a root that
+/// repair selection; its choices are the current attempt ids, each with the
+/// changed location it repairs (#15266). With a root that
 /// quotes differently in PowerShell, the retry keeps its `<attempt-id>`
 /// placeholder in both spellings and prints the PowerShell form instead of a
 /// disclosure about the placeholder. No attempt advances without a pick.
@@ -4201,10 +4673,16 @@ fn continue_selection_retry_pairs_powershell_form_for_apostrophe_root() -> Resul
         "must state the bounded choice:\n{stderr}"
     );
     for id in &ids {
+        // #15266: each choice also names the changed code it repairs, read
+        // from the attempt's retained packet, so no `ripr status` is needed.
         assert_eq!(
-            lines.iter().filter(|line| line.trim() == id).count(),
+            lines
+                .iter()
+                .filter(|line| line.trim().starts_with(id.as_str()))
+                .filter(|line| line.contains("repairs src/lib.rs:2"))
+                .count(),
             1,
-            "attempt {id} must be listed once as its own choice:\n{stderr}"
+            "attempt {id} must be listed once with its changed location:\n{stderr}"
         );
     }
     if cfg!(windows) {

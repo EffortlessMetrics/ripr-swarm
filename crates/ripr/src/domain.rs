@@ -96,6 +96,8 @@ pub use ripr_contract::domain::LanguageStatus;
 pub(crate) use ripr_contract::domain::MISSING_DISCRIMINATOR_VALUE_PREFIX;
 pub use ripr_contract::domain::MissingDiscriminatorFact;
 pub(crate) use ripr_contract::domain::NO_STATIC_PATH_NEXT_STEP;
+/// Diff guidance when the complete Rust workspace index contains no tests.
+pub(crate) const NO_INDEXED_RUST_TESTS_NEXT_STEP: &str = "Add a Rust test with an input that reaches the changed line and assert the result or effect you expect.";
 pub use ripr_contract::domain::NetworkPolicy;
 pub use ripr_contract::domain::ORACLE_ALIGNMENT_VALUES;
 pub(crate) use ripr_contract::domain::ObligationSatisfaction;
@@ -163,8 +165,6 @@ pub(crate) use ripr_contract::domain::enablement_tip_languages;
 pub(crate) use ripr_contract::domain::exact_assertion_fact;
 #[cfg(test)]
 pub(crate) use ripr_contract::domain::example_preregistered_study;
-#[cfg(feature = "lang-python")]
-pub(crate) use ripr_contract::domain::first_observing_related_test;
 pub(crate) use ripr_contract::domain::format_languages_enabled_toml;
 pub(crate) use ripr_contract::domain::guard_refusal_digest_classification_hint;
 pub(crate) use ripr_contract::domain::guard_refusal_kind;
@@ -195,8 +195,7 @@ pub use ripr_contract::domain::verify_command_is_unbounded_repo_exposure_snapsho
 pub(crate) use ripr_contract::domain::why_capped_line;
 pub(crate) use ripr_contract::domain::{
     CanonicalSourceRole, FactCurrentnessV1, PROJECT_FACTS_SCHEMA_VERSION, ProjectFactsV1,
-    SourceUnitFactV1, TestEnvironmentFactV1, python_headline_related_test,
-    typescript_script_preview_related_test,
+    SourceUnitFactV1, TestEnvironmentFactV1, typescript_script_preview_related_test,
 };
 
 /// The marker a proximity-only reach summary carries: every related test shares
@@ -205,6 +204,27 @@ pub(crate) use ripr_contract::domain::{
 /// name that link instead of a bare "not established" (#15336), so producer
 /// and renderer share one spelling.
 pub(crate) const PROXIMITY_ONLY_REACH_MARKER: &str = "; tests share only ";
+
+/// The Python producer's `python -m unittest` verify prefix.
+pub(crate) const PYTHON_UNITTEST_VERIFY_PREFIX: &str = "python -m unittest ";
+/// Django's own runner (#18098): `manage.py test` takes the same dotted
+/// unittest label, so the producer swaps only this prefix for a Django test
+/// module whose project `manage.py` names the settings module.
+pub(crate) const PYTHON_DJANGO_MANAGE_TEST_PREFIX: &str = "python manage.py test ";
+
+/// The `python manage.py test` spelling of a `python -m unittest` display:
+/// the same shell-quoted label after the runner prefix.
+pub(crate) fn python_django_manage_test_display(unittest_display: &str) -> Option<String> {
+    let label = unittest_display.strip_prefix(PYTHON_UNITTEST_VERIFY_PREFIX)?;
+    Some(format!("{PYTHON_DJANGO_MANAGE_TEST_PREFIX}{label}"))
+}
+
+/// A Python verify command run by a unittest-style runner: `python -m
+/// unittest` or Django's `python manage.py test` (#18098).
+pub(crate) fn is_python_unittest_style_verify_command(command: &str) -> bool {
+    command.starts_with(PYTHON_UNITTEST_VERIFY_PREFIX)
+        || command.starts_with(PYTHON_DJANGO_MANAGE_TEST_PREFIX)
+}
 
 #[doc(hidden)]
 pub mod context_packet;
@@ -245,6 +265,8 @@ pub(crate) use next_action::{
 #[cfg(feature = "lang-python")]
 pub(crate) use python_owner_result_field::python_owner_result_field_unread_line;
 pub(crate) use python_owner_result_field::python_unread_owner_result_field;
+#[cfg(test)]
+pub(crate) use repair_card::REPAIR_CARD_NO_CONTENT_DIGEST;
 pub use repair_card::{
     AgentCardRefusalKind, CardCurrentnessGoal, DEFAULT_REPAIR_CARD_MAX_DETAIL_ITEMS,
     DEFAULT_REPAIR_CARD_MAX_INLINE_DETAIL_BYTES, DEFAULT_REPAIR_CARD_MAX_SERIALIZED_BYTES,

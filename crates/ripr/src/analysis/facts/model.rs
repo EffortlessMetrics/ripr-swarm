@@ -121,6 +121,19 @@ impl WorkspaceRootAuthority {
         seam_file: &Path,
         test_source_digest: &str,
     ) -> bool {
+        self.validates_target_digest_with_pass(test_file, seam_file, test_source_digest, None)
+    }
+
+    /// [`validates_target_digest`] with optional pass-scoped filesystem capture
+    /// (#4292): distinct admitted paths stat once per pass and are recaptured
+    /// at publication.
+    pub(crate) fn validates_target_digest_with_pass(
+        &self,
+        test_file: &Path,
+        seam_file: &Path,
+        test_source_digest: &str,
+        pass: Option<&EvidencePassFilesystemCurrentness>,
+    ) -> bool {
         let Some(file) = self.files.get(test_file) else {
             return false;
         };
@@ -133,8 +146,8 @@ impl WorkspaceRootAuthority {
         // One admission observes each shared directory once: the test and the
         // seam usually sit in one package, so their ancestor chains overlap.
         let mut observed = ObservedEntries::default();
-        let test_current = self.current_file_is_current(test_file, file, &mut observed);
-        let seam_current = self.current_file_is_current(seam_file, seam, &mut observed);
+        let test_current = self.current_file_is_current(test_file, file, &mut observed, pass);
+        let seam_current = self.current_file_is_current(seam_file, seam, &mut observed, pass);
         test_current && seam_current && test_source_digest == file.source_digest
     }
 
@@ -143,8 +156,12 @@ impl WorkspaceRootAuthority {
         path: &Path,
         authority: &WorkspaceFileAuthority,
         observed: &mut ObservedEntries,
+        pass: Option<&EvidencePassFilesystemCurrentness>,
     ) -> bool {
-        let fingerprint = filesystem_fingerprint(&self.root, path, observed);
+        let fingerprint = match pass {
+            Some(pass) => pass.fingerprint_for(self, path),
+            None => filesystem_fingerprint(&self.root, path, observed, true),
+        };
         if let Ok(cache) = self.current_files.lock()
             && let Some((cached_fingerprint, valid)) = cache.get(path)
             && cached_fingerprint == &fingerprint
@@ -180,6 +197,81 @@ impl WorkspaceRootAuthority {
     }
 }
 
+/// Pass-scoped filesystem metadata: each distinct admitted path pays one stat
+/// walk during evaluation and the same paths are recaptured before publication
+/// (#4292).
+pub(crate) struct EvidencePassFilesystemCurrentness {
+    observed: Mutex<ObservedEntries>,
+    initial_fingerprints: Mutex<BTreeMap<PathBuf, String>>,
+}
+
+impl EvidencePassFilesystemCurrentness {
+    pub(crate) fn new() -> Self {
+        Self {
+            observed: Mutex::new(ObservedEntries::default()),
+            initial_fingerprints: Mutex::new(BTreeMap::new()),
+        }
+    }
+
+    pub(crate) fn tracked_path_count(&self) -> usize {
+        self.initial_fingerprints
+            .lock()
+            .map(|map| map.len())
+            .unwrap_or(0)
+    }
+
+    pub(crate) fn fingerprint_for(
+        &self,
+        authority: &WorkspaceRootAuthority,
+        path: &Path,
+    ) -> String {
+        if let Ok(map) = self.initial_fingerprints.lock()
+            && let Some(cached) = map.get(path)
+        {
+            return cached.clone();
+        }
+        let fingerprint = match self.observed.lock() {
+            Ok(mut observed) => filesystem_fingerprint(&authority.root, path, &mut observed, false),
+            Err(_) => filesystem_fingerprint(
+                &authority.root,
+                path,
+                &mut ObservedEntries::default(),
+                false,
+            ),
+        };
+        if let Ok(mut map) = self.initial_fingerprints.lock() {
+            map.entry(path.to_path_buf())
+                .or_insert_with(|| fingerprint.clone());
+        }
+        fingerprint
+    }
+
+    pub(crate) fn terminal_generation_matches(&self, authority: &WorkspaceRootAuthority) -> bool {
+        let Ok(initial) = self.initial_fingerprints.lock() else {
+            return false;
+        };
+        if initial.is_empty() {
+            return true;
+        }
+        let paths: Vec<PathBuf> = initial.keys().cloned().collect();
+        drop(initial);
+        let mut observed = ObservedEntries::default();
+        for path in paths {
+            let after = filesystem_fingerprint(&authority.root, &path, &mut observed, false);
+            let Ok(map) = self.initial_fingerprints.lock() else {
+                return false;
+            };
+            let Some(before) = map.get(&path) else {
+                return false;
+            };
+            if before != &after {
+                return false;
+            }
+        }
+        true
+    }
+}
+
 /// Filesystem observations shared by the fingerprints of one admission. A
 /// directory's entry and its `Cargo.toml` are read once per admission instead
 /// of once per file; a later admission observes them afresh. A directory
@@ -196,7 +288,19 @@ struct ObservedEntries {
     root_ancestors: Option<(String, bool)>,
 }
 
-fn filesystem_fingerprint(root: &Path, relative: &Path, observed: &mut ObservedEntries) -> String {
+/// `ancestor_entries` records the entries above `root` so an unchanged chain can
+/// skip `canonicalize`. A pass-scoped capture (#4292) passes `false`: those
+/// entries sit outside the workspace and their ctime moves whenever an unrelated
+/// sibling is created or removed beside the root (parallel fixture workspaces,
+/// editor temp files), which spuriously failed the terminal recapture and
+/// withdrew repair targets. The resolved path still joins the fingerprint, so a
+/// retargeted or renamed ancestor still changes it.
+fn filesystem_fingerprint(
+    root: &Path,
+    relative: &Path,
+    observed: &mut ObservedEntries,
+    ancestor_entries: bool,
+) -> String {
     let mut fingerprint = String::new();
     let source = root.join(relative);
     append_metadata_fingerprint(&mut fingerprint, &source);
@@ -223,7 +327,10 @@ fn filesystem_fingerprint(root: &Path, relative: &Path, observed: &mut ObservedE
     // Where the path resolves, through every symlink in the chain: a link
     // retargeted further along (`a -> b`, `b` moved outside the root) leaves
     // the source entry and the followed file unchanged (#5478).
-    match resolves_to_itself(root, relative, plain, observed) {
+    match ancestor_entries
+        .then(|| resolves_to_itself(root, relative, plain, observed))
+        .flatten()
+    {
         Some(ancestors) => {
             fingerprint.push_str("=>itself;");
             fingerprint.push_str(ancestors);

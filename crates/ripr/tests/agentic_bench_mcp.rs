@@ -1322,7 +1322,11 @@ fn b2_mcp_happy_path_journey() -> Result<(), String> {
     // (2026-11-11), with the default text mode carrying each document twice.
     // The ceiling leaves about 4% for temp-path length; a failure means a
     // result document or the listing grew and needs an explicit decision.
-    const B2_JOURNEY_REPLY_BYTE_CEILING: usize = 88_000;
+    // #17116 decided one: the ready packet's `next` (the card's test goal,
+    // the worktree re-check and the gap close-out) adds about 1.2 KB to each
+    // of the three frames that carry the packet (prepare, its replay, and the
+    // attempt read), 85,065 -> 88,653 bytes measured on 2026-12-06.
+    const B2_JOURNEY_REPLY_BYTE_CEILING: usize = 92_000;
     if audit.total_frame_bytes > B2_JOURNEY_REPLY_BYTE_CEILING {
         return Err(format!(
             "b2: the journey's {} replies total {} bytes, over the {B2_JOURNEY_REPLY_BYTE_CEILING}-byte ceiling",
@@ -1944,6 +1948,37 @@ fn mcp_repair_card_success_matches_the_cli_card() -> Result<(), String> {
     if as_str(&document, "/card/schema_version", "card get_repair_card")? != "repair_card.v1" {
         return Err(format!(
             "card get_repair_card: the card is not repair_card.v1: {document}"
+        ));
+    }
+    // A ready card names the one MCP step that starts the repair; its own
+    // next action is a CLI command an MCP-only agent may not run.
+    if document.pointer("/card/readiness/repair_ready") != Some(&json!(true)) {
+        return Err(format!(
+            "card get_repair_card: B4 card must be ready: {document}"
+        ));
+    }
+    if document.pointer("/repair_route")
+        != Some(&json!({
+            "tool": "ripr_prepare_repair",
+            "arguments": { "canonical_id": canonical },
+        }))
+    {
+        return Err(format!(
+            "card get_repair_card: a ready card must route to ripr_prepare_repair: {document}"
+        ));
+    }
+    // Following the route starts the repair: the named tool, resolved from
+    // tools/list like every other call here, prepares a transaction.
+    let route_tool = tool_named(&tools, "ripr_prepare_repair")?;
+    let reply = session.call(
+        "card-route",
+        &route_tool,
+        json!({ "canonical_id": canonical }),
+    )?;
+    let prepared = tool_success(&reply, "card repair_route")?.clone();
+    if as_str(&prepared, "/attempt/state", "card repair_route")? != "awaiting_edit" {
+        return Err(format!(
+            "card repair_route: following the route must prepare a transaction: {prepared}"
         ));
     }
     let card_id =

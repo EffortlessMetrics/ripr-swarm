@@ -12,15 +12,11 @@ use crate::domain::{
 };
 use std::fs;
 use std::path::PathBuf;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 struct Fixture(PathBuf);
 impl Fixture {
     fn new(label: &str, lib: &str) -> Result<Self, String> {
-        let stamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(|e| e.to_string())?
-            .as_nanos();
+        let stamp = crate::testing::unique_temp_suffix();
         let root = std::env::temp_dir().join(format!("ripr-proximity-reach-{label}-{stamp}"));
         fs::create_dir_all(root.join("src")).map_err(|e| e.to_string())?;
         fs::write(
@@ -472,16 +468,21 @@ mod tests {
 fn a_test_generated_by_a_macro_naming_the_owner_names_the_macro_limit() -> Result<(), String> {
     let fixture = Fixture::new("generator", GENERATED)?;
     let finding = fixture.rate_finding()?;
-    // Fixture construction: the generated test is not indexed, so the only
-    // related test is the hand-written one sharing the file.
+    // #6649: the closure-callback generator is expanded and indexed, but its
+    // asserts sit on the closure parameter, which return-value oracle pairing
+    // does not yet bind. The macro-reach limit stays until that lands.
     assert!(
-        all_relations(&finding, crate::analysis::classify::is_proximity_only),
+        finding
+            .related_tests
+            .iter()
+            .any(|test| test.name == "rate_triples"),
         "{:?}",
         finding.related_tests
     );
-    // #14968: the related test's only assertion is `assert!(true)`, which
-    // earns no credit, yet the generated test keeps its named limit.
-    assert_eq!(finding.class, ExposureClass::ReachableUnrevealed);
+    // The generated test calls the owner and its closure runs exactly once,
+    // so its `assert_eq!` is read, but the closure-parameter observation stays
+    // unconfirmed: the reading is weak, never `exposed`, and keeps its limit.
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
     assert_eq!(
         finding.static_limit_kind,
         Some(StaticLimitKind::RustMacroReachUnresolved),
@@ -509,6 +510,11 @@ fn a_same_package_generator_limits_reachable_unrevealed_only_for_dropped_literal
     // #10127 keeps a same-package witness off a `reachable_unrevealed`
     // finding; only a finding whose every related test asserts nothing but
     // dropped literals (#14968) keeps the limit its weak reading named.
+    // A `$input:literal` arm is outside the closure-callback shape the
+    // expander indexes (#6649), so the generated test stays unindexed and
+    // reach stays proximity-only, as this claim needs.
+    let unindexed = GENERATED.replacen("$input:expr", "$input:literal", 1);
+    assert_ne!(unindexed, GENERATED);
     for (key, replacement) in [
         ("no-assertion", "let _ = 1;"),
         (
@@ -516,8 +522,8 @@ fn a_same_package_generator_limits_reachable_unrevealed_only_for_dropped_literal
             "assert!(true);\n    }\n    #[test]\n    fn unrelated_has_none() {\n        let _ = 1;",
         ),
     ] {
-        let lib = GENERATED.replacen("assert!(true);", replacement, 1);
-        assert_ne!(lib, GENERATED, "{key}");
+        let lib = unindexed.replacen("assert!(true);", replacement, 1);
+        assert_ne!(lib, unindexed, "{key}");
         let fixture = Fixture::new(key, &lib)?;
         let finding = fixture.rate_finding()?;
         assert!(
@@ -540,6 +546,62 @@ fn a_same_package_generator_limits_reachable_unrevealed_only_for_dropped_literal
             finding.evidence
         );
     }
+    Ok(())
+}
+
+#[test]
+fn an_unindexed_generator_beside_a_dropped_literal_test_keeps_the_macro_limit() -> Result<(), String>
+{
+    // #14968 positive guard: a `$input:literal` arm stays outside the
+    // closure-callback shape the expander indexes (#6649), so the generated
+    // test is not indexed and the only related test is the hand-written one
+    // sharing the file. The replacement keeps every line number in place.
+    let unindexed = GENERATED.replacen("$input:expr", "$input:literal", 1);
+    assert_ne!(unindexed, GENERATED);
+    let fixture = Fixture::new("dropped-literal", &unindexed)?;
+    let finding = fixture.rate_finding()?;
+    // Fixture construction: reach is proximity-only through the one
+    // hand-written test, whose only assertion is `assert!(true)`.
+    assert!(
+        all_relations(&finding, crate::analysis::classify::is_proximity_only),
+        "{:?}",
+        finding.related_tests
+    );
+    assert_eq!(
+        finding.related_tests.len(),
+        1,
+        "{:?}",
+        finding.related_tests
+    );
+    assert!(
+        finding
+            .related_tests
+            .iter()
+            .all(|test| test.name == "unrelated_is_true"),
+        "{:?}",
+        finding.related_tests
+    );
+    // The dropped literal earns no credit, yet the generated test keeps the
+    // limit the weak reading named.
+    assert_eq!(finding.class, ExposureClass::ReachableUnrevealed);
+    assert_eq!(
+        finding.static_limit_kind,
+        Some(StaticLimitKind::RustMacroReachUnresolved),
+        "{:?}",
+        finding.evidence
+    );
+    assert!(
+        finding.evidence.iter().any(|line| line.contains(
+            "test `rate_triples` (src/lib.rs:16) is generated by macro `rate_case!` at src/lib.rs:7"
+        )),
+        "{:?}",
+        finding.evidence
+    );
+    let next = finding.recommended_next_step.unwrap_or_default();
+    assert!(
+        next.contains("`rate_triples`") && next.contains("`rate_case!`"),
+        "{next}"
+    );
     Ok(())
 }
 

@@ -53,6 +53,10 @@ constructor that is the single source of truth for that family:
   `ripr-diagnostic-analysis-pending` (#7774) names a workspace no analysis
   snapshot exists for yet, served on both pull paths in place of an empty
   report that would claim a clean workspace;
+  `ripr-diagnostic-analysis-failed` (#17006) is the same marker, with the
+  same catalog metadata, once the latest attempt failed (and the withdrawal
+  marker after a failure), so a client filtering by code can tell "has not
+  run yet" from "failed";
   `ripr-diagnostic-language-not-analyzed` (#10715) names a changed file whose
   language adapter is not enabled, so an empty list for it is not a clean
   result (served for every document of that language when the producer's file sample is incomplete);
@@ -68,10 +72,16 @@ constructor that is the single source of truth for that family:
   refusals, non-UTF-8 TypeScript or Python files), read-limit refusals and
   absent-from-worktree files are not marked. At most 50 such files are marked
   and the cut is silent; `ripr/analysisStatus` carries every limitation;
-  the same code also marks (#13441) every in-root document of a snapshot whose
+  `ripr-diagnostic-empty-scope` (#13441; its own code since #17338, when it
+  stopped sharing `ripr-diagnostic-language-not-analyzed`, whose cause was
+  wrong for an analyzed language with an empty diff) marks every in-root
+  document of a snapshot whose
   outcome is an empty scope (`no_scope`, `no_changed_lines`,
   `no_behavioral_candidates`) and which holds no finding, gap row or stored
-  diagnostic (`data.kind` `empty_scope`). It is an Information advisory served
+  diagnostic (`data.kind` `empty_scope`). With no base requested and a
+  `no_scope` run that changed no file, its sentence names the default base the
+  run used and says the saved diff against it changes no file ripr reads. It
+  is an Information advisory served
   at serve time (never a Warning, never stored in a batch, so there is no
   anchor file to invent): no changed behavior was found in the analyzed
   scope, this is a static advisory, not an all-clear and not runtime
@@ -82,8 +92,9 @@ constructor that is the single source of truth for that family:
   the marker state changes (re-served to other open documents, cleared from
   quarantined open documents when it is withdrawn), once when a document is
   opened after the snapshot committed, and retracts it when a document is
-  closed or the workspace root changes or the session shuts down; the same
-  code and the same serve-time lifecycle also mark (#13562) every in-root
+  closed or the workspace root changes or the session shuts down; the
+  `ripr-diagnostic-language-not-analyzed` code with the same serve-time
+  lifecycle also marks (#13562) every in-root
   document of a snapshot whose outcome is incomplete (`partial_with_limitations`,
   `unsupported_input`, `analysis_failed`) and which holds no finding, gap row
   or stored diagnostic (`data.kind` `incomplete_analysis`), so an incomplete
@@ -199,8 +210,10 @@ Named fixture families earn the following defaults:
 | static-limited | `static_unknown`, `ripr-gap-StaticLimitation` | `static_limitation` | typed `no_bounded_action` |
 | stale | any `current_snapshot` code + stale witness | join → `stale` | catalog kinds unchanged; instance freshness fails |
 | no-snapshot | `ripr-diagnostic-analysis-pending` | `inspect_only` | `refresh_analysis`, `repair_configuration`, `select_workspace_root` |
+| failed attempt | `ripr-diagnostic-analysis-failed` | `inspect_only` | same kinds as the pending code |
 | wrong-root | same pending code | `inspect_only` | `select_workspace_root` is allowed, not invented |
 | unsupported | `ripr-diagnostic-language-not-analyzed` | `inspect_only` | typed `no_bounded_action` |
+| empty scope | `ripr-diagnostic-empty-scope` | `inspect_only` | `repair_configuration`, `refresh_analysis` |
 | overflowed | `ripr-scope-diff-oversized`, `ripr-diagnostic-budget-omitted` | `inspect_only` | `retrieve_overflow` |
 
 The emitted diagnostic wire `code` strings stay byte-identical. This slice

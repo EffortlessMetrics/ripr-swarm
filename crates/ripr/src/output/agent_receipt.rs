@@ -686,12 +686,10 @@ fn receipt_guidance_note(seam: &AgentReceiptSeam) -> Option<UnchangedGuidanceNot
     if !missing.is_empty() {
         let first = missing.first().map(String::as_str).unwrap_or("unknown");
         let missing_clause = if missing.len() == 1 {
-            format!(
-                "1 discriminator is still missing ({first}); strengthen it, then rerun agent verify."
-            )
+            format!("1 discriminator is still missing ({first}).")
         } else {
             format!(
-                "{} discriminators are still missing ({first}); strengthen those, then rerun agent verify.",
+                "{} discriminators are still missing ({first}).",
                 missing.len()
             )
         };

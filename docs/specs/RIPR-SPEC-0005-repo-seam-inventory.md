@@ -365,7 +365,13 @@ what test is missing and why:
   diff-mode rule, `weak` when something could run the owner unseen (a
   doctest or caller names it, a trait impl, a test macro, an unresolved
   transitive path) and `no` otherwise, so the seam never reads
-  `strongly_gripped` from them (#5335)
+  `strongly_gripped` from them (#5335). A test whose name or file matches
+  the owner keeps that proximity relation even when it also captures a call
+  to a wrapper seam's converted callee: the callee call runs the callee, not
+  the wrapper, so it must not lift a proximity test onto the callee-only
+  `weak` reach path (#5335). Only a test with no name or file signal relates
+  as `seam_callee_call`, and a call whose explicit qualifier names a
+  different module than the wrapper's callee does not count as that callee.
 - activate evidence: does any test supply the triggering input?
 - propagate evidence: does the test observe the changed state downstream?
 - observe evidence: does the test assert on the visible sink?
@@ -470,6 +476,15 @@ bring is the standard one (#14390). The exemption holds only while the
 manifest proves the aliased crate is the standard one, so a Cargo-renamed
 `core`, an `alloc` alias (which has no such proof) and an alias of any other
 crate (`extern crate other as std;`) still refuse.
+
+`#[macro_use] extern crate std;` or `#[macro_use] extern crate core;` (the
+`no_std` crate's `std` feature gate) is not a macro-binding site either: the
+macros it imports are the standard ones the prelude supplies (#17106). The
+same manifest proof applies, so `alloc`, a Cargo-renamed `core` and any other
+crate keep the refusal. A binding site in an integration test, bench or
+example root that Cargo's automatic discovery makes a crate stays in that
+crate, as a binary root's does: no crate can depend on such a target, so a
+wrapper macro there cannot rebind an assertion macro in the library's tests.
 
 ### Constructor-field observation linkage
 

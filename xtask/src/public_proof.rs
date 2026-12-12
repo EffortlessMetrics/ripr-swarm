@@ -939,6 +939,9 @@ fn scoreboard_trend(metric: &Value, baseline_rev: &str) -> String {
     if comparable {
         return match (before, delta) {
             (Some(before), Some(delta)) => comparable_trend(delta, before, &unit, baseline_rev),
+            // A regression too small to show in rounded rates carries only its
+            // exact counts; it is still a comparison, not a first measurement.
+            _ if !reason.is_empty() => format!("{reason} since {baseline_rev}"),
             _ => "no earlier measurement".to_string(),
         };
     }
@@ -1386,6 +1389,51 @@ fn origin_rate(verdicts: &Value, origin: &str, key: &str) -> Result<Rate, String
     req_rate(field(by_origin, origin), key, &ctx)
 }
 
+/// The scoreboard can carry a measure recorded from a different snapshot of
+/// the corpus than the receipt a shortfall line reads (#17363): the row then
+/// shows one rate and the line another, for the same measure. Give both sets
+/// of counts and both corpus sizes instead of leaving two numbers that look
+/// contradictory. The note says what differs, not why the counts moved.
+fn separate_scoreboard_observation(
+    dx: &Value,
+    id: &str,
+    current: &Rate,
+    current_cases: u64,
+) -> Option<String> {
+    let metric = items(dx, "metrics")
+        .iter()
+        .find(|metric| field(metric, "id").as_str() == Some(id))?;
+    let value = field(metric, "value").as_f64()?;
+    let sample = items(metric, "samples").first()?;
+    let revision = field(field(sample, "population_provenance"), "revision")
+        .as_str()
+        .filter(|revision| !revision.is_empty())?;
+    let cases = items(field(sample, "population"), "cases");
+    if cases.is_empty() {
+        return None;
+    }
+    let mut numerator = 0u64;
+    let mut denominator = 0u64;
+    for case in cases {
+        numerator = numerator.checked_add(field(case, "numerator").as_u64()?)?;
+        denominator = denominator.checked_add(field(case, "denominator").as_u64()?)?;
+    }
+    if numerator == current.numerator && denominator == current.denominator {
+        return None;
+    }
+    Some(format!(
+        "  The scoreboard row for this measure reads {} ({} of {}) from a snapshot of the corpus recorded at {}, which held {} cases; the counts on this line come from the current verdict-corpus receipt, which holds {} cases ({} of {} over all of them).",
+        percent(value),
+        numerator,
+        denominator,
+        short(revision, 7),
+        cases.len(),
+        current_cases,
+        current.numerator,
+        current.denominator
+    ))
+}
+
 fn shortfalls(page: &mut Page, r: &Receipts, bars: &[Bar]) -> Result<(), String> {
     page.line("## Where ripr falls short");
     page.blank();
@@ -1416,6 +1464,15 @@ fn shortfalls(page: &mut Page, r: &Receipts, bars: &[Bar]) -> Result<(), String>
         authored_false_actionable.denominator,
         authored_false_actionable.display_percent()
     ));
+    let corpus_false_actionable = req_rate(&r.verdicts, "false_actionable_rate", "verdict-corpus")?;
+    if let Some(note) = separate_scoreboard_observation(
+        &r.dx,
+        "trust.verdict_corpus_false_actionable",
+        &corpus_false_actionable,
+        req_u64(&r.verdicts, "cases_total", "verdict-corpus")?,
+    ) {
+        page.line(note);
+    }
 
     let abstention = origin_rate(&r.verdicts, "upstream", "abstention_rate")?;
     let authored_abstention = origin_rate(&r.verdicts, "authored", "abstention_rate")?;
@@ -1462,7 +1519,7 @@ fn shortfalls(page: &mut Page, r: &Receipts, bars: &[Bar]) -> Result<(), String>
         )
     };
     page.line(format!(
-        "- **Real mutants disagree with \"no test would notice\".** Of {} mutants on seams ripr called ungripped, real mutation testing caught {} that ripr said nothing would catch; ripr agreed on {}. {example_note}",
+        "- **How real mutants compare.** Of {} mutants on seams ripr called ungripped, real mutation testing caught {} that ripr said nothing would catch; ripr agreed on {}. {example_note}",
         agree + false_gap,
         false_gap,
         agree,
@@ -1785,7 +1842,11 @@ fn verdict_section(page: &mut Page, verdicts: &Value) -> Result<(), String> {
     page.blank();
     match field(verdicts, "analyzer_version").as_str() {
         Some(version) => page.line(format!("Verdicts were produced by {version}.")),
-        None => page.line("This receipt does not record which ripr build produced the observed verdicts, only the corpus state. The rates below cannot be tied to a specific analyzer revision, and they may not describe the current build."),
+        // The receipt is the report the committed rows describe, not a run,
+        // so it carries no build of its own. What ties the rows to a build is
+        // `verdict-corpus check-all`, which re-runs every case against the
+        // analyzer of the tree under test and fails on any moved row (#6618).
+        None => page.line("This receipt is the report the committed rows describe, not a run, so it names no build. The Rust gates CI job runs `cargo xtask verdict-corpus check-all`, which re-runs every case against the analyzer built from the tree under test and fails when any row moves. At a commit where that gate and `public-proof --check` pass, the rates below are what that commit's analyzer produces. A fresh `cargo xtask verdict-corpus report` names the ripr build it ran in its report."),
     }
     page.blank();
     let labels = [
@@ -2404,6 +2465,74 @@ mod tests {
     }
 
     #[test]
+    fn a_separate_scoreboard_observation_is_named_only_when_it_differs() {
+        let id = "trust.verdict_corpus_false_actionable";
+        let sample = |counts: &[(u64, u64)], revision: &str| {
+            let cases: Vec<Value> = counts
+                .iter()
+                .map(|(numerator, denominator)| {
+                    serde_json::json!({"numerator": numerator, "denominator": denominator})
+                })
+                .collect();
+            serde_json::json!({
+                "population": {"cases": cases},
+                "population_provenance": {"revision": revision},
+            })
+        };
+        let dx = |samples: Vec<Value>| serde_json::json!({"metrics": [{"id": id, "value": 0.1102, "samples": samples}]});
+        let current = Rate {
+            numerator: 0,
+            denominator: 447,
+            rate: 0.0,
+        };
+        let older = [(20, 200), (6, 36), (0, 0)];
+        let note = separate_scoreboard_observation(
+            &dx(vec![sample(&older, "2af3f38a1de7")]),
+            id,
+            &current,
+            878,
+        );
+        assert_eq!(
+            note.as_deref(),
+            Some(
+                "  The scoreboard row for this measure reads 11.0% (26 of 236) from a snapshot of the corpus recorded at 2af3f38, which held 3 cases; the counts on this line come from the current verdict-corpus receipt, which holds 878 cases (0 of 447 over all of them)."
+            )
+        );
+        // The same counts need no note. Neither does a row without a recorded
+        // revision, without samples, without per-case counts, with a count
+        // that is not a number, or a measure the scoreboard lacks.
+        let silent = [
+            dx(vec![sample(&[(0, 400), (0, 47)], "2af3f38a1de7")]),
+            dx(vec![sample(&older, "")]),
+            dx(Vec::new()),
+            dx(vec![sample(&[], "2af3f38a1de7")]),
+            dx(vec![serde_json::json!({
+                "population": {"cases": [{"numerator": "26", "denominator": 236}]},
+                "population_provenance": {"revision": "2af3f38a1de7"},
+            })]),
+            dx(vec![
+                serde_json::json!({"population": {"cases": [{"numerator": 26, "denominator": 236}]}}),
+            ]),
+        ];
+        for (index, dx) in silent.iter().enumerate() {
+            assert_eq!(
+                separate_scoreboard_observation(dx, id, &current, 878),
+                None,
+                "silent case {index}"
+            );
+        }
+        assert_eq!(
+            separate_scoreboard_observation(
+                &dx(vec![sample(&older, "2af3f38a1de7")]),
+                "trust.other",
+                &current,
+                878
+            ),
+            None
+        );
+    }
+
+    #[test]
     fn committed_page_matches_its_receipts() -> Result<(), String> {
         let root = workspace_root();
         let rendered = render(&root)?;
@@ -2575,14 +2704,17 @@ mod tests {
     }
 
     #[test]
-    fn verdict_section_says_when_the_analyzer_build_is_unrecorded() -> Result<(), String> {
+    fn verdict_section_names_what_ties_the_rows_to_a_build() -> Result<(), String> {
         let receipts = load(&workspace_root())?;
         let mut page = Page(String::new());
         verdict_section(&mut page, &receipts.verdicts)?;
         assert!(
+            page.0.contains("names no build")
+                && page.0.contains("`cargo xtask verdict-corpus check-all`"),
+            "{}",
             page.0
-                .contains("does not record which ripr build produced the observed verdicts")
         );
+        assert!(!page.0.contains("were produced by"));
         let mut recorded = receipts.verdicts.clone();
         if let Some(object) = recorded.as_object_mut() {
             object.insert(
@@ -2593,7 +2725,7 @@ mod tests {
         let mut page = Page(String::new());
         verdict_section(&mut page, &recorded)?;
         assert!(page.0.contains("produced by ripr 0.11.0 (abc1234)"));
-        assert!(!page.0.contains("does not record which ripr build"));
+        assert!(!page.0.contains("names no build"));
         Ok(())
     }
 
@@ -3366,6 +3498,18 @@ mod tests {
         assert_eq!(
             scoreboard_trend(&comparable, "c6ccf9d"),
             "-767 lines since c6ccf9d (was 1154 lines)"
+        );
+        let exact_counts_only = serde_json::json!({
+            "unit": "ratio",
+            "baseline": {
+                "comparable": true,
+                "regressed": true,
+                "reason": "common cases regressed from 1/100000 to 2/100000 (allowed worsening 0)"
+            }
+        });
+        assert_eq!(
+            scoreboard_trend(&exact_counts_only, "c6ccf9d"),
+            "common cases regressed from 1/100000 to 2/100000 (allowed worsening 0) since c6ccf9d"
         );
     }
 

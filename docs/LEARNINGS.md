@@ -3,6 +3,22 @@
 This log captures repo knowledge that should survive individual PRs and chat
 sessions. It is intentionally short and actionable.
 
+## 2026-12-10: Semantic analyzer changes take no seam-cache generation bump (#6852)
+
+Persisted cache entries are keyed on `build_identity::cache_identity()`
+(#4564): the build commit, the `build.rs` source digest for a dirty or
+commit-less build, and the compiled language features. Two builds whose
+extraction or classification differs never share entries, so bumping
+`CACHE_SCHEMA_VERSION` and its sharded, compact and file-fact twins for a
+semantic change protects nothing. On 2026-12-09 those bumps were ordering
+open Rust PRs by generation number instead of readiness: one PR held 1.248
+in the merge queue for over 20 hours, two were held out of the queue behind
+it, another claimed the same pair, and each renumber recaptured about 69
+honesty-corpus reports. Bump a generation only when a stored envelope's
+shape changes. This supersedes the "re-derive schema version numbers"
+entry below for semantic changes; that entry still applies to a real shape
+bump.
+
 ## 2026-11-03: Backlog-campaign merge operations: funnel order, label discipline, dual runs, one writer, exact-head review
 
 Nov 1-3 backlog-campaign triage across a crowded PR funnel distilled five
@@ -3397,7 +3413,7 @@ Durable rules:
 
 - Never bless or hand-edit golden expected-files from a Windows host. The
   re-bless route is WSL Ubuntu with the pinned toolchain
-  (`rust-toolchain.toml`, channel 1.95.0) or hosted Linux qualification —
+  (`rust-toolchain.toml`) or hosted Linux qualification —
   never a Windows renderer. Run the failing check under WSL, confirm the
   drift is `formatting_only` (or semantically justified per the output
   contract), then bless from the WSL checkout so expected-file bytes come
@@ -3694,3 +3710,34 @@ not execute the Rust control. The original bare error therefore remains
 unlocalized; the source repair removes a demonstrated unowned-write path,
 and hosted qualification must establish the resulting test behavior. Other
 direct Git probes and broader Windows/load acceptance remain separate work.
+
+## 2026-12-04: An owned deadline hid an artifact-directory lock wait (#17052)
+
+Three release-harness tests reported `exceeded owned process deadline` on
+every Windows host that ran them, hosted and local, and passed in WSL. Since
+#16584 the owned Cargo configuration pinned `build.build-dir` to the canonical
+target while the `--target-dir` operand kept the caller's spelling. On
+Windows the canonical form adds the `\\?\` verbatim prefix, so the two named
+one directory with different texts. Under the pinned Cargo 1.95.0 a qualified
+install then printed `Blocking waiting for file lock on artifact directory`
+and waited: one idle thread, no child process, and the deadline as the only
+visible symptom. One test alone on a quiet host reproduced the fifteen-minute
+stop. By hand the same install finished in seconds under 1.95.0 with different
+build and target directories, with one spelling for both, and under 1.100.0 in
+every shape. The four tests pass on Linux with either spelling, where
+`canonicalize` returns the operand's own text when the operand is already
+resolved. Why 1.95.0 waits on two spellings of one directory was not
+established; the repair keeps the operands alike instead.
+
+The deadline message carried neither the deadline, the measured time nor the
+child's last stderr line, so the daily Windows advisory, which reports and
+does not fail, recorded a timing symptom in every run checked from 2026-12-01
+to 2026-12-04. The roster fixture had the same blind spot in miniature:
+`git -c` before `clone` configures that one process only, and the stage's own
+later `reset --hard` followed the host's `core.autocrlf=true`.
+
+Read an owned deadline as "the child is waiting" until a process sample shows
+work, and name the wait in the message. Keep two operands that name one
+directory spelled alike. Give a fixture's later Git commands the configuration
+its first one had, and prove it under a simulated host setting on every
+platform.

@@ -1735,7 +1735,7 @@ fn deleted_line_finding_stamps_the_changed_related_test_and_leads_the_headline()
         "{deleted:?}"
     );
     assert_eq!(
-        crate::domain::python_headline_related_test(deleted).map(|row| row.file.clone()),
+        deleted.headline_related_test().map(|row| row.file.clone()),
         Some(PathBuf::from("tests/test_z.py"))
     );
     Ok(())
@@ -1771,22 +1771,40 @@ fn stamping_changed_related_rows_is_exact_and_skips_a_changed_first_row() -> Res
     let changed = |files: &[&str]| files.iter().map(PathBuf::from).collect::<BTreeSet<_>>();
 
     let mut exact = base.clone();
-    stamp_related_tests_changed_in_diff(&mut exact, &changed(&["tests/b.py"]));
+    stamp_related_tests_changed_in_diff(&mut exact, &changed(&["tests/b.py"]), &BTreeSet::new());
     assert_eq!(stamps(&exact), vec!["tests/b.py:2"], "exact match only");
 
     let mut first_changed = base.clone();
     stamp_related_tests_changed_in_diff(
         &mut first_changed,
         &changed(&["tests/a.py", "tests/b.py"]),
+        &BTreeSet::new(),
     );
     assert!(stamps(&first_changed).is_empty(), "row 0 already changed");
 
     let mut none = base.clone();
-    stamp_related_tests_changed_in_diff(&mut none, &changed(&["tests/c.py"]));
+    stamp_related_tests_changed_in_diff(&mut none, &changed(&["tests/c.py"]), &BTreeSet::new());
     assert!(stamps(&none).is_empty(), "no related row changed");
 
+    // #18140: a doctest prompt's row names the changed module holding it.
+    // As the anchor it is not a changed test, so it neither suppresses the
+    // edited test's mark nor is marked itself.
+    let mut prompt_first = base.clone();
+    prompt_first.related_tests[0].file = PathBuf::from("pkg/a.py");
+    let prompts = BTreeSet::from([(PathBuf::from("pkg/a.py"), 1)]);
+    stamp_related_tests_changed_in_diff(
+        &mut prompt_first,
+        &changed(&["pkg/a.py", "tests/b.py"]),
+        &prompts,
+    );
+    assert_eq!(
+        stamps(&prompt_first),
+        vec!["tests/b.py:2"],
+        "a docstring prompt in the changed module is not an edited test"
+    );
+
     let mut empty = base.clone();
-    stamp_related_tests_changed_in_diff(&mut empty, &BTreeSet::new());
+    stamp_related_tests_changed_in_diff(&mut empty, &BTreeSet::new(), &BTreeSet::new());
     assert!(stamps(&empty).is_empty(), "no changed files");
 
     // #14083 B5a: row 0 is in a changed file but cannot observe the change,
@@ -1804,14 +1822,20 @@ fn stamping_changed_related_rows_is_exact_and_skips_a_changed_first_row() -> Res
             < blind_first.related_tests[1].observation_tier(),
         "row 0 ranks below the anchor"
     );
-    stamp_related_tests_changed_in_diff(&mut blind_first, &changed(&["tests/a.py", "tests/bb.py"]));
+    stamp_related_tests_changed_in_diff(
+        &mut blind_first,
+        &changed(&["tests/a.py", "tests/bb.py"]),
+        &BTreeSet::new(),
+    );
     assert_eq!(
         stamps(&blind_first),
         vec!["tests/a.py:1", "tests/bb.py:3"],
         "a changed row 0 below the anchor does not suppress the marks"
     );
     assert_eq!(
-        crate::domain::python_headline_related_test(&blind_first).map(|row| row.file.clone()),
+        blind_first
+            .headline_related_test()
+            .map(|row| row.file.clone()),
         Some(PathBuf::from("tests/bb.py")),
         "the changed row sharing the anchor's tier leads"
     );

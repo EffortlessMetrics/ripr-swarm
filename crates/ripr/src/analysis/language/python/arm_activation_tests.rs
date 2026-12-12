@@ -560,6 +560,36 @@ fn missing_cases(finding: &Finding) -> Vec<String> {
 }
 
 #[test]
+fn a_mixed_pattern_requires_a_distinguishing_scalar_row() -> Result<(), String> {
+    let pair = "[1, 2]";
+    let mixed = "[1, 2] | 'yes'";
+    let pair_row = "def test_kind():\n    assert kind([1, 2]) == True\n";
+    for (old, new, expected) in [(mixed, pair, "False"), (pair, mixed, "True")] {
+        let missed = classify_owner("val", old, new, pair_row)?;
+        assert_eq!(missed.class, ExposureClass::WeaklyExposed);
+        assert_eq!(missing_cases(&missed), ["val == 'yes'"]);
+
+        let direct = format!("def test_kind():\n    assert kind('yes') == {expected}\n");
+        assert_eq!(
+            classify_owner("val", old, new, &direct)?.class,
+            ExposureClass::Exposed
+        );
+    }
+
+    // The class pattern can itself take the string. An asserted string does
+    // not demonstrate a change of arm or justify a named discriminator.
+    let shadowed = classify_owner(
+        "val",
+        "str() | 'yes'",
+        "str()",
+        "def test_kind():\n    assert kind('yes') == True\n",
+    )?;
+    assert_eq!(shadowed.class, ExposureClass::WeaklyExposed);
+    assert!(missing_cases(&shadowed).is_empty());
+    Ok(())
+}
+
+#[test]
 fn a_row_the_test_cannot_run_supplies_no_witness() -> Result<(), String> {
     use ExposureClass::{Exposed, WeaklyExposed};
     // `kind("y", ...)` would flip arms, but an argument the test does not bind

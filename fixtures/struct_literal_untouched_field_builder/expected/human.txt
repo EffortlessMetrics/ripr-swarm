@@ -16,12 +16,23 @@ Start here:
   Gap ID (for scripts): gap:rust:src/lib.rs:impl RequestBuilder::build:call_deletion:call_deletion:request_url_self.url_timeout_ms_self.timeout_ms.unwrap_or_3_000
   Changed behavior: Request { url: self.url, timeout_ms: self.timeout_ms.unwrap_or(3_000) }
   Missing check: No assertion was tied to the changed value
-  Related test (1 of 2 matched rows): tests/builder.rs:4 url_is_kept (ripr could not confirm that this assertion observes the changed behavior)
+  No discriminating test identified: the retained rows do not identify an observer (2 matched before the display limit).
   Next step: The related test `url_is_kept` already asserts an exact value; the gap is not the
     assertion shape. Check whether the value that test asserts depends on the changed call. If it
     does, the assertion may already notice this change, which ripr could not confirm from the
     source. If it does not, assert the effect the call produces
   Evidence: reach yes · infection yes · propagation yes · observation yes · assertion weak
+    Terms: rerun with `--legend` for the stage, state and summary definitions
+    - reach yes: Related tests appear to reach build: url_is_kept
+    - infection yes: Reachable tests can plausibly activate this changed behavior
+    - 8 more detail line(s) in --format human-full
+
+Next: drill into the top finding:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/struct_literal_untouched_field_builder/input --diff <cwd>/fixtures/struct_literal_untouched_field_builder/diff.patch --mode fast probe:src_lib.rs:call_deletion:5af80bde
+  ripr context --root <cwd>/fixtures/struct_literal_untouched_field_builder/input --diff <cwd>/fixtures/struct_literal_untouched_field_builder/diff.patch --mode fast --at probe:src_lib.rs:call_deletion:5af80bde
+  no repair start offered: ripr found 8 spots in this finding's file, but could not tie one to this finding's changed line, so it cannot pick one for you; `ripr pilot` lists them, or follow the Next step above
+  Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
       assertion = a test assertion tells intended from wrong behavior
@@ -33,15 +44,6 @@ Start here:
       no test path = no test path found; unclear = analysis limited, not a verdict;
       found = listed for review; suppressed by your settings = hidden by your suppression policy;
       base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
-    - reach yes: Related tests appear to reach build: url_is_kept
-    - infection yes: Reachable tests can plausibly activate this changed behavior
-    - 8 more detail line(s) in --format human-full
-
-Next: drill into the top finding:
-  (finding id, for explain/context)
-  ripr explain --root <cwd>/fixtures/struct_literal_untouched_field_builder/input --diff <cwd>/fixtures/struct_literal_untouched_field_builder/diff.patch --mode fast probe:src_lib.rs:call_deletion:5af80bde
-  ripr context --root <cwd>/fixtures/struct_literal_untouched_field_builder/input --diff <cwd>/fixtures/struct_literal_untouched_field_builder/diff.patch --mode fast --at probe:src_lib.rs:call_deletion:5af80bde
-  no repair start offered: ripr found 8 spots in this finding's file, but could not tie one to this finding's changed line, so it cannot pick one for you; `ripr pilot` lists them, or follow the Next step above
 
 Hidden:
   1 lower-priority finding(s) omitted from default human output.

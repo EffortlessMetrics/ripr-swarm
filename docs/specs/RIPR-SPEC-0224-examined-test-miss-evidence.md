@@ -169,7 +169,7 @@ unsupported state as unknown and fabricates no reason conforms.
 | `weak_assertion` | yes | yes (weak and smoke only) | yes (weak and smoke only) | no |
 | `missing_input` | yes | yes (predicate boundary, row-owned) | yes (row-owned `MissedBoundary` fact only, hedged "seen" wording, #10040) | no (#4061, perl-lsp-swarm#17237, #5562) |
 | `missing_exact_assertion` | yes | no (no row-owned fact) | no (no row-owned fact) | no |
-| `observation_unconfirmed` | yes | yes (strong assertion not credited by its own row) | yes | yes |
+| `observation_unconfirmed` | yes | yes (strong assertion not credited by its own row; a reach-only `helper_owner_call`, `cross_module_caller_call` or `route_helper_call` row showing its caller-side assertion, #17855) | yes | yes |
 
 Rust "yes" means the reason is emitted; it does not claim conformance with every
 law above (see Current Rust conformance gaps).
@@ -420,33 +420,26 @@ not yet satisfy all of it, and these gaps are tracked rather than claimed away:
   misses such as `observation_unconfirmed`, which record an unestablished
   observation, not an absent one. It does not read the relation: a
   proximity-only row can still reach the owner through a helper, and the
-  producer's `no_call_path` miss is the one owner of that fact. Every
-  picker that names one row of a finding uses it, keeping its own keys
-  within a tier: the agent
-  `tK=` row (`strongest_test`), the fix site
-  (`DiagnosticWitness::best_related_test`, which the code lens and hover
-  read), the human `Related test` headline (the first row of the best tier,
-  then the Python changed-file rule within that tier), the JSON
-  `oracle_kind`/`oracle_strength` summary (the tier, then strength, so a
-  strong oracle held only by a `no_call_path` row no longer speaks for the
-  finding, last of equal rows as before), the agent `open=` row
-  (`triage::weak_assertion_row`, the first bound weak row of the best tier)
-  and the agent `done=` noticer (`noticing_test`, the tier, then strength).
-  The headline and the JSON summary always come from the same tier, though
-  the headline can name a weaker row of that tier than the summary
-  describes; `tK=` and the fix site lead with relation confidence and reach,
-  so they can name a row of another tier. The
-  TypeScript/JavaScript preview row and the per-test lead row of `ripr
-  explain` keep their own rules, and editor seam actions read seam grips,
-  which carry no miss. The fix site keeps reach as its leading key
-  (#5335), so among rows of equal reach it places the row after every row
-  that can observe the change, and places a `no_call_path` row after it,
-  because a test with no call to the changed code reaches it least of all; a
-  non-observing direct caller still outranks an observing row linked only by
-  the owner's name, import path or a fixture. The `tK=` row keeps relation
-  confidence as its leading key (#13603), so it places the row after every
-  observing row of the same confidence tier; a non-observing direct caller
-  can still outrank an observing row linked only by file location.
+  producer's `no_call_path` miss records that fact.
+- The human headline, agent test reference, JSON oracle summary and the
+  first row of a capped context packet use one display selection (#15347).
+  A Python sink-alignment credit or a witnessed JavaScript/TypeScript
+  predicate input can identify the test by its exact file and start line.
+  Remaining candidates are ordered by recorded miss, graded assertion and
+  strength. Equal candidates retain producer order, subject to the Python
+  same-diff tie-break. Equally graded exposed JS/TS tests need row-specific
+  evidence to identify the observer. A location-only match cannot
+  supply the headline. When the retained rows identify no representative, the
+  human display says so, the JSON summary reports unknown/none and the packet
+  keeps its navigation rows. Repair fix sites and test-side weak-assertion
+  navigation retain their own eligibility and ranking. The TypeScript repair
+  preview can still identify a place to add the missing assertion when no
+  existing assertion supplies a headline.
+  For a modeled Python predicate, the credited assertion must contain the
+  located call at the edited boundary. A name-only or file-only preview
+  relation remains navigational even when the legacy row omits a domain
+  relation. Artifact replay preserves a unique observer’s source identity
+  and abstains when that identity is ambiguous.
 - Row-owned support (#5564): the Rust annotation pass still computes boundary
   and exact-assertion presence once from the finding-wide
   `missing_discriminators` list and assigns `missing_input` or
@@ -634,7 +627,14 @@ changed line, not its strongest assertion overall (#5572):
    exception assertion; an error path never takes a normal-value assertion or
    a mock expectation, except on a changed `try:`, `except` or `finally:` line,
    where the handler's result is observed by any assertion. Predicates and
-   effects admit every shape.
+   effects admit every shape, with one exception (#17974): when the owner
+   source is available and nothing from the changed statement to the end of
+   its function can raise (no `raise`, `assert`, call, subscript, division,
+   `yield` or `await` in that text, and the statement is not inside a loop,
+   `try`, `with` or `match`), an exception assertion pins a raise that ended
+   the call before the changed statement ran, and is not kept. A changed
+   line outside a function, or source that does not parse, keeps every
+   shape.
 2. Rank an assertion on the changed sink first (for a field change whose
    changed attribute or dict key is known, a sibling-field assertion ranks
    last), then the strongest, then a family-preferred shape, then a whole
@@ -657,17 +657,13 @@ assertion than the strength-only pick surfaces
 reason, so no repair card becomes agent-packet eligible because of this
 selection.
 
-The human `Related test` headline row is one shared display pick. The anchor
-is the first row of the best observation tier (#14483); among the rows with
-the anchor's oracle strength and tier, the first row whose test file the same
-diff changed leads, and otherwise the anchor stays, so the headline prefers a
-test file the change touched over an untouched same-strength file that sorts
-earlier (#14027). The match is by file, not by test: when the diff edits one
-test in a file, the headline can name another related test in that file that
-the diff left alone. The Python adapter writes no changed-file marks when the
-anchor itself is already in a changed file; a changed first row that ranks
-below the anchor does not suppress them (#14083). The pick moves no row, class
-or oracle strength.
+For Python, a sink-alignment credit identifies its test while the producer
+still holds the file and name. An ambiguous identity supplies no preference.
+A same-diff file-and-line stamp breaks ties within the fallback rank, whose
+first key is the observation tier (#14483). A test with a different strength
+or observation tier cannot win on a diff stamp. The Python adapter writes no
+changed-file marks when the ranked anchor is already in a changed file; a
+changed first row that ranks below the anchor does not suppress them (#14083).
 
 ### Family-relevant assertion selection (TypeScript)
 
@@ -712,14 +708,20 @@ identity gates when the candidate is built (#5523):
 2. Unknown: `owner_name_call_unanchored`, `heuristic_only` (proximity or
    name evidence, no owner-name call), and `unresolved_alias_or_reexport` (an
    import or `require` specifier the resolver cannot place).
-3. Affirmative mismatch: `rejected_local_shadow`,
+3. Affirmative mismatch: `rejected_local_shadow` (a declaration of the owner
+   name in the test body or in an enclosing `describe` scope, #6940),
    `rejected_unrelated_import_or_destructure`, `rejected_owner_module_mock`
    and `rejected_spy_fabrication`. An affirmative mismatch wins over an
    unresolved binding in the same test.
 
 `candidate_observes_owner_call` is a projection of the disposition, not a
-second gate run. The disposition is not serialized, promotes no relation, and
-changes no rank, confidence, class, stage, actionability or rendered output.
+second gate run. The disposition is not serialized and promotes no relation.
+Its only effect is that projection: a rejected disposition stops counting the
+test's assertion as owner-call oracle evidence. That can lower the class (for
+example `exposed` to `weakly_exposed`) and the actionability derived from it,
+but it never raises credit or promotes a relation. Since #6940 this covers an
+enclosing `describe`-scope shadow, so that test's assertion is no longer read
+as an oracle for the changed owner.
 
 ### Predicate-boundary activation (TypeScript)
 

@@ -13,8 +13,8 @@ use self::owner::resolve_owner_function;
 use super::classify::{
     DependencyEdgeContext, HelperChain, NO_REACHABLE_TEST_DISCRIMINATE_SUMMARY,
     NO_REACHABLE_TEST_OBSERVE_SUMMARY, ProbeContext, RelatedTestCandidateIndex,
-    TransitiveReachIndex, ambiguous_helper_entry_called_by_tests, associated_const_binding,
-    confidence_score, evaluate_binding_return_flow, evaluate_const_flow,
+    TransitiveReachIndex, TupleFlowContext, ambiguous_helper_entry_called_by_tests_of,
+    associated_const_binding, confidence_score, evaluate_binding_return_flow, evaluate_const_flow,
     find_related_tests_with_candidate_index, is_assertion_shaped_owner, relation_establishes_reach,
     same_file_binding_helpers, same_file_const_readers, shares_module_scope,
 };
@@ -146,6 +146,26 @@ pub(in crate::analysis) fn classify_probe_with_candidate_index_and_origins_with_
         dependency_edges,
         candidate_index,
     );
+    // #16041: an owner no relation reaches may still run under a test that
+    // calls a generic entry with a typed argument, through the trait method
+    // the entry's body calls on it. Those tests reach the owner; nothing
+    // here establishes propagation (see `generic_dispatch_only_reach`).
+    let mut generic_dispatch_only_reach = false;
+    if let Some(owner) = owner_fn
+        && !related_tests
+            .iter()
+            .any(|(_, reason)| reason.establishes_reach(true))
+    {
+        let positions = candidate_index
+            .generic_dispatch(index, workspace_complete)
+            .tests_reaching(owner);
+        for &position in positions {
+            let test = index.test_at(position);
+            related_tests.retain(|(existing, _)| !std::ptr::eq(*existing, test));
+            related_tests.push((test, RelationReason::HelperOwnerCall));
+            generic_dispatch_only_reach = true;
+        }
+    }
     // #9871: a changed constant has no owner function, so the finder had no
     // name to search for and a test calling the function that reads the
     // constant read as "no static test path". Relate the tests that call a
@@ -287,6 +307,10 @@ pub(in crate::analysis) fn classify_probe_with_candidate_index_and_origins_with_
             &|name| facts.functions.iter().filter(|f| f.name == name).count(),
             &import_sources,
             &index.package_names,
+            changed_file.map(|changed_file| TupleFlowContext {
+                file_source: &facts.source,
+                changed_file,
+            }),
         );
     }
     // RIPR-SPEC-0133: detect assertion-shaped owners (oracles) here, where the
@@ -311,6 +335,7 @@ pub(in crate::analysis) fn classify_probe_with_candidate_index_and_origins_with_
     .with_owner_caller_names(candidate_index.owner_caller_names())
     .with_diff_touched(candidate_index.diff_touched());
     context.propagation_origin = propagation_origin;
+    context.generic_dispatch_only_reach = generic_dispatch_only_reach;
     context.const_readers = const_readers;
     context.const_flow = const_flow;
     context.binding_return_flow = binding_return_flow;
@@ -354,6 +379,7 @@ pub(in crate::analysis) fn classify_probe_with_candidate_index_and_origins_with_
                     &owner.name,
                     owner.start_line,
                     owner.end_line,
+                    || index.member_crates.features_possibly_enabled(&owner.file),
                 )
             })
     });
@@ -424,14 +450,22 @@ pub(in crate::analysis) fn classify_probe_with_candidate_index_and_origins_with_
     context.owner_sole_change = changed_file
         .zip(owner_fn)
         .and_then(|(changed, owner)| owner_sole_change(changed, owner, probe.location.line));
-    context.bare_name_tail_unpaired = bare_name_tail
-        && context.owner_sole_change.is_none()
+    context.byte_peek_change = changed_file.and_then(|changed| {
+        super::classify::byte_peek::byte_peek_change(
+            &context,
+            changed,
+            candidate_index.module_declarations(),
+            candidate_index.owner_pin_syntax(),
+        )
+    });
+    context.owner_removes_unpaired = context.owner_sole_change.is_none()
         && changed_file.zip(owner_fn).is_some_and(|(changed, owner)| {
             changed
                 .removed_lines
                 .iter()
                 .any(|removed| (owner.start_line..=owner.end_line).contains(&removed.new_side_line))
         });
+    context.bare_name_tail_unpaired = bare_name_tail && context.owner_removes_unpaired;
     let reveal_expression = parser_expression_for_probe(
         index,
         &probe.location.file,
@@ -440,6 +474,30 @@ pub(in crate::analysis) fn classify_probe_with_candidate_index_and_origins_with_
         &probe.expression,
     )
     .unwrap_or(&probe.expression);
+    // #18602: a change confined to the payload line of a multi-line
+    // `Err(\n    E::V(..),\n)` reveals against the whole construction, as
+    // the one-line spelling does, so the RIPR-SPEC-0106 sibling-variant gate
+    // binds the changed variant.
+    let enclosing_err = if matches!(
+        probe.family,
+        ProbeFamily::ErrorPath | ProbeFamily::ReturnValue
+    ) && super::classify::changed_error_variant(reveal_expression).is_none()
+    {
+        owner_fn.and_then(|owner| {
+            super::classify::enclosing_err_construction(
+                &owner.body,
+                owner.start_line,
+                probe.location.line,
+                &probe.expression,
+            )
+        })
+    } else {
+        None
+    };
+    // The construction spans lines (`Err(\n    E::V(8),\n)`); a test spells
+    // it on one line (`Err(E::V(8))`), so reveal reads the one-line form.
+    let enclosing_err = enclosing_err.map(|text| super::classify::one_line_call_text(&text));
+    let reveal_expression = enclosing_err.as_deref().unwrap_or(reveal_expression);
     let mut evidence =
         ClassifiedProbeEvidence::gather(&context, reveal_expression, transitive_reach);
     #[cfg(feature = "lang-rust")]
@@ -510,7 +568,7 @@ pub(in crate::analysis) fn classify_probe_with_candidate_index_and_origins_with_
         withhold_compile_time_guard_as_unknown(&mut finding);
     }
     if let Some(chain) = resolved_chain.as_ref() {
-        withhold_helper_uniqueness_as_unknown(&mut finding, chain, index, &reveal_misses);
+        withhold_helper_uniqueness_as_unknown(&mut finding, chain, index, owner_fn, &reveal_misses);
     }
     // RIPR-SPEC-0352: record a receiver blocked only by an unverifiable macro
     // while the run-shared syntax memo is in scope; the language post-pass
@@ -590,6 +648,7 @@ pub(in crate::analysis) fn classification_incomplete_finding(probe: &Probe) -> F
         observed_sink: None,
         oracle_alignment: None,
         alignment_reason: None,
+        superseded_alignment_reason: None,
         source_currentness: SourceCurrentness::UnresolvedSubject,
         base_line: None,
     }
@@ -897,6 +956,133 @@ pub(in crate::analysis) fn withhold_property_macro_no_path_as_unknown(finding: &
     }
 }
 
+/// #5316: a definite `no_static_path` claims the indexed related-test search
+/// found no path. When unchanged test files were excluded from the index,
+/// that search never ran there, so the honest class is `static_unknown` with
+/// reach abstention. Only bare `no_static_path` without a witness limitation
+/// is rewritten; a named transitive, macro or facade limit keeps its class.
+pub(in crate::analysis) fn withhold_unindexed_test_reach_as_unknown(
+    finding: &mut Finding,
+    scope_note: &str,
+) {
+    if finding.class != ExposureClass::NoStaticPath
+        || finding.static_limit_kind.is_some()
+        || finding.oracle_related_tests().next().is_some()
+    {
+        return;
+    }
+    finding.class = ExposureClass::StaticUnknown;
+    let unknown = |summary: &str| StageEvidence::new(StageState::Unknown, Confidence::Low, summary);
+    let reach_summary = format!(
+        "ripr did not search unchanged test files for a path to the changed owner ({scope_note}), so reach is not established"
+    );
+    let mut stale: Vec<String> = Vec::new();
+    if finding
+        .ripr
+        .infect
+        .summary
+        .starts_with("No tests were found")
+        || finding
+            .ripr
+            .infect
+            .summary
+            .starts_with("No statically reachable test path was found")
+    {
+        stale.push(finding.ripr.infect.summary.clone());
+        finding.ripr.infect =
+            unknown("Not established: tests in unindexed files may exercise this change");
+    }
+    let ruled_out = |stage: &StageEvidence| {
+        stage.state == StageState::No
+            && (stage
+                .summary
+                .starts_with("No test reaches the changed owner, so no test can ")
+                || stage.summary.starts_with("reach no:")
+                || stage.summary.contains("No static test path")
+                || stage.summary == NO_REACHABLE_TEST_OBSERVE_SUMMARY
+                || stage.summary == NO_REACHABLE_TEST_DISCRIMINATE_SUMMARY)
+    };
+    stale.extend(
+        [
+            &finding.ripr.infect,
+            &finding.ripr.reveal.observe,
+            &finding.ripr.reveal.discriminate,
+        ]
+        .into_iter()
+        .filter(|stage| ruled_out(stage))
+        .map(|stage| stage.summary.clone()),
+    );
+    for (stage, summary) in [
+        (
+            &mut finding.ripr.reveal.observe,
+            "Not established: whether a test in an unindexed file observes this change",
+        ),
+        (
+            &mut finding.ripr.reveal.discriminate,
+            "Not established: whether a test in an unindexed file discriminates this change",
+        ),
+    ] {
+        if ruled_out(stage) {
+            *stage = unknown(summary);
+        }
+    }
+    finding
+        .evidence
+        .retain(|line| !stale.contains(line) && !line.contains("No static test path"));
+    finding.ripr.reach = unknown(&reach_summary);
+    let ripr = &finding.ripr;
+    finding.confidence = finding.confidence.min(confidence_score(
+        &ripr.reach,
+        &ripr.infect,
+        &ripr.propagate,
+        &ripr.reveal.observe,
+        &ripr.reveal.discriminate,
+        &finding.class,
+    ));
+    finding.stop_reasons.retain(|reason| {
+        !matches!(
+            reason,
+            StopReason::StaticProbeUnknown | StopReason::MacroReachUnresolved
+        )
+    });
+    finding.static_limit_kind = Some(StaticLimitKind::RustTransitiveReachUnresolved);
+    if !finding
+        .stop_reasons
+        .contains(&StopReason::TransitiveReachUnresolved)
+    {
+        finding
+            .stop_reasons
+            .push(StopReason::TransitiveReachUnresolved);
+    }
+    finding.missing = vec![format!(
+        "partial index reach abstains: {scope_note}; unchanged test files were not searched"
+    )];
+    finding.activation.missing_discriminators.clear();
+    finding.recommended_next_step = Some(format!(
+        "This run did not index every test file ({scope_note}). Inspect tests in unindexed files, or rerun with a broader mode or with default test recall, before treating this as a missing test."
+    ));
+    finding
+        .evidence
+        .push(format!("partial_index_reach: {scope_note}"));
+    finding.evidence.extend([
+        format!(
+            "{LIMITATION_LAST_ESTABLISHED_EDGE_PREFIX}changed owner in an indexed production file"
+        ),
+        format!(
+            "{LIMITATION_FIRST_UNRESOLVED_EDGE_PREFIX}tests in unindexed files that were not searched"
+        ),
+        format!("{LIMITATION_ANALYZER_ROUTE_PREFIX}analysis/workspace/select"),
+        format!(
+            "{LIMITATION_NON_CLAIM_PREFIX}no missing test is established; reach in excluded test files is not searched"
+        ),
+    ]);
+    for test in &mut finding.related_tests {
+        test.miss = test
+            .miss
+            .filter(|miss| *miss != RelatedTestMiss::NoCallPath);
+    }
+}
+
 /// #7080: a helper chain refused only because an entry name is not unique
 /// is not "no test reaches the owner". Relation stays refused (fail closed);
 /// when a test actually calls that ambiguous name, the finding abstains as
@@ -907,17 +1093,20 @@ pub(in crate::analysis) fn withhold_property_macro_no_path_as_unknown(finding: &
 /// the uniqueness-stop hop (`B::parse` when the hop is `A::parse`), stays
 /// `no_static_path` (#7270 / #7268). After the class rewrite, reach is an
 /// identity-unknown stage (not `no`) and the stop reason names callee
-/// identity rather than a missing probe shape (#7272).
+/// identity rather than a missing probe shape (#7272). When the stop is the
+/// changed `owner`'s own name, a type-qualified call that cannot target the
+/// owner (`ByteSize::kb(..)` for a free `fn kb`) is not an entry (#18921).
 fn withhold_helper_uniqueness_as_unknown(
     finding: &mut Finding,
     chain: &HelperChain,
     index: &RustIndex,
+    owner: Option<&crate::analysis::rust_index::FunctionSummary>,
     reveal_misses: &[Option<RelatedTestMiss>],
 ) {
     if finding.class != ExposureClass::NoStaticPath {
         return;
     }
-    let Some(entry) = ambiguous_helper_entry_called_by_tests(chain, index) else {
+    let Some(entry) = ambiguous_helper_entry_called_by_tests_of(chain, index, owner) else {
         return;
     };
     finding.class = ExposureClass::StaticUnknown;

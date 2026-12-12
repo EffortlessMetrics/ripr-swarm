@@ -749,14 +749,21 @@ fn run_command_targets_the_package_that_owns_the_stub() -> Result<(), String> {
     );
     assert_eq!(orphan_manifest, None);
     assert_eq!(
-        run_command("crates/a/Cargo.toml", &inline, None).as_deref(),
+        run_command("crates/a/Cargo.toml", None, &inline, None).as_deref(),
         Some("cargo test --manifest-path crates/a/Cargo.toml owner_boundary")
     );
     assert_eq!(
-        run_command("crates/a/Cargo.toml", &integration, Some("owner")).as_deref(),
+        run_command("crates/a/Cargo.toml", None, &integration, Some("owner")).as_deref(),
         Some("cargo test --manifest-path crates/a/Cargo.toml --test owner owner_boundary")
     );
-    assert_eq!(run_command("crates/a/Cargo.toml", &integration, None), None);
+    assert_eq!(
+        run_command("crates/a/Cargo.toml", None, &integration, None),
+        None
+    );
+    assert_eq!(
+        run_command("Cargo.toml", Some("pricing"), &integration, Some("owner")).as_deref(),
+        Some("cargo test --manifest-path Cargo.toml -p pricing --test owner owner_boundary")
+    );
     Ok(())
 }
 
@@ -1258,6 +1265,67 @@ fn kind_ranks_the_matching_seam_ahead_of_a_nearer_one() -> Result<(), String> {
     Ok(())
 }
 
+/// #18472: `--at` names the changed line, but a seam's `display_line` is
+/// where its expression starts. A predicate written across two lines starts
+/// on the first one, so the seam whose span contains the named line is the
+/// one the finding means; a seam that merely starts there is not.
+#[test]
+fn at_prefers_the_seam_whose_span_contains_the_named_line() -> Result<(), String> {
+    let root = std::env::temp_dir().join(format!(
+        "ripr-stub-span-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|error| error.to_string())?
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(root.join("src")).map_err(|error| error.to_string())?;
+    std::fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname = \"span\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )
+    .map_err(|error| error.to_string())?;
+    // `self.limit >= amount` starts on line 7 and continues on line 8, where
+    // the one-line predicate `amount > 0` also lives. `positive` holds a
+    // one-line predicate of its own on line 16.
+    std::fs::write(
+        root.join("src/lib.rs"),
+        "pub struct Limit {\n    limit: u32,\n}\n\nimpl Limit {\n    pub fn allows(&self, amount: u32) -> bool {\n        if self.limit\n            >= amount && amount > 0 {\n            true\n        } else {\n            false\n        }\n    }\n\n    pub fn positive(amount: u32) -> bool {\n        amount > 0\n    }\n}\n",
+    )
+    .map_err(|error| error.to_string())?;
+    let config = RiprConfig::default();
+    let resolved_line = |line: usize, kind: Option<&str>| -> Result<(bool, usize), String> {
+        let resolution = resolve_at_location(&root, &config, "src/lib.rs", line, kind, &mut None)
+            .map_err(|error| format!("{error:?}"))?;
+        if resolution.outcome.is_err() {
+            return Ok((false, 0));
+        }
+        let seams =
+            analysis::scoped_file_seams(&root, &config, Path::new("src/lib.rs"), &mut None)?;
+        let seam = seams
+            .iter()
+            .find(|seam| seam.id().as_str() == resolution.seam_id)
+            .ok_or("resolved seam is in the file")?;
+        Ok((true, seam.display_line()))
+    };
+    // The two-line predicate: line 8 is inside the span of the seam that
+    // starts on line 7, so `--at 8 --kind predicate` routes there.
+    let (resolved, start) = resolved_line(8, Some("predicate"))?;
+    assert!(resolved, "the two-line predicate resolves to a seam");
+    assert_eq!(
+        start, 7,
+        "the seam whose span contains line 8 is the one that starts on line 7"
+    );
+    // The control: a one-line predicate still routes to its own line.
+    let (resolved, start) = resolved_line(16, Some("predicate"))?;
+    assert!(resolved, "the one-line predicate resolves to a seam");
+    assert_eq!(
+        start, 16,
+        "a one-line predicate still routes to its own line"
+    );
+    Ok(())
+}
+
 #[test]
 fn scoped_file_names_only_a_file_under_the_root() -> Result<(), String> {
     let root = std::env::temp_dir().join(format!(
@@ -1368,11 +1436,15 @@ fn inventory_entry_facts_evaluates_only_the_selected_seam() -> Result<(), String
 
     assert_eq!(evaluated, 1);
     assert_eq!(repeat_evaluated, 0);
-    assert_eq!(repeat, facts);
-    let (class, guidance) = facts.ok_or("selected seam must be found")?;
-    assert_eq!(class, target.class);
+    let entry = facts.ok_or("selected seam must be found")?;
+    let repeat_entry = repeat.ok_or("repeat lookup must find the selected seam")?;
+    // The lookup now returns the retained classified entry (#13383).
+    assert_eq!(repeat_entry.seam.id().as_str(), entry.seam.id().as_str());
+    assert_eq!(repeat_entry.class, entry.class);
+    assert_eq!(entry.seam.id().as_str(), target_id);
+    assert_eq!(entry.class, target.class);
     assert_eq!(
-        guidance,
+        super::super::task_first::weak_oracle_guidance(&entry),
         super::super::task_first::weak_oracle_guidance(target)
     );
     Ok(())
@@ -1526,9 +1598,14 @@ fn at_kind_stub_discloses_a_strongly_gripped_inventory_class() -> Result<(), Str
         resolve_test_stub(&root, &config, &selector).map_err(|error| format!("{error:?}"))?;
     let outcome_ok = resolution.outcome.is_ok();
     let grip = resolution.grip_class;
+    let next_repair = resolution.next_repair;
     let _ = std::fs::remove_dir_all(&root);
     assert!(outcome_ok, "stub as scaffold stays ready");
     assert_eq!(grip, Some(SeamGripClass::StronglyGripped));
+    assert!(
+        next_repair.is_none(),
+        "an optional scaffold admits no repair"
+    );
     Ok(())
 }
 
@@ -1690,9 +1767,8 @@ fn at_kind_stub_on_an_open_gap_is_not_strongly_gripped() -> Result<(), String> {
         resolve_test_stub(&root, &config, &selector).map_err(|error| format!("{error:?}"))?;
     let outcome_ok = resolution.outcome.is_ok();
     let grip = resolution.grip_class;
-    // #8727: a file-parse (`--at --kind`) selection carries no classified
-    // entry, so the repair packet's surface cannot be established and no
-    // route is invented.
+    // This fixture has neither a tests/ layout nor a governed inline
+    // module, so classification cannot admit a repair target (#8727).
     let next_repair = resolution.next_repair.is_none();
     let _ = std::fs::remove_dir_all(&root);
     assert!(outcome_ok, "an open gap still yields a stub: {grip:?}");
@@ -2091,5 +2167,52 @@ fn next_repair_start_preserves_a_literal_backslash_unix_root() -> Result<(), Str
             next.start_command
         );
     }
+    Ok(())
+}
+
+/// #17235: a root package needs `-p` only when its own workspace's
+/// `default-members` leaves it out.
+#[test]
+fn package_outside_default_members_names_only_an_excluded_root_package() -> Result<(), String> {
+    let base = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let root = base.path();
+    let package = "[package]\nname = \"pricing\"\nversion = \"0.1.0\"\n";
+    for (case, workspace, expected) in [
+        (
+            "excluded",
+            "[workspace]\ndefault-members = [\"tools\"]\n",
+            Some("pricing"),
+        ),
+        (
+            "dot",
+            "[workspace]\ndefault-members = [\"tools\", \".\"]\n",
+            None,
+        ),
+        (
+            "dot-slash",
+            "[workspace]\ndefault-members = [\"./\"]\n",
+            None,
+        ),
+        ("no-defaults", "[workspace]\nmembers = [\"tools\"]\n", None),
+        ("no-workspace", "", None),
+    ] {
+        std::fs::write(root.join("Cargo.toml"), format!("{package}\n{workspace}"))
+            .map_err(|error| error.to_string())?;
+        assert_eq!(
+            package_outside_default_members(root, Path::new("Cargo.toml")).as_deref(),
+            expected,
+            "{case}"
+        );
+    }
+    // A virtual manifest has no package to name.
+    std::fs::write(
+        root.join("Cargo.toml"),
+        "[workspace]\ndefault-members = [\"tools\"]\n",
+    )
+    .map_err(|error| error.to_string())?;
+    assert_eq!(
+        package_outside_default_members(root, Path::new("Cargo.toml")),
+        None
+    );
     Ok(())
 }

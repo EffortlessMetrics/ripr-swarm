@@ -840,7 +840,6 @@ fn validate_gap_decision_ledger(
     let mut receipt_command_specs = Vec::new();
     let mut language = None;
     let mut language_status = None;
-    let gap_state;
     let mut has_actionable_record = false;
     let mut no_action_records = 0usize;
     for record in records {
@@ -889,18 +888,18 @@ fn validate_gap_decision_ledger(
         verify_command_specs.extend(record_verify_specs);
         receipt_command_specs.extend(record_receipt_specs);
     }
-    if has_actionable_record {
-        gap_state = Some("actionable".to_string());
+    let gap_state = if has_actionable_record {
+        Some("actionable".to_string())
     } else if !records.is_empty() && no_action_records == records.len() {
-        gap_state = Some("no_actionable_seam".to_string());
+        Some("no_actionable_seam".to_string())
     } else {
-        gap_state = records.iter().find_map(|record| {
+        records.iter().find_map(|record| {
             record
                 .get("gap_state")
                 .and_then(Value::as_str)
                 .map(ToOwned::to_owned)
-        });
-    }
+        })
+    };
     Ok(PendingGapArtifact::GapDecisionLedger {
         common: ValidatedGapArtifactCommon {
             root: report_root.map(ToOwned::to_owned),
@@ -2480,6 +2479,10 @@ fn test_runner_arguments<'a>(words: &'a [&'a str]) -> Option<&'a [&'a str]> {
         ["pytest", arguments @ ..] | ["python", "-m", "unittest" | "pytest", arguments @ ..] => {
             Some(arguments)
         }
+        // Django's own runner for a Django unittest route (#18098): the
+        // project's `manage.py`, relative to the command's directory, takes
+        // the same dotted unittest labels.
+        ["python", "manage.py", "test", arguments @ ..] => Some(arguments),
         // The project venv interpreter the Python producer selected
         // statically at the root (#13801); root-relative by construction.
         [
@@ -2499,9 +2502,11 @@ fn test_runner_arguments<'a>(words: &'a [&'a str]) -> Option<&'a [&'a str]> {
         | ["pnpm", "exec", binary @ ..]
         | ["bun", "run", binary @ ..]
         | ["yarn", binary @ ..] => match binary {
-            ["jest" | "ava" | "mocha", arguments @ ..] | ["vitest", "run", arguments @ ..] => {
-                Some(arguments)
-            }
+            // The one option a producer emits: a single-file Jest run turns
+            // coverage off so a global threshold cannot fail it (#17346).
+            ["jest", "--coverage=false", arguments @ ..]
+            | ["jest" | "ava" | "mocha", arguments @ ..]
+            | ["vitest", "run", arguments @ ..] => Some(arguments),
             _ => None,
         },
         _ => None,
@@ -2513,7 +2518,7 @@ fn looks_like_command_payload(value: &str) -> bool {
     trimmed.starts_with("cargo ")
         || trimmed.starts_with("ripr ")
         || trimmed.starts_with("pytest ")
-        || trimmed.starts_with("python -m unittest ")
+        || crate::domain::is_python_unittest_style_verify_command(trimmed)
         || crate::domain::is_pytest_verify_command(trimmed)
 }
 

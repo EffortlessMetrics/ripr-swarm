@@ -27,6 +27,11 @@ fn unknown_command_error(command: &str) -> String {
     unknown_command_message(command)
 }
 
+fn version_message() -> Result<String, String> {
+    let version = crate::policy::workspace_package_version(include_str!("../../Cargo.toml"))?;
+    Ok(format!("xtask {version}"))
+}
+
 fn no_arg_command(
     args: &[String],
     command: &str,
@@ -44,7 +49,7 @@ pub(crate) fn execute(command: XtaskCommand) -> Result<(), String> {
         XtaskCommand::Shape => workspace_gate::from_root(super::shape),
         XtaskCommand::FixPr => super::fix_pr(),
         XtaskCommand::InstallHooks(args) => super::install_hooks(&args),
-        XtaskCommand::Commands => super::commands_report(),
+        XtaskCommand::Commands(args) => no_arg_command(&args, "commands", super::commands_report),
         XtaskCommand::PrSummary => super::reports::pr_summary(),
         XtaskCommand::Proof(args) => super::reports::proof(&args),
         XtaskCommand::PrReady(args) => super::pr_ready(&args),
@@ -58,6 +63,7 @@ pub(crate) fn execute(command: XtaskCommand) -> Result<(), String> {
         XtaskCommand::PerlMigrationRefresh(args) => super::reports::perl_migration_refresh(&args),
         XtaskCommand::FirstRun(args) => super::first_run::run(&args),
         XtaskCommand::PublicProof(args) => super::public_proof::run(&args),
+        XtaskCommand::CheckParallelBuildDir(args) => super::parallel_build_dir::run(&args),
         XtaskCommand::ModuleHealth(args) => super::reports::module_health(&args),
         XtaskCommand::WindowsAdvisorySummary(args) => super::windows_advisory::run(&args),
         XtaskCommand::WindowsAdvisoryRun(args) => super::windows_advisory_run::run(&args),
@@ -210,9 +216,6 @@ pub(crate) fn execute(command: XtaskCommand) -> Result<(), String> {
         }
         XtaskCommand::ReleaseCratesIoTransactionPlan(args) => {
             super::release_crates_io_transaction::plan_command(&args)
-        }
-        XtaskCommand::ReleaseUploadAssets(args) => {
-            super::reports::release_server::release_upload_assets(&args)
         }
         XtaskCommand::TargetedTestOutcome(args) => super::reports::targeted_test_outcome(&args),
         XtaskCommand::NativeLibtest(args) => super::native_libtest::run(&args),
@@ -377,6 +380,11 @@ pub(crate) fn execute(command: XtaskCommand) -> Result<(), String> {
             "publish-precheck",
             super::publish_rehearsal::precheck,
         ),
+        XtaskCommand::PublishStageVerify(args) => no_arg_command(
+            &args,
+            "publish-stage-verify",
+            super::publish_rehearsal::verify_retained_stage,
+        ),
         XtaskCommand::IssueIntake(args) => super::reports::issue_intake(&args),
         XtaskCommand::WorkPortfolio(args) => super::work_portfolio::work_portfolio_command(&args),
         XtaskCommand::WorkCandidates(args) => super::work_portfolio::work_candidates_command(&args),
@@ -412,6 +420,10 @@ pub(crate) fn execute(command: XtaskCommand) -> Result<(), String> {
             super::work_adapter_identity::work_adapter_check_command(&args)
         }
         XtaskCommand::Help(args) => print_help_route(&args),
+        XtaskCommand::Version => {
+            println!("{}", version_message()?);
+            Ok(())
+        }
         XtaskCommand::Unknown(command) if matches!(command.as_str(), "--help" | "-h") => {
             front_door::print()
         }
@@ -430,9 +442,9 @@ mod tests {
 
     #[test]
     fn publish_dry_run_parse_keeps_trailing_args_for_dispatch() -> Result<(), String> {
-        let command = XtaskCommand::parse(args(&["publish-dry-run", "--help"]));
+        let command = XtaskCommand::parse(args(&["publish-dry-run", "--unexpected"]));
         match command {
-            XtaskCommand::PublishDryRun(rest) => assert_eq!(rest, args(&["--help"])),
+            XtaskCommand::PublishDryRun(rest) => assert_eq!(rest, args(&["--unexpected"])),
             other => return Err(format!("expected publish-dry-run command, got {other:?}")),
         }
         Ok(())
@@ -477,6 +489,49 @@ mod tests {
             Ok(())
         })?;
         assert!(invoked);
+        Ok(())
+    }
+
+    #[test]
+    fn version_message_uses_workspace_product_version() -> Result<(), String> {
+        let message = super::version_message()?;
+        let Some(version) = message.strip_prefix("xtask ") else {
+            return Err(format!("version message missing xtask prefix: {message}"));
+        };
+        assert!(version.contains('.'));
+        assert_ne!(version, "0.1.0");
+        Ok(())
+    }
+
+    #[test]
+    fn no_argument_commands_reject_trailing_input_before_dispatch() -> Result<(), String> {
+        for (command, result) in [
+            (
+                "commands",
+                execute(XtaskCommand::Commands(vec!["unexpected".to_string()])),
+            ),
+            (
+                "publish-dry-run",
+                execute(XtaskCommand::PublishDryRun(vec!["unexpected".to_string()])),
+            ),
+            (
+                "publish-precheck",
+                execute(XtaskCommand::PublishPrecheck(vec![
+                    "unexpected".to_string(),
+                ])),
+            ),
+            (
+                "publish-stage-verify",
+                execute(XtaskCommand::PublishStageVerify(vec![
+                    "unexpected".to_string(),
+                ])),
+            ),
+        ] {
+            let Err(error) = result else {
+                return Err(format!("{command} unexpectedly accepted trailing input"));
+            };
+            assert_eq!(error, format!("usage: cargo xtask {command}"));
+        }
         Ok(())
     }
 

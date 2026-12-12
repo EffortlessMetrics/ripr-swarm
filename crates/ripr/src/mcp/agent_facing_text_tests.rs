@@ -24,20 +24,40 @@ pub(super) fn assert_agent_text_has_no_internal_issue_or_adr_references(
                 ));
             }
         }
-        if text[index..].starts_with("ADR ") {
-            let rest = &text[index + 4..];
-            if rest
-                .chars()
-                .next()
-                .is_some_and(|character| character.is_ascii_digit())
-            {
-                return Err(format!(
-                    "agent-facing text leaked an ADR reference near: {}",
-                    &text[index..index.saturating_add(12).min(text.len())]
-                ));
-            }
+        // Match on bytes: `index` walks bytes, so slicing `text[index..]`
+        // panics when it lands inside a multibyte character such as an em
+        // dash. `ADR ` and the digit are ASCII, so a byte match is exact.
+        if bytes[index..].starts_with(b"ADR ")
+            && bytes.get(index + 4).is_some_and(u8::is_ascii_digit)
+        {
+            let end = index.saturating_add(12).min(bytes.len());
+            return Err(format!(
+                "agent-facing text leaked an ADR reference near: {}",
+                String::from_utf8_lossy(&bytes[index..end])
+            ));
         }
         index += 1;
+    }
+    Ok(())
+}
+
+#[test]
+fn reference_scan_walks_multibyte_text_and_still_finds_adr_and_issue_references()
+-> Result<(), String> {
+    // Positive controls: non-ASCII prose (em dash, accented letter, emoji)
+    // before, between and after ASCII words passes the scan.
+    assert_agent_text_has_no_internal_issue_or_adr_references(
+        "fetch one \u{2014} not both; caf\u{e9} \u{1f980} ADRs and ADR notes stay",
+    )?;
+    // Negative controls: a real reference after multibyte text is still caught.
+    for leaked in [
+        "read one \u{2014} see ADR 0022 \u{2014} for why",
+        "\u{2014}ADR 7",
+        "fixed \u{2014} #12345 \u{2014} later",
+    ] {
+        if assert_agent_text_has_no_internal_issue_or_adr_references(leaked).is_ok() {
+            return Err(format!("scan missed the reference in {leaked:?}"));
+        }
     }
     Ok(())
 }

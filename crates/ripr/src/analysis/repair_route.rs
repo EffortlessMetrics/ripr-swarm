@@ -268,6 +268,23 @@ pub(crate) enum RepairPacketIneligibility {
     NamedStaticLimitation,
 }
 
+impl RepairPacketIneligibility {
+    /// The stable machine token for this gate, for structured output that
+    /// states why a seam has no automatic repair start (#11977). Human
+    /// surfaces word the same gate in sentences of their own.
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::ClassNotHeadlineEligible => "class_not_headline_eligible",
+            Self::CrossLanguageOracleVisibilityUnresolved => {
+                "cross_language_oracle_visibility_unresolved"
+            }
+            Self::CrossLanguageTestTargetUnresolved => "cross_language_test_target_unresolved",
+            Self::RouteNotReady => "route_not_ready",
+            Self::NamedStaticLimitation => "named_static_limitation",
+        }
+    }
+}
+
 /// Producer-owned repair-packet eligibility: the single authority for the
 /// safe-for-repair-packet flip. Computed once from analyzer facts so no
 /// output surface hand-conjoins readiness, class, and cross-language
@@ -482,6 +499,16 @@ pub(crate) fn boundary_observed_weak_oracle_test(
                 && test.oracle_strength == OracleStrength::Weak
         })
         .map(Arc::as_ref)
+}
+
+/// Whether the weak discriminate stage is the owner-value-masked reading
+/// (#15071): the assertion does not compare the owner call's own value.
+pub(crate) fn owner_value_masked_weak_oracle(entry: &ClassifiedSeam) -> bool {
+    entry
+        .evidence
+        .discriminate
+        .summary
+        .contains(super::test_grip_evidence::OWNER_VALUE_MASKED_SEAM_NOTE)
 }
 
 fn value_route_readiness(seam: &RepoSeam, evidence: &TestGripEvidence) -> RepairRouteReadiness {

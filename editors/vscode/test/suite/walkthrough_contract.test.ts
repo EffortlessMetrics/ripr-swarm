@@ -25,7 +25,14 @@ const EXPECTED_FLOW: Array<{ id: string; media: string; completionEvents: string
   {
     id: 'ripr.openRustFile',
     media: 'walkthrough/open-file.md',
-    completionEvents: ['onContext:resourceLangId == rust']
+    completionEvents: [
+      'onContext:resourceLangId == rust',
+      'onContext:resourceLangId == python',
+      'onContext:resourceLangId == typescript',
+      'onContext:resourceLangId == typescriptreact',
+      'onContext:resourceLangId == javascript',
+      'onContext:resourceLangId == javascriptreact'
+    ]
   },
   {
     id: 'ripr.checkSetup',
@@ -97,15 +104,33 @@ suite('Walkthrough Contribution Contract', () => {
     assert.deepStrictEqual(actual, EXPECTED_FLOW);
   });
 
-  test('the open-file step names ripr.toml [languages] enablement and scopes completion to Rust', () => {
+  test('the open-file step names ripr.toml [languages] enablement and covers all activated languages', () => {
+    const parsed = JSON.parse(fs.readFileSync(packageJsonPath, 'utf8'));
+    const activatedLanguages = (parsed.activationEvents as string[])
+      .filter((event) => event.startsWith('onLanguage:'))
+      .map((event) => event.slice('onLanguage:'.length))
+      .sort();
+    const openFileStep = manifest().steps.find((step) => step.id === 'ripr.openRustFile');
+    assert.ok(openFileStep, 'expected ripr.openRustFile walkthrough step');
+    const stepLanguages = (openFileStep.completionEvents ?? [])
+      .map((event) => /^onContext:resourceLangId == ([a-z]+)$/.exec(event)?.[1])
+      .filter((lang): lang is string => Boolean(lang))
+      .sort();
+    assert.deepStrictEqual(
+      stepLanguages,
+      activatedLanguages,
+      'open-file walkthrough completionEvents must cover every activated language'
+    );
     const media = fs.readFileSync(path.join(extensionRoot, 'walkthrough', 'open-file.md'), 'utf8');
     assert.ok(media.includes('ripr.toml'), 'open-file walkthrough must name ripr.toml as the enablement surface');
     assert.ok(media.includes('[languages]'), 'open-file walkthrough must name the [languages] table');
     assert.ok(/enabled\s*=\s*\[/.test(media), 'open-file walkthrough must show the enabled = [...] shape');
     assert.ok(media.includes('Restart Server'), 'open-file walkthrough must name the reload behavior');
     assert.ok(
-      media.includes('This step completes when the active editor shows a Rust file'),
-      'open-file walkthrough must scope completion honestly to Rust files'
+      media.replace(/\s+/g, ' ').includes(
+        'This step completes when the active editor shows a Rust, Python, TypeScript, or JavaScript file'
+      ),
+      'open-file walkthrough must cover all supported languages in its completion copy'
     );
     const readme = fs.readFileSync(path.join(extensionRoot, 'README.md'), 'utf8');
     assert.ok(readme.includes('ripr.toml'), 'README onboarding must name ripr.toml as the enablement surface');

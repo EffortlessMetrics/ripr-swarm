@@ -3,10 +3,7 @@ use super::*;
 fn temp_dir(name: &str) -> Result<PathBuf, String> {
     let root = std::env::temp_dir().join(format!(
         "role-cycle-{name}-{}",
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or_default()
+        crate::testing::unique_temp_suffix()
     ));
     std::fs::create_dir_all(root.join("src"))
         .map_err(|error| format!("create {}: {error}", root.display()))?;

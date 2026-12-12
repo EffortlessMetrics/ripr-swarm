@@ -1,0 +1,821 @@
+//! A one-line edit whose only change is a numeric literal inside an
+//! arithmetic expression over the owner's parameters (#16973).
+//!
+//! `return round(days / 30.5)` to `return round(days / 30.4)` gives a
+//! different result only for a `days` the two divisors round differently:
+//! `137` is one, `31` and `61` are not. A strong exact-value assertion whose
+//! every call passes a value both versions map to the same result passes
+//! before and after the edit, so reach plus a strong oracle does not
+//! discriminate it.
+//!
+//! The rule reads one line shape: `return <expr>` or `<name> = <expr>`,
+//! where the old and new lines lex to the same tokens except one or more
+//! `int` or `float` literals, and `<expr>` uses only literals, owner
+//! parameters the body never rebinds, arithmetic, comparisons, conditional
+//! expressions and the unshadowed builtin `round` with one argument. Each
+//! strong related call (`boundary.rs`) must bind every parameter the
+//! expression names to a literal; both versions are evaluated with the
+//! module-value evaluator (`module_value.rs`), and every call must give the
+//! same value of the same type, a float bit for bit. Anything the evaluator
+//! does not model, a raise included, leaves the verdict to the other rules.
+//!
+//! An assignment is read as well as a `return`: the parameters are stable,
+//! so the assigned name holds the same value under both versions wherever
+//! the line runs, and everything after it computes the same.
+//!
+//! When every name the expression reads is instead bound to a constant by
+//! the straight-line statements before it (`x = 0`), the line computes one
+//! value on every call; an edit both versions evaluate alike there changes
+//! no behavior and emits no probe (`changed_expression_is_equivalent`,
+//! #17255).
+
+use super::arm_activation::builtin_names_intact;
+use super::assertion_selection::PythonAssertionFocus;
+use super::boundary::strong_owner_call_values;
+use super::call_variant::{PythonCallVariantEvidence, spellings};
+use super::module_value::names_stdlib_module;
+use super::module_value::{Scope, Value, evaluate};
+use super::related_tests::{
+    PythonRelatedCandidate, PythonRelationKind, helper_owner_call_candidates,
+    import_source_module_matches_owner, owner_module_callees,
+};
+use super::{PythonOwner, PythonTest};
+use crate::domain::OwnerKind;
+use rustpython_parser::ast::{self, Expr, Mod, Stmt};
+use rustpython_parser::{Mode, Tok, lexer::lex, parse};
+
+/// The largest non-negative integer the discriminator search tries.
+const EXAMPLE_SEARCH_LIMIT: i128 = 10_000;
+
+/// Evidence that every strong related call binds the changed expression's
+/// parameters to values both versions evaluate alike, or None.
+pub(super) fn python_constant_arithmetic_evidence(
+    old_line: &str,
+    new_line: &str,
+    line: usize,
+    owner: &PythonOwner,
+    owner_source: Option<&str>,
+    related_candidates: &[PythonRelatedCandidate<'_>],
+    focus: &PythonAssertionFocus,
+) -> Option<PythonCallVariantEvidence> {
+    if !matches!(
+        owner.owner_kind,
+        Some(OwnerKind::Function | OwnerKind::Method | OwnerKind::ClassMethod)
+    ) || owner.term_facts.calls_own_name()
+    {
+        // A recursive call can pass the expression a value no test call
+        // spells.
+        return None;
+    }
+    let (old_expr, new_expr, old_text, new_text) = changed_expression(old_line, new_line)?;
+    let mut params = Vec::new();
+    if !readable(&old_expr, &mut params) || !readable(&new_expr, &mut params) {
+        return None;
+    }
+    params.sort();
+    params.dedup();
+    if params.is_empty() {
+        // A literal-only expression differs on every input.
+        return None;
+    }
+    for param in &params {
+        if !owner
+            .parameters
+            .iter()
+            .any(|parameter| &parameter.name == param)
+            || !owner.term_facts.is_stable_parameter(param)
+        {
+            return None;
+        }
+    }
+    if calls_round(&old_expr) || calls_round(&new_expr) {
+        // A bare `round` is the builtin only when nothing in the owner's
+        // file rebinds the name.
+        if !owner_source.is_some_and(|source| builtin_names_intact(owner, source, &["round"])) {
+            return None;
+        }
+    }
+    let rows = strong_owner_call_values(owner, related_candidates, focus)?;
+    if rows.is_empty() {
+        return None;
+    }
+    for row in &rows {
+        let bindings: Vec<(String, Value)> = params
+            .iter()
+            .map(|param| Some((param.clone(), literal(row.values.get(param)?)?)))
+            .collect::<Option<_>>()?;
+        if !same_value(&run(&old_expr, &bindings)?, &run(&new_expr, &bindings)?) {
+            return None;
+        }
+    }
+    // A named input is a repair target only when every call runs the line:
+    // under `if x == 0:` the expressions differ at `1`, but `scale(1)` never
+    // reaches them (#16973 review).
+    let example = match params.as_slice() {
+        [param] if owner_source.is_some_and(|source| runs_on_every_call(source, owner, line)) => {
+            first_difference(&old_expr, &new_expr, param)
+        }
+        _ => None,
+    };
+    let names = params
+        .iter()
+        .map(|param| format!("`{param}`"))
+        .collect::<Vec<_>>()
+        .join(" and ");
+    Some(PythonCallVariantEvidence {
+        discriminator: format!(
+            "{names} with a value that `{old_text}` and `{new_text}` evaluate differently{}",
+            match example {
+                Some(example) => format!(", such as `{example}`"),
+                None => String::new(),
+            }
+        ),
+        old_call: old_text,
+        new_call: new_text,
+    })
+}
+
+/// Whether `line` starts a statement of the owner's own body that every
+/// call reaches; see [`straight_prefix`].
+fn runs_on_every_call(source: &str, owner: &PythonOwner, line: usize) -> bool {
+    straight_prefix(source, owner, line).is_some()
+}
+
+/// The constants bound to plain names before `line`, in order, when `line`
+/// starts a statement of the owner's own body that every call reaches: each
+/// statement before it is `pass`, a bare constant (a docstring) or a
+/// constant bound to plain names, so no earlier branch, loop, `return`,
+/// `raise` or raising expression (`1 / (x - 1)`, a call, an attribute store)
+/// can leave first, and the line is not nested in a block. None otherwise.
+fn straight_prefix(source: &str, owner: &PythonOwner, line: usize) -> Option<Vec<(String, Expr)>> {
+    let Ok(Mod::Module(module)) = parse(source, Mode::Module, "<owner>") else {
+        return None;
+    };
+    let line_of = |statement: &Stmt| {
+        let at = usize::from(ast::Ranged::range(statement).start());
+        source.get(..at).map(|head| head.matches('\n').count() + 1)
+    };
+    let owner_def = |statement: &Stmt| match statement {
+        Stmt::FunctionDef(function) if function.name.as_str() == owner.name => {
+            Some(function.body.clone())
+        }
+        Stmt::AsyncFunctionDef(function) if function.name.as_str() == owner.name => {
+            Some(function.body.clone())
+        }
+        _ => None,
+    };
+    let bodies: Vec<Vec<Stmt>> = module
+        .body
+        .iter()
+        .flat_map(|statement| match statement {
+            Stmt::ClassDef(class) => class.body.iter().filter_map(owner_def).collect(),
+            _ => owner_def(statement).into_iter().collect::<Vec<_>>(),
+        })
+        .collect();
+    let constant = |value: &Expr| matches!(value, Expr::Constant(_));
+    let plain_name = |target: &Expr| match target {
+        Expr::Name(name) => Some(name.id.to_string()),
+        _ => None,
+    };
+    bodies.iter().find_map(|body| {
+        let mut bound = Vec::new();
+        for statement in body {
+            if line_of(statement) == Some(line) {
+                return Some(bound);
+            }
+            match statement {
+                Stmt::Assign(assign) if constant(&assign.value) => {
+                    for target in &assign.targets {
+                        bound.push((plain_name(target)?, (*assign.value).clone()));
+                    }
+                }
+                Stmt::AnnAssign(assign) => {
+                    let name = plain_name(&assign.target)?;
+                    match assign.value.as_deref() {
+                        // `a: int` binds nothing.
+                        None => {}
+                        Some(value) if constant(value) => bound.push((name, value.clone())),
+                        Some(_) => return None,
+                    }
+                }
+                Stmt::Pass(_) => {}
+                Stmt::Expr(expr) if constant(&expr.value) => {}
+                _ => return None,
+            }
+        }
+        None
+    })
+}
+
+/// Whether a changed numeric literal cannot change what the line computes on
+/// any call (#17255): every name the expression reads is bound to a constant
+/// by the straight-line statements before it (`x = 0` before
+/// `return x * 2` changed to `return x * 3`), and both versions evaluate to
+/// the same value of the same type, a float bit for bit. Such an edit has no
+/// behavior delta, so no test could notice it and no input can be named.
+/// The values come from the new file; a diff that also changes one of those
+/// bindings carries that change on the binding's own line.
+pub(super) fn changed_expression_is_equivalent(
+    old_line: &str,
+    new_line: &str,
+    line: usize,
+    owner: &PythonOwner,
+    owner_source: Option<&str>,
+) -> bool {
+    let Some(source) = owner_source else {
+        return false;
+    };
+    if !matches!(
+        owner.owner_kind,
+        Some(OwnerKind::Function | OwnerKind::Method | OwnerKind::ClassMethod)
+    ) {
+        return false;
+    }
+    let Some((old_expr, new_expr, _, _)) = changed_expression(old_line, new_line) else {
+        return false;
+    };
+    let mut names = Vec::new();
+    if !readable(&old_expr, &mut names) || !readable(&new_expr, &mut names) || names.is_empty() {
+        return false;
+    }
+    names.sort();
+    names.dedup();
+    if (calls_round(&old_expr) || calls_round(&new_expr))
+        && !builtin_names_intact(owner, source, &["round"])
+    {
+        return false;
+    }
+    let Some(prefix) = straight_prefix(source, owner, line) else {
+        return false;
+    };
+    let Some(bindings) = names
+        .iter()
+        .map(|name| {
+            let (_, value) = prefix.iter().rev().find(|(bound, _)| bound == name)?;
+            Some((name.clone(), run(value, &[])?))
+        })
+        .collect::<Option<Vec<_>>>()
+    else {
+        return false;
+    };
+    match (run(&old_expr, &bindings), run(&new_expr, &bindings)) {
+        (Some(old), Some(new)) => same_value(&old, &new),
+        _ => false,
+    }
+}
+
+/// Builtins a test body may call without the call reaching the owner.
+const INERT_BUILTINS: [&str; 20] = [
+    "abs",
+    "all",
+    "any",
+    "bool",
+    "dict",
+    "float",
+    "frozenset",
+    "int",
+    "isinstance",
+    "len",
+    "list",
+    "max",
+    "min",
+    "print",
+    "range",
+    "repr",
+    "round",
+    "set",
+    "str",
+    "tuple",
+];
+
+/// The run's owners and tests, for the caller scan.
+pub(super) type RunOwnersAndTests<'a> = (&'a [PythonOwner], &'a [PythonTest]);
+
+/// Whether every way a test can reach the owner is a direct call the row
+/// reader enumerates (#16973 review). The rows (`boundary.rs`) read only
+/// direct owner calls; a test that also reaches the owner through a helper
+/// (`twice(137)` with `def twice(d): return 2 * months(d)`), passes it as a
+/// value (`map(months, [137])`, `partial(months, ...)`), or calls any other
+/// function or method may pass it a separating input no row shows. Such a
+/// test keeps the other rules' verdict, so the gate never names a missing
+/// input a test already supplies.
+///
+/// - Every related test, and every other test in a related test's file,
+///   holds only direct calls of the owner (`months(...)`, or
+///   `obj.<owner>(...)` for a method), calls of a few builtins that take no
+///   callable here, `self.assert*(...)` and `pytest.*(...)`; no `lambda`, no
+///   user fixture or value helper, no other mention of the owner's name, and
+///   no relation the reader reaches through another callable.
+/// - The owner's own module names neither the owner nor any other function
+///   of the run outside a function body, so no import-time call computes a
+///   value a test imports.
+/// - Those files import only the owner's module, under the imported names
+///   or a spelling of the owner the row reader resolves (`import src.lib`,
+///   `from src.lib import months as m`), the standard library and pytest,
+///   with no sibling test-support module,
+///   and run no code outside the test function that could reach the owner
+///   (`implicit_reach`: a setup hook, an autouse fixture, a module-level
+///   call, a fixture-declaring `conftest.py`).
+/// - The code of those files outside their test functions (module scope,
+///   class bodies, `setUp`, helpers) names neither the owner nor any other
+///   function of the run (`outside_test_names`).
+/// - No test anywhere in the run calls a source caller of the owner, same
+///   module or one cross-module hop (`helper_owner_call_candidates`).
+///
+/// Not seen: a test in another file that reaches the owner only through a
+/// helper defined in a test-support module beyond those hops.
+pub(super) fn owner_paths_enumerated(
+    owner: &PythonOwner,
+    owner_source: Option<&str>,
+    related_candidates: &[PythonRelatedCandidate<'_>],
+    (owners, all_tests): RunOwnersAndTests<'_>,
+) -> bool {
+    // The owner's own module runs code at import: `BIG = months(137)` below
+    // `months` computes a value a test may import and assert, an input no
+    // row reads (#16973 review). A module that names the owner or another
+    // function of the run outside its function bodies keeps the verdict.
+    let run_names = |name: &String| name == &owner.name || owners.iter().any(|o| &o.name == name);
+    let Some(module_names) = owner_source.and_then(|source| {
+        let Ok(Mod::Module(module)) = parse(source, Mode::Module, "<owner>") else {
+            return None;
+        };
+        names_outside(source, &module.body, |_| true)
+    }) else {
+        return false;
+    };
+    if module_names.iter().any(run_names) {
+        return false;
+    }
+    // Code outside the test functions runs too: a module-level
+    // `EXPECTED = months(137)`, a `setUp` storing `self.big = months(137)`,
+    // a class attribute or a helper. A file whose code there names the owner
+    // or any of the run's functions keeps the other rules' verdict.
+    let outside_clear = |test: &PythonTest| {
+        test.constant_rebinding
+            .outside_test_names
+            .as_deref()
+            .is_some_and(|names| {
+                !names.iter().any(|name| {
+                    name == &owner.name || owners.iter().any(|other| &other.name == name)
+                })
+            })
+    };
+    // Fail closed on imports (#16973 review): a test file whose names come
+    // from anywhere but the owner's module under their own names, the
+    // standard library or pytest may compute a separating input there (a
+    // `tests/helpers.py` constant, a `conftest.py` value, an alias the scan
+    // cannot follow). Code that may run outside the test function (a setup
+    // hook, an autouse fixture, a module-level call, a `conftest.py` that
+    // declares a fixture or hook) refuses too.
+    //
+    // The owner's own spellings are the ones the row reader resolves
+    // (`owner_module_callees`): `from src.lib import months as m` gives `m`,
+    // `import src.lib` gives `src.lib.months`. Those imports are accepted,
+    // and the body scan holds every bare alias to the owner's own rule.
+    let imports_closed = |test: &PythonTest, callees: &[String]| {
+        test.bare_sibling_modules.is_empty()
+            && !test.constant_rebinding.implicit_reach
+            && test.imports.iter().all(|import| {
+                let from_import = !import.source_module.is_empty();
+                let module = if from_import {
+                    import.source_module.as_str()
+                } else {
+                    import.imported.as_str()
+                };
+                let trusted_module = names_stdlib_module(module)
+                    || module == "pytest"
+                    || module.starts_with("pytest.");
+                let owner_module =
+                    from_import && import_source_module_matches_owner(import, owner, &test.file);
+                let spells_owner = if from_import {
+                    owner_module && import.imported == owner.name && callees.contains(&import.alias)
+                } else {
+                    callees.iter().any(|callee| {
+                        callee
+                            .rsplit_once('.')
+                            .is_some_and(|(receiver, _)| receiver == import.alias)
+                    })
+                };
+                spells_owner
+                    || (import.alias == import.imported && (trusted_module || owner_module))
+            })
+    };
+    // A method owner's rows read `obj.<owner>(...)` on any receiver; a
+    // function's rows read only the spellings `owner_module_callees` gives.
+    let method = matches!(
+        owner.owner_kind,
+        Some(OwnerKind::Method | OwnerKind::ClassMethod)
+    );
+    let plain = |test: &PythonTest| {
+        let callees = owner_module_callees(test, owner);
+        imports_closed(test, &callees)
+            && test.fixture_defs.is_empty()
+            && test.value_helpers.is_empty()
+            && outside_clear(test)
+            && body_calls_enumerated(&test.body_text, &owner.name, &callees, method)
+    };
+    let related_plain = related_candidates.iter().all(|candidate| {
+        matches!(
+            candidate.relation,
+            PythonRelationKind::SyntacticCall
+                | PythonRelationKind::ImportAliasCall
+                | PythonRelationKind::SameStem
+                | PythonRelationKind::TestNameSimilarity
+                | PythonRelationKind::FixtureName
+        ) && plain(candidate.test)
+    });
+    related_plain
+        && all_tests
+            .iter()
+            .filter(|test| {
+                related_candidates
+                    .iter()
+                    .any(|candidate| candidate.test.file == test.file)
+            })
+            .all(plain)
+        && helper_owner_call_candidates(owner, owners, all_tests).is_empty()
+}
+
+/// Every name a test file spells outside its test functions and import
+/// statements, sorted and unique; None when the file does not lex.
+pub(super) fn names_outside_tests(source: &str, module: &[Stmt]) -> Option<Vec<String>> {
+    names_outside(source, module, |name| name.starts_with("test"))
+}
+
+/// Every name a file spells outside the bodies of the functions
+/// `skipped_def` selects (top level or one class deep) and its import
+/// statements, sorted and unique; an f-string's replacement fields count as
+/// code. A selected function's decorators, defaults and annotations run at
+/// import, so they are read; only its `def` name and body are skipped. None
+/// when the file or an f-string does not lex, or an f-string quotes text
+/// around a replacement field the token scan cannot read.
+fn names_outside(
+    source: &str,
+    module: &[Stmt],
+    skipped_def: impl Fn(&str) -> bool,
+) -> Option<Vec<String>> {
+    let mut skipped: Vec<std::ops::Range<usize>> = Vec::new();
+    let mut defs: Vec<std::ops::Range<usize>> = Vec::new();
+    let span =
+        |range: ast::text_size::TextRange| usize::from(range.start())..usize::from(range.end());
+    let mut function = |statement: &Stmt| {
+        let (name, range, body) = match statement {
+            Stmt::FunctionDef(function) => (&function.name, function.range, &function.body),
+            Stmt::AsyncFunctionDef(function) => (&function.name, function.range, &function.body),
+            _ => return,
+        };
+        if !skipped_def(name.as_str()) {
+            return;
+        }
+        let whole = span(range);
+        let body_start = body.first().map_or(whole.end, |first| {
+            usize::from(ast::Ranged::range(first).start())
+        });
+        skipped.push(body_start..whole.end);
+        defs.push(whole);
+    };
+    for statement in module {
+        match statement {
+            Stmt::Import(_) | Stmt::ImportFrom(_) => {}
+            Stmt::ClassDef(class) => class.body.iter().for_each(&mut function),
+            _ => function(statement),
+        }
+    }
+    for statement in module {
+        if matches!(statement, Stmt::Import(_) | Stmt::ImportFrom(_)) {
+            skipped.push(span(ast::Ranged::range(statement)));
+        }
+    }
+    let mut names = std::collections::BTreeSet::new();
+    let mut after_def = false;
+    for result in lex(source, Mode::Module) {
+        let (tok, range) = result.ok()?;
+        let at = usize::from(range.start());
+        let follows_def = std::mem::replace(&mut after_def, matches!(tok, Tok::Def));
+        if skipped.iter().any(|span| span.contains(&at)) {
+            continue;
+        }
+        match tok {
+            // A selected function's own name binds it; it calls nothing.
+            Tok::Name { .. } if follows_def && defs.iter().any(|def| def.contains(&at)) => {}
+            Tok::Name { name } => {
+                names.insert(name);
+            }
+            // `f"{months(137)}"` calls the owner inside one string token.
+            Tok::String { value, kind, .. } if kind.is_any_fstring() && value.contains('{') => {
+                names.extend(fstring_names(&value)?);
+            }
+            _ => {}
+        }
+    }
+    Some(names.into_iter().collect())
+}
+
+/// The names an f-string's text spells, read by lexing the whole text as
+/// code; None when it does not lex, or when it holds a quote: in
+/// `f'"{months(137)}"'` the quotes would lex the field as one string and
+/// hide the call.
+fn fstring_names(text: &str) -> Option<Vec<String>> {
+    if text.contains(['"', '\'']) {
+        return None;
+    }
+    let code: String = text
+        .chars()
+        .map(|ch| {
+            if matches!(ch, '{' | '}' | ':' | '!') {
+                ' '
+            } else {
+                ch
+            }
+        })
+        .collect();
+    let mut names = Vec::new();
+    for result in lex(&code, Mode::Module) {
+        if let Tok::Name { name } = result.ok()?.0 {
+            names.push(name);
+        }
+    }
+    Some(names)
+}
+
+/// Whether a test's text names the owner, under its own name or a bare
+/// import alias, only in direct calls and calls nothing else that could
+/// reach it; false when the text does not lex or holds an f-string with a
+/// replacement field, whose code the token scan cannot read. For a function
+/// owner an attribute call counts only under a spelling the row reader
+/// enumerates (`callees`): `m = src.lib; m.months(137)` is read by no row.
+fn body_calls_enumerated(body: &str, owner: &str, callees: &[String], method: bool) -> bool {
+    let aliases: Vec<&str> = callees
+        .iter()
+        .map(String::as_str)
+        .filter(|callee| !callee.contains('.') && *callee != owner)
+        .collect();
+    let mut tokens = Vec::new();
+    for result in lex(body, Mode::Module) {
+        let Ok((tok, _)) = result else {
+            return false;
+        };
+        if let Tok::String { value, kind, .. } = &tok
+            && kind.is_any_fstring()
+            && value.contains('{')
+        {
+            return false;
+        }
+        if !matches!(tok, Tok::Newline | Tok::Indent | Tok::Dedent) {
+            tokens.push(tok);
+        }
+    }
+    let name = |index: Option<usize>| -> Option<&str> {
+        match tokens.get(index?) {
+            Some(Tok::Name { name }) => Some(name.as_str()),
+            _ => None,
+        }
+    };
+    let is = |index: Option<usize>, want: &Tok| index.and_then(|i| tokens.get(i)) == Some(want);
+    for (i, tok) in tokens.iter().enumerate() {
+        if matches!(tok, Tok::Lambda) {
+            return false;
+        }
+        let Tok::Name { name: spelled } = tok else {
+            continue;
+        };
+        let before = i.checked_sub(1);
+        let attribute = is(before, &Tok::Dot);
+        let called = is(Some(i + 1), &Tok::Lpar);
+        if is(before, &Tok::Def) || is(before, &Tok::Class) {
+            continue;
+        }
+        if spelled.as_str() == owner || (!attribute && aliases.contains(&spelled.as_str())) {
+            // The owner as a value, an alias or a decorator argument is a
+            // path no row reads.
+            if !called {
+                return false;
+            }
+            if attribute && !method {
+                // The whole dotted receiver chain, `src.lib.months`.
+                let mut parts = vec![spelled.as_str()];
+                let mut at = i;
+                while is(at.checked_sub(1), &Tok::Dot) {
+                    let Some(part) = name(at.checked_sub(2)) else {
+                        return false;
+                    };
+                    parts.push(part);
+                    at -= 2;
+                }
+                parts.reverse();
+                let dotted = parts.join(".");
+                if !callees.iter().any(|callee| callee == &dotted) {
+                    return false;
+                }
+            }
+            continue;
+        }
+        if !called {
+            continue;
+        }
+        let allowed = if attribute {
+            let receiver = name(i.checked_sub(2));
+            let root_is_pytest = receiver == Some("pytest")
+                || (receiver.is_some()
+                    && is(i.checked_sub(3), &Tok::Dot)
+                    && name(i.checked_sub(4)) == Some("pytest"));
+            root_is_pytest
+                || (receiver == Some("self")
+                    && !is(i.checked_sub(3), &Tok::Dot)
+                    && spelled.starts_with("assert"))
+        } else {
+            INERT_BUILTINS.contains(&spelled.as_str())
+        };
+        if !allowed {
+            return false;
+        }
+    }
+    true
+}
+
+/// The old and new expression of a `return <expr>` or `<name> = <expr>`
+/// line pair whose only differing tokens are numeric literals, with their
+/// source spellings.
+fn changed_expression(old_line: &str, new_line: &str) -> Option<(Expr, Expr, String, String)> {
+    // A line that also changes its block changes which code runs around it.
+    let indent = |line: &str| line.len() - line.trim_start().len();
+    if old_line.get(..indent(old_line)) != new_line.get(..indent(new_line)) {
+        return None;
+    }
+    let old_tokens = spellings(old_line)?;
+    let new_tokens = spellings(new_line)?;
+    if old_tokens.len() != new_tokens.len() {
+        return None;
+    }
+    let numeric = |tok: &Tok| matches!(tok, Tok::Int { .. } | Tok::Float { .. });
+    let mut changed = false;
+    for ((old_tok, old_text), (new_tok, new_text)) in old_tokens.iter().zip(&new_tokens) {
+        if old_tok == new_tok && old_text == new_text {
+            continue;
+        }
+        if !numeric(old_tok) || !numeric(new_tok) {
+            return None;
+        }
+        changed = true;
+    }
+    if !changed {
+        return None;
+    }
+    let (old_target, old_expr, old_text) = statement_expression(old_line)?;
+    let (new_target, new_expr, new_text) = statement_expression(new_line)?;
+    (old_target == new_target).then_some((old_expr, new_expr, old_text, new_text))
+}
+
+/// The assigned name (or None for a `return`), the expression and its
+/// spelling of a one-statement line.
+fn statement_expression(line: &str) -> Option<(Option<String>, Expr, String)> {
+    let text = line.trim();
+    let Mod::Module(module) = parse(text, Mode::Module, "<changed line>").ok()? else {
+        return None;
+    };
+    let [statement] = module.body.as_slice() else {
+        return None;
+    };
+    let (target, value) = match statement {
+        Stmt::Return(ret) => (None, ret.value.as_deref()?),
+        Stmt::Assign(assign) => {
+            let [Expr::Name(name)] = assign.targets.as_slice() else {
+                return None;
+            };
+            (Some(name.id.to_string()), assign.value.as_ref())
+        }
+        _ => return None,
+    };
+    let spelled = super::source_utils::text_for_range(text, ast::Ranged::range(value));
+    Some((target, value.clone(), spelled))
+}
+
+/// Whether the evaluator models every node of the expression, collecting the
+/// names it reads. Calls other than one-argument `round` are refused here, so
+/// the evaluator's model, receiver and forwarder paths never apply.
+fn readable(expr: &Expr, names: &mut Vec<String>) -> bool {
+    match expr {
+        Expr::Constant(constant) => matches!(
+            constant.value,
+            ast::Constant::Int(_) | ast::Constant::Float(_) | ast::Constant::Bool(_)
+        ),
+        Expr::Name(name) => {
+            names.push(name.id.to_string());
+            true
+        }
+        Expr::UnaryOp(unary) => {
+            !matches!(unary.op, ast::UnaryOp::Invert) && readable(&unary.operand, names)
+        }
+        Expr::BinOp(binary) => readable(&binary.left, names) && readable(&binary.right, names),
+        Expr::BoolOp(bool_op) => bool_op.values.iter().all(|value| readable(value, names)),
+        Expr::IfExp(conditional) => {
+            readable(&conditional.test, names)
+                && readable(&conditional.body, names)
+                && readable(&conditional.orelse, names)
+        }
+        Expr::Compare(compare) => {
+            readable(&compare.left, names)
+                && compare
+                    .comparators
+                    .iter()
+                    .all(|comparator| readable(comparator, names))
+        }
+        Expr::Call(call) => {
+            matches!(call.func.as_ref(), Expr::Name(name) if name.id.as_str() == "round")
+                && call.keywords.is_empty()
+                && matches!(call.args.as_slice(), [argument] if readable(argument, names))
+        }
+        _ => false,
+    }
+}
+
+fn calls_round(expr: &Expr) -> bool {
+    match expr {
+        Expr::Call(_) => true,
+        Expr::UnaryOp(unary) => calls_round(&unary.operand),
+        Expr::BinOp(binary) => calls_round(&binary.left) || calls_round(&binary.right),
+        Expr::BoolOp(bool_op) => bool_op.values.iter().any(calls_round),
+        Expr::IfExp(conditional) => {
+            calls_round(&conditional.test)
+                || calls_round(&conditional.body)
+                || calls_round(&conditional.orelse)
+        }
+        Expr::Compare(compare) => {
+            calls_round(&compare.left) || compare.comparators.iter().any(calls_round)
+        }
+        _ => false,
+    }
+}
+
+/// The expression's value with the parameters bound; None when the evaluator
+/// cannot decide it.
+fn run(expr: &Expr, bindings: &[(String, Value)]) -> Option<Value> {
+    evaluate(
+        expr,
+        &Scope {
+            constant: "",
+            value: &Value::Int(0),
+            parameters: Some(bindings),
+            constant_spellings: &[],
+            reader_spellings: &[],
+            reader: None,
+            model: None,
+            receiver: None,
+            floats: true,
+            callee: None,
+        },
+    )
+}
+
+/// A call's literal argument as a value: a number, a bool or a string, with
+/// a sign; None for anything else.
+fn literal(text: &str) -> Option<Value> {
+    let Mod::Expression(expression) = parse(text.trim(), Mode::Expression, "<argument>").ok()?
+    else {
+        return None;
+    };
+    let body = expression.body.as_ref();
+    let operand = match body {
+        Expr::UnaryOp(unary) if matches!(unary.op, ast::UnaryOp::USub | ast::UnaryOp::UAdd) => {
+            unary.operand.as_ref()
+        }
+        other => other,
+    };
+    if !matches!(
+        operand,
+        Expr::Constant(ast::ExprConstant {
+            value: ast::Constant::Int(_)
+                | ast::Constant::Float(_)
+                | ast::Constant::Bool(_)
+                | ast::Constant::Str(_),
+            ..
+        })
+    ) {
+        return None;
+    }
+    run(body, &[])
+}
+
+/// Python would print and compare the two results alike: the same type and
+/// value, a float bit for bit (`0.0` and `-0.0` differ under `repr`).
+fn same_value(old: &Value, new: &Value) -> bool {
+    match (old, new) {
+        (Value::Float(old), Value::Float(new)) => old.to_bits() == new.to_bits(),
+        (Value::Int(old), Value::Int(new)) => old == new,
+        (Value::Bool(old), Value::Bool(new)) => old == new,
+        (Value::Str(old), Value::Str(new)) => old == new,
+        _ => false,
+    }
+}
+
+/// The first non-negative integer the two versions evaluate differently,
+/// within a bounded search.
+fn first_difference(old: &Expr, new: &Expr, param: &str) -> Option<i128> {
+    (0..=EXAMPLE_SEARCH_LIMIT).find(|&candidate| {
+        let bindings = [(param.to_string(), Value::Int(candidate))];
+        match (run(old, &bindings), run(new, &bindings)) {
+            (Some(old), Some(new)) => !same_value(&old, &new),
+            _ => false,
+        }
+    })
+}

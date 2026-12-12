@@ -218,17 +218,120 @@ Test discovery:
   statically lacks pytest, and `medium` when its layout cannot be read
   statically (system site-packages included, ambiguous `lib/python3.X`); the
   fact rides as `suggested_verify_venv_pytest: present|missing|unknown`.
+  On Windows, a project `.venv/Scripts/python.exe` or `venv/Scripts/python.exe`
+  caps the suggested PATH pytest command at `medium` because PATH may select
+  a different interpreter from the project venv (#17657).
   With no project venv the command keeps PATH `python` at its existing
   confidence: a static producer cannot know whether system Python has pytest,
   and a runtime probe would make reports and goldens host-dependent, so
   `ripr doctor` checks PATH `python -m pytest` instead when there is no
   project venv; with a venv, doctor reads the same static venv facts
   (RIPR-SPEC-0007). The
-  unittest route is unchanged. JSON (`evidence`, `repair_placement`,
+  unittest route keeps PATH `python`. JSON (`evidence`, `repair_placement`,
   `python_repair_card`), SARIF, GitHub, human, pilot and MCP gap evidence all
   carry this one decision; renderers never read the filesystem, and the
   native pytest route accepts only `python`, `.venv/bin/python` or
   `venv/bin/python` as its program
+- Django's `SimpleTestCase`, `TransactionTestCase`, `LiveServerTestCase` and
+  `StaticLiveServerTestCase` are collected as unittest case bases like
+  `TestCase` (#17441)
+- a `src/`-layout project (packages under `src/`, no `src/__init__.py`)
+  imports its own package only when something puts it on the import path
+  (#15619). When nothing statically does, a pytest route run from that
+  project directory drops from `high` to `medium`, because it fails with
+  `found no collectors` until the project is installed. Established means a
+  pytest `pythonpath` setting naming `src` (`pyproject.toml`, `pytest.ini`,
+  `setup.cfg`, `tox.ini`), a `conftest.py` pytest loads for the test (the
+  project directory and every directory down to the test's) whose code
+  calls `sys.path.insert`, `append` or `extend` with a path that resolves to
+  the project's own `src` (rebuilt from the call's string literals, relative
+  to the project directory, or to the conftest's directory when it starts
+  from `__file__`, then resolved through the file system so a symlink before
+  `..` is followed; `'vendor/src'`, a missing directory or another project's
+  absolute `src` does not count), or the project venv's `site-packages` holding the package, an
+  `__editable__` hook or a `.pth` naming a `src` directory. The cap is
+  skipped only when the test file and those `conftest.py` files are read
+  and none may need `src` on the import path: `python -m pytest` puts the
+  project directory on `sys.path`, so `from src.pkg import ...` resolves
+  `src` as a namespace package and keeps `high`. The files are read with the
+  Python lexer, so strings, comments, continuations and one-line compound
+  statements are handled as Python handles them (#17314). It fails closed: a
+  bare import of a `src` package, an import of a helper module beside the
+  project or test (relative imports included), `importlib.import_module` or
+  `__import__` of such a module or of anything but a complete plain string
+  literal, the name `pytest_plugins` in code, a literal write to the current
+  module's plugin key (#17320), and a test or conftest file
+  that cannot be read or tokenized all keep the cap. An unreadable or
+  untokenizable module keeps the cap even beside path evidence (#17321).
+  The plugin check recognizes a literal `pytest_plugins` key assigned through
+  `globals()` or `sys.modules[__name__].__dict__`, and a literal attribute
+  set by `setattr(sys.modules[__name__], ...)`. A single text literal is
+  compared by its decoded value, including Unicode prefixes and raw-string
+  semantics. The check does not resolve aliases
+  or computed keys. A string mention alone supplies no plugin evidence.
+  `yield from` is not read as an import, and an f-string whose text holds
+  `__import__` or `import_module` counts as a dynamic import. A path edit is
+  rebuilt only from plain literals, a `__file__` base with `dirname`,
+  `parent` or exactly `parents[<integer>]` steps, known path helpers in
+  their own role (a function called, an attribute after `.`, a module before
+  `.`), and module-level names bound to such a path by one top-level
+  `NAME = expr` before the edit
+  (`ROOT = Path(__file__).resolve().parent.parent`). The name check fails
+  closed: every other appearance must be a read in an assignment's right
+  side, a `sys.path` edit's arguments, an `if`/`elif`/`while` condition, an
+  `assert` or `return` expression or an expression statement, with no `=`,
+  `:=`, `for`, `lambda` or `yield` in that span. Any other appearance (an
+  import list, a `case` pattern, an augmented, tuple, annotated, `for` or
+  `with ... as` target, a parameter, `global`, `del`, a keyword argument)
+  leaves the name unread, as does the name's spelling inside any string
+  literal. A local module import between the binding and use of a path name
+  can replace that binding in the conftest module. Such a use does not
+  establish the path, while a completed edit or a later binding can still
+  establish it (#17424). A module that names `globals`, `vars`, `locals`, `setattr`,
+  `delattr`, `getattr`, `exec`, `eval`, `__dict__`, `modules`, `_getframe`,
+  `f_globals`, `f_locals`, `builtins`, `__builtins__`, `__import__` or
+  `import_module`, or star-imports, trusts no name. A list, set, dict or tuple value is not
+  a path. `extend` is read only from a list or tuple literal, each item a
+  separate entry. A `Path` object not wrapped in `str(...)` adds nothing, because the
+  path-based finder ignores non-string entries. Concatenation, formatting,
+  adjacent literals and any other name are not evidence.
+  For a nested project
+  the test path is taken relative to that project. A test file
+  under `src/` is left alone: pytest's default import mode puts its package
+  root on `sys.path`
+- a test module that imports `django` fails with `ImproperlyConfigured`
+  under the printed command unless something names the settings module for
+  the run (#17400). When nothing statically does, the pytest or unittest
+  route drops to `low` and gains
+  `suggested_verify_django_settings: unconfigured`. For `python -m unittest`,
+  established means the test module or a package `__init__.py` between the
+  project directory and the test whose code holds the string literal
+  `"DJANGO_SETTINGS_MODULE"` (an `os.environ` write or `setdefault`) or
+  calls `settings.configure(`. For `python -m pytest` the `conftest.py`
+  files pytest loads for the test count the same way, and so does a
+  pytest section (`[pytest]`, `[tool:pytest]`,
+  `[tool.pytest.ini_options]`) of `pytest.ini`, `pyproject.toml`,
+  `setup.cfg` or `tox.ini` that sets pytest-django's
+  `DJANGO_SETTINGS_MODULE` or passes `--ds`; a tox `setenv` or a comment
+  does not. Files are read with the Python lexer; nothing is imported or
+  run. A settings module exported in the user's shell, a project runner
+  such as `runtests.py`, and a test that reaches Django only through a
+  project helper module are not seen, so the route keeps its command and
+  the cap only lowers confidence
+- a Django project's own runner is `python manage.py test <label>` (#18098).
+  When the route would be `python -m unittest <label>`, the test module
+  imports `django`, and the directory the command runs from (the root, or a
+  nested project's directory) holds a `manage.py` whose code imports
+  `django` and holds the string literal `"DJANGO_SETTINGS_MODULE"`, the
+  command becomes `python manage.py test <label>` with the same
+  shell-quoted label, as do the per-test lines for the same module. The
+  route is `medium`, never `high`, and gains
+  `suggested_verify_django_settings: manage_py`: the settings module's
+  imports and database are not established statically, and a project that
+  tests under another settings module needs `--settings`, which is left to
+  the user. A pytest route (pytest-django) is unchanged. The editor command
+  validator accepts `python manage.py test` with workspace-local labels
+  only; options and other management commands stay refused
 
 The default name prefix is case-sensitive and does not require an underscore:
 `test`, `testCamelCase`, and `test_with_underscore` all qualify. `_test_private`,
@@ -407,7 +510,17 @@ same project also yields (`pkg.py` beside `pkg/__init__.py`) identifies
 neither. Repository scans record the same project-relative names and test-local module shadows as diff checks (they do not run the src-layout ambiguity or rival-definition passes, so a rival root's module is withheld there by the project-root gate alone), except that a capped or discovery-incomplete scan records no project-relative names, and a
 package `__init__.py` of the owner's own project that re-exports the owner is
 also known by its project-relative name (`from pkg import f` for
-`svc/b/pkg/__init__.py`), under the same project-root gate (#13737). Bare file stems and arbitrary path suffixes never count as module
+`svc/b/pkg/__init__.py`), under the same project-root gate (#13737). A dotted
+project-relative name of an installable project (`pyproject.toml`, `setup.py`
+or `setup.cfg`; a `pytest.ini` or `tox.ini` only configures a test run) that no
+other workspace file yields under any import root is the name the project is
+installed under (`liba.mathx` for `libs/a/liba/mathx.py`), so it identifies
+the owner from a test of any project, as a src-layout name does (#17534). A
+bare one-segment name (`core`) keeps the project-root gate. In diff checks, a
+test in a rival project that imports the owner's name from that project's own
+module of a shared name (`from common.util import norm` in `libs/b`, where
+`libs/b/common/util.py` defines `norm`) exercises the rival, so it is not a
+related test of the owner (#17534). Bare file stems and arbitrary path suffixes never count as module
 identity.
 A src-layout short name that a plain module of the same project also produces
 (a repository-root `core.py`, or `<project>/core.py` beside `<project>/src/`)
@@ -513,7 +626,11 @@ A top-level helper function that no test calls itself is related, with the
 weak `helper_owner_call` relation, to a test that calls a same-module caller of
 it (`Version.__init__` reaching `_validate_epoch`), following bare-name calls
 for at most three hops in the helper's file. The relation is uncertain,
-carries no oracle, and never reaches `exposed`; a duplicate helper name, a
+carries no graded oracle, and never reaches `exposed`. In a `weakly_exposed`
+finding the row still shows its test's family-selected assertion and kind,
+with `oracle_strength: unknown` and miss `observation_unconfirmed`, and the
+evidence names the functions between the caller and the helper
+(`slugify calls _truncate through _modern`, #17855); a duplicate helper name, a
 parameter or local rebinding of the name, an attribute call, and comment or
 string text make no edge, nor does a caller wrapped by any decorator
 (including one whose name cannot be read, or a call form such as
@@ -578,7 +695,7 @@ name, keeps the helper out of the textual list of a handler's callees
 without keeping it out of the handler's own scope, so a test that
 requests the route is related and a test that calls the handler itself
 keeps the reading of that textual list. The
-relation is uncertain, carries no oracle, and never reaches `exposed`. For a
+relation is uncertain, carries no graded oracle, and never reaches `exposed`. For a
 route that
 another route can answer as well it is withheld, and so is a generic caller
 relation that rests on that request alone, whether the handler shares the
@@ -622,7 +739,7 @@ subcommand's `decorator_indirection` limit is lifted only while such a test
 exists; with none, the owner keeps the limit.
 An owner left `no_static_path` while a test that imports its module (or a
 package above it) calls `.invoke(` on a recognised fresh `CliRunner` keeps its
-class but replaces the generic "No Python test references" line with one
+class but replaces the generic "ripr found no Python test that references" line with one
 naming that test and saying ripr does not follow into command internals, and
 withdraws the add-a-test next step (#11069). No recognised invoke, no change.
 
@@ -686,7 +803,7 @@ is not attached. Not covered: module-level or class-body
 import parametrize`), fixtures defined inside a class, `mock` or rebinding
 inside the fixture body, parameters with defaults or supplied by `@patch`,
 `autouse` fixtures and fixtures of fixtures. The relation is uncertain,
-carries no oracle, and never reaches `exposed`.
+carries no graded oracle, and never reaches `exposed`.
 
 A Python test is related to an owner only when the test references the owner.
 Same-stem file, test-name, and fixture-name proximity only rank a test that
@@ -713,7 +830,18 @@ comments, strings, and docstrings:
   `module.Class(...)`) relates `__init__`, `__new__`, and `__post_init__` as
   `constructor_call`, an oracle-eligible relation; for any other dunder it
   relates as `dunder_protocol`, which stays uncertain because syntax cannot
-  bind `obj[key] = value` or `a == b` to the constructed instance. A
+  bind `obj[key] = value` or `a == b` to the constructed instance. A call on
+  the class of a non-dunder method its body defines (`Parts.parse("1.2.3")[1]`,
+  an alternate constructor; the class spelled as above) relates these other
+  dunders as `dunder_protocol` too, so a file-name match does not grade the
+  edit as a gap that advises the direct call the test already makes. The call
+  is not checked to return an instance (accepted: the relation only withdraws
+  a gap), so for a dunder whose syntax the reader models (the list below) the
+  test body must also use that syntax somewhere; `assert Parts.sep() == "."`
+  keeps the name heuristics for `__getitem__`. An inherited method and a class
+  attribute that is not a method keep the name heuristics as well, and a class
+  name that is rebound or imported from another module is no reference at all
+  (#17859). A
   non-dunder helper that only a same-class dunder reaches through `self.` /
   `cls.` (at most five hops, keyed by file and class so name-mangled helpers
   never cross classes) reads `static_unknown` (`dynamic_dispatch`) only when a
@@ -1254,8 +1382,12 @@ When the adapter cannot classify, it emits one of the `static_limit_kind`
 values defined in RIPR-SPEC-0026:
 
 - `dynamic_dispatch` (e.g., `getattr(obj, name)(...)` or mapping lookups such as `dict[key]` followed by invocation)
-- `metaprogramming` (e.g., `class ...(metaclass=...)`, `type(...)`,
-  or `__getattr__` indirection)
+- `metaprogramming` (e.g., `class ...(metaclass=...)`, a class-creating
+  `type(name, bases, namespace)` call, or `__getattr__` indirection). A
+  one-argument `type(x)` only reads the class of `x` (`type(x).__name__`,
+  `type(x) is int`) and is not a limit; a `type(...)` call with any other
+  argument list, a starred argument, a call left open on the line, or a call
+  of its result (`type(x)(...)`) keeps the limit
 - `missing_import_graph` (the symbol is imported from a module the
   adapter cannot resolve syntactically, or the changed line uses dynamic import
   syntax such as `importlib.import_module(...)` / `__import__(...)`)
@@ -1435,6 +1567,20 @@ the call's literal is the compared value (#15287). An operand the owner
 rebinds in any other way still keeps the limitation, unless the tests also
 pass unread inputs as above, which fail closed.
 
+For a changed `if` or `elif len(sequence) == N` threshold, a single
+`assert owner(*args) == expected` (either operand order) can establish an
+observed boundary (#16974). A direct pytest row must supply exactly one
+list or tuple argument inside the starred list or tuple, and a separate
+literal expected string. The single-parameter function may test the sequence
+directly, copy it with `list(items)`, or build `[str(item) for item in items]`.
+The reader follows empty and exact-length guards to the selected return on
+each side. A literal, index, plain f-string, concatenation or joined slice
+can establish a result. One row whose expectation accepts exactly one side
+is enough, including in a table with unresolved sibling values. Equal results
+or an expectation that rejects both sides provide no witness. When only an
+unresolved starred row or return could distinguish the change, the finding
+records an unsupported-syntax limit.
+
 A changed equality or inequality comparison (`n == 11` -> `n == 10`,
 `n != 11` -> `n != 10`, the operator unchanged) follows the same rule with a
 different witness: a strong related call counts only when the old and the new
@@ -1519,7 +1665,11 @@ as `"a" "b"` is conservatively not one either).
 Otherwise it is the `<expected value>` placeholder
 (`return value == <expected value>`, `self.total == <expected value>`,
 `result.total == <expected value>`), and no concrete expected value is
-claimed. These facts are evidence only until a later
+claimed. A signature line names no equality boundary (#17857): a `def` or
+`async def` header, or a continuation line carrying the `->` return
+annotation arrow, compares nothing, so a changed default such as
+`fast: bool = True) -> None` yields no `True == None` discriminator and no
+boundary repair card. These facts are evidence only until a later
 repair-card contract supplies the test shape, verify command, receipt command,
 and edit boundaries. Heuristic-only links, no related-test paths, and static
 limits must not emit repair guidance. "Repair guidance" here means an
@@ -1959,7 +2109,15 @@ commands then follow that card's route instead of the diff-first
 command, unless the card carries one; then the test edit, the card's verify
 command, and the receipt command), and that `ripr first-pr`
 can route an existing Python preview GapRecord into a preview-limited
-start-here packet for a Python project root. The first-PR mapping also covers
+start-here packet for a Python project root. A Python project root is one with
+Python markers or source at the root, or one whose resolved `ripr.toml` (its
+own or one inherited from an ancestor, as `ripr check` resolves it) explicitly
+enables Python while Python source sits below it (a nested `py/pyproject.toml`
+layout `ripr check` already analyzes, #15573); first-pr's root admission,
+project preflight row and check-output ledger route share that one decision.
+No config, a config enabling only another language, or a tooling-only
+`pyproject.toml` with no Python source does not admit the root, and the
+`wrong_root` reason names any Python packages found below it. The first-PR mapping also covers
 the direct `--check-output <check.json>` bridge that materializes the
 check-output-derived gap decision ledger before selecting the same preview
 Python repair card. When that start-here packet ends with a
@@ -2165,7 +2323,7 @@ module boundary only top-level functions are callers. A method of another
 module is never followed, because a test's bare call of its name is not shown
 to reach it. Such a
 test is related with the reach-only `cross_module_caller_call` relation: it
-carries no oracle, and when every related test is reached that way the finding
+carries no graded oracle, and when every related test is reached that way the finding
 is `static_unknown` with no repair card. Its limit is `missing_import_graph`,
 naming the caller and its file, unless a limit read from the changed line itself
 (for example `dynamic_dispatch`) applies first; either way the finding stays
@@ -2521,6 +2679,60 @@ Tests: `route_identity_tests.rs::a_nested_fixture_client_over_the_owners_app_is_
 `route_identity_tests.rs::an_exit_whose_value_starts_with_punctuation_fails_the_chain_closed` and
 `route_identity_tests.rs::an_exit_the_reader_cannot_use_fails_the_chain_closed`.
 
+## Route Factory and Router Inclusion Amendment (#14144, #14145)
+
+A route client may name the route's application indirectly. Two module-level
+shapes are read, each as a fact of the module that writes it, and tied to a
+route owner's decorator receiver by a workspace pass (`route_apps.rs`):
+
+- A factory: a plain, undecorated, synchronous module-level `def NAME():`
+  with no parameters and no `yield`, whose every `return` is the same name,
+  which the function does not rebind and the module binds exactly once (by
+  assignment, or by `from M import X`). A client built over a no-argument
+  call of that factory (`TestClient(build_app())`, `TestClient(app=build_app())`),
+  in the test body or in the client fixture, is the factory's application
+  when the test or fixture imports the factory from the factory's module
+  under its own symbol and does not rebind the name. A factory that is a
+  fixture parameter, a method, a call with arguments, or a factory whose
+  returned application is not the owner's (another module's `app`) leaves the
+  client unidentified.
+- An inclusion: a module-level statement `APP.include_router(ROUTER)` whose
+  router is a plain name the module binds once and whose application is a
+  name bound once. It identifies a client over `APP`, imported from that
+  module under its own symbol, as the owner's own only when the router is
+  defined in the owner's module by a call of FastAPI's `APIRouter` (the
+  unaliased `from fastapi import APIRouter`, or `fastapi.APIRouter` under
+  `import fastapi`) with no prefix (no `prefix` or `url_prefix` keyword, no
+  positional or `*`/`**` argument); any other constructor or factory
+  (`router = build_router()`) may return a router that already carries a
+  prefix, the workspace includes that router exactly once, and no module
+  spells `include_router` anywhere this read does not bind (inside a
+  function or a conditional, over a dotted or computed router, with a
+  computed prefix or a `**` argument, or as a string a `getattr` may read; a
+  `def include_router` is not an inclusion). A literal `prefix="/v1"` moves the
+  route: only a request to `prefix + path` is identified, and a request to
+  the decorator's own path through that application stays unidentified.
+  Other keywords (`tags=`, `dependencies=`) leave the path alone. Nested
+  router-in-router inclusion and Flask's `register_blueprint` are not read.
+
+Either alias only widens identity from unidentified to own; it never
+overrides a rival reading. Route-response credit is unchanged: the
+workspace's `include_router(` marker still withdraws it, so an exact
+response assertion through an included router reads `weakly_exposed`.
+
+Tests: `route_apps/tests.rs::a_client_over_the_routes_own_factory_is_identified`,
+`route_apps/tests.rs::a_client_fixture_over_the_factory_is_identified`,
+`route_apps/tests.rs::a_factory_the_reader_cannot_settle_leaves_the_client_unidentified`,
+`route_apps/tests.rs::a_rebound_or_foreign_factory_is_not_identified`,
+`route_apps/tests.rs::a_factory_in_another_module_returning_the_imported_app_is_identified`,
+`route_apps/tests.rs::a_client_over_the_application_that_includes_the_router_is_identified`,
+`route_apps/tests.rs::an_application_that_does_not_include_the_router_earns_no_credit`,
+`route_apps/tests.rs::a_prefixed_inclusion_matches_only_the_prefixed_path`,
+`route_apps/tests.rs::an_inclusion_the_reader_cannot_settle_fails_closed`,
+`route_apps/tests.rs::a_definition_of_include_router_is_not_an_inclusion`,
+`route_apps/tests.rs::a_router_from_an_unknown_constructor_or_factory_is_not_read_as_unprefixed` and
+`route_apps/tests.rs::the_alias_pass_records_each_kind_for_its_receiver`.
+
 ## Metrics
 
 In addition to the cross-language metrics in RIPR-SPEC-0026, the Python
@@ -2610,6 +2822,25 @@ or passes the module on. Another import of the module (`import math as m`),
 a private attribute such as `math.__dict__`, a `"math"` string (a by-name lookup
 such as `sys.modules["math"]`) or a star import also refuses the seed. The
 result-alias form reads the test's own assignment; an earlier test's call
-assigned to a local of the same name does not stand in for it. The finding carries an infection stop
+assigned to a local of the same name does not stand in for it. An assertion
+that the owner call on an empty literal list or tuple `is None` (or `== None`)
+may sit beside those pins in any of these tests: the empty input never enters
+the loop, so it cannot observe the changed comparison. A `None` pin on a
+non-empty input or an `is not None` check is outside the rule. The finding carries an infection stop
 reason and no repair suggestion. Other source and test shapes retain their
 existing behavior.
+
+## Unconfirmed No-Path Wording Amendment (2026-12-08, #2379)
+
+A `no_static_path` finding with no related Python test says what ripr could
+not find, not that no test exists. The Missing line reads "ripr found no
+Python test that references `owner(`; a test may still run it through a
+caller, class or fixture ripr does not trace. Check the existing tests before
+adding a pytest or unittest test that calls the changed owner." The triage
+safe action names the same state ("ripr found no Python test that reaches this
+code") and asks the user to check whether an existing test already runs the
+code before adding one. Class, routing and the fail-closed repair card are
+unchanged. Rationale: hosted mutation runs on real Python repositories killed
+132 of 143 (cosmic-ray) and 1043 of 1219 (mutmut) mutants that ripr read as
+having no discriminating test, so an instruction to add a test the user
+usually already has was the wrong default.

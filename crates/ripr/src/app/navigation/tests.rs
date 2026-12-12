@@ -451,13 +451,45 @@ fn repair_route_refusal_advisory_names_state_and_recovery() {
     let preview = RepairRouteRefusal::PreviewPacketNotComplete {
         language: "TypeScript".to_string(),
         reason: "its repair packet is not complete".to_string(),
+        production_side_limit: false,
     }
     .advisory(gate);
     assert!(
         preview.starts_with("no repair start offered: ripr has no complete repair packet")
             && preview.contains("TypeScript finding")
+            && preview.contains("Next step above")
             && !preview.contains("no seam"),
         "preview refusal must name the packet, not a seam: {preview}"
+    );
+    // #17693: a production-side TypeScript limit is not cleared by a test, so
+    // the line must not send the reader to add one.
+    let production = RepairRouteRefusal::PreviewPacketNotComplete {
+        language: "TypeScript".to_string(),
+        reason: "static limit `dynamic_dispatch`".to_string(),
+        production_side_limit: true,
+    }
+    .advisory(gate);
+    assert!(
+        production.contains("a test change cannot clear that limit")
+            && !production.contains("add or strengthen the test"),
+        "production-side limit must not ask for a test: {production}"
+    );
+    // A Python preview finding with no canonical gap names its packet state
+    // and points at Safe next action (what Python check prints), not Next step
+    // or "no gap ID" (#17046).
+    let py_preview = RepairRouteRefusal::PreviewPacketNotComplete {
+        language: "Python".to_string(),
+        reason: "analysis limit: code generated at run time".to_string(),
+        production_side_limit: false,
+    }
+    .advisory(gate);
+    assert!(
+        py_preview.starts_with("no repair start offered: ripr has no complete repair packet")
+            && py_preview.contains("Python finding")
+            && py_preview.contains("Safe next action above")
+            && !py_preview.contains("Next step")
+            && !py_preview.contains("no gap ID"),
+        "Python preview refusal must name the packet and Safe next action: {py_preview}"
     );
     // #9244: a finding with no canonical gap would get the same refusal
     // from the full gate, so the advisory names its own recovery.
@@ -760,7 +792,7 @@ fn unreadable_premise_on_unborn_head_names_commit_first_not_a_rerun() -> Result<
     use crate::testing::fixture_git::fixture_git_ok as run_git;
     // #16959: pilot's "rerun `ripr check`" refuses on an unborn HEAD (circular).
     // A repair start needs a committed base, so the refusal says to commit once
-    // first; the staged-first-commit `ripr check` it names cannot start one, so
+    // first; the first-commit `ripr check` it names cannot start one, so
     // it is not offered as the way to a repair start.
     let root = std::env::temp_dir().join(format!("ripr-16959-unborn-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
@@ -778,7 +810,7 @@ fn unreadable_premise_on_unborn_head_names_commit_first_not_a_rerun() -> Result<
         "{advisory}"
     );
     assert!(
-        advisory.contains(&format!("`{check}` analyzes the staged first commit")),
+        advisory.contains(&format!("`{check}` analyzes your `git add`-ed files")),
         "{advisory}"
     );
     assert!(!advisory.contains("rerun `ripr check`"), "{advisory}");
@@ -793,4 +825,44 @@ fn unreadable_premise_on_unborn_head_names_commit_first_not_a_rerun() -> Result<
     let _ = std::fs::remove_dir_all(&root);
     assert!(committed.contains("rerun `ripr check`"), "{committed}");
     Ok(())
+}
+
+/// #17728: outside any Git repository the refusal names the missing
+/// repository. "Rerun `ripr check`" cannot help there, and the two fallback
+/// refusals keep that advice for a repository whose premise is unreadable.
+#[test]
+fn no_git_repository_refusal_names_the_repository_not_a_rerun() {
+    let advisory = RepairRouteRefusal::NoGitRepository.advisory("");
+    assert!(
+        advisory.starts_with(
+            "no repair start offered: this root is not inside a Git repository, and a repair \
+             start needs a committed base"
+        ),
+        "{advisory}"
+    );
+    // Committing the already-changed project leaves nothing to check, so the
+    // route puts the commit before the change.
+    assert!(
+        advisory.contains(
+            "commit the project without the change first (`git init`, then commit), make the \
+             change, then run `ripr check` there without `--diff`"
+        ),
+        "{advisory}"
+    );
+    assert!(!advisory.contains("rerun `ripr check`"), "{advisory}");
+    for fallback in [
+        RepairRouteRefusal::SeamRouteUnavailable {
+            reason: "could not validate the prerequisites for the repair start",
+        },
+        RepairRouteRefusal::GapRouteUnavailable {
+            reason: "could not validate the prerequisites for the repair start",
+        },
+    ] {
+        let advisory = fallback.advisory("");
+        assert!(advisory.contains("rerun `ripr check`"), "{advisory}");
+        assert!(
+            !advisory.contains("not inside a Git repository"),
+            "{advisory}"
+        );
+    }
 }

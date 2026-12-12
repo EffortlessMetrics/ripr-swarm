@@ -44,6 +44,16 @@ use common::fixture_git::fixture_git_ok;
 const PACKET_SCHEMA: &str = "schemas/ripr/agent-packet.schema.json";
 const SEAM_PACKETS_SCHEMA: &str = "schemas/ripr/agent-seam-packets.schema.json";
 
+/// Definitions of `agent-packet.schema.json` that only the repair start uses;
+/// `repair_start_json_schema.rs` owns their producer bytes.
+const REPAIR_START_DEFS: [&str; 5] = [
+    "prepared_next",
+    "repair_attempt",
+    "repair_start_scope",
+    "repair_saved_packet",
+    "repair_start",
+];
+
 const LIB: &str = r#"pub fn discounted_total(amount: i32, threshold: i32) -> i32 {
     if amount >= threshold { amount - 10 } else { amount }
 }
@@ -775,7 +785,9 @@ fn the_two_packet_schemas_share_their_definitions() -> Result<(), String> {
         .as_object()
         .ok_or("agent-packet.schema.json has no $defs")?;
     for (name, definition) in single_defs {
-        if name == "packet" || name == "next" {
+        // The repair-start definitions (#17038) describe `ripr repair --json`
+        // stdout, a document of the one-seam command only.
+        if name == "packet" || name == "next" || REPAIR_START_DEFS.contains(&name.as_str()) {
             continue;
         }
         if family["$defs"][name] != *definition {
@@ -1559,6 +1571,97 @@ fn agent_brief_json_conforms_for_each_working_set_selector() -> Result<(), Strin
         return Err(format!(
             "the --diff brief carries the edited line ({changed}), the --line-ranges brief groups it as a range ({ranged}) and --max-seams is echoed ({raised}): not so in this run"
         ));
+    }
+    Ok(())
+}
+
+/// The brief's `next` commands, null together when no seam is selected (#17072).
+const BRIEF_NEXT: [&str; 4] = [
+    "inspect_packet",
+    "before_snapshot_command",
+    "after_snapshot_command",
+    "verify_after_edit",
+];
+
+/// With no seam selected (here a committed Python preview change, which the
+/// Rust-only seam inventory cannot name), the brief prints no packet,
+/// snapshot or verify command: each `next` field is null and `warnings`
+/// names the diff-first check instead (#17072).
+///
+/// The fixture is a Python project, so this needs a Python-enabled binary: a
+/// Rust-only build refuses it as `analysis_failed` before any seam selection.
+#[cfg(feature = "lang-python")]
+#[test]
+fn agent_brief_next_commands_are_null_when_no_seam_is_selected() -> Result<(), String> {
+    let schema = published_schema::read(BRIEF_SCHEMA)?;
+
+    let root = unique("brief-empty");
+    std::fs::create_dir_all(root.join("src/shop"))
+        .map_err(|error| format!("create src/shop: {error}"))?;
+    std::fs::create_dir_all(root.join("tests"))
+        .map_err(|error| format!("create tests: {error}"))?;
+    fixture_git_ok(&root, &["init", "-q", "--initial-branch=main"])?;
+    fixture_git_ok(&root, &["config", "user.email", "packet-schema@t.st"])?;
+    fixture_git_ok(&root, &["config", "user.name", "packet-schema"])?;
+    fixture_git_ok(&root, &["config", "core.autocrlf", "false"])?;
+    write(
+        &root.join("pyproject.toml"),
+        "[project]\nname = \"shop\"\nversion = \"0.1.0\"\n",
+    )?;
+    write(&root.join(".gitignore"), "/target/\n")?;
+    write(&root.join("src/shop/__init__.py"), "")?;
+    let fee = |limit: &str| {
+        format!("def fee(weight):\n    if weight > {limit}:\n        return 5\n    return 0\n")
+    };
+    write(&root.join("src/shop/fees.py"), &fee("10"))?;
+    write(
+        &root.join("tests/test_fees.py"),
+        "from shop.fees import fee\n\n\ndef test_heavy():\n    assert fee(50) == 5\n",
+    )?;
+    fixture_git_ok(&root, &["add", "-A"])?;
+    fixture_git_ok(&root, &["commit", "-q", "-m", "base"])?;
+    write(&root.join("src/shop/fees.py"), &fee("20"))?;
+    fixture_git_ok(&root, &["commit", "-q", "-am", "change"])?;
+
+    let (code, empty) = brief(&root, &["--base", "HEAD~1"])?;
+    if code != Some(0) {
+        return Err(format!("empty brief exited {code:?}: {empty}"));
+    }
+    conforms(&empty, &schema, "empty")?;
+    if empty["top_seams"] != json!([]) {
+        return Err(format!("the Python preview brief selected a seam: {empty}"));
+    }
+    if empty["working_set"]["changed_lines"] == json!([]) {
+        return Err(format!("the fixture change was not read: {empty}"));
+    }
+    for field in BRIEF_NEXT {
+        if !empty["next"][field].is_null() {
+            return Err(format!("empty brief still prints next.{field}: {empty}"));
+        }
+    }
+    let routed = empty["warnings"].as_array().is_some_and(|warnings| {
+        warnings
+            .iter()
+            .any(|w| w.as_str().is_some_and(|w| w.contains("ripr check --root")))
+    });
+    if !routed {
+        return Err(format!("empty brief names no check route: {empty}"));
+    }
+    let _ = std::fs::remove_dir_all(&root);
+    Ok(())
+}
+
+/// A brief that selects a seam keeps every `next` command (#17072). This half
+/// needs no Python support, so it runs in every feature lane.
+#[test]
+fn agent_brief_next_commands_are_strings_when_a_seam_is_selected() -> Result<(), String> {
+    let documents = brief_documents()?;
+    for (label, document) in &documents {
+        for field in BRIEF_NEXT {
+            if !document["next"][field].is_string() {
+                return Err(format!("the {label} brief lost next.{field}: {document}"));
+            }
+        }
     }
     Ok(())
 }

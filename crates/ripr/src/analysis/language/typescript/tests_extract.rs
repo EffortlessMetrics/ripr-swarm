@@ -130,6 +130,51 @@ pub(crate) fn try_extract_tests_with_expansion(
     file: &Path,
     source: &str,
 ) -> Result<Extraction, String> {
+    // #17557: a test's inline `require("<literal>").member` becomes a
+    // file-level namespace binding appended after the last line, so the
+    // ordinary import reader links it. No line moves.
+    let hoisted = if source.contains("require(") {
+        match parse_on_worker(file, source, move |file, source, allocator| {
+            let ret = Parser::new(allocator, source, source_type_for(file)).parse();
+            if !ret.errors.is_empty() {
+                return None;
+            }
+            let hoisted = super::inline_require::hoist_inline_requires(&ret.program, source)?;
+            // A rewrite that fails to parse degrades to the original source.
+            Parser::new(allocator, &hoisted, source_type_for(file))
+                .parse()
+                .errors
+                .is_empty()
+                .then_some(hoisted)
+        }) {
+            Err(reason) if super::parse::is_worker_failure(&reason) => return Err(reason),
+            Ok(hoisted) => hoisted,
+            Err(_) => None,
+        }
+    } else {
+        None
+    };
+    let Some(hoisted) = hoisted else {
+        return try_extract_tests_without_hoisting(file, source);
+    };
+    let mut extraction = try_extract_tests_without_hoisting(file, &hoisted)?;
+    if extraction.0.is_empty() {
+        return try_extract_tests_without_hoisting(file, source);
+    }
+    keep_offsets_within_original_prefix(&mut extraction.0, source, &hoisted);
+    // The tests' `body_text` is cut from the rewritten source, so the
+    // whole-file passes must walk that source, as after helper inlining.
+    if extraction.2.is_none() {
+        extraction.2 = Some(super::suite_factory::SuiteFactoryExpansion {
+            source: hoisted,
+            call_lines: Vec::new(),
+            covered: Vec::new(),
+        });
+    }
+    Ok(extraction)
+}
+
+fn try_extract_tests_without_hoisting(file: &Path, source: &str) -> Result<Extraction, String> {
     // RIPR-SPEC-0243 decision 19: a same-file assertion helper's call is
     // replaced by its assertion, on the same line, before extraction. One pass
     // only, so self-referential or mutually recursive helpers cannot loop.
@@ -172,8 +217,11 @@ pub(crate) fn try_extract_tests_with_expansion(
     match prepass {
         Some(Err(reason)) if super::parse::is_worker_failure(&reason) => return Err(reason),
         Some(Ok(Some(expanded))) if expanded != source => {
-            let extraction = extract_tests_expanding_suite_factories(file, &expanded, true)?;
+            let mut extraction = extract_tests_expanding_suite_factories(file, &expanded, true)?;
             if !extraction.0.is_empty() {
+                // Offsets come from the rewritten text; only those inside the
+                // prefix it shares with the file are original call sites.
+                keep_offsets_within_original_prefix(&mut extraction.0, source, &expanded);
                 return Ok(extraction);
             }
         }
@@ -187,6 +235,31 @@ pub(crate) type Extraction = (
     Option<TypeScriptConditionalCreditGap>,
     Option<super::suite_factory::SuiteFactoryExpansion>,
 );
+
+fn type_only_import_names(statements: &[Statement<'_>]) -> Shared<String> {
+    let mut names = Vec::new();
+    for statement in statements {
+        // `import type rate = require('./rate')` is erased like a type-only
+        // import; a value import-equals stays a runtime binding.
+        if let Statement::TSImportEqualsDeclaration(import) = statement {
+            if import.import_kind.is_type() {
+                names.push(import.id.name.to_string());
+            }
+            continue;
+        }
+        let Statement::ImportDeclaration(import) = statement else {
+            continue;
+        };
+        for specifier in import.specifiers.iter().flatten() {
+            if import.import_kind.is_type()
+                || matches!(specifier, ImportDeclarationSpecifier::ImportSpecifier(named) if named.import_kind.is_type())
+            {
+                names.push(specifier.local().name.to_string());
+            }
+        }
+    }
+    names.into()
+}
 
 /// `expand` is off for the rerun on an already-expanded source, whose
 /// factory calls are still present.
@@ -280,7 +353,9 @@ fn extract_tests_expanding_suite_factories(
         // File-wide lists are held once and shared by every test of the file.
         let shared_mocks: Shared<String> = mocks.into();
         let shared_imports: Shared<TypeScriptImport> = imports.clone().into();
+        let type_only_import_locals = type_only_import_names(&ret.program.body);
         for test in &mut tests {
+            test.type_only_import_locals = type_only_import_locals.clone();
             test.mocks_in_file = shared_mocks.clone();
             test.imports_in_file = shared_imports.clone();
         }
@@ -389,6 +464,9 @@ fn extract_tests_expanding_suite_factories(
     if tests.is_empty() {
         return extract_tests_expanding_suite_factories(file, source, false);
     }
+    // Factory expansion may append source and helper inlining may shift it.
+    // Only offsets within the identical original prefix are call-site evidence.
+    keep_offsets_within_original_prefix(&mut tests, source, &expansion.source);
     for test in &mut tests {
         // Assertion lines stay offsets from the test line: the classifier
         // indexes `body_text` by `assertion.line - test.line`. A rendered
@@ -406,6 +484,29 @@ fn extract_tests_expanding_suite_factories(
         gap.sample_line = expansion.reported_line(gap.sample_line);
     }
     Ok((tests, gap, Some(expansion)))
+}
+
+/// A rewrite (helper inlining, rethrow unwrapping, factory expansion) keeps
+/// byte offsets valid only up to its first changed byte. Offsets of
+/// assertions extracted from `rewritten` that end past that point are
+/// dropped, so no later call site is mistaken for the selected one.
+fn keep_offsets_within_original_prefix(
+    tests: &mut [TypeScriptTest],
+    source: &str,
+    rewritten: &str,
+) {
+    let original_prefix = source
+        .bytes()
+        .zip(rewritten.bytes())
+        .take_while(|(original, rewritten)| original == rewritten)
+        .count();
+    for assertion in tests.iter_mut().flat_map(|test| test.assertions.iter_mut()) {
+        assertion.observed_start = assertion.observed_start.filter(|start| {
+            (*start as usize)
+                .saturating_add(assertion.observed_expression.as_deref().map_or(0, str::len))
+                <= original_prefix
+        });
+    }
 }
 
 /// Walk a list of statements and collect every syntactic owner-module mock
@@ -2236,6 +2337,7 @@ fn namespace_member_call_locals(imports: &[TypeScriptImport], code: &str) -> Vec
             // through the namespace.
             let mut path_end = tail;
             let mut reaches_prototype = false;
+            let mut chain: Vec<String> = Vec::new();
             loop {
                 let rest = path_end.trim_start();
                 let Some(next) = ["?.", "!.", "."]
@@ -2250,6 +2352,7 @@ fn namespace_member_call_locals(imports: &[TypeScriptImport], code: &str) -> Vec
                 }
                 reaches_prototype |= segment == "prototype" || segment == "__proto__";
                 path_end = &next[segment.len()..];
+                chain.push(segment);
             }
             let after = path_end.trim_start();
             let assigned =
@@ -2271,6 +2374,14 @@ fn namespace_member_call_locals(imports: &[TypeScriptImport], code: &str) -> Vec
             }
             if tail.starts_with('(') && !members.contains(&name) {
                 members.push(name);
+            } else if !chain.is_empty() && after.starts_with('(') {
+                // A call through a member chain (`ns.a.b.fn(`, #18086) is
+                // recorded with its dotted path; consumers that read plain
+                // member names never match it.
+                let path = format!("{name}.{}", chain.join("."));
+                if !members.contains(&path) {
+                    members.push(path);
+                }
             }
         }
         if clean {
@@ -2282,6 +2393,117 @@ fn namespace_member_call_locals(imports: &[TypeScriptImport], code: &str) -> Vec
         }
     }
     pairs
+}
+
+/// Verify exceptional file-wide uses of a namespace for the selected repair.
+/// A sibling declaration is not a value read. A bare framework spy calls
+/// through and discards its handle. Captured handles, chains and other
+/// escapes cannot establish that the changed function still runs.
+pub(super) fn namespace_repair_member_in_file(
+    file: &Path,
+    source: &str,
+    import: &TypeScriptImport,
+    member: &str,
+) -> bool {
+    use oxc_ast_visit::{Visit, walk};
+    use std::collections::HashSet;
+
+    #[derive(Default)]
+    struct Uses {
+        reads: HashSet<u32>,
+        allowed: HashSet<u32>,
+    }
+    struct Calls<'s> {
+        local: &'s str,
+        member: &'s str,
+        framework: &'s str,
+        namespace: Uses,
+        provider: Uses,
+        provider_bindings: usize,
+        saw_spy: bool,
+    }
+    impl<'a> Visit<'a> for Calls<'_> {
+        fn visit_identifier_reference(&mut self, id: &oxc_ast::ast::IdentifierReference<'a>) {
+            if id.name == self.local {
+                self.namespace.reads.insert(id.span.start);
+            }
+            if id.name == self.framework {
+                self.provider.reads.insert(id.span.start);
+            }
+        }
+        fn visit_binding_identifier(&mut self, id: &oxc_ast::ast::BindingIdentifier<'a>) {
+            self.provider_bindings += usize::from(id.name == self.framework);
+        }
+        fn visit_call_expression(&mut self, call: &oxc_ast::ast::CallExpression<'a>) {
+            if let Expression::StaticMemberExpression(access) = &call.callee
+                && !access.optional
+                && !call.optional
+                && let Expression::Identifier(receiver) = &access.object
+            {
+                if receiver.name == self.local && access.property.name == self.member {
+                    self.namespace.allowed.insert(receiver.span.start);
+                }
+                if receiver.name == self.framework && access.property.name == "spyOn" {
+                    self.provider.allowed.insert(receiver.span.start);
+                }
+            }
+            walk::walk_call_expression(self, call);
+        }
+        fn visit_expression_statement(&mut self, stmt: &oxc_ast::ast::ExpressionStatement<'a>) {
+            if let Expression::CallExpression(call) = &stmt.expression
+                && !call.optional
+                && call.type_arguments.is_none()
+                && let Expression::StaticMemberExpression(access) = &call.callee
+                && !access.optional
+                && access.property.name == "spyOn"
+                && matches!(&access.object, Expression::Identifier(id) if id.name == self.framework)
+                && let [Argument::Identifier(target), Argument::StringLiteral(key)] =
+                    call.arguments.as_slice()
+                && target.name == self.local
+                && key.value == self.member
+            {
+                self.namespace.allowed.insert(target.span.start);
+                self.saw_spy = true;
+            }
+            walk::walk_expression_statement(self, stmt);
+        }
+    }
+    let local = import.local.clone();
+    let member = member.to_owned();
+    parse_on_worker(file, source, move |file, source, allocator| {
+        let parsed = Parser::new(allocator, source, source_type_for(file)).parse();
+        if !parsed.errors.is_empty() || file_is_opaque(source) {
+            return false;
+        }
+        let imports = extract_imports_for_test_file(&parsed.program.body);
+        [("vi", "vitest"), ("jest", "@jest/globals")]
+            .iter()
+            .any(|&(framework, module)| {
+                let mut calls = Calls {
+                    local: &local,
+                    member: &member,
+                    framework,
+                    namespace: Uses::default(),
+                    provider: Uses::default(),
+                    provider_bindings: 0,
+                    saw_spy: false,
+                };
+                calls.visit_program(&parsed.program);
+                let trusted_provider = calls.provider_bindings == 0
+                    || (calls.provider_bindings == 1
+                        && imports.iter().any(|import| {
+                            import.local == framework
+                                && import.imported.as_deref() == Some(framework)
+                                && import.source == module
+                                && !import.namespace
+                        }));
+                !calls.namespace.reads.is_empty()
+                    && calls.namespace.reads == calls.namespace.allowed
+                    && (!calls.saw_spy
+                        || (trusted_provider && calls.provider.reads == calls.provider.allowed))
+            })
+    })
+    .unwrap_or(false)
 }
 
 /// Top-level mock factories (`function f() { return { ... }; }` or
@@ -3665,6 +3887,7 @@ pub(crate) fn test_from_statement<'s, 'a>(
         assertions,
         // Populated by `extract_tests` (the only public extractor) once
         // per file before the test is returned to the caller.
+        type_only_import_locals: Default::default(),
         mocks_in_file: Default::default(),
         imports_in_file: Default::default(),
         unstable_member_roots_in_file: Default::default(),
@@ -3672,6 +3895,7 @@ pub(crate) fn test_from_statement<'s, 'a>(
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
         barrel_namespace_members_in_file: Default::default(),
+        barrel_reached_modules_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -3976,6 +4200,13 @@ fn renamed_registration_is_known(
     let Some(resolved) = registration else {
         return false;
     };
+    if matches!(root, TestDeclarationRoot::Test) && resolved.context.tap_test_member(call).is_some()
+    {
+        return declaration_options_are_active_with_undefined(call, resolved.unshadowed_undefined)
+            && resolved
+                .context
+                .registration_is_known_in(call, false, &resolved.names);
+    }
     // The renamed local is the root of the callee chain (`t(...)`,
     // `t.only(...)`); a member read off the namespace (`runner.test(...)`)
     // is not a renamed spelling and stays unindexed as before.
@@ -4100,8 +4331,10 @@ fn test_name_and_assertions_from_registration(
     // (#4638 review, fail-closed).
     let receiver =
         test_callback_receiver_name(callback).filter(|receiver| !bindings.binds_local(receiver));
-    let tap_registration = registration
-        .is_some_and(|scope| scope.context.binds_tap_test(callee_root_name(&call.callee)));
+    let tap_registration = registration.is_some_and(|scope| {
+        scope.context.binds_tap_test(callee_root_name(&call.callee))
+            || scope.context.tap_test_member(call).is_some()
+    });
     if tap_registration
         && (!registration.is_some_and(|scope| scope.tap_arguments.admits(call))
             || !super::tap::callback_has_assertion_authority(callback, receiver.as_deref(), source))
@@ -5594,6 +5827,38 @@ impl UnextractedTestFinder<'_> {
         self.undefined_bound == 0
     }
 
+    /// A bare generic `test<T>(...)`/`it<T>(...)` whose name a relative import
+    /// binds (`import { test } from '..'`) and whose first argument is a
+    /// function, not a title: superstruct's `test/typings/*.ts` type checks
+    /// call a local no-op `test<T>((x) => ...)` helper that no runner collects
+    /// (#18335). It is not a registration the extractor dropped, so it must
+    /// not mark the whole run partial. A runner import, a global `test`, a
+    /// re-export-only spelling, a member callee (`test.each`), a titled call,
+    /// a call without type arguments and a name a parameter rebinds all keep
+    /// the disclosure. The type arguments are what separate a type-level check
+    /// from a relative module that re-exports a title-optional runner:
+    /// node:test's title-less `test(fn)` takes none, and an AVA call spelled
+    /// `test<[]>(fn)` is rare enough to accept as the residual, so that shape
+    /// stays disclosed without reading the other module, which the per-file
+    /// fact cache forbids.
+    fn title_less_call_of_local_helper(&self, call: &oxc_ast::ast::CallExpression<'_>) -> bool {
+        let Expression::Identifier(callee) = &call.callee else {
+            return false;
+        };
+        if call.type_arguments.is_none() {
+            return false;
+        }
+        let title_less = matches!(
+            call.arguments.first(),
+            Some(Argument::ArrowFunctionExpression(_) | Argument::FunctionExpression(_))
+        );
+        title_less
+            && !self.callee_is_parameter(&call.callee)
+            && self
+                .admission
+                .name_bound_only_by_relative_import(callee.name.as_str())
+    }
+
     fn call_is_active_declaration(
         &self,
         call: &oxc_ast::ast::CallExpression<'_>,
@@ -5978,6 +6243,7 @@ impl UnextractedTestFinder<'_> {
                 return;
             }
             if !self.extracted_starts.contains(&(call.span.start as usize))
+                && !self.title_less_call_of_local_helper(call)
                 && (self.call_is_active_declaration(call, TestDeclarationRoot::Test)
                     || self.call_is_active_each_declaration(call, TestDeclarationRoot::Test)
                     || self.call_is_active_for_declaration(call, TestDeclarationRoot::Test))
@@ -6753,6 +7019,26 @@ pub(crate) const MEMBER_REPLACEMENT_ANY: &str = "*";
 ///   (`target[key] = ...`) replaces every name;
 /// - an argument list longer than the scan bound replaces every name.
 pub(crate) fn member_replacement_names(source: &str) -> Vec<String> {
+    let mut names = member_replacement_names_scan(source);
+    let prototype = super::prototype_write_guard::prototype_writes(source);
+    // A literal key names the one member replaced (#18840 review).
+    names.extend(prototype.named);
+    if prototype.dynamic {
+        names.push(MEMBER_REPLACEMENT_PROTOTYPE.to_string());
+    }
+    names.sort();
+    names.dedup();
+    names
+}
+
+/// Marker in [`member_replacement_names`] (#18227): the file writes members
+/// through a prototype-shaped target in a form that names no member (see
+/// `prototype_write_guard`), so any class method may be replaced. A write
+/// with a string-literal key records that member's name instead.
+/// Unlike [`MEMBER_REPLACEMENT_ANY`] it refuses a class-method relation.
+pub(crate) const MEMBER_REPLACEMENT_PROTOTYPE: &str = "*prototype";
+
+fn member_replacement_names_scan(source: &str) -> Vec<String> {
     const ANY_MENTION: [&str; 5] = [
         "defineProperty",
         "defineProperties",

@@ -3,6 +3,8 @@
 use std::io::Write;
 use std::path::Path;
 
+pub(crate) mod replace_retry;
+
 static TEMP_FILE_SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Refuse to analyze a workspace whose default output tree
@@ -186,7 +188,26 @@ fn ensure_relative_output_contained_in(cwd: &Path, path: &Path) -> Result<(), St
     if path.is_absolute() {
         return Ok(());
     }
-    ensure_report_output_contained(cwd)
+    ensure_report_output_contained(cwd)?;
+    // #17514: ripr's fixed in-repository output trees (`.ripr/` for
+    // `baseline create`'s default `.ripr/gate-baseline.json` and the
+    // documented `--out-jsonl` ledgers, and anything deeper than the
+    // `target/ripr/<child>` level judged above) are repository content too.
+    // A committed `.ripr -> /elsewhere` link would redirect a fixed-name
+    // write, so judge every existing ancestor of such a path. Other relative
+    // paths are the caller's own choice and stay unjudged, so a deliberate
+    // `out -> /mnt/share` link keeps working.
+    // Only a path that starts in one of those trees (after any `./`) is
+    // judged; `../target/...` from a workspace member is the caller's choice.
+    let first = path
+        .components()
+        .find(|part| !matches!(part, std::path::Component::CurDir));
+    if first.is_some_and(|part| {
+        matches!(part, std::path::Component::Normal(name) if name == ".ripr" || name == "target")
+    }) {
+        ensure_path_within_root(cwd, &cwd.join(path), "ripr output")?;
+    }
+    Ok(())
 }
 
 pub(crate) fn ensure_default_output_contained_with(
@@ -274,7 +295,9 @@ pub(crate) fn ensure_default_output_contained_with(
 /// committed directory link from redirecting `create_dir_all` and the write
 /// that follows. This resolves the deepest existing component of `target`
 /// (a dangling or looping link counts as unresolvable) and requires it to stay
-/// under the canonical workspace root, before anything is created.
+/// under the canonical workspace root, before anything is created. A regular
+/// file in the way is judged where it is and left for the caller's own
+/// create error.
 ///
 /// A `..` component is refused outright: a not-yet-created `new/../..` prefix
 /// has no existing ancestor to resolve, so the OS would only apply the
@@ -308,8 +331,19 @@ pub(crate) fn ensure_path_within_root(
         )
     })?;
     for ancestor in target.ancestors() {
+        // A path below a regular file reports `NotADirectory` on Unix (and
+        // `NotFound` on Windows). That is an obstacle the later
+        // `create_dir_all` reports in its own words, not a link, so keep
+        // walking up and judge the file itself.
         match std::fs::symlink_metadata(ancestor) {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) =>
+            {
+                continue;
+            }
             _ => {}
         }
         let problem = match ancestor.canonicalize() {
@@ -739,8 +773,18 @@ fn publish_staged(
         }
         drop(file);
         match publish {
-            Publish::Replace => std::fs::rename(tmp_path, path)
-                .map_err(|err| fail(Stage::Finalize, path, plain_finalize_error(path, err))),
+            Publish::Replace => {
+                // A synced publish is a file the user asked for, so it rides
+                // out a brief hold by another program (#17912). An unsynced
+                // one is a best-effort cache entry: it fails at once, so a
+                // long hold cannot cost a wait per cache file.
+                let renamed = if sync_before_publish {
+                    replace_retry::rename_replacing(tmp_path, path)
+                } else {
+                    std::fs::rename(tmp_path, path)
+                };
+                renamed.map_err(|err| fail(Stage::Finalize, path, plain_finalize_error(path, err)))
+            }
             Publish::NoReplace => {
                 std::fs::hard_link(tmp_path, path)
                     .map_err(|err| fail(Stage::Finalize, path, err))?;
@@ -758,7 +802,8 @@ fn publish_staged(
 /// A rename over a directory fails with a host errno that differs by
 /// platform (`Is a directory (os error 21)` on Unix, access denied on
 /// Windows) and does not say what to pass instead, so name the cause and the
-/// fix. Any other rename failure keeps its OS detail.
+/// fix. A Windows refusal that still looks like another program holding the
+/// file gains that hint (#17912). Any other rename failure keeps its OS detail.
 fn plain_finalize_error(path: &Path, err: std::io::Error) -> std::io::Error {
     if std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_dir()) {
         std::io::Error::new(
@@ -767,7 +812,7 @@ fn plain_finalize_error(path: &Path, err: std::io::Error) -> std::io::Error {
              that directory",
         )
     } else {
-        err
+        replace_retry::with_holder_hint(path, err)
     }
 }
 

@@ -305,6 +305,10 @@ const RECOVERY_WITHHELD: &[CatalogRecoveryKind] = &[
     CatalogRecoveryKind::RefreshAnalysis,
 ];
 const RECOVERY_QUARANTINE: &[CatalogRecoveryKind] = &[CatalogRecoveryKind::RefreshAnalysis];
+const RECOVERY_EMPTY_SCOPE: &[CatalogRecoveryKind] = &[
+    CatalogRecoveryKind::RepairConfiguration,
+    CatalogRecoveryKind::RefreshAnalysis,
+];
 
 const PRECOND_SNAPSHOT: &[CatalogPrecondition] = &[
     CatalogPrecondition::CurrentSnapshot,
@@ -469,6 +473,17 @@ const DELIVERY_UNSUPPORTED: CatalogMeta = CatalogMeta {
     non_claims: NON_CLAIMS_DELIVERY,
 };
 
+const DELIVERY_EMPTY_SCOPE: CatalogMeta = CatalogMeta {
+    actionability: FixInstructionState::InspectOnly,
+    recovery_kinds: RECOVERY_EMPTY_SCOPE,
+    unavailable_reason: None,
+    default_visibility: CatalogProfileVisibility::Always,
+    severity_source: CatalogSeveritySource::DeliveryLimitation,
+    default_severity: CatalogDefaultSeverity::Information,
+    preconditions: PRECOND_COMPLETED,
+    non_claims: NON_CLAIMS_DELIVERY,
+};
+
 const DELIVERY_WITHHELD: CatalogMeta = CatalogMeta {
     actionability: FixInstructionState::InspectOnly,
     recovery_kinds: RECOVERY_WITHHELD,
@@ -548,10 +563,12 @@ const CATALOG: &[CatalogEntry] = &[
     entry("ripr-diagnostic-budget-omitted", DELIVERY_OVERFLOW),
     entry("ripr-diagnostic-quarantine-withdrawn", DELIVERY_QUARANTINE),
     entry("ripr-diagnostic-analysis-pending", DELIVERY_PENDING),
+    entry("ripr-diagnostic-analysis-failed", DELIVERY_PENDING),
     entry(
         "ripr-diagnostic-language-not-analyzed",
         DELIVERY_UNSUPPORTED,
     ),
+    entry("ripr-diagnostic-empty-scope", DELIVERY_EMPTY_SCOPE),
     entry("ripr-diagnostic-preview-withheld", DELIVERY_WITHHELD),
 ];
 
@@ -565,6 +582,12 @@ pub(crate) const DIAGNOSTIC_QUARANTINE_WITHDRAWN_CODE: &str =
 /// snapshot exists yet (#7774): an empty report would claim a clean
 /// workspace, which the server cannot support.
 pub(crate) const DIAGNOSTIC_ANALYSIS_PENDING_CODE: &str = "ripr-diagnostic-analysis-pending";
+/// The same no-snapshot marker after the latest analysis attempt failed, and
+/// the withdrawal marker after a failure (#17006): "has not run yet" resolves
+/// on its own, "failed" needs the user to fix something, so a client that
+/// filters or styles by `Diagnostic.code` must be able to tell them apart.
+/// Same catalog metadata as the pending code; only the code differs.
+pub(crate) const DIAGNOSTIC_ANALYSIS_FAILED_CODE: &str = "ripr-diagnostic-analysis-failed";
 /// The Information marker on a changed file whose language adapter is not
 /// enabled (#10715): the file was not analyzed, so an empty list for it is
 /// not a clean result. Mirrors the typed `language_adapter_unavailable`
@@ -572,6 +595,14 @@ pub(crate) const DIAGNOSTIC_ANALYSIS_PENDING_CODE: &str = "ripr-diagnostic-analy
 /// or Python file whose per-file parse/read failure the adapter recorded.
 pub(crate) const DIAGNOSTIC_LANGUAGE_NOT_ANALYZED_CODE: &str =
     "ripr-diagnostic-language-not-analyzed";
+
+/// The Information marker served on every in-root document of a snapshot
+/// whose analysis scope was empty (#13441) and that holds no row: Rust was
+/// analyzed, but the diff against the base held no behavior change to read, so
+/// an empty list is not an all-clear. It had shared the not-analyzed code,
+/// which named the wrong cause (#17338). Its recovery is a different base or a
+/// saved change, then a refresh.
+pub(crate) const DIAGNOSTIC_EMPTY_SCOPE_CODE: &str = "ripr-diagnostic-empty-scope";
 
 /// The Hint marker on a changed file whose preview-language findings the
 /// actionable profile withheld (#11296): an empty list for that file would

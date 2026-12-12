@@ -164,25 +164,37 @@
   "claim_boundary": "Numbers hold for the recorded revision, binary, runner class and pinned corpus only. Targets are proposed bars, not product guarantees. Wall-time and memory metrics are compared only against a baseline from the same runner class; peak memory is sampled from /proc every 10 ms on Linux and is a lower bound. Static verdict metrics do not claim runtime mutation outcomes.",
   "corpus": [
     {
+      "base": "HEAD~1",
+      "expected_partial": null,
       "id": "serde",
+      "language": "rust",
       "sha": "dd18663450ec3ee38e35e3a4ee141932614e662c",
       "status": "measured",
       "url": "https://github.com/serde-rs/serde"
     },
     {
+      "base": "HEAD~1",
+      "expected_partial": null,
       "id": "ripgrep",
+      "language": "rust",
       "sha": "020687a77d13146923333f0beb274eeabd54a270",
       "status": "measured",
       "url": "https://github.com/BurntSushi/ripgrep"
     },
     {
+      "base": "HEAD~1",
+      "expected_partial": null,
       "id": "regex",
+      "language": "rust",
       "sha": "72d650cb0a880a01ab6dc2137c0888e8f89740f7",
       "status": "measured",
       "url": "https://github.com/rust-lang/regex"
     },
     {
+      "base": "HEAD~1",
+      "expected_partial": null,
       "id": "ripr-swarm",
+      "language": "rust",
       "sha": "7c64b9c8d0778cc7a6aeaab0deb0452d9e521663",
       "status": "measured",
       "url": "https://github.com/EffortlessMetrics/ripr-swarm"

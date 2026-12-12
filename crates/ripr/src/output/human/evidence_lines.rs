@@ -173,7 +173,63 @@ pub(crate) fn plain_internal_wording(text: &str) -> String {
             plain = plain.replace(internal, replacement);
         }
     }
-    plain
+    plain_static_limit_labels(&plain)
+}
+
+/// The producer prefix that names a Python static limitation by its wire
+/// token (`Static limit `missing_import_graph`: ...`).
+const STATIC_LIMIT_LABEL_PREFIX: &str = "Static limit `";
+
+/// Plain words for a static-limitation wire token in human text. JSON
+/// `static_limit_kind`, `missing` and `evidence` keep the token; a reader of
+/// `ripr check` gets what ripr could not see instead of a snake_case code.
+/// Tokens without an entry fall back to their words with spaces.
+pub(crate) fn plain_static_limit(token: &str) -> String {
+    let plain = match token {
+        "dynamic_dispatch" => "call target chosen at run time",
+        "metaprogramming" => "code generated at run time",
+        "missing_import_graph" => "imports not followed",
+        "decorator_indirection" => "a decorator or framework wrapper in between",
+        "dynamic_route_registration" => "route registered at run time",
+        "mocked_module" => "a test mocks or replaces the module",
+        "opaque_custom_assertion_helper" => "a custom assertion helper ripr cannot read",
+        "property_based_test" => "test inputs generated at run time",
+        "unresolved_pytest_fixture" => "a pytest fixture ripr cannot read",
+        "unsupported_syntax" => "syntax ripr does not model",
+        other => return other.replace('_', " "),
+    };
+    plain.to_string()
+}
+
+/// Rewrite each `Static limit `token`` producer label to `Analysis limit
+/// (plain words)`. Display only: the text after the label is unchanged.
+fn plain_static_limit_labels(text: &str) -> String {
+    if !text.contains(STATIC_LIMIT_LABEL_PREFIX) {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find(STATIC_LIMIT_LABEL_PREFIX) {
+        let after = &rest[start + STATIC_LIMIT_LABEL_PREFIX.len()..];
+        let Some(end) = after.find('`') else {
+            break;
+        };
+        let token = &after[..end];
+        if token.is_empty()
+            || !token
+                .bytes()
+                .all(|byte| byte.is_ascii_lowercase() || byte == b'_')
+        {
+            out.push_str(&rest[..start + STATIC_LIMIT_LABEL_PREFIX.len()]);
+            rest = after;
+            continue;
+        }
+        out.push_str(&rest[..start]);
+        out.push_str(&format!("Analysis limit ({})", plain_static_limit(token)));
+        rest = &after[end + 1..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Render-only plain wording for a repair-route stop condition (#12214).

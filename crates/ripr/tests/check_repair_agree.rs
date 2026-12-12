@@ -1160,6 +1160,93 @@ fn pilot_never_says_no_test_to_add_while_check_reports_a_weak_gap() -> Result<()
     Ok(())
 }
 
+const PRICING_OLD: &str = "pub fn discount(rate: f64) -> f64 {\n    if rate > 0.5 {\n        0.5\n    } else {\n        rate\n    }\n}\n\npub fn label(total: f64) -> String {\n    format!(\"total: {total}\")\n}\n";
+
+const PRICING_TEST: &str = "use ar::discount;\n\n#[test]\nfn small_rate_is_kept() {\n    assert_eq!(discount(0.2), 0.2);\n}\n";
+
+/// `pilot`'s terminal `current change:` line.
+fn pilot_change_line(pilot: &str) -> Result<&str, String> {
+    pilot
+        .lines()
+        .find(|line| line.trim_start().starts_with("current change: "))
+        .ok_or_else(|| format!("pilot printed no current change line:\n{pilot}"))
+}
+
+/// #16230: one commit changes `discount`'s capped return and `label`'s
+/// text, and the one test observes neither. `ripr check` reads the changed
+/// return as weak and leads with it; pilot's whole-spot reading credits the
+/// test's exact pin on `discount` and leads with the unreached `label`. Pilot
+/// must say that check reads another changed spot as a gap, so the two first
+/// commands no longer give silently different answers.
+#[test]
+fn pilot_names_checks_reading_when_check_leads_with_another_changed_gap() -> Result<(), String> {
+    let new = PRICING_OLD
+        .replace("        0.5\n", "        0.6\n")
+        .replace("\"total: ", "\"Total: ");
+    let repo = Repo::create(PRICING_OLD, &new, PRICING_TEST)?;
+    let check = repo.ripr(&["check"])?;
+    let (_, start) = check
+        .split_once("Start here:")
+        .ok_or_else(|| format!("check named no starting point:\n{check}"))?;
+    let (start, hidden) = start
+        .split_once("Hidden:")
+        .ok_or_else(|| format!("check hid no finding:\n{check}"))?;
+    assert!(
+        start.contains("File: ./src/lib.rs:3") && start.contains("Static exposure: weak"),
+        "precondition, check leads with the weak changed return:\n{check}"
+    );
+    assert!(
+        hidden.contains("./src/lib.rs:10 (no path)"),
+        "precondition, check hides the unreached label:\n{check}"
+    );
+    let pilot = repo.ripr(&["pilot", "--root", "."])?;
+    assert!(
+        pilot.contains("src/lib.rs:10 label"),
+        "precondition, pilot leads with the unreached label:\n{pilot}"
+    );
+    let line = pilot_change_line(&pilot)?;
+    assert!(
+        line.contains("part of it (this gap is on a line changed since HEAD~1)")
+            && line.contains("`ripr check` reads 1 other changed spot as a gap or cannot tell")
+            && line
+                .contains("so check's Start here can name a different gap: run ripr check --root "),
+        "pilot must name check's reading of the other changed spot:\n{pilot}"
+    );
+    let md = std::fs::read_to_string(repo.0.join("target/ripr/pilot/pilot-summary.md"))
+        .map_err(|e| e.to_string())?;
+    assert!(
+        md.contains("`ripr check` reads 1 other changed spot as a gap or cannot tell"),
+        "the Markdown summary carries the same clause:\n{md}"
+    );
+    Ok(())
+}
+
+/// #16230 control: with only `label` changed, check and pilot both lead with
+/// it and no gripped changed spot carries another reading, so pilot adds no
+/// clause.
+#[test]
+fn pilot_adds_no_check_clause_when_check_leads_with_the_same_gap() -> Result<(), String> {
+    let new = PRICING_OLD.replace("\"total: ", "\"Total: ");
+    let repo = Repo::create(PRICING_OLD, &new, PRICING_TEST)?;
+    let check = repo.ripr(&["check"])?;
+    assert!(
+        check.contains("File: ./src/lib.rs:10"),
+        "precondition, check leads with the unreached label:\n{check}"
+    );
+    let pilot = repo.ripr(&["pilot", "--root", "."])?;
+    assert!(
+        pilot.contains("src/lib.rs:10 label"),
+        "precondition, pilot leads with the unreached label:\n{pilot}"
+    );
+    let line = pilot_change_line(&pilot)?;
+    assert_eq!(
+        line.trim(),
+        "current change: part of it (this gap is on a line changed since HEAD~1)",
+        "{pilot}"
+    );
+    Ok(())
+}
+
 /// #16082: on a clean checkout of the comparison base, bare human `ripr
 /// check` analyzes the last commit. Repair, stub and pilot scope to that same
 /// range, so the committed weak change keeps the agreement the uncommitted
@@ -2283,6 +2370,86 @@ fn weak_assertion_gap_start_offered_by_check_starts() -> Result<(), String> {
     assert!(
         started.contains("Repair prepared for seam"),
         "the start must print its before-phase summary:\n{started}"
+    );
+    Ok(())
+}
+
+/// #16327: the canonical Rust gap id check labels as script-facing is the
+/// same canonical gap identity the seam repair resolver already accepts.
+/// `agent repair --gap-id` must route it instead of rejecting the id check
+/// printed. The audit command carries no `--base`.
+#[test]
+fn rust_gap_id_printed_by_check_is_accepted_by_agent_repair_gap_id() -> Result<(), String> {
+    let repo = Repo::create(
+        SHIPPING_OLD,
+        SHIPPING_NEW,
+        "use ar::shipping;\n\n#[test]\nfn shipping_is_positive() {\n    assert!(shipping(30) > 0);\n}\n",
+    )?;
+    let check = repo.ripr(&["check", "--base", "HEAD~1"])?;
+    let gap_id = check
+        .lines()
+        .map(str::trim)
+        .find_map(|line| line.strip_prefix("Gap ID (for scripts): "))
+        .ok_or_else(|| format!("check must print the Rust gap id:\n{check}"))?;
+    assert!(
+        gap_id.starts_with("gap:rust:"),
+        "the printed script id must be the Rust canonical gap id:\n{check}"
+    );
+    let (code, started) = repo.ripr_status(&[
+        "agent", "repair", "--gap-id", gap_id, "--root", ".", "--phase", "before",
+    ])?;
+    assert_eq!(
+        code,
+        Some(0),
+        "the exact gap id check printed must start the repair:\n{started}"
+    );
+    assert!(
+        started.contains("Repair prepared for seam"),
+        "the Rust id must route into the existing seam repair before phase:\n{started}"
+    );
+    Ok(())
+}
+
+/// A Rust gap start that carries `--base` must not silently discard a base
+/// Git cannot resolve: the comparison either feeds the seam admission check
+/// or the start refuses before writing an attempt.
+#[test]
+fn rust_gap_id_repair_with_an_unresolvable_base_refuses_before_starting() -> Result<(), String> {
+    let repo = Repo::create(
+        SHIPPING_OLD,
+        SHIPPING_NEW,
+        "use ar::shipping;\n\n#[test]\nfn shipping_is_positive() {\n    assert!(shipping(30) > 0);\n}\n",
+    )?;
+    let check = repo.ripr(&["check", "--base", "HEAD~1"])?;
+    let gap_id = check
+        .lines()
+        .map(str::trim)
+        .find_map(|line| line.strip_prefix("Gap ID (for scripts): "))
+        .ok_or_else(|| format!("check must print the Rust gap id:\n{check}"))?;
+    let (code, refused) = repo.ripr_status(&[
+        "agent",
+        "repair",
+        "--gap-id",
+        gap_id,
+        "--base",
+        "missing-ref-16327",
+        "--root",
+        ".",
+        "--phase",
+        "before",
+    ])?;
+    assert_ne!(
+        code,
+        Some(0),
+        "an unresolvable base must not start the repair:\n{refused}"
+    );
+    assert!(
+        refused.contains("missing-ref-16327"),
+        "the refusal must name the base that did not resolve:\n{refused}"
+    );
+    assert!(
+        !refused.contains("Repair prepared for seam"),
+        "the invalid base must refuse before the before phase starts:\n{refused}"
     );
     Ok(())
 }

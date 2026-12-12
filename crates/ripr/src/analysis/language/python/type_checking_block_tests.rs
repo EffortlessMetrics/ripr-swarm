@@ -261,42 +261,42 @@ fn type_checking_block_shapes() {
         (
             "from-import, one-line guard",
             "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    import a\n    import b\nx = 1\n",
-            vec![2..=4],
+            std::iter::once(2..=4).collect::<Vec<_>>(),
         ),
         (
             "module attribute",
             "import typing\nif typing.TYPE_CHECKING:\n    import a\n",
-            vec![2..=3],
+            std::iter::once(2..=3).collect::<Vec<_>>(),
         ),
         (
             "module alias",
             "import typing as t\nif t.TYPE_CHECKING:\n    import a\n",
-            vec![2..=3],
+            std::iter::once(2..=3).collect::<Vec<_>>(),
         ),
         (
             "typing_extensions",
             "from typing_extensions import TYPE_CHECKING\nif TYPE_CHECKING:\n    import a\n",
-            vec![2..=3],
+            std::iter::once(2..=3).collect::<Vec<_>>(),
         ),
         (
             "the import-free spelling",
             "TYPE_CHECKING = False\nif TYPE_CHECKING:\n    import a\n",
-            vec![2..=3],
+            std::iter::once(2..=3).collect::<Vec<_>>(),
         ),
         (
             "the else branch runs",
             "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    import a\nelse:\n    a = None\n",
-            vec![2..=3],
+            std::iter::once(2..=3).collect::<Vec<_>>(),
         ),
         (
             "inside a class body",
             "from typing import TYPE_CHECKING\nclass Shop:\n    if TYPE_CHECKING:\n        x: int\n    y = 1\n",
-            vec![3..=4],
+            std::iter::once(3..=4).collect::<Vec<_>>(),
         ),
         (
             "a wrapped test keeps its own lines",
             "import typing\nif (\n    typing.TYPE_CHECKING\n):\n    import a\n",
-            vec![5..=5],
+            std::iter::once(5..=5).collect::<Vec<_>>(),
         ),
     ] {
         assert_eq!(ranges(source), expected, "{why}");

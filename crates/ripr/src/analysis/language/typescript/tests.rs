@@ -115,6 +115,7 @@ fn smoke_assertion() -> TypeScriptAssertion {
         oracle_strength: OracleStrength::Smoke,
         mock_payload: None,
         error_payload: None,
+        observed_start: None,
         observed_expression: None,
         expected_value_or_variant: None,
         has_dynamic_matcher_arg: false,
@@ -137,12 +138,14 @@ pub(super) fn weak_direct_test_for(owner_name: &str) -> TypeScriptTest {
         reach_body_text: None,
         body_text: format!("const result = {owner_name}(50, 100);\nexpect(result).toBeTruthy();"),
         assertions: vec![smoke_assertion()],
+        type_only_import_locals: Default::default(),
         mocks_in_file: Default::default(),
         unstable_member_roots_in_file: Default::default(),
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
         barrel_namespace_members_in_file: Default::default(),
+        barrel_reached_modules_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -202,6 +205,7 @@ fn mock_interaction_test_for(owner_name: &str) -> TypeScriptTest {
             oracle_strength: OracleStrength::Medium,
             mock_payload: None,
             error_payload: None,
+            observed_start: None,
             observed_expression: None,
             expected_value_or_variant: None,
             has_dynamic_matcher_arg: false,
@@ -212,12 +216,14 @@ fn mock_interaction_test_for(owner_name: &str) -> TypeScriptTest {
             expected_object_const: None,
             compares_reference_identity: false,
         }],
+        type_only_import_locals: Default::default(),
         mocks_in_file: Default::default(),
         unstable_member_roots_in_file: Default::default(),
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
         barrel_namespace_members_in_file: Default::default(),
+        barrel_reached_modules_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -263,6 +269,7 @@ pub(super) fn direct_test_with_assertion(
             oracle_strength: oracle_strength.clone(),
             mock_payload: None,
             error_payload: None,
+            observed_start: None,
             observed_expression: None,
             expected_value_or_variant: None,
             has_dynamic_matcher_arg: false,
@@ -273,12 +280,14 @@ pub(super) fn direct_test_with_assertion(
             expected_object_const: None,
             compares_reference_identity: false,
         }],
+        type_only_import_locals: Default::default(),
         mocks_in_file: Default::default(),
         unstable_member_roots_in_file: Default::default(),
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
         barrel_namespace_members_in_file: Default::default(),
+        barrel_reached_modules_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -318,6 +327,7 @@ fn heuristic_name_test_for(owner_name: &str) -> TypeScriptTest {
             oracle_strength: OracleStrength::Strong,
             mock_payload: None,
             error_payload: None,
+            observed_start: None,
             observed_expression: None,
             expected_value_or_variant: None,
             has_dynamic_matcher_arg: false,
@@ -328,12 +338,14 @@ fn heuristic_name_test_for(owner_name: &str) -> TypeScriptTest {
             expected_object_const: None,
             compares_reference_identity: false,
         }],
+        type_only_import_locals: Default::default(),
         mocks_in_file: Default::default(),
         unstable_member_roots_in_file: Default::default(),
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
         barrel_namespace_members_in_file: Default::default(),
+        barrel_reached_modules_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -1900,12 +1912,14 @@ fn find_related_tests_matches_by_call_name() {
             body_text: r#"test("alpha", () => { expect(applyDiscount(50, 100)).toBe(50); });"#
                 .to_string(),
             assertions: Vec::new(),
+            type_only_import_locals: Default::default(),
             mocks_in_file: Default::default(),
             unstable_member_roots_in_file: Default::default(),
             scope_bindings: Default::default(),
             identity_helpers_in_file: Default::default(),
             default_member_only_locals_in_file: Default::default(),
             barrel_namespace_members_in_file: Default::default(),
+            barrel_reached_modules_in_file: Default::default(),
             written_locals_in_file: Default::default(),
             member_replacements_in_file: Default::default(),
             function_replacements_in_file: Default::default(),
@@ -1928,12 +1942,14 @@ fn find_related_tests_matches_by_call_name() {
             body_text: r#"test("unrelated", () => { expect(otherHelper()).toBe(true); });"#
                 .to_string(),
             assertions: Vec::new(),
+            type_only_import_locals: Default::default(),
             mocks_in_file: Default::default(),
             unstable_member_roots_in_file: Default::default(),
             scope_bindings: Default::default(),
             identity_helpers_in_file: Default::default(),
             default_member_only_locals_in_file: Default::default(),
             barrel_namespace_members_in_file: Default::default(),
+            barrel_reached_modules_in_file: Default::default(),
             written_locals_in_file: Default::default(),
             member_replacements_in_file: Default::default(),
             function_replacements_in_file: Default::default(),
@@ -1985,12 +2001,14 @@ fn find_related_tests_ignores_object_method_calls_for_function_owners() {
         reach_body_text: None,
         body_text: "expect(order.applyDiscount(50)).toBe(40);".to_string(),
         assertions: Vec::new(),
+        type_only_import_locals: Default::default(),
         mocks_in_file: Default::default(),
         unstable_member_roots_in_file: Default::default(),
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
         barrel_namespace_members_in_file: Default::default(),
+        barrel_reached_modules_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -3793,12 +3811,14 @@ fn find_related_tests_ignores_call_shaped_string_mentions() {
         reach_body_text: None,
         body_text: r#"expect("applyDiscount(").toContain("applyDiscount(");"#.to_string(),
         assertions: Vec::new(),
+        type_only_import_locals: Default::default(),
         mocks_in_file: Default::default(),
         unstable_member_roots_in_file: Default::default(),
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
         barrel_namespace_members_in_file: Default::default(),
+        barrel_reached_modules_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -3851,12 +3871,14 @@ fn find_related_tests_ignores_call_shaped_comment_mentions() {
             reach_body_text: None,
             body_text: "// applyDiscount(\nexpect(total).toBe(40);".to_string(),
             assertions: Vec::new(),
+            type_only_import_locals: Default::default(),
             mocks_in_file: Default::default(),
             unstable_member_roots_in_file: Default::default(),
             scope_bindings: Default::default(),
             identity_helpers_in_file: Default::default(),
             default_member_only_locals_in_file: Default::default(),
             barrel_namespace_members_in_file: Default::default(),
+            barrel_reached_modules_in_file: Default::default(),
             written_locals_in_file: Default::default(),
             member_replacements_in_file: Default::default(),
             function_replacements_in_file: Default::default(),
@@ -3878,12 +3900,14 @@ fn find_related_tests_ignores_call_shaped_comment_mentions() {
             reach_body_text: None,
             body_text: "/* applyDiscount(\n */\nexpect(total).toBe(40);".to_string(),
             assertions: Vec::new(),
+            type_only_import_locals: Default::default(),
             mocks_in_file: Default::default(),
             unstable_member_roots_in_file: Default::default(),
             scope_bindings: Default::default(),
             identity_helpers_in_file: Default::default(),
             default_member_only_locals_in_file: Default::default(),
             barrel_namespace_members_in_file: Default::default(),
+            barrel_reached_modules_in_file: Default::default(),
             written_locals_in_file: Default::default(),
             member_replacements_in_file: Default::default(),
             function_replacements_in_file: Default::default(),
@@ -4134,12 +4158,14 @@ fn classify_change_returns_weakly_exposed_when_related_test_exists() -> Result<(
         reach_body_text: None,
         body_text: "applyDiscount(50, 100)".to_string(),
         assertions: Vec::new(),
+        type_only_import_locals: Default::default(),
         mocks_in_file: Default::default(),
         unstable_member_roots_in_file: Default::default(),
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
         barrel_namespace_members_in_file: Default::default(),
+        barrel_reached_modules_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -4541,12 +4567,14 @@ fn classify_change_labels_javascript_sources_separately() -> Result<(), String> 
         reach_body_text: None,
         body_text: "applyDiscount(50, 100)".to_string(),
         assertions: Vec::new(),
+        type_only_import_locals: Default::default(),
         mocks_in_file: Default::default(),
         unstable_member_roots_in_file: Default::default(),
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
         barrel_namespace_members_in_file: Default::default(),
+        barrel_reached_modules_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -4635,12 +4663,14 @@ fn classify_change_matches_owner_file_before_line_range() -> Result<(), String> 
             reach_body_text: None,
             body_text: "expect(alphaScore(12)).toBe(13);".to_string(),
             assertions: Vec::new(),
+            type_only_import_locals: Default::default(),
             mocks_in_file: Default::default(),
             unstable_member_roots_in_file: Default::default(),
             scope_bindings: Default::default(),
             identity_helpers_in_file: Default::default(),
             default_member_only_locals_in_file: Default::default(),
             barrel_namespace_members_in_file: Default::default(),
+            barrel_reached_modules_in_file: Default::default(),
             written_locals_in_file: Default::default(),
             member_replacements_in_file: Default::default(),
             function_replacements_in_file: Default::default(),
@@ -4662,12 +4692,14 @@ fn classify_change_matches_owner_file_before_line_range() -> Result<(), String> 
             reach_body_text: None,
             body_text: "expect(betaScore(12)).toBe(13);".to_string(),
             assertions: Vec::new(),
+            type_only_import_locals: Default::default(),
             mocks_in_file: Default::default(),
             unstable_member_roots_in_file: Default::default(),
             scope_bindings: Default::default(),
             identity_helpers_in_file: Default::default(),
             default_member_only_locals_in_file: Default::default(),
             barrel_namespace_members_in_file: Default::default(),
+            barrel_reached_modules_in_file: Default::default(),
             written_locals_in_file: Default::default(),
             member_replacements_in_file: Default::default(),
             function_replacements_in_file: Default::default(),
@@ -5491,6 +5523,7 @@ fn classify_change_returns_exposed_when_related_test_has_strong_oracle() -> Resu
             oracle_strength: OracleStrength::Strong,
             mock_payload: None,
             error_payload: None,
+            observed_start: None,
             observed_expression: Some("applyDiscount(100, 100)".to_string()),
             expected_value_or_variant: None,
             has_dynamic_matcher_arg: false,
@@ -5501,12 +5534,14 @@ fn classify_change_returns_exposed_when_related_test_has_strong_oracle() -> Resu
             expected_object_const: None,
             compares_reference_identity: false,
         }],
+        type_only_import_locals: Default::default(),
         mocks_in_file: Default::default(),
         unstable_member_roots_in_file: Default::default(),
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
         barrel_namespace_members_in_file: Default::default(),
+        barrel_reached_modules_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -5594,6 +5629,7 @@ fn classify_change_exposed_t_assertion_uses_execution_context_label() -> Result<
             oracle_strength: OracleStrength::Strong,
             mock_payload: None,
             error_payload: None,
+            observed_start: None,
             observed_expression: Some("applyDiscount(100, 100)".to_string()),
             expected_value_or_variant: Some("90".to_string()),
             has_dynamic_matcher_arg: false,
@@ -5604,12 +5640,14 @@ fn classify_change_exposed_t_assertion_uses_execution_context_label() -> Result<
             expected_object_const: None,
             compares_reference_identity: false,
         }],
+        type_only_import_locals: Default::default(),
         mocks_in_file: Default::default(),
         unstable_member_roots_in_file: Default::default(),
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
         barrel_namespace_members_in_file: Default::default(),
+        barrel_reached_modules_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -6904,6 +6942,66 @@ fn a_one_line_function_body_classifies_like_the_same_statement_on_its_own_line()
 }
 
 #[test]
+fn a_one_line_function_returned_comparison_is_its_boundary_like_its_own_line() {
+    // #17361: the closing brace of the one-line body must not hide the
+    // returned comparison, or `> 1` -> `>= 1` reads as a return value and an
+    // exact oracle at a non-boundary input is credited as exposed.
+    for (one_line, own_line) in [
+        (
+            "export function f(a: number) { return a >= 1; }",
+            "    return a >= 1;",
+        ),
+        ("function f(a) { return a > 1 }", "    return a > 1"),
+        (
+            "export async function ok(total: number): Promise<boolean> { return total <= limit; }",
+            "    return total <= limit;",
+        ),
+    ] {
+        assert_eq!(
+            classify_probe_shape(one_line),
+            (ProbeFamily::Predicate, DeltaKind::Control),
+            "{one_line}"
+        );
+        assert_eq!(
+            classify_probe_shape(one_line),
+            classify_probe_shape(own_line),
+            "{one_line}"
+        );
+        assert_eq!(
+            typescript_boundary_discriminator(one_line),
+            typescript_boundary_discriminator(own_line),
+            "{one_line}"
+        );
+        assert!(
+            typescript_boundary_discriminator(one_line).is_some(),
+            "{one_line}"
+        );
+    }
+    // Equality and compound returns stay return values in either layout.
+    for (one_line, own_line) in [
+        (
+            "export function f(a: number) { return a === 1; }",
+            "    return a === 1;",
+        ),
+        (
+            "export function f(a: number) { return a > 1 && ready; }",
+            "    return a > 1 && ready;",
+        ),
+    ] {
+        assert_eq!(
+            classify_probe_shape(one_line),
+            (ProbeFamily::ReturnValue, DeltaKind::Value),
+            "{one_line}"
+        );
+        assert_eq!(
+            classify_probe_shape(one_line),
+            classify_probe_shape(own_line),
+            "{one_line}"
+        );
+    }
+}
+
+#[test]
 fn one_line_function_reading_does_not_claim_lookalikes_or_unchanged_guards() {
     use super::probe_shape::{inline_guard_condition, one_line_function_body};
     // `function` must be a whole keyword (reviewer finding on #11564).
@@ -7315,6 +7413,92 @@ fn classify_change_emits_predicate_probe_fact_discriminator() -> Result<(), Stri
             .iter()
             .any(|entry| entry == "missing_discriminator: amount == threshold")
     );
+    Ok(())
+}
+
+/// #17566: a one-line object literal whose old and new lines differ in one
+/// field names that field in the missing check, not the literal's first
+/// field. Two changed fields keep the line-text reading.
+#[test]
+fn missing_check_names_the_changed_field_of_a_one_line_object() -> Result<(), String> {
+    let owner = "export function render(name: string) {\n  return { tag: 'div', text: `Hello ${name}` };\n}\n";
+    let test = |oracle: &str| {
+        format!(
+            "import {{ expect, test }} from 'vitest';\nimport {{ render }} from '../src/render';\n\ntest('renders', () => {{\n  {oracle}\n}});\n"
+        )
+    };
+    let finding_for =
+        |label: &str, oracle: &str, old: &str, new: &str| -> Result<Finding, String> {
+            let root = ts_unique_tempdir(label)?;
+            ts_write_file(&root.join("src/render.ts"), &owner.replace(old, new))?;
+            ts_write_file(&root.join("tests/render.test.ts"), &test(oracle))?;
+            let line = |text: &str| crate::analysis::diff::ChangedLine {
+                line: 2,
+                text: owner.lines().nth(1).unwrap_or_default().replace(old, text),
+                new_side_line: 2,
+            };
+            let changed = ChangedFile {
+                path: PathBuf::from("src/render.ts"),
+                added_lines: vec![line(new)],
+                removed_lines: vec![line(old)],
+            };
+            let result = TypeScriptAdapter.analyze_diff(
+                &ts_analysis_options(root.clone()),
+                &OraclePolicy::default(),
+                &[changed],
+            );
+            let _ = std::fs::remove_dir_all(&root);
+            let finding = result?
+                .findings
+                .into_iter()
+                .next()
+                .ok_or_else(|| format!("{label}: expected a finding"))?;
+            assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{label}");
+            Ok(finding)
+        };
+    let truthy = "expect(render('bo')).toBeTruthy();";
+    let values = |label: &str, old: &str, new: &str| -> Result<Vec<String>, String> {
+        Ok(missing_discriminator_values(&finding_for(
+            label, truthy, old, new,
+        )?))
+    };
+    assert_eq!(
+        values("changed-field-text", "Hello", "Hi")?,
+        vec!["text == `Hi ${name}`"]
+    );
+    assert_eq!(
+        values("changed-field-tag", "'div'", "'span'")?,
+        vec!["tag == 'span'"]
+    );
+    assert_eq!(
+        values(
+            "changed-field-both",
+            "tag: 'div', text: `Hello",
+            "tag: 'span', text: `Hi"
+        )?,
+        vec!["tag == 'span'"],
+        "two changed fields keep the first-field reading"
+    );
+    // A strong assertion on the unchanged sibling `tag`: the limitation that
+    // names the changed sink names `text`'s new value, not `'div'`.
+    let sibling = finding_for(
+        "changed-field-sibling-oracle",
+        "expect(render('bo').tag).toBe('div');",
+        "Hello",
+        "Hi",
+    )?;
+    let sink_line = sibling
+        .missing
+        .iter()
+        .find(|line| line.contains("changed value sinks to"))
+        .ok_or_else(|| {
+            format!(
+                "expected a changed-sink limitation in {:?}",
+                sibling.missing
+            )
+        })?;
+    assert!(sink_line.contains("(``Hi ${name}``)"), "{sink_line}");
+    assert!(!sink_line.contains("'div'"), "{sink_line}");
     Ok(())
 }
 
@@ -7878,12 +8062,14 @@ fn collect_related_mock_paths_dedups_across_tests_in_same_file() {
             reach_body_text: None,
             body_text: "applyDiscount(1, 2)".to_string(),
             assertions: Vec::new(),
+            type_only_import_locals: Default::default(),
             mocks_in_file: vec!["./api".to_string()].into(),
             unstable_member_roots_in_file: Default::default(),
             scope_bindings: Default::default(),
             identity_helpers_in_file: Default::default(),
             default_member_only_locals_in_file: Default::default(),
             barrel_namespace_members_in_file: Default::default(),
+            barrel_reached_modules_in_file: Default::default(),
             written_locals_in_file: Default::default(),
             member_replacements_in_file: Default::default(),
             function_replacements_in_file: Default::default(),
@@ -7911,12 +8097,14 @@ fn collect_related_mock_paths_dedups_across_tests_in_same_file() {
             reach_body_text: None,
             body_text: "applyDiscount(3, 4)".to_string(),
             assertions: Vec::new(),
+            type_only_import_locals: Default::default(),
             mocks_in_file: vec!["./api".to_string()].into(),
             unstable_member_roots_in_file: Default::default(),
             scope_bindings: Default::default(),
             identity_helpers_in_file: Default::default(),
             default_member_only_locals_in_file: Default::default(),
             barrel_namespace_members_in_file: Default::default(),
+            barrel_reached_modules_in_file: Default::default(),
             written_locals_in_file: Default::default(),
             member_replacements_in_file: Default::default(),
             function_replacements_in_file: Default::default(),
@@ -8118,6 +8306,7 @@ fn mock_paths_projection_matches_reference_loop_in_order() {
         reach_body_text: None,
         body_text: "applyDiscount(1, 2)".to_string(),
         assertions: Vec::new(),
+        type_only_import_locals: Default::default(),
         mocks_in_file: mocks
             .iter()
             .map(|path| path.to_string())
@@ -8128,6 +8317,7 @@ fn mock_paths_projection_matches_reference_loop_in_order() {
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
         barrel_namespace_members_in_file: Default::default(),
+        barrel_reached_modules_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -8248,12 +8438,14 @@ fn collect_related_mock_paths_ignores_unrelated_tests() {
         reach_body_text: None,
         body_text: "otherHelper()".to_string(),
         assertions: Vec::new(),
+        type_only_import_locals: Default::default(),
         mocks_in_file: vec!["./api".to_string()].into(),
         unstable_member_roots_in_file: Default::default(),
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
         barrel_namespace_members_in_file: Default::default(),
+        barrel_reached_modules_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -8310,12 +8502,14 @@ fn collect_related_mock_paths_ignores_object_method_mentions() {
         reach_body_text: None,
         body_text: "expect(order.applyDiscount(50)).toBe(40);".to_string(),
         assertions: Vec::new(),
+        type_only_import_locals: Default::default(),
         mocks_in_file: vec!["./api".to_string()].into(),
         unstable_member_roots_in_file: Default::default(),
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
         barrel_namespace_members_in_file: Default::default(),
+        barrel_reached_modules_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -8373,12 +8567,14 @@ fn classify_change_surfaces_mocked_module_static_limit_in_missing_and_evidence()
         reach_body_text: None,
         body_text: "applyDiscount(50, 100)".to_string(),
         assertions: Vec::new(),
+        type_only_import_locals: Default::default(),
         mocks_in_file: vec!["./api".to_string()].into(),
         unstable_member_roots_in_file: Default::default(),
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
         barrel_namespace_members_in_file: Default::default(),
+        barrel_reached_modules_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -8477,12 +8673,14 @@ fn classify_change_cross_package_mock_does_not_surface_mocked_module_limit() -> 
         reach_body_text: None,
         body_text: "doWork();".to_string(),
         assertions: Vec::new(),
+        type_only_import_locals: Default::default(),
         mocks_in_file: vec!["./work".to_string()].into(),
         unstable_member_roots_in_file: Default::default(),
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
         barrel_namespace_members_in_file: Default::default(),
+        barrel_reached_modules_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -8620,6 +8818,7 @@ fn named_limitation_mock_only_observer_emitted_for_mocked_module_static_limit() 
             oracle_strength: OracleStrength::Strong,
             mock_payload: None,
             error_payload: None,
+            observed_start: None,
             observed_expression: None,
             expected_value_or_variant: None,
             has_dynamic_matcher_arg: false,
@@ -8630,12 +8829,14 @@ fn named_limitation_mock_only_observer_emitted_for_mocked_module_static_limit() 
             expected_object_const: None,
             compares_reference_identity: false,
         }],
+        type_only_import_locals: Default::default(),
         mocks_in_file: vec!["./api".to_string()].into(),
         unstable_member_roots_in_file: Default::default(),
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
         barrel_namespace_members_in_file: Default::default(),
+        barrel_reached_modules_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -8737,6 +8938,7 @@ fn named_limitation_import_graph_unresolved_emitted_for_missing_import_graph() -
             oracle_strength: OracleStrength::Smoke,
             mock_payload: None,
             error_payload: None,
+            observed_start: None,
             observed_expression: None,
             expected_value_or_variant: None,
             has_dynamic_matcher_arg: false,
@@ -8747,12 +8949,14 @@ fn named_limitation_import_graph_unresolved_emitted_for_missing_import_graph() -
             expected_object_const: None,
             compares_reference_identity: false,
         }],
+        type_only_import_locals: Default::default(),
         mocks_in_file: Default::default(),
         unstable_member_roots_in_file: Default::default(),
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
         barrel_namespace_members_in_file: Default::default(),
+        barrel_reached_modules_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -9009,6 +9213,7 @@ fn named_limitation_oracle_based_not_emitted_for_heuristic_only_relation() -> Re
             oracle_strength: OracleStrength::Medium,
             mock_payload: None,
             error_payload: None,
+            observed_start: None,
             observed_expression: None,
             expected_value_or_variant: None,
             has_dynamic_matcher_arg: false,
@@ -9019,12 +9224,14 @@ fn named_limitation_oracle_based_not_emitted_for_heuristic_only_relation() -> Re
             expected_object_const: None,
             compares_reference_identity: false,
         }],
+        type_only_import_locals: Default::default(),
         mocks_in_file: Default::default(),
         unstable_member_roots_in_file: Default::default(),
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
         barrel_namespace_members_in_file: Default::default(),
+        barrel_reached_modules_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -9658,6 +9865,7 @@ fn named_limitation_dynamic_assertion_emitted_for_dynamic_matcher_arg() -> Resul
             oracle_strength: OracleStrength::Strong,
             mock_payload: None,
             error_payload: None,
+            observed_start: None,
             observed_expression: Some("clamp(-5, 0, 10)".to_string()),
             expected_value_or_variant: None,
             has_dynamic_matcher_arg: true,
@@ -9668,12 +9876,14 @@ fn named_limitation_dynamic_assertion_emitted_for_dynamic_matcher_arg() -> Resul
             expected_object_const: None,
             compares_reference_identity: false,
         }],
+        type_only_import_locals: Default::default(),
         mocks_in_file: Default::default(),
         unstable_member_roots_in_file: Default::default(),
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
         barrel_namespace_members_in_file: Default::default(),
+        barrel_reached_modules_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -9750,6 +9960,7 @@ fn named_limitation_dynamic_assertion_not_emitted_for_other_family_assertion() -
             oracle_strength: OracleStrength::Weak,
             mock_payload: None,
             error_payload: None,
+            observed_start: None,
             observed_expression: Some("clamp(-5, 0, 10)".to_string()),
             expected_value_or_variant: None,
             has_dynamic_matcher_arg: true,
@@ -9760,12 +9971,14 @@ fn named_limitation_dynamic_assertion_not_emitted_for_other_family_assertion() -
             expected_object_const: None,
             compares_reference_identity: false,
         }],
+        type_only_import_locals: Default::default(),
         mocks_in_file: Default::default(),
         unstable_member_roots_in_file: Default::default(),
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
         barrel_namespace_members_in_file: Default::default(),
+        barrel_reached_modules_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -9826,6 +10039,7 @@ fn named_limitation_dynamic_assertion_emitted_for_error_family_assertion_on_erro
             oracle_strength: OracleStrength::Strong,
             mock_payload: None,
             error_payload: None,
+            observed_start: None,
             observed_expression: Some("clamp(-5, 0, 10)".to_string()),
             expected_value_or_variant: None,
             has_dynamic_matcher_arg: true,
@@ -9836,12 +10050,14 @@ fn named_limitation_dynamic_assertion_emitted_for_error_family_assertion_on_erro
             expected_object_const: None,
             compares_reference_identity: false,
         }],
+        type_only_import_locals: Default::default(),
         mocks_in_file: Default::default(),
         unstable_member_roots_in_file: Default::default(),
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
         barrel_namespace_members_in_file: Default::default(),
+        barrel_reached_modules_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -9899,6 +10115,7 @@ fn named_limitation_table_case_emitted_for_table_dynamic_matcher_arg() -> Result
             oracle_strength: OracleStrength::Strong,
             mock_payload: None,
             error_payload: None,
+            observed_start: None,
             observed_expression: Some("clamp(value, 0, 10)".to_string()),
             expected_value_or_variant: None,
             has_dynamic_matcher_arg: true,
@@ -9909,12 +10126,14 @@ fn named_limitation_table_case_emitted_for_table_dynamic_matcher_arg() -> Result
             expected_object_const: None,
             compares_reference_identity: false,
         }],
+        type_only_import_locals: Default::default(),
         mocks_in_file: Default::default(),
         unstable_member_roots_in_file: Default::default(),
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
         barrel_namespace_members_in_file: Default::default(),
+        barrel_reached_modules_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -9988,6 +10207,7 @@ fn named_limitation_dynamic_assertion_not_emitted_for_heuristic_only_relation() 
             oracle_strength: OracleStrength::Strong,
             mock_payload: None,
             error_payload: None,
+            observed_start: None,
             observed_expression: Some("result".to_string()),
             expected_value_or_variant: None,
             has_dynamic_matcher_arg: true,
@@ -9998,12 +10218,14 @@ fn named_limitation_dynamic_assertion_not_emitted_for_heuristic_only_relation() 
             expected_object_const: None,
             compares_reference_identity: false,
         }],
+        type_only_import_locals: Default::default(),
         mocks_in_file: Default::default(),
         unstable_member_roots_in_file: Default::default(),
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
         barrel_namespace_members_in_file: Default::default(),
+        barrel_reached_modules_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -10193,12 +10415,14 @@ fn package_local_filter_selects_same_package_test() {
         reach_body_text: None,
         body_text: "doWork();".to_string(),
         assertions: Vec::new(),
+        type_only_import_locals: Default::default(),
         mocks_in_file: Default::default(),
         unstable_member_roots_in_file: Default::default(),
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
         barrel_namespace_members_in_file: Default::default(),
+        barrel_reached_modules_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -10295,12 +10519,14 @@ fn package_local_filter_rejects_cross_package_test() {
         reach_body_text: None,
         body_text: "doWork();".to_string(),
         assertions: Vec::new(),
+        type_only_import_locals: Default::default(),
         mocks_in_file: Default::default(),
         unstable_member_roots_in_file: Default::default(),
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
         barrel_namespace_members_in_file: Default::default(),
+        barrel_reached_modules_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -10351,12 +10577,14 @@ fn package_local_filter_admits_cross_package_test_importing_owner_file() -> Resu
         reach_body_text: None,
         body_text: "expect(toArray(1)).toEqual([1])".into(),
         assertions: Vec::new(),
+        type_only_import_locals: Default::default(),
         mocks_in_file: Default::default(),
         unstable_member_roots_in_file: Default::default(),
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
         barrel_namespace_members_in_file: Default::default(),
+        barrel_reached_modules_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -10428,12 +10656,14 @@ fn cross_package_constructor_requires_owner_class_import() -> Result<(), String>
         reach_body_text: None,
         body_text: "expect(new Cart(1).total).toBe(1)".into(),
         assertions: Vec::new(),
+        type_only_import_locals: Default::default(),
         mocks_in_file: Default::default(),
         unstable_member_roots_in_file: Default::default(),
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
         barrel_namespace_members_in_file: Default::default(),
+        barrel_reached_modules_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -10657,6 +10887,7 @@ fn named_limitation_target_unresolved_emitted_for_cross_package_reference() -> R
             oracle_strength: OracleStrength::Strong,
             mock_payload: None,
             error_payload: None,
+            observed_start: None,
             observed_expression: None,
             expected_value_or_variant: None,
             has_dynamic_matcher_arg: false,
@@ -10667,12 +10898,14 @@ fn named_limitation_target_unresolved_emitted_for_cross_package_reference() -> R
             expected_object_const: None,
             compares_reference_identity: false,
         }],
+        type_only_import_locals: Default::default(),
         mocks_in_file: Default::default(),
         unstable_member_roots_in_file: Default::default(),
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
         barrel_namespace_members_in_file: Default::default(),
+        barrel_reached_modules_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -10695,12 +10928,14 @@ fn named_limitation_target_unresolved_emitted_for_cross_package_reference() -> R
         reach_body_text: None,
         body_text: "applyDiscount(100, 20);".to_string(),
         assertions: Vec::new(),
+        type_only_import_locals: Default::default(),
         mocks_in_file: Default::default(),
         unstable_member_roots_in_file: Default::default(),
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
         barrel_namespace_members_in_file: Default::default(),
+        barrel_reached_modules_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -10781,12 +11016,14 @@ fn unresolved_ownership_import_branch_with_relative_paths() -> Result<(), String
         reach_body_text: None,
         body_text: "renamed();".into(),
         assertions: Vec::new(),
+        type_only_import_locals: Default::default(),
         mocks_in_file: Default::default(),
         unstable_member_roots_in_file: Default::default(),
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
         barrel_namespace_members_in_file: Default::default(),
+        barrel_reached_modules_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -10926,12 +11163,14 @@ fn named_limitation_target_unresolved_not_emitted_for_same_package() -> Result<(
         reach_body_text: None,
         body_text: "applyDiscount(100, 20);".to_string(),
         assertions: Vec::new(),
+        type_only_import_locals: Default::default(),
         mocks_in_file: Default::default(),
         unstable_member_roots_in_file: Default::default(),
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
         barrel_namespace_members_in_file: Default::default(),
+        barrel_reached_modules_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -11017,6 +11256,7 @@ fn ts_swallowed_console_log_exposed_downgrade() -> Result<(), String> {
                 mock_payload: None,
                 error_payload: None,
                 // observed_expression is the return value call — NOT the audit expression
+                observed_start: None,
                 observed_expression: Some("applyDiscount(100, 10)".to_string()),
                 expected_value_or_variant: Some("90".to_string()),
                 has_dynamic_matcher_arg: false,
@@ -11035,6 +11275,7 @@ fn ts_swallowed_console_log_exposed_downgrade() -> Result<(), String> {
                 oracle_strength: OracleStrength::Strong,
                 mock_payload: None,
                 error_payload: None,
+                observed_start: None,
                 observed_expression: Some("applyDiscount(50, 10)".to_string()),
                 expected_value_or_variant: Some("45".to_string()),
                 has_dynamic_matcher_arg: false,
@@ -11046,12 +11287,14 @@ fn ts_swallowed_console_log_exposed_downgrade() -> Result<(), String> {
             compares_reference_identity: false,
             },
         ],
+        type_only_import_locals: Default::default(),
         mocks_in_file: Default::default(),
         unstable_member_roots_in_file: Default::default(),
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
         barrel_namespace_members_in_file: Default::default(),
+        barrel_reached_modules_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -11154,6 +11397,7 @@ fn ts_returnvalue_genuinely_observed_control() -> Result<(), String> {
             mock_payload: None,
             error_payload: None,
             // Owner name is IN the observed_expression — confirms ReturnValue.
+            observed_start: None,
             observed_expression: Some("applyDiscount(100, 100)".to_string()),
             expected_value_or_variant: Some("90".to_string()),
             has_dynamic_matcher_arg: false,
@@ -11164,12 +11408,14 @@ fn ts_returnvalue_genuinely_observed_control() -> Result<(), String> {
             expected_object_const: None,
             compares_reference_identity: false,
         }],
+        type_only_import_locals: Default::default(),
         mocks_in_file: Default::default(),
         unstable_member_roots_in_file: Default::default(),
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
         barrel_namespace_members_in_file: Default::default(),
+        barrel_reached_modules_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -11265,6 +11511,7 @@ fn ts_returnvalue_unrelated_strong_assertion_downgrades() -> Result<(), String> 
             mock_payload: None,
             error_payload: None,
             // Unrelated expression: no owner name, no changed token (`amount`).
+            observed_start: None,
             observed_expression: Some("formatDate(now)".to_string()),
             expected_value_or_variant: Some("'2024-01-01'".to_string()),
             has_dynamic_matcher_arg: false,
@@ -11275,12 +11522,14 @@ fn ts_returnvalue_unrelated_strong_assertion_downgrades() -> Result<(), String> 
             expected_object_const: None,
             compares_reference_identity: false,
         }],
+        type_only_import_locals: Default::default(),
         mocks_in_file: Default::default(),
         unstable_member_roots_in_file: Default::default(),
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
         barrel_namespace_members_in_file: Default::default(),
+        barrel_reached_modules_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -11376,6 +11625,7 @@ fn ts_returnvalue_owner_call_observation_stays_exposed() -> Result<(), String> {
             mock_payload: None,
             error_payload: None,
             // Owner name is IN the observed_expression — confirms ReturnValue.
+            observed_start: None,
             observed_expression: Some("applyDiscount(100, 10)".to_string()),
             expected_value_or_variant: Some("88".to_string()),
             has_dynamic_matcher_arg: false,
@@ -11386,12 +11636,14 @@ fn ts_returnvalue_owner_call_observation_stays_exposed() -> Result<(), String> {
             expected_object_const: None,
             compares_reference_identity: false,
         }],
+        type_only_import_locals: Default::default(),
         mocks_in_file: Default::default(),
         unstable_member_roots_in_file: Default::default(),
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
         barrel_namespace_members_in_file: Default::default(),
+        barrel_reached_modules_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -11485,6 +11737,7 @@ fn ts_returnvalue_owner_aliased_local_observation_stays_exposed() -> Result<(), 
             error_payload: None,
             // Bare local — no owner name, no changed token in the expression
             // itself; only the initializer aliases the owner call.
+            observed_start: None,
             observed_expression: Some("result".to_string()),
             expected_value_or_variant: Some("88".to_string()),
             has_dynamic_matcher_arg: false,
@@ -11495,12 +11748,14 @@ fn ts_returnvalue_owner_aliased_local_observation_stays_exposed() -> Result<(), 
             expected_object_const: None,
             compares_reference_identity: false,
         }],
+        type_only_import_locals: Default::default(),
         mocks_in_file: Default::default(),
         unstable_member_roots_in_file: Default::default(),
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
         barrel_namespace_members_in_file: Default::default(),
+        barrel_reached_modules_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -11594,6 +11849,7 @@ fn ts_returnvalue_unrelated_aliased_local_observation_downgrades() -> Result<(),
             error_payload: None,
             // Bare local, but the initializer names neither the owner nor a
             // changed token — the aliasing credit must not fire.
+            observed_start: None,
             observed_expression: Some("other".to_string()),
             expected_value_or_variant: Some("'2024-01-01'".to_string()),
             has_dynamic_matcher_arg: false,
@@ -11604,12 +11860,14 @@ fn ts_returnvalue_unrelated_aliased_local_observation_downgrades() -> Result<(),
             expected_object_const: None,
             compares_reference_identity: false,
         }],
+        type_only_import_locals: Default::default(),
         mocks_in_file: Default::default(),
         unstable_member_roots_in_file: Default::default(),
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
         barrel_namespace_members_in_file: Default::default(),
+        barrel_reached_modules_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -11704,6 +11962,7 @@ fn ts_sibling_assertion_non_owner_prevents_downgrade() -> Result<(), String> {
                 mock_payload: None,
                 error_payload: None,
                 // This assertion contains the owner name → owner-return-value pattern.
+                observed_start: None,
                 observed_expression: Some("applyDiscount(100, 10)".to_string()),
                 expected_value_or_variant: Some("90".to_string()),
                 has_dynamic_matcher_arg: false,
@@ -11723,6 +11982,7 @@ fn ts_sibling_assertion_non_owner_prevents_downgrade() -> Result<(), String> {
                 mock_payload: None,
                 error_payload: None,
                 // This assertion does NOT contain the owner name → could be effect observer.
+                observed_start: None,
                 observed_expression: Some("sideEffectLog".to_string()),
                 expected_value_or_variant: Some("true".to_string()),
                 has_dynamic_matcher_arg: false,
@@ -11734,12 +11994,14 @@ fn ts_sibling_assertion_non_owner_prevents_downgrade() -> Result<(), String> {
             compares_reference_identity: false,
             },
         ],
+        type_only_import_locals: Default::default(),
         mocks_in_file: Default::default(),
         unstable_member_roots_in_file: Default::default(),
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
         barrel_namespace_members_in_file: Default::default(),
+        barrel_reached_modules_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -11834,6 +12096,7 @@ fn ts_sideeffect_imported_callee_observation_stays_exposed() -> Result<(), Strin
             error_payload: None,
             // Import-bound callee from another module: not owner, not alias,
             // but bound — never affirmative foreign evidence.
+            observed_start: None,
             observed_expression: Some("discount()".to_string()),
             expected_value_or_variant: Some("900".to_string()),
             has_dynamic_matcher_arg: false,
@@ -11844,12 +12107,14 @@ fn ts_sideeffect_imported_callee_observation_stays_exposed() -> Result<(), Strin
             expected_object_const: None,
             compares_reference_identity: false,
         }],
+        type_only_import_locals: Default::default(),
         mocks_in_file: Default::default(),
         unstable_member_roots_in_file: Default::default(),
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
         barrel_namespace_members_in_file: Default::default(),
+        barrel_reached_modules_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -11952,6 +12217,7 @@ fn ts_sideeffect_compound_foreign_and_channel_observation_stays_exposed() -> Res
             mock_payload: None,
             error_payload: None,
             // Compound: a foreign call AND the channel conjunct.
+            observed_start: None,
             observed_expression: Some("formatDate(now) && sideEffectLog".to_string()),
             expected_value_or_variant: Some("true".to_string()),
             has_dynamic_matcher_arg: false,
@@ -11962,12 +12228,14 @@ fn ts_sideeffect_compound_foreign_and_channel_observation_stays_exposed() -> Res
             expected_object_const: None,
             compares_reference_identity: false,
         }],
+        type_only_import_locals: Default::default(),
         mocks_in_file: Default::default(),
         unstable_member_roots_in_file: Default::default(),
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
         barrel_namespace_members_in_file: Default::default(),
+        barrel_reached_modules_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -12064,6 +12332,7 @@ fn ts_sideeffect_unrelated_strong_assertion_downgrades() -> Result<(), String> {
             mock_payload: None,
             error_payload: None,
             // Foreign call: no owner name, no changed token, unbound callee.
+            observed_start: None,
             observed_expression: Some("formatDate(now)".to_string()),
             expected_value_or_variant: Some("'2024-01-01'".to_string()),
             has_dynamic_matcher_arg: false,
@@ -12074,12 +12343,14 @@ fn ts_sideeffect_unrelated_strong_assertion_downgrades() -> Result<(), String> {
             expected_object_const: None,
             compares_reference_identity: false,
         }],
+        type_only_import_locals: Default::default(),
         mocks_in_file: Default::default(),
         unstable_member_roots_in_file: Default::default(),
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
         barrel_namespace_members_in_file: Default::default(),
+        barrel_reached_modules_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -12176,6 +12447,7 @@ fn ts_field_construction_observed_control() -> Result<(), String> {
             mock_payload: None,
             error_payload: None,
             // Contains the owner name — confirms via owner-call observation for value families.
+            observed_start: None,
             observed_expression: Some("buildConfig()".to_string()),
             expected_value_or_variant: Some("{ timeout: 5000 }".to_string()),
             has_dynamic_matcher_arg: false,
@@ -12186,12 +12458,14 @@ fn ts_field_construction_observed_control() -> Result<(), String> {
             expected_object_const: None,
             compares_reference_identity: false,
         }],
+        type_only_import_locals: Default::default(),
         mocks_in_file: Default::default(),
         unstable_member_roots_in_file: Default::default(),
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
         barrel_namespace_members_in_file: Default::default(),
+        barrel_reached_modules_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -12286,6 +12560,7 @@ fn ts_fieldconstruction_unrelated_strong_assertion_downgrades() -> Result<(), St
             mock_payload: None,
             error_payload: None,
             // Unrelated expression: no owner name, no changed token (`timeout`).
+            observed_start: None,
             observed_expression: Some("formatDate(now)".to_string()),
             expected_value_or_variant: Some("'2024-01-01'".to_string()),
             has_dynamic_matcher_arg: false,
@@ -12296,12 +12571,14 @@ fn ts_fieldconstruction_unrelated_strong_assertion_downgrades() -> Result<(), St
             expected_object_const: None,
             compares_reference_identity: false,
         }],
+        type_only_import_locals: Default::default(),
         mocks_in_file: Default::default(),
         unstable_member_roots_in_file: Default::default(),
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
         barrel_namespace_members_in_file: Default::default(),
+        barrel_reached_modules_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -12808,7 +13085,6 @@ fn ts_fieldconstruction_multi_value_change_plain_chain_changed_or_compound_stays
 -> Result<(), String> {
     for (subject, matcher) in [
         ("f()!.verbose", "toBe(true)"),
-        ("!f().verbose", "toBe(false)"),
         (
             "f() ?? defaults.config",
             "toEqual({ retries: 5, verbose: true, timeout: 30, enabled: true })",
@@ -12817,16 +13093,39 @@ fn ts_fieldconstruction_multi_value_change_plain_chain_changed_or_compound_stays
             "f()! ?? defaults.config",
             "toEqual({ retries: 5, verbose: true, timeout: 30, enabled: true })",
         ),
-        // A comparison and a ternary over an UNTOUCHED field: the base is
-        // compound, so the guard does not apply.
-        ("limit < f().timeout", "toBe(true)"),
+        // A ternary over an UNTOUCHED field: the base is compound, so the
+        // guard does not apply. (A comparison base reads weak: #18871.)
         ("cond ? f().timeout : 0", "toBe(30)"),
-        ("limit < f() > (bounds).minimum", "toBe(true)"),
     ] {
         let class = ts_multi_value_change_class_for_subject(subject, matcher)?;
         assert!(
             matches!(class, ExposureClass::Exposed),
             "`{subject}` must stay exposed, got {class:?}"
+        );
+    }
+    Ok(())
+}
+
+/// #18871 (RIPR-SPEC-0243 rule 9b): a negation or comparison compared with
+/// `true` / `false` is a boolean projection, which the shape-only rule no
+/// longer reads as an exact check. `!f().verbose` (the changed boolean field)
+/// reads `weakly_exposed` where it used to read `exposed`; the loss is the
+/// deliberate fail-closed direction because the owner-value type is not known
+/// where the oracle is graded. A comparison over an untouched field
+/// (`limit < f().timeout`) passes on both sides of the edit, so its former
+/// `exposed` reading was an over-credit.
+#[test]
+fn ts_fieldconstruction_boolean_projections_compared_with_a_boolean_are_demoted()
+-> Result<(), String> {
+    for (subject, matcher) in [
+        ("!f().verbose", "toBe(false)"),
+        ("limit < f().timeout", "toBe(true)"),
+        ("limit < f() > (bounds).minimum", "toBe(true)"),
+    ] {
+        let class = ts_multi_value_change_class_for_subject(subject, matcher)?;
+        assert!(
+            matches!(class, ExposureClass::WeaklyExposed),
+            "`{subject}` compared with a boolean must read weakly_exposed, got {class:?}"
         );
     }
     Ok(())
@@ -13663,6 +13962,7 @@ fn ts_side_effect_observed_by_mock_expectation_stays_exposed() -> Result<(), Str
             oracle_strength: OracleStrength::Strong,
             mock_payload: None,
             error_payload: None,
+            observed_start: None,
             observed_expression: None,
             expected_value_or_variant: None,
             has_dynamic_matcher_arg: false,
@@ -13673,12 +13973,14 @@ fn ts_side_effect_observed_by_mock_expectation_stays_exposed() -> Result<(), Str
             expected_object_const: None,
             compares_reference_identity: false,
         }],
+        type_only_import_locals: Default::default(),
         mocks_in_file: Default::default(),
         unstable_member_roots_in_file: Default::default(),
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
         barrel_namespace_members_in_file: Default::default(),
+        barrel_reached_modules_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -13774,6 +14076,7 @@ fn ts_side_effect_includes_template_word_does_not_confirm() -> Result<(), String
             oracle_strength: OracleStrength::Strong,
             mock_payload: None,
             error_payload: None,
+            observed_start: None,
             observed_expression: Some("trackLogin(\"login\").includes(payload)".to_string()),
             expected_value_or_variant: Some("true".to_string()),
             has_dynamic_matcher_arg: false,
@@ -13784,12 +14087,14 @@ fn ts_side_effect_includes_template_word_does_not_confirm() -> Result<(), String
             expected_object_const: None,
             compares_reference_identity: false,
         }],
+        type_only_import_locals: Default::default(),
         mocks_in_file: Default::default(),
         unstable_member_roots_in_file: Default::default(),
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
         barrel_namespace_members_in_file: Default::default(),
+        barrel_reached_modules_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -13853,6 +14158,7 @@ fn strong_be_assertion() -> TypeScriptAssertion {
         oracle_strength: OracleStrength::Strong,
         mock_payload: None,
         error_payload: None,
+        observed_start: None,
         observed_expression: Some("applyDiscount(100, 10)".to_string()),
         expected_value_or_variant: Some("90".to_string()),
         has_dynamic_matcher_arg: false,
@@ -13926,12 +14232,14 @@ fn tsconfig_alias_resolution_flag_on_credits_test_as_exposed() -> Result<(), Str
         reach_body_text: None,
         body_text: "const result = applyDiscount(100, 10);\nexpect(result).toBe(90);".to_string(),
         assertions: vec![strong_be_assertion()],
+        type_only_import_locals: Default::default(),
         mocks_in_file: Default::default(),
         unstable_member_roots_in_file: Default::default(),
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
         barrel_namespace_members_in_file: Default::default(),
+        barrel_reached_modules_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -14021,12 +14329,14 @@ fn tsconfig_alias_resolution_flag_off_stays_no_static_path_with_disclosure() -> 
         reach_body_text: None,
         body_text: "const result = applyDiscount(100, 10);\nexpect(result).toBe(90);".to_string(),
         assertions: vec![strong_be_assertion()],
+        type_only_import_locals: Default::default(),
         mocks_in_file: Default::default(),
         unstable_member_roots_in_file: Default::default(),
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
         barrel_namespace_members_in_file: Default::default(),
+        barrel_reached_modules_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -14118,12 +14428,14 @@ fn unresolved_alias_import_names_the_import_in_no_reach_text() -> Result<(), Str
         reach_body_text: None,
         body_text: body.to_string(),
         assertions: vec![strong_be_assertion()],
+        type_only_import_locals: Default::default(),
         mocks_in_file: Default::default(),
         unstable_member_roots_in_file: Default::default(),
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
         barrel_namespace_members_in_file: Default::default(),
+        barrel_reached_modules_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -14552,12 +14864,14 @@ fn tsconfig_alias_resolution_multi_entry_value_fails_closed() -> Result<(), Stri
         reach_body_text: None,
         body_text: "const result = applyDiscount();\nexpect(result).toBe(90);".to_string(),
         assertions: vec![strong_be_assertion()],
+        type_only_import_locals: Default::default(),
         mocks_in_file: Default::default(),
         unstable_member_roots_in_file: Default::default(),
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
         barrel_namespace_members_in_file: Default::default(),
+        barrel_reached_modules_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -14643,12 +14957,14 @@ fn tsconfig_alias_non_owner_import_emits_no_limitation() -> Result<(), String> {
         reach_body_text: None,
         body_text: "const _ = cloneDeep({});\nexpect(_.x).toBe(1);".to_string(),
         assertions: vec![strong_be_assertion()],
+        type_only_import_locals: Default::default(),
         mocks_in_file: Default::default(),
         unstable_member_roots_in_file: Default::default(),
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
         barrel_namespace_members_in_file: Default::default(),
+        barrel_reached_modules_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -14727,12 +15043,14 @@ fn tsconfig_alias_default_import_local_name_mismatch_emits_no_limitation() -> Re
         reach_body_text: None,
         body_text: "const view = renderApp();\nexpect(view).toBeTruthy();".to_string(),
         assertions: vec![strong_be_assertion()],
+        type_only_import_locals: Default::default(),
         mocks_in_file: Default::default(),
         unstable_member_roots_in_file: Default::default(),
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
         barrel_namespace_members_in_file: Default::default(),
+        barrel_reached_modules_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -14808,12 +15126,14 @@ fn tsconfig_alias_default_import_local_name_match_emits_limitation() -> Result<(
         reach_body_text: None,
         body_text: "const result = applyDiscount(100);\nexpect(result).toBe(90);".to_string(),
         assertions: vec![strong_be_assertion()],
+        type_only_import_locals: Default::default(),
         mocks_in_file: Default::default(),
         unstable_member_roots_in_file: Default::default(),
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
         barrel_namespace_members_in_file: Default::default(),
+        barrel_reached_modules_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -14890,12 +15210,14 @@ fn tsconfig_alias_advice_names_map_unavailable_cause() -> Result<(), String> {
         reach_body_text: None,
         body_text: "const result = applyDiscount();\nexpect(result).toBe(90);".to_string(),
         assertions: vec![strong_be_assertion()],
+        type_only_import_locals: Default::default(),
         mocks_in_file: Default::default(),
         unstable_member_roots_in_file: Default::default(),
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
         barrel_namespace_members_in_file: Default::default(),
+        barrel_reached_modules_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -14988,12 +15310,14 @@ fn tsconfig_alias_advice_names_unmatched_pattern_cause() -> Result<(), String> {
         reach_body_text: None,
         body_text: "const result = applyDiscount();\nexpect(result).toBe(90);".to_string(),
         assertions: vec![strong_be_assertion()],
+        type_only_import_locals: Default::default(),
         mocks_in_file: Default::default(),
         unstable_member_roots_in_file: Default::default(),
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
         barrel_namespace_members_in_file: Default::default(),
+        barrel_reached_modules_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -15087,12 +15411,14 @@ fn tsconfig_alias_advice_names_unresolved_candidate_cause() -> Result<(), String
         reach_body_text: None,
         body_text: "const result = applyDiscount();\nexpect(result).toBe(90);".to_string(),
         assertions: vec![strong_be_assertion()],
+        type_only_import_locals: Default::default(),
         mocks_in_file: Default::default(),
         unstable_member_roots_in_file: Default::default(),
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
         barrel_namespace_members_in_file: Default::default(),
+        barrel_reached_modules_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -15195,12 +15521,14 @@ fn tsconfig_alias_advice_names_absolute_base_url_cause() -> Result<(), String> {
         reach_body_text: None,
         body_text: "const result = applyDiscount();\nexpect(result).toBe(90);".to_string(),
         assertions: vec![strong_be_assertion()],
+        type_only_import_locals: Default::default(),
         mocks_in_file: Default::default(),
         unstable_member_roots_in_file: Default::default(),
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
         barrel_namespace_members_in_file: Default::default(),
+        barrel_reached_modules_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -15298,6 +15626,7 @@ fn spec_0104_repro_cross_family_error_oracle_does_not_promote_return_value_seam(
             oracle_strength: OracleStrength::Strong,
             mock_payload: None,
             error_payload: None,
+            observed_start: None,
             observed_expression: None,
             expected_value_or_variant: None,
             has_dynamic_matcher_arg: false,
@@ -15308,12 +15637,14 @@ fn spec_0104_repro_cross_family_error_oracle_does_not_promote_return_value_seam(
             expected_object_const: None,
             compares_reference_identity: false,
         }],
+        type_only_import_locals: Default::default(),
         mocks_in_file: Default::default(),
         unstable_member_roots_in_file: Default::default(),
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
         barrel_namespace_members_in_file: Default::default(),
+        barrel_reached_modules_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -15350,6 +15681,7 @@ fn spec_0104_repro_cross_family_error_oracle_does_not_promote_return_value_seam(
             oracle_strength: OracleStrength::Weak,
             mock_payload: None,
             error_payload: None,
+            observed_start: None,
             observed_expression: Some("applyDiscount(100, 'gold')".to_string()),
             expected_value_or_variant: None,
             has_dynamic_matcher_arg: false,
@@ -15360,12 +15692,14 @@ fn spec_0104_repro_cross_family_error_oracle_does_not_promote_return_value_seam(
             expected_object_const: None,
             compares_reference_identity: false,
         }],
+        type_only_import_locals: Default::default(),
         mocks_in_file: Default::default(),
         unstable_member_roots_in_file: Default::default(),
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
         barrel_namespace_members_in_file: Default::default(),
+        barrel_reached_modules_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -15462,6 +15796,7 @@ fn spec_0104_no_over_correct_return_value_with_exact_value_stays_exposed() -> Re
             oracle_strength: OracleStrength::Strong,
             mock_payload: None,
             error_payload: None,
+            observed_start: None,
             observed_expression: Some("applyDiscount(100, 'gold')".to_string()),
             expected_value_or_variant: Some("90".to_string()),
             has_dynamic_matcher_arg: false,
@@ -15472,12 +15807,14 @@ fn spec_0104_no_over_correct_return_value_with_exact_value_stays_exposed() -> Re
             expected_object_const: None,
             compares_reference_identity: false,
         }],
+        type_only_import_locals: Default::default(),
         mocks_in_file: Default::default(),
         unstable_member_roots_in_file: Default::default(),
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
         barrel_namespace_members_in_file: Default::default(),
+        barrel_reached_modules_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -15569,6 +15906,7 @@ fn spec_0104_no_over_correct_error_path_with_exact_error_variant_stays_exposed()
                 expected: "'Invalid amount'".to_string(),
                 kind: TypeScriptErrorPayloadKind::ThrowsLiteral,
             }),
+            observed_start: None,
             observed_expression: None,
             expected_value_or_variant: Some("'Invalid amount'".to_string()),
             has_dynamic_matcher_arg: false,
@@ -15579,12 +15917,14 @@ fn spec_0104_no_over_correct_error_path_with_exact_error_variant_stays_exposed()
             expected_object_const: None,
             compares_reference_identity: false,
         }],
+        type_only_import_locals: Default::default(),
         mocks_in_file: Default::default(),
         unstable_member_roots_in_file: Default::default(),
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
         barrel_namespace_members_in_file: Default::default(),
+        barrel_reached_modules_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -15689,6 +16029,7 @@ fn spec_0104_single_test_both_assertions_retains_matching_family_assertion_stays
                 oracle_strength: OracleStrength::Strong,
                 mock_payload: None,
                 error_payload: None,
+                observed_start: None,
                 observed_expression: None,
                 expected_value_or_variant: None,
                 has_dynamic_matcher_arg: false,
@@ -15708,6 +16049,7 @@ fn spec_0104_single_test_both_assertions_retains_matching_family_assertion_stays
                 oracle_strength: OracleStrength::Strong,
                 mock_payload: None,
                 error_payload: None,
+                observed_start: None,
                 observed_expression: Some("applyDiscount(100, 'gold')".to_string()),
                 expected_value_or_variant: Some("90".to_string()),
                 has_dynamic_matcher_arg: false,
@@ -15719,12 +16061,14 @@ fn spec_0104_single_test_both_assertions_retains_matching_family_assertion_stays
                 compares_reference_identity: false,
             },
         ],
+        type_only_import_locals: Default::default(),
         mocks_in_file: Default::default(),
         unstable_member_roots_in_file: Default::default(),
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
         barrel_namespace_members_in_file: Default::default(),
+        barrel_reached_modules_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -16766,6 +17110,7 @@ fn parse_limit_owner_and_exact_value_test() -> (TypeScriptOwner, TypeScriptTest)
             oracle_strength: OracleStrength::Strong,
             mock_payload: None,
             error_payload: None,
+            observed_start: None,
             observed_expression: Some("parseLimit('10')".to_string()),
             expected_value_or_variant: Some("10".to_string()),
             has_dynamic_matcher_arg: false,
@@ -16776,12 +17121,14 @@ fn parse_limit_owner_and_exact_value_test() -> (TypeScriptOwner, TypeScriptTest)
             expected_object_const: None,
             compares_reference_identity: false,
         }],
+        type_only_import_locals: Default::default(),
         mocks_in_file: Default::default(),
         unstable_member_roots_in_file: Default::default(),
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
         barrel_namespace_members_in_file: Default::default(),
+        barrel_reached_modules_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -16885,6 +17232,7 @@ pub(super) fn exact_value_test(owner_name: &str, observed: &str, expected: &str)
             oracle_strength: OracleStrength::Strong,
             mock_payload: None,
             error_payload: None,
+            observed_start: None,
             observed_expression: Some(observed.to_string()),
             expected_value_or_variant: Some(expected.to_string()),
             has_dynamic_matcher_arg: false,
@@ -16895,12 +17243,14 @@ pub(super) fn exact_value_test(owner_name: &str, observed: &str, expected: &str)
             expected_object_const: None,
             compares_reference_identity: false,
         }],
+        type_only_import_locals: Default::default(),
         mocks_in_file: Default::default(),
         unstable_member_roots_in_file: Default::default(),
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
         barrel_namespace_members_in_file: Default::default(),
+        barrel_reached_modules_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -20693,8 +21043,8 @@ fn analyze_diff_emits_test_extraction_partial_for_template_literal_title() -> Re
     Ok(())
 }
 
-/// #11132: a panic on the parse worker (an oxc or AST-consumer failure) is a
-/// join error, so the caller sees the typed `parse_worker_failed` refusal
+/// #11132: a panic on the parse worker (an oxc or AST-consumer failure) is
+/// caught on the worker, which then retires, so the caller sees the typed `parse_worker_failed` refusal
 /// instead of the thread's death, and the process keeps running.
 #[test]
 fn parse_worker_panic_is_a_typed_refusal_not_a_process_failure() -> Result<(), String> {
@@ -20713,7 +21063,7 @@ fn parse_worker_panic_is_a_typed_refusal_not_a_process_failure() -> Result<(), S
         "typed worker-failure reason, got {reason:?}"
     );
     assert!(super::parse::is_worker_failure(&reason));
-    // The next parse on a fresh worker is unaffected.
+    // The next parse, on a fresh worker, is unaffected.
     let next = super::parse::parse_on_worker(
         Path::new("src/ok.ts"),
         "export const a = 1;\n",
@@ -21541,6 +21891,69 @@ fn owner_extraction_gap_discloses_namespace_function() -> Result<(), String> {
     )
 }
 
+/// #17563: a module-scope loop that builds a lookup table belongs to no
+/// owner; its changed line is disclosed instead of a silent complete zero.
+#[test]
+fn owner_extraction_gap_discloses_module_scope_loop() -> Result<(), String> {
+    assert_owner_extraction_gap_disclosed(
+        "owner-gap-module-loop",
+        "src/obs.js",
+        "'use strict'\nconst ALLOWED = new Uint8Array(256)\nfor (let i = 0x80; i < 0xff; i++) ALLOWED[i] = 1\n\nfunction isObsText (ch) {\n  return ALLOWED[ch.charCodeAt(0)] === 1\n}\nmodule.exports.isObsText = isObsText\n",
+        (3, "for (let i = 0x80; i < 0xff; i++) ALLOWED[i] = 1"),
+        "module-scope loop or branch",
+    )
+}
+
+/// #17563: the lines of a module-scope branch that a function or class spans
+/// are left to the owner extractor; every other line of the statement is
+/// disclosed as a loop-or-branch gap (#17723 review).
+#[test]
+fn module_scope_branch_holding_a_function_discloses_only_its_other_lines() {
+    let facts = |source: &str| {
+        let allocator = oxc_allocator::Allocator::default();
+        let ret =
+            oxc_parser::Parser::new(&allocator, source, source_type_for(Path::new("src/a.js")))
+                .parse();
+        let mut shapes = Vec::new();
+        super::owners::collect_gap_shapes_for_test(&ret.program.body, source, &mut shapes);
+        shapes
+            .iter()
+            .map(|shape| {
+                assert_eq!(shape.shape, "module-scope loop or branch");
+                shape.lines
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        facts("if (process.env.X) {\n  globalThis.y = 1\n}\nwhile (false) {}\n"),
+        [(1, 3), (4, 4)]
+    );
+    // The function's own line is left to its owner; the branch around it
+    // is disclosed.
+    assert_eq!(
+        facts("if (process.env.X) {\n  exports.f = function f() { return 1 }\n}\n"),
+        [(1, 1), (3, 3)]
+    );
+    assert_eq!(
+        facts("try {\n  module.exports = () => 1\n} catch {}\n"),
+        [(1, 1), (3, 3)]
+    );
+    // #17723 review: a changed table write beside an arrow on the next line
+    // is owned by nothing, so its line is disclosed.
+    assert_eq!(
+        facts("if (enabled) {\n  TABLE[0] = 2;\n  callbacks.push(() => 0);\n}\n"),
+        [(1, 2), (4, 4)]
+    );
+    // A multi-line function keeps all of its lines.
+    assert_eq!(
+        facts(
+            "for (const k of keys) {\n  handlers[k] = function () {\n    return k;\n  };\n  seen += 1;\n}\n"
+        ),
+        [(1, 1), (5, 6)]
+    );
+    assert!(facts("const a = 1\nmodule.exports = { a }\n").is_empty());
+}
+
 #[test]
 fn owner_extraction_gap_discloses_accessor_auto_accessor() -> Result<(), String> {
     assert_owner_extraction_gap_disclosed(
@@ -21578,6 +21991,29 @@ fn owner_extraction_gap_discloses_member_assigned_function() -> Result<(), Strin
         "lib/ledger.js",
         "function Ledger() {}\nLedger.prototype.adjust = (amount) => {\n  return amount - 5;\n};\n",
         (3, "  return amount - 5;"),
+        "member-assigned function",
+    )
+}
+
+#[test]
+fn owner_extraction_gap_discloses_chained_member_assigned_function() -> Result<(), String> {
+    // express `lib/response.js` `res.set = res.header = function header()`
+    // shape (#17148): the chain's right side is an assignment, not the
+    // function, and no extractor owns the function at its end.
+    assert_owner_extraction_gap_disclosed(
+        "owner-gap-chained-member-fn",
+        "lib/res.js",
+        "var res = Object.create(null);\nres.set =\nres.header = function header(field, val) {\n  if (val === undefined) { return field; }\n  return field + ':' + val;\n};\nmodule.exports = res;\n",
+        (4, "  if (val === undefined) { return field; }"),
+        "member-assigned function",
+    )?;
+    // A chain through CommonJS export targets yields no export owner either
+    // (`owners_from_commonjs_export` reads only the statement's right side).
+    assert_owner_extraction_gap_disclosed(
+        "owner-gap-chained-export-fn",
+        "lib/rate.js",
+        "exports.rate = exports.price = (amount) => {\n  return amount * 2;\n};\n",
+        (2, "  return amount * 2;"),
         "member-assigned function",
     )
 }
@@ -21621,6 +22057,16 @@ fn no_owner_extraction_gap_for_commonjs_exports_or_plain_expression_statements()
             "owner-gap-neg-plain",
             "var config = {};\nconfig.rate = 3;\ninit(config);\n",
             (2, "config.rate = 3;"),
+        ),
+        (
+            "owner-gap-neg-chained-value",
+            "var res = {};\nres.limit = res.max = 3;\n",
+            (2, "res.limit = res.max = 3;"),
+        ),
+        (
+            "owner-gap-neg-chained-reference",
+            "var res = {};\nres.set = res.header = header;\n",
+            (2, "res.set = res.header = header;"),
         ),
     ] {
         let root = ts_unique_tempdir(label)?;
@@ -21815,6 +22261,39 @@ fn new_expression_call_needle_boundary_guards() {
         "const w = new has space(100);",
         "has space"
     ));
+}
+
+#[test]
+fn new_expression_call_skips_type_only_argument_lists() {
+    // Positive: balanced, type-only argument lists relate like `new C(`.
+    assert!(contains_new_expression_call(
+        "const c = new C<number>(2);",
+        "C"
+    ));
+    assert!(contains_new_expression_call(
+        "new C<Map<string, T[]>>(2)",
+        "C"
+    ));
+    assert!(contains_new_expression_call("new C<A | B & D>()", "C"));
+    // Negative: operators, unbalanced lists and longer names stay closed.
+    assert!(!contains_new_expression_call("new C<a + b>(2)", "C"));
+    assert!(!contains_new_expression_call("new C<T(2)", "C"));
+    assert!(!contains_new_expression_call("new C<(a)>(2)", "C"));
+    assert!(!contains_new_expression_call("new CFactory<T>(2)", "C"));
+    assert!(!contains_new_expression_call("new C<T>", "C"));
+}
+
+#[test]
+fn skip_type_arguments_grammar() {
+    assert_eq!(skip_type_arguments("(1)"), Some("(1)"));
+    assert_eq!(skip_type_arguments("<number>(1)"), Some("(1)"));
+    assert_eq!(skip_type_arguments("<Map<string, T[]>>(1)"), Some("(1)"));
+    assert_eq!(skip_type_arguments("<a.B | c[]>(1)"), Some("(1)"));
+    assert_eq!(skip_type_arguments("<a + b>(1)"), None);
+    assert_eq!(skip_type_arguments("<T(1)"), None);
+    assert_eq!(skip_type_arguments("<\"x\">(1)"), None);
+    assert_eq!(skip_type_arguments("<T = U>(1)"), None);
+    assert_eq!(skip_type_arguments("<T;>(1)"), None);
 }
 
 #[test]
@@ -22926,7 +23405,9 @@ mod async_matcher_completion_tests;
 mod ava_throws_message_tests;
 mod barrel_import_forward_tests;
 mod boolean_pin_tests;
+mod boundary_arm_operand_tests;
 mod built_value_entry_tests;
+mod call_argument_field_tests;
 mod call_lexer_tests;
 mod catch_arm_tests;
 mod changed_field_scope_tests;
@@ -22936,14 +23417,18 @@ mod class_entry_tests;
 mod class_receiver_overclaim_tests;
 mod close_to_pin_tests;
 mod closure_entry_tests;
+mod collapsed_ternary_tests;
 mod committed_snapshot_tests;
 mod commonjs_barrel_tests;
 mod commonjs_class_receiver_tests;
 mod commonjs_default_class_tests;
 mod commonjs_default_function_tests;
+mod commonjs_entry_alias_tests;
 mod commonjs_export_tests;
+mod commonjs_function_header_tests;
 mod commonjs_helper_reach_tests;
 mod commonjs_inline_class_tests;
+mod commonjs_inline_export_tests;
 mod commonjs_named_class_export_tests;
 mod commonjs_unexported_sibling_tests;
 mod comparison_edit_tests;
@@ -22954,10 +23439,12 @@ mod default_class_declaration_tests;
 mod default_object_member_tests;
 mod derived_operand_tests;
 mod directory_specifier_tests;
+mod dropped_operand_tests;
 mod dropped_term_tests;
 mod enum_member_tests;
 mod error_payload_tests;
 mod export_equals_tests;
+mod export_value_alias_tests;
 mod field_shadowed_method_tests;
 mod floating_promise_tests;
 mod folded_module_constant_tests;
@@ -22977,6 +23464,7 @@ mod issue10925_alias_resolution_tests;
 mod issue10925_shadow_index_tests;
 mod issue10925_shadow_scan_tests;
 mod issue7507_shadow_tests;
+mod jsx_barrel_render_tests;
 mod literal_arm_return_tests;
 mod literal_container_tests;
 mod literal_matcher_tests;
@@ -22996,9 +23484,11 @@ mod module_value_read_tests;
 mod namespace_reexport_tests;
 mod nested_callback_tests;
 mod nullish_chain_tests;
+mod object_key_change_tests;
 mod object_row_callback_comment_tests;
 mod object_row_tests;
 mod out_dir_specifier_tests;
+mod overloaded_method_factory_tests;
 mod overwritten_method_tests;
 mod plain_class_entry_tests;
 mod playwright_fixture_tests;
@@ -23015,6 +23505,7 @@ mod returned_dataflow_tests;
 mod returned_expression_tests;
 mod returned_value_witness_tests;
 mod rounding_mode_tests;
+mod runner_test_include_tests;
 mod scope_receiver_tests;
 mod spec0243_owner_tests;
 mod spy_module_object_tests;
@@ -23057,12 +23548,14 @@ fn unresolved_workspace_package_import_names_the_manifest() -> Result<(), String
         reach_body_text: None,
         body_text: "expect(build()).toBe(1)".into(),
         assertions: Vec::new(),
+        type_only_import_locals: Default::default(),
         mocks_in_file: Default::default(),
         unstable_member_roots_in_file: Default::default(),
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
         barrel_namespace_members_in_file: Default::default(),
+        barrel_reached_modules_in_file: Default::default(),
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
@@ -23990,4 +24483,147 @@ fn diff_needs_workspace_for_every_file_the_loop_would_analyze() {
         bridge.is_some_and(|file| needs(&[file], &[])),
         "a Bun bridge Rust file must keep the workspace walk"
     );
+}
+
+/// #17529: the verify route belongs to the package that can run the related
+/// test.
+///
+/// A package that names tooling of its own carries the route. A nested
+/// package with only a bare manifest does not take the route away from the
+/// package that collects its test. A package that stands alone and names no
+/// tooling keeps its own facts and names no command: the changed file's
+/// package is not its working directory.
+#[test]
+fn verify_route_follows_the_package_that_can_run_the_related_test() -> Result<(), String> {
+    for (label, package_json, config, expected_root, expected_command) in [
+        (
+            "sibling-bare",
+            r#"{"name":"b"}"#,
+            None,
+            Some("packages/b"),
+            None,
+        ),
+        (
+            "sibling-node-types",
+            r#"{"name":"b","devDependencies":{"@types/node":"^20.0.0"}}"#,
+            None,
+            Some("packages/b"),
+            None,
+        ),
+        (
+            "nested-bare",
+            r#"{"name":"child"}"#,
+            None,
+            Some("packages/a"),
+            Some("npx --no-install vitest run child/test/pricing.test.ts"),
+        ),
+        (
+            "nested-node-types",
+            r#"{"name":"child","devDependencies":{"@types/node":"^20.0.0"}}"#,
+            None,
+            Some("packages/a"),
+            Some("npx --no-install vitest run child/test/pricing.test.ts"),
+        ),
+        (
+            "nested-config",
+            r#"{"name":"child"}"#,
+            Some("vitest.config.ts"),
+            Some("packages/a/child"),
+            None,
+        ),
+        (
+            "nested-script",
+            r#"{"name":"child","scripts":{"test":"vitest"}}"#,
+            None,
+            Some("packages/a/child"),
+            Some("npx --no-install vitest run test/pricing.test.ts"),
+        ),
+    ] {
+        let root = ts_unique_tempdir(label)?;
+        ts_write_file(
+            &root.join("package.json"),
+            r#"{"name":"workspace","private":true,"workspaces":["packages/*"]}"#,
+        )?;
+        ts_write_file(&root.join("package-lock.json"), "{}")?;
+        ts_write_file(
+            &root.join("packages/a/package.json"),
+            r#"{"name":"a","devDependencies":{"vitest":"^3.0.0"}}"#,
+        )?;
+        ts_write_file(
+            &root.join("packages/a/src/pricing.ts"),
+            "export function applyDiscount(amount: number, threshold: number): number {\n  if (amount >= threshold) {\n    return amount - 10;\n  }\n  return amount;\n}\n",
+        )?;
+        let (test_dir, import_path) = if label.starts_with("sibling") {
+            (root.join("packages/b"), "../../a/src/pricing.ts")
+        } else {
+            (root.join("packages/a/child"), "../../src/pricing.ts")
+        };
+        ts_write_file(&test_dir.join("package.json"), package_json)?;
+        if let Some(config) = config {
+            ts_write_file(&test_dir.join(config), "export default {};\n")?;
+        }
+        ts_write_file(
+            &test_dir.join("test/pricing.test.ts"),
+            &format!(
+                "import {{ expect, it }} from 'vitest';\nimport {{ applyDiscount }} from '{import_path}';\nit('applies discount', () => {{\n  expect(applyDiscount(100, 50)).toBe(90);\n}});\n"
+            ),
+        )?;
+        let result = TypeScriptAdapter.analyze_diff(
+            &ts_analysis_options(root.clone()),
+            &OraclePolicy::default(),
+            &[ChangedFile {
+                path: PathBuf::from("packages/a/src/pricing.ts"),
+                added_lines: vec![crate::analysis::diff::ChangedLine {
+                    line: 2,
+                    new_side_line: 2,
+                    text: "  if (amount >= threshold) {".to_string(),
+                }],
+                removed_lines: Vec::new(),
+            }],
+        )?;
+        let finding = result
+            .findings
+            .iter()
+            .find(|finding| {
+                crate::domain::typescript_script_preview_related_test(finding)
+                    .is_some_and(|related| related.file.ends_with("test/pricing.test.ts"))
+            })
+            .ok_or_else(|| format!("{label}: expected a finding for the related test"))?;
+        let package_root = finding
+            .evidence
+            .iter()
+            .find_map(|line| line.strip_prefix("typescript_package_root: "));
+        let command = finding
+            .evidence
+            .iter()
+            .find_map(|line| line.strip_prefix("typescript_verify_command: "));
+        if package_root != expected_root {
+            return Err(format!(
+                "{label}: package root must be {expected_root:?}, got {package_root:?}: {:?}",
+                finding.evidence
+            ));
+        }
+        if command != expected_command {
+            return Err(format!(
+                "{label}: command must be {expected_command:?}, got {command:?}: {:?}",
+                finding.evidence
+            ));
+        }
+        // A finding without a command keeps `verify_command` in the missing
+        // actionability list, so the gap stays visible instead of being
+        // reported as a resolved field.
+        let missing = finding
+            .evidence
+            .iter()
+            .find_map(|line| line.strip_prefix("missing_actionability_fields: "));
+        if expected_command.is_none()
+            && !missing.is_some_and(|fields| fields.contains("verify_command"))
+        {
+            return Err(format!(
+                "{label}: a finding without a command must keep verify_command missing: {missing:?}"
+            ));
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+    Ok(())
 }

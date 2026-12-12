@@ -60,12 +60,33 @@ existed with no way to begin the attempt.
    and no workflow artifacts. The printed start line replays only `--base`
    and `--root`; a static-limited finding is refused here too, as `ripr check`
    would not offer it.
-3. Flags are exclusive: `--gap-id` excludes `--seam-id`, requires `--base` and
-   `--phase before`, accepts only a canonical TypeScript preview gap id or a
-   canonical Python gap id (item 9), refuses other non-Rust gaps with their
-   existing terminal reason, and refuses the Python repair-trust flags: a
+3. Flags are exclusive: `--gap-id` excludes `--seam-id` and belongs to
+   `--phase before`. Inside this TypeScript/Python gap-bound protocol it
+   requires `--base` and accepts only a canonical TypeScript preview gap id
+   or a canonical Python gap id (item 9); other non-Rust gaps keep their
+   terminal refusal and the Python repair-trust flags stay seam-scoped: a
    gap-bound start is the unbound flow for both languages, and the governed
-   Python repair-trust binding (RIPR-SPEC-0176) stays seam-scoped.
+   Python repair-trust binding (RIPR-SPEC-0176) stays seam-scoped. A canonical
+   Rust producer gap id is outside this snapshot protocol and is routed by
+   RIPR-SPEC-0458 through the existing seam repair loop instead.
+   A finding id (`probe:...`, the id `ripr explain` and `ripr context` take) is
+   refused as a finding id, not a gap id, and the refusal points to the
+   start command `ripr check` prints for that finding (a gap-bound start
+   for a ready TypeScript or Python gap, or a `ripr repair <id> ...` line
+   for a Rust finding), or its manual route when none is printed. It does
+   not claim the finding has no repair start. The TypeScript not-ready
+   refusal points to `ripr check`'s Next step, never to a gap, test node or
+   verify command `ripr check` does not print (#16326); the Python not-ready
+   refusal keeps pointing to the gap, test node and verify command, which
+   Python check output does print. Symmetrically, `ripr check`
+   for a TypeScript or JavaScript preview finding it will not route names the
+   preview authority's packet state (`why_not_actionable`) instead of "no gap
+   ID", since the finding carries its canonical gap. Pinned by
+   `crates/ripr/tests/typescript_preview_refusal_circle.rs`. Python preview
+   findings with no canonical gap and no complete repair packet likewise name
+   their packet state (static limitation or no-repair-card reason) and point at
+   `Safe next action` instead of claiming "no gap ID" (#17046). Pinned by
+   `crates/ripr/tests/python_preview_refusal_circle.rs`.
 4. Acceptance writes `before.check-findings.json` and `gap-repair-packet.json`
    (packet `seam_id` is the gap id) and a manifest with `seam_id` = gap id and
    `gap_binding.base`. The edit cage is derived from the packet's test

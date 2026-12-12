@@ -3,7 +3,6 @@ use crate::analysis::facts::build_index_from_loaded_files_with_cache_and_test_ha
 use crate::analysis::syntax::{RaRustSyntaxAdapter, RustSyntaxAdapter};
 use std::fs;
 use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 #[test]
 fn mount_operand_doubt_needs_a_dynamic_mount_operand() {
@@ -66,10 +65,7 @@ fn mount_operand_doubt_needs_a_dynamic_mount_operand() {
 }
 
 fn temp_dir(name: &str) -> Result<PathBuf, String> {
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_nanos())
-        .unwrap_or(0);
+    let stamp = crate::testing::unique_temp_suffix();
     let dir = std::env::temp_dir().join(format!("ripr-role-composition-{name}-{stamp}"));
     fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
     Ok(dir)

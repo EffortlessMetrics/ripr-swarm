@@ -15,7 +15,9 @@ use crate::config::language_detection::{detect_languages, is_skipped_walk_dir, i
 use crate::config::{CONFIG_FILE_NAME, DEFAULT_LSP_SEAM_DIAGNOSTICS, RiprConfig};
 use crate::domain::{LanguageId, LanguageStatus};
 use crate::output;
-use std::ffi::OsStr;
+use crate::process_owner::program_path::{
+    judged_exporter_path, path_command, path_lies_under_root, program_name_is_explicit_path,
+};
 use std::path::{Path, PathBuf};
 
 pub(in crate::cli) fn doctor(args: &[String]) -> Result<(), CommandError> {
@@ -152,10 +154,12 @@ pub(in crate::cli) fn doctor(args: &[String]) -> Result<(), CommandError> {
         &root,
         &detected,
         &core_evaluation.config,
+        core_evaluation.nested_cargo_manifest,
         language_detection_elapsed,
     );
     report.segments = environment.facts.segments.clone();
     let binary = output::doctor_binary::probe_binary_identity(&root);
+    record_mcp_checks(&root, &binary, &mut report);
     ok &= add_language_runtime_probes(
         &root,
         &detected,
@@ -213,7 +217,9 @@ fn doctor_json(
     let evaluation =
         output::doctor::evaluate_doctor_core_with_config_for_profile(root, detected, profile);
     let mut report = evaluation.report;
-    report.binary = Some(output::doctor_binary::probe_binary_identity(root));
+    let binary = output::doctor_binary::probe_binary_identity(root);
+    record_mcp_checks(root, &binary, &mut report);
+    report.binary = Some(binary);
     let enabled_languages = enabled_languages(&evaluation.config);
     let _ = add_language_runtime_probes(
         root,
@@ -230,12 +236,10 @@ fn doctor_json(
         root,
         detected,
         &evaluation.config,
+        evaluation.nested_cargo_manifest,
         language_detection_elapsed,
     );
     report.apply_environment(environment.facts);
-    if let Some(verdict) = mcp_config_verdict(root) {
-        report.add_mcp_config_check(verdict.ok, verdict.text);
-    }
     if profile == output::doctor::DoctorProfile::SourceBuild
         && let Some(advisory) = linker_temp_redirect_advisory(root)
     {
@@ -276,6 +280,7 @@ impl DoctorEnvironment {
         root: &Path,
         detected: &[LanguageId],
         config: &Result<RiprConfig, String>,
+        nested_cargo_manifest: bool,
         language_detection_elapsed: std::time::Duration,
     ) -> Self {
         let loaded = config.as_ref().ok();
@@ -315,7 +320,7 @@ impl DoctorEnvironment {
         Self {
             facts: output::doctor::DoctorEnvironmentFacts {
                 detected_languages: detected_language_entries(
-                    detected,
+                    &listed_languages(detected, nested_cargo_manifest),
                     loaded.map(|config| config.languages().enabled()),
                     loaded.is_some_and(|config| config.source_text().is_none()),
                 ),
@@ -330,6 +335,23 @@ impl DoctorEnvironment {
             preview_enablement,
         }
     }
+}
+
+/// The languages the detected-languages line and JSON list: the shallow
+/// marker scan, plus Rust when the `cargo_toml` check credited a crate below
+/// the root and the scan named another language (#17341). `ripr check`
+/// analyzes that nested Rust under the default enablement, so a line naming
+/// only Python beside a passing `Cargo.toml found at safetensors/Cargo.toml`
+/// contradicts itself. An empty scan keeps its own line (#15195), which names
+/// the configured languages instead. Only the listing changes: scope, probes
+/// and tips keep reading the shallow scan.
+fn listed_languages(detected: &[LanguageId], nested_cargo_manifest: bool) -> Vec<LanguageId> {
+    let mut listed = detected.to_vec();
+    if nested_cargo_manifest && !listed.is_empty() && !listed.contains(&LanguageId::Rust) {
+        // Rust first, matching `detect_languages` order.
+        listed.insert(0, LanguageId::Rust);
+    }
+    listed
 }
 
 /// `auto_defaulted` is true when no `ripr.toml` was loaded, so the enabled list
@@ -465,6 +487,23 @@ fn enabled_languages(config: &Result<RiprConfig, String>) -> Vec<LanguageId> {
         .unwrap_or_default()
 }
 
+/// Names a project file whose ripr settings ripr never reads, so the user is
+/// told why their config is ignored. ripr reads `ripr.toml` only.
+fn ignored_config_source(root: &Path) -> Option<&'static str> {
+    let pyproject = std::fs::read_to_string(root.join("pyproject.toml")).unwrap_or_default();
+    if pyproject.lines().any(|line| {
+        let line = line.trim();
+        line.starts_with("[tool.ripr]") || line.starts_with("[tool.ripr.")
+    }) {
+        return Some("pyproject.toml [tool.ripr]");
+    }
+    let package = std::fs::read_to_string(root.join("package.json")).unwrap_or_default();
+    let has_key = serde_json::from_str::<serde_json::Value>(&package)
+        .ok()
+        .is_some_and(|value| value.get("ripr").is_some_and(|ripr| !ripr.is_null()));
+    has_key.then_some("package.json \"ripr\" key")
+}
+
 fn check_named<'a>(
     report: &'a output::doctor::DoctorReport,
     name: &str,
@@ -595,9 +634,10 @@ fn primary_runtime_probe(probe: &output::doctor::DoctorRuntimeProbe) -> bool {
     primary_runtime(&probe.language).is_some_and(|(tool, _)| tool == probe.tool)
 }
 
-/// The pytest probe, which only exists when Python is in scope.
+/// The verify-command dependency probes: pytest when Python is in scope, and
+/// installed `node_modules` for a JavaScript/TypeScript package root.
 fn pytest_runtime_probe(probe: &output::doctor::DoctorRuntimeProbe) -> bool {
-    probe.language == "python" && probe.tool == "pytest"
+    (probe.language == "python" && probe.tool == "pytest") || probe.tool == NODE_MODULES_PROBE
 }
 
 fn join_compact(label: &str, parts: &[String]) -> Option<String> {
@@ -687,7 +727,7 @@ fn render_doctor_human_screen(screen: DoctorHumanScreen<'_>) -> Vec<String> {
         }
     }
     if let Ok(loaded) = config {
-        for warning in &loaded.deprecation_warnings {
+        for warning in &loaded.load_warnings {
             lines.push(compact_tilde_line(warning));
         }
     }
@@ -805,7 +845,17 @@ fn render_doctor_human_screen(screen: DoctorHumanScreen<'_>) -> Vec<String> {
                         defaults.lsp_seam_diagnostics
                     ));
                 }
-                None => workspace.push("Config: not found; using built-in defaults".to_string()),
+                None => {
+                    workspace.push("Config: not found; using built-in defaults".to_string());
+                    if let Some(source) = ignored_config_source(root) {
+                        lines.push(format!(
+                            "- Hint: ripr reads only {CONFIG_FILE_NAME}; {source} is ignored."
+                        ));
+                        lines.push(format!(
+                            "- Move the settings into {CONFIG_FILE_NAME} (`ripr init` writes one)."
+                        ));
+                    }
+                }
             }
         } else {
             lines.push(format!("! Config: invalid {CONFIG_FILE_NAME}"));
@@ -879,10 +929,10 @@ fn render_doctor_human_screen(screen: DoctorHumanScreen<'_>) -> Vec<String> {
     // Perl preview dump is verbose-only, but this line is a safety
     // contract (`repo_config_perl_executable_runs_only_with_user_opt_in`).
     if !verbose
-        && let Some(line) =
-            ignored_perl_executable_compact_line(environment.facts.perl_preview.as_ref())
+        && let Some(disclosure) =
+            ignored_perl_executable_compact_lines(environment.facts.perl_preview.as_ref())
     {
-        lines.push(line);
+        lines.extend(disclosure);
     }
     // Same rule for a refused PATH exporter: a security refusal stays
     // visible on the default screen (#5349 finding 1).
@@ -943,12 +993,19 @@ Point RIPR_CACHE_DIR at a writable directory.",
         lines.push(warning.clone());
     }
 
-    if let Some(verdict) = mcp_config_verdict(root) {
-        lines.push(format!(
-            "{} {}",
-            if verdict.ok { "✓" } else { "~" },
-            verdict.text
-        ));
+    for name in ["mcp_config", "mcp_stdio_executable"] {
+        if let Some(check) = check_named(report, name) {
+            let evidence = check.evidence.as_deref().unwrap_or(name);
+            if binary.compact_path_advisory() == Some(evidence) {
+                continue; // Already rendered with the binary's PATH advisories.
+            }
+            let icon = if check.status == output::doctor::DoctorCheckStatus::Pass {
+                "✓"
+            } else {
+                "~"
+            };
+            lines.push(format!("{icon} {evidence}"));
+        }
     }
 
     lines.extend(preview_language_enable_suggestions(
@@ -961,8 +1018,9 @@ Point RIPR_CACHE_DIR at a writable directory.",
         }
         // Compact keeps enabled primary runtimes visible so source-build
         // still reports them as advisory (RIPR-SPEC-0007). Optional extras
-        // (pnpm, …) stay behind `-v`; pytest is the Python verify command, so
-        // its found/missing state stays visible whenever it is probed.
+        // (pnpm, …) stay behind `-v`; pytest and installed node_modules
+        // back the printed verify command, so their found/missing state stays
+        // visible whenever it is probed.
         if verbose
             || (probe.required && probe.status == output::doctor::DoctorStatus::Pass)
             || primary_runtime_probe(probe)
@@ -1022,10 +1080,7 @@ Point RIPR_CACHE_DIR at a writable directory.",
     if passed {
         lines.push(format!("✓ doctor checks passed{timing}"));
     } else {
-        lines.push(format!(
-            "{}{timing}",
-            output::doctor::DOCTOR_FAILED_LINE.trim_end_matches('\n')
-        ));
+        lines.push(output::doctor::doctor_failed_line(&timing));
     }
 
     if verbose {
@@ -1263,9 +1318,14 @@ fn doctor_start_here_lines(
                 // The missing-root recommendation is a recovery action, not a
                 // runnable command (#5252 item 3): sending the reader to "run"
                 // it would prescribe the failure doctor just diagnosed.
+                let fallback = if first == output::doctor::DoctorFirstCommand::NoAnalyzableSource {
+                    output::doctor::SAFE_NEXT_ACTION_NO_ANALYZABLE_SOURCE_LINE
+                } else {
+                    output::doctor::SAFE_NEXT_ACTION_RUN_FIRST_LINE
+                };
                 lines.push(
                     output::doctor::safe_next_action_recovery_line(report, first, root)
-                        .unwrap_or(output::doctor::SAFE_NEXT_ACTION_RUN_FIRST_LINE)
+                        .unwrap_or(fallback)
                         .to_string(),
                 );
             }
@@ -1313,7 +1373,8 @@ fn doctor_start_here_lines(
         | output::doctor::DoctorFirstCommand::BareRepository
         | output::doctor::DoctorFirstCommand::InvalidConfig
         | output::doctor::DoctorFirstCommand::DamagedRefs
-        | output::doctor::DoctorFirstCommand::FailedPrerequisites => {}
+        | output::doctor::DoctorFirstCommand::FailedPrerequisites
+        | output::doctor::DoctorFirstCommand::NoAnalyzableSource => {}
         // #5259: the recommended line above already names the commit-first
         // repair; the advisory `git_head` check line carries the same state.
         output::doctor::DoctorFirstCommand::UnbornHead => {}
@@ -1397,18 +1458,24 @@ where
         let probe_started = std::time::Instant::now();
         let (status, evidence) = if language == "python" && tool == "pytest" {
             python_pytest_runtime_probe(root, &mut probe)
+        } else if tool == NODE_MODULES_PROBE {
+            node_modules_runtime_probe(root)
         } else {
             probe(tool)
         };
         let probe_elapsed = probe_started.elapsed();
         // Evidence that already names the exact install command for the verify
         // interpreter replaces the generic static hint (one message, not two).
-        let hint =
-            if language == "python" && tool == "pytest" && evidence.contains("install it with `") {
-                ""
-            } else {
-                hint
-            };
+        let hint = if (language == "python"
+            && tool == "pytest"
+            && (evidence.contains("install it with `")
+                || evidence.starts_with(NO_PATH_PYTHON_LEAD)))
+            || tool == NODE_MODULES_PROBE
+        {
+            ""
+        } else {
+            hint
+        };
         // A language runtime is an analysis capability, not a prerequisite
         // for building RIPR from source: the source-build profile keeps the
         // probe visible but never lets it decide that profile's status.
@@ -1447,6 +1514,23 @@ where
         if status == output::doctor::DoctorStatus::Pass {
             return (status, format!("{evidence} (PATH `python -m pytest`)"));
         }
+        // #17729: the probe never launched, so PATH has no `python` at all
+        // (Debian, Ubuntu and macOS ship only `python3`). "Install pytest
+        // with `python -m pip`" would fail the same way; name the command
+        // that is missing and the two routes that work. Windows installers
+        // put `python` on PATH and the venv route below is POSIX only.
+        if !cfg!(windows) && evidence == format!("{PYTHON_PYTEST_PROBE} not available") {
+            return (
+                status,
+                format!(
+                    "{NO_PATH_PYTHON_LEAD}, which the printed verify command runs \
+                     (`python -m pytest`); create a project virtualenv so the command names \
+                     its own interpreter (`python3 -m venv .venv`, then `.venv/bin/python -m \
+                     pip install pytest`), or run the printed command with `python3` in place \
+                     of `python`"
+                ),
+            );
+        }
         return (status, evidence);
     };
     match project_venv_pytest(root) {
@@ -1483,6 +1567,88 @@ where
                 "a project virtualenv ({venv}) exists but pytest there is not verified (layout not statically readable); the printed verify command runs {venv}, not PATH `python`"
             ),
         ),
+    }
+}
+
+/// Lead of the pytest probe evidence when PATH has no `python` command
+/// (#17729). The evidence names its own routes, so the generic install hint
+/// is left off.
+const NO_PATH_PYTHON_LEAD: &str = "no `python` command on PATH";
+
+/// The static dependency probe for a JavaScript/TypeScript package root. The
+/// printed verify command launches the locally installed test runner
+/// (`npx --no-install vitest ...`), which cannot run before the dependencies
+/// are installed, so a missing `node_modules` is named on the first doctor
+/// screen instead of surfacing as an npx error later. Never executes the
+/// package manager.
+const NODE_MODULES_PROBE: &str = "node_modules";
+
+fn node_modules_runtime_probe(root: &Path) -> (output::doctor::DoctorStatus, String) {
+    if root.join("node_modules").is_dir() {
+        return (
+            output::doctor::DoctorStatus::Pass,
+            "dependencies installed (node_modules found at the package root)".to_string(),
+        );
+    }
+    // Yarn Plug'n'Play installs without a node_modules directory.
+    if root.join(".pnp.cjs").is_file() || root.join(".pnp.loader.mjs").is_file() {
+        return (
+            output::doctor::DoctorStatus::Pass,
+            "dependencies installed (Yarn Plug'n'Play files found at the package root)".to_string(),
+        );
+    }
+    // A workspace member resolves dependencies hoisted to a parent package.
+    // The walk stops at the repository boundary, so an unrelated
+    // node_modules above the checkout never counts.
+    if let Some(dir) = hoisted_node_modules_dir(root) {
+        return (
+            output::doctor::DoctorStatus::Pass,
+            format!(
+                "dependencies installed (node_modules found in the parent directory {})",
+                display_path(&dir)
+            ),
+        );
+    }
+    let install = node_install_command(root);
+    (
+        output::doctor::DoctorStatus::Fail,
+        format!(
+            "node_modules not found at the package root, so the printed verify command cannot \
+             launch the project's test runner; install dependencies with `{install}`"
+        ),
+    )
+}
+
+/// The nearest parent directory of `root`, up to and including the
+/// repository top (the first directory with a `.git` entry), that holds a
+/// `node_modules` directory. `None` when `root` is itself the repository top
+/// or no such parent exists inside the repository.
+fn hoisted_node_modules_dir(root: &Path) -> Option<std::path::PathBuf> {
+    if root.join(".git").exists() {
+        return None;
+    }
+    let absolute = std::path::absolute(root).ok()?;
+    for dir in absolute.ancestors().skip(1) {
+        if dir.join("node_modules").is_dir() {
+            return Some(dir.to_path_buf());
+        }
+        if dir.join(".git").exists() {
+            return None;
+        }
+    }
+    None
+}
+
+/// The install command of the package manager the root's lockfile names.
+fn node_install_command(root: &Path) -> &'static str {
+    if root.join("pnpm-lock.yaml").exists() {
+        "pnpm install"
+    } else if root.join("yarn.lock").exists() {
+        "yarn install"
+    } else if root.join("bun.lockb").exists() || root.join("bun.lock").exists() {
+        "bun install"
+    } else {
+        "npm install"
     }
 }
 
@@ -1578,12 +1744,12 @@ fn language_runtime_probe_display_line(probe: &output::doctor::DoctorRuntimeProb
     if probe.status == output::doctor::DoctorStatus::Fail && !probe.required {
         if hint.is_empty() {
             format!(
-                "- {} verify-route runtime: {} — optional",
+                "- {} verify-route runtime: {} — optional for `ripr check`",
                 probe.language, evidence
             )
         } else {
             format!(
-                "- {} verify-route runtime: {} — optional; {}",
+                "- {} verify-route runtime: {} — optional for `ripr check`; {}",
                 probe.language, evidence, hint
             )
         }
@@ -1655,6 +1821,9 @@ fn language_runtime_probes_for_detected(
         // JS-only workspace must not read "typescript".
         let lang = id.as_str();
         probes.push((lang, "node", "install Node.js"));
+        if root.join("package.json").is_file() {
+            probes.push((lang, NODE_MODULES_PROBE, ""));
+        }
         if root.join("bun.lockb").exists() || root.join("bun.lock").exists() {
             probes.push((lang, "bun", "install Bun"));
         }
@@ -2192,113 +2361,6 @@ fn doctor_program(candidate: &str) -> Option<PathBuf> {
     }
 }
 
-fn program_name_is_explicit_path(name: &str) -> bool {
-    !name.is_empty() && (name.contains('/') || name.contains('\\'))
-}
-
-/// True when `name` is a file on PATH. Does not search the process cwd.
-fn path_command(name: &str) -> Option<PathBuf> {
-    let pathext = std::env::var("PATHEXT").ok();
-    path_command_in(
-        name,
-        std::env::var_os("PATH").unwrap_or_default(),
-        pathext.as_deref(),
-        cfg!(windows),
-        &path_command_exists,
-    )
-}
-
-fn path_command_exists(path: &Path) -> bool {
-    let Ok(meta) = path.metadata() else {
-        return false;
-    };
-    if !meta.is_file() {
-        return false;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        meta.permissions().mode() & 0o111 != 0
-    }
-    #[cfg(not(unix))]
-    {
-        true
-    }
-}
-
-/// PATH-only lookup. Empty and `.` PATH entries are cwd aliases (`where` and
-/// Windows empty PATH components); they are skipped so a checkout `prove.cmd`
-/// cannot read as "available on PATH". Pure over its inputs so the Windows
-/// cwd-first branch is testable on any host (#5103).
-fn path_command_in(
-    name: &str,
-    path: impl AsRef<OsStr>,
-    pathext: Option<&str>,
-    windows: bool,
-    is_present: &dyn Fn(&Path) -> bool,
-) -> Option<PathBuf> {
-    if name.is_empty() || program_name_is_explicit_path(name) {
-        return None;
-    }
-    std::env::split_paths(path.as_ref()).find_map(|dir| {
-        if is_cwd_path_entry(&dir) {
-            return None;
-        }
-        path_command_candidates(&dir, name, pathext, windows)
-            .into_iter()
-            .find(|candidate| is_present(candidate))
-    })
-}
-
-fn is_cwd_path_entry(dir: &Path) -> bool {
-    // Empty and `.` are cwd aliases (`where` / Windows empty PATH components).
-    // `./` equals `.` via Path components on every host. `.\\` equals `.` on
-    // Windows, but Unix Path treats `.\\` as a Normal filename, so keep the
-    // token for host-independent Windows PATH strings (#5103).
-    dir.as_os_str().is_empty() || dir == Path::new(".") || dir == Path::new(".\\")
-}
-
-fn path_command_candidates(
-    dir: &Path,
-    name: &str,
-    pathext: Option<&str>,
-    windows: bool,
-) -> Vec<PathBuf> {
-    if !windows {
-        return vec![dir.join(name)];
-    }
-    // PATHEXT suffixes first, then the extensionless name as a fallback. An
-    // extensionless `perllsp` must not hide `perllsp.bat` from exporter spawn.
-    let mut candidates = Vec::new();
-    let exts = pathext.unwrap_or(".COM;.EXE;.BAT;.CMD");
-    for ext in exts.split(';') {
-        let ext = ext.trim();
-        if ext.is_empty() || ext == "." {
-            continue;
-        }
-        let ext = if ext.starts_with('.') {
-            ext.to_ascii_lowercase()
-        } else {
-            format!(".{}", ext.to_ascii_lowercase())
-        };
-        // `CreateProcessW` (what process spawning uses) launches only these
-        // suffixes directly; interpreter-only entries such as `.PS1`, `.VBS`
-        // or `.JS` would be chosen first and then fail to start (#5351).
-        if !matches!(ext.as_str(), ".com" | ".exe" | ".bat" | ".cmd") {
-            continue;
-        }
-        let candidate = dir.join(format!("{name}{ext}"));
-        if !candidates.contains(&candidate) {
-            candidates.push(candidate);
-        }
-    }
-    let bare = dir.join(name);
-    if !candidates.contains(&bare) {
-        candidates.push(bare);
-    }
-    candidates
-}
-
 /// Rich Perl preview for the doctor (Campaign 31 item 5). Reports everything a
 /// maintainer needs to know whether Perl analysis is available and how to
 /// invoke it: project markers, lang-perl compiled, [perl] producer configured,
@@ -2346,12 +2408,20 @@ fn perl_not_enabled_line(
     ))
 }
 
-fn ignored_perl_executable_compact_line(
+fn ignored_perl_executable_compact_lines(
     preview: Option<&output::doctor::DoctorPerlPreview>,
-) -> Option<String> {
+) -> Option<Vec<String>> {
     preview
         .and_then(|preview| preview.ignored_configured_executable.as_deref())
-        .map(|refused| format!("- {}", ignored_perl_executable_disclosure(refused)))
+        .map(|refused| {
+            vec![
+                format!("- {}", ignored_perl_executable_disclosure(refused)),
+                format!(
+                    "  set {}=1 to trust it",
+                    crate::config::PERL_EXECUTABLE_OPT_IN_ENV
+                ),
+            ]
+        })
 }
 
 /// Compact-screen line for a refused PATH exporter (#5349 finding 1).
@@ -2588,6 +2658,15 @@ impl PerlExporterProbe {
 /// text is small; an unknown binary must not flood the doctor.
 const PERL_EXPORTER_PROBE_OUTPUT_LIMIT: usize = 64 * 1024;
 
+/// Whether doctor must refuse to execute this PATH hit: its canonical path
+/// lies under the analyzed root and the user did not opt in (#5349). The
+/// analyzed checkout is hostile input to a read-only diagnosis. Relative
+/// PATH entries keep working for exporters outside the root because only
+/// the canonical destination is judged, not the PATH spelling.
+fn perl_path_exporter_refused(candidate: &Path, root: &Path, opt_in: bool) -> bool {
+    !opt_in && path_lies_under_root(candidate, root)
+}
+
 /// Probe for a compatible Perl fact exporter. Honors `[perl].executable`
 /// when set; otherwise probes PATH for `perl-ripr-facts` (canonical, post
 /// perl-lsp-swarm #3294), then `perllsp` (the compatibility name managed
@@ -2601,90 +2680,6 @@ const PERL_EXPORTER_PROBE_OUTPUT_LIMIT: usize = 64 * 1024;
 /// run under the configured `[perl].timeout_ms` deadline with bounded
 /// capture and a null stdin, so an LSP server that waits on stdin cannot
 /// hang the doctor. Packet validity is still only checked by `ripr check`.
-/// Lexically normalize an absolute path: drop `.` and resolve `..`
-/// against preceding normal components without touching the filesystem.
-fn lexical_normalize(path: &Path) -> PathBuf {
-    use std::path::Component;
-    let mut out = PathBuf::new();
-    for component in path.components() {
-        match component {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                out.pop();
-            }
-            Component::RootDir | Component::Prefix(_) | Component::Normal(_) => {
-                out.push(component.as_os_str());
-            }
-        }
-    }
-    out
-}
-
-/// The path doctor judges and, when approved, executes for `candidate`
-/// (#5349, findings 2/5/6). A successful `canonicalize` is used verbatim,
-/// so the judged path and the executed path are the same object and a
-/// later symlink swap of the PATH spelling cannot redirect execution.
-/// When `canonicalize(candidate)` fails, the longest existing ancestor
-/// is canonicalized and the remaining suffix is appended lexically:
-/// this resolves an intermediate symlink (for example `outside/link ->
-/// <root>/bin` with a missing final component) to its real location
-/// instead of trusting the textual spelling. When no ancestor
-/// canonicalizes, the lexical absolute form is returned.
-fn judged_exporter_path(candidate: &Path) -> PathBuf {
-    if let Ok(canonical) = std::fs::canonicalize(candidate) {
-        return canonical;
-    }
-    let absolute = if candidate.is_absolute() {
-        candidate.to_path_buf()
-    } else {
-        std::env::current_dir()
-            .map(|cwd| cwd.join(candidate))
-            .unwrap_or_else(|_| candidate.to_path_buf())
-    };
-    for ancestor in absolute.ancestors() {
-        if let Ok(canonical_ancestor) = std::fs::canonicalize(ancestor) {
-            let suffix = absolute.strip_prefix(ancestor).unwrap_or(Path::new(""));
-            let mut resolved = canonical_ancestor;
-            for component in suffix.components() {
-                match component {
-                    std::path::Component::Normal(part) => resolved.push(part),
-                    std::path::Component::CurDir => {}
-                    std::path::Component::ParentDir => {
-                        resolved.pop();
-                    }
-                    std::path::Component::RootDir | std::path::Component::Prefix(_) => {}
-                }
-            }
-            return resolved;
-        }
-    }
-    lexical_normalize(&absolute)
-}
-
-/// Whether `candidate` lies under `root` (#5349). Both sides are judged
-/// through [`judged_exporter_path`], so a symlink or relative PATH entry
-/// pointing into the checkout counts. Fail-closed (finding 5): when
-/// `candidate` cannot be canonicalized, it is still judged by its
-/// ancestor-resolved / lexical location, so a candidate whose resolved
-/// location is inside the root is refused instead of executed. Only a
-/// candidate whose ancestor-resolved location is provably outside the
-/// (similarly resolved) root is allowed; resolvable outside-root
-/// exporters therefore keep working exactly as before.
-fn path_lies_under_root(candidate: &Path, root: &Path) -> bool {
-    let resolved_candidate = judged_exporter_path(candidate);
-    let resolved_root = judged_exporter_path(root);
-    resolved_candidate.starts_with(&resolved_root)
-}
-
-/// Whether doctor must refuse to execute this PATH hit: its canonical path
-/// lies under the analyzed root and the user did not opt in (#5349). The
-/// analyzed checkout is hostile input to a read-only diagnosis. Relative
-/// PATH entries keep working for exporters outside the root because only
-/// the canonical destination is judged, not the PATH spelling.
-fn perl_path_exporter_refused(candidate: &Path, root: &Path, opt_in: bool) -> bool {
-    !opt_in && path_lies_under_root(candidate, root)
-}
-
 fn probe_perl_exporter(root: &Path, config: Option<&RiprConfig>) -> PerlExporterProbe {
     let timeout =
         std::time::Duration::from_millis(config.map_or(30_000, |c| c.perl().timeout_ms()));
@@ -3724,6 +3719,34 @@ struct McpConfigVerdict {
     text: String,
 }
 
+/// Record configuration and local executable lookup separately. A matching
+/// command line says nothing about whether the MCP server has started.
+fn record_mcp_checks(
+    root: &Path,
+    binary: &output::doctor_binary::DoctorBinaryIdentity,
+    report: &mut output::doctor::DoctorReport,
+) {
+    let Some(verdict) = mcp_config_verdict(root) else {
+        return;
+    };
+    report.add_mcp_config_check(verdict.ok, verdict.text);
+    if !verdict.ok {
+        return;
+    }
+    if binary.path_ripr.is_some() {
+        report.add_check(
+            "mcp_stdio_executable",
+            output::doctor::DoctorStatus::Pass,
+            Some("MCP stdio: found `ripr` on this shell's PATH".to_string()),
+        );
+    } else {
+        let warning = binary.compact_path_advisory()
+            .filter(|_| binary.missing_path_dependents.iter().any(|file| file == ".mcp.json"))
+            .unwrap_or(".mcp.json specifies `ripr`, which is missing from this shell's PATH; add the directory containing the intended executable to PATH");
+        report.add_advisory_check("mcp_stdio_executable", warning.to_string());
+    }
+}
+
 /// Judges `<root>/.mcp.json`; `None` when the file is absent (or not a regular
 /// file), because a project without MCP config has nothing to verify.
 fn mcp_config_verdict(root: &Path) -> Option<McpConfigVerdict> {
@@ -3742,7 +3765,7 @@ fn mcp_config_verdict(root: &Path) -> Option<McpConfigVerdict> {
     Some(match verdict {
         Ok(()) => McpConfigVerdict {
             ok: true,
-            text: ".mcp.json: `ripr` MCP server runs `ripr mcp --stdio`".to_string(),
+            text: ".mcp.json: `ripr` server entry specifies `ripr mcp --stdio`".to_string(),
         },
         Err((problem, repair)) => McpConfigVerdict {
             ok: false,
@@ -3791,6 +3814,12 @@ fn mcp_config_problem(text: &str) -> Result<(), (String, &'static str)> {
         args.len() == 2 && args[0].as_str() == Some("mcp") && args[1].as_str() == Some("--stdio")
     });
     if command == Some("ripr") && exact {
+        if !output::doctor_binary::mcp_entry_uses_stdio(entry) {
+            return Err((
+                "`ripr` server entry specifies a URL or a transport other than stdio".to_string(),
+                MCP_REPAIR_FORCE,
+            ));
+        }
         return Ok(());
     }
     let shown = args

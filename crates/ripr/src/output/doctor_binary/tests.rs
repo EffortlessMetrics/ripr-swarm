@@ -71,6 +71,92 @@ fn cargo_profile_dir(root: &Path) -> Result<PathBuf, String> {
     Ok(profile)
 }
 
+fn cargo_1_100_profile_dir(root: &Path) -> Result<PathBuf, String> {
+    let profile = root.join("target").join("debug");
+    std::fs::create_dir_all(profile.join("build")).map_err(|error| error.to_string())?;
+    for lock in [".cargo-artifact-lock", ".cargo-build-lock"] {
+        std::fs::write(profile.join(lock), b"").map_err(|error| error.to_string())?;
+    }
+    Ok(profile)
+}
+
+#[test]
+fn cargo_1_100_build_output_preserves_identity_and_warnings() -> Result<(), String> {
+    let root = temp_dir("cargo-1-100-identity")?;
+    let result = (|| -> Result<(), String> {
+        let profile = cargo_1_100_profile_dir(&root)?;
+        let built = executable(&profile)?;
+        let installed_dir = root.join("bin");
+        std::fs::create_dir_all(&installed_dir).map_err(|error| error.to_string())?;
+        let installed = executable(&installed_dir)?;
+
+        let identity = evaluate_binary_identity(Some(built.clone()), Some(installed.clone()));
+        if !identity.executable_is_cargo_build_output
+            || identity.path_ripr_is_cargo_build_output
+            || identity.path_ripr_is_running_executable != Some(false)
+            || !identity.warnings.is_empty()
+        {
+            return Err(format!(
+                "Cargo 1.100 source build against installed PATH must stay quiet: {identity:?}"
+            ));
+        }
+
+        let identity = evaluate_binary_identity(Some(installed), Some(built));
+        if identity.executable_is_cargo_build_output
+            || !identity.path_ripr_is_cargo_build_output
+            || identity.path_ripr_is_running_executable != Some(false)
+            || !identity
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("Cargo build output"))
+        {
+            return Err(format!(
+                "Cargo 1.100 build first on PATH must still warn: {identity:?}"
+            ));
+        }
+        Ok(())
+    })();
+    let _ = std::fs::remove_dir_all(&root);
+    result
+}
+
+#[test]
+fn cargo_1_100_build_output_requires_all_profile_markers() -> Result<(), String> {
+    let root = temp_dir("cargo-1-100-markers")?;
+    let result = (|| -> Result<(), String> {
+        for marker in ["build", ".cargo-artifact-lock", ".cargo-build-lock"] {
+            let profile = cargo_1_100_profile_dir(&root.join(marker))?;
+            let built = executable(&profile)?;
+            let marker_path = profile.join(marker);
+            if marker == "build" {
+                std::fs::remove_dir(&marker_path).map_err(|error| error.to_string())?;
+            } else {
+                std::fs::remove_file(&marker_path).map_err(|error| error.to_string())?;
+            }
+            if is_cargo_build_output(&built) {
+                return Err(format!(
+                    "missing {marker} must not identify Cargo build output"
+                ));
+            }
+            // A name alone is insufficient; files and directories must
+            // also have the roles observed in a native Cargo build.
+            if marker == "build" {
+                std::fs::write(&marker_path, b"").map_err(|error| error.to_string())?;
+            } else {
+                std::fs::create_dir(&marker_path).map_err(|error| error.to_string())?;
+            }
+            if is_cargo_build_output(&built) {
+                return Err(format!(
+                    "wrong {marker} type must not identify Cargo build output"
+                ));
+            }
+        }
+        Ok(())
+    })();
+    let _ = std::fs::remove_dir_all(&root);
+    result
+}
+
 #[test]
 fn cargo_build_output_needs_both_bookkeeping_directories() -> Result<(), String> {
     let root = temp_dir("markers")?;
@@ -383,6 +469,43 @@ fn missing_path_ripr_without_launching_config_stays_quiet() -> Result<(), String
         let identity = evaluate_binary_identity(None, None).with_path_dependents(dependents);
         if identity.compact_path_advisory().is_some() || !identity.warnings.is_empty() {
             return Err(format!("no dependent config must be quiet: {identity:?}"));
+        }
+        Ok(())
+    })();
+    let _ = std::fs::remove_dir_all(&root);
+    result
+}
+
+/// #18877: a FIFO at a launch config path must not block the doctor. The
+/// config is read only from a regular file, so the read is refused and the
+/// config is not a dependent. The read runs on its own thread with a
+/// deadline, so a regression fails the test with a named reason instead of
+/// stalling the suite.
+#[cfg(unix)]
+#[test]
+fn a_fifo_at_a_launch_config_path_does_not_block_the_dependents_read() -> Result<(), String> {
+    let root = temp_dir("config-fifo")?;
+    let result = (|| -> Result<(), String> {
+        let fifo = root.join(".mcp.json");
+        let status = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .map_err(|error| format!("mkfifo {}: {error}", fifo.display()))?;
+        if !status.success() {
+            return Err(format!("mkfifo {}: {status}", fifo.display()));
+        }
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let dir = root.clone();
+        std::thread::spawn(move || {
+            let _ = sender.send(ripr_config_dependents(&dir));
+        });
+        let dependents = receiver
+            .recv_timeout(std::time::Duration::from_secs(30))
+            .map_err(|_timeout| {
+                "the launch-config read did not return: a FIFO blocked the doctor".to_string()
+            })?;
+        if !dependents.is_empty() {
+            return Err(format!("a FIFO config is not a dependent: {dependents:?}"));
         }
         Ok(())
     })();

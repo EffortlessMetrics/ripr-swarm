@@ -346,6 +346,22 @@ pub(crate) fn gate_decision_inline_detail(report: &GateDecisionReport) -> String
                 ": a changed file was not parsed, so nothing was judged for it; {files}"
             );
         }
+        // #17231: the same block for a changed file absent from the working tree.
+        if report
+            .warnings
+            .iter()
+            .any(|warning| warning == super::ABSENT_BLOCK_WARNING)
+        {
+            let files = report
+                .warnings
+                .iter()
+                .find(|warning| warning.contains("absent_changed_files"))
+                .map(String::as_str)
+                .unwrap_or("");
+            return format!(
+                ": a changed file is absent from the working tree, so nothing was judged for it; {files}"
+            );
+        }
     }
     String::new()
 }

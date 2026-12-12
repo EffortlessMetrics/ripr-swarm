@@ -1,12 +1,14 @@
 use crate::config::RiprConfig;
 use crate::domain::{
-    CALLEE_ONLY_REACH_PREFIX, ExposureClass, Finding, LanguageId, LanguageStatus,
-    MISSING_DISCRIMINATOR_VALUE_PREFIX, ProbeFamily, RelatedTestMiss, RiprEvidence, StageState,
+    ExposureClass, Finding, LanguageId, LanguageStatus, MISSING_DISCRIMINATOR_VALUE_PREFIX,
+    ProbeFamily, RelatedTestMiss, RiprEvidence, StageState,
 };
 use crate::output::agent_seam_packets::{
     allowed_edit_surface_for_gap_route, gap_record_packet_do_not_do,
     validate_agent_gap_record_packet,
 };
+use crate::output::finding_severity::is_callee_only_reach;
+pub(in crate::output::human) use crate::output::finding_severity::reach_claim_is_unsupported;
 use crate::output::next_step::reconcile_next_step;
 use crate::output::path::display_path;
 use crate::output::perl_preview_card::{PerlPreviewCard, PerlRawEvidenceRef, perl_preview_card};
@@ -40,7 +42,13 @@ const TYPED_STATIC_LIMITATION_PREFIX: &str = "Typed static limitation (";
 /// Only a single terminal period is stripped: a value ending in an ellipsis
 /// ("TypeScript preview advisory: ...") or an abbreviation keeps its dots.
 pub(super) fn trim_field_period(value: &str) -> &str {
-    if value.ends_with('.') && !value.ends_with("..") {
+    // A lone `.` after a space or slash is a path (`typescript_package_root: .`,
+    // the repository root), not a sentence period (#17783).
+    if value.ends_with('.')
+        && !value.ends_with("..")
+        && !value.ends_with(" .")
+        && !value.ends_with("/.")
+    {
         value.strip_suffix('.').unwrap_or(value)
     } else {
         value
@@ -83,29 +91,13 @@ fn next_step_prefix(step: &str) -> &'static str {
     }
 }
 
-/// #9004: base-side evidence (`base_deleted`, `moved_or_renamed`) is never a
-/// candidate edit target, so it must not read as an actionable warning. A
-/// configured `warning` is shown as `note`; `off`, `info` and `note` are kept.
-/// Display only: counts, JSON and classification are unchanged.
-///
-/// #15336: the same downgrade covers a reached-class finding whose reach the
-/// evidence does not establish ([`reach_claim_is_unsupported`]): it is a
-/// possible gap, not a confirmed one, so it must not read as a warning beside
-/// a `Why` line that says no test is confirmed to reach the change. It applies
-/// wherever this human finding renderer runs, `check` and `explain` alike, so
-/// one finding never changes severity between the two.
+/// The severity word the human finding renderer prints: the shared effective
+/// severity (#9004 base-side, #15336 unsupported reach), the same level
+/// GitHub annotations and SARIF use (#17756). It applies wherever this human
+/// finding renderer runs, `check` and `explain` alike, so one finding never
+/// changes severity between the two.
 fn display_severity(finding: &Finding, config: &RiprConfig) -> &'static str {
-    let configured = config
-        .severity_for_file(&finding.probe.location.file)
-        .for_exposure(&finding.class);
-    if (finding.source_currentness.is_base_side()
-        || reach_claim_is_unsupported(&finding.class, &finding.ripr))
-        && configured == crate::config::ConfigSeverity::Warning
-    {
-        crate::config::ConfigSeverity::Note.as_str()
-    } else {
-        configured.as_str()
-    }
+    crate::output::finding_severity::effective_finding_severity(finding, config).as_str()
 }
 
 /// Plain name for what kind of change a finding covers (#10691). A display
@@ -139,13 +131,24 @@ fn plain_delta(delta: &crate::domain::DeltaKind) -> &'static str {
 /// The digest label for the first missing entry: an observed advisory
 /// check, the analyzer naming what it could not bind, or a missing check.
 fn digest_missing_label(finding: &Finding, missing: &str) -> &'static str {
+    // #11481: the Rust adapter puts the named helper-path limitation in
+    // `missing` when it cannot establish a private helper's reach.
+    let infection_reach_limit = finding.class == ExposureClass::InfectionUnknown
+        && finding.ripr.reach.state == StageState::Weak
+        && finding
+            .stop_reasons
+            .contains(&crate::domain::StopReason::TransitiveReachUnresolved)
+        && finding
+            .static_limit_kind
+            .is_some_and(|limit| missing == limit.describe());
     if finding.class == ExposureClass::Exposed {
         "Check (observed, advisory)"
     } else if missing.starts_with(TYPED_STATIC_LIMITATION_PREFIX)
         || ((matches!(
             finding.class,
             ExposureClass::PropagationUnknown | ExposureClass::StaticUnknown
-        ) || untraced_reach_weak_finding(finding))
+        ) || infection_reach_limit
+            || untraced_reach_weak_finding(finding))
             && finding.activation.missing_discriminators.is_empty())
     {
         "Analyzer limit"
@@ -219,6 +222,19 @@ fn digest_missing_entry(finding: &Finding) -> Option<(String, String)> {
             .join(" "),
     )
     .to_string();
+    // A Python limit's producer label already names the limit, so
+    // `Analyzer limit: Analysis limit (imports not followed): ...` would say
+    // it twice; keep the plain words once.
+    let value = if label == "Analyzer limit" {
+        value
+            .strip_prefix("Analysis limit (")
+            .and_then(|rest| rest.split_once("): "))
+            .map_or(value.clone(), |(limit, detail)| {
+                format!("{limit}; {detail}")
+            })
+    } else {
+        value
+    };
     Some((label, value))
 }
 
@@ -252,6 +268,9 @@ pub(super) fn why_class_line(finding: &Finding) -> Option<String> {
     unresolved_fixture_hint(finding)
         .or_else(|| crate::domain::guard_refusal_digest_classification_hint(finding))
         .or_else(|| {
+            untraced_reach_no_path_finding(finding).then(|| UNTRACED_REACH_NO_PATH_HINT.to_string())
+        })
+        .or_else(|| {
             classification_hint(&finding.class, &finding.ripr, refused_macro)
                 .filter(|_| !limit_names_the_reason)
         })
@@ -267,6 +286,15 @@ fn restates_digest_fact(left: &str, right: &str) -> bool {
             .to_ascii_lowercase()
     };
     normalize(left) == normalize(right)
+}
+
+/// The full Evidence legend to print once after the top finding, or `None`
+/// when the run keeps only the pointer line (later runs, #10481). `check`
+/// records its first-run marker only when this block rendered, so a hidden
+/// legend is never recorded as displayed.
+pub(crate) fn evidence_legend_block(config: &RiprConfig) -> Option<&'static str> {
+    (config.reports().human_legend() == crate::config::HumanLegend::Full)
+        .then_some(HUMAN_EVIDENCE_LEGEND)
 }
 
 pub(crate) fn render_finding_digest_with_config(
@@ -393,6 +421,8 @@ fn render_finding_digest_block(finding: &Finding, config: &RiprConfig, root: &Pa
             test.line,
             test.name
         ));
+    } else if !finding.related_tests.is_empty() {
+        out.push_str(&format!("  {}\n", finding.missing_related_test_headline()));
     }
     if let Some(placement) = repair_placement_from_evidence(finding) {
         out.push_str(&format!("  Suggested test file: {}\n", placement.test_file));
@@ -455,17 +485,14 @@ fn render_finding_digest_block(finding: &Finding, config: &RiprConfig, root: &Pa
             finding.ripr.reveal.observe.state.as_str(),
             compact_discriminator_token(finding),
         ));
-        // #9373 item 1: explain the pipeline and its conservative tokens at
-        // the bounded surface; full human and machine evidence stay unchanged.
-        // #10481: after the first run the digest keeps one pointer line; the
-        // definitions stay one flag away.
-        if config.reports().human_legend() == crate::config::HumanLegend::Pointer {
-            out.push_str(
-                "    Terms: rerun with `--legend` for the stage, state and summary definitions\n",
-            );
-        } else {
-            out.push_str(HUMAN_EVIDENCE_LEGEND);
-        }
+        // #9373 item 1 / #10481: the digest keeps one pointer line beside the
+        // evidence, never the ten-line glossary between the finding and its
+        // next step. The full block prints once after the top finding on a
+        // first run (see `evidence_legend_block`), so first-run tracking in
+        // `check` still records only a legend that actually rendered.
+        out.push_str(
+            "    Terms: rerun with `--legend` for the stage, state and summary definitions\n",
+        );
         // A stage detail that repeats the missing-evidence line above adds
         // no fact to the two-line window; the full form keeps it.
         let details: Vec<String> = evidence
@@ -525,6 +552,24 @@ pub(super) fn untraced_reach_weak_finding(finding: &Finding) -> bool {
             )
         })
 }
+
+/// A `no_static_path` finding whose producer found a test entry that may
+/// reach the owner through a transitive or macro path it could not trace
+/// (RIPR-SPEC-0114/0117/0118). The class keeps its fail-closed name, but the
+/// plain words must not say no test reaches the change.
+pub(super) fn untraced_reach_no_path_finding(finding: &Finding) -> bool {
+    finding.class == ExposureClass::NoStaticPath
+        && finding.stop_reasons.iter().any(|reason| {
+            matches!(
+                reason,
+                crate::domain::StopReason::TransitiveReachUnresolved
+                    | crate::domain::StopReason::MacroReachUnresolved
+            )
+        })
+}
+
+/// The `Why no path` reason for [`untraced_reach_no_path_finding`].
+pub(super) const UNTRACED_REACH_NO_PATH_HINT: &str = "a test may reach this change through a call path ripr does not trace; this does not show that the tests miss it";
 
 /// Collapse a possibly-multi-line value to one bounded display line.
 ///
@@ -703,7 +748,7 @@ fn condition_only_note(finding: &Finding, root: &Path) -> Option<String> {
     }
     Some(format!(
         "          (condition only; before is the whole old line; open {}:{} to read the new line)\n",
-        crate::analysis::finding_location_text(root, &finding.probe.location.file),
+        crate::output::path::human_location_text(root, &finding.probe.location.file),
         finding.probe.location.line
     ))
 }
@@ -1038,7 +1083,7 @@ fn render_finding_block(
         .unwrap_or_else(|| {
             (
                 static_limit_kind.describe_for_family(&finding.probe.family),
-                static_limit_kind.next_step(),
+                static_limit_kind.next_step_for_language(finding.language),
             )
         });
         out.push_str("\nStatic limitation\n");
@@ -1788,14 +1833,6 @@ const UNESTABLISHED_REACH_HINT: &str = "test reach to this change is not establi
 /// "not established" hint rather than naming a link the evidence lacks.
 const UNREVEALED_WEAK_REACH_HINT: &str = "no test is confirmed to reach this change; related tests are linked only by a shared file or name";
 
-/// Whether the reach stage is callee-only evidence: every related test
-/// exercises the seam's converted callee and none invokes the changed
-/// owner. The summary prefix is the single-source marker shared with the
-/// producer (`analysis::classify::reach`).
-fn is_callee_only_reach(reach: &crate::domain::StageEvidence) -> bool {
-    reach.summary.starts_with(CALLEE_ONLY_REACH_PREFIX)
-}
-
 /// Whether a weak reach stage comes from file or name proximity alone, read
 /// from the producer's shared summary marker.
 fn is_proximity_only_reach(reach: &crate::domain::StageEvidence) -> bool {
@@ -1851,20 +1888,6 @@ fn unresolved_fixture_hint(finding: &Finding) -> Option<String> {
         "test `{test}` parametrizes {noun} {} with an `indirect=` ripr cannot settle, so it cannot tell whether a fixture changes the value; check `indirect=` and any fixture of that name",
         names.join(", ")
     ))
-}
-
-/// Whether a finding sits in a class whose plain name claims a reaching test
-/// ("partly noticed", "reached but not noticed") while its reach stage does
-/// not establish one. The per-finding hint and the Summary line both ask
-/// this, so they cannot disagree (#15295).
-pub(in crate::output::human) fn reach_claim_is_unsupported(
-    class: &ExposureClass,
-    ripr: &RiprEvidence,
-) -> bool {
-    matches!(
-        class,
-        ExposureClass::WeaklyExposed | ExposureClass::ReachableUnrevealed
-    ) && (ripr.reach.state != StageState::Yes || is_callee_only_reach(&ripr.reach))
 }
 
 fn classification_hint(

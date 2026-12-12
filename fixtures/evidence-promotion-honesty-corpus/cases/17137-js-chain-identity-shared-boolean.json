@@ -1,0 +1,25 @@
+{
+  "id": "js_chain_identity_shared_boolean",
+  "language": "javascript",
+  "tier": "pure",
+  "source_fixture": "fixtures/javascript_chain_identity_shared_boolean",
+  "vector": "shared_boolean_literal_in_unrelated_call_argument_is_not_a_changed_sink_flow",
+  "control": "must_stay_weakly_exposed",
+  "probe_family": "field_construction",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    }
+  ]
+}

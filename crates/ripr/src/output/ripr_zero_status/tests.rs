@@ -1,7 +1,7 @@
 use super::{
-    MetadataState, ReviewMetadata, RiprZeroStatusInput, build_ripr_zero_status_report,
-    classify_review, render_ripr_zero_status_json, render_ripr_zero_status_markdown,
-    unix_ms_to_iso_day,
+    MetadataState, ReviewMetadata, RiprZeroStatusInput, RiprZeroStatusReport,
+    build_ripr_zero_status_report, classify_review, render_ripr_zero_status_json,
+    render_ripr_zero_status_markdown, unix_ms_to_iso_day,
 };
 use crate::output::first_pr::{REPAIR_AFTER_PHASE_LABEL, REPAIR_AFTER_PHASE_STEP};
 use serde_json::Value;
@@ -2056,4 +2056,104 @@ fn ripr_zero_status_reports_incomplete_when_delta_is_missing() -> Result<(), Str
     assert!(rendered.contains("\"state\": \"unknown\""));
     assert!(rendered.contains("required baseline debt delta input missing.json is invalid"));
     Ok(())
+}
+
+fn zero_report_for_delta(delta: &str) -> RiprZeroStatusReport {
+    build_ripr_zero_status_report(RiprZeroStatusInput {
+        root: ".".to_string(),
+        generated_at: "unix_ms:100000000".to_string(),
+        baseline_path: None,
+        delta_path: "delta.json".to_string(),
+        gap_ledger_path: None,
+        gate_path: None,
+        pr_guidance_path: None,
+        recommendation_calibration_path: None,
+        baseline_json: None,
+        delta_json: Ok(delta.to_string()),
+        gap_ledger_json: None,
+        gate_json: None,
+        pr_guidance_json: None,
+        recommendation_calibration_json: None,
+    })
+}
+
+fn delta_with_excluded(still_present: usize, excluded: &str) -> String {
+    format!(
+        r#"{{
+          "schema_version": "0.1",
+          "kind": "baseline_debt_delta",
+          "analysis_scope": {{
+            "run_status": "limited_diff_scope",
+            "excluded_languages": {excluded}
+          }},
+          "delta": {{
+            "still_present": {still_present},
+            "resolved": 0,
+            "new_policy_eligible": 0,
+            "acknowledged": 0,
+            "suppressed": 0,
+            "stale_baseline_entry": 0,
+            "invalid_baseline_entry": 0,
+            "missing_current_input": 0
+          }},
+          "items": [{items}]
+        }}"#,
+        items = (0..still_present)
+            .map(|index| format!(
+                r#"{{"bucket": "still_present", "path": "src/lib.rs", "line": {index}}}"#
+            ))
+            .collect::<Vec<_>>()
+            .join(",")
+    )
+}
+
+const GO_EXCLUDED_ROW: &str = r#"[{"language": "go", "status": "unsupported", "findings": 0, "disclosure": "typed_limitation", "limitations": ["1 changed file(s) in a language with no ripr adapter"]}]"#;
+
+#[test]
+fn ripr_zero_status_withholds_achieved_when_changed_source_is_excluded() {
+    let report = zero_report_for_delta(&delta_with_excluded(0, GO_EXCLUDED_ROW));
+    assert_eq!(report.ripr_zero.state, "unknown");
+    assert_eq!(report.status, "incomplete");
+    assert!(
+        report
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("excluded from analysis (go)")),
+        "{:?}",
+        report.warnings
+    );
+
+    // The empty list a producer may emit is not an exclusion.
+    let report = zero_report_for_delta(&delta_with_excluded(0, "[]"));
+    assert_eq!(report.ripr_zero.state, "achieved");
+    assert_eq!(report.status, "advisory");
+}
+
+#[test]
+fn ripr_zero_status_keeps_not_yet_for_debt_beside_an_excluded_language() {
+    let report = zero_report_for_delta(&delta_with_excluded(1, GO_EXCLUDED_ROW));
+    assert_eq!(report.ripr_zero.state, "not_yet");
+    assert_eq!(report.ripr_zero.visible_unresolved, 1);
+    assert_eq!(report.status, "incomplete");
+}
+
+#[test]
+fn ripr_zero_status_refuses_a_malformed_excluded_language_list() {
+    for excluded in [
+        r#""go""#,
+        r#"[{"status": "unsupported"}]"#,
+        r#"[{"language": " "}]"#,
+        "[1]",
+    ] {
+        let report = zero_report_for_delta(&delta_with_excluded(0, excluded));
+        assert_eq!(report.ripr_zero.state, "unknown", "{excluded}");
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("analysis_scope.excluded_languages")),
+            "{excluded}: {:?}",
+            report.warnings
+        );
+    }
 }

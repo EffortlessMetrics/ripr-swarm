@@ -296,6 +296,46 @@ pub(crate) fn temp_dir(name: &str) -> PathBuf {
     }
 }
 
+/// A scratch-path suffix no other live caller in any process receives (#17292).
+///
+/// A clock stamp alone collides when nextest starts test processes at the same
+/// instant on a coarse clock; the process id separates processes and the shared
+/// sequence separates threads, and the stamp keeps a recycled process id off a
+/// directory an earlier run left behind.
+pub(crate) fn unique_temp_suffix() -> String {
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_nanos());
+    temp_suffix_at(stamp)
+}
+
+fn temp_suffix_at(stamp: u128) -> String {
+    let sequence = TEMP_DIR_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    format!("{}-{sequence}-{stamp}", std::process::id())
+}
+
+#[test]
+fn temp_suffix_is_distinct_for_parallel_callers_with_one_clock_reading() -> Result<(), String> {
+    let suffixes = std::thread::scope(|scope| {
+        let handles = (0..32)
+            .map(|_| scope.spawn(|| temp_suffix_at(7)))
+            .collect::<Vec<_>>();
+        handles
+            .into_iter()
+            .map(|handle| {
+                handle
+                    .join()
+                    .map_err(|_panic| "suffix thread panicked".to_owned())
+            })
+            .collect::<Result<Vec<_>, _>>()
+    })?;
+    let distinct = suffixes.iter().collect::<BTreeSet<_>>();
+    if distinct.len() != suffixes.len() {
+        return Err(format!("parallel callers shared a suffix: {suffixes:?}"));
+    }
+    Ok(())
+}
+
 #[test]
 fn temp_dir_same_stamp_allocations_claim_distinct_exclusive_roots() -> Result<(), String> {
     let stamp = SystemTime::now()
@@ -6097,46 +6137,7 @@ fn release_server_manifest_rejects_prerelease_version_before_descriptor() -> Res
     Ok(())
 }
 
-/// The `ripr` binary this test run was built against, as an absolute path.
-/// Resolve-only: a nested `cargo build` would contend on the build lock the
-/// outer test run holds. Order: the `RIPR_TEST_BINARY` override (a runner that
-/// keeps its binaries outside `target/`, such as an archived run, sets it),
-/// then the active `CARGO_TARGET_DIR`, then the repository `target/`, in the
-/// profile this test build itself uses (`--release` places it under `release`).
-pub(crate) fn ripr_worktree_binary() -> Result<String, String> {
-    let profile = if cfg!(debug_assertions) {
-        "debug"
-    } else {
-        "release"
-    };
-    let file_name = format!("ripr{}", std::env::consts::EXE_SUFFIX);
-    let mut candidates = Vec::new();
-    if let Ok(override_path) = std::env::var("RIPR_TEST_BINARY") {
-        candidates.push(PathBuf::from(override_path));
-    }
-    if let Ok(target_root) = std::env::var("CARGO_TARGET_DIR") {
-        candidates.push(Path::new(&target_root).join(profile).join(&file_name));
-    }
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .ok_or("xtask manifest has no repository parent")?;
-    candidates.push(root.join("target").join(profile).join(&file_name));
-    for candidate in &candidates {
-        if candidate.is_file() {
-            return std::path::absolute(candidate)
-                .map(|path| path.to_string_lossy().into_owned())
-                .map_err(|error| format!("resolve worktree ripr binary: {error}"));
-        }
-    }
-    let attempted = candidates
-        .iter()
-        .map(|candidate| candidate.display().to_string())
-        .collect::<Vec<_>>()
-        .join("`, `");
-    Err(format!(
-        "no built ripr binary found (looked at `{attempted}`); run `cargo build -p ripr` first (tests resolve the binary and never spawn a nested build)"
-    ))
-}
+pub(crate) use crate::test_binary::resolve_built_ripr_binary_from_env as ripr_worktree_binary;
 
 pub(crate) fn with_temp_cwd<T>(name: &str, f: impl FnOnce(&Path) -> T) -> T {
     let lock = acquire_test_cwd_write_guard();
@@ -6737,6 +6738,12 @@ fn non_rust_programming_policy_requires_retention_rule() {
     assert!(
         non_rust_programming_retention_reason(
             "benchmarks/mutation_spot_check/run_python_calibration.py"
+        )
+        .is_some()
+    );
+    assert!(
+        non_rust_programming_retention_reason(
+            "benchmarks/mutation_spot_check/run_typescript_calibration.py"
         )
         .is_some()
     );
@@ -8144,6 +8151,39 @@ fn local_context_detection_flags_machine_and_session_artifacts() {
 }
 
 #[test]
+fn local_context_detection_allows_only_the_codex_project_config_path() {
+    let config = concat!(".", "codex/config.toml");
+    let findings = local_context_line_findings(&format!("writes `{config}` for Codex"));
+    assert!(
+        !findings
+            .iter()
+            .any(|(pattern, _)| pattern == concat!(".", "codex")),
+        "the product config path is not Codex memory: {findings:?}"
+    );
+
+    for other in [
+        concat!(".", "codex/memories/notes"),
+        concat!(".", "codex/sessions"),
+    ] {
+        let line = format!("see `{other}`");
+        let findings = local_context_line_findings(&line);
+        assert!(
+            findings
+                .iter()
+                .any(|(pattern, _)| pattern == concat!(".", "codex")),
+            "{other} must still be flagged: {findings:?}"
+        );
+    }
+    let mixed = format!("{config} and {}", concat!(".", "codex/memories"));
+    assert!(
+        local_context_line_findings(&mixed)
+            .iter()
+            .any(|(pattern, _)| pattern == concat!(".", "codex")),
+        "a memory path beside the config path must still be flagged"
+    );
+}
+
+#[test]
 fn local_context_detection_flags_codex_memory_and_chat_artifacts() {
     let memory_path = format!(
         "{}{}",
@@ -8344,6 +8384,26 @@ fn workflow_trigger_keys(workflow: &str) -> Option<Vec<&str>> {
             .filter_map(|line| line.split_once(':').map(|(key, _)| key))
             .collect(),
     )
+}
+
+#[test]
+fn first_run_install_covers_cargo_install_on_the_shipped_platform_matrix() -> Result<(), String> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let workflow = std::fs::read_to_string(root.join(".github/workflows/first-run-install.yml"))
+        .map_err(|error| format!("failed to read first-run-install.yml: {error}"))?;
+    for needle in [
+        "os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, macos-15-intel, windows-latest]",
+        "runs-on: ${{ matrix.os }}",
+        "cargo xtask first-run --install-published",
+        "name: first-run-install-${{ matrix.os }}",
+    ] {
+        if !workflow.contains(needle) {
+            return Err(format!(
+                "first-run-install.yml must keep the Cargo-install first-run matrix cell `{needle}`"
+            ));
+        }
+    }
+    Ok(())
 }
 
 #[test]
@@ -14050,7 +14110,7 @@ fn dogfood_reports_are_advisory() -> Result<(), String> {
     assert!(markdown.contains("Full top-3 capture cases: 1 / 1 evals"));
     assert!(markdown.contains("TypeScript Preview Repair-Loop Receipts"));
     assert!(markdown.contains("TypeScript False-Actionable Audit"));
-    assert!(markdown.contains("False actionable: 0 / 15 checked rows"));
+    assert!(markdown.contains("False actionable: 0 / 29 checked rows"));
     assert!(markdown.contains("Bun UB Cross-Language Witness Receipts"));
     assert!(markdown.contains("bun_blob_31648_known_good"));
     assert!(markdown.contains("User Surface Projection Alignment Receipts"));
@@ -14430,7 +14490,7 @@ fn dogfood_reports_are_advisory() -> Result<(), String> {
         typescript_false_actionable_summary
             .get("cases")
             .and_then(Value::as_u64),
-        Some(15)
+        Some(29)
     );
     assert_eq!(
         typescript_false_actionable_summary
@@ -14444,7 +14504,7 @@ fn dogfood_reports_are_advisory() -> Result<(), String> {
             .get("false_actionable_rate")
             .and_then(|value| value.get("checked"))
             .and_then(Value::as_u64),
-        Some(15)
+        Some(29)
     );
     assert_eq!(
         typescript_false_actionable_summary
@@ -14457,7 +14517,7 @@ fn dogfood_reports_are_advisory() -> Result<(), String> {
         .get("cases")
         .and_then(Value::as_array)
         .ok_or_else(|| "typescript_false_actionable_audit cases missing".to_string())?;
-    assert_eq!(typescript_false_actionable_cases.len(), 15);
+    assert_eq!(typescript_false_actionable_cases.len(), 29);
     assert!(
         typescript_false_actionable_cases
             .iter()
@@ -19063,8 +19123,8 @@ fn dogfood_typescript_false_actionable_audit_summary_flags_packet_ready_rows() -
         let cases = super::typescript_preview_false_actionable_audit_cases();
         let summary = super::dogfood_typescript_false_actionable_audit_summary(&cases);
         assert_eq!(summary.gate_status, "pass");
-        assert_eq!(summary.cases, 15);
-        assert_eq!(summary.must_remain_non_actionable, 15);
+        assert_eq!(summary.cases, 29);
+        assert_eq!(summary.must_remain_non_actionable, 29);
         assert_eq!(summary.false_actionable, 0);
         assert_eq!(summary.repair_packet_ready_true, 0);
 
@@ -31424,11 +31484,6 @@ fn command_catalog_classifies_core_workflow_commands() -> Result<(), String> {
     assert_eq!(find("badges")?.mutability, "mutating");
     assert_eq!(find("badges --check")?.mutability, "non_mutating_check");
     assert!(find("goldens bless <name> --reason <reason>")?.judgment_required);
-    assert_eq!(
-        find("release-upload-assets --version <version>")?.mutability,
-        "external_state_mutating"
-    );
-    assert!(find("release-upload-assets --version <version>")?.judgment_required);
     Ok(())
 }
 
@@ -31482,7 +31537,9 @@ fn command_catalog_pins_ci_enforced_classification() -> Result<(), String> {
     assert!(ci_enforced("check-static-language")?);
     assert!(ci_enforced("goldens check")?);
     assert!(ci_enforced("check-doc-index")?);
-    assert!(!ci_enforced("release-upload-assets --version <version>")?);
+    assert!(!ci_enforced(
+        "release-github-transaction-observe --request <request.json>"
+    )?);
     assert!(ci_enforced("release-readiness --version <version>")?);
     // Issue #2258: the routed-rust lanes invoke `cargo xtask precommit` as the
     // shared required gate table, so precommit and every gate it runs are
@@ -49496,14 +49553,17 @@ fn packaged_license_txt(mit: &str, apache: &str) -> String {
 fn vsix_license_notices_accept_license_txt_containing_both_notices() -> Result<(), String> {
     with_temp_cwd("vsix-license-accept", |root| {
         let notices = complete_license_notices();
-        let vsix = root.join("licensed.vsix");
+        let vsix = root.join("ripr-0.11.0.vsix");
         let license_txt = packaged_license_txt(COMPLETE_MIT_NOTICE, COMPLETE_APACHE_NOTICE);
         write_packaging_test_vsix(
             &vsix,
             &[
                 ("[Content_Types].xml", "<Types/>"),
-                ("extension.vsixmanifest", "<PackageManifest/>"),
-                ("extension/package.json", "{}"),
+                (
+                    "extension.vsixmanifest",
+                    r#"<PackageManifest><Metadata><Identity Version="0.11.0"/></Metadata></PackageManifest>"#,
+                ),
+                ("extension/package.json", r#"{"version":"0.11.0"}"#),
                 ("extension/LICENSE.txt", &license_txt),
             ],
         )?;
@@ -49844,7 +49904,7 @@ fn verify_packaged_vsix_accepts_real_repository_notice_bytes() -> Result<(), Str
                 ("extension/LICENSE.txt", &license_txt),
             ],
         )?;
-        super::verify_packaged_vsix(&vsix, &notices)?;
+        super::verify_packaged_vsix_license_notices(&vsix, &notices)?;
         Ok(())
     })
 }
@@ -49928,6 +49988,9 @@ fn vscode_verify_vsix_reuses_sealed_archive_license_check() -> Result<(), String
             error.contains("named for version 0.10.0") && error.contains("0.8.0"),
             "{error}"
         );
+
+        // Fresh packaging and standalone verification must reject the same sealed archive.
+        assert_eq!(super::verify_packaged_vsix(&stale, &notices), Err(error));
 
         // A matching Identity inside a comment or CDATA must not mask the real, stale one.
         let masked = root.join("ripr-0.11.2.vsix");
@@ -57279,5 +57342,139 @@ fn pr_triage_mixed_rollup_keeps_unknown_visible_alongside_other_results() -> Res
                 .is_some_and(|d| d.contains("unknown checks: unknown"))
         })
     }));
+    Ok(())
+}
+
+#[test]
+fn literal_disabled_workflow_step_is_not_ci_enforced() {
+    // #1646: the publication canary keeps its start and writer steps behind a
+    // literal `if: false`; those commands never run, while the same command on
+    // an active step stays enforced.
+    let workflow = r#"
+jobs:
+  crates-io:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify
+        run: |
+          cargo xtask release-authority verify-publication-route --out x
+      - name: Publish
+        if: false
+        run: |
+          cargo xtask release-authority publish-crates-io --out y
+"#;
+    let enforced = ci_enforced_xtask_invocations(workflow);
+    let invocation = |sub: &str| ("release-authority".to_string(), sub.to_string());
+    assert!(enforced.contains(&invocation("verify-publication-route")));
+    assert!(!enforced.contains(&invocation("publish-crates-io")));
+    let active = workflow.replace("        if: false\n", "");
+    assert!(ci_enforced_xtask_invocations(&active).contains(&invocation("publish-crates-io")));
+    let conditional = workflow.replace("if: false", "if: github.run_attempt == '1'");
+    assert!(ci_enforced_xtask_invocations(&conditional).contains(&invocation("publish-crates-io")));
+}
+
+fn gh_pr_status_rollup_action(
+    rollup: serde_json::Value,
+) -> Result<(String, crate::GhPrStatusReadiness), String> {
+    let fixture = serde_json::json!({
+        "number": 7, "title": "t", "isDraft": false, "mergeStateStatus": "CLEAN",
+        "headRefName": "h", "baseRefName": "main", "reviewDecision": "",
+        "statusCheckRollup": rollup
+    });
+    let pr = parse_gh_pr_status_pull_request(&fixture.to_string())?;
+    let contexts = vec!["rust".to_string()];
+    let readiness = gh_pr_status_readiness(&pr, &contexts, true, Vec::new());
+    Ok((readiness.safe_next_action.to_string(), readiness))
+}
+
+#[test]
+fn gh_pr_status_superseded_failure_does_not_read_as_failure() -> Result<(), String> {
+    let (action, readiness) = gh_pr_status_rollup_action(serde_json::json!([
+        {"__typename":"CheckRun","name":"rust","workflowName":"CI","status":"COMPLETED","conclusion":"FAILURE",
+         "startedAt":"2026-11-29T05:00:00Z","completedAt":"2026-11-29T05:51:14Z"},
+        {"__typename":"CheckRun","name":"rust","workflowName":"CI","status":"COMPLETED","conclusion":"SUCCESS",
+         "startedAt":"2026-11-29T06:00:00Z","completedAt":"2026-11-29T07:05:29Z"}
+    ]))?;
+    assert!(
+        readiness.failed_checks.is_empty(),
+        "{:?}",
+        readiness.failed_checks
+    );
+    assert_eq!(action, "inspect final merge gates");
+    // Order in the rollup must not matter.
+    let (reversed, _) = gh_pr_status_rollup_action(serde_json::json!([
+        {"name":"rust","status":"COMPLETED","conclusion":"SUCCESS","startedAt":"2026-11-29T06:00:00Z"},
+        {"name":"rust","status":"COMPLETED","conclusion":"FAILURE","startedAt":"2026-11-29T05:00:00Z"}
+    ]))?;
+    assert_eq!(reversed, "inspect final merge gates");
+    Ok(())
+}
+
+#[test]
+fn gh_pr_status_current_failure_after_earlier_success_still_fails() -> Result<(), String> {
+    let (action, readiness) = gh_pr_status_rollup_action(serde_json::json!([
+        {"name":"rust","status":"COMPLETED","conclusion":"SUCCESS","startedAt":"2026-11-29T05:00:00Z"},
+        {"name":"rust","status":"COMPLETED","conclusion":"FAILURE","startedAt":"2026-11-29T06:00:00Z"}
+    ]))?;
+    assert_eq!(readiness.failed_checks.len(), 1);
+    assert_eq!(action, "inspect failure");
+    Ok(())
+}
+
+#[test]
+fn gh_pr_status_superseded_in_progress_does_not_read_pending() -> Result<(), String> {
+    let (action, readiness) = gh_pr_status_rollup_action(serde_json::json!([
+        {"name":"rust","status":"IN_PROGRESS","conclusion":"","startedAt":"2026-11-29T05:00:00Z",
+         "completedAt":"0001-01-01T00:00:00Z"},
+        {"name":"rust","status":"COMPLETED","conclusion":"SUCCESS","startedAt":"2026-11-29T06:00:00Z"}
+    ]))?;
+    assert!(
+        readiness.pending_checks.is_empty(),
+        "{:?}",
+        readiness.pending_checks
+    );
+    assert_eq!(action, "inspect final merge gates");
+    Ok(())
+}
+
+#[test]
+fn gh_pr_status_distinct_check_names_and_undated_runs_are_not_collapsed() -> Result<(), String> {
+    let (action, readiness) = gh_pr_status_rollup_action(serde_json::json!([
+        {"name":"rust","status":"COMPLETED","conclusion":"SUCCESS","startedAt":"2026-11-29T06:00:00Z"},
+        {"name":"docs","status":"COMPLETED","conclusion":"FAILURE","startedAt":"2026-11-29T05:00:00Z"}
+    ]))?;
+    assert_eq!(readiness.failed_checks.len(), 1);
+    assert_eq!(action, "inspect failure");
+    // An undated failure neither wins over nor is hidden by a dated success.
+    let (undated, _) = gh_pr_status_rollup_action(serde_json::json!([
+        {"name":"rust","status":"COMPLETED","conclusion":"FAILURE"},
+        {"name":"rust","status":"COMPLETED","conclusion":"SUCCESS","startedAt":"2026-11-29T06:00:00Z"}
+    ]))?;
+    assert_eq!(undated, "inspect failure");
+    // The same name in another workflow is another check.
+    let (workflows, _) = gh_pr_status_rollup_action(serde_json::json!([
+        {"name":"test","workflowName":"Lint","status":"COMPLETED","conclusion":"FAILURE","startedAt":"2026-11-29T05:00:00Z"},
+        {"name":"test","workflowName":"CI","status":"COMPLETED","conclusion":"SUCCESS","startedAt":"2026-11-29T06:00:00Z"}
+    ]))?;
+    assert_eq!(workflows, "inspect failure");
+    // An exact tie cannot say which run is current, so the failure stays.
+    let (tie, _) = gh_pr_status_rollup_action(serde_json::json!([
+        {"name":"rust","status":"COMPLETED","conclusion":"FAILURE","startedAt":"2026-11-29T06:00:00Z","completedAt":"2026-11-29T06:10:00Z"},
+        {"name":"rust","status":"COMPLETED","conclusion":"SUCCESS","startedAt":"2026-11-29T06:00:00Z","completedAt":"2026-11-29T06:10:00Z"}
+    ]))?;
+    assert_eq!(tie, "inspect failure");
+    Ok(())
+}
+
+#[test]
+fn pr_triage_report_reads_only_current_check_run() -> Result<(), String> {
+    let text = serde_json::json!([{"number":42,"title":"t","body":"","isDraft":false,
+        "mergeStateStatus":"CLEAN","statusCheckRollup":[
+        {"__typename":"StatusContext","context":"ci","state":"FAILURE","startedAt":"2026-11-29T05:00:00Z"},
+        {"__typename":"StatusContext","context":"ci","state":"SUCCESS","startedAt":"2026-11-29T06:00:00Z"}]}])
+    .to_string();
+    let prs = parse_pr_triage_pull_requests(&text)?;
+    assert_eq!(prs[0].checks.len(), 1);
+    assert!(!crate::pr_check_failed(&prs[0].checks[0]));
     Ok(())
 }

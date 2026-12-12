@@ -33,6 +33,7 @@ use ra_ap_syntax::{
     ast::{self, HasGenericParams, HasName},
 };
 use std::cell::Cell;
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 /// Types whose own methods (or deref target's methods) a bare `.contains(`
@@ -502,6 +503,262 @@ fn source_may_implement_for_std(index: &RustIndex, trait_name: &str, head: &str)
             })
             .contains(base)
     };
+    // Whether the std head can reach a local macro's matcher under any name.
+    // An `$name:ident` self type is bound only by a call of a local macro (by
+    // its name or a `use ... as` rename of it) or by a local definition that
+    // forwards a token, so it can be the head only when one of those spells a
+    // name that may denote it: the head, a type alias (`type Bytes =
+    // Vec<u8>;`, in any scope), a `use ... as` rename of one of those, or, in
+    // a call, any name imported from outside the crate (an alias a dependency
+    // exports). Attribute arguments are not read.
+    let head_reaches: std::cell::OnceCell<bool> = std::cell::OnceCell::new();
+    let head_reaches_macro = || {
+        *head_reaches.get_or_init(|| {
+            let nodes = || trees.iter().flat_map(|root| root.descendants());
+            let definition = |node: &SyntaxNode| {
+                ast::MacroRules::can_cast(node.kind()) || ast::MacroDef::can_cast(node.kind())
+            };
+            let renames: Vec<(String, String)> = nodes()
+                .filter_map(ast::UseTree::cast)
+                .filter_map(|tree| {
+                    let original = tree.path()?.segment()?.name_ref()?.text().to_string();
+                    let renamed = tree.rename()?.name()?.text().to_string();
+                    Some((original, renamed))
+                })
+                .collect();
+            let close_over_renames = |names: &mut BTreeSet<String>| {
+                while let Some((_, renamed)) = renames.iter().find(|(original, renamed)| {
+                    names.contains(original) && !names.contains(renamed)
+                }) {
+                    names.insert(renamed.clone());
+                }
+            };
+            let mut local: BTreeSet<String> = nodes()
+                .filter_map(|node| {
+                    ast::MacroRules::cast(node.clone())
+                        .and_then(|item| item.name())
+                        .or_else(|| ast::MacroDef::cast(node).and_then(|item| item.name()))
+                })
+                .map(|name| name.text().to_string())
+                .collect();
+            close_over_renames(&mut local);
+            let modules: BTreeSet<String> = nodes()
+                .filter_map(|node| ast::Module::cast(node).and_then(|item| item.name()))
+                .map(|name| name.text().to_string())
+                .collect();
+            let foreign_root =
+                |root: &str| !matches!(root, "crate" | "self" | "super") && !modules.contains(root);
+            // `use bitflags::Flags;` in an integration test or example names
+            // the crate's own trait: a name the workspace declares as a type
+            // or trait is not a dependency's alias.
+            let declared_items: BTreeSet<String> = nodes()
+                .filter_map(|node| {
+                    ast::Adt::cast(node.clone())
+                        .and_then(|item| item.name())
+                        .or_else(|| ast::Trait::cast(node).and_then(|item| item.name()))
+                })
+                .map(|name| name.text().to_string())
+                .collect();
+            let imported: BTreeSet<String> = nodes()
+                .filter_map(ast::UseTree::cast)
+                .filter(|tree| tree.use_tree_list().is_none() && tree.star_token().is_none())
+                .filter(|tree| use_tree_root(tree).is_some_and(|root| foreign_root(&root)))
+                .filter_map(|tree| {
+                    tree.rename()
+                        .and_then(|rename| rename.name())
+                        .map(|name| name.text().to_string())
+                        .or_else(|| {
+                            tree.path()?
+                                .segment()?
+                                .name_ref()
+                                .map(|name| name.text().to_string())
+                        })
+                })
+                // `use core::fmt::{self, Write};` imports the module `fmt`,
+                // which is not a type.
+                .filter(|name| name != "self" && !declared_items.contains(name))
+                .collect();
+            // A type alias in scope (any scope; an associated `type Output =
+            // Self;` is not one) may denote the head when its right-hand side
+            // names the head, another such name or an import, or reaches a
+            // path outside the crate (`std::vec::Vec<u8>`).
+            let aliases: Vec<(String, BTreeSet<String>, bool)> = nodes()
+                .filter_map(ast::TypeAlias::cast)
+                .filter(|alias| {
+                    !alias
+                        .syntax()
+                        .ancestors()
+                        .any(|node| ast::AssocItemList::can_cast(node.kind()))
+                })
+                .filter_map(|alias| {
+                    let name = alias.name()?.text().to_string();
+                    let ty = alias.ty()?;
+                    let names = ty
+                        .syntax()
+                        .descendants()
+                        .filter_map(ast::NameRef::cast)
+                        .map(|name| name.text().to_string())
+                        .collect();
+                    let foreign_path =
+                        ty.syntax()
+                            .descendants()
+                            .filter_map(ast::Path::cast)
+                            .any(|path| {
+                                path.qualifier().is_some()
+                                    && std::iter::successors(Some(path), |path| path.qualifier())
+                                        .last()
+                                        .and_then(|first| first.segment())
+                                        .and_then(|segment| segment.name_ref())
+                                        .is_some_and(|root| foreign_root(root.text()))
+                            });
+                    Some((name, names, foreign_path))
+                })
+                .collect();
+            let mut head_names: BTreeSet<String> = BTreeSet::from([head.to_string()]);
+            loop {
+                close_over_renames(&mut head_names);
+                let before = head_names.len();
+                for (name, names, foreign_path) in &aliases {
+                    if *foreign_path
+                        || names
+                            .iter()
+                            .any(|used| head_names.contains(used) || imported.contains(used))
+                    {
+                        head_names.insert(name.clone());
+                    }
+                }
+                if head_names.len() == before {
+                    break;
+                }
+            }
+            let mut call_names = head_names.clone();
+            call_names.extend(imported);
+            // A glob import from outside the crate brings names nothing here
+            // lists, so a dependency's `pub type Bytes = Vec<u8>;` reaches a
+            // call as a bare identifier (#17277). While one is in the crate,
+            // an identifier that a local call binds to an `$name:ident` self
+            // type and that the workspace does not declare as a type or trait
+            // (and the call does not declare) may denote the head.
+            let foreign_glob = nodes()
+                .filter_map(ast::UseTree::cast)
+                .filter(|tree| tree.star_token().is_some())
+                .filter_map(|tree| use_tree_root(&tree))
+                // The standard library exports no alias of a std collection,
+                // so `use std::io::prelude::*` brings no such name.
+                .any(|root| {
+                    foreign_root(&root) && !matches!(root.as_str(), "std" | "core" | "alloc")
+                });
+            let definitions: Vec<(String, SyntaxNode)> = if foreign_glob {
+                nodes()
+                    .filter_map(ast::MacroRules::cast)
+                    .filter_map(|rules| {
+                        Some((rules.name()?.text().to_string(), rules.syntax().clone()))
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            // The local definitions a call of `called` (by name or `use ...
+            // as` rename) may expand.
+            let defines = |called: &str| -> Vec<&SyntaxNode> {
+                definitions
+                    .iter()
+                    .filter(|(name, _)| {
+                        name == called
+                            || renames
+                                .iter()
+                                .any(|(original, renamed)| original == name && renamed == called)
+                    })
+                    .map(|(_, definition)| definition)
+                    .collect()
+            };
+            let local_calls: Vec<(String, ast::TokenTree)> = if foreign_glob {
+                nodes()
+                    .filter_map(ast::MacroCall::cast)
+                    .filter_map(|call| {
+                        let called = call.path()?.segment()?.name_ref()?.text().to_string();
+                        local.contains(&called).then_some(())?;
+                        Some((called, call.token_tree()?))
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            // A local macro that declares `struct|enum|union $name` in any
+            // arm may declare any identifier its call spells (`decl!(Marker)`,
+            // `decl!(pub struct Marker;)`). Such a type has no ADT node, but
+            // it is declared all the same, so every identifier in those calls
+            // counts as declared; a matcher engine is not needed for that.
+            let macro_declared: BTreeSet<String> = local_calls
+                .iter()
+                .filter(|(called, _)| {
+                    defines(called)
+                        .into_iter()
+                        .any(macro_impl::declares_metavariable_type)
+                })
+                .flat_map(|(_, arguments)| macro_impl::plain_idents(arguments.syntax()))
+                .collect();
+            let glob_alias_bound = |call: &ast::MacroCall, called: &str| {
+                let Some(arguments) = call.token_tree() else {
+                    return false;
+                };
+                let tokens: Vec<_> = arguments
+                    .syntax()
+                    .descendants_with_tokens()
+                    .filter_map(|element| element.into_token())
+                    .filter(|token| !token.kind().is_trivia())
+                    .collect();
+                let call_declares = |name: &str| {
+                    tokens.windows(2).any(|pair| {
+                        matches!(pair[0].text(), "struct" | "enum" | "union")
+                            && pair[1].text() == name
+                    })
+                };
+                defines(called)
+                    .into_iter()
+                    .flat_map(|definition| {
+                        macro_impl::ident_self_type_bindings(
+                            definition,
+                            arguments.syntax(),
+                            trait_name,
+                        )
+                    })
+                    .any(|bound| {
+                        !declared_items.contains(&bound)
+                            && !macro_declared.contains(&bound)
+                            && !call_declares(&bound)
+                    })
+            };
+            nodes().any(|node| {
+                if foreign_glob
+                    && let Some(call) = ast::MacroCall::cast(node.clone())
+                    && let Some(called) = call
+                        .path()
+                        .and_then(|path| path.segment())
+                        .and_then(|segment| segment.name_ref())
+                    && local.contains(called.text())
+                    && glob_alias_bound(&call, called.text())
+                {
+                    return true;
+                }
+                // A call's path names the macro; only its arguments bind.
+                let local_call_arguments = ast::MacroCall::cast(node.clone()).and_then(|call| {
+                    call.path()
+                        .and_then(|path| path.segment())
+                        .and_then(|segment| segment.name_ref())
+                        .is_some_and(|name| local.contains(name.text()))
+                        .then(|| call.token_tree())
+                        .flatten()
+                });
+                match local_call_arguments {
+                    Some(arguments) => {
+                        macro_impl::macro_spells_any(arguments.syntax(), &call_names)
+                    }
+                    None => definition(&node) && macro_impl::macro_spells_any(&node, &head_names),
+                }
+            })
+        })
+    };
     mentioning
         .iter()
         .flat_map(|(path, root)| {
@@ -545,8 +802,28 @@ fn source_may_implement_for_std(index: &RustIndex, trait_name: &str, head: &str)
                     trait_name,
                     head,
                     &is_declared,
+                    &head_reaches_macro,
                 )
         })
+}
+
+/// The first segment of the path a (possibly nested) use tree imports from.
+fn use_tree_root(tree: &ast::UseTree) -> Option<String> {
+    let outermost = tree
+        .syntax()
+        .ancestors()
+        .filter_map(ast::UseTree::cast)
+        .filter(|ancestor| ancestor.path().is_some())
+        .last()?;
+    let path = outermost.path()?;
+    let first = std::iter::successors(Some(path), |path| path.qualifier()).last()?;
+    let segment = first.segment()?;
+    segment
+        .name_ref()
+        .map(|name| name.text().to_string())
+        .or_else(|| segment.crate_token().map(|_| "crate".to_string()))
+        .or_else(|| segment.self_token().map(|_| "self".to_string()))
+        .or_else(|| segment.super_token().map(|_| "super".to_string()))
 }
 
 /// `&Vec<u8>` / `&mut Vec<u8>` -> `Vec<u8>`: only leading `&` and `mut `, so a

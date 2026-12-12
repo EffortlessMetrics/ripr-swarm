@@ -2,7 +2,16 @@
 
 mod startup;
 
-use ripr::cli::CommandError;
+use ripr::cli::{CLOSED_PIPE_MARKERS, CommandError, is_closed_stdout_error};
+
+/// The process allocator (#17862). glibc's malloc keeps freed memory in
+/// per-thread arenas, and ripr's rayon and parse-worker threads left a
+/// ripr-swarm self `check` holding ~2.2 GB resident for a ~1.4 GB live heap.
+/// mimalloc (v2) held 1.7 GB and ran the same check about 25% faster; v3 held
+/// more on small repositories. Only the binary sets it; library users keep
+/// their own allocator.
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 fn main() {
     // #9564: on Windows, end every descendant if this process is force-terminated.
@@ -132,25 +141,6 @@ fn write_stderr_report(report: std::fmt::Arguments<'_>) {
     use std::io::Write;
     let _ = writeln!(std::io::stderr().lock(), "{report}");
 }
-
-/// A typed stdout write error whose cause is a closed pipe, as produced by
-/// the chunked stdout writers and the streamed repo-exposure JSON writer.
-fn is_closed_stdout_error(message: &str) -> bool {
-    CLOSED_STDOUT_WRITE_PREFIXES
-        .iter()
-        .any(|prefix| message.starts_with(prefix))
-        && CLOSED_PIPE_MARKERS
-            .iter()
-            .any(|marker| message.contains(marker))
-}
-
-const CLOSED_STDOUT_WRITE_PREFIXES: [&str; 3] = [
-    "write to stdout failed",
-    "flush stdout failed",
-    "write repo exposure JSON failed",
-];
-
-const CLOSED_PIPE_MARKERS: [&str; 3] = ["Broken pipe", "(os error 232)", "(os error 109)"];
 
 /// The panic-boundary exit code. A main-thread panic is an internal error,
 /// indistinguishable operationally from any other "could not complete"

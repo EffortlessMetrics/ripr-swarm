@@ -187,7 +187,7 @@ fn reports_ts_false_actionable_writes_json_and_markdown_reports() -> Result<(), 
         .map_err(|err| format!("parse TypeScript false-actionable JSON: {err}"))?;
     assert_eq!(value["kind"], "typescript_false_actionable_audit");
     assert_eq!(value["status"], "advisory");
-    assert_eq!(value["summary"]["cases_total"], 15);
+    assert_eq!(value["summary"]["cases_total"], 29);
     assert_eq!(value["summary"]["false_actionable_total"], 0);
     assert_eq!(value["summary"]["false_actionable_rate"], 0.0);
     assert_eq!(value["summary"]["preview_boundary_violation_total"], 0);
@@ -196,7 +196,7 @@ fn reports_ts_false_actionable_writes_json_and_markdown_reports() -> Result<(), 
     let markdown = std::fs::read_to_string(&out_md)
         .map_err(|err| format!("read TypeScript false-actionable Markdown: {err}"))?;
     assert!(markdown.contains("# RIPR TypeScript False-Actionable Audit"));
-    assert!(markdown.contains("False actionable: `0` / `15` (`0.000`)"));
+    assert!(markdown.contains("False actionable: `0` / `29` (`0.000`)"));
     assert!(markdown.contains("Gate-decision and badge artifacts keep their existing authority"));
 
     std::fs::remove_dir_all(&dir)

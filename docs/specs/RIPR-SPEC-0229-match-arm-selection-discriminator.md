@@ -306,7 +306,11 @@ rejected alternative. Any can be reversed later without touching the rest.
    (decision 3). A lending test that also names the owner must pass the
    direct path's identity gates (every mention a readable call, no owner
    result bound with `let`, no local shadow of the owner), as in
-   decision 7. Rejected: keep helper arguments unresolved, which reads
+   decision 7. For a repo seam on a free function, full and compact grip
+   also accept an admitted helper loan as positive activation evidence.
+   The caller taking the owner as a function value withholds the loan. A
+   helper that checks a neighboring arm leaves this arm unnamed (#16469).
+   Rejected: keep helper arguments unresolved, which reads
    a helper-wrapped table of literal checks as unproven.
 6. **Integer scrutinee arithmetic and value-equal respelling (#7989).**
    Adopted: a scrutinee written `param / N` or `param % N`, with `param` a

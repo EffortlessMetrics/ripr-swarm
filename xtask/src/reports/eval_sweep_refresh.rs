@@ -2539,11 +2539,15 @@ mod python_eval_sweep_refresh {
         target_dir.join("debug").join(binary_name)
     }
 
-    /// Resolves the built ripr binary anchored at the workspace root. The
-    /// shared fixture builder resolves `target/debug/ripr` against the test
-    /// process cwd (the xtask package dir), which is the wrong target dir for
-    /// a workspace-member test run; the workspace root is `xtask/..`.
+    fn analyzer_selection_configured() -> bool {
+        std::env::var_os("RIPR_TEST_BINARY").is_some()
+            || std::env::var_os("CARGO_LLVM_COV_TARGET_DIR").is_some_and(|dir| !dir.is_empty())
+    }
+
     fn built_ripr_binary() -> Result<String, String> {
+        if analyzer_selection_configured() {
+            return crate::tests::ripr_worktree_binary();
+        }
         let binary = workspace_eval_sweep_debug_ripr_binary();
         if !binary.is_file() {
             // Cold checkout: build once, but resolve the workspace target path
@@ -2593,7 +2597,7 @@ mod python_eval_sweep_refresh {
 
     #[test]
     fn built_ripr_binary_resolves_workspace_target_not_cwd_relative() -> Result<(), String> {
-        if std::env::var_os("CARGO_TARGET_DIR").is_some() {
+        if analyzer_selection_configured() || std::env::var_os("CARGO_TARGET_DIR").is_some() {
             return Ok(());
         }
         let workspace_binary = workspace_eval_sweep_debug_ripr_binary();
@@ -2602,10 +2606,12 @@ mod python_eval_sweep_refresh {
             crate::ripr_debug_binary(),
             "cargo test -p xtask runs with CWD at the xtask package (#4974)"
         );
-        if !workspace_binary.is_file() {
-            return Ok(());
-        }
         let resolved = built_ripr_binary()?;
+        assert!(
+            workspace_binary.is_file(),
+            "missing {}",
+            workspace_binary.display()
+        );
         let expected = std::path::absolute(&workspace_binary)
             .map_err(|error| format!("resolve workspace binary: {error}"))?
             .to_string_lossy()
@@ -4317,7 +4323,10 @@ mod python_eval_sweep_refresh {
             pins.push(build_seed(&seed)?);
         }
         let manifest_path = write_manifest_and_diffs(&root, &pins)?;
-        let binary = staged_ripr_binary(&root, &built_ripr_binary()?)?;
+        let selected = built_ripr_binary()?;
+        let selected_digest = super::super::release_server::sha256_file_io(Path::new(&selected))
+            .map_err(|error| format!("hash selected analyzer: {error}"))?;
+        let binary = staged_ripr_binary(&root, &selected)?;
         let out = root.join("out");
 
         let args = vec![
@@ -4407,7 +4416,10 @@ mod python_eval_sweep_refresh {
                 "{id} records the configured identity, not default"
             );
         }
-        assert_eq!(seen.len(), 8, "all eight subjects received a row");
+        let expected_ids = (0..8)
+            .map(|index| format!("s{index}"))
+            .collect::<BTreeSet<_>>();
+        assert_eq!(seen, expected_ids, "every selected seed received a row");
 
         // #3735 review: the offline synthetic route is deterministic, so the
         // PR's "8/8 complete" claim gets its oracle here — every row is
@@ -4460,10 +4472,10 @@ mod python_eval_sweep_refresh {
             .map_err(|error| format!("read execution receipt: {error}"))?;
         let exec: Value = serde_json::from_str(&exec_text)
             .map_err(|error| format!("parse execution receipt: {error}"))?;
-        assert!(
-            exec.pointer("/ripr/binary_digest")
-                .and_then(Value::as_str)
-                .is_some()
+        assert_eq!(
+            exec.pointer("/ripr/binary_digest").and_then(Value::as_str),
+            Some(selected_digest.as_str()),
+            "the staged executable must retain the selected analyzer's digest"
         );
         assert!(
             exec.pointer("/network_authorization/granted")

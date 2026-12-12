@@ -80,6 +80,50 @@ fn named_test_function(source: &str, name: &str) -> Result<ast::Fn, &'static str
         .ok_or("test function")
 }
 
+#[test]
+fn escape_requires_the_complete_chain_in_its_own_function() -> Result<(), &'static str> {
+    let source = concat!(
+        "#[test]\n",
+        "fn same() { bolero::check!().with_type::<u8>().for_each(|_| {}); } ",
+        "mod other { #[test] fn same() { bolero::check!(); assert!(true); } }",
+    );
+    let parsed = parse_clean_source_file(source).ok_or("parse")?;
+    let functions: Vec<_> = parsed
+        .tree()
+        .syntax()
+        .descendants()
+        .filter_map(ast::Fn::cast)
+        .collect();
+    let [complete, incomplete] = functions.as_slice() else {
+        return Err("expected two same-line declarations");
+    };
+    assert!(bolero_macro_escape_allowed(
+        complete,
+        source,
+        "bolero::check"
+    ));
+    assert!(!bolero_macro_escape_allowed(
+        incomplete,
+        source,
+        "bolero::check"
+    ));
+    Ok(())
+}
+
+#[test]
+fn nested_function_chain_does_not_authorize_its_enclosing_test() -> Result<(), &'static str> {
+    let source = "#[test] fn outer() { #[test] fn inner() { bolero::check!().with_type::<u8>().for_each(|_| {}); } bolero::check!(); }";
+    let outer = named_test_function(source, "outer")?;
+    let inner = named_test_function(source, "inner")?;
+    assert!(!bolero_macro_escape_allowed(
+        &outer,
+        source,
+        "bolero::check"
+    ));
+    assert!(bolero_macro_escape_allowed(&inner, source, "bolero::check"));
+    Ok(())
+}
+
 fn binding_scans() -> usize {
     BINDING_SCANS.with(std::cell::Cell::get)
 }

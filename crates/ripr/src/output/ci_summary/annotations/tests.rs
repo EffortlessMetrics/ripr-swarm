@@ -90,6 +90,25 @@ fn a_card_placed_on_another_changed_line_names_the_gap_line() -> Result<(), Stri
     Ok(())
 }
 
+/// A multi-line gap expression is quoted on one line, not with its source
+/// line breaks and indentation (seen live on a `format!` split over lines).
+#[test]
+fn a_displaced_multi_line_gap_expression_is_quoted_on_one_line() -> Result<(), String> {
+    let document = json!({ "comments": [{
+        "placement": { "path": "src/parse.rs", "line": 32, "mode": "owner_function_changed_line" },
+        "source_location": { "line": 27 },
+        "seam": { "line": 27, "expression": "Err(format!(\n                        \"bad {suffix:?}\"\n                    ))" },
+        "reason": "No test to suggest."
+    }]});
+    assert_eq!(
+        rendered(&document)?,
+        format!(
+            "::warning file=src/parse.rs,line=32,{TITLE}::Gap at line 27 (`Err(format!( \"bad {{suffix:?}}\" ))`) of this function: No test to suggest.\n"
+        )
+    );
+    Ok(())
+}
+
 #[test]
 fn identical_notices_on_one_line_print_once_but_warnings_do_not_collapse() -> Result<(), String> {
     let card = |state: &str| {
@@ -112,6 +131,76 @@ fn identical_notices_on_one_line_print_once_but_warnings_do_not_collapse() -> Re
         rendered(&warnings)?,
         format!("::warning file=src/a.rs,line=2,{TITLE}::Same words.\n").repeat(2)
     );
+    Ok(())
+}
+
+/// #18043: a displaced "no test to suggest" card shares its placed line
+/// with a card on that line; the reviewer sees the non-finding once.
+#[test]
+fn one_notice_per_placed_line_whether_or_not_the_card_is_displaced() -> Result<(), String> {
+    let card = |state: &str, line: u64, seam_line: u64, mode: &str, reason: &str| {
+        json!({
+            "gap_state": state,
+            "placement": { "path": "src/lib.rs", "line": line, "mode": mode },
+            "seam": { "line": seam_line, "expression": "total" },
+            "reason": reason
+        })
+    };
+    let unknown = "RIPR has no test to suggest here (static evidence state: unknown).";
+    // Displaced card first: the card on its own line still wins the line.
+    let document = json!({ "comments": [
+        card("unknown", 3, 5, "owner_function_changed_line", unknown),
+        card("unknown", 3, 3, "exact_seam_line", unknown),
+    ]});
+    assert_eq!(
+        rendered(&document)?,
+        format!("::notice file=src/lib.rs,line=3,{TITLE}::{unknown}\n")
+    );
+    // Two displaced cards: the first wins.
+    let document = json!({ "comments": [
+        card("unknown", 3, 5, "owner_function_changed_line", unknown),
+        card("unknown", 3, 7, "owner_function_changed_line", unknown),
+    ]});
+    assert_eq!(
+        rendered(&document)?,
+        format!(
+            "::notice file=src/lib.rs,line=3,{TITLE}::Gap at line 5 (`total`) of this function: {unknown}\n"
+        )
+    );
+    // A displaced actionable card keeps its warning and prefix beside the
+    // notice on the same line.
+    let document = json!({ "comments": [
+        card("unknown", 3, 3, "exact_seam_line", unknown),
+        card("actionable", 3, 10, "owner_function_changed_line", "Pin it."),
+    ]});
+    assert_eq!(
+        rendered(&document)?,
+        format!(
+            "::notice file=src/lib.rs,line=3,{TITLE}::{unknown}\n\
+             ::warning file=src/lib.rs,line=3,{TITLE}::Gap at line 10 (`total`) of this function: Pin it.\n"
+        )
+    );
+    // Notices on different lines are both kept.
+    let document = json!({ "comments": [
+        card("unknown", 3, 3, "exact_seam_line", unknown),
+        card("unknown", 4, 4, "exact_seam_line", unknown),
+    ]});
+    assert_eq!(
+        rendered(&document)?,
+        format!(
+            "::notice file=src/lib.rs,line=3,{TITLE}::{unknown}\n\
+             ::notice file=src/lib.rs,line=4,{TITLE}::{unknown}\n"
+        )
+    );
+    // Unplaceable paths dedupe on the same key.
+    let hidden = |reason: &str| {
+        json!({ "gap_state": "unknown",
+                "placement": { "path": "src/a\u{1b}b.rs", "line": 2 }, "reason": reason })
+    };
+    let document = json!({ "comments": [hidden("one"), hidden("two")] });
+    let printed = rendered(&document)?;
+    assert_eq!(printed.lines().count(), 1, "{printed}");
+    assert!(printed.ends_with("src/a\\u{1b}b.rs:2. one\n"), "{printed}");
     Ok(())
 }
 
@@ -288,5 +377,21 @@ fn a_value_of_the_wrong_type_stops_the_output_with_the_lines_so_far() {
     assert_eq!(
         render_workflow_annotations(&json!(["x"])),
         Err((String::new(), message.to_string()))
+    );
+}
+
+#[test]
+fn withheld_findings_become_notices_only_on_confirmed_changed_lines() {
+    let report = serde_json::json!({"comments":[], "suppressed":[
+        {"reason":"static_limitation","file":"src/a.rs","line":4,"on_changed_line":true,"message":"no_static_path for is_stable"},
+        {"reason":"static_limitation","file":"src/a.rs","line":3,"on_changed_line":false,"message":"context"},
+        {"reason":"static_limitation","file":"src/a.rs","line":2,"message":"old record"},
+        {"reason":"summary_cap","file":"src/a.rs","line":1,"on_changed_line":true,"message":"other"}
+    ]});
+    assert_eq!(
+        render_workflow_annotations(&report).as_deref(),
+        Ok(
+            "::notice file=src/a.rs,line=4,title=RIPR targeted test guidance::no_static_path for is_stable\n"
+        )
     );
 }

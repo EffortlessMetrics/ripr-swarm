@@ -16,7 +16,7 @@ fn a_method_folds_through_the_receiver_fields_it_reads() -> Result<(), String> {
         .ok_or("method reads")?;
     assert!(fold.has_receiver());
     assert_eq!(fold.receiver_fields(), ["base", "bias"]);
-    assert_eq!(fold.parameters(), 1);
+    assert_eq!(fold.flat_parameters(), 1);
     assert_eq!(
         fold.at(Some(&receiver(&[("base", 4), ("bias", 1)])), &[3]),
         Some(Folded::Scalar(Value::Int(13)))
@@ -48,7 +48,11 @@ fn a_method_that_reads_no_field_drops_the_receiver() -> Result<(), String> {
         "fn twice(&self) -> u32 { 2 }",
     ] {
         let fold = OwnerFold::read(text).ok_or("method reads")?;
-        let arguments: &[i128] = if fold.parameters() == 1 { &[5] } else { &[] };
+        let arguments: &[i128] = if fold.flat_parameters() == 1 {
+            &[5]
+        } else {
+            &[]
+        };
         assert!(
             fold.at(Some(&BTreeMap::new()), arguments).is_some(),
             "{text}"
@@ -175,4 +179,88 @@ fn only_a_record_literal_of_the_self_type_is_a_read_receiver() {
             "{operand}"
         );
     }
+}
+
+fn strings(texts: &[&str]) -> Vec<String> {
+    texts.iter().map(|text| (*text).to_string()).collect()
+}
+
+/// #14840: a record parameter read only through named fields becomes one
+/// parameter per field, and a record literal argument supplies them.
+#[test]
+fn a_record_parameter_folds_through_the_fields_it_reads() -> Result<(), String> {
+    let by_value = OwnerFold::read("fn f(p: P, k: i32) -> i32 { -p.x * k + p.r#y }")
+        .ok_or("function reads")?;
+    assert!(by_value.has_record_parameters());
+    assert_eq!(by_value.flat_parameters(), 3);
+    let values = by_value
+        .call_values(&strings(&["P { y: 4, x: 2, z: 9 }", "3"]))
+        .ok_or("literal reads")?;
+    assert_eq!(values, [2, 4, 3]);
+    assert_eq!(
+        by_value.at(None, &values),
+        Some(Folded::Scalar(Value::Int(-2)))
+    );
+    let by_reference = OwnerFold::read("fn f(p: &P) -> i32 { p.x + 1 }").ok_or("function reads")?;
+    assert_eq!(
+        by_reference.call_values(&strings(&["&P { x: 4 }"])),
+        Some(vec![4])
+    );
+    // Each argument must be a literal of the declared type, borrowed exactly
+    // as the parameter is, spelling every field the body reads as a value.
+    for argument in [
+        "P { x: 4 }",
+        "&mut P { x: 4 }",
+        "&Q { x: 4 }",
+        "&P { y: 4 }",
+        "&P { x }",
+        "&P { x: 4, x: 5 }",
+        "&P { ..base }",
+        "&p",
+    ] {
+        assert_eq!(
+            by_reference.call_values(&strings(&[argument])),
+            None,
+            "{argument}"
+        );
+    }
+    assert_eq!(
+        by_value.call_values(&strings(&["&P { x: 2, y: 4 }", "3"])),
+        None
+    );
+    Ok(())
+}
+
+#[test]
+fn a_parameter_used_as_more_than_a_field_base_is_not_a_record() {
+    for text in [
+        "fn f(p: P) -> i32 { p.x + g(p) }",
+        "fn f(p: P) -> i32 { p.len() }",
+        "fn f(p: P) -> i32 { p.0 }",
+        "fn f(p: P) -> i32 { let p = q; p.x }",
+        "fn f(mut p: P) -> i32 { p.x }",
+        "fn f(p: &mut P) -> i32 { p.x }",
+        "fn f(p: m::P) -> i32 { p.x }",
+        "fn f(p: P<u8>) -> i32 { p.x }",
+        "fn f(p: P) -> i32 { 1 }",
+        "fn f(ripr_record_field_0_x: i32, p: P) -> i32 { p.x }",
+    ] {
+        assert!(
+            OwnerFold::read(text).is_none_or(|fold| !fold.has_record_parameters()),
+            "{text}"
+        );
+    }
+}
+
+/// Two record parameters whose names and fields join the same way
+/// (`p_x.y`, `p.x_y`) still become two parameters.
+#[test]
+fn record_field_parameters_are_named_by_position() -> Result<(), String> {
+    let fold = OwnerFold::read("fn f(p_x: P, p: Q) -> i32 { p_x.y * 10 + p.x_y }")
+        .ok_or("function reads")?;
+    let values = fold
+        .call_values(&strings(&["P { y: 1 }", "Q { x_y: 2 }"]))
+        .ok_or("literals read")?;
+    assert_eq!(fold.at(None, &values), Some(Folded::Scalar(Value::Int(12))));
+    Ok(())
 }

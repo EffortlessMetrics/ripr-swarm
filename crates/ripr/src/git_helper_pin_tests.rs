@@ -243,6 +243,141 @@ fn user_scope_filter_definitions_survive_and_repository_ones_are_reset() {
     );
 }
 
+/// #17489: a partial clone's on-demand fetch reads the repository's
+/// transport programs. Repository credential helpers are cleared and the
+/// user's own come back in order; a repository `core.sshCommand` falls back to
+/// the user's or to plain `ssh`, and a repository `core.askPass` to the user's
+/// or to none.
+#[test]
+fn repository_transport_programs_are_reset_and_user_helpers_return_in_order() {
+    let stdout = listing(&[
+        ("system", "credential.helper", "cache"),
+        ("global", "credential.https://example.com.helper", "store"),
+        ("global", "core.askpass", "user-askpass"),
+        ("local", "credential.helper", "!planted-helper"),
+        (
+            "local",
+            "credential.https://example.com.helper",
+            "!planted-url",
+        ),
+        ("local", "core.sshcommand", "planted-ssh"),
+        ("worktree", "core.askpass", "planted-askpass"),
+    ]);
+    assert_eq!(
+        filter_pins_from_listing(&stdout, true),
+        RepositoryFilterPins::Overrides(vec![
+            "core.askpass=user-askpass".to_string(),
+            "core.sshcommand=ssh".to_string(),
+            "credential.helper=".to_string(),
+            "credential.helper=cache".to_string(),
+            "credential.https://example.com.helper=store".to_string(),
+        ])
+    );
+    // Only user helpers: nothing to reset, so the list is left alone.
+    assert_eq!(
+        filter_pins_from_listing(&listing(&[("global", "credential.helper", "cache")]), true),
+        RepositoryFilterPins::Overrides(Vec::new())
+    );
+    // A repository helper with no user helper clears the list.
+    assert_eq!(
+        filter_pins_from_listing(&listing(&[("local", "credential.helper", "!run")]), true),
+        RepositoryFilterPins::Overrides(vec!["credential.helper=".to_string()])
+    );
+}
+
+/// The listing pattern names every transport program key, so real git lists
+/// a planted one (the parser cannot reset what the listing never returns).
+#[test]
+fn listing_pattern_names_planted_transport_programs() -> Result<(), String> {
+    let repo = repo("transport-keys")?;
+    for (key, value) in [
+        ("core.sshCommand", "planted-ssh"),
+        ("core.askPass", "planted-askpass"),
+        ("credential.helper", "!planted"),
+        ("credential.https://example.com.helper", "!planted-url"),
+        ("credential.useHttpPath", "true"),
+        ("remote.origin.uploadpack", "planted-uploadpack"),
+    ] {
+        plain_git(&repo.root, &["config", key, value])?;
+    }
+    let listed = fixture_git_command(
+        &repo.root,
+        &[
+            "config",
+            "--show-scope",
+            "--includes",
+            "-z",
+            "--get-regexp",
+            FILTER_CONFIG_PATTERN,
+        ],
+    )
+    .env("GIT_CONFIG_NOSYSTEM", "1")
+    .env("GIT_CONFIG_GLOBAL", git_null_device_path())
+    .stdin(Stdio::null())
+    .output()
+    .map_err(|err| err.to_string())?;
+    assert_eq!(
+        filter_pins_from_listing(&listed.stdout, true),
+        RepositoryFilterPins::Overrides(vec![
+            "core.askpass=".to_string(),
+            "core.sshcommand=ssh".to_string(),
+            "credential.helper=".to_string(),
+        ]),
+        "listing: {:?}",
+        String::from_utf8_lossy(&listed.stdout)
+    );
+    Ok(())
+}
+
+/// Calls that start no listing cannot reset transport programs, so they must
+/// not fetch and open no transport; every other call gets the transport
+/// allow-list unless the user set one.
+#[test]
+fn listing_free_calls_never_fetch_and_every_call_limits_transports() {
+    let envs = |args: &[&str]| -> Vec<(String, Option<String>)> {
+        git_command_with_filter_pins(
+            Path::new("."),
+            args,
+            &RepositoryFilterPins::Overrides(Vec::new()),
+        )
+        .get_envs()
+        .map(|(key, value)| {
+            (
+                key.to_string_lossy().into_owned(),
+                value.map(|value| value.to_string_lossy().into_owned()),
+            )
+        })
+        .collect()
+    };
+    let lazy = ("GIT_NO_LAZY_FETCH".to_string(), Some("1".to_string()));
+    assert!(envs(&["rev-parse", "HEAD"]).contains(&lazy));
+    assert!(!envs(&["diff", "HEAD~1"]).contains(&lazy));
+    // A listing-free call opens no transport at all, whatever the user
+    // exported: an older Git ignores GIT_NO_LAZY_FETCH, and this call leaves
+    // the repository's `core.sshCommand` in place.
+    let no_transport = ("GIT_ALLOW_PROTOCOL".to_string(), Some(String::new()));
+    for args in [
+        &["rev-parse", "HEAD"][..],
+        &["merge-base", "--", "main", "HEAD"],
+        &["ls-tree", "HEAD"],
+    ] {
+        assert!(envs(args).contains(&no_transport), "{args:?}");
+    }
+    assert!(!envs(&["diff", "HEAD~1"]).contains(&no_transport));
+    assert!(
+        !LAZY_FETCH_PROTOCOLS
+            .split(':')
+            .any(|p| matches!(p, "file" | "ext" | "git"))
+    );
+    if std::env::var_os("GIT_ALLOW_PROTOCOL").is_none() {
+        let protocols = (
+            "GIT_ALLOW_PROTOCOL".to_string(),
+            Some(LAZY_FETCH_PROTOCOLS.to_string()),
+        );
+        assert!(envs(&["diff", "HEAD~1"]).contains(&protocols));
+    }
+}
+
 #[test]
 fn listing_edge_shapes_fail_closed() {
     assert_eq!(
@@ -530,4 +665,74 @@ fn submodule_examining_calls_get_pointers_only() {
     for (args, expected) in cases {
         assert_eq!(with_submodule_pointers_only(args), expected, "{args:?}");
     }
+}
+
+/// Calls that cannot run a filter driver start no filter listing; calls that
+/// can still list and stay pinned. The plain-git control shows, for each
+/// filter-free shape, that git itself runs no planted clean filter on a
+/// stat-dirty file, so skipping the listing exposes nothing.
+#[test]
+fn filter_free_calls_start_no_listing() -> Result<(), String> {
+    let repo = repo("filter-free")?;
+    plant_clean_filter(&repo, "planted")?;
+    let probes = || TEST_FILTER_PROBE_SPAWNS.with(std::cell::Cell::get);
+    let filter_free: [&[&str]; 9] = [
+        &["rev-parse", "--show-toplevel"],
+        &["rev-parse", "HEAD"],
+        &["merge-base", "HEAD", "HEAD"],
+        &["config", "--get", "core.bare"],
+        &["ls-tree", "-r", "HEAD"],
+        &["check-ignore", "--no-index", "-q", "lib.rs"],
+        &["--literal-pathspecs", "ls-files", "-z", "--", "lib.rs"],
+        &["ls-files", "--stage", "-z"],
+        &["ls-files", "--others", "--exclude-standard", "-z"],
+    ];
+    for args in filter_free {
+        let _ = plain_git(&repo.root, args);
+        assert!(
+            !take_marker(&repo),
+            "control: plain git {args:?} ran a filter"
+        );
+        let before = probes();
+        let _ = git_command(&repo.root, args).output();
+        assert_eq!(probes(), before, "{args:?} started a filter listing");
+        assert!(!take_marker(&repo), "ripr git {args:?} ran a filter");
+    }
+
+    let filter_capable: [&[&str]; 4] = [
+        &["status", "--porcelain"],
+        &["ls-files", "-m", "-z"],
+        &["hash-object", "--", "lib.rs"],
+        &["diff", "HEAD"],
+    ];
+    for args in filter_capable {
+        let before = probes();
+        let _ = git_command(&repo.root, args).output();
+        assert_eq!(probes(), before + 1, "{args:?} skipped its filter listing");
+        assert!(
+            !take_marker(&repo),
+            "ripr git {args:?} ran the planted filter"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn filter_free_classification_reads_the_subcommand_after_global_options() {
+    assert!(runs_no_filter_driver(&[
+        "-c",
+        "core.quotePath=true",
+        "rev-parse",
+        "HEAD"
+    ]));
+    assert!(runs_no_filter_driver(&["ls-files", "-z", "--", "-m"]));
+    assert!(!runs_no_filter_driver(&["ls-files", "--modified"]));
+    assert!(!runs_no_filter_driver(&["ls-files", "--eol"]));
+    assert!(!runs_no_filter_driver(&["-c", "rev-parse", "status"]));
+    assert!(!runs_no_filter_driver(&[
+        "cat-file",
+        "--filters",
+        "HEAD:lib.rs"
+    ]));
+    assert!(!runs_no_filter_driver(&[]));
 }

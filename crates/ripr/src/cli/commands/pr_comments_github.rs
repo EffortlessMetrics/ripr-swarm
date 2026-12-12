@@ -7,7 +7,7 @@ use crate::cli::parse::{expect_value, reconcile_root};
 use crate::cli::suggest::unknown_argument;
 use crate::output::ci_summary::gate_verdict::GateVerdict;
 use crate::output::pr_inline_comment_github::{existing_comments, publish_requests};
-use crate::output::pr_summary_comment::{GateState, summary_request};
+use crate::output::pr_summary_comment::{GateState, head_identity_mismatch, summary_request};
 use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -351,6 +351,9 @@ pub(super) fn pr_comments_summary(args: &[String]) -> Result<(), String> {
     let options = parse_pr_comments_summary_options(args)?;
     crate::atomic_file::ensure_report_output_contained(&options.root)?;
     let guidance = read_json(&options.root.join(&options.pr_guidance), SUMMARY)?;
+    if let Some(mismatch) = head_identity_mismatch(&guidance, &options.head_sha) {
+        return Err(mismatch);
+    }
     let pages = match options.raw.as_deref() {
         None => Value::Array(Vec::new()),
         Some(raw) if raw.as_os_str() == "-" => {
@@ -392,7 +395,13 @@ pub(super) fn pr_comments_summary(args: &[String]) -> Result<(), String> {
     let manifest_path = out_dir.join(SUMMARY_MANIFEST);
     let Some(request) = request else {
         write_manifest(&manifest_path, "", SUMMARY)?;
-        println!("No findings and no earlier RIPR summary comment: nothing to post.");
+        if crate::output::review_comments::digest::preview_files_unlisted(&guidance) {
+            println!(
+                "Nothing to post: the review report lists Rust findings only and has none, and there is no earlier RIPR summary comment. Findings for the changed Python, TypeScript or JavaScript files are in the job summary and the diff check report."
+            );
+        } else {
+            println!("No findings and no earlier RIPR summary comment: nothing to post.");
+        }
         return Ok(());
     };
     let file = options.out_dir.join("summary-request.json");
