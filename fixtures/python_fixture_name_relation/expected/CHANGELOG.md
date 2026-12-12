@@ -788,3 +788,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_fixture_name_relation (42)
+
+Reason:
+RIPR-SPEC-0122: a Python card that prints no suggested test or verify command no longer points at the printed verify command
+
+Command:
+`cargo xtask goldens bless python_fixture_name_relation --reason "..."`
+
+Updated:
+- `expected/human.txt`

@@ -4384,7 +4384,40 @@ pub(crate) fn no_seam_inventory_reason_plain(language: &str, file: &str) -> Stri
     render_no_seam_inventory_reason(language, file, true)
 }
 
+/// What a Python finding card printed for the manual repair route, so the
+/// plain terminal reason points only at lines that are on the screen
+/// (2026-12-09 first-run walk on tomli and prettytable).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PrintedManualRoute {
+    /// The card printed a test node and a runnable verify command.
+    VerifyCommand,
+    /// The card printed a suggested test but no verified command (an
+    /// unverified suggested command or "Verify: no verified command").
+    SuggestedTestOnly,
+    /// The card printed no suggested test and no command.
+    Nothing,
+}
+
+/// The plain terminal reason for a card whose printed manual route is
+/// `route`. [`PrintedManualRoute::VerifyCommand`] keeps the usual wording.
+pub(crate) fn no_seam_inventory_reason_plain_for_route(
+    language: &str,
+    file: &str,
+    route: PrintedManualRoute,
+) -> String {
+    render_no_seam_inventory_reason_with(language, file, true, route)
+}
+
 fn render_no_seam_inventory_reason(language: &str, file: &str, plain: bool) -> String {
+    render_no_seam_inventory_reason_with(language, file, plain, PrintedManualRoute::VerifyCommand)
+}
+
+fn render_no_seam_inventory_reason_with(
+    language: &str,
+    file: &str,
+    plain: bool,
+    route: PrintedManualRoute,
+) -> String {
     let subject = if file.is_empty() {
         format!("this {language} gap")
     } else {
@@ -4402,8 +4435,19 @@ fn render_no_seam_inventory_reason(language: &str, file: &str, plain: bool) -> S
     } else {
         ("seam inventory", "seam", "discriminator")
     };
+    let manual = match route {
+        PrintedManualRoute::VerifyCommand => format!(
+            "The gap, test node and verify command that `ripr check` prints are the manual route: add the missing {missing} to that test by hand and run the printed verify command{verified_route}"
+        ),
+        PrintedManualRoute::SuggestedTestOnly => format!(
+            "ripr prints a suggested test but no verified command for this finding, so add the missing {missing} to that test by hand, run it from the project root, then rerun `ripr check`{verified_route}"
+        ),
+        PrintedManualRoute::Nothing => format!(
+            "ripr prints no suggested test or verify command for this finding, so add the missing {missing} by hand to a test that calls the changed code, run your tests, then rerun `ripr check`{verified_route}"
+        ),
+    };
     format!(
-        "the {inventory} behind `ripr repair` and `ripr agent repair --phase before` covers Rust files only, so {subject} has no {start_noun} to start a repair from; this is a terminal state of the delegated loop, not a stale id. The gap, test node and verify command that `ripr check` prints are the manual route: add the missing {missing} to that test by hand and run the printed verify command{verified_route}"
+        "the {inventory} behind `ripr repair` and `ripr agent repair --phase before` covers Rust files only, so {subject} has no {start_noun} to start a repair from; this is a terminal state of the delegated loop, not a stale id. {manual}"
     )
 }
 

@@ -846,7 +846,10 @@ pub(crate) fn render_human_triage(
                         && navigation.repair_route_for(&finding.id).is_none()
                         && let Some(refusal) = navigation.repair_route_refusal()
                     {
-                        let advisory = refusal.advisory(&navigation.repair_command(&finding.id));
+                        let advisory = refusal.advisory_for_card(
+                            &navigation.repair_command(&finding.id),
+                            super::sections::printed_manual_route(finding, &output.root),
+                        );
                         out.push_str(&format!("  {advisory}\n"));
                     }
                 }

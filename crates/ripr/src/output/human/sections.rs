@@ -2007,6 +2007,27 @@ fn classification_hint(
     }
 }
 
+/// What the finding card printed for the manual repair route, mirroring the
+/// card's own placement branches: no placement block prints nothing; a Python
+/// placement without a rooted pytest action prints a suggested test with an
+/// unverified command or "Verify: no verified command". The no-seam-inventory
+/// advisory names "the printed verify command" only for `VerifyCommand`.
+pub(super) fn printed_manual_route(
+    finding: &Finding,
+    root: &Path,
+) -> crate::app::task_first::PrintedManualRoute {
+    use crate::app::task_first::PrintedManualRoute;
+    if repair_placement_from_evidence(finding).is_none() {
+        PrintedManualRoute::Nothing
+    } else if finding.language == Some(LanguageId::Python)
+        && rooted_pytest_action(finding, root).is_none()
+    {
+        PrintedManualRoute::SuggestedTestOnly
+    } else {
+        PrintedManualRoute::VerifyCommand
+    }
+}
+
 fn repair_placement_from_evidence(finding: &Finding) -> Option<RepairPlacement<'_>> {
     Some(RepairPlacement {
         test_file: evidence_value(finding, "suggested_test_file: ")?,

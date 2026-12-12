@@ -25,3 +25,14 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — python_doctest_glob_skipped_text (3)
+
+Reason:
+RIPR-SPEC-0122: a Python card that prints no suggested test or verify command no longer points at the printed verify command
+
+Command:
+`cargo xtask goldens bless python_doctest_glob_skipped_text --reason "..."`
+
+Updated:
+- `expected/human.txt`

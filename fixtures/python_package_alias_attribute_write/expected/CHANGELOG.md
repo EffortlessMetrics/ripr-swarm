@@ -80,3 +80,14 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — python_package_alias_attribute_write (8)
+
+Reason:
+RIPR-SPEC-0122: a Python card that prints no suggested test or verify command no longer points at the printed verify command
+
+Command:
+`cargo xtask goldens bless python_package_alias_attribute_write --reason "..."`
+
+Updated:
+- `expected/human.txt`

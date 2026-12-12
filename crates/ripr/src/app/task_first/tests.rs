@@ -3198,6 +3198,65 @@ fn plain_terminal_reason_swaps_only_jargon() {
     }
 }
 
+/// 2026-12-09 first-run walk: a Python card's terminal reason points only
+/// at what the card printed. A card with a verify command keeps the routed
+/// wording; a suggested test without a verified command and a card with
+/// nothing never name "the printed verify command", and only the empty card
+/// says ripr prints no suggested test.
+#[test]
+fn plain_terminal_reason_points_only_at_the_printed_route() {
+    let routed = no_seam_inventory_reason_plain("Python", "pricing/core.py");
+    assert_eq!(
+        routed,
+        no_seam_inventory_reason_plain_for_route(
+            "Python",
+            "pricing/core.py",
+            PrintedManualRoute::VerifyCommand
+        )
+    );
+    assert!(
+        routed.contains("run the printed verify command"),
+        "{routed}"
+    );
+    let suggested = no_seam_inventory_reason_plain_for_route(
+        "Python",
+        "pricing/core.py",
+        PrintedManualRoute::SuggestedTestOnly,
+    );
+    let nothing = no_seam_inventory_reason_plain_for_route(
+        "Python",
+        "pricing/core.py",
+        PrintedManualRoute::Nothing,
+    );
+    for unrouted in [&suggested, &nothing] {
+        assert!(
+            !unrouted.contains("printed verify command")
+                && !unrouted.contains("that `ripr check` prints"),
+            "{unrouted}"
+        );
+        let terminal = "this is a terminal state of the delegated loop, not a stale id.";
+        assert!(
+            routed.contains(terminal) && unrouted.contains(terminal),
+            "{unrouted}"
+        );
+        assert!(
+            unrouted.starts_with(
+                "the spot list behind `ripr repair` and `ripr agent repair --phase before` covers Rust files only"
+            ),
+            "{unrouted}"
+        );
+    }
+    assert!(
+        suggested.contains("ripr prints a suggested test but no verified command")
+            && !suggested.contains("no suggested test"),
+        "{suggested}"
+    );
+    assert!(
+        nothing.contains("ripr prints no suggested test or verify command for this finding"),
+        "{nothing}"
+    );
+}
+
 /// #9102: a canonical gap id or preview finding id of a routed non-Rust
 /// language is a terminal state of the delegated loop, named by the
 /// typed language wire string.

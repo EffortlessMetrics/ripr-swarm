@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- `ripr check` on a Python finding whose card prints no verify command no longer says to "run the printed verify command". A card that prints nothing now says ripr prints no suggested test or verify command and to add the check by hand to a test that calls the changed code; a card that prints a suggested test without a verified command says to add the check to that test and run it. Findings whose card prints a verify command keep the old wording (#17751).
