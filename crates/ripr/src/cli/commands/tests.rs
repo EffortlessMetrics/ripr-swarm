@@ -1622,7 +1622,7 @@ fn policy_suppression_health_rejects_missing_root_without_writing() -> Result<()
     .err()
     .ok_or_else(|| "missing --root must fail".to_string())?;
 
-    assert!(err.contains("cannot be read"), "{err}");
+    assert!(err.contains("does not exist"), "{err}");
     assert!(err.contains("does-not-exist"), "{err}");
     assert!(
         !out.exists() && !out_md.exists(),
