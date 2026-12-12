@@ -413,6 +413,10 @@ cannot be read, or when `--gap` names a different gap than the receipt;
 repair --phase verify` without its explicit authorization or on a moved
 tree; and a repair `--phase after` whose edit cage recorded a violation.
 
+`ripr agent receipt` also exits `2` if the root `ripr.toml` is present
+but unreadable as a regular UTF-8 file of at most 2 MiB. If absent, the
+receipt records a null configuration fingerprint.
+
 ## `ripr doctor` exit codes
 
 `ripr doctor` uses the same contract: `0` when all checks pass, `3` when
@@ -459,6 +463,11 @@ whole analysis in one step, and the step does not swallow its exit code:
           RIPR_CACHE_DIR: ${{ runner.temp }}/ripr-cache
         run: ripr reports ci-packet --root .
 ```
+
+If `GITHUB_EVENT_PATH` points to a non-regular file or a file over 256 MiB,
+`ripr reports ci-packet` exits `2` before running any step or writing a packet.
+An absent path setting is allowed. A missing event file or malformed JSON
+still triggers an advisory message when the gate labels step runs.
 
 `ripr reports ci-packet` runs the pilot, the pull request diff capture, the
 PR guidance, the comment plan, the SARIF and badge renders, the gate, the
