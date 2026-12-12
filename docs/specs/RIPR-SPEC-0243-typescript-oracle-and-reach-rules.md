@@ -913,7 +913,13 @@ change, a chai string (also the message of a chai class and message
 check) must be a substring of exactly one of the old and new messages (as
 rule 4 assembles them). A chai class and message check on `Error`, the
 ancestor of every thrown class, credits only through its message. An object `message` must equal
-exactly one of them, and an
+exactly one of them, and no other `throw` statement or `reject(...)` call in
+the owner may throw that message: one that holds it as a literal, builds a
+message from a template or a `+` concatenation that could form it, or holds
+no literal at all (a forwarded error, a message read from a name) lets the
+test pass on both versions without reaching the changed line, so it reads
+`broad_error` / weak, as does an owner ripr cannot read (amended
+2026-12-10, #18868). An
 anchored regex credits only when ripr can match it as a plain literal
 (no flags other than `u`, no metacharacters between the anchors other
 than escapes) whose text equals `String(err)` on exactly one side.
@@ -3952,6 +3958,30 @@ keys); do not take the next number.
   production-path positive and negative, and the honesty-corpus fixtures
   `typescript_array_is_array_guard_skipped_input` and
   `typescript_typeof_guard_skipped_input` refuse promotion independently.
+- #18263: the same rule reads a changed arm of a JSX ternary. When a
+  single-line replacement edits one arm of one top-level `{p ? a : b}` (or
+  `{!p ? a : b}`) in a `.tsx` / `.jsx` component whose only parameter is a
+  destructured props object binding `p` by name with no default or rename,
+  and the component names `p` nowhere else, a JSX element `<Owner .../>` is
+  read as a call whose props object holds its literal attributes: an absent
+  attribute is `undefined`, a bare `p` is `true`, `p="x"` and `p={literal}`
+  are that literal. When every element of every related test leaves the arm
+  untaken, the finding reads `reachable_unrevealed` with infection `no`.
+  Each related test must relate by a direct, aliased or re-export-chain
+  import of the owner, import nothing beyond the owner, the test runner and
+  `@testing-library/*`, name the owner only as JSX tags inside its test
+  bodies, and not mention `cloneElement`, `createElement`, `React`,
+  `require` or `import`, since each can feed the component props this
+  reader does not see. A spread attribute, a non-literal or repeated
+  attribute, a defaulted, renamed or reused prop, a second parameter, an
+  owner its module names twice (`defaultProps`, recursion) and any other
+  shape keep the ladder verdict. The `jsx_prop_arm` unit tests pin the
+  reader, `a_render_that_never_selects_the_changed_arm_withdraws_exposed`
+  and `a_render_that_may_select_the_changed_arm_keeps_exposed` are the
+  production-path positive and negatives, and the fixtures
+  `typescript_jsx_untaken_ternary_arm` (`reachable_unrevealed`) and
+  `typescript_jsx_selected_ternary_arm_exposed` (`exposed`,
+  `must_stay_exposed`) pin the CLI reading with honesty-corpus cases.
 - #15261: a braced entry guard of the form `if (typeof p.key === 'kind')`
   or `!==` can read a single own data property from a call such as
   `size({ kind: 7 })`. The owner has one stable, non-defaulted parameter.
@@ -4386,6 +4416,10 @@ keys); do not take the next number.
   reads the enclosing conditions and evaluates literal call inputs;
   `ts_unentered_guard` in `classifier.rs` applies it as a post-ladder rule in
   `ts_apply_post_ladder_rules`, withdrawing the credit only on proof.
+- #18263: `crates/ripr/src/analysis/language/typescript/guard_entry_guard/jsx_prop_arm.rs`
+  reads the changed JSX ternary arm and each render's literal props;
+  `ts_unrendered_jsx_arm` in `classifier.rs` applies it beside
+  `ts_unentered_guard`.
 - #15306: `crates/ripr/src/analysis/language/typescript/literal_arm_return_guard.rs`
   reads the owner's literal returns and the related assertions' expected
   values; `classify_resolved_owner` in `classifier.rs` withholds

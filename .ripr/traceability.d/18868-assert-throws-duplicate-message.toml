@@ -1,0 +1,23 @@
+# A message object credits only when no other throw in the owner can throw the pinned message (#18868).
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/error_payload_guard/tests.rs::a_message_object_gets_no_credit_when_another_site_throws_the_pinned_message",
+  "crates/ripr/src/analysis/language/typescript/error_payload_guard/other_throw_sites/tests.rs::the_changed_throw_is_left_out_and_the_other_kept",
+  "crates/ripr/src/analysis/language/typescript/error_payload_guard/other_throw_sites/tests.rs::unreadable_or_built_messages_may_carry_any_message",
+]
+fixtures = [
+  "fixtures/javascript_node_assert_message_duplicate_throw",
+  "fixtures/javascript_node_assert_message_distinct_throw",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/error_payload_guard.rs",
+  "crates/ripr/src/analysis/language/typescript/error_payload_guard/other_throw_sites.rs",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/javascript_node_assert_message_duplicate_throw",
+  "fixtures/javascript_node_assert_message_distinct_throw",
+]
