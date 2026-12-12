@@ -1700,18 +1700,7 @@ fn packaged_cli_journey_check(binary: &Path, crate_version: Option<&str>) -> Rel
                 details
             },
         ),
-        (Err(err), Ok(())) => readiness_check(
-            "packaged-cli-journey",
-            "fail",
-            true,
-            &command,
-            "installed packaged CLI external journey failed",
-            Vec::new(),
-            {
-                details.push(err);
-                details
-            },
-        ),
+        (Err(err), Ok(())) => packaged_journey_error_check(&command, err, details),
         (Err(err), Err(cleanup_err)) => readiness_check(
             "packaged-cli-journey",
             "fail",
@@ -1728,6 +1717,69 @@ fn packaged_cli_journey_check(binary: &Path, crate_version: Option<&str>) -> Rel
     }
 }
 
+/// Default `--timeout-ms` for the packaged-CLI pilot step. A native Windows
+/// developer host measured about 65 s for the six-seam pilot (#18033) while
+/// the hosted Windows run stays inside this limit, so the limit is kept. An
+/// overrun stays a required failure (a product hang must not pass the gate) but
+/// is worded as a deadline overrun, not as a product failure.
+const PACKAGED_PILOT_TIMEOUT_MS: u64 = 30_000;
+/// Optional override of the limit above, in milliseconds (an unparsable or
+/// zero value fails the journey rather than silently using the default).
+const PACKAGED_PILOT_TIMEOUT_ENV: &str = "RIPR_PACKAGED_PILOT_TIMEOUT_MS";
+/// Prefix of a journey error that is a pilot deadline overrun.
+const DEADLINE_OVERRUN_PREFIX: &str = "deadline overrun: ";
+
+fn packaged_pilot_timeout_ms(raw: Option<&str>) -> Result<u64, String> {
+    let Some(raw) = raw else {
+        return Ok(PACKAGED_PILOT_TIMEOUT_MS);
+    };
+    match raw.trim().parse::<u64>() {
+        Ok(value) if value > 0 => Ok(value),
+        _ => Err(format!(
+            "{PACKAGED_PILOT_TIMEOUT_ENV}={raw:?} is not a positive integer number of milliseconds"
+        )),
+    }
+}
+
+/// A pilot summary that `--timeout-ms` ended: `ripr pilot` exits 0 and writes a
+/// partial summary with `reason: timeout` (and no packet). A complete summary,
+/// a seam-limit stop or a malformed artifact does not match.
+fn pilot_summary_is_timeout(summary_text: &str) -> bool {
+    serde_json::from_str::<Value>(summary_text).is_ok_and(|value| {
+        value.get("status").and_then(Value::as_str) == Some("partial")
+            && value.get("reason").and_then(Value::as_str) == Some("timeout")
+    })
+}
+
+fn is_deadline_overrun_error(error: &str) -> bool {
+    error.starts_with(DEADLINE_OVERRUN_PREFIX)
+}
+
+/// A journey error as a required `fail`. A pilot deadline overrun is worded as
+/// such (this check cannot tell a slow host from a product slowdown) but still
+/// fails readiness, so a hang or slowdown never passes the release gate.
+fn packaged_journey_error_check(
+    command: &str,
+    error: String,
+    mut details: Vec<String>,
+) -> ReleaseReadinessCheck {
+    let summary = if is_deadline_overrun_error(&error) {
+        "installed packaged CLI journey reached its pilot deadline: a deadline overrun, not classified as a product failure or a pass"
+    } else {
+        "installed packaged CLI external journey failed"
+    };
+    details.push(error);
+    readiness_check(
+        "packaged-cli-journey",
+        "fail",
+        true,
+        command,
+        summary,
+        Vec::new(),
+        details,
+    )
+}
+
 /// The packaged-CLI pilot step: run the installed `ripr pilot`, validate its
 /// packet and summary artifacts, and retain them beside the readiness report.
 /// Split out so a fixture that makes the packet bound fire can drive the real
@@ -1741,6 +1793,8 @@ fn run_packaged_pilot(
     commands: &mut Vec<Value>,
     details: &mut Vec<String>,
 ) -> Result<(PathBuf, PathBuf), String> {
+    let timeout_ms =
+        packaged_pilot_timeout_ms(std::env::var(PACKAGED_PILOT_TIMEOUT_ENV).ok().as_deref())?;
     let pilot_out = fixture_root.join("pilot-output");
     let pilot_out_text = pilot_out.to_string_lossy().into_owned();
     let pilot_args = vec![
@@ -1750,7 +1804,7 @@ fn run_packaged_pilot(
         "--out".to_string(),
         pilot_out_text,
         "--timeout-ms".to_string(),
-        "30000".to_string(),
+        timeout_ms.to_string(),
     ];
     // The two budget controls are cleared so an ambient value cannot change
     // which status this step observes; `envs` re-sets what a caller needs.
@@ -1758,6 +1812,7 @@ fn run_packaged_pilot(
         .into_iter()
         .filter(|name| !envs.iter().any(|(set, _)| set == name))
         .collect();
+    let started = std::time::Instant::now();
     let output = crate::run::capture_output_in_dir_with_envs(
         binary_text,
         &pilot_args,
@@ -1772,9 +1827,17 @@ fn run_packaged_pilot(
         stdout: output.stdout,
         stderr: output.stderr,
     };
+    let elapsed_ms = started.elapsed().as_millis();
     record_journey_command(commands, "pilot", &pilot_args, &pilot);
     if !pilot.success {
         return Err("packaged CLI pilot failed".to_string());
+    }
+    let timed_out = fs::read_to_string(pilot_out.join("pilot-summary.json"))
+        .is_ok_and(|text| pilot_summary_is_timeout(&text));
+    if timed_out {
+        return Err(format!(
+            "{DEADLINE_OVERRUN_PREFIX}packaged pilot reached its {timeout_ms} ms limit after {elapsed_ms} ms; this check cannot tell a slow host from a product slowdown. On a slower host, rerun with {PACKAGED_PILOT_TIMEOUT_ENV}=<ms> to measure the pilot's real duration."
+        ));
     }
     let packet = pilot_out.join("agent-seam-packets.json");
     let summary = pilot_out.join("pilot-summary.json");
@@ -4248,6 +4311,131 @@ mod tests {
                 "{limited:?} must keep failing the release gate"
             );
         }
+    }
+
+    #[test]
+    fn packaged_pilot_timeout_override_parses_and_rejects_invalid_values() {
+        use super::{PACKAGED_PILOT_TIMEOUT_MS, packaged_pilot_timeout_ms};
+        assert_eq!(
+            packaged_pilot_timeout_ms(None),
+            Ok(PACKAGED_PILOT_TIMEOUT_MS)
+        );
+        assert_eq!(packaged_pilot_timeout_ms(Some(" 90000 ")), Ok(90_000));
+        for bad in ["", "0", "abc", "-5"] {
+            let err = packaged_pilot_timeout_ms(Some(bad)).err();
+            assert!(
+                err.as_deref()
+                    .is_some_and(|text| text.contains("RIPR_PACKAGED_PILOT_TIMEOUT_MS")),
+                "{bad:?}: {err:?}"
+            );
+        }
+    }
+
+    /// The timeout arm of the packaged journey is a required `fail` that keeps
+    /// readiness red, worded as a deadline overrun; a product failure keeps its
+    /// own wording (#18033 review: not_run would have exited 0).
+    #[test]
+    fn packaged_journey_timeout_fails_readiness_with_overrun_wording() {
+        use super::{packaged_journey_error_check, release_readiness_status};
+        let overrun = packaged_journey_error_check(
+            "cmd",
+            format!(
+                "{}packaged pilot reached its 30000 ms limit",
+                super::DEADLINE_OVERRUN_PREFIX
+            ),
+            Vec::new(),
+        );
+        assert_eq!((overrun.status.as_str(), overrun.required), ("fail", true));
+        assert!(
+            overrun.summary.contains("deadline overrun"),
+            "{}",
+            overrun.summary
+        );
+        assert!(
+            overrun
+                .summary
+                .contains("not classified as a product failure or a pass"),
+            "{}",
+            overrun.summary
+        );
+        assert_eq!(release_readiness_status(&[overrun]), "fail");
+
+        let product = packaged_journey_error_check(
+            "cmd",
+            "packaged CLI pilot failed".to_string(),
+            Vec::new(),
+        );
+        assert_eq!((product.status.as_str(), product.required), ("fail", true));
+        assert_eq!(
+            product.summary,
+            "installed packaged CLI external journey failed"
+        );
+        assert_eq!(release_readiness_status(&[product]), "fail");
+    }
+
+    #[test]
+    fn pilot_summary_timeout_is_only_a_partial_timeout_summary() {
+        use super::pilot_summary_is_timeout;
+        assert!(pilot_summary_is_timeout(
+            r#"{"status":"partial","reason":"timeout","timeout_ms":30000}"#
+        ));
+        // Discriminating controls: complete, other partial reasons and junk.
+        assert!(!pilot_summary_is_timeout(r#"{"status":"complete"}"#));
+        assert!(!pilot_summary_is_timeout(
+            r#"{"status":"partial","reason":"seam_limit_applied"}"#
+        ));
+        assert!(!pilot_summary_is_timeout("not json"));
+    }
+
+    /// A pilot whose summary is a partial timeout is a deadline overrun with
+    /// the measured duration and the limit; any other incomplete outcome stays
+    /// a product failure (unix: the fake binary is a shell script).
+    #[cfg(unix)]
+    #[test]
+    fn packaged_pilot_step_classifies_a_timeout_summary_as_a_deadline_overrun() -> Result<(), String>
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let root = super::external_cli_fixture_root()?;
+        let result = (|| -> Result<(), String> {
+            fs::create_dir_all(&root).map_err(|err| err.to_string())?;
+            let root_text = root.to_string_lossy().into_owned();
+            let run = |summary: &str| -> Result<String, String> {
+                let script = root.join("fake-ripr.sh");
+                // Mirrors `ripr pilot`: write the summary under `--out`, exit 0.
+                fs::write(
+                    &script,
+                    format!(
+                        "#!/bin/sh\nwhile [ $# -gt 0 ]; do if [ \"$1\" = --out ]; then out=$2; fi; shift; done\nmkdir -p \"$out\"\nprintf '%s' '{summary}' > \"$out/pilot-summary.json\"\nexit 0\n"
+                    ),
+                )
+                .map_err(|err| err.to_string())?;
+                fs::set_permissions(&script, fs::Permissions::from_mode(0o755))
+                    .map_err(|err| err.to_string())?;
+                let mut commands = Vec::new();
+                let mut details = Vec::new();
+                super::run_packaged_pilot(
+                    &script.to_string_lossy(),
+                    &root_text,
+                    &root,
+                    &root,
+                    &[],
+                    &mut commands,
+                    &mut details,
+                )
+                .err()
+                .ok_or_else(|| "an incomplete pilot must return an error".to_string())
+            };
+            let overrun = run(r#"{"status":"partial","reason":"timeout"}"#)?;
+            assert!(super::is_deadline_overrun_error(&overrun), "{overrun}");
+            assert!(overrun.contains("limit after"), "{overrun}");
+            // Control: a non-timeout summary with no packet is not a deadline overrun.
+            let product = run(r#"{"status":"complete"}"#)?;
+            assert!(!super::is_deadline_overrun_error(&product), "{product}");
+            assert!(product.contains("did not write"), "{product}");
+            Ok(())
+        })();
+        let _ = fs::remove_dir_all(&root);
+        result
     }
 
     /// Builds the real `ripr` binary and consumes Cargo's artifact identity.

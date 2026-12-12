@@ -1009,9 +1009,31 @@ pub(crate) fn validate_issued_check_findings_commitment(
     })
 }
 
-/// Prefix of every typed refusal from [`evaluate_gap_closure`]; the CLI maps
-/// a message with this prefix to the decision exit code rather than a failure.
+/// Prefix of every rendered gap-binding refusal from [`evaluate_gap_closure`].
+/// It is rendered text only: the CLI classifies from [`GapClosureError`]
+/// (#14021), never from this prefix.
 pub(crate) const GAP_BINDING_REFUSAL_PREFIX: &str = "agent verify gap binding refused";
+
+/// Gap-closure failure (#14021). The class travels with the error so the CLI
+/// exit mapping reads the variant instead of a message prefix.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum GapClosureError {
+    /// The named gap is not shown closed; the message starts with
+    /// [`GAP_BINDING_REFUSAL_PREFIX`].
+    Binding(String),
+    /// Any other failure (snapshot kind, artifact validation).
+    Operational(String),
+}
+
+impl std::fmt::Display for GapClosureError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            GapClosureError::Binding(message) | GapClosureError::Operational(message) => {
+                f.write_str(message)
+            }
+        }
+    }
+}
 
 /// The classification a gap reads when the checked test discriminates it.
 const GAP_CLOSED_CLASSIFICATION: &str = "exposed";
@@ -1036,8 +1058,12 @@ pub(crate) fn evaluate_gap_closure(
     gap_id: &str,
     before: &[CheckFindingsGap],
     after: &[CheckFindingsGap],
-) -> Result<GapClosure, String> {
-    let refuse = |reason: String| format!("{GAP_BINDING_REFUSAL_PREFIX}: gap `{gap_id}` {reason}");
+) -> Result<GapClosure, GapClosureError> {
+    let refuse = |reason: String| {
+        GapClosureError::Binding(format!(
+            "{GAP_BINDING_REFUSAL_PREFIX}: gap `{gap_id}` {reason}"
+        ))
+    };
     let find = |gaps: &[CheckFindingsGap]| gaps.iter().find(|gap| gap.gap_id == gap_id).cloned();
     let Some(before_gap) = find(before) else {
         return Err(refuse("is absent from the before artifact".to_string()));
@@ -1137,16 +1163,18 @@ pub(crate) fn verify_gap_closure(
     before_raw: &str,
     after_raw: &str,
     gap_id: &str,
-) -> Result<GapClosure, String> {
+) -> Result<GapClosure, GapClosureError> {
     for (raw, label) in [(before_raw, "before"), (after_raw, "after")] {
         if declared_artifact_kind(raw).as_deref() != Some("check_findings") {
-            return Err(format!(
+            return Err(GapClosureError::Operational(format!(
                 "agent verify --gap-id requires `check-findings-json` snapshots; the {label} artifact is not one; save `ripr check --format check-findings-json` output as both --before and --after"
-            ));
+            )));
         }
     }
-    let before = validate_check_findings_artifact(root, before_raw, "before")?;
-    let after = validate_check_findings_artifact(root, after_raw, "after")?;
+    let before = validate_check_findings_artifact(root, before_raw, "before")
+        .map_err(GapClosureError::Operational)?;
+    let after = validate_check_findings_artifact(root, after_raw, "after")
+        .map_err(GapClosureError::Operational)?;
     evaluate_gap_closure(gap_id, &before.gaps, &after.gaps)
 }
 
@@ -1640,6 +1668,26 @@ impl ValidatedArtifact {
     }
 }
 
+/// Comparable-pair failure (#14021). Input drift is its own variant so the
+/// CLI classifies the refusal from the type, not from message text; every
+/// other incomparability stays an operational reason string.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ComparablePairError {
+    /// The stable analysis input identities differ.
+    InputDrift,
+    /// Any other incomparability, with its rendered reason.
+    Other(String),
+}
+
+impl std::fmt::Display for ComparablePairError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ComparablePairError::InputDrift => f.write_str("analysis input identities differ"),
+            ComparablePairError::Other(reason) => f.write_str(reason),
+        }
+    }
+}
+
 /// Validate that two producer artifacts describe comparable analyses. The
 /// input identity is stable semantic/configuration identity: it must be equal
 /// across a comparable pair (the positive control), independent of the
@@ -1649,42 +1697,44 @@ impl ValidatedArtifact {
 pub(crate) fn validate_comparable_pair(
     before: &ValidatedArtifact,
     after: &ValidatedArtifact,
-) -> Result<(), String> {
+) -> Result<(), ComparablePairError> {
     if before.base_revision != after.base_revision {
-        return Err(format!(
+        return Err(ComparablePairError::Other(format!(
             "base revisions differ ({:?} vs {:?})",
             before.base_revision, after.base_revision
-        ));
+        )));
     }
     if before.producer_version != after.producer_version {
-        return Err(format!(
+        return Err(ComparablePairError::Other(format!(
             "producer versions differ ({} vs {})",
             before.producer_version, after.producer_version
-        ));
+        )));
     }
     if before.analysis_mode != after.analysis_mode {
-        return Err(format!(
+        return Err(ComparablePairError::Other(format!(
             "analysis modes differ ({} vs {})",
             before.analysis_mode, after.analysis_mode
-        ));
+        )));
     }
     if before.analysis_profile != after.analysis_profile {
-        return Err(format!(
+        return Err(ComparablePairError::Other(format!(
             "analysis profiles differ ({} vs {})",
             before.analysis_profile, after.analysis_profile
-        ));
+        )));
     }
     if before.input_identity != after.input_identity {
-        return Err("analysis input identities differ".to_string());
+        return Err(ComparablePairError::InputDrift);
     }
     if before.repository_head != after.repository_head {
         if before.snapshot_identity == after.snapshot_identity {
-            return Err(
+            return Err(ComparablePairError::Other(
                 "snapshot identities are identical for distinct repository heads".to_string(),
-            );
+            ));
         }
     } else if before.snapshot_identity != after.snapshot_identity {
-        return Err("snapshot identities differ for the same repository head".to_string());
+        return Err(ComparablePairError::Other(
+            "snapshot identities differ for the same repository head".to_string(),
+        ));
     }
     Ok(())
 }

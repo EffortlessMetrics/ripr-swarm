@@ -27,6 +27,9 @@
 //!   macro is defined in the test's own file. Macros from other files or
 //!   crates (`tokio_test::assert_ready!`) contribute nothing.
 
+mod bound_assertions;
+pub(crate) use bound_assertions::unread_bound_assertion_macro;
+
 use super::super::{OracleFact, RustIndex, SourceText, TestFact};
 use crate::analysis::extract::{
     extract_assertions, extract_identifier_tokens, mask_comments_and_strings,

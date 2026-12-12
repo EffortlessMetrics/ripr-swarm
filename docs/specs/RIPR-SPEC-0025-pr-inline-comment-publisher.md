@@ -460,9 +460,15 @@ Blocked:
 - missing_write_permission: workflow token cannot write PR comments
 
 Next:
-- keep job summary and check annotations as the PR surface, or configure safe
-  pull-request write permissions before enabling inline mode.
+- this run's token cannot write pull-request comments (Dependabot runs are
+  always read-only). For other pull requests, give the job
+  `pull-requests: write`, as the generated workflow does.
 ```
+
+`Next:` names one step per blocked cause. A fork pull request
+(`fork_untrusted`) is told there is nothing to configure, because no setting
+in the base repository lets a fork's token write; it is not told to configure
+permissions.
 
 ## Existing Comment Metadata
 
