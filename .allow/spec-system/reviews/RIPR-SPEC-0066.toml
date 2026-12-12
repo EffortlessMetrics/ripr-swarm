@@ -1,0 +1,16 @@
+schema_version = "1"
+producer = "xtask specs close"
+spec_id = "RIPR-SPEC-0066"
+spec_path = "docs/specs/RIPR-SPEC-0066-repo-badge-use-case.md"
+content_digest = "sha256:082d4f33ecd63221a643fc9c8dc00956dac476929eefe107060d9133d5d31f6f"
+status_observed = "proposed"
+observed_at = "2026-12-09"
+reviewed_by = "OpenAI Codex review for #2708 (verified by landing PR review)"
+disposition = "retain_proposed_named_evidence_gap"
+disposition_detail = "Twenty badge projection controls cover states, age boundaries and count eligibility. Both committed public endpoints still carry the bare message 191 on the reviewed base. The endpoint-generation and age-check slice is explicitly deferred. The green pure projection tests do not meet the end-to-end promotion rule."
+reasons_inspected = []
+evidence_refs = []
+limitations = []
+receipt_id = "sha256:dec1682e554da10f0bf742695fcf1777fef667d533008d36618ee9ac374913d6"
+claim_boundary = "An asserted, content-bound record that this exact spec content was observed by the named reviewer and reached the labeled advisory maintenance disposition; the PR review that lands the receipt is the verification act."
+non_claims = ["specification correctness or completeness", "normative document status, requirement lifecycle, implementation, evidence, or support state", "acceptance, deprecation, supersession, migration, merge eligibility, or branch protection"]
