@@ -4507,8 +4507,9 @@ in `owner_opt_outs.seam_ids` or its recorded `owner` in `owner_opt_outs.owners`.
 The owner match is what covers an inserted attribute line: a seam id hashes the
 seam's byte offset, so inserting `#[mutants::skip]` gives the owner's seams new
 ids on the withheld side, and the other snapshot's old ids are matched by owner.
-Same-named owners (cfg-gated twins) are told apart by a `#L<start_line>` owner
-suffix, which the inserted line moves as well. Every withheld owner is
+Same-named owners (cfg-gated twins) are told apart by a 1-based source-order
+`#<n>` owner suffix (`#L<start_line>` before #18075). An edit above the twins
+does not move it, but adding or removing a twin renumbers it. Every withheld owner is
 therefore also matched by its base key (the suffix removed when present): every
 seam on either side whose owner has the same base key is excluded too. An
 unsuffixed withheld owner reaches suffixed seams on the other side, which covers

@@ -276,8 +276,8 @@ bucket:
   "owner_mutants_skip"`, and is never `resolved` (issue #14898). The entry
   matches by its seam id, or by the `changed_owner` the baseline recorded from
   the decision's `repair_route.changed_owner`, because the inserted attribute
-  line gives the owner's seams new ids. A line-suffixed same-named owner
-  (`#L<line>`), a legacy entry with no `changed_owner` in a withheld owner's
+  line gives the owner's seams new ids. A suffixed same-named owner (`#<n>`,
+  or `#L<line>` before #18075), a legacy entry with no `changed_owner` in a withheld owner's
   file, or a malformed disclosure cannot establish identity: that entry is
   `stale_baseline_entry` with `"evaluation": "not_evaluated"`. `baseline update
   --remove-resolved` keeps both through the same predicate.

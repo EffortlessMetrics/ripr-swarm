@@ -45,3 +45,16 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_constant_tail_cfg_twin (5)
+
+Reason:
+RIPR-SPEC-0016: cfg twins are numbered by source order (ready#1) instead of start line (ready#L2), so the owner, canonical gap id and probe id no longer move when lines are added above the twins (#18075)
+
+Command:
+`cargo xtask goldens bless rust_constant_tail_cfg_twin --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
