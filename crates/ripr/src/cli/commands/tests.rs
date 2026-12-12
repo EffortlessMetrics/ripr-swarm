@@ -2527,7 +2527,7 @@ fn typescript_preview_receipt_command_parses_as_receipt_write() -> Result<(), St
     );
     assert_eq!(
         options.verify_command,
-        "npx --no-install jest tests/discount.test.ts"
+        "npx --no-install jest --coverage=false tests/discount.test.ts"
     );
     assert_eq!(
         Some(options.verify_command.as_str()),
@@ -4156,6 +4156,19 @@ fn init_generated_github_workflow_matches_smoke_fixture() -> Result<(), String> 
             && explain.contains("log of the failed upload step"),
         "the warning must hedge the cause and point at the failed step's log: {explain}"
     );
+    // #17655: a read-only `pull-requests` token fails a publish step with a
+    // bare HTTP 403 behind continue-on-error. The failing write itself
+    // prints one warning that names the permission and the switches, and
+    // still fails the step; no extra step, so the workflow stays in budget.
+    let publish_failed = "</dev/null >/dev/null || { echo \"::warning title=RIPR comment publish failed::RIPR could not write to this pull request (gh error above). The usual cause is a job token without pull-requests: write. To stop writing, set the RIPR_SUMMARY_COMMENT variable to false and keep RIPR_COMMENT_MODE off.\"; exit 1; }\n";
+    for step in [
+        "Publish RIPR summary comment",
+        "Publish RIPR inline comments",
+    ] {
+        let block = workflow_step(&workflow, step);
+        assert_eq!(block.matches(publish_failed).count(), 1, "{block}");
+        assert_eq!(block.matches("gh api --method").count(), 1, "{block}");
+    }
     // The SARIF renders stay gated by RIPR_UPLOAD_SARIF inside the packet.
     assert!(packet.contains("--format sarif"));
     // The repo seam SARIF renders on manual runs only (#14300); the

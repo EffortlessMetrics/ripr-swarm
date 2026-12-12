@@ -139,6 +139,71 @@ fn wrapper_tests_fill_the_window_before_file_only_neighbours() -> Result<(), Str
     Ok(())
 }
 
+/// Only the named caller link changes between the two runs. All five neighbours
+/// have the same relation and oracle strength in both public projections.
+#[test]
+fn named_caller_orders_tied_repo_rows_ahead_of_unindexed_calls() -> Result<(), String> {
+    let source = include_str!("fixtures/owner_call_ranking.rs");
+    let disconnected = source.replace("    twice(value)", "    beside(value)");
+    let expected: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/owner_call_ranking.json"))
+            .map_err(|error| format!("read expected call ordering: {error}"))?;
+    for (case, source) in [
+        ("connected", source),
+        ("disconnected", disconnected.as_str()),
+    ] {
+        let scratch = Scratch::create()?;
+        scratch.write("Cargo.toml", MANIFEST)?;
+        scratch.write("src/lib.rs", source)?;
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_ripr"))
+            .arg("check")
+            .arg("--root")
+            .arg(&scratch.0)
+            .args(["--format", "repo-exposure-json"])
+            .output()
+            .map_err(|error| format!("run repo-exposure check: {error}"))?;
+        if !output.status.success() {
+            return Err(format!(
+                "{case}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            ));
+        }
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout)
+            .map_err(|error| format!("{case}: read repo-exposure JSON: {error}"))?;
+        let rows = report
+            .get("seams")
+            .and_then(serde_json::Value::as_array)
+            .and_then(|seams| {
+                seams.iter().find(|seam| {
+                    seam.get("owner").and_then(serde_json::Value::as_str)
+                        == Some("src/lib.rs::measured")
+                        && seam.get("kind").and_then(serde_json::Value::as_str)
+                            == Some("predicate_boundary")
+                })
+            })
+            .and_then(|seam| seam.get("related_tests"))
+            .and_then(serde_json::Value::as_array)
+            .ok_or_else(|| format!("{case}: missing measured predicate related tests"))?;
+        let actual: Vec<_> = rows
+            .iter()
+            .map(|row| {
+                serde_json::json!([
+                    row.get("name"),
+                    row.get("relation_reason"),
+                    row.get("relation_confidence"),
+                    row.get("oracle_strength")
+                ])
+            })
+            .collect();
+        if expected.get(case).and_then(serde_json::Value::as_array) != Some(&actual) {
+            return Err(format!(
+                "{case}: unexpected public test ranking: {actual:?}"
+            ));
+        }
+    }
+    Ok(())
+}
+
 #[cfg(feature = "lang-typescript")]
 #[test]
 fn javascript_boundary_headline_follows_the_asserted_input() -> Result<(), String> {

@@ -454,6 +454,31 @@ fn help_places_help_flag_after_subcommand_words() {
     );
 }
 
+/// #17342: a word after a leaf command's help path was dropped and the
+/// request exited 0. Families keep their own subcommand refusal, and a
+/// flag after the path keeps the old shape.
+#[test]
+fn help_refuses_extra_words_after_a_leaf_command() {
+    assert_eq!(
+        CliCommand::from_parts(Some("help"), args(&["check", "extra"])),
+        Err("`ripr help check` takes no further words; got \"extra\". Run `ripr help check`, or `ripr check --help`.".to_string())
+    );
+    assert_eq!(
+        CliCommand::from_parts(Some("help"), args(&["agent", "brief", "extra", "more"])),
+        Err("`ripr help agent brief` takes no further words; got \"extra more\". Run `ripr help agent brief`, or `ripr agent brief --help`.".to_string())
+    );
+    // A family with an unknown word still reaches the family's own refusal.
+    assert_eq!(
+        CliCommand::from_parts(Some("help"), args(&["agent", "nosuch"])),
+        Ok(CliCommand::Agent(args(&["nosuch", "--help"])))
+    );
+    // A flag ends the word scan, as before.
+    assert_eq!(
+        CliCommand::from_parts(Some("help"), args(&["check", "--all"])),
+        Ok(CliCommand::Check(args(&["--help", "--all"])))
+    );
+}
+
 #[test]
 fn help_with_unknown_subcommand_returns_unknown_help_topic_error() {
     // A typo after `help` is a help-topic refusal (#16374), with the typo
