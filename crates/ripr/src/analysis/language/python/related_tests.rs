@@ -1494,16 +1494,24 @@ fn related_test_relation_scan(
         return value_helper_calls_owner(test, owner)
             .then_some(PythonRelationKind::HelperOwnerCall);
     }
-    if body_calls_owner(&test.body_text, owner) || exception_assertion_calls_owner(test, owner) {
+    // A bare `sum(...)` in a test that never binds `sum` is Python's builtin,
+    // not a workspace function of that name (#17858).
+    let bare_name_is_the_builtin = bare_call_is_unbound_builtin(test, owner);
+    if !bare_name_is_the_builtin
+        && (body_calls_owner(&test.body_text, owner)
+            || exception_assertion_calls_owner(test, owner))
+    {
         return Some(PythonRelationKind::SyntacticCall);
     }
     // The bounded list oracle already owns a parsed direct-call operand.
     // Preserve its identity for valid spacing/grouping that text calls miss.
-    if test.assertions.iter().any(|assertion| {
-        assertion.oracle_strength == OracleStrength::Strong
-            && super::oracles::unittest_list::calls_owner(&assertion.text, Some(test), owner)
-                == Some(true)
-    }) {
+    if !bare_name_is_the_builtin
+        && test.assertions.iter().any(|assertion| {
+            assertion.oracle_strength == OracleStrength::Strong
+                && super::oracles::unittest_list::calls_owner(&assertion.text, Some(test), owner)
+                    == Some(true)
+        })
+    {
         return Some(PythonRelationKind::SyntacticCall);
     }
     if import_alias_calls_owner(test, owner) {
@@ -1533,6 +1541,11 @@ fn related_test_relation_scan(
     }
     if value_helper_calls_owner(test, owner) {
         return Some(PythonRelationKind::HelperOwnerCall);
+    }
+    // The name-proximity labels below rank a test that references the owner;
+    // the builtin's name is not a reference to it.
+    if bare_name_is_the_builtin {
+        return None;
     }
     // A test is related to an owner only when it references the owner
     // (RIPR-SPEC-0028). File-stem, test-name and fixture-name proximity are
@@ -1591,6 +1604,25 @@ fn value_helper_calls_owner(test: &PythonTest, owner: &PythonOwner) -> bool {
         !bare_name_bound_to_other_module(&view, owner)
             && (body_calls_owner(&view.body_text, owner) || import_alias_calls_owner(&view, owner))
     })
+}
+
+/// Whether a bare call of the free-function owner's name in this test is
+/// Python's builtin instead (#17858): the owner is a module-level function
+/// named like a builtin (`sum`, `all`, `len`), defined in another file, and
+/// nothing binds that name where the test runs. An import that binds the name
+/// (from any module, since a re-export is not resolved here), a star import, a
+/// rebinding in the test or its module, and a module whose bindings cannot be
+/// enumerated all keep the name-based relation. `module.sum(...)` and
+/// `from module import sum as s` are read by [`import_alias_calls_owner`],
+/// which this does not touch.
+fn bare_call_is_unbound_builtin(test: &PythonTest, owner: &PythonOwner) -> bool {
+    owner.owner_kind == Some(OwnerKind::Function)
+        && owner.qualified_name == owner.name
+        && !owner.name.starts_with("__")
+        && super::call_failure::builtin(&owner.name)
+        && test.file != owner.file
+        && !builtin_is_shadowed(test, &owner.name)
+        && !test.imports.iter().any(|import| import.imported == "*")
 }
 
 /// Whether an imported spelling names `owner_name` itself: the bare name or a
