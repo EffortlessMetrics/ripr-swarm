@@ -203,7 +203,7 @@ fn is_candidate_workspace_source(path: &Path) -> bool {
     TypeScriptAdapter.accepts_path(path) && !is_detectable_generated_typescript_path(path)
 }
 
-/// Iterative workspace walk over an explicit work stack.
+/// Iterative workspace walk without changed-directory preferences.
 ///
 /// Recursion was replaced by a loop so pathologically deep directory trees
 /// cannot overflow the call stack (a hard abort). Only candidate TS/JS source
@@ -218,6 +218,29 @@ pub(crate) fn visit_workspace_with_handwritten(
     handwritten: &[String],
     excluded_file_patterns: &[String],
 ) -> WorkspaceScan {
+    visit_workspace_with_changed_paths(root, max_entries, handwritten, excluded_file_patterns, &[])
+}
+
+/// Prefer ancestors of changed files, then immediate child directories of their
+/// containing directories. No preference allows additional entries past a cap.
+pub(crate) fn visit_workspace_with_changed_paths(
+    root: &Path,
+    max_entries: usize,
+    handwritten: &[String],
+    excluded_file_patterns: &[String],
+    changed_paths: &[&Path],
+) -> WorkspaceScan {
+    // Only reorder directories admitted by the ordinary walk. Opening a
+    // changed path directly could bypass a pruned directory or follow a link.
+    let changed_parents: std::collections::HashSet<&Path> = changed_paths
+        .iter()
+        .filter_map(|path| path.parent())
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .collect();
+    let ancestors: std::collections::HashSet<&Path> = changed_parents
+        .iter()
+        .flat_map(|parent| parent.ancestors())
+        .collect();
     let max_total_entries = ts_workspace_entry_backstop(max_entries);
     let mut out = Vec::new();
     let mut candidates = 0usize;
@@ -225,14 +248,28 @@ pub(crate) fn visit_workspace_with_handwritten(
     let mut truncated = false;
     let mut skipped_links = 0usize;
     let mut alias_links: Vec<PathBuf> = Vec::new();
-    let mut stack: Vec<PathBuf> = vec![root.to_path_buf()];
-    while let Some(dir) = stack.pop() {
+    let mut preferred = std::collections::BinaryHeap::from([(true, root.to_path_buf())]);
+    let mut ordinary = Vec::new();
+    let mut ordinary_order_restored = changed_parents.is_empty();
+    while let Some(dir) = preferred.pop().map(|(_, dir)| dir).or_else(|| {
+        // Preferred ancestors can each leave unrelated siblings waiting.
+        // Restore normal descending-path DFS once, then keep its LIFO stack.
+        if !ordinary_order_restored {
+            ordinary.sort_unstable();
+            ordinary_order_restored = true;
+        }
+        ordinary.pop()
+    }) {
+        // A direct child of the containing directory can hold adjacent tests or
+        // modules. Visit those children after all changed paths, one level only.
+        let is_changed_parent = !ordinary_order_restored
+            && dir
+                .strip_prefix(root)
+                .is_ok_and(|p| changed_parents.contains(p));
         let Ok(entries) = std::fs::read_dir(&dir) else {
             continue;
         };
-        // Sorted names make DFS LIFO visit later names first (`src` before
-        // `docs`), so a tiny operator cap still indexes the source file
-        // before the docs tree trips the total-entry backstop.
+        // Files within a directory retain their sorted-name order.
         // Enumeration is bounded before sorting: at most one entry past the
         // remaining backstop budget is collected, so one huge directory
         // cannot exhaust memory before the backstop reports truncation.
@@ -301,7 +338,12 @@ pub(crate) fn visit_workspace_with_handwritten(
                 {
                     continue;
                 }
-                stack.push(path);
+                let is_changed_ancestor = !ordinary_order_restored && ancestors.contains(relative);
+                if is_changed_ancestor || is_changed_parent {
+                    preferred.push((is_changed_ancestor, path));
+                } else {
+                    ordinary.push(path);
+                }
             } else if file_type.is_file() && is_candidate_workspace_source(&path) {
                 candidates += 1;
                 if candidates > max_entries {
@@ -346,7 +388,6 @@ pub(crate) fn visit_workspace_with_handwritten(
             }
         }
         if stop {
-            stack.clear();
             break;
         }
     }
@@ -464,7 +505,12 @@ fn names_alias_component(haystack: &str, needle: &str) -> bool {
 
 /// Whether a literal of the parsed file reaches the alias. A file that does
 /// not parse cleanly cannot be ruled out: it counts on a raw-text
-/// `/<name>` match or any character escape.
+/// `/<name>` match or any character escape. The parse runs through
+/// [`super::parse::parse_on_worker`], so the nesting budget and the
+/// large-stack worker apply here as on every other adapter parse; a file the
+/// budget refuses, or whose worker fails, is treated like a file that does
+/// not parse cleanly (#17468: a deeply nested file reached only through this
+/// scan aborted `ripr check` on the walk thread's stack).
 fn literal_reaches_alias(text: &str, file: &Path, needle: &str, alias_parts: &[String]) -> bool {
     struct Finder<'n> {
         file: &'n Path,
@@ -490,19 +536,26 @@ fn literal_reaches_alias(text: &str, file: &Path, needle: &str, alias_parts: &[S
             };
         }
     }
-    let allocator = oxc_allocator::Allocator::default();
-    let parsed = oxc_parser::Parser::new(&allocator, text, source_type_for(file)).parse();
-    if parsed.panicked || !parsed.errors.is_empty() {
-        return names_alias_component(text, needle) || has_character_escape(text);
+    let owned_needle = needle.to_string();
+    let owned_parts = alias_parts.to_vec();
+    let parsed = super::parse::parse_on_worker(file, text, move |file, text, allocator| {
+        let parsed = oxc_parser::Parser::new(allocator, text, source_type_for(file)).parse();
+        if parsed.panicked || !parsed.errors.is_empty() {
+            return None;
+        }
+        let mut finder = Finder {
+            file,
+            needle: &owned_needle,
+            alias_parts: &owned_parts,
+            found: false,
+        };
+        oxc_ast_visit::Visit::visit_program(&mut finder, &parsed.program);
+        Some(finder.found)
+    });
+    match parsed {
+        Ok(Some(found)) => found,
+        Ok(None) | Err(_) => names_alias_component(text, needle) || has_character_escape(text),
     }
-    let mut finder = Finder {
-        file,
-        needle,
-        alias_parts,
-        found: false,
-    };
-    oxc_ast_visit::Visit::visit_program(&mut finder, &parsed.program);
-    finder.found
 }
 
 /// `true` when `text` has a backslash followed by `u`, `x` or an octal digit.

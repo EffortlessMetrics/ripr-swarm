@@ -128,9 +128,9 @@ fn overlapping_interactive_triggers_issue_one_scheduler_request_at_the_latest_re
         // Cancel the window owner's refresh, then wait behind it on the single
         // analysis thread, so no analysis work (or child process it started) is
         // still running when this process exits (#12221).
-        backend.refresh_scheduler.stop();
+        backend.refresh.scheduler.stop();
         backend
-            .refresh_scheduler
+            .refresh.scheduler
             .analysis_thread()
             .run(|| ())
             .await?;
@@ -172,10 +172,7 @@ fn configuration_committed_during_the_debounce_reaches_the_scheduler_request() -
         let mut open = pin!(interactive_did_open(backend, &completed));
         let mut window_opened = pin!(async {
             for _ in 0..10_000 {
-                if backend
-                    .interactive_debounce_window_open
-                    .load(Ordering::Acquire)
-                {
+                if backend.refresh.debounce_is_open() {
                     return Ok(());
                 }
                 tokio::task::yield_now().await;
@@ -229,9 +226,10 @@ fn configuration_committed_during_the_debounce_reaches_the_scheduler_request() -
                 requested.diagnostic_profile
             ));
         }
-        backend.refresh_scheduler.stop();
+        backend.refresh.scheduler.stop();
         backend
-            .refresh_scheduler
+            .refresh
+            .scheduler
             .analysis_thread()
             .run(|| ())
             .await?;
@@ -259,8 +257,7 @@ fn root_reselected_during_the_debounce_reaches_the_scheduler_request() -> Result
         let mut window_opened = pin!(async {
             for _ in 0..10_000 {
                 if backend
-                    .interactive_debounce_window_open
-                    .load(Ordering::Acquire)
+                    .refresh.debounce_is_open()
                 {
                     return Ok(());
                 }
@@ -333,9 +330,9 @@ fn root_reselected_during_the_debounce_reaches_the_scheduler_request() -> Result
                 requested_root.display()
             ));
         }
-        backend.refresh_scheduler.stop();
+        backend.refresh.scheduler.stop();
         backend
-            .refresh_scheduler
+            .refresh.scheduler
             .analysis_thread()
             .run(|| ())
             .await?;
