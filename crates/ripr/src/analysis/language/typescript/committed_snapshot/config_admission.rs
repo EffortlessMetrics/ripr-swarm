@@ -374,9 +374,29 @@ pub(super) fn exported_config(text: &str, file_name: &str) -> RootScan {
         bindings: Vec<String>,
         preset_roots: std::collections::HashSet<String>,
         export_this: ExportThis,
+        // Spans of preset-root names in positions this reader follows.
+        followed: std::collections::HashSet<oxc_span::Span>,
         unread: bool,
     }
     impl Writes<'_, '_> {
+        // A preset root may appear as a member receiver, an alias source, a
+        // write destination, an export, a wrapper argument, a `typeof`
+        // operand or a spread copy. Anywhere else (a returned value, an
+        // element, a property value) it reaches a receiver the preset scan
+        // cannot name, so the leaf visitors refuse it (#19468).
+        fn follow(&mut self, expression: &Expression<'_>) {
+            let expression = expression.get_inner_expression();
+            if preset_receiver_name(expression, &self.export_this)
+                .is_some_and(|name| self.preset_roots.contains(name))
+            {
+                self.followed.insert(expression.span());
+            }
+        }
+
+        fn refuse_unfollowed(&mut self, span: oxc_span::Span) {
+            self.unread |= !self.followed.contains(&span);
+        }
+
         fn pattern_target_is_unread(
             &self,
             target: &oxc_ast::ast::AssignmentTargetMaybeDefault<'_>,
@@ -412,6 +432,17 @@ pub(super) fn exported_config(text: &str, file_name: &str) -> RootScan {
                 MemberExpression::PrivateFieldExpression(_) => return false,
             };
             if value.is_none() && key.is_some_and(|key| export_member(object, key)) {
+                return true;
+            }
+            // A call result has no name to resolve against the preset roots.
+            if !self.preset_roots.is_empty()
+                && key == Some("preset")
+                && !value.is_some_and(literal_preset_is_known)
+                && matches!(
+                    object.get_inner_expression(),
+                    Expression::CallExpression(_) | Expression::NewExpression(_)
+                )
+            {
                 return true;
             }
             if preset_receiver_name(object, &self.export_this)
@@ -497,12 +528,154 @@ pub(super) fn exported_config(text: &str, file_name: &str) -> RootScan {
             &mut self,
             assignment: &oxc_ast::ast::AssignmentExpression<'a>,
         ) {
-            self.unread |= self.target_is_unread(
-                &assignment.left,
-                (assignment.operator == oxc_syntax::operator::AssignmentOperator::Assign)
-                    .then_some(&assignment.right),
-            );
+            use oxc_ast::ast::AssignmentTarget;
+            let assign = assignment.operator == oxc_syntax::operator::AssignmentOperator::Assign;
+            self.unread |=
+                self.target_is_unread(&assignment.left, assign.then_some(&assignment.right));
+            // An alias, an export or a destructuring read; storing the root
+            // on a member is not followed.
+            if assign
+                && (commonjs(&assignment.left)
+                    || matches!(
+                        assignment.left,
+                        AssignmentTarget::AssignmentTargetIdentifier(_)
+                            | AssignmentTarget::ObjectAssignmentTarget(_)
+                            | AssignmentTarget::ArrayAssignmentTarget(_)
+                    ))
+            {
+                self.follow(&assignment.right);
+            }
             walk::walk_assignment_expression(self, assignment);
+        }
+        fn visit_simple_assignment_target(
+            &mut self,
+            target: &oxc_ast::ast::SimpleAssignmentTarget<'a>,
+        ) {
+            use oxc_ast::ast::SimpleAssignmentTarget;
+            match target {
+                SimpleAssignmentTarget::AssignmentTargetIdentifier(id) => {
+                    self.followed.insert(id.span);
+                }
+                _ => {
+                    // A TypeScript assertion wraps the same destination.
+                    let span = target
+                        .as_member_expression()
+                        .map(|member| member.span())
+                        .or_else(|| {
+                            target
+                                .get_expression()
+                                .map(|expression| expression.get_inner_expression().span())
+                        });
+                    self.followed.extend(span);
+                }
+            }
+            walk::walk_simple_assignment_target(self, target);
+        }
+        fn visit_assignment_target_property_identifier(
+            &mut self,
+            property: &oxc_ast::ast::AssignmentTargetPropertyIdentifier<'a>,
+        ) {
+            self.followed.insert(property.binding.span);
+            if let Some(init) = &property.init {
+                self.follow(init);
+            }
+            walk::walk_assignment_target_property_identifier(self, property);
+        }
+        // A default that lands on a plain name is an alias the export scan records.
+        fn visit_assignment_target_with_default(
+            &mut self,
+            target: &oxc_ast::ast::AssignmentTargetWithDefault<'a>,
+        ) {
+            if matches!(
+                target.binding,
+                oxc_ast::ast::AssignmentTarget::AssignmentTargetIdentifier(_)
+            ) {
+                self.follow(&target.init);
+            }
+            walk::walk_assignment_target_with_default(self, target);
+        }
+        fn visit_assignment_pattern(&mut self, pattern: &oxc_ast::ast::AssignmentPattern<'a>) {
+            if matches!(
+                pattern.left,
+                oxc_ast::ast::BindingPattern::BindingIdentifier(_)
+            ) {
+                self.follow(&pattern.right);
+            }
+            walk::walk_assignment_pattern(self, pattern);
+        }
+        fn visit_variable_declarator(&mut self, decl: &oxc_ast::ast::VariableDeclarator<'a>) {
+            if let Some(init) = &decl.init {
+                self.follow(init);
+            }
+            walk::walk_variable_declarator(self, decl);
+        }
+        fn visit_member_expression(&mut self, member: &oxc_ast::ast::MemberExpression<'a>) {
+            use oxc_ast::ast::MemberExpression;
+            self.follow(member.object());
+            let key = match member {
+                MemberExpression::StaticMemberExpression(member) => {
+                    Some(member.property.name.as_str())
+                }
+                MemberExpression::ComputedMemberExpression(member) => {
+                    member_key(&member.expression)
+                }
+                MemberExpression::PrivateFieldExpression(_) => None,
+            };
+            if !self.preset_roots.is_empty()
+                && key.is_some_and(|key| export_member(member.object(), key))
+            {
+                self.refuse_unfollowed(member.span());
+            }
+            walk::walk_member_expression(self, member);
+        }
+        fn visit_identifier_reference(
+            &mut self,
+            reference: &oxc_ast::ast::IdentifierReference<'a>,
+        ) {
+            if self.preset_roots.contains(reference.name.as_str()) {
+                self.refuse_unfollowed(reference.span);
+            }
+        }
+        fn visit_this_expression(&mut self, receiver: &oxc_ast::ast::ThisExpression) {
+            if !self.preset_roots.is_empty() && self.export_this.0.contains(&receiver.span.start) {
+                self.refuse_unfollowed(receiver.span);
+            }
+        }
+        fn visit_unary_expression(&mut self, unary: &oxc_ast::ast::UnaryExpression<'a>) {
+            if unary.operator == oxc_syntax::operator::UnaryOperator::Typeof {
+                self.follow(&unary.argument);
+            }
+            walk::walk_unary_expression(self, unary);
+        }
+        // Iteration reads keys or elements, not the object itself.
+        fn visit_for_in_statement(&mut self, statement: &oxc_ast::ast::ForInStatement<'a>) {
+            self.follow(&statement.right);
+            walk::walk_for_in_statement(self, statement);
+        }
+        fn visit_for_of_statement(&mut self, statement: &oxc_ast::ast::ForOfStatement<'a>) {
+            self.follow(&statement.right);
+            walk::walk_for_of_statement(self, statement);
+        }
+        fn visit_spread_element(&mut self, spread: &oxc_ast::ast::SpreadElement<'a>) {
+            self.follow(&spread.argument);
+            walk::walk_spread_element(self, spread);
+        }
+        fn visit_export_default_declaration(
+            &mut self,
+            export: &oxc_ast::ast::ExportDefaultDeclaration<'a>,
+        ) {
+            if let Some(expression) = export.declaration.as_expression() {
+                self.follow(expression);
+            }
+            walk::walk_export_default_declaration(self, export);
+        }
+        fn visit_ts_export_assignment(&mut self, export: &oxc_ast::ast::TSExportAssignment<'a>) {
+            self.follow(&export.expression);
+            walk::walk_ts_export_assignment(self, export);
+        }
+        fn visit_export_specifier(&mut self, specifier: &oxc_ast::ast::ExportSpecifier<'a>) {
+            self.followed.insert(specifier.local.span());
+            walk::walk_export_specifier(self, specifier);
         }
         fn visit_for_statement_left(&mut self, left: &oxc_ast::ast::ForStatementLeft<'a>) {
             if let Some(target) = left.as_assignment_target() {
@@ -524,6 +697,15 @@ pub(super) fn exported_config(text: &str, file_name: &str) -> RootScan {
                     })
             {
                 self.unread = true;
+            }
+            if wrapper {
+                for argument in call
+                    .arguments
+                    .iter()
+                    .filter_map(|argument| argument.as_expression())
+                {
+                    self.follow(argument);
+                }
             }
             // Direct eval, parenthesized or not, runs its string with the caller's bindings and
             // receiver, so it can write a preset this reader never sees.
@@ -628,6 +810,42 @@ pub(super) fn exported_config(text: &str, file_name: &str) -> RootScan {
                     }
                     walk::walk_assignment_expression(self, assignment);
                 }
+                // A destructuring default binds its value to the name when
+                // the source lacks the key, so it aliases like an initializer.
+                fn visit_assignment_target_property_identifier(
+                    &mut self,
+                    property: &oxc_ast::ast::AssignmentTargetPropertyIdentifier<'a>,
+                ) {
+                    if self.jest
+                        && let Some(init) = &property.init
+                    {
+                        self.presets.add_alias(property.binding.name.as_str(), init);
+                    }
+                    walk::walk_assignment_target_property_identifier(self, property);
+                }
+                fn visit_assignment_target_with_default(
+                    &mut self,
+                    target: &oxc_ast::ast::AssignmentTargetWithDefault<'a>,
+                ) {
+                    if self.jest
+                        && let oxc_ast::ast::AssignmentTarget::AssignmentTargetIdentifier(name) =
+                            &target.binding
+                    {
+                        self.presets.add_alias(name.name.as_str(), &target.init);
+                    }
+                    walk::walk_assignment_target_with_default(self, target);
+                }
+                fn visit_assignment_pattern(
+                    &mut self,
+                    pattern: &oxc_ast::ast::AssignmentPattern<'a>,
+                ) {
+                    if self.jest
+                        && let oxc_ast::ast::BindingPattern::BindingIdentifier(name) = &pattern.left
+                    {
+                        self.presets.add_alias(name.name.as_str(), &pattern.right);
+                    }
+                    walk::walk_assignment_pattern(self, pattern);
+                }
                 fn visit_identifier_reference(
                     &mut self,
                     reference: &oxc_ast::ast::IdentifierReference<'a>,
@@ -729,6 +947,7 @@ pub(super) fn exported_config(text: &str, file_name: &str) -> RootScan {
                     Default::default()
                 },
                 export_this: exports.presets.export_this,
+                followed: Default::default(),
                 bindings: exports.bindings,
                 unread: false,
             };
