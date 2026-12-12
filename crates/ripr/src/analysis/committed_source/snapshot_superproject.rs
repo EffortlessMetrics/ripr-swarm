@@ -24,7 +24,9 @@ pub(super) fn unverified(root: &Path, prefix: &str, deadline: Option<Duration>) 
         top.to_path_buf()
     };
     let mut remaining = SNAPSHOT_PARENT_LIMIT.saturating_sub(depth);
-    while checkout.join(".git").is_file()
+    // The config reader decides which checkouts belong to a superproject,
+    // including submodules that retain a .git directory.
+    while checkout.join(".git").exists()
         && !crate::analysis::language::snapshot_repository_boundary(&checkout)
     {
         let Some((parent, steps)) = verified_parent(&checkout, deadline) else {
