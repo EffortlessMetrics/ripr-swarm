@@ -4725,7 +4725,11 @@ fn diagnostic_range_for_finding(
 /// The saved line an editor shows for a finding, with its editor line index.
 fn saved_line_for_finding(root: &Path, finding: &Finding) -> Option<(u32, String)> {
     let path = absolute_finding_path(root, finding);
-    let contents = std::fs::read_to_string(path).ok()?;
+    // The checkout supplies this file and it is re-read at publication time,
+    // after the analysis snapshot. Refuse a non-regular file before `open` so
+    // a FIFO cannot block the sidecar; the diagnostic falls back to the
+    // analyzer line (#19029, the rule from #15275).
+    let contents = crate::bounded_input::read_repository_artifact(path).ok()?;
     let line_index = finding.probe.location.line.saturating_sub(1);
     saved_editor_line(&contents, line_index, &finding.probe.expression)
 }
@@ -5335,3 +5339,6 @@ mod camel_case_words_tests;
 
 #[cfg(test)]
 mod editor_root_remedy_tests;
+
+#[cfg(all(test, unix))]
+mod saved_line_tests;
