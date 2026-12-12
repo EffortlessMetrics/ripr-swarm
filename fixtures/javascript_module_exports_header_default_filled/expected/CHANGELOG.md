@@ -23,3 +23,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — javascript_module_exports_header_default_filled (3)
+
+Reason:
+RIPR-SPEC-0082: preview note wording (#17751)
+
+Command:
+`cargo xtask goldens bless javascript_module_exports_header_default_filled --reason "..."`
+
+Updated:
+- `expected/human.txt`
+- `expected/human-full.txt`

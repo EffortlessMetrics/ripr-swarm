@@ -139,7 +139,11 @@ cache, build and hidden directories) hold a `pyproject.toml`, `setup.py`,
 detects Python, so a Rust-only manifest check is out of scope. The not-enabled
 Python advisory carries the package list as the typed `nested_packages` field,
 and the human note suggests `ripr check --root <package>` for the package that
-contains a changed file, as an absolute, shell-quoted path. A Rust or
+contains a changed file, as an absolute, shell-quoted path. That run reads
+only the chosen package's tests, so the note says the other packages' tests are
+then not read; when the changed files lie in several packages, the note names
+each of them and points at enabling Python at the root instead of one
+`--root` (#17537). A Rust or
 TypeScript/JavaScript root with a nested Python package is not a Python
 monorepo. JSON, agent, pilot and LSP output do not yet carry the list (#13761).
 
@@ -212,8 +216,8 @@ outcome, advisory exit status and gate ineligibility are unchanged.
 
 1. **Adapter ENABLED + completed + preview files in scope** (`enabled == true`,
    no matching non-success `language_runs` entry) — the adapter ran to
-   completion; an empty result is advisory and may be incomplete, not a
-   Rust-grade clean result.
+   completion; an empty result is advisory and may be incomplete, not an
+   all-clear.
 2. **Adapter ENABLED + non-success + preview files in scope** (`enabled ==
    true`, matching non-success `language_runs` entry) — the adapter was
    configured and available but did not complete; the files are explicitly
@@ -239,13 +243,13 @@ When any advisory is present, a `Note:` line is appended after the findings
 Enabled case:
 
 ```
-Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. An empty result here is NOT a clean Rust-grade result.
+Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. An empty result here is not an all-clear.
 ```
 
 Not-enabled (default) case:
 
 ```
-Note: this diff contains 1 TypeScript file. The TypeScript adapter is preview and not enabled, so these files were not analyzed — this is NOT a clean Rust-grade result. Enable it in ripr.toml [languages] to analyze them.
+Note: this diff contains 1 TypeScript file. The TypeScript adapter is preview and not enabled, so these files were not analyzed — this is not an all-clear. Enable it in ripr.toml [languages] to analyze them.
 ```
 
 The note names the language by its display name (`TypeScript`,
@@ -376,7 +380,7 @@ line as printed, runs `ripr config validate`, and reruns the check),
    probes (#2304) → a one-line stderr disclosure names the changed-file count
    and observed extensions and states that nothing was analyzed, so it says
    nothing about whether changed behavior is tested (the same line serves JSON
-   and explicit-scope runs, which get no headline). It is not a Finding, not a
+   and explicit-scope runs, which get no headline). It is not a Finding, not an
    `preview_languages` block, changes no JSON schema or golden, and the exit
    code stays 0. Any source-routed file, or an empty diff, suppresses it.
 

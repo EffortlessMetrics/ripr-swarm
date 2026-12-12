@@ -1,0 +1,16 @@
+ripr static RIPR exposure analysis
+mode: fast
+root: fixtures/javascript_module_scope_branch_beside_callback/input
+config: <cwd>/fixtures/javascript_module_scope_branch_beside_callback/input/ripr.toml
+
+Summary: 0 changed behaviors checked
+
+Changed file(s) by language: javascript = 1
+
+Analysis outcome: limitations below (analysis incomplete)
+  Zero findings is not a clean result because the analyzed scope is incomplete.
+  Limitation: some files were not fully analyzed during language analysis; file: index.js; affected items: 1; module-scope loop or branch at index.js:5; recovery: retry — Re-run analysis after the adapter learns to extract the disclosed owner shape.
+
+No findings reported: the analysis was incomplete, so this is not a clean result.
+
+Note: 1 JavaScript file analyzed under preview support — preview evidence is advisory and may be incomplete. An empty result here is not an all-clear.

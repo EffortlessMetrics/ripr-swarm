@@ -220,7 +220,7 @@
         "ripr.seamDiagnostics": {
           "type": "boolean",
           "default": true,
-          "description": "Also report gaps found elsewhere in the saved workspace, not only in the code you changed.",
+          "description": "Also report gaps found elsewhere in the saved workspace, not only in the code you changed. Takes effect only when ripr.diagnosticProfile is set to full, and runs on \"ripr: Refresh Full Analysis\" rather than on open or save.",
           "scope": "resource"
         },
         "ripr.diagnosticProfile": {

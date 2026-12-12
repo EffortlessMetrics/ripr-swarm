@@ -88,4 +88,4 @@ Drill in:
   ripr explain --root <cwd>/fixtures/typescript_added_fallback_populated_input/input --diff <cwd>/fixtures/typescript_added_fallback_populated_input/diff.patch --mode fast probe:src_parse.ts:typescript_preview:eedafe47
   ripr context --root <cwd>/fixtures/typescript_added_fallback_populated_input/input --diff <cwd>/fixtures/typescript_added_fallback_populated_input/diff.patch --mode fast --at probe:src_parse.ts:typescript_preview:eedafe47
 
-Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.

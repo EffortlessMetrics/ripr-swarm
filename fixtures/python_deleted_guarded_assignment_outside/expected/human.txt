@@ -1,0 +1,27 @@
+ripr static RIPR exposure analysis
+mode: fast
+root: fixtures/python_deleted_guarded_assignment_outside/input
+config: <cwd>/fixtures/python_deleted_guarded_assignment_outside/input/ripr.toml
+
+Summary: 1 changed behavior checked: 0 appear noticed by tests, 1 partly noticed, 0 reached but not noticed, 0 no test path. 1 found, 0 suppressed by your settings (1 base-side evidence, not candidate edit targets)
+
+Changed file(s) by language: python = 1
+
+Analysis outcome: findings below (analysis complete)
+  Counts: 1 changed file(s), 1 changed line(s), 0 candidate line(s), 1 changed behavior(s) checked, 1 finding(s)
+
+Start here:
+  State: every finding left is on removed code, which is never an edit target
+  Safe next action: the diff removes code, and removed code is never an edit target, so nothing is selected for repair; static evidence on the removed code: 1 partly noticed. Rerun with --format human-full for the evidence on each removed line
+  Removed code (static evidence on the old lines, not a test result):
+    - src/cart.py (old line 4) `result = total - 50` (kind: predicate): linked to a test, with only weak evidence of a check
+
+Hidden:
+  All 1 finding(s) are base-side evidence, not candidate edit targets — rerun with --format human-full for the full evidence (Python preview: 1).
+    - src/cart.py (old line 4) (weak); kind: predicate; reason: A strong Python oracle reaches `apply_discount`, but static evidence does not place a related test input inside the guarding arm `total > 1000`; every observed input leaves the…
+  Hidden classes:
+    weak = linked to a test, with only weak evidence of a check
+  Full evidence: rerun with --format human-full
+  Machine data: rerun with --format json
+
+Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.

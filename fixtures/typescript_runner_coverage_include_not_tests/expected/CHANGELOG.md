@@ -1,0 +1,26 @@
+# Golden Output Changes
+
+## Pending — typescript_runner_coverage_include_not_tests (1)
+
+Reason:
+RIPR-SPEC-0095: #17394 runner include patterns name test files
+
+Command:
+`cargo xtask goldens bless typescript_runner_coverage_include_not_tests --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
+
+## Pending — typescript_runner_coverage_include_not_tests (2)
+
+Reason:
+RIPR-SPEC-0082: preview note wording (#17751)
+
+Command:
+`cargo xtask goldens bless typescript_runner_coverage_include_not_tests --reason "..."`
+
+Updated:
+- `expected/human.txt`
+- `expected/human-full.txt`

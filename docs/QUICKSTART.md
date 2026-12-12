@@ -161,12 +161,12 @@ To use this guide's development features, install the development build
 cargo install --locked --git https://github.com/EffortlessMetrics/ripr-swarm ripr
 ```
 
-If the Windows Git install reports `error: path too long` during checkout, run
-`git config --global core.longpaths true` and retry. This enables long paths
-for Git repositories used by your Windows account. Some files under `metrics/`
-can exceed the 260-character Windows path limit inside
-`%USERPROFILE%\.cargo\git\checkouts`; the packaged crate
-(`cargo install ripr`) does not include them.
+Repository paths are kept short enough for this checkout under
+`%USERPROFILE%\.cargo\git\checkouts` on Windows (see
+[Windows long paths](WINDOWS.md#long-paths)). If the install still reports
+`error: path too long`, for example with a `CARGO_HOME` deeper than the
+default, run `git config --global core.longpaths true` and retry. This enables
+long paths for Git repositories used by your Windows account.
 
 From a `ripr-swarm` checkout, `cargo install --path crates/ripr` does the same.
 Every source route compiles, and a cold build takes a while: on GitHub-hosted
@@ -468,7 +468,7 @@ unavailable-adapter guidance, not the Rust repair sequence.
 
 ### Python first hour (preview)
 
-Python analysis is `preview`: its evidence is advisory, not Rust-grade. No
+Python analysis is `preview`: its evidence is advisory. No
 `ripr.toml` is needed. The CLI auto-enables the preview when the repository root
 has a Python marker (`pyproject.toml`, `setup.py`, `setup.cfg`,
 `requirements.txt`, `pytest.ini`, `tox.ini`, or `noxfile.py`) or Python source
@@ -506,7 +506,7 @@ If the preview is not enabled (no marker and no Python source under `src/` or
 `tests/`), `check` skips Python files and prints:
 
 ```text
-Note: this diff contains 1 Python file. The Python adapter is preview and not enabled, so these files were not analyzed — this is NOT a clean Rust-grade result. Enable it in ripr.toml [languages] to analyze them.
+Note: this diff contains 1 Python file. The Python adapter is preview and not enabled, so these files were not analyzed — this is not an all-clear. Enable it in ripr.toml [languages] to analyze them.
 
 To enable, add to ripr.toml:
 
@@ -533,7 +533,7 @@ below.
 
 ### TypeScript first hour (preview)
 
-TypeScript analysis is `preview`: its evidence is advisory, not Rust-grade. No
+TypeScript analysis is `preview`: its evidence is advisory. No
 `ripr.toml` is needed. The CLI auto-enables the preview when the repository root
 has a `tsconfig.json`, `jsconfig.json`, `deno.json` or `deno.jsonc` (or TypeScript source under `src/` or
 `tests/`), or a package one level down or under `packages/*`, `apps/*`, `libs/*`

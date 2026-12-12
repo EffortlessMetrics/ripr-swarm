@@ -1,0 +1,63 @@
+ripr static RIPR exposure analysis
+mode: fast
+root: fixtures/python_starred_pytest_row_equal_return/input
+config: <cwd>/fixtures/python_starred_pytest_row_equal_return/input/ripr.toml
+
+Summary: 1 changed behavior(s) checked: 0 exposed, 1 weakly_exposed, 0 reachable_unrevealed, 0 no_static_path, 0 infection_unknown, 0 propagation_unknown, 0 static_unknown; 1 of 1 finding(s) unsuppressed
+Terms: exposed = tests appear to notice the change; weakly_exposed = linked to a test, but checked
+  only loosely; reachable_unrevealed = linked to a test, but nothing appears to notice a change
+  (both can rest on a test link ripr could not confirm; the reach stage says which); no_static_path
+  = no test path found; infection_unknown, propagation_unknown, static_unknown = ripr could not tell
+  from the code (analysis limited, not a verdict); finding = one reported gap; unsuppressed = not
+  hidden by your suppression policy
+
+Changed file(s) by language: python = 1
+
+Analysis outcome: findings below (analysis complete; complete_with_findings)
+  Counts: 1 changed file(s), 2 changed line(s), 1 candidate line(s), 1 changed behavior(s) checked, 1 finding(s)
+
+WARNING src/core.py:7
+  id: probe:src_core.py:python_preview:97113509
+
+Changed
+  after:      elif len(words) == 3:
+
+Change type
+  a condition or comparison changed
+  family: predicate
+  delta:  control (changes which code path runs)
+  owner:  python:src/core.py::join_items
+  gap id (for scripts): gap:python:src/core.py:join_items:predicate_boundary:predicate:len_words==3
+
+Language
+  language: python
+  status: preview
+  owner kind: function
+
+Static exposure
+  weakly_exposed (warning, confidence 0.40)
+  Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; no observed call supplies the changed boundary input. Preview score, not on the same scale as Rust confidence.
+
+Evidence
+  - reach yes: 1 related Python test(s) found for owner `join_items`
+  - infection weak: Related tests reach the changed predicate, but static evidence does not place a strong related test input at the changed boundary
+  - propagation weak: Changed Python control flow can propagate by selecting a different branch; preview evidence does not prove the concrete downstream sink
+  - observation yes: Strongest extracted Python oracle kind: `exact_value` (rank 5)
+  - discriminator weak: Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior
+  - local flow reaches unknown sink: elif len(words) == 3: (line 7) — ripr could not classify where the changed value ends up; propagation confidence is limited
+  - related test tests/test_core.py:6 test_join_items uses strong exact value oracle: assert join_items(*args) == expected
+
+Weakness
+  - A strong Python oracle reaches `join_items`, but static evidence does not place a related test input at the changed predicate boundary. The readable starred pytest rows do not distinguish the two sequence-length branches..
+
+Repair placement
+  suggested file: tests/test_core.py
+  suggested test: test_join_items
+  pytest node: tests/test_core.py::test_join_items
+  verify (Bash): (cd -P -- <cwd>/fixtures/python_starred_pytest_row_equal_return/input && python -m pytest tests/test_core.py::test_join_items) (high)
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/python_starred_pytest_row_equal_return/input --diff <cwd>/fixtures/python_starred_pytest_row_equal_return/diff.patch --mode fast probe:src_core.py:python_preview:97113509
+  ripr context --root <cwd>/fixtures/python_starred_pytest_row_equal_return/input --diff <cwd>/fixtures/python_starred_pytest_row_equal_return/diff.patch --mode fast --at probe:src_core.py:python_preview:97113509
+
+Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.
