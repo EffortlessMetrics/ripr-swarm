@@ -14,7 +14,7 @@
       "id": "probe:lib_calc.js:typescript_preview:d05993a4",
       "canonical_gap_id": "gap:typescript:typescript_preview:d05993a4",
       "classification": "weakly_exposed",
-      "severity": "warning",
+      "severity": "note",
       "confidence": 0.40,
       "confidence_basis": [
         {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (JavaScript)"},
