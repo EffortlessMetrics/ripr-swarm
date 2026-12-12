@@ -4073,6 +4073,48 @@ pub(crate) fn is_literal_container_expression(value: &Expression<'_>) -> bool {
     ) && literal_container_value(value)
 }
 
+/// A literal on the left alone is insufficient: the matcher argument
+/// itself can read captured state, as in `expect(1).toBe(log.length)`.
+pub(super) fn compares_fixed_literals(assertion: &TypeScriptAssertion, file: &Path) -> bool {
+    if assertion.oracle_kind != OracleKind::ExactValue
+        || !matches!(
+            assertion.matcher.as_str(),
+            "toBe" | "toEqual" | "toStrictEqual"
+        )
+        || assertion.has_dynamic_matcher_arg
+        || assertion.dynamic_expected_text.is_some()
+    {
+        return false;
+    }
+    let (Some(actual), Some(expected)) = (
+        assertion.observed_expression.as_deref(),
+        assertion.expected_value_or_variant.as_deref(),
+    ) else {
+        return false;
+    };
+    // Keep ordinary calls and local or member reads off the parser path.
+    let actual = actual.trim();
+    if !matches!(actual, "true" | "false" | "null")
+        && !actual.starts_with(['{', '[', '\'', '"', '+', '-', '.'])
+        && !actual.starts_with(|c: char| c.is_ascii_digit())
+    {
+        return false;
+    }
+    // Parse both operands under the same nesting budget and literal grammar.
+    let pair = format!("[{actual}, {expected}]");
+    parse_on_worker(file, &pair, |file, text, allocator| {
+        let Ok(Expression::ArrayExpression(array)) =
+            Parser::new(allocator, text, source_type_for(file)).parse_expression()
+        else {
+            return false;
+        };
+        array.span.end as usize == text.len()
+            && array.elements.len() == 2
+            && literal_container_array(&array)
+    })
+    .unwrap_or(false)
+}
+
 fn literal_container_array(array: &oxc_ast::ast::ArrayExpression<'_>) -> bool {
     array
         .elements
