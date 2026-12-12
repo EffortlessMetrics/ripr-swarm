@@ -38,8 +38,8 @@ fn check(
     ];
     if actual != stages
         || row.first_blocker() != blocker
-        || row.identity != &fact.identity
-        || row.basis != &fact.basis
+        || row.identity() != &fact.identity
+        || row.basis() != &fact.basis
     {
         return Err(format!("unexpected eligibility for {fact:?}: {row:?}"));
     }
@@ -221,7 +221,7 @@ fn one_tests_oracle_eligibility_cannot_flow_to_its_neighbor() -> Result<(), Stri
     ordinary.identity.test = "other_case".into();
     let first = disabled.oracle_eligibility();
     let second = ordinary.oracle_eligibility();
-    if first.identity == second.identity
+    if first.identity() == second.identity()
         || first.may_establish_discrimination()
         || !second.may_establish_discrimination()
         || !first.may_establish_relation()

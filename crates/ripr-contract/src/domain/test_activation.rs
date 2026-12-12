@@ -181,9 +181,9 @@ enum Contribution {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OracleEligibilityV1<'a> {
     /// Test identity to which the ceiling applies.
-    pub identity: &'a TestIdentity,
+    identity: &'a TestIdentity,
     /// The producer's semantic source and configuration identities.
-    pub basis: &'a BTreeSet<String>,
+    basis: &'a BTreeSet<String>,
     contribution: Contribution,
 }
 
@@ -206,7 +206,7 @@ impl TestActivationFactV1 {
     fn contribution(&self) -> Contribution {
         let identity = &self.identity;
         if [&identity.framework, &identity.owner, &identity.test]
-            .iter()
+            .into_iter()
             .any(|part| part.trim().is_empty())
         {
             return Contribution::None(EligibilityBlocker::IncompleteIdentity);
@@ -245,6 +245,16 @@ impl TestActivationFactV1 {
 }
 
 impl OracleEligibilityV1<'_> {
+    /// The original test owner and case to which this result applies.
+    pub fn identity(&self) -> &TestIdentity {
+        self.identity
+    }
+
+    /// The provenance of this decision, bound to the same case as the blocker.
+    pub fn basis(&self) -> &BTreeSet<String> {
+        self.basis
+    }
+
     /// May contribute a related-test pointer.
     pub fn may_establish_relation(&self) -> bool {
         !matches!(self.contribution, Contribution::None(_))
