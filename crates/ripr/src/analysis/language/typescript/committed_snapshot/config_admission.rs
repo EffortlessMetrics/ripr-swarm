@@ -525,6 +525,13 @@ pub(super) fn exported_config(text: &str, file_name: &str) -> RootScan {
             {
                 self.unread = true;
             }
+            // Direct eval runs its string with the caller's bindings and
+            // receiver, so it can write a preset this reader never sees.
+            if !self.preset_roots.is_empty()
+                && matches!(&call.callee, Expression::Identifier(id) if id.name == "eval")
+            {
+                self.unread = true;
+            }
             walk::walk_call_expression(self, call);
         }
     }

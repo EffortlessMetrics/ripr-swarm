@@ -305,6 +305,8 @@ existing rules and limits.
   initializers bind their own `this`. Computed class keys use the enclosing
   receiver. A preset write or a call receiving the CommonJS receiver
   follows the same rule as `exports` (#19018).
+  A direct `eval(...)` call in a Jest config withholds credit too: its
+  string runs with the config's receiver and bindings and is not read.
   A spread on the root config object
   (`...require("./jest.base")`, `...baseConfig`) and a root key built from a
   variable (`[name]: ...`) refuse too, since the unread base may carry a

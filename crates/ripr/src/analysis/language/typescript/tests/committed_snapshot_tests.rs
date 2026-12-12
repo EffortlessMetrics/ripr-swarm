@@ -2997,6 +2997,44 @@ fn commonjs_jest_presets_follow_the_wrapper_receiver() -> Result<(), String> {
             "class C { static [this.preset = 'custom-project']() {} }",
             Medium,
         ),
+        // Checked against Jest 29.7: the heritage clause, a destructuring
+        // default and a later assignment run with the wrapper receiver; a
+        // static field initializer runs with the class as receiver.
+        (
+            "jest.config.cjs",
+            "class C extends (this.preset = 'custom-project', Object) {}",
+            Medium,
+        ),
+        (
+            "jest.config.cjs",
+            "const {preset = (this.preset = 'custom-project')} = {};",
+            Medium,
+        ),
+        (
+            "jest.config.cjs",
+            "var c; c = this; c.preset = 'custom-project';",
+            Medium,
+        ),
+        (
+            "jest.config.cjs",
+            "eval(\"this.preset = 'custom-project'\");",
+            Medium,
+        ),
+        (
+            "jest.config.cjs",
+            "eval(\"exports.preset = 'custom-project'\");",
+            Medium,
+        ),
+        (
+            "jest.config.cjs",
+            "(0, eval)(\"this.preset = 'custom-project'\");",
+            Strong,
+        ),
+        (
+            "jest.config.cjs",
+            "class C { static x = (this.preset = 'custom-project'); }",
+            Strong,
+        ),
         (
             "jest.config.cjs",
             "const x = { f() { this.preset = 'custom-project'; } };",
