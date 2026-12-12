@@ -4370,7 +4370,7 @@ fn test_name_and_assertions_from_registration(
     // The registration callee resolves at the call site, so the runner is
     // decided before the callback's own declarations shadow anything.
     let bindings = bindings
-        .for_registration(callee_root_name(&call.callee))
+        .for_registration(callee_root_name(&call.callee), callback)
         .without_shadowed(|name| {
             parameters.iter().any(|parameter| parameter == name)
                 || body_declarations.iter().any(|declared| declared == name)

@@ -534,6 +534,7 @@ fn assertion_from_expression_any(
                     source,
                     r,
                     context.bindings.ava_runner && context.receiver_only_called,
+                    context.bindings.ava_like_receiver.as_deref() == Some(r),
                     context.returned_to_runner,
                 )
             })
@@ -1407,6 +1408,90 @@ fn callback_parameter_count(callback: &oxc_ast::ast::Argument<'_>) -> Option<usi
     }
 }
 
+/// AVA `ExecutionContext` methods that return an assertion result, a promise
+/// of one, or nothing: none hands back the context.
+const AVA_EXECUTION_CONTEXT_METHODS: [&str; 23] = [
+    "assert",
+    "deepEqual",
+    "fail",
+    "false",
+    "falsy",
+    "is",
+    "like",
+    "log",
+    "not",
+    "notDeepEqual",
+    "notRegex",
+    "notThrows",
+    "notThrowsAsync",
+    "pass",
+    "plan",
+    "regex",
+    "snapshot",
+    "teardown",
+    "throws",
+    "throwsAsync",
+    "timeout",
+    "true",
+    "truthy",
+];
+
+/// A strong `t.like` pin requires AVA's own execution context. The implicit
+/// `arguments[0]` of a regular callback also exposes it, and a parameter
+/// initializer can replace the method before the callback body starts.
+fn plain_ava_like_receiver(callback: &oxc_ast::ast::Argument<'_>) -> Option<String> {
+    use oxc_ast_visit::{Visit, walk};
+
+    struct ReceiverUses<'a> {
+        name: &'a str,
+        reads: usize,
+        method_calls: usize,
+        opaque: bool,
+    }
+    impl<'a> Visit<'a> for ReceiverUses<'_> {
+        fn visit_identifier_reference(&mut self, id: &oxc_ast::ast::IdentifierReference<'a>) {
+            self.reads += usize::from(id.name == self.name);
+            self.opaque |= matches!(id.name.as_str(), "arguments" | "eval");
+        }
+        fn visit_binding_identifier(&mut self, id: &oxc_ast::ast::BindingIdentifier<'a>) {
+            self.opaque |= id.name == self.name;
+        }
+        fn visit_with_statement(&mut self, _: &oxc_ast::ast::WithStatement<'a>) {
+            self.opaque = true;
+        }
+        fn visit_call_expression(&mut self, call: &oxc_ast::ast::CallExpression<'a>) {
+            if let Expression::StaticMemberExpression(member) = call.callee.get_inner_expression()
+                && matches!(member.object.get_inner_expression(), Expression::Identifier(id) if id.name == self.name)
+            {
+                self.method_calls += 1;
+                // `t.valueOf()` (inherited from `Object.prototype`) or any
+                // method this list does not know may return the context
+                // itself, whose `like` the test can then replace (#18626
+                // review). Only AVA's own assertions and test utilities keep
+                // `t` a plain receiver.
+                self.opaque |=
+                    !AVA_EXECUTION_CONTEXT_METHODS.contains(&member.property.name.as_str());
+            }
+            walk::walk_call_expression(self, call);
+        }
+    }
+    if callback_parameter_count(callback) != Some(1) {
+        return None;
+    }
+    let name = first_plain_parameter(callback)?;
+    let body = super::tests_extract::function_body_statements_from_argument(callback)?;
+    let mut uses = ReceiverUses {
+        name,
+        reads: 0,
+        method_calls: 0,
+        opaque: false,
+    };
+    for statement in body {
+        uses.visit_statement(statement);
+    }
+    (!uses.opaque && uses.reads == uses.method_calls).then(|| name.to_owned())
+}
+
 /// The callback's first parameter when it is a plain identifier.
 fn first_plain_parameter<'a>(callback: &'a oxc_ast::ast::Argument<'a>) -> Option<&'a str> {
     let params = match callback {
@@ -1745,6 +1830,7 @@ pub(crate) fn ava_assertion_from_expression(
     source: &SourceText<'_>,
     receiver: &str,
     ava_runner: bool,
+    ava_like_receiver: bool,
     returned_to_runner: bool,
 ) -> Option<TypeScriptAssertion> {
     let awaited = matches!(expr, Expression::AwaitExpression(_));
@@ -1790,9 +1876,16 @@ pub(crate) fn ava_assertion_from_expression(
     // `is` / `strictEqual` / `equal` compare by reference or loosely, so a
     // fresh array literal is never the value a call returns and stays a
     // dynamic argument there.
-    let expected_is_literal = expected_arg.is_some_and(|arg| {
-        is_literal_argument(arg) || (method == "deepEqual" && is_literal_array_argument(arg))
-    });
+    // `t.like` reads its selector as a literal expectation only for a test
+    // registered through AVA's own `test` whose `t` is used solely as
+    // `t.method(...)` (`ava_runner` carries both facts at the call site). A
+    // `t.like` from tap, or on a `t` that is rebound or passed on, may be a
+    // loose `match` or another assertion, so it keeps no pin (#17692).
+    let like_unverified = method == "like" && !(ava_runner && ava_like_receiver);
+    let expected_is_literal = !like_unverified
+        && expected_arg.is_some_and(|arg| {
+            is_literal_argument(arg) || (method == "deepEqual" && is_literal_array_argument(arg))
+        });
     let expected_value_or_variant = if expected_is_literal {
         expected_arg.and_then(|arg| source_text_for_argument(arg, source))
     } else {
@@ -1983,6 +2076,8 @@ pub(crate) struct TypeScriptAssertionBindings {
     /// Whether the test being read was registered through one of
     /// `ava_tests`; set only by `for_registration`.
     ava_runner: bool,
+    /// AVA callback parameter whose value only occurs as a method receiver.
+    ava_like_receiver: Option<String>,
     /// Custom matchers the file registers with `expect.extend` that pass
     /// only on strict equality (RIPR-SPEC-0262).
     strict_matchers: Vec<String>,
@@ -2252,6 +2347,7 @@ impl TypeScriptAssertionBindings {
                 .cloned()
                 .collect(),
             ava_runner: self.ava_runner,
+            ava_like_receiver: self.ava_like_receiver.clone(),
             strict_matchers: self.strict_matchers.clone(),
             registers_matchers: self.registers_matchers,
             fast_check_namespace: self
@@ -2298,12 +2394,19 @@ impl TypeScriptAssertionBindings {
         callee_root.is_some_and(|root| self.ava_tests.iter().any(|local| local == root))
     }
 
-    pub(crate) fn for_registration(&self, callee_root: Option<&str>) -> Self {
+    pub(crate) fn for_registration(
+        &self,
+        callee_root: Option<&str>,
+        callback: &oxc_ast::ast::Argument<'_>,
+    ) -> Self {
         let mut bindings = self.clone();
         bindings.node_test_runner =
             callee_root.is_some_and(|root| self.node_test_locals.iter().any(|local| local == root));
         bindings.ava_runner =
             callee_root.is_some_and(|root| self.ava_tests.iter().any(|local| local == root));
+        if bindings.ava_runner {
+            bindings.ava_like_receiver = plain_ava_like_receiver(callback);
+        }
         bindings
     }
 

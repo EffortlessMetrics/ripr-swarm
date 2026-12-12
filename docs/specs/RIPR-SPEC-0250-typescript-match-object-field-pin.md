@@ -22,6 +22,7 @@ Linked issues:
 
 - #6654 (TypeScript corpus cases scored false after RIPR-SPEC-0243)
 - #17553 (AVA `t.like` read as a relational check)
+- #17692 (AVA `t.like` credit requires the AVA runner and a plain receiver)
 
 Linked PRs:
 
@@ -135,6 +136,16 @@ every rule 1 condition above (`actual` takes the place of the `expect(...)`
 subject). A `t.like` in a file that does not import `ava` keeps the weak
 reading: node-tap's `t.like` is an alias of `t.match`, which matches a string
 field by substring, so it does not compare a listed field exactly.
+
+Amended 2026-12-09 (#17692): the AVA `t.like` pin also needs the test to be
+registered through AVA's own `test` import and `t` to be used only as
+`t.method(...)`, the same two facts the AVA `t.throws` payload credit reads. A
+type-only `import type { ExecutionContext } from "ava"` beside a `tap.test`
+registration, or an AVA test that rebinds or passes `t` on, keeps the weak
+reading when the registration is discovered. A callback with extra parameters,
+a reference to `arguments` or `eval`, or a shadowed or escaped receiver also
+keeps the weak reading. A regular callback can replace the matcher through
+`arguments[0]`.
 
 **Listed field outside rule 1** (#17553). On a `field_construction` change,
 a related pin (`toMatchObject`, or `t.like` in an AVA file) whose object lists
