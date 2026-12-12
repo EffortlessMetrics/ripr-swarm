@@ -5174,9 +5174,12 @@ pub(crate) fn class_method_owner_call_relation(
     if class_names.is_empty() {
         return false;
     }
+    // In `obj. /* comment */ Alias.method()`, Alias is a property, not the
+    // imported class. Mask the comment before checking the receiver boundary.
+    let masked = classifier::ts_mask_literals_and_comments(&test.body_text);
     class_names
         .iter()
-        .any(|class_name| contains_member_call_name(&test.body_text, class_name, &owner.name))
+        .any(|class_name| contains_member_call_name(&masked, class_name, &owner.name))
 }
 
 /// `true` when a binding outside the test body but inside the file-level
@@ -5211,30 +5214,31 @@ pub(crate) fn class_names_for_class_method_owner(
     // whole-module `require` binds, under any local name; a named binding
     // reads a static property of it, not the class (#16252).
     let commonjs_whole_class = owner.class_default_export && owner.commonjs_default_export;
+    // For `export default class C`, C is a local declaration name. A
+    // separate named export C can even refer to another class (#18991).
+    let exported = if owner.class_default_export {
+        "default"
+    } else {
+        class_name
+    };
     for import in &test.imports_in_file {
         if import.namespace != commonjs_whole_class
+            || import.imported.as_deref() != Some(exported)
             || !import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root)
         {
             continue;
         }
-        if commonjs_whole_class {
-            if import.imported.as_deref() == Some("default")
-                && !test.written_locals_in_file.contains(&import.local)
-                && !test.imports_in_file.iter().any(|other| {
+        if owner.class_default_export
+            && (test.written_locals_in_file.contains(&import.local)
+                || test.imports_in_file.iter().any(|other| {
                     other.local == import.local
                         && (other.imported != import.imported
                             || other.namespace != import.namespace)
-                })
-                && !local_identifier_declared_in_test_body(&test.body_text, &import.local)
-                && !body_declares_class_named(&test.body_text, &import.local)
-                && !enclosing_scope_shadows(test, &import.local)
-            {
-                push_unique_string(&mut names, import.local.clone());
-            }
+                }))
+        {
             continue;
         }
-        if import.imported.as_deref() == Some(class_name)
-            && !local_identifier_declared_in_test_body(&test.body_text, &import.local)
+        if !local_identifier_declared_in_test_body(&test.body_text, &import.local)
             && !body_declares_class_named(&test.body_text, &import.local)
             && !enclosing_scope_shadows(test, &import.local)
         {
@@ -8081,6 +8085,7 @@ pub(crate) fn contains_member_call_name(
     .any(|needle| {
         body_text.match_indices(needle.as_str()).any(|(idx, _)| {
             has_member_call_boundary(body_text, idx)
+                && !body_text[..idx].trim_end().ends_with('.')
                 && !line_prefix_looks_like_comment_or_string(body_text, idx)
                 && !inside_block_comment(body_text, idx)
         })
