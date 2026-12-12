@@ -530,7 +530,8 @@ const FILTER_CONFIG_PATTERN: &str = r"^(filter\..*\.(clean|smudge|process|requir
 /// repository's own configuration) on this machine, `ext::` runs any command,
 /// and `git://` runs `core.gitProxy`. Set as `GIT_ALLOW_PROTOCOL`, which
 /// overrides every `protocol.*.allow` key a repository configuration sets. A
-/// `GIT_ALLOW_PROTOCOL` the user exported is kept.
+/// `GIT_ALLOW_PROTOCOL` the user exported is kept on calls that may fetch;
+/// a call that never fetches gets an empty list instead.
 const LAZY_FETCH_PROTOCOLS: &str = "https:http:ssh";
 
 // Filter listings started on this test thread, so tests can show when a
@@ -841,9 +842,14 @@ fn git_command_with_filter_pins(
     }
     // A call that starts no configuration listing cannot reset those keys,
     // and it never needs a missing blob: it reads refs, trees, the index or
-    // configuration only.
+    // configuration only. A Git that predates `GIT_NO_LAZY_FETCH` ignores it,
+    // so the call also gets an empty transport allow-list, as
+    // `local_merge_base` does: with the repository's `core.sshCommand` not
+    // reset here, `ssh` must not stay open. This replaces a list the user
+    // exported, which governs fetches only, and this call never fetches.
     if runs_no_filter_driver(args) {
         command.env("GIT_NO_LAZY_FETCH", "1");
+        command.env("GIT_ALLOW_PROTOCOL", "");
     }
     // #14242: an inherited `GIT_CONFIG` redirects only `git config`, so the
     // filter listing would read that file while every other git call still
@@ -1316,6 +1322,11 @@ pub(crate) fn run_git_output_with_deadline_and_limit(
     )
 }
 
+/// Transports fixture setup may use: the local repositories a test builds
+/// and clones. Never used by an analysis call (#17489).
+#[cfg(test)]
+const FIXTURE_GIT_PROTOCOLS: &str = "file";
+
 /// Configuration every isolated fixture invocation carries so a returned
 /// `git` leaves nothing running in the fixture. Since Git 2.47 a `commit`
 /// detaches `git maintenance run --auto`, which holds
@@ -1360,6 +1371,11 @@ pub(crate) fn run_git_output_with_deadline_and_limit_isolated(
         "GIT_CONFIG_COUNT",
         FIXTURE_GIT_NO_BACKGROUND_CONFIG.len().to_string(),
     );
+    // Fixture setup clones the test's own local repositories (`git clone
+    // <path>`, `file://`), the `file` transport analysis calls refuse
+    // (LAZY_FETCH_PROTOCOLS, #17489). Only this trusted setup path allows
+    // it; every analysis call keeps the narrower list.
+    command.env("GIT_ALLOW_PROTOCOL", FIXTURE_GIT_PROTOCOLS);
     collect_output_with_deadline_and_limit(command, timeout, max_output_bytes, &describe)
 }
 

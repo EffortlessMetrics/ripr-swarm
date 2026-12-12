@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- When a change edits one field of a one-line TypeScript or JavaScript object literal, the suggested missing check and the changed-value note now name that field (for example `text == \`Hi ${name}\``) instead of the first field on the line, which the change left alone. A changed nested object value is now quoted whole (`retries == { n: 5, other: 1 }`), where it was cut at the first comma (#17566).

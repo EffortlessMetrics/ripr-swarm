@@ -1,0 +1,10 @@
+# Registers the BOM-prefixed Python source reading fix (#18305) under RIPR-SPEC-0028.
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/tests/python_bom_source.rs::bom_on_line_one_table_keeps_the_unread_default_weak",
+  "crates/ripr/tests/python_bom_source.rs::bom_on_a_changed_line_one_constant_keeps_its_finding",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/bounded_read.rs",
+]
