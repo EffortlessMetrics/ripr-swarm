@@ -188,9 +188,22 @@ the parser cannot see a rebinding there.
 Cells of one row stay together: a call with two table-bound arguments is one
 input row per table row, so `[(100, 99, ..), (99, 100, ..)]` never feeds
 `amount == threshold`. A literal or `let`-bound argument holds for every row
-and joins each one. An rstest `#[case]` column still contributes only its
-first value to the call's input row: it drops the cases it cannot read, so its
-slots do not line up with another column's.
+and joins each one. Columns of one rstest `#[case(..)]` row stay correlated:
+a call reads each readable case row once, and a case row with an unreadable
+cell is dropped whole rather than zipped with another row's cells (#7127). A
+case row and a constant-row table inside the test are independent dimensions,
+because each case runs every table row, so the call contributes their product.
+That product is bounded at 4096 rows for each argument row of a call
+(`CASE_TABLE_ROW_BUDGET`, #18002). Past the budget the call contributes no
+input rows, never a truncated or invented subset. Because the dropped rows may
+hold the boundary input, the remaining calls' rows cannot name a missing
+boundary test: when any related call to the owner (or to its helper chain's
+entry) passes the budget, the boundary is unresolved, reads
+`infection_unknown`, and its infection reason names the exhausted budget.
+Rows that were read still count: when another call's read row sits on the
+boundary, that observed equality credits the boundary first. A non-predicate
+finding reached only through a helper chain whose entry call passes the
+budget reads infection unknown for the same reason.
 
 An assertion RIPR-SPEC-0197 rule 7 borrows from a test-local check helper
 (#6482, including a top-level helper in a crate-root `tests/<name>.rs`

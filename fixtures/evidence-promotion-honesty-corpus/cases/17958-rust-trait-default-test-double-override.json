@@ -1,0 +1,24 @@
+{
+  "id": "rust_trait_default_test_double_override",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/rust_trait_default_test_double_override",
+  "vector": "a_test_double_that_overrides_a_trait_default_cannot_credit_the_changed_default",
+  "probe_family": "predicate",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "reachable_unrevealed"
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "must_not_report_clean"
+    }
+  ]
+}

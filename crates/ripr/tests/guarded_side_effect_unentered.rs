@@ -817,3 +817,46 @@ assert_eq!(bag.0, Vec::<u32>::new());\n}\n";
     }
     Ok(())
 }
+
+/// #18328: a neighbour test in the owner's own test module that never names
+/// the owner cannot run the push, so it must not switch the unentered-guard
+/// reading off (it was listed as a related test and kept `exposed`). A
+/// neighbour that enters the guard through the owner keeps credit.
+#[test]
+fn a_neighbour_test_that_never_names_the_owner_keeps_the_guard_named() -> Result<(), String> {
+    let with_tests = |push: &str, neighbour: &str| {
+        format!(
+            "{}\n#[cfg(test)]\nmod tests {{\n    use super::*;\n\n    #[test]\n    fn adds_nothing() {{\n        \
+let mut v = Vec::new();\n        add(&mut v, 4);\n        assert_eq!(v, Vec::<u32>::new());\n    }}\n{neighbour}}}\n",
+            source("x > 10", push)
+        )
+    };
+    let findings = |neighbour: &str| {
+        custom_findings(
+            &with_tests("v.push(x);", neighbour),
+            &with_tests("v.push(x * 1);", neighbour),
+            3,
+            "",
+        )
+    };
+    let unrelated =
+        "\n    #[test]\n    fn zz_unrelated() {\n        assert_eq!(1 + 1, 2);\n    }\n";
+    let found = findings(unrelated)?;
+    for finding in &found {
+        assert!(
+            names_unentered_guard(finding) && finding.class != ExposureClass::Exposed,
+            "an unrelated neighbour must not lift the guard reading: {:?} {:?}",
+            finding.class,
+            finding.ripr.infect
+        );
+    }
+    let entering = "\n    #[test]\n    fn enters() {\n        let mut v = Vec::new();\n        add(&mut v, 40);\n        assert_eq!(v, vec![40]);\n    }\n";
+    for finding in findings(entering)? {
+        assert!(
+            !names_unentered_guard(&finding),
+            "a test entering the guard names no unentered guard: {:?}",
+            finding.ripr.infect
+        );
+    }
+    Ok(())
+}
