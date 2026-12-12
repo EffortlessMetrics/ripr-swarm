@@ -493,10 +493,12 @@ the bounded witness below, neither a gap nor credit is established.
 **Bounded retry-count witness (#9874).** A single-line replacement may read
 `exposed` when the changed line is the new header in the current source file, which consists
 of one exact async retry function: a zero-based, increment-by-one `<` loop calls its callback once in a `try`,
-records the caught rejection, and throws it after the loop. Both bounds must
-be the literal test input parameter, optionally plus or minus a bounded
-nonnegative integer; the resulting counts must be positive, differ, and stay
-within the evaluator's bound. A direct, unconditional `node:test` test must
+records the caught rejection, and throws it after the loop. Bounds can contain
+the attempts parameter, unsigned decimal integers, grouping, addition,
+subtraction and multiplication. For example, `3 - attempts` gives one call
+when the test passes two attempts. Each expression path is limited to 16
+nodes. All intermediate magnitudes must be at most 10,000. The old and new
+counts must both be positive and differ. A direct, unconditional `node:test` test must
 pass a fresh `mock.fn` whose async callback always throws a literal error,
 await the matching `assert.rejects`, and compare that same mock's call count
 to the old count using an unsigned decimal integer literal. The witness
