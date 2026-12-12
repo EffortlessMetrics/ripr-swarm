@@ -19,6 +19,7 @@
 # That byte is patch syntax, not source trailing whitespace.
 fixtures/*/diff.patch whitespace=-blank-at-eol
 # Unified diff context markers precede Go indentation tabs.
+fixtures/go_result_slots/diff.patch whitespace=-blank-at-eol,-space-before-tab
 fixtures/go_threshold_clamp/diff.patch whitespace=-blank-at-eol,-space-before-tab
 fixtures/go_threshold_discount/diff.patch whitespace=-blank-at-eol,-space-before-tab
 

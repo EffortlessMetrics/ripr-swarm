@@ -439,3 +439,54 @@ fn subtest_registration() -> Result {
     );
     Ok(())
 }
+
+#[test]
+fn result_slots() -> Result {
+    let Subject {
+        source,
+        tests,
+        answers,
+    } = load("go_result_slots", "nil", "ErrLimit")?;
+    assert_eq!(answers["owner"], "Resolve");
+    let slots = answers["slots"].as_array().ok_or("missing slots")?;
+    assert_eq!(slots.len(), 2);
+    for (row, (ty, role)) in slots
+        .iter()
+        .zip([("value *int", "return_value"), ("err error", "error_path")])
+    {
+        assert_eq!(at(&source, &row["declaration"])?, ty);
+        assert_eq!(row["role"], role);
+    }
+    let cases = [
+        ("case 0:", "nil", "nil", "TestEmpty", "Resolve(0)"),
+        ("case 1:", "nil", "ErrLimit", "TestLimit", "Resolve(1)"),
+        ("default:", "&code", "nil", "TestOther", "Resolve(2)"),
+    ];
+    let arms = answers["arms"].as_array().ok_or("missing switch arms")?;
+    assert_eq!(arms.len(), cases.len());
+    for (arm, (clause, left, right, test, call)) in arms.iter().zip(cases) {
+        assert_eq!(at(&source, &arm["clause"])?, clause);
+        let [_, end] = bounds(&arm["clause"])?;
+        let first = end + "\n\t\treturn ".len();
+        let second = first + left.len() + ", ".len();
+        let values = arm["values"]
+            .as_array()
+            .ok_or("missing returned expressions")?;
+        assert_eq!(values.len(), 2);
+        for (value, offset, text) in [(&values[0], first, left), (&values[1], second, right)] {
+            assert_eq!(bounds(value)?[0], offset);
+            assert_eq!(at(&source, value)?, text);
+        }
+        assert_eq!(arm["test"], test);
+        assert_eq!(at(&tests, &arm["call"])?, call);
+        assert_eq!(arm["distinguishes"], clause == "case 1:");
+    }
+    assert_eq!(arms[1]["values"][1], answers["head_probe"]);
+    let [start, _] = bounds(&answers["head_probe"])?;
+    assert_eq!(
+        bounds(&answers["base_probe"])?,
+        [start, start + "nil".len()]
+    );
+    assert!(tests.contains("!errors.Is(err, ErrLimit)"));
+    Ok(())
+}
