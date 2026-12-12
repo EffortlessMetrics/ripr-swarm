@@ -374,6 +374,30 @@ fn rust_paths_keep_ready_missing_and_malformed_results() -> Result<(), String> {
     Ok(())
 }
 
+/// #17996 (#6689 item 7): the parse-failure diagnostic reads the path the seam
+/// lookup scoped to. A raw `--at` spelling with a backslash separator names
+/// `src/broken.rs` after scoping but no file under the root as written.
+#[test]
+fn parse_failure_diagnostic_reads_the_scoped_path() -> Result<(), String> {
+    let scratch = Scratch::create(
+        "scoped_parse_diagnostic",
+        "pub fn value(n: u32) -> bool {\n    n > 3\n}\n",
+    )?;
+    let root = &scratch.0;
+    std::fs::write(root.join("src/broken.rs"), "pub fn broken(\n")
+        .map_err(|error| error.to_string())?;
+    for at in ["src/broken.rs:1", "src\\broken.rs:1", "./src/broken.rs:1"] {
+        let output = stub(root, at, None, false)?;
+        assert_eq!(output.status.code(), Some(3), "{at}: {output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("did not parse cleanly as current-edition Rust"),
+            "{at}: the diagnostic must read the scoped file: {stderr}"
+        );
+    }
+    Ok(())
+}
+
 /// Same gripped-predicate fixture as the use-case test in `app/test_stub.rs`.
 /// Line 2 is the comparison; line 3 is the closing brace.
 const GRIPPED_PREDICATE: &str = "pub fn clamp_to(x: i32) -> i32 {\n    if x >= 100 { 100 } else { x }\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn at_boundary_clamps() {\n        assert_eq!(clamp_to(100), 100);\n        assert_eq!(clamp_to(99), 99);\n        assert_eq!(clamp_to(500), 100);\n    }\n}\n";
