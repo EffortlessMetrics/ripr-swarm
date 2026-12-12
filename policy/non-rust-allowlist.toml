@@ -1627,4 +1627,4 @@ owner = "release-engineering"
 surface = "fixtures"
 classification = "fixture"
 reason = "Captured GitHub milestone, issue and open pull request rows replay the bounded read-only observer offline (#4781)."
-covered_by = ["cargo test -p xtask milestone_parity", "cargo xtask check-file-policy"]
+covered_by = ["cargo test -p xtask --bin xtask --locked --offline milestone_parity", "cargo xtask check-file-policy"]
