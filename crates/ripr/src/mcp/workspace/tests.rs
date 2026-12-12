@@ -4662,31 +4662,49 @@ fn worktree_custody_fails_closed_on_missing_findings_or_unobserved_head() -> Res
     use crate::domain::LanguageId::Rust;
     // Agreeing digests and an observed matching head establish a commitment.
     let (out, findings, inventory) = refusal_inputs(Rust, Some("head-a"), b"a", b"a")?;
-    let commitment = worktree_custody(&out, &findings, &inventory)?;
+    let commitment = worktree_custody(&out, &findings, &inventory).map_err(|miss| miss.reason)?;
     assert!(!commitment.is_empty());
     // No findings: nothing was bound, so no commitment is claimed.
     let (mut none, findings, inventory) = refusal_inputs(Rust, Some("head-a"), b"a", b"a")?;
     none.findings.clear();
-    let Err(reason) = worktree_custody(&none, &findings, &inventory) else {
+    let Err(miss) = worktree_custody(&none, &findings, &inventory) else {
         return Err("an empty refresh must not claim custody".to_string());
     };
-    assert!(reason.contains("no findings"), "{reason}");
-    // Unlike the committed path, an unobserved producer head is a refusal.
+    assert!(miss.reason.contains("no findings"), "{}", miss.reason);
+    assert!(
+        !miss.source_moved,
+        "an empty refresh is not a move (#17764)"
+    );
+    // Unlike the committed path, an unobserved producer head is a refusal,
+    // but a missing fact, not a move.
     let (out, findings, inventory) = refusal_inputs(Rust, None, b"a", b"a")?;
-    let Err(reason) = worktree_custody(&out, &findings, &inventory) else {
+    let Err(miss) = worktree_custody(&out, &findings, &inventory) else {
         return Err("an unobserved head must not establish custody".to_string());
     };
-    assert!(reason.contains("or was not observed"), "{reason}");
+    assert!(
+        miss.reason.contains("or was not observed"),
+        "{}",
+        miss.reason
+    );
+    assert!(
+        !miss.source_moved,
+        "an unobserved head is not a move (#17764)"
+    );
     // A moved head refuses even though the source digests agree.
     let (out, findings, inventory) = refusal_inputs(Rust, Some("head-b"), b"a", b"a")?;
-    if worktree_custody(&out, &findings, &inventory).is_ok() {
+    let Err(miss) = worktree_custody(&out, &findings, &inventory) else {
         return Err("a moved head must not establish custody".to_string());
-    }
+    };
+    assert!(
+        miss.source_moved,
+        "an observed head that differs moved (#17764)"
+    );
     // Moved source bytes refuse and name the owner's path.
     let (out, findings, inventory) = refusal_inputs(Rust, Some("head-a"), b"a", b"b")?;
-    let Err(reason) = worktree_custody(&out, &findings, &inventory) else {
+    let Err(miss) = worktree_custody(&out, &findings, &inventory) else {
         return Err("moved source must not establish custody".to_string());
     };
-    assert!(reason.contains("src/lib.rs"), "{reason}");
+    assert!(miss.reason.contains("src/lib.rs"), "{}", miss.reason);
+    assert!(miss.source_moved, "moved source bytes are a move (#17764)");
     Ok(())
 }

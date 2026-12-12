@@ -1323,6 +1323,7 @@ fn prepare_custody(
     item: &GapItem,
 ) -> Result<Vec<String>, AttemptFailure> {
     let mut custody_notes: Vec<String> = Vec::new();
+    super::repair_card::refuse_source_moved_during_refresh(snapshot, item, "repair preparation")?;
     if let Some(producers) = &snapshot.card_producers {
         let Some(root) = root else {
             return Err(AttemptFailure::new(
