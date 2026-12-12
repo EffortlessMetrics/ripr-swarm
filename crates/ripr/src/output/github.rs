@@ -361,7 +361,7 @@ pub(crate) fn render_with_config_anchored(
                 "::warning title=ripr nothing analyzed::{message}\n"
             ));
         } else if output.findings.is_empty() && state_warnings.is_empty() {
-            out.push_str("::notice title=ripr::No static exposure findings found\n");
+            out.push_str(&no_findings_notice(output));
         }
     }
     for warning in &state_warnings {
@@ -418,25 +418,47 @@ fn complete_outcome_limitation_notice(
 /// findings, shared by the `github` warning and the `missed-txt` comment
 /// (#17736) so the two formats cannot disagree on when an empty result is
 /// clean. `None` when the run examined source or produced findings.
-pub(crate) fn nothing_analyzed_message(output: &CheckOutput) -> Option<&'static str> {
+pub(crate) fn nothing_analyzed_message(
+    output: &CheckOutput,
+) -> Option<std::borrow::Cow<'static, str>> {
+    use std::borrow::Cow;
     if !output.findings.is_empty() {
         return None;
     }
     let no_scope = output.analysis_outcome.as_ref().is_some_and(|outcome| {
         outcome.kind == crate::analysis_outcome::AnalysisOutcomeKind::NoScope
     });
+    let deleted = crate::analysis::deleted_files_scope_fact(output.analysis_outcome.as_ref());
     if no_scope {
+        // #18054: a deletion-only diff is a valid diff with a real change;
+        // "check the diff format" would send the reader to the wrong cause.
+        if let Some(deleted) = deleted {
+            return Some(Cow::Owned(format!(
+                "Nothing was in scope: {deleted} (deleted behavior has no new-side code to analyze), so zero findings is not a clean result. Review the removed behavior and the tests that covered it."
+            )));
+        }
         // Nothing was in scope (empty or unparseable --diff); "No static
         // exposure findings" would read as an all-clear.
-        return Some(
+        return Some(Cow::Borrowed(
             "Nothing was in scope, so zero findings is not a clean result. Check that the diff is a valid unified diff or pass --base REV.",
-        );
+        ));
     }
     // No analyzable source (for example a docs-only diff) examined no
     // behavior, the human "Nothing to check" state.
-    crate::output::human::no_source_examined(output).then_some(
+    crate::output::human::no_source_examined(output).then_some(Cow::Borrowed(
         "No changed source was analyzed (no analyzable source in scope). This is NOT a clean result; no behavior was examined.",
-    )
+    ))
+}
+
+/// The all-clear notice for a complete run with no findings. #18054: when the
+/// diff also deleted files, the all-clear covers only the remaining files.
+fn no_findings_notice(output: &CheckOutput) -> String {
+    match crate::analysis::deleted_files_scope_fact(output.analysis_outcome.as_ref()) {
+        Some(deleted) => format!(
+            "::notice title=ripr::No static exposure findings found in the remaining changed files; {deleted}, so their removed behavior was not checked\n"
+        ),
+        None => "::notice title=ripr::No static exposure findings found\n".to_string(),
+    }
 }
 
 /// Raw limitation disclosure for a complete outcome, shared with `missed-txt`.

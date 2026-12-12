@@ -367,6 +367,11 @@ fn no_behavior_base_hint(output: &CheckOutput) -> String {
     if output.analyzed_revisions.is_none() || no_source_examined(output) {
         return String::new();
     }
+    // #18054: the range deleted files, so it does carry a change; a hint to
+    // move the base earlier would point at the wrong cause.
+    if crate::analysis::deleted_files_scope_fact(output.analysis_outcome.as_ref()).is_some() {
+        return String::new();
+    }
     let applies = output.analysis_outcome.as_ref().is_some_and(|outcome| {
         outcome.kind == NoBehavioralCandidates && outcome.counts.changed_file_count > 0
     });
@@ -412,6 +417,15 @@ fn no_findings_line(output: &CheckOutput) -> std::borrow::Cow<'static, str> {
         _ if no_source_examined(output) => Cow::Borrowed(
             "Nothing to check: no changed source file in a language ripr analyzes was available, so ripr examined no behavior.\n",
         ),
+        // #18054: a deletion beside other changes is still a change; the
+        // all-clear covers only the files that remain, so name the deletion.
+        _ if let Some(deleted) =
+            crate::analysis::deleted_files_scope_fact(output.analysis_outcome.as_ref()) =>
+        {
+            Cow::Owned(format!(
+                "No findings: ripr checked no changed behavior in the remaining changed files; {deleted}, so their removed behavior was not checked.\n"
+            ))
+        }
         _ => Cow::Borrowed("No findings: ripr checked no changed behavior.\n"),
     }
 }

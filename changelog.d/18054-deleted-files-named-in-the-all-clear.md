@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- `check` no longer gives an unqualified all-clear when the diff deleted a source file beside other changes: the human `No findings` line and the `github` notice now say they cover only the remaining changed files and name the deleted files, and the "choose an earlier base" hint is dropped. A deletion-only diff's `github` warning now names the deletion instead of asking the reader to check that the diff is a valid unified diff (#18054).
