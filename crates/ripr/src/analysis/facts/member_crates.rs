@@ -628,12 +628,16 @@ impl MemberCrates {
 
     /// Whether `crate_root` is a crate no other crate can depend on, so a
     /// macro it defines or exports stays in it: a binary root
-    /// ([`Self::is_binary_target_root`]), or an integration test, bench or
+    /// ([`Self::is_binary_target_root`]), an integration test, bench or
     /// example root that automatic discovery alone makes a root
-    /// ([`Self::auto_discovers_target_root`]). A test harness is a binary
-    /// too; nothing can name it as a dependency.
+    /// ([`Self::auto_discovers_target_root`]), or one its manifest declares
+    /// by `[[test]]`, `[[bench]]` or `[[example]]` `path` (ripgrep's
+    /// `autotests = false` plus `[[test]] path = "tests/tests.rs"`, #5940).
+    /// A test harness is a binary too, and Cargo has no dependency edge to
+    /// an example, so nothing can name any of them as a dependency.
     pub(crate) fn is_non_importable_target_root(&self, crate_root: &Path) -> bool {
         self.is_binary_target_root(crate_root)
+            || self.is_explicit_target_root(crate_root, &["test", "bench", "example"], false)
             || (self.auto_discovers_target_root(crate_root)
                 && !self.may_be_selected_library_root(crate_root))
     }
@@ -658,6 +662,21 @@ impl MemberCrates {
     /// selected source epoch, and refuse unknown or overlapping library
     /// declarations instead of inferring a crate kind from a directory name.
     pub(crate) fn is_binary_target_root(&self, crate_root: &Path) -> bool {
+        self.is_explicit_target_root(crate_root, &["bin"], true)
+    }
+
+    /// Whether the nearest package manifest in the selected source epoch
+    /// names `crate_root` as the `path` of a target in one of the `kinds`
+    /// arrays (`bin`, `test`, `bench`, `example`), or, with
+    /// `automatic_bins`, Cargo discovers it as a binary. A virtual or
+    /// unreadable manifest, a `..` or absolute path, and a file some
+    /// package may select as its `[lib]` answer no.
+    fn is_explicit_target_root(
+        &self,
+        crate_root: &Path,
+        kinds: &[&str],
+        automatic_bins: bool,
+    ) -> bool {
         let Some(read_root) = &self.root else {
             return false;
         };
@@ -694,17 +713,23 @@ impl MemberCrates {
             }
             (joined != directory).then_some(joined)
         };
-        let explicit = manifest
-            .get("bin")
-            .and_then(toml::Value::as_array)
-            .is_some_and(|bins| {
-                bins.iter().any(|bin| {
-                    bin.get("path")
-                        .and_then(toml::Value::as_str)
-                        .and_then(relative_path)
-                        .is_some_and(|path| path == file)
+        let explicit = kinds.iter().any(|kind| {
+            manifest
+                .get(*kind)
+                .and_then(toml::Value::as_array)
+                .is_some_and(|targets| {
+                    targets.iter().any(|target| {
+                        target
+                            .get("path")
+                            .and_then(toml::Value::as_str)
+                            .and_then(relative_path)
+                            .is_some_and(|path| path == file)
+                    })
                 })
-            });
+        });
+        if !automatic_bins {
+            return explicit;
+        }
         let autodiscovered_bin = |path: &Path| {
             path.extension().is_some_and(|extension| extension == "rs")
                 && (path.parent() == Some(directory.join("src/bin").as_path())

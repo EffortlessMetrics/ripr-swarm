@@ -479,6 +479,97 @@ fn test_target_macro_boundaries_refuse_sibling_library_targets() -> Result<(), S
 }
 
 #[test]
+fn declared_test_bench_and_example_paths_are_macro_boundaries() -> Result<(), String> {
+    // #5940: ripgrep sets `autotests = false` and declares its integration
+    // test crate by `[[test]] path`. Nothing can depend on a test, bench or
+    // example target however it is declared, so its macro sites stay in it.
+    const PACKAGE: &str = "[package]\nname='demo'\nversion='0.0.0'\nautotests=false\nautobenches=false\nautoexamples=false\n";
+    for (manifest, file, expected) in [
+        (
+            format!("{PACKAGE}[[test]]\nname='integration'\npath='tests/tests.rs'\n"),
+            "tests/tests.rs",
+            true,
+        ),
+        (
+            format!("{PACKAGE}[[test]]\nname='integration'\npath='./tests/tests.rs'\n"),
+            "tests/tests.rs",
+            true,
+        ),
+        (
+            format!("{PACKAGE}[[bench]]\nname='speed'\npath='perf/speed.rs'\n"),
+            "perf/speed.rs",
+            true,
+        ),
+        (
+            format!("{PACKAGE}[[example]]\nname='tour'\npath='demo/tour.rs'\n"),
+            "demo/tour.rs",
+            true,
+        ),
+        // Controls: an undeclared file, a path that leaves the package, a
+        // file the package also names as its library, and a virtual manifest.
+        (
+            format!("{PACKAGE}[[test]]\nname='integration'\npath='tests/tests.rs'\n"),
+            "tests/other.rs",
+            false,
+        ),
+        (
+            format!("{PACKAGE}[[test]]\nname='integration'\npath='../tests.rs'\n"),
+            "../tests.rs",
+            false,
+        ),
+        (
+            format!(
+                "{PACKAGE}[lib]\npath='tests/tests.rs'\n[[test]]\nname='integration'\npath='tests/tests.rs'\n"
+            ),
+            "tests/tests.rs",
+            false,
+        ),
+        (
+            "[workspace]\n[[test]]\nname='integration'\npath='tests/tests.rs'\n".to_string(),
+            "tests/tests.rs",
+            false,
+        ),
+    ] {
+        let root = temp_workspace("declared-test-root", &[("Cargo.toml", &manifest)])?;
+        let members = MemberCrates::new(&root);
+        let observed = members.is_non_importable_target_root(Path::new(file));
+        // The binary predicate keeps its meaning: a test is not a `[[bin]]`.
+        let binary = members.is_binary_target_root(Path::new(file));
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(observed, expected, "{file}: {manifest}");
+        assert!(!binary, "{file}: {manifest}");
+    }
+    // A sibling package that mounts the declared test as its library can
+    // export its macros, so the test root is not confined.
+    for (bridged, expected) in [(false, true), (true, false)] {
+        let bridge = if bridged {
+            "[package]\nname='bridge'\nversion='0.0.0'\n[lib]\npath='../demo/tests/tests.rs'\n"
+        } else {
+            "[package]\nname='bridge'\nversion='0.0.0'\n"
+        };
+        let root = temp_workspace(
+            "declared-test-bridge",
+            &[
+                ("Cargo.toml", "[workspace]\nmembers=['demo','bridge']\n"),
+                (
+                    "demo/Cargo.toml",
+                    "[package]\nname='demo'\nversion='0.0.0'\nautotests=false\n[[test]]\nname='integration'\npath='tests/tests.rs'\n",
+                ),
+                ("demo/tests/tests.rs", "mod feature;\n"),
+                ("demo/src/lib.rs", "pub fn f() {}\n"),
+                ("bridge/Cargo.toml", bridge),
+                ("bridge/src/lib.rs", "pub fn g() {}\n"),
+            ],
+        )?;
+        let confined = MemberCrates::new(&root)
+            .is_non_importable_target_root(Path::new("demo/tests/tests.rs"));
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(confined, expected, "bridged={bridged}");
+    }
+    Ok(())
+}
+
+#[test]
 fn binary_macro_boundaries_refuse_library_targets_in_build_output() -> Result<(), String> {
     let root = temp_workspace(
         "binary-library-under-target",
