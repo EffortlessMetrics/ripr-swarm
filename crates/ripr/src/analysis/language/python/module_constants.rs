@@ -1457,7 +1457,8 @@ fn writes_namespace_dynamically(source: &str) -> bool {
             Tok::Name { .. }
                 if in_import && !matches!(tokens.get(index + 1), Some((Tok::As, _))) => {}
             Tok::Name { name } => {
-                if DYNAMIC_NAMESPACE_WRITERS.contains(&name.as_str())
+                if (DYNAMIC_NAMESPACE_WRITERS.contains(&name.as_str())
+                    && !unpacked_attribute_copy(&tokens, index))
                     || (after_sys == 2 && name == "modules")
                 {
                     return true;
@@ -1496,6 +1497,57 @@ fn writes_namespace_dynamically(source: &str) -> bool {
         line_start = false;
     }
     false
+}
+
+/// Whether the `__dict__` or `vars` name token at `index` is the whole
+/// operand of a `**` unpacking (`f(**ops.__dict__)`, `{**vars(ops)}`): the
+/// unpacking copies the attributes into a new mapping and writes nothing
+/// (#17645). The receiver is a dotted name chain, `vars` takes one plain name,
+/// and the operand must end at `)`, `,` or `}`; anything else still counts.
+fn unpacked_attribute_copy(
+    tokens: &[(Tok, rustpython_parser::text_size::TextRange)],
+    index: usize,
+) -> bool {
+    let token = |at: usize| tokens.get(at).map(|(token, _)| token);
+    let Some(Tok::Name { name }) = token(index) else {
+        return false;
+    };
+    let (start, end) = match name.as_str() {
+        "__dict__" => {
+            // Walk back over `<name>(.<name>)*.` to the operator.
+            let mut cursor = index;
+            let mut names = 0;
+            loop {
+                let Some(dot) = cursor.checked_sub(1) else {
+                    return false;
+                };
+                if !matches!(token(dot), Some(Tok::Dot)) {
+                    break;
+                }
+                let Some(receiver) = dot.checked_sub(1) else {
+                    return false;
+                };
+                if !matches!(token(receiver), Some(Tok::Name { .. })) {
+                    return false;
+                }
+                names += 1;
+                cursor = receiver;
+            }
+            if names == 0 {
+                return false;
+            }
+            (cursor, index + 1)
+        }
+        "vars" => match (token(index + 1), token(index + 2), token(index + 3)) {
+            (Some(Tok::Lpar), Some(Tok::Name { .. }), Some(Tok::Rpar)) => (index, index + 4),
+            _ => return false,
+        },
+        _ => return false,
+    };
+    start
+        .checked_sub(1)
+        .is_some_and(|operator| matches!(token(operator), Some(Tok::DoubleStar)))
+        && matches!(token(end), Some(Tok::Rpar | Tok::Comma | Tok::Rbrace))
 }
 
 const DYNAMIC_NAMESPACE_WRITERS: [&str; 11] = [

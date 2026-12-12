@@ -4482,6 +4482,7 @@ tests = [
   "crates/ripr/src/analysis/language/python/module_constants/tests.rs::dynamic_namespace_writers_unresolve_owner_constants",
   "crates/ripr/src/analysis/language/python/module_constants/tests.rs::dynamic_namespace_writers_unresolve_test_constants",
   "crates/ripr/src/analysis/language/python/module_constants/tests.rs::dynamic_namespace_lookalikes_keep_constants_resolved",
+  "crates/ripr/src/analysis/language/python/module_constants/tests.rs::unpacking_an_attribute_mapping_is_not_a_dynamic_write",
   "crates/ripr/src/analysis/language/python/module_value_tests.rs::unreferenced_malformed_modules_do_not_erase_exact_credit",
   "crates/ripr/src/analysis/language/python/module_value_tests.rs::referenced_or_implicitly_loaded_malformed_modules_withhold_credit",
   "crates/ripr/src/analysis/language/python/module_value_tests.rs::generator_keyword_in_test_data_or_comments_preserves_credit",
@@ -4786,6 +4787,7 @@ tests = [
   "crates/ripr/src/analysis/language/python/test_module_constant_tests.rs::a_parameter_of_the_test_is_not_the_module_constant",
 ]
 fixtures = [
+  "fixtures/python_attribute_unpack_keeps_helper_reach",
   "fixtures/python_bool_owner_patched_callee",
   "fixtures/python_bool_owner_unrelated_patching",
   "fixtures/python_bool_owner_escaped_patch_target",
