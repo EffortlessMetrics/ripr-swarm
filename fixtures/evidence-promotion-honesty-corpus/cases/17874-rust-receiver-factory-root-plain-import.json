@@ -1,0 +1,25 @@
+{
+  "id": "17874-rust-receiver-factory-root-plain-import",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/receiver_factory_root_plain_import",
+  "vector": "plain_root_import_keeps_the_factory_return_type",
+  "control": "must_stay_exposed",
+  "probe_family": "predicate",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    }
+  ]
+}

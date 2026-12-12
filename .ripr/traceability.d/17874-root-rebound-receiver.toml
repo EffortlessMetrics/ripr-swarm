@@ -1,0 +1,19 @@
+# A receiver spelling the test file's root rebinds types nothing (#17874).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/root_rebound_receiver.rs::a_factory_or_annotation_the_root_imports_plainly_types_the_receiver",
+  "crates/ripr/tests/root_rebound_receiver.rs::a_factory_the_root_renames_or_a_foreign_glob_may_supply_types_nothing",
+  "crates/ripr/tests/root_rebound_receiver.rs::an_annotation_the_test_file_aliases_or_renames_types_nothing",
+]
+fixtures = [
+  "fixtures/receiver_factory_root_renamed_import",
+  "fixtures/receiver_factory_root_plain_import",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/receiver_factory_root_renamed_import",
+  "fixtures/receiver_factory_root_plain_import",
+]
