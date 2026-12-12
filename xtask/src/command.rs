@@ -20,6 +20,7 @@ pub(crate) enum XtaskCommand {
     FirstRun(Vec<String>),
     PublicProof(Vec<String>),
     ModuleHealth(Vec<String>),
+    CheckParallelBuildDir(Vec<String>),
     WindowsAdvisorySummary(Vec<String>),
     WindowsAdvisoryRun(Vec<String>),
     WindowsAdvisoryAclEvidence(Vec<String>),
@@ -265,6 +266,7 @@ impl XtaskCommand {
             "first-run" => Self::FirstRun(rest),
             "public-proof" => Self::PublicProof(rest),
             "module-health" => Self::ModuleHealth(rest),
+            "check-parallel-build-dir" => Self::CheckParallelBuildDir(rest),
             "windows-advisory-summary" => Self::WindowsAdvisorySummary(rest),
             "windows-advisory-run" => Self::WindowsAdvisoryRun(rest),
             "windows-advisory-acl-evidence" => Self::WindowsAdvisoryAclEvidence(rest),
@@ -605,6 +607,8 @@ fn help_entries_for_query(query: &str) -> Vec<CommandCatalogEntry> {
         .collect()
 }
 
+pub(crate) const PLANNED_SPEC_COMPARISON: &str = "source-promotion compare-planned-specs <inventory|integrated> <swarm-repo> <swarm-sha> <source-repo> <source-sha>";
+
 pub(crate) fn known_commands() -> Vec<&'static str> {
     vec![
         "shape",
@@ -634,6 +638,7 @@ pub(crate) fn known_commands() -> Vec<&'static str> {
         "release-authority publish-github --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> --remote <remote> --ship-packet <ship.json> --retained-catalog <catalog.json> --transaction-request <request.json> [--out <dir>]",
         "release-authority publish-crates-io --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> --remote <remote> --ship-packet <ship.json> --retained-catalog <catalog.json> --transaction-request <request.json> [--out <dir>]",
         "module-health [--threshold <n>]",
+        "check-parallel-build-dir",
         "windows-advisory-summary --run1 <path> --run1-status <path> --run2 <path> --run2-status <path> [--run1-part <log> <status>]... [--run2-part <log> <status>]... [--expected-targets <build-log> <build-status>]",
         "windows-advisory-run --timeout-minutes <n> --log <path> --status <path> -- <program> [args...]",
         "windows-advisory-acl-evidence --log <path> --status <path> --expect <test-path> [--expect <test-path>...]",
@@ -681,6 +686,7 @@ pub(crate) fn known_commands() -> Vec<&'static str> {
         "python-judged-panel feedback [--records <dir>] [--adjudications <dir>] [--out <dir>] [--check]",
         "check-python-judged-panel",
         "python-repair-trust check [--manifest <path>] [--attempts <dir-or-file>]",
+        "python-repair-trust report [--manifest <path>] [--attempts <dir-or-file>] [--receipts <dir-or-file>]",
         "python-repair-trust check-driver [--manifest <path>] --bindings <dir-or-file>",
         "python-repair-trust check-verification [--manifest <path>] --receipts <dir-or-file>",
         "verdict-corpus validate [--language <language>]",
@@ -754,6 +760,7 @@ pub(crate) fn known_commands() -> Vec<&'static str> {
         "release-ledger capture --base <sha> [--cut <rev>] [--main <rev>] [--repo <dir>] [--repository <owner/name>] --output <facts.json>",
         "release-ledger derive --facts <facts.json> --packet <release-selection.json> [--overrides <overrides.json>] [--audit <file>] [--stage <dry_run|final>] --output <ledger.json>",
         "release-ledger finalize --cut <full-sha> --packet <release-selection.json> --audit <file> [--overrides <overrides.json>] [--base <sha>] [--manifest <manifest.json>] [--repo <dir>] [--repository <owner/name>] [--outdir <dir>]",
+        PLANNED_SPEC_COMPARISON,
         "source-promotion preflight --source-parent <sha> --swarm-parent <sha> --swarm-ref <protected-tag-ref> --source-repo <path> --swarm-repo <path> --version <version> --controller-root <path> --candidate-manifest <relative-path> --selection-decision <native-1609-comment> --qualification-bundle <relative-path> --qualification-decision <native-2769-comment> [--resolved-tree <full-tree-sha>] [--swarm-main <rev>] [--source-main <rev>] [--out <dir>]",
         "back-sync verify --swarm-before <sha> --source-release-head <sha> --source-release-tag <tag> --join <sha> --tree <tree-sha> --swarm-repo <path> --source-repo <path> --version <version> --release-receipt <path> --policy-before <path> --policy-exception <path> --policy-after <path> [--swarm-main <rev>] [--source-main <rev>] [--out <dir>]",
         "release-scope --input <scope.json>",
@@ -793,6 +800,7 @@ pub(crate) fn known_commands() -> Vec<&'static str> {
         "doctor",
         "worktree doctor",
         "specs next",
+        "specs fixture-links RIPR-SPEC-NNNN",
         "generations next [--base <ref>]",
         "specs maintenance --as-of YYYY-MM-DD [--json] [--receipts <dir>]",
         "specs digest --as-of YYYY-MM-DD [--json] [--receipts <dir>]",
@@ -1117,6 +1125,14 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             false,
             false,
             "Walks crates/ripr/src/ and xtask/src/ for *.rs files, counts lines per file, and writes an advisory ranked report flagging files over the configurable line threshold (default 2000); always exits 0, never mutates source, and is never wired into CI gates.",
+        ),
+        command_entry(
+            "check-parallel-build-dir",
+            "mutating",
+            "<target-or-build-dir>/.ripr-build-dir-owner when that directory lies outside every registered worktree and is unclaimed",
+            false,
+            false,
+            "Reads `cargo metadata --no-deps` (workspace_root, target_directory, build_directory) and `git worktree list --porcelain`, canonicalizes every path (symlinks and junctions resolve to their destination), and refuses when the effective target or build directory lies inside another registered worktree, contains a worktree, or carries an ownership marker naming another worktree (#18026). A private directory outside every worktree is claimed with a `.ripr-build-dir-owner` marker. Operator helper; not part of precommit.",
         ),
         command_entry(
             "windows-advisory-summary --run1 <path> --run1-status <path> --run2 <path> --run2-status <path> [--run1-part <log> <status>]... [--run2-part <log> <status>]... [--expected-targets <build-log> <build-status>]",
@@ -1460,7 +1476,7 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             "target/ripr/python-judged-panel/feedback/",
             false,
             false,
-            "Stages deterministic regression-feedback proposals for confirmed over-credits (two independent roles agreeing verdict exposed with false_exposed decided true on a should_gap/should_limit row, replay still current) with full provenance and a promotion recipe; proposals never write the evidence-promotion corpus and never change analyzer behaviour - promotion is a human-reviewed PR.",
+            "Stages advisory proposals for independently confirmed over-credits, wrong targets, invalid verification commands, and promoted limitations on completed current replays. The index preserves the selected-case denominator and counts each family separately. Each proposal identifies its provenance and repair recipe.",
         ),
         command_entry(
             "check-python-judged-panel",
@@ -1477,6 +1493,14 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             false,
             false,
             "Validates the accepted Python repair-trust selection manifest and retained attempt envelopes offline (RIPR-SPEC-0176): immutable selection digests, lifecycle state machine, movement/execution separation, transition-required identities, unsafe edit surfaces, and row-derived aggregates. With no corpus the check reports not_run and never a vacuous pass; it executes no external command and makes no support-tier or repair-correctness claim.",
+        ),
+        command_entry(
+            "python-repair-trust report [--manifest <path>] [--attempts <dir-or-file>] [--receipts <dir-or-file>]",
+            "report_only",
+            "target/ripr/reports/python-repair-trust/report.{json,md}",
+            false,
+            false,
+            "Reports governed Python repair selections, lifecycle evidence and verified receipt observations. Unmeasured outcomes remain unavailable.",
         ),
         command_entry(
             "python-repair-trust check-driver [--manifest <path>] --bindings <dir-or-file>",
@@ -2063,6 +2087,14 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             "Produces and validates the final direct-main release ledger at the frozen cut in one run (capture, derive at stage final, render Markdown, validate --final); it reads local Git and the named files only and never freezes, selects, qualifies, tags or publishes a candidate.",
         ),
         command_entry(
+            PLANNED_SPEC_COMPARISON,
+            "external_state_read",
+            "stdout only",
+            false,
+            false,
+            "Compare the planned ecosystem spec families at two local commits for the integration resolution manifest.",
+        ),
+        command_entry(
             "source-promotion preflight --source-parent <sha> --swarm-parent <sha> --swarm-ref <protected-tag-ref> --source-repo <path> --swarm-repo <path> --version <version> --controller-root <path> --candidate-manifest <relative-path> --selection-decision <native-1609-comment> --qualification-bundle <relative-path> --qualification-decision <native-2769-comment> [--resolved-tree <full-tree-sha>] [--swarm-main <rev>] [--source-main <rev>] [--out <dir>]",
             "external_state_read",
             "<out>/source-promotion-preflight.{json,md}",
@@ -2381,6 +2413,14 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             false,
             false,
             "Prints the next available RIPR-SPEC ID.",
+        ),
+        command_entry(
+            "specs fixture-links RIPR-SPEC-NNNN",
+            "report_only",
+            "stdout",
+            false,
+            false,
+            "Prints a reviewable traceability extension for fixture declarations missing from the named behavior.",
         ),
         command_entry(
             "generations next [--base <ref>]",
