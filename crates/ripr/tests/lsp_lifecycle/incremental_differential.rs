@@ -192,9 +192,9 @@ fn status_text<'a>(status: &'a Value, pointer: &str) -> &'a str {
         .unwrap_or("")
 }
 
-/// Run the explicit full refresh and require the committed snapshot to be the
-/// full one it produced.
-fn full_refresh(session: &mut LspSession) -> Result<Value, String> {
+/// Await the explicit analysis on the saved workspace. The reported run can
+/// be limited when a collected Python doctest yields opaque evidence.
+fn explicit_refresh(session: &mut LspSession) -> Result<Value, String> {
     let response = session.request_with_timeout(
         "workspace/executeCommand",
         json!({"command": "ripr.refresh", "arguments": []}),
@@ -202,9 +202,17 @@ fn full_refresh(session: &mut LspSession) -> Result<Value, String> {
     )?;
     expect_result(&response, "ripr.refresh")?;
     let status = status(session)?;
-    if status_text(&status, "/run_status") != "full"
-        || status_text(&status, "/analysis_status/reason") != "explicit_refresh"
-    {
+    if status_text(&status, "/analysis_status/reason") != "explicit_refresh" {
+        return Err(format!("expected the explicit refresh to commit: {status}"));
+    }
+    Ok(status)
+}
+
+/// Require the committed snapshot to be a full one for the inventory and
+/// delivery-budget differential tests.
+fn full_refresh(session: &mut LspSession) -> Result<Value, String> {
+    let status = explicit_refresh(session)?;
+    if status_text(&status, "/run_status") != "full" {
         return Err(format!(
             "fixture: the explicit refresh must commit a full snapshot, status: {status}"
         ));
@@ -911,4 +919,205 @@ fn a_commit_on_the_current_branch_refreshes_through_the_ref_watch() -> Result<()
     }
     shutdown_exit_and_wait(&mut session)?;
     Ok(())
+}
+
+const DOCTEST_CONFIG: &str = "[tool.pytest.ini_options]\naddopts = \"--doctest-glob=docs/*.rst\"\n";
+const DOCTEST_GUIDE: &str = "docs/guide.rst";
+const DOCTEST_PROMPT: &str = ">>> from pkg.core import double\n>>> double(5)\n10\n";
+
+fn changed_python_doctest_workspace(label: &str) -> Result<Workspace, String> {
+    let workspace = Workspace {
+        owned: unique_compat_fixture_root(label)?,
+        next_cache: 0,
+    };
+    workspace.write("ripr.toml", "[languages]\nenabled = [\"python\"]\n")?;
+    workspace.write("pyproject.toml", DOCTEST_CONFIG)?;
+    workspace.write("pkg/__init__.py", "")?;
+    workspace.write("pkg/core.py", "def double(value):\n    return value * 2\n")?;
+    workspace.commit_base()?;
+    workspace.write("pkg/core.py", "def double(value):\n    return value * 3\n")?;
+    Ok(workspace)
+}
+
+fn doctest_owner_finding(workspace: &Workspace, session: &mut LspSession) -> Result<Value, String> {
+    let owner_uri = workspace.uri("pkg/core.py")?;
+    let rows: Vec<_> = served(session)?
+        .into_iter()
+        .filter(|(uri, _)| super::same_fixture_file_uri(uri, &owner_uri))
+        .flat_map(|(_, diagnostics)| diagnostics)
+        .filter(is_finding)
+        .collect();
+    let [mut finding]: [Value; 1] = rows
+        .try_into()
+        .map_err(|rows: Vec<Value>| format!("expected one Python owner finding: {rows:?}"))?;
+    // Interactive refreshes can lower the warning severity.
+    if let Some(members) = finding.as_object_mut() {
+        members.remove("severity");
+    }
+    Ok(finding)
+}
+
+/// A fresh server reads the saved workspace with its own empty cache.
+fn check_doctest_owner(
+    workspace: &mut Workspace,
+    live: &mut LspSession,
+    event: &str,
+    active: bool,
+) -> Result<(), String> {
+    let finding = doctest_owner_finding(workspace, live)?;
+    let mut fresh = start_session(&workspace.root(), &workspace.fresh_cache()?)?;
+    explicit_refresh(&mut fresh)?;
+    let oracle = doctest_owner_finding(workspace, &mut fresh)?;
+    shutdown_exit_and_wait(&mut fresh)?;
+    let guide_uri = workspace.uri(DOCTEST_GUIDE)?;
+    let expected = if active {
+        "static_unknown"
+    } else {
+        "no_static_path"
+    };
+    let has_prompt = finding["relatedInformation"]
+        .as_array()
+        .is_some_and(|rows| {
+            rows.iter().any(|row| {
+                super::same_fixture_file_uri(status_text(row, "/location/uri"), &guide_uri)
+                    && row
+                        .pointer("/location/range/start/line")
+                        .and_then(Value::as_u64)
+                        == Some(1)
+            })
+        });
+    if finding != oracle
+        || status_text(&finding, "/data/classification") != expected
+        || has_prompt != active
+    {
+        return Err(format!(
+            "{event}: expected {expected} on the owner with prompt link = {active}; live: {finding}; fresh: {oracle}"
+        ));
+    }
+    Ok(())
+}
+
+fn notify_file_event(live: &mut LspSession, uri: &str, kind: u8) -> Result<(), String> {
+    live.notify(
+        "workspace/didChangeWatchedFiles",
+        Some(json!({"changes": [{"uri": uri, "type": kind}]})),
+    )
+}
+
+/// Changing only a collected doctest must change the diagnostic on the
+/// Python owner. Each event is the sole refresh trigger for the live session.
+#[test]
+fn collected_python_doctest_changes_refresh_the_owner_diagnostic() -> Result<(), String> {
+    let mut workspace = changed_python_doctest_workspace("differential-python-doctest")?;
+    let root = workspace.root();
+    let uri = workspace.uri(DOCTEST_GUIDE)?;
+    let mut live = start_session(&root, &workspace.fresh_cache()?)?;
+    let mut status = explicit_refresh(&mut live)?;
+    for (event, text, file_change) in [
+        ("create", Some(DOCTEST_PROMPT), Some(1)),
+        ("edit", Some("Ordinary prose\n"), Some(2)),
+        ("restore", Some(DOCTEST_PROMPT), Some(2)),
+        ("delete", None, Some(3)),
+        ("open", Some(DOCTEST_PROMPT), None),
+    ] {
+        if let Some(text) = text {
+            workspace.write(DOCTEST_GUIDE, text)?;
+        } else {
+            std::fs::remove_file(root.join(DOCTEST_GUIDE))
+                .map_err(|err| format!("remove guide: {err}"))?;
+        }
+        let before = status_text(&status, "/analysis_status/attempt_id").to_owned();
+        let reason = if let Some(kind) = file_change {
+            notify_file_event(&mut live, &uri, kind)?;
+            "watched_input"
+        } else {
+            live.notify(
+                "textDocument/didOpen",
+                Some(json!({"textDocument": {
+                    "uri": uri, "languageId": "restructuredtext", "version": 1, "text": DOCTEST_PROMPT
+                }})),
+            )?;
+            "did_open"
+        };
+        status = await_refresh(&mut live, &before, reason)
+            .map_err(|err| format!("{event} did not refresh the doctest owner: {err}"))?;
+        check_doctest_owner(
+            &mut workspace,
+            &mut live,
+            event,
+            text == Some(DOCTEST_PROMPT),
+        )?;
+    }
+    shutdown_exit_and_wait(&mut live)
+}
+
+#[test]
+fn python_doctest_configuration_and_conftest_changes_refresh_the_owner() -> Result<(), String> {
+    const CONFIG: &str = "pyproject.toml";
+    const DISABLED: &str = "[tool.pytest.ini_options]\n";
+    const CONFTEST: &str = "docs/conftest.py";
+    let mut workspace = changed_python_doctest_workspace("differential-doctest-config")?;
+    workspace.write(DOCTEST_GUIDE, DOCTEST_PROMPT)?;
+    let root = workspace.root();
+    let config_uri = workspace.uri(CONFIG)?;
+    let conftest_uri = workspace.uri(CONFTEST)?;
+    let mut live = start_session(&root, &workspace.fresh_cache()?)?;
+    let baseline = explicit_refresh(&mut live)?;
+    check_doctest_owner(&mut workspace, &mut live, "initial collection", true)?;
+
+    workspace.write(CONFIG, DISABLED)?;
+    notify_file_event(&mut live, &config_uri, 2)?;
+    await_refresh(
+        &mut live,
+        status_text(&baseline, "/analysis_status/attempt_id"),
+        "watched_input",
+    )?;
+    check_doctest_owner(
+        &mut workspace,
+        &mut live,
+        "external pytest config edit",
+        false,
+    )?;
+
+    live.notify(
+        "textDocument/didOpen",
+        Some(json!({"textDocument": {
+            "uri": config_uri, "languageId": "toml", "version": 1, "text": DISABLED
+        }})),
+    )?;
+    // Establish a settled snapshot before the ordinary editor change/save.
+    let before_save = explicit_refresh(&mut live)?;
+    live.notify("textDocument/didChange", Some(json!({
+        "textDocument": {"uri": config_uri, "version": 2}, "contentChanges": [{"text": DOCTEST_CONFIG}]
+    })))?;
+    workspace.write(CONFIG, DOCTEST_CONFIG)?;
+    live.notify(
+        "textDocument/didSave",
+        Some(json!({
+            "textDocument": {"uri": config_uri}, "text": DOCTEST_CONFIG
+        })),
+    )?;
+    let mut status = await_refresh(
+        &mut live,
+        status_text(&before_save, "/analysis_status/attempt_id"),
+        "did_save",
+    )?;
+    check_doctest_owner(&mut workspace, &mut live, "editor pytest config save", true)?;
+
+    for (event, kind, active) in [("create conftest", 1, false), ("delete conftest", 3, true)] {
+        if active {
+            std::fs::remove_file(root.join(CONFTEST))
+                .map_err(|err| format!("remove conftest: {err}"))?;
+        } else {
+            workspace.write(CONFTEST, "collect_ignore = [\"guide.rst\"]\n")?;
+        }
+        notify_file_event(&mut live, &conftest_uri, kind)?;
+        status = await_refresh(
+            &mut live,
+            status_text(&status, "/analysis_status/attempt_id"),
+            "watched_input",
+        )?;
+        check_doctest_owner(&mut workspace, &mut live, event, active)?;
+    }
+    shutdown_exit_and_wait(&mut live)
 }

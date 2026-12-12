@@ -319,6 +319,7 @@ mod deleted_lines;
 mod derived_expectation;
 mod doctest_eval;
 mod doctest_tests;
+pub(crate) use doctest_tests::PythonDoctestInputs;
 mod dunder_truthiness;
 mod guard_activation;
 mod guard_atoms;

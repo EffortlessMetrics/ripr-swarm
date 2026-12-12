@@ -80,6 +80,13 @@ profile fields.
 - workspace-folder support;
 - `workspace.codeLens.refreshSupport` (RIPR-SPEC-0138);
 - `workspace/didChangeWatchedFiles` dynamic registration (required for automatic `ripr.toml`/`Cargo.toml` reload; clients without it must use `ripr: Refresh Full Analysis` after config edits — #2629);
+- In a Python workspace, watcher-capable clients follow the root pytest
+  configuration, relevant `conftest.py` files and saved text files matching
+  the configured doctest globs. Creating, changing or deleting such an input
+  refreshes diagnostics on the Python owners that the examples exercise.
+  An editor opening a collected text file also refreshes from persisted
+  content. A configuration change updates the registered glob patterns
+  (#18140, RIPR-SPEC-0238 rule 26).
 - `workspace/didChangeWatchedFiles` `relativePatternSupport` (#4896): the
   root gap ledger and `.git/HEAD` watchers register as a
   `RelativePattern` anchored at the effective root when supported, otherwise
