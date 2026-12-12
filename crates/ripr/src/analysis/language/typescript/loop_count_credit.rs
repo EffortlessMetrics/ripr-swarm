@@ -4,7 +4,7 @@
 //! an always-rejecting mock and a literal count. Other shapes retain rule 8's
 //! abstention; this is not a general loop interpreter.
 use super::*;
-use oxc_ast::ast::{CallExpression, VariableDeclarationKind};
+use oxc_ast::ast::{BinaryOperator, CallExpression, VariableDeclarationKind};
 
 const MAX_WITNESS_SOURCE_BYTES: u64 = 65_536;
 const MAX_RELATED_CANDIDATES: usize = 16;
@@ -67,7 +67,10 @@ fn unsigned(arg: &Argument<'_>) -> Option<u32> {
     let Argument::NumericLiteral(n) = arg else {
         return None;
     };
-    let text = n.raw.as_ref()?.as_str();
+    decimal(n.raw.as_ref()?.as_str()).filter(|value| *value > 0)
+}
+
+fn decimal(text: &str) -> Option<u32> {
     if text.is_empty()
         || (text.len() > 1 && text.starts_with('0'))
         || !text.bytes().all(|b| b.is_ascii_digit())
@@ -75,7 +78,7 @@ fn unsigned(arg: &Argument<'_>) -> Option<u32> {
         return None;
     }
     let value = text.parse::<u32>().ok()?;
-    (1..=10_000).contains(&value).then_some(value)
+    (value <= 10_000).then_some(value)
 }
 
 fn simple_identifier(name: &str) -> bool {
@@ -86,48 +89,69 @@ fn simple_identifier(name: &str) -> bool {
         && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'$')
 }
 
-/// Evaluate a zero-based, increment-by-one counter and a parameter offset.
-fn bound(header: &str, parameter: &str, value: u32) -> Option<(String, u32)> {
-    let inner = header.trim().strip_prefix("for (")?.strip_suffix(") {")?;
-    if inner.contains(['(', ')']) {
-        return None;
-    }
-    let clauses = super::loop_count_guard::for_header_clauses(header)?;
-    let counter = clauses[0]
-        .strip_prefix("let ")?
-        .strip_suffix(" = 0")?
-        .trim();
-    if !simple_identifier(counter) || counter == parameter || clauses[2] != format!("{counter}++") {
-        return None;
-    }
-    let after_counter = clauses[1].trim().strip_prefix(counter)?.trim_start();
-    let expr = after_counter.strip_prefix('<')?.trim_start();
-    let rest = expr.strip_prefix(parameter)?.trim_start();
-    let result = if rest.is_empty() {
-        i64::from(value)
-    } else {
-        let op = rest.get(..1)?;
-        let digits = rest.get(1..)?.trim();
-        if digits.is_empty()
-            || (digits.len() > 1 && digits.starts_with('0'))
-            || !digits.bytes().all(|b| b.is_ascii_digit())
+/// Read only integer operations on the known input. Bound every intermediate
+/// so the result is also exact in JavaScript's number representation.
+fn count_expression(expr: &Expression<'_>, parameter: &str, value: u32, depth: u8) -> Option<i64> {
+    let next = depth.checked_sub(1)?;
+    let read = |expr| count_expression(expr, parameter, value, next);
+    let result = match expr {
+        Expression::Identifier(id) if id.name == parameter => i64::from(value),
+        Expression::NumericLiteral(n) => i64::from(decimal(n.raw.as_ref()?.as_str())?),
+        Expression::ParenthesizedExpression(inner) => read(&inner.expression)?,
+        Expression::BinaryExpression(binary) => {
+            let left = read(&binary.left)?;
+            let right = read(&binary.right)?;
+            match binary.operator {
+                BinaryOperator::Addition => left.checked_add(right)?,
+                BinaryOperator::Subtraction => left.checked_sub(right)?,
+                BinaryOperator::Multiplication => left.checked_mul(right)?,
+                _ => return None,
+            }
+        }
+        _ => return None,
+    };
+    (-10_000..=10_000).contains(&result).then_some(result)
+}
+
+/// Keep the zero-based counter and unit update exact. Parse the complete
+/// header so a grouped right operand cannot hide extra control flow.
+fn bound(file: &Path, header: &str, parameter: &str, value: u32) -> Option<(String, u32)> {
+    let header = header.trim();
+    header.strip_prefix("for (")?.strip_suffix(") {")?;
+    let parameter = parameter.to_owned();
+    let source = format!("{header}}}");
+    super::parse::parse_on_worker(file, &source, move |_, text, allocator| {
+        let parsed = Parser::new(allocator, text, SourceType::ts()).parse();
+        let [Statement::ForStatement(stmt)] = parsed.program.body.as_slice() else {
+            return None;
+        };
+        let Some(Expression::BinaryExpression(test)) = &stmt.test else {
+            return None;
+        };
+        // Delimiters in comments cannot stand in for a real unit update.
+        let counter = stmt
+            .init
+            .as_ref()?
+            .span()
+            .source_text(text)
+            .strip_prefix("let ")?
+            .strip_suffix(" = 0")?
+            .trim();
+        if !parsed.errors.is_empty()
+            || !simple_identifier(counter)
+            || counter == parameter
+            || stmt.update.as_ref()?.span().source_text(text) != format!("{counter}++")
+            || !matches!(&stmt.body, Statement::BlockStatement(body) if body.body.is_empty())
+            || test.operator != BinaryOperator::LessThan
+            || ident(&test.left) != Some(counter)
         {
             return None;
         }
-        let offset: i64 = digits.parse().ok()?;
-        if offset > 10_000 {
-            return None;
-        }
-        match op {
-            "+" => i64::from(value) + offset,
-            "-" => i64::from(value) - offset,
-            _ => return None,
-        }
-    };
-    if !(1..=10_000).contains(&result) {
-        return None;
-    }
-    Some((counter.to_owned(), u32::try_from(result).ok()?))
+        let count = count_expression(&test.right, &parameter, value, 16)?;
+        (count > 0).then_some((counter.to_owned(), u32::try_from(count).ok()?))
+    })
+    .ok()
+    .flatten()
 }
 
 fn retry_body(owner: &TypeScriptOwner, new: &str, root: Option<&Path>) -> Option<(String, String)> {
@@ -288,8 +312,8 @@ pub(crate) fn discriminates(
             return None;
         }
         let (input, expected, assertion_offset) = test_count(candidate.test, &owner.name)?;
-        let before = bound(old, &owner.params[1], input)?;
-        let after = bound(new, &owner.params[1], input)?;
+        let before = bound(&owner.file, old, &owner.params[1], input)?;
+        let after = bound(&owner.file, new, &owner.params[1], input)?;
         if before.0 != after.0
             || before.0 == owner.params[0]
             || before.0 == last
