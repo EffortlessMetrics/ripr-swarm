@@ -389,9 +389,15 @@ fn javascript_led_source_dir_markers_canonicalize_with_the_host_path_rule() {
     for dir in JAVASCRIPT_LED_SOURCE_DIRS {
         assert_eq!(javascript_led_source_dir_marker_name(dir), Some(*dir));
     }
-    assert_eq!(javascript_led_source_dir_marker_name("lib"), None);
+    assert_eq!(javascript_led_source_dir_marker_name("assets"), None);
     let insensitive = crate::path_identity::host_paths_case_insensitive();
-    for (spelling, canonical) in [("Src", "src"), ("Test", "test"), ("TESTS", "tests")] {
+    for (spelling, canonical) in [
+        ("Src", "src"),
+        ("Lib", "lib"),
+        ("Test", "test"),
+        ("TESTS", "tests"),
+        ("__TESTS__", "__tests__"),
+    ] {
         assert_eq!(
             javascript_led_source_dir_marker_name(spelling),
             insensitive.then_some(canonical),
@@ -400,7 +406,13 @@ fn javascript_led_source_dir_markers_canonicalize_with_the_host_path_rule() {
     }
     // Explicit-rule form discriminates on any host, mirroring the Python
     // marker test: the exact pre-fix comparison rejected these outright.
-    for (spelling, canonical) in [("Src", "src"), ("Test", "test"), ("TESTS", "tests")] {
+    for (spelling, canonical) in [
+        ("Src", "src"),
+        ("Lib", "lib"),
+        ("Test", "test"),
+        ("TESTS", "tests"),
+        ("__TESTS__", "__tests__"),
+    ] {
         assert_eq!(
             canonical_marker_name_on(JAVASCRIPT_LED_SOURCE_DIRS, spelling, true),
             Some(canonical)
@@ -414,6 +426,48 @@ fn javascript_led_source_dir_markers_canonicalize_with_the_host_path_rule() {
         canonical_marker_name_on(JAVASCRIPT_LED_SOURCE_DIRS, "src", false),
         Some("src")
     );
+}
+
+/// #17738: the Jest layout (`lib/` source, `__tests__/` tests) selects the
+/// adapter for a package-led root; a stray asset directory, a missing
+/// manifest, or a Cargo root does not.
+#[test]
+fn jest_lib_and_dunder_tests_layouts_select_the_adapter() -> Result<(), String> {
+    for (label, file) in [
+        ("jest-lib", "lib/price.js"),
+        ("jest-dunder", "__tests__/price.test.js"),
+    ] {
+        let root = detection_root(label)?;
+        write(&root, "package.json")?;
+        write(&root, "assets/x.js")?;
+        assert!(
+            !detect_typescript_project(&root),
+            "{label}: a stray asset script is not project source"
+        );
+        write(&root, file)?;
+        assert!(detect_typescript_project(&root), "{label}: {file}");
+        write(&root, "Cargo.toml")?;
+        assert!(
+            !detect_typescript_project(&root),
+            "{label}: beside Cargo.toml only src counts"
+        );
+        std::fs::remove_file(root.join("package.json")).map_err(|err| err.to_string())?;
+        std::fs::remove_file(root.join("Cargo.toml")).map_err(|err| err.to_string())?;
+        assert!(
+            !detect_typescript_project(&root),
+            "{label}: no manifest, no package-led root"
+        );
+        std::fs::remove_dir_all(&root).map_err(|err| err.to_string())?;
+    }
+    let root = detection_root("jest-lib-vendored")?;
+    write(&root, "package.json")?;
+    write(&root, "lib/node_modules/dep/index.js")?;
+    write(&root, "lib/.hidden/x.js")?;
+    assert!(
+        !detect_typescript_project(&root),
+        "vendored and hidden trees under lib/ never count"
+    );
+    std::fs::remove_dir_all(&root).map_err(|err| err.to_string())
 }
 
 #[test]
@@ -612,6 +666,8 @@ fn nested_detection_inputs_classify_like_the_detector() {
         "packages/app/src/deep/view.jsx",
         "libs/core/test/a.mjs",
         "libraries/ui/tests/a.cjs",
+        "packages/app/lib/app.js",
+        "packages/app/__tests__/a.test.js",
     ] {
         assert_eq!(
             kind(input),
@@ -647,7 +703,7 @@ fn nested_detection_inputs_classify_like_the_detector() {
         // Names the root rules refuse stay refused in a package.
         "packages/app/eslint.config.js",
         "packages/app/src/types.d.ts",
-        "packages/app/lib/app.js",
+        "packages/app/assets/app.js",
         "library/src/api.generated.ts",
     ] {
         assert_eq!(kind(non_input), None, "{non_input}");
@@ -666,6 +722,11 @@ fn each_nested_detection_input_alone_selects_the_adapter() -> Result<(), String>
         &[
             "packages/app/package.json",
             "packages/app/src/deep/view.jsx",
+        ],
+        &["packages/app/package.json", "packages/app/lib/app.js"],
+        &[
+            "packages/app/package.json",
+            "packages/app/__tests__/a.test.js",
         ],
     ]
     .into_iter()

@@ -5371,7 +5371,7 @@ fn nested_package_input_kind(_root: &Path, _path: &Path) -> Option<WorkspaceInpu
 
 /// Package-led JavaScript form of [`path_is_detectable_source_dir_typescript`]:
 /// a detectable JS/TS source file directly at the root or below a root
-/// `src`/`test`/`tests` directory, outside dot-directories and the excluded
+/// `src`/`lib`/`test`/`tests`/`__tests__` directory, outside dot-directories and the excluded
 /// directories, exactly as `detect_javascript_led_root` walks. Presence-only.
 fn path_is_detectable_package_source(root: &Path, path: &Path) -> bool {
     let Some(relative) = root_relative_components(root, path) else {

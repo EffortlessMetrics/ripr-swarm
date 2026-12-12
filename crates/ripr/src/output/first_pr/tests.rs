@@ -1320,8 +1320,8 @@ fn typescript_root_with_nested_python_package_still_names_the_missing_marker() -
     let repo = write_temp_root(&env::temp_dir(), "first-pr-ts-nested-python")?;
     fs::write(repo.join("package.json"), r#"{"devDependencies":{}}"#)
         .map_err(|err| format!("write package.json: {err}"))?;
-    fs::create_dir_all(repo.join("lib")).map_err(|err| format!("create lib: {err}"))?;
-    fs::write(repo.join("lib/pricing.ts"), "export const p = 1;\n")
+    fs::create_dir_all(repo.join("app")).map_err(|err| format!("create app: {err}"))?;
+    fs::write(repo.join("app/pricing.ts"), "export const p = 1;\n")
         .map_err(|err| format!("write pricing.ts: {err}"))?;
     fs::create_dir_all(repo.join("tools/py")).map_err(|err| format!("create py: {err}"))?;
     fs::write(
@@ -1331,7 +1331,7 @@ fn typescript_root_with_nested_python_package_still_names_the_missing_marker() -
     .map_err(|err| format!("write pyproject: {err}"))?;
     init_git_repo_with_initial_files(
         &repo,
-        &["package.json", "lib/pricing.ts", "tools/py/pyproject.toml"],
+        &["package.json", "app/pricing.ts", "tools/py/pyproject.toml"],
     )?;
     let doctor_languages = crate::config::language_detection::detect_languages(&repo);
     assert!(
@@ -1360,20 +1360,20 @@ fn package_json_only_typescript_root_names_the_missing_marker_not_wrong_root() -
         r#"{"devDependencies":{"jest":"^30"}}"#,
     )
     .map_err(|err| format!("write package.json: {err}"))?;
-    // Source below an undetected directory (`lib/`): root-level or
+    // Source below an undetected directory (`app/`): root-level or
     // `src/`/`test/` source with a `package.json` is detected since
     // #11336, so this is the manifest-without-marker shape that remains.
-    fs::create_dir_all(repo.join("lib")).map_err(|err| format!("create lib: {err}"))?;
+    fs::create_dir_all(repo.join("app")).map_err(|err| format!("create app: {err}"))?;
     fs::write(
-        repo.join("lib/pricing.ts"),
+        repo.join("app/pricing.ts"),
         "export const p = (x: number) => x;\n",
     )
     .map_err(|err| format!("write pricing.ts: {err}"))?;
-    fs::write(repo.join("lib/pricing.test.ts"), "test('p', () => {});\n")
+    fs::write(repo.join("app/pricing.test.ts"), "test('p', () => {});\n")
         .map_err(|err| format!("write pricing.test.ts: {err}"))?;
     init_git_repo_with_initial_files(
         &repo,
-        &["package.json", "lib/pricing.ts", "lib/pricing.test.ts"],
+        &["package.json", "app/pricing.ts", "app/pricing.test.ts"],
     )?;
     let doctor_languages = crate::config::language_detection::detect_languages(&repo);
     assert!(

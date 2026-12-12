@@ -3848,10 +3848,10 @@ fn package_led_javascript_root_changes_cache_identity() -> Result<(), String> {
     std::fs::write(&manifest, "{}").map_err(|err| format!("write package.json: {err}"))?;
     assert_eq!(identity(), cargo_only);
 
-    // #11419: each package-led source directory (`src/`, `test/`,
-    // `tests/`) participates in the identity, mirroring the detector's
+    // #11419/#17738: each package-led source directory (`src/`, `lib/`, `test/`,
+    // `tests/`, `__tests__/`) participates in the identity, mirroring the detector's
     // own per-directory coverage — not just the root source.
-    for dir in ["src", "test", "tests"] {
+    for dir in ["src", "lib", "test", "tests", "__tests__"] {
         let source = root.join(dir).join("present.js");
         std::fs::create_dir_all(root.join(dir)).map_err(|err| format!("create {dir}: {err}"))?;
         std::fs::write(&source, "x").map_err(|err| format!("write {dir}: {err}"))?;

@@ -585,6 +585,34 @@ fn generated_config_keeps_typescript_off_without_child_directory_source() -> Res
     Ok(())
 }
 
+/// #17738: `lib/` and `__tests__/` joined the package-led source
+/// directories, but beside a `Cargo.toml` the child-directory rule still
+/// skips only Rust's `test`/`tests`, so TypeScript source in `lib/` or
+/// `__tests__/` there keeps enabling TypeScript in the written config.
+#[cfg(feature = "lang-typescript")]
+#[test]
+fn generated_config_reads_lib_and_dunder_tests_beside_a_rust_crate() -> Result<(), String> {
+    for dir in ["lib", "__tests__"] {
+        let root = temp_root(&format!("ts-{dir}-beside-cargo"))?;
+        write_nested(&root.join("Cargo.toml"), "[package]\nname = \"m\"\n")?;
+        write_nested(&root.join(dir).join("pricing.ts"), "export const p = 1;\n")?;
+        // Premise: no-config marker detection does not read this layout.
+        assert!(!crate::config::detect_typescript_project(&root), "{dir}");
+        let body = generated_init_config_for_root(&root);
+        let parsed = crate::config::parse_config_diagnostic(&body)
+            .map_err(|err| format!("generated config must parse: {err:?}"))?;
+        assert!(
+            parsed
+                .languages()
+                .enabled()
+                .contains(&LanguageId::TypeScript),
+            "{dir}/ beside Cargo.toml: {body}"
+        );
+        std::fs::remove_dir_all(&root).map_err(|err| format!("cleanup: {err}"))?;
+    }
+    Ok(())
+}
+
 #[cfg(all(feature = "lang-python", feature = "lang-typescript"))]
 #[test]
 fn generated_config_enables_both_detected_languages() -> Result<(), String> {
