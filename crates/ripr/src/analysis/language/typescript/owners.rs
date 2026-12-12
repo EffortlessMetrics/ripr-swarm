@@ -92,6 +92,10 @@ pub(crate) fn owners_from_program(
         );
     }
     let mut owners = without_reassigned_commonjs_exports(&program.body, owners);
+    // `Ctor.prototype.name = function ...` instance methods (#17565).
+    owners.extend(super::prototype_methods::prototype_method_owners(
+        program, file, source, &imports,
+    ));
     mark_default_exported_bindings(&program.body, &mut owners);
     mark_commonjs_default_binding(program, &mut owners);
     mark_default_object_members(&program.body, &mut owners);
@@ -1050,6 +1054,13 @@ fn mark_commonjs_default_binding(
         {
             owner.exported_as_default = true;
             owner.commonjs_default_export = true;
+        } else if owner.owner_kind == OwnerKind::Method && owner.class_name.as_deref() == Some(name)
+        {
+            // A prototype method of the whole-export constructor (#17565):
+            // `require()` hands back the constructor, exactly like a
+            // whole-export class.
+            owner.class_default_export = true;
+            owner.commonjs_default_export = true;
         }
     }
 }
@@ -1923,7 +1934,12 @@ pub(crate) fn owners_from_class(
     let shadowed = super::overwritten_methods::field_shadowed_method_starts(class);
     let replaced = super::overwritten_methods::constructor_replaced_method_starts(class);
     for element in &class.body.body {
+        // A bodiless overload signature, `abstract` method or `declare class`
+        // member defines nothing at runtime: it is no owner, and as one it
+        // made the real implementation a duplicate name that
+        // instance-factory receivers refuse (#18442).
         if let ClassElement::MethodDefinition(method) = element
+            && method.value.body.is_some()
             && let Some(mut owner) = owner_from_method(
                 method,
                 file,
@@ -2097,7 +2113,7 @@ pub(crate) fn contains_jsx_like_return(slice: &str) -> bool {
 pub(crate) fn extract_imports_from_statements(
     statements: &[Statement<'_>],
 ) -> Vec<TypeScriptImport> {
-    extract_imports_from_statements_inner(statements, true, true).0
+    extract_imports_from_statements_inner(statements, true, RequireScope::WholeFile).0
 }
 
 /// Imports for a TEST file (#7507): `export { x } from './y'` re-exports are
@@ -2115,13 +2131,31 @@ pub(crate) fn extract_imports_for_test_file(
 pub(super) fn imports_and_plain_require_local(
     statements: &[Statement<'_>],
 ) -> (Vec<TypeScriptImport>, Option<String>) {
-    extract_imports_from_statements_inner(statements, false, true)
+    extract_imports_from_statements_inner(statements, false, RequireScope::WholeFile)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RequireScope {
+    WholeFile,
+    DirectDeclaration,
+}
+
+/// The registration caller has already checked the file's loader. Direct
+/// bindings can come from this declaration alone. Namespace picks always
+/// come from the whole-file read, even in a multi-declarator declaration.
+pub(super) fn direct_declaration_imports(statement: &Statement<'_>) -> Vec<TypeScriptImport> {
+    extract_imports_from_statements_inner(
+        std::slice::from_ref(statement),
+        false,
+        RequireScope::DirectDeclaration,
+    )
+    .0
 }
 
 fn extract_imports_from_statements_inner(
     statements: &[Statement<'_>],
     include_reexports: bool,
-    resolve_require_scope: bool,
+    require_scope: RequireScope,
 ) -> (Vec<TypeScriptImport>, Option<String>) {
     let mut plain_require_local = None;
     let mut out: Vec<TypeScriptImport> = Vec::new();
@@ -2136,23 +2170,15 @@ fn extract_imports_from_statements_inner(
     super::tests_extract::collect_registration_scope_names(statements, &mut top_level_names, false);
     // ES imports hoist, so the loader predicate sees all of them whatever their
     // position relative to `const require = createRequire(...)`.
-    // `resolve_require_scope` is false only for the single-import-declaration
-    // slices collected below: they hold no `require()` call, and re-deriving
-    // the scope from them would recurse on `import require from "./b"`
-    // without end (#10724).
+    // In a direct declaration the caller has checked the ambient loader,
+    // or is collecting ESM imports to perform the check itself (#10724).
+    let whole_file = require_scope == RequireScope::WholeFile;
     let require_is_ambient =
-        !resolve_require_scope || !top_level_names.iter().any(|name| name == "require") || {
+        !whole_file || !top_level_names.iter().any(|name| name == "require") || {
             let es_imports: Vec<TypeScriptImport> = statements
                 .iter()
                 .filter(|statement| matches!(statement, Statement::ImportDeclaration(_)))
-                .flat_map(|statement| {
-                    extract_imports_from_statements_inner(
-                        std::slice::from_ref(statement),
-                        false,
-                        false,
-                    )
-                    .0
-                })
+                .flat_map(direct_declaration_imports)
                 .collect();
             super::admission::program_require_is_known(statements, &es_imports, false)
         };
@@ -2268,9 +2294,10 @@ fn extract_imports_from_statements_inner(
             if !require_is_ambient {
                 continue;
             }
-            if !mutated_names
-                .get_or_insert_with(|| member_mutations(statements))
-                .contains(name)
+            if whole_file
+                && !mutated_names
+                    .get_or_insert_with(|| member_mutations(statements))
+                    .contains(name)
             {
                 namespaces.insert(name.to_string(), source_str.clone());
             }
@@ -2362,7 +2389,8 @@ fn extract_imports_from_statements_inner(
                     // A namespace whose members the file replaces
                     // (`lib.f = stub`) no longer holds the module's export
                     // there, so members read off it are not imports.
-                    if !mutable
+                    if whole_file
+                        && !mutable
                         && !mutated_names
                             .get_or_insert_with(|| member_mutations(statements))
                             .contains(name)
@@ -2792,7 +2820,7 @@ pub(crate) struct GapShape {
 /// Closed label table mirrored from the extractor sites in this file.
 /// Unknown labels are a cache-integrity failure, not a new shape:
 /// deserializing them must error so the entry is discarded.
-const GAP_SHAPE_LABELS: [&str; 8] = [
+const GAP_SHAPE_LABELS: [&str; 9] = [
     "enum declaration",
     "module/namespace declaration",
     "member-assigned function",
@@ -2801,6 +2829,7 @@ const GAP_SHAPE_LABELS: [&str; 8] = [
     "class static block",
     "accessor auto-accessor",
     "class method with unsupported key",
+    "module-scope loop or branch",
 ];
 
 impl serde::Serialize for GapShape {
@@ -2861,6 +2890,21 @@ pub(crate) fn phase_two_facts_from_program(
     let text = SourceText::new(source);
     let mut facts = PhaseTwoFacts::default();
     collect_gap_shapes(&program.body, &text, &mut facts.gap_shapes);
+    // A prototype method the extractor owns (#17565) is no gap.
+    let owned: Vec<(usize, usize)> = super::prototype_methods::prototype_methods(program)
+        .iter()
+        .map(|method| {
+            (
+                method.function.span.start as usize,
+                method.function.span.end as usize,
+            )
+        })
+        .collect();
+    if !owned.is_empty() {
+        facts.gap_shapes.retain(|shape| {
+            shape.shape != "member-assigned function" || !owned.contains(&shape.span)
+        });
+    }
     if source.contains('#') {
         collect_private_member_boundaries(program, &text, &mut facts);
     }
@@ -3239,6 +3283,36 @@ fn collect_probe_shapes(
                 oxc_ast_visit::walk::walk_assignment_expression(self, it);
                 return;
             }
+            // `module.exports = function pad(s, w, ch = ' ') {` and
+            // `exports.f = (a) => {` define a function; the header writes no
+            // field a test observes, so its lines read as the function's own
+            // declaration lines would (#17788). The field shape still covers
+            // the lines after the body opens, as before.
+            let body_start = match it.right.get_inner_expression() {
+                Expression::FunctionExpression(function) => {
+                    function.body.as_ref().map(|body| body.span.start)
+                }
+                Expression::ArrowFunctionExpression(arrow) if !arrow.expression => {
+                    Some(arrow.body.span.start)
+                }
+                _ => None,
+            };
+            if let Some(body_start) = body_start {
+                let next_line = self
+                    .source
+                    .text()
+                    .get(body_start as usize..)
+                    .and_then(|rest| rest.find('\n'))
+                    .and_then(|newline| u32::try_from(body_start as usize + newline + 1).ok());
+                if let Some(next_line) = next_line.filter(|start| *start < it.span.end) {
+                    self.push(
+                        oxc_span::Span::new(next_line, it.span.end),
+                        TypeScriptProbeShape::new(ProbeFamily::FieldConstruction, DeltaKind::Value),
+                    );
+                }
+                oxc_ast_visit::walk::walk_assignment_expression(self, it);
+                return;
+            }
             // Computed targets keep a specific shape for the same reason
             // as computed callees above: the sink guards refuse the sink,
             // and a non-specific shape arms `!specific` post-overrides
@@ -3330,6 +3404,16 @@ fn collect_probe_shapes(
         .collect()
 }
 
+/// Test seam for [`collect_gap_shapes`] over a raw source.
+#[cfg(test)]
+pub(crate) fn collect_gap_shapes_for_test(
+    statements: &oxc_allocator::Vec<'_, Statement<'_>>,
+    source: &str,
+    out: &mut Vec<GapShape>,
+) {
+    collect_gap_shapes(statements, &SourceText::new(source), out);
+}
+
 /// Walk top-level statements for unsupported owner shapes, collecting every
 /// shape span in source order.
 fn collect_gap_shapes(
@@ -3378,9 +3462,132 @@ fn collect_gap_shapes(
             Statement::ExpressionStatement(statement) => {
                 collect_expression_statement_function_shapes(&statement.expression, &mut push);
             }
+            // #17563: a loop or branch that runs once at module load (`for
+            // (let i = 0x80; i <= 0xff; i++) ALLOWED[i] = 1`) belongs to no
+            // owner, so its changed lines produce no finding even when the
+            // table it builds decides a tested function's result.
+            Statement::ForStatement(_)
+            | Statement::ForInStatement(_)
+            | Statement::ForOfStatement(_)
+            | Statement::WhileStatement(_)
+            | Statement::DoWhileStatement(_)
+            | Statement::IfStatement(_)
+            | Statement::SwitchStatement(_)
+            | Statement::TryStatement(_)
+            | Statement::LabeledStatement(_)
+            | Statement::BlockStatement(_) => {
+                // A function or class inside the statement may be an owner
+                // the extractor does index; leave the lines it spans to that
+                // owner and disclose the rest (#17723 review: a changed
+                // `TABLE[0] = 2` beside `callbacks.push(() => 0)` is owned
+                // by nothing).
+                let span = oxc_span::GetSpan::span(stmt);
+                let held = function_or_class_spans(stmt);
+                if held.is_empty() {
+                    push("module-scope loop or branch", span);
+                } else {
+                    for piece in lines_outside(source, span, &held) {
+                        push("module-scope loop or branch", piece);
+                    }
+                }
+            }
             _ => {}
         }
     }
+}
+
+/// The spans of the outermost functions, arrow functions and classes inside
+/// `stmt`.
+fn function_or_class_spans(stmt: &Statement<'_>) -> Vec<oxc_span::Span> {
+    use oxc_ast_visit::Visit;
+    #[derive(Default)]
+    struct Finder(Vec<oxc_span::Span>);
+    impl<'a> Visit<'a> for Finder {
+        fn visit_function(
+            &mut self,
+            function: &oxc_ast::ast::Function<'a>,
+            _: oxc_syntax::scope::ScopeFlags,
+        ) {
+            self.0.push(function.span);
+        }
+        fn visit_arrow_function_expression(
+            &mut self,
+            arrow: &oxc_ast::ast::ArrowFunctionExpression<'a>,
+        ) {
+            self.0.push(arrow.span);
+        }
+        fn visit_class(&mut self, class: &oxc_ast::ast::Class<'a>) {
+            self.0.push(class.span);
+        }
+    }
+    let mut finder = Finder::default();
+    finder.visit_statement(stmt);
+    finder.0
+}
+
+/// The parts of `span` made of whole lines that no span in `held` touches,
+/// one span per run of such lines, clamped to `span`.
+fn lines_outside(
+    source: &SourceText<'_>,
+    span: oxc_span::Span,
+    held: &[oxc_span::Span],
+) -> Vec<oxc_span::Span> {
+    let text = source.text();
+    let first = source.line_for_offset(span.start as usize);
+    let last = source.line_for_offset(span.end as usize);
+    // Start offsets of lines `first..=last + 1`, found in one pass over the
+    // statement's own text (gemini review on #18704: scanning the file from
+    // its start for every line was quadratic).
+    let mut starts = vec![span.start as usize];
+    let statement_start = span.start as usize;
+    if let Some(statement) = text.get(statement_start..) {
+        starts.extend(
+            statement
+                .match_indices('\n')
+                .map(|(offset, _)| statement_start + offset + 1)
+                .take(last - first + 1),
+        );
+    }
+    let line_start = |line: usize| starts.get(line - first).copied().unwrap_or(text.len());
+    let line_end = |line: usize| {
+        starts
+            .get(line + 1 - first)
+            .map_or(text.len(), |next| next.saturating_sub(1))
+    };
+    let held_lines: Vec<(usize, usize)> = held
+        .iter()
+        .map(|held| {
+            (
+                source.line_for_offset(held.start as usize),
+                source.line_for_offset(held.end as usize),
+            )
+        })
+        .collect();
+    let covered = |line: usize| {
+        held_lines
+            .iter()
+            .any(|&(start, end)| start <= line && line <= end)
+    };
+    let mut pieces = Vec::new();
+    let mut run: Option<usize> = None;
+    for line in first..=last + 1 {
+        let open = line <= last && !covered(line);
+        match (open, run) {
+            (true, None) => run = Some(line),
+            (false, Some(start)) => {
+                let begin = line_start(start).max(span.start as usize);
+                let end = line_end(line - 1).min(span.end as usize);
+                if let (Ok(begin), Ok(end)) = (u32::try_from(begin), u32::try_from(end))
+                    && begin < end
+                {
+                    pieces.push(oxc_span::Span::new(begin, end));
+                }
+                run = None;
+            }
+            _ => {}
+        }
+    }
+    pieces
 }
 
 /// A function value carried by a top-level expression statement that the

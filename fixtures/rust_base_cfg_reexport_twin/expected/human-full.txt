@@ -1,0 +1,178 @@
+ripr static RIPR exposure analysis
+mode: fast
+root: fixtures/rust_base_cfg_reexport_twin/input
+
+Summary: 4 changed behavior(s) checked: 0 exposed, 0 weakly_exposed, 0 reachable_unrevealed, 0 no_static_path, 0 infection_unknown, 1 propagation_unknown, 3 static_unknown; 4 of 4 finding(s) unsuppressed (3 base-side evidence, not candidate edit targets)
+Terms: exposed = tests appear to notice the change; weakly_exposed = linked to a test, but checked
+  only loosely; reachable_unrevealed = linked to a test, but nothing appears to notice a change
+  (both can rest on a test link ripr could not confirm; the reach stage says which); no_static_path
+  = no test path found; infection_unknown, propagation_unknown, static_unknown = ripr could not tell
+  from the code (analysis limited, not a verdict); finding = one reported gap; unsuppressed = not
+  hidden by your suppression policy
+
+Analysis outcome: findings below (analysis complete; complete_with_findings)
+  Counts: 2 changed file(s), 9 changed line(s), 2 candidate line(s), 4 changed behavior(s) checked, 4 finding(s)
+
+NOTE ./src/lib.rs:5
+  id: probe:src_lib.rs:static_unknown:fda51c0b
+
+Changed
+  before: pub mod api {
+  expr:   pub mod api {
+  source:  base_deleted — base-side evidence, not a candidate edit target (old line 7)
+
+Change type
+  a change ripr could not classify
+  family: static_unknown
+  delta:  unknown (kind of change not determined)
+
+Static exposure
+  static_unknown (note, confidence 0.50)
+
+Evidence
+  - reach weak: No test is seen calling changed owner; tests share only its file or a name token: pins
+  - infection unknown: Changed syntax is not mapped to a high-confidence change type
+  - propagation unknown: No propagation model is available for this changed syntax
+  - observation yes: A related test observes a value or effect near the changed behavior
+  - discriminator unknown: Assertions exist, but oracle strength is unknown
+  - local flow reaches unknown sink (line 5) — ripr could not classify where the changed value ends up; propagation confidence is limited
+  - related test src/lib.rs:10 pins uses exact value oracle, not graded against this probe: assert_eq!(ready(), false); misses: no established call path to the changed code; linked by file location only
+  - source assertion argument value false at line 11
+
+Weakness
+  - No strong discriminator was detected
+  - Syntax-first analysis cannot classify this change; inspect the changed behavior and its existing tests
+
+Stop reasons:
+  - ripr could not place the changed line inside a Rust function it analyzes (no_changed_rust_line)
+    Next: Check the tests that use the macro, attribute or item holding the change, since ripr cannot trace a change outside a function; if the line is inside an ordinary function, report the shape in an issue.
+
+Next step
+  Not a candidate edit target (base_deleted): the changed source is not current on the candidate side, so this finding recommends no test change
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/rust_base_cfg_reexport_twin/input --diff <cwd>/fixtures/rust_base_cfg_reexport_twin/diff.patch --mode fast probe:src_lib.rs:static_unknown:fda51c0b
+  ripr context --root <cwd>/fixtures/rust_base_cfg_reexport_twin/input --diff <cwd>/fixtures/rust_base_cfg_reexport_twin/diff.patch --mode fast --at probe:src_lib.rs:static_unknown:fda51c0b
+
+NOTE ./src/lib.rs:5
+  id: probe:src_lib.rs:static_unknown:62291152
+
+Changed
+  before: pub fn ready() -> bool {
+  expr:   pub fn ready() -> bool {
+  source:  base_deleted — base-side evidence, not a candidate edit target (old line 8)
+
+Change type
+  a change ripr could not classify
+  family: static_unknown
+  delta:  unknown (kind of change not determined)
+
+Static exposure
+  static_unknown (note, confidence 0.50)
+
+Evidence
+  - reach yes: Related tests appear to reach changed owner: pins
+  - infection unknown: Changed syntax is not mapped to a high-confidence change type
+  - propagation unknown: No propagation model is available for this changed syntax
+  - observation yes: A related test observes a value or effect near the changed behavior
+  - discriminator unknown: Assertions exist, but oracle strength is unknown
+  - local flow reaches unknown sink (line 5) — ripr could not classify where the changed value ends up; propagation confidence is limited
+  - related test src/lib.rs:10 pins uses exact value oracle, not graded against this probe: assert_eq!(ready(), false);
+  - source assertion argument value false at line 11
+
+Weakness
+  - No strong discriminator was detected
+  - Syntax-first analysis cannot classify this change; inspect the changed behavior and its existing tests
+
+Stop reasons:
+  - ripr could not place the changed line inside a Rust function it analyzes (no_changed_rust_line)
+    Next: Check the tests that use the macro, attribute or item holding the change, since ripr cannot trace a change outside a function; if the line is inside an ordinary function, report the shape in an issue.
+
+Next step
+  Not a candidate edit target (base_deleted): the changed source is not current on the candidate side, so this finding recommends no test change
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/rust_base_cfg_reexport_twin/input --diff <cwd>/fixtures/rust_base_cfg_reexport_twin/diff.patch --mode fast probe:src_lib.rs:static_unknown:62291152
+  ripr context --root <cwd>/fixtures/rust_base_cfg_reexport_twin/input --diff <cwd>/fixtures/rust_base_cfg_reexport_twin/diff.patch --mode fast --at probe:src_lib.rs:static_unknown:62291152
+
+NOTE ./src/lib.rs:5
+  id: probe:src_lib.rs:static_unknown:234782e3
+
+Changed
+  before: false
+  expr:   false
+  source:  base_deleted — base-side evidence, not a candidate edit target (old line 9)
+
+Change type
+  a change ripr could not classify
+  family: static_unknown
+  delta:  unknown (kind of change not determined)
+
+Static exposure
+  static_unknown (note, confidence 0.50)
+
+Evidence
+  - reach weak: No test is seen calling changed owner; tests share only its file or a name token: pins
+  - infection unknown: Changed syntax is not mapped to a high-confidence change type
+  - propagation unknown: No propagation model is available for this changed syntax
+  - observation yes: A related test observes a value or effect near the changed behavior
+  - discriminator unknown: Assertions exist, but oracle strength is unknown
+  - local flow reaches unknown sink (line 5) — ripr could not classify where the changed value ends up; propagation confidence is limited
+  - related test src/lib.rs:10 pins uses exact value oracle, not graded against this probe: assert_eq!(ready(), false); misses: no established call path to the changed code; linked by file location only
+  - source assertion argument value false at line 11
+
+Weakness
+  - No strong discriminator was detected
+  - Syntax-first analysis cannot classify this change; inspect the changed behavior and its existing tests
+
+Stop reasons:
+  - ripr could not place the changed line inside a Rust function it analyzes (no_changed_rust_line)
+    Next: Check the tests that use the macro, attribute or item holding the change, since ripr cannot trace a change outside a function; if the line is inside an ordinary function, report the shape in an issue.
+
+Next step
+  Not a candidate edit target (base_deleted): the changed source is not current on the candidate side, so this finding recommends no test change
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/rust_base_cfg_reexport_twin/input --diff <cwd>/fixtures/rust_base_cfg_reexport_twin/diff.patch --mode fast probe:src_lib.rs:static_unknown:234782e3
+  ripr context --root <cwd>/fixtures/rust_base_cfg_reexport_twin/input --diff <cwd>/fixtures/rust_base_cfg_reexport_twin/diff.patch --mode fast --at probe:src_lib.rs:static_unknown:234782e3
+
+NOTE ./src/real.rs:2
+  id: probe:src_real.rs:return_value:04f3bd72
+
+Changed
+  before: true
+  after:  false
+
+Change type
+  a returned value changed
+  family: return_value
+  delta:  value (changes a computed value)
+  owner:  src/real.rs::ready
+  gap id (for scripts): gap:rust:src/real.rs:ready:return_value:return_value:false
+
+Static exposure
+  propagation_unknown (note, confidence 0.66)
+
+Evidence
+  - reach yes: Related tests appear to reach ready: pins
+  - infection yes: Reachable tests can plausibly activate this changed behavior
+  - propagation unknown: Propagation is not statically obvious from syntax-first analysis
+  - observation yes: A related test observes a value or effect near the changed behavior
+  - discriminator not established (propagation_unknown); related oracle: Strong oracle found: exact value or pattern assertion
+  - local flow reaches unknown sink (line 2) — ripr could not classify where the changed value ends up; propagation confidence is limited
+  - related test src/lib.rs:10 pins uses strong exact value oracle: assert_eq!(ready(), false);
+  - source assertion argument value false at line 11
+
+Weakness
+  - ripr could not follow the changed value to something a test can check (a return value or side effect)
+
+Stop reasons:
+  - ripr could not tell whether the changed value flows to something a test observes (propagation_evidence_unknown)
+    Next: Assert on the value the change flows into (the return value or an observable field), not only on success.
+
+Next step
+  Trace the changed value to its output or effect, and inspect what the related test actually checks. If it has an assertion, inspect exactly what that assertion observes. Add or tighten a test only if this finds a gap; compare old and new code with the project's configured test runner (`cargo test` for ordinary Cargo tests). The static class may remain unknown
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/rust_base_cfg_reexport_twin/input --diff <cwd>/fixtures/rust_base_cfg_reexport_twin/diff.patch --mode fast probe:src_real.rs:return_value:04f3bd72
+  ripr context --root <cwd>/fixtures/rust_base_cfg_reexport_twin/input --diff <cwd>/fixtures/rust_base_cfg_reexport_twin/diff.patch --mode fast --at probe:src_real.rs:return_value:04f3bd72
