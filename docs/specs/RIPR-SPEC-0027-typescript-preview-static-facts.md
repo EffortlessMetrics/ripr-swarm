@@ -589,6 +589,12 @@ boundary without changing the guards (#4104 E):
   result. A write to a different object's same-named property leaves
   the binding intact. Comments inside a call do not change the input
   that the assertion observes (#19354).
+- **Grouped local calls** (#19354). Parentheses can enclose an entire
+  direct call or the bare name being called, as in `const r = (pick(2))`
+  or `const r = (pick)(2)`. The parser must identify the same bare
+  callee and the entire argument list. A comma expression, optional
+  call or expression that transforms the result gets no credit from
+  this rule. The same scope, write and input checks apply.
 - **Wrapped generic calls in local initializers** (#19354). An assertion
   on a single, unchanged local may establish a direct TypeScript call
   relation when the first input resolves to an integer. In

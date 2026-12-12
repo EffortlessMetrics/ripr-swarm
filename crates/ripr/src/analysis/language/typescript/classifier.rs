@@ -6777,13 +6777,18 @@ fn scan_test_body_constant_declarations(body: &str, name: &str) -> (Option<Strin
     (const_value, false)
 }
 
+pub(super) struct ObservedInitializer {
+    pub(super) text: String,
+    pub(super) grouped_call: bool,
+}
+
 /// The initializer of the one visible, unchanged local read by the assertion.
 /// The generic call relation and the boundary witness must follow the same
 /// binding, including the reassignment and escape checks (#19354).
 pub(super) fn observed_local_initializer(
     test: &TypeScriptTest,
     assertion: &TypeScriptAssertion,
-) -> Option<String> {
+) -> Option<ObservedInitializer> {
     let observed = assertion.observed_expression.as_deref()?;
     let ident = observed.trim();
     let ident_bytes = ident.as_bytes();
@@ -6815,7 +6820,11 @@ pub(super) fn observed_local_initializer(
     {
         return None;
     }
-    Some(init.initializer)
+    let call = super::local_initializer::grouped_call(test, &init.initializer);
+    Some(ObservedInitializer {
+        grouped_call: call.is_some(),
+        text: call.unwrap_or(init.initializer),
+    })
 }
 
 /// #4104-E1: the argument lists of the owner call that a bare-local observed
@@ -6846,7 +6855,7 @@ fn ts_observed_local_owner_call_arguments(
     owner_receivers: &[String],
 ) -> Option<Vec<String>> {
     let value = observed_local_initializer(test, assertion)?;
-    let initializer = observed_without_comments(&value);
+    let initializer = observed_without_comments(&value.text);
     let stripped = initializer
         .trim()
         .strip_prefix("await ")

@@ -165,3 +165,33 @@ pub(super) fn without_redundant_parentheses(argument: String) -> String {
         .get(span.start as usize..span.end as usize)
         .map_or(argument.clone(), |text| text.trim().to_string())
 }
+
+/// Return the bare callee and its complete argument list only when the
+/// parentheses group a direct call or its name. A comma expression can run
+/// the owner and return a different value. A continuation can transform it.
+pub(super) fn grouped_call(test: &TypeScriptTest, value: &str) -> Option<String> {
+    let value = value.trim();
+    if !value.starts_with('(') || !value.ends_with(')') {
+        return None;
+    }
+    parse_on_worker(&test.file, value, |file, source, allocator| {
+        let expression = Parser::new(allocator, source, source_type_for(file))
+            .parse_expression()
+            .ok()?;
+        if expression.span().end as usize != source.len() {
+            return None;
+        }
+        let Expression::CallExpression(call) = expression.without_parentheses() else {
+            return None;
+        };
+        if call.optional || call.type_arguments.is_some() {
+            return None;
+        }
+        let Expression::Identifier(name) = call.callee.without_parentheses() else {
+            return None;
+        };
+        let suffix = source.get(call.callee.span().end as usize..call.span.end as usize)?;
+        Some(format!("{}{suffix}", name.span.source_text(source)))
+    })
+    .ok()?
+}
