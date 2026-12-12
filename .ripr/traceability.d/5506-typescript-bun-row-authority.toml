@@ -1,0 +1,16 @@
+[[extend]]
+id = "RIPR-SPEC-0224"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests.rs::tests::bun_bridge_hint_names_both_missing_boundary_discriminators",
+  "crates/ripr/src/analysis/language/typescript/tests.rs::tests::bun_bridge_hint_names_missing_shared_discriminator",
+  "crates/ripr/src/analysis/language/typescript/tests.rs::tests::changed_rust_blob_boundary_keeps_max_byte_length_mention_out_of_grip",
+  "crates/ripr/src/analysis/language/typescript/tests.rs::tests::changed_rust_blob_boundary_projects_missing_resizable_cross_language_grip",
+  "crates/ripr/src/analysis/language/typescript/tests.rs::tests::changed_rust_blob_boundary_projects_partial_blob_observer_as_limitation",
+  "crates/ripr/src/analysis/language/typescript/tests.rs::tests::changed_rust_blob_boundary_projects_ts_discriminated_cross_language_grip",
+  "crates/ripr/src/analysis/language/typescript/tests.rs::tests::changed_rust_blob_boundary_with_unknown_bridge_stays_limitation",
+  "crates/ripr/src/analysis/language/typescript/tests.rs::tests::changed_rust_copy_to_unshared_projects_configured_bridge_evidence",
+  "crates/ripr/src/analysis/language/typescript/tests.rs::tests::changed_rust_copy_to_unshared_unknown_bridge_stays_limitation",
+  "crates/ripr/src/analysis/language/typescript/tests.rs::tests::changed_rust_markdown_boundary_projects_ts_discriminated_cross_language_grip",
+  "crates/ripr/src/analysis/language/typescript/tests.rs::tests::changed_rust_markdown_cross_language_without_resizable_stays_targetless",
+  "crates/ripr/src/analysis/language/typescript/tests.rs::tests::changed_rust_markdown_cross_language_without_strong_oracle_stays_limitation",
+]

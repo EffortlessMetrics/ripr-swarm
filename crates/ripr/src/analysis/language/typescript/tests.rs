@@ -536,14 +536,16 @@ fn bun_cross_language_finding_for_source_with_profile_and_confidence(
         confidence,
         ..profile
     };
-    bun_cross_language_finding_for_changed_rust_line_with_profile(
+    let finding = bun_cross_language_finding_for_changed_rust_line_with_profile(
         Path::new(profile.rust_file),
         rust_line,
         line_text,
         &tests,
         profile,
     )
-    .ok_or_else(|| "expected Bun cross-language finding".to_string())
+    .ok_or_else(|| "expected Bun cross-language finding".to_string())?;
+    assert_bun_preview_row(&finding, &tests);
+    Ok(finding)
 }
 
 fn bun_markdown_bridge_hint_for_source(source: &str) -> Result<TypeScriptBunBridgeHint, String> {
@@ -558,14 +560,34 @@ fn bun_markdown_bridge_hint_for_source(source: &str) -> Result<TypeScriptBunBrid
 
 fn bun_markdown_cross_language_finding_for_source(source: &str) -> Result<Finding, String> {
     let tests = extract_tests(Path::new(BUN_MARKDOWN_RESIZABLE_TS_TEST_FILE), source);
-    bun_cross_language_finding_for_changed_rust_line_with_profile(
+    let finding = bun_cross_language_finding_for_changed_rust_line_with_profile(
         Path::new(BUN_MARKDOWN_RESIZABLE_RUST_FILE),
         60,
         "    if self.0.resizable && !self.0.shared {",
         &tests,
         BUN_MARKDOWN_RESIZABLE_BRIDGE_PROFILE,
     )
-    .ok_or_else(|| "expected Bun markdown cross-language finding".to_string())
+    .ok_or_else(|| "expected Bun markdown cross-language finding".to_string())?;
+    assert_bun_preview_row(&finding, &tests);
+    Ok(finding)
+}
+
+/// #5506: these fixtures each register one actual observer or mention.
+/// A configured bridge can name missing discriminators on the finding.
+/// None proves a missed input or an assertion defect in that test.
+fn assert_bun_preview_row(finding: &Finding, tests: &[TypeScriptTest]) {
+    assert_eq!(tests.len(), 1);
+    assert_eq!(finding.related_tests.len(), 1);
+    let row = &finding.related_tests[0];
+    assert_eq!(row.file, tests[0].file);
+    assert_eq!(row.name, tests[0].name);
+    assert_eq!(row.line, tests[0].line);
+    assert_eq!(row.miss, None, "{row:?}");
+    assert_eq!(row.miss_support, None, "{row:?}");
+    assert_evidence_contains(
+        finding,
+        "typescript_bun_ub_bridge_boundary: preview_advisory_only no_source_edits no_generated_tests no_runtime_bun_execution no_mutation_execution",
+    );
 }
 
 fn assert_evidence_contains(finding: &Finding, expected_text: &str) {
@@ -808,6 +830,16 @@ test("blob copies resizable buffers", async () => {
     let hint = bun_bridge_hint_for_source(source)?;
 
     assert_eq!(hint.verdict, TypeScriptBunBridgeVerdict::TsMissingShared);
+    let finding = bun_cross_language_finding_for_source(source)?;
+    assert_eq!(finding.class, ExposureClass::StaticUnknown);
+    assert_evidence_contains(
+        &finding,
+        "typescript_bun_ub_bridge_verdict: ts_missing_shared missing_discriminators=shared_array_buffer",
+    );
+    assert_eq!(
+        missing_discriminator_values(&finding),
+        ["shared_array_buffer"]
+    );
     assert_eq!(
         hint.verdict.missing_discriminators(),
         &["shared_array_buffer"]
@@ -845,6 +877,16 @@ test("blob copies scalar view buffers", async () => {
     assert_eq!(
         hint.verdict,
         TypeScriptBunBridgeVerdict::TsMissingSharedAndResizable
+    );
+    let finding = bun_cross_language_finding_for_source(source)?;
+    assert_eq!(finding.class, ExposureClass::StaticUnknown);
+    assert_evidence_contains(
+        &finding,
+        "typescript_bun_ub_bridge_verdict: ts_missing_shared_and_resizable",
+    );
+    assert_eq!(
+        missing_discriminator_values(&finding),
+        ["shared_array_buffer", "resizable_array_buffer"],
     );
     assert_eq!(
         hint.verdict.missing_discriminators(),
