@@ -6337,6 +6337,41 @@ suite('Extension Smoke', () => {
     }
   });
 
+  test('openRelatedTest accepts module test files only when TypeScript is enabled', async function () {
+    this.timeout(30000);
+    const directory = await fs.mkdtemp(workspaceFilePath('ripr-module-navigation-'));
+    const files = ['mts', 'cts', 'mjs', 'cjs'].map(ext => vscode.Uri.file(path.join(directory, `pricing.test.${ext}`)));
+    const context = createControllerTestContext({});
+    try {
+      await context.controller.start();
+      context.client.emitNotification('window/logMessage', {
+        message: 'ripr analysis refresh completed in 42 ms: generation=7, diagnostics=1, files=1, findings=1, seam_diagnostics=0, enabled_languages=1, enabled_language_names=typescript'
+      });
+      for (const file of files) {
+        await fs.writeFile(file.fsPath, '// related test\ntest("boundary", () => {});\n');
+        const uri = file.toString();
+        await context.controller.openRelatedTest({ uri, line: 2, test_name: 'boundary' });
+        assert.strictEqual(vscode.window.activeTextEditor?.document.uri.toString(), uri, file.fsPath);
+        assert.strictEqual(vscode.window.activeTextEditor?.selection.active.line, 1, file.fsPath);
+      }
+      await context.controller.openRelatedTest({ uri: workspaceFileUri('tests/other.test.mjsx').toString(), line: 1 });
+      assert.ok(context.infoMessages.at(-1)?.includes('Rust, TypeScript/JavaScript, or Python file'));
+
+      context.client.emitNotification('window/logMessage', {
+        message: 'ripr analysis refresh completed in 42 ms: generation=8, diagnostics=1, files=1, findings=1, seam_diagnostics=0, enabled_languages=1, enabled_language_names=rust'
+      });
+      for (const file of files) {
+        const before = context.infoMessages.length;
+        await context.controller.openRelatedTest({ uri: file.toString(), line: 2 });
+        assert.ok(context.infoMessages[before]?.includes('language is disabled by current analysis status: typescript'), file.fsPath);
+      }
+    } finally {
+      await context.dispose();
+      await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+      await fs.rm(directory, { recursive: true, force: true });
+    }
+  });
+
   test('openRelatedTest rejects stale, disabled, non-workspace, and unsupported targets', async () => {
     const context = createControllerTestContext({});
     const folder = vscode.workspace.workspaceFolders?.[0];
