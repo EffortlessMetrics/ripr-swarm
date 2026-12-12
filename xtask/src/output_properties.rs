@@ -21,7 +21,9 @@
 //! check, and the class vocabulary check reads `json` and `sarif`; human,
 //! full human, GitHub and the context packet get only the forbidden-word scan
 //! (no schema is asserted for them). SARIF refusal documents and documents
-//! cut by `RIPR_SARIF_RESULTS_BYTES` are not rendered here. The envelope
+//! cut by `RIPR_SARIF_RESULTS_BYTES` are not rendered from the generated
+//! workspaces; the real binary produces them in
+//! `refusal_and_byte_bounded_sarif_validate_against_oasis_schema`. The envelope
 //! subset does not set `additionalProperties: false`; the OASIS schema does,
 //! so unexpected extra SARIF fields are rejected there.
 //! Every committed `fixtures/*/expected/sarif.json` golden is also validated
@@ -876,6 +878,140 @@ fn terse_multibyte_legend_round_trips_and_validates_check_schema() -> Result<(),
         "former character bound must reject the real multibyte template"
     );
     Ok(())
+}
+
+/// A scratch copy of a fixture's `input/` tree without its `target/`
+/// cache, so a run never writes into the committed fixture.
+fn copy_fixture_input(fixture: &Path) -> Result<Scratch, String> {
+    fn copy(from: &Path, to: &Path) -> Result<(), String> {
+        std::fs::create_dir_all(to).map_err(|error| error.to_string())?;
+        let entries =
+            std::fs::read_dir(from).map_err(|error| format!("read {}: {error}", from.display()))?;
+        for entry in entries {
+            let entry = entry.map_err(|error| error.to_string())?;
+            let path = entry.path();
+            let target = to.join(entry.file_name());
+            if path.is_dir() {
+                if entry.file_name() != "target" {
+                    copy(&path, &target)?;
+                }
+            } else {
+                std::fs::copy(&path, &target)
+                    .map_err(|error| format!("copy {}: {error}", path.display()))?;
+            }
+        }
+        Ok(())
+    }
+    let scratch = Scratch::create()?;
+    copy(&fixture.join("input"), &scratch.0)?;
+    Ok(scratch)
+}
+
+/// Runs the built `ripr` binary with `args` in `cwd` and returns stdout,
+/// failing on a spawn error or an empty document.
+fn ripr_sarif_stdout(cwd: &Path, args: &[&str], envs: &[(&str, &str)]) -> Result<String, String> {
+    let binary = crate::reports::ripr_fixture_binary()?;
+    let args: Vec<String> = args.iter().map(|arg| (*arg).to_string()).collect();
+    let output =
+        crate::run::capture_output_in_dir_with_envs(&binary, &args, cwd, "ripr check", envs, &[])?;
+    if output.stdout.trim().is_empty() {
+        return Err(format!(
+            "ripr {} wrote no document (status {}):\n{}",
+            args.join(" "),
+            output.status,
+            output.stderr
+        ));
+    }
+    Ok(output.stdout)
+}
+
+/// #17458 row 4: the SARIF documents the generated workspaces never reach
+/// (a refusal and a results array cut by `RIPR_SARIF_RESULTS_BYTES`) are
+/// produced by the real binary and validated against the OASIS 2.1.0 schema
+/// and the code-scanning envelope, after a control confirms each document is
+/// the intended subject. The seam-evidence-failed notification stays covered
+/// by the producer's field tests only: no CLI input forces that pass to fail.
+#[test]
+fn refusal_and_byte_bounded_sarif_validate_against_oasis_schema() -> Result<(), String> {
+    let oasis = oasis_sarif_schema()?;
+    let envelope = exact_schema_json::parse(SARIF_ENVELOPE_SCHEMA.as_bytes())?;
+    // A diff with two findings (the one-byte budget keeps the first) and a
+    // repository with three seams.
+    let diff_fixture = repo_path("fixtures/typescript_rejects_literal_equality");
+    let repo_fixture = repo_path("fixtures/all_no_path_disclosure");
+    let diff_root = copy_fixture_input(&diff_fixture)?;
+    let repo_root = copy_fixture_input(&repo_fixture)?;
+    let diff = diff_fixture
+        .join("diff.patch")
+        .to_string_lossy()
+        .into_owned();
+    let diff_root_text = diff_root.0.to_string_lossy().into_owned();
+    let repo_root_text = repo_root.0.to_string_lossy().into_owned();
+    let missing = repo_root
+        .0
+        .join("missing-root")
+        .to_string_lossy()
+        .into_owned();
+    let mut documents: Vec<(String, String, &str)> = Vec::new();
+    for format in ["sarif", "sarif-compact", "repo-sarif", "repo-sarif-compact"] {
+        let text = ripr_sarif_stdout(
+            &repo_root.0,
+            &["check", "--root", &missing, "--format", format],
+            &[],
+        )?;
+        documents.push((format!("{format} refusal"), text, "refused"));
+    }
+    for (format, root, scope_args) in [
+        (
+            "sarif",
+            &diff_root_text,
+            vec!["--diff", diff.as_str(), "--mode", "draft"],
+        ),
+        (
+            "sarif-compact",
+            &diff_root_text,
+            vec!["--diff", diff.as_str(), "--mode", "draft"],
+        ),
+        ("repo-sarif", &repo_root_text, Vec::new()),
+        ("repo-sarif-compact", &repo_root_text, Vec::new()),
+    ] {
+        let mut args = vec!["check", "--root", root.as_str(), "--format", format];
+        args.extend(scope_args);
+        let text = ripr_sarif_stdout(
+            Path::new(root.as_str()),
+            &args,
+            &[("RIPR_SARIF_RESULTS_BYTES", "1")],
+        )?;
+        documents.push((format!("{format} bounded"), text, "bounded"));
+    }
+    let mut failures = Vec::new();
+    for (label, text, kind) in &documents {
+        // Control: the document is the intended subject, not a clean run.
+        let parsed: Value = serde_json::from_str(text)
+            .map_err(|error| format!("{label} is not JSON: {error}\n{text}"))?;
+        let properties = &parsed["runs"][0]["properties"];
+        let subject = match *kind {
+            "refused" => properties["run_status"] == "refused",
+            _ => properties["document_complete"] == false,
+        };
+        if !subject {
+            failures.push(format!("{label} is not a {kind} document: {properties}"));
+            continue;
+        }
+        for (name, schema) in [
+            ("OASIS 2.1.0 schema", &oasis),
+            ("2.1.0 envelope", &envelope),
+        ] {
+            if let Err(error) = validate(text, schema) {
+                failures.push(format!("{label} does not match the {name}:\n{error}"));
+            }
+        }
+    }
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(failures.join("\n"))
+    }
 }
 
 proptest! {
