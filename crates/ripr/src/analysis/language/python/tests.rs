@@ -6658,6 +6658,16 @@ fn static_limit_detection_covers_python_preview_limit_kinds() {
             .map(|limit| limit.kind),
         Some(StaticLimitKind::Metaprogramming)
     );
+    // A one-argument `type(x)` reads a class and creates none (#18824).
+    assert_eq!(
+        static_limit_for_change(
+            "    raise TypeError(f'text must be str, not {type(text).__name__}')",
+            &plain_owner,
+            &[]
+        )
+        .map(|limit| limit.kind),
+        None
+    );
     assert_eq!(
         static_limit_for_change("    return 1", &decorated_owner, &[]).map(|limit| limit.kind),
         Some(StaticLimitKind::DecoratorIndirection)
@@ -7540,6 +7550,88 @@ fn changed_file_syntax_error_is_a_named_producer_failure_not_a_zero() -> Result<
     // The healthy sibling file is still analyzed normally.
     assert_eq!(result.changed_files, 1);
     Ok(())
+}
+
+/// #17648: valid Python 3.14 `except A, B:` (PEP 758) is not a syntax error
+/// the user should fix: the limitation names the unsupported form instead.
+#[test]
+fn pep758_except_clause_names_the_unsupported_form() -> Result<(), String> {
+    let root = unique_test_root("diff-pep758-except");
+    std::fs::create_dir_all(&root).map_err(|err| format!("create root: {err}"))?;
+    write_repo_file(
+        &root.join("pricing.py"),
+        "def apply_discount(amount, threshold):\n    if amount >= threshold:\n        return amount - 1\n\n\ndef parse(value):\n    try:\n        return int(value)\n    except ValueError, TypeError:\n        return None\n",
+    )?;
+    let changed_files = vec![ChangedFile {
+        path: PathBuf::from("pricing.py"),
+        added_lines: vec![ChangedLine {
+            line: 2,
+            text: "    if amount >= threshold:".to_string(),
+            new_side_line: 2,
+        }],
+        removed_lines: vec![ChangedLine {
+            line: 2,
+            text: "    if amount > threshold:".to_string(),
+            new_side_line: 2,
+        }],
+    }];
+    let result = PythonAdapter::analyze_diff_with_limits(
+        &repo_options(&root),
+        &changed_files,
+        generous_walk_limits(),
+    )?;
+    std::fs::remove_dir_all(&root).map_err(|err| format!("remove root: {err}"))?;
+    let [limitation] = result.limitations.as_slice() else {
+        return Err(format!(
+            "exactly one producer failure expected, got {:?}",
+            result.limitations
+        ));
+    };
+    assert_eq!(limitation.kind, AnalysisLimitationKind::ProducerFailure);
+    assert_eq!(
+        limitation.recovery.detail,
+        crate::analysis_outcome::PYTHON_PEP758_EXCEPT_RECOVERY
+    );
+    let detail = limitation.bounded_detail.as_deref().unwrap_or_default();
+    assert!(detail.contains("PEP 758"), "{detail}");
+    Ok(())
+}
+
+#[test]
+fn pep758_except_clause_shapes() {
+    for line in [
+        "    except ValueError, TypeError:",
+        "except* ValueError, TypeError:",
+        "    except (ValueError), TypeError:  # c",
+        "    except errors.A, errors.B, errors.C: pass",
+    ] {
+        assert!(super::pep758_except_clause(line), "{line}");
+    }
+    for line in [
+        "    except (ValueError, TypeError):",
+        "    except ValueError:",
+        "    except ValueError, TypeError as error:",
+        "    except:",
+        "    exception_types = A, B",
+        "    excepted, other = 1, 2",
+        "    except f(a, b):",
+    ] {
+        assert!(!super::pep758_except_clause(line), "{line}");
+    }
+    let source = "try:\n    pass\nexcept KeyError, OSError:\n    pass\n";
+    let comma = source.find(',').unwrap_or_default();
+    assert!(super::pep758_except_at_error(
+        source,
+        &format!("parse_error: invalid syntax. Got unexpected token ',' at byte offset {comma}")
+    ));
+    assert!(!super::pep758_except_at_error(
+        source,
+        "parse_error: invalid syntax at byte offset 0"
+    ));
+    assert!(!super::pep758_except_at_error(
+        source,
+        "parse_error: no offset"
+    ));
 }
 
 /// #7386: a changed file under a built-in excluded directory (`build/`) is
@@ -10743,6 +10835,65 @@ fn missing_boundary_discriminators(finding: &crate::domain::Finding) -> Vec<Stri
         .iter()
         .map(|missing| missing.value.clone())
         .collect()
+}
+
+/// #17857: a changed default on a signature line with a return annotation has
+/// no comparison, so no `True == None` boundary is asked for; a guard that
+/// really compares keeps its equality discriminator.
+#[test]
+fn a_signature_default_with_a_return_arrow_names_no_boundary_equality() -> Result<(), String> {
+    let tests = extract_tests(
+        Path::new("tests/test_lock.py"),
+        "from kwlib import Lock\n\n\ndef test_default_lock_yields():\n    lock = Lock()\n    assert lock.yields is True\n",
+    );
+    for signature in [
+        "    def __init__(self, *, fast: bool = True) -> None:",
+        "    def __init__(self, fast: bool = True) -> None:",
+        "    async def __init__(self, *, fast: int = 3) -> None:",
+    ] {
+        let source = format!("class Lock:\n{signature}\n        self.yields = not fast\n");
+        let owners = extract_owners(Path::new("src/kwlib/__init__.py"), &source);
+        let finding = classify_change(
+            Path::new("src/kwlib/__init__.py"),
+            2,
+            signature,
+            &owners,
+            &tests,
+        )
+        .ok_or_else(|| format!("signature default change should classify: {signature}"))?;
+        assert_eq!(
+            missing_boundary_discriminators(&finding),
+            Vec::<String>::new(),
+            "{signature}"
+        );
+        assert!(
+            finding
+                .evidence
+                .iter()
+                .all(|line| !line.contains("== None")),
+            "{signature}: {:?}",
+            finding.evidence
+        );
+    }
+    let guard = "def cap(n, limit):\n    if n > limit:\n        return limit\n    return n\n";
+    let owners = extract_owners(Path::new("src/kwlib/__init__.py"), guard);
+    let tests = extract_tests(
+        Path::new("tests/test_cap.py"),
+        "from kwlib import cap\n\n\ndef test_cap():\n    assert cap(9, 5) == 5\n",
+    );
+    let finding = classify_change(
+        Path::new("src/kwlib/__init__.py"),
+        2,
+        "    if n > limit:",
+        &owners,
+        &tests,
+    )
+    .ok_or_else(|| "guard change should classify".to_string())?;
+    assert_eq!(
+        missing_boundary_discriminators(&finding),
+        vec!["n == limit".to_string()]
+    );
+    Ok(())
 }
 
 /// #11103: a once-bound `visible = len(s)` over a literal string argument is a

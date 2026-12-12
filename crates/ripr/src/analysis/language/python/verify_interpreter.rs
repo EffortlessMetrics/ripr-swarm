@@ -13,6 +13,8 @@
 //!   pytest lives in.
 //! - When that venv statically lacks pytest, or its layout cannot be read
 //!   statically, the route confidence drops below `high`.
+//! - A Windows-layout project venv caps a PATH pytest command at medium.
+//!   The selected PATH interpreter may differ from the project interpreter.
 //! - With no project venv nothing changes: the command keeps PATH `python` at
 //!   its existing confidence. A static producer cannot know whether system
 //!   Python has pytest, and a probe would make reports host-dependent;
@@ -21,7 +23,8 @@
 //! - A test file under a nested Python project (a directory below the root
 //!   that owns the test file and statically declares a project: `setup.py`,
 //!   or a `pyproject.toml` / `setup.cfg` with a packaging section, #15302) is
-//!   verified from that directory (POSIX only; Windows keeps the root route):
+//!   verified from that directory (POSIX only; Windows keeps the root route
+//!   at most `medium`, #14230):
 //!   the command carries the test path and the venv interpreter
 //!   relative to it, and `suggested_verify_cwd: <dir>` names the directory
 //!   relative to the root. Run from the root, pytest cannot import the
@@ -102,12 +105,6 @@ fn owns_python_project(dir: &Path) -> bool {
 /// POSIX path. `None` when the owning project is the root (or no directory
 /// below it owns one), so the command stays root-relative exactly as before.
 fn nested_project_dir(root: &Path, test_file: &str) -> Option<String> {
-    // The rooted `(cd -- <dir> && ...)` form is POSIX shell syntax and the
-    // human card's rooted route is POSIX-only, so Windows keeps the
-    // root-relative route.
-    if cfg!(windows) {
-        return None;
-    }
     let path = Path::new(test_file);
     let parts: Vec<&str> = path
         .components()
@@ -133,7 +130,17 @@ fn nested_project_dir(root: &Path, test_file: &str) -> Option<String> {
 /// test outside the nested project stays root-relative with PATH `python`,
 /// never this project's venv. When the nested project has no venv but the root
 /// has one, PATH `python` may not hold pytest, so the route drops to `medium`.
+///
+/// Windows keeps the root-relative route, because the rooted
+/// `(cd -- <dir> && ...)` form every surface prints is POSIX shell syntax.
+/// Run from the root, pytest may not import the nested project's own package,
+/// so that route is not `high` there (#14230): the same checkout reads the
+/// same nested project on every platform, and only the route differs.
 pub(super) fn apply_at(root: &Path, findings: &mut [Finding]) {
+    apply_at_on(root, findings, cfg!(windows));
+}
+
+fn apply_at_on(root: &Path, findings: &mut [Finding], windows: bool) {
     let mut decisions: BTreeMap<Option<String>, PytestVerifyInterpreter> = BTreeMap::new();
     let root_decision = PytestVerifyInterpreter::at(root);
     let mut uv_members: BTreeMap<String, bool> = BTreeMap::new();
@@ -152,13 +159,34 @@ pub(super) fn apply_at(root: &Path, findings: &mut [Finding]) {
                 })
             })
             .and_then(|dir| {
-                let foreign = relativize_to_project(&dir, &mut finding.evidence)?;
-                Some((dir, foreign))
+                let mut moved = finding.evidence.clone();
+                let foreign = relativize_to_project(&dir, &mut moved)?;
+                Some((dir, moved, foreign))
             });
+        // On Windows the route POSIX would move into the project stays at
+        // the root, below `high`, and gets the root route's other caps.
+        let kept_at_root = windows && nested.is_some();
+        let nested = if kept_at_root {
+            None
+        } else {
+            nested.map(|(dir, moved, foreign)| {
+                finding.evidence = moved;
+                (dir, foreign)
+            })
+        };
         let Some((dir, foreign)) = nested else {
             root_decision.rewrite_evidence(&mut finding.evidence, &[]);
+            if kept_at_root {
+                cap_confidence(&mut finding.evidence, "medium");
+            }
             cap_unestablished_src_import(root, None, &mut finding.evidence);
             let test_file = project_test_file(&finding.evidence, None);
+            django_settings::route_through_manage_py(
+                root,
+                test_file.as_deref(),
+                &[],
+                &mut finding.evidence,
+            );
             django_settings::cap_unconfigured_django(
                 root,
                 test_file.as_deref(),
@@ -175,6 +203,12 @@ pub(super) fn apply_at(root: &Path, findings: &mut [Finding]) {
         }
         cap_unestablished_src_import(&root.join(&dir), Some(&dir), &mut finding.evidence);
         let test_file = project_test_file(&finding.evidence, Some(&dir));
+        django_settings::route_through_manage_py(
+            &root.join(&dir),
+            test_file.as_deref(),
+            &foreign,
+            &mut finding.evidence,
+        );
         django_settings::cap_unconfigured_django(
             &root.join(&dir),
             test_file.as_deref(),
@@ -303,15 +337,10 @@ fn src_import_need(
             Err(_) => return SrcImportNeed::Unreadable,
         }
     }
-    let local = |head: &str| {
-        if head == "src" {
-            return false;
-        }
-        let module = format!("{head}.py");
-        dirs.iter()
-            .any(|dir| dir.join(&module).is_file() || dir.join(head).is_dir())
+    let needs = |head: &str| {
+        packages.iter().any(|package| package == head)
+            || (head != "src" && local_module(&dirs, head))
     };
-    let needs = |head: &str| packages.iter().any(|package| package == head) || local(head);
     let mut need = SrcImportNeed::None;
     for text in &texts {
         let Some(facts) = import_scan::scan(text) else {
@@ -423,6 +452,12 @@ fn conftest_dirs(project: &Path, test_dir: Option<&Path>) -> Vec<std::path::Path
     dirs
 }
 
+fn local_module(dirs: &[std::path::PathBuf], head: &str) -> bool {
+    let module = format!("{head}.py");
+    dirs.iter()
+        .any(|dir| dir.join(&module).is_file() || dir.join(head).is_dir())
+}
+
 /// A `conftest.py` pytest loads for the test (see [`conftest_dirs`]) whose
 /// code adds the project's own `src` directory to `sys.path`
 /// (`sys.path.insert(0, "src")`, or `os.path.join(os.path.dirname(__file__),
@@ -439,10 +474,13 @@ fn conftest_edits_sys_path(project: &Path, test_dir: Option<&Path>) -> bool {
     let Ok(target) = std::fs::canonicalize(project.join("src")) else {
         return false;
     };
-    conftest_dirs(&project, test_dir).iter().any(|dir| {
+    let dirs = conftest_dirs(&project, test_dir);
+    dirs.iter().any(|dir| {
         std::fs::read_to_string(dir.join("conftest.py"))
             .ok()
-            .and_then(|text| import_scan::scan(&text))
+            .and_then(|text| {
+                import_scan::scan_with_local_imports(&text, |head| local_module(&dirs, head))
+            })
             .is_some_and(|facts| {
                 facts.path_edits.iter().any(|edit| {
                     path_edit_target(&project, dir, edit)
@@ -545,7 +583,24 @@ pub(super) struct PytestVerifyInterpreter {
 
 impl PytestVerifyInterpreter {
     fn at(root: &Path) -> Self {
+        if cfg!(windows) {
+            return Self::windows_at(root);
+        }
         Self::from_facts(project_venv_python(root), project_venv_pytest(root))
+    }
+
+    fn windows_at(root: &Path) -> Self {
+        let has_venv = [".venv/Scripts/python.exe", "venv/Scripts/python.exe"]
+            .iter()
+            .any(|path| root.join(path).is_file());
+        Self {
+            venv_python: None,
+            pytest: if has_venv {
+                VenvPytest::Unknown
+            } else {
+                VenvPytest::NoVenv
+            },
+        }
     }
 
     fn from_facts(venv_python: Option<&'static str>, pytest: VenvPytest) -> Self {
@@ -585,6 +640,14 @@ impl PytestVerifyInterpreter {
     /// an already-rewritten command no longer starts with PATH `python`.
     fn rewrite_evidence(&self, evidence: &mut Vec<String>, foreign: &[usize]) {
         let Some(venv_python) = self.venv_python else {
+            if self.pytest == VenvPytest::Unknown
+                && evidence
+                    .iter()
+                    .filter_map(|line| line.strip_prefix(SUGGESTED))
+                    .any(|command| command.starts_with(PATH_PYTEST))
+            {
+                cap_confidence(evidence, "medium");
+            }
             return;
         };
         let mut suggested = false;

@@ -137,12 +137,22 @@ pub(crate) struct MemberCrates {
     /// Per root-relative file: [`Self::is_declared_test_only_entry`], so the
     /// related tests of one declared file read its manifest once per analysis.
     declared_test_only_entries: Arc<Mutex<BTreeMap<PathBuf, bool>>>,
+    /// Per root-relative file: [`Self::is_declared_target_entry`]. The
+    /// library export summary asks it for every indexed file of every owner
+    /// crate root, so without the memo each question re-reads a manifest.
+    declared_target_entries: Arc<Mutex<BTreeMap<PathBuf, bool>>>,
+    /// Per root-relative crate root: [`Self::is_custom_lib_path_root`],
+    /// asked once per indexed file like the entry above.
+    custom_lib_path_roots: Arc<Mutex<BTreeMap<PathBuf, bool>>>,
     /// Per source directory: the custom `[lib] path` root of its nearest
     /// package, read once per analysis (#14495).
     custom_lib_roots: Arc<Mutex<BTreeMap<PathBuf, Option<CustomLibRoot>>>>,
     /// Per source directory: the crate names its nearest package binds to a
     /// registry or git dependency (#16078).
     foreign_dependencies: Arc<Mutex<BTreeMap<PathBuf, Arc<ForeignDependencies>>>>,
+    /// Whether a plain `cargo test` at the root builds for the host, read
+    /// once per analysis (#17399).
+    native_host_test_build: Arc<OnceLock<bool>>,
     /// Per source directory: [`Self::features_possibly_enabled`] of its
     /// nearest package, read once per analysis (#17464).
     possible_features: Arc<Mutex<BTreeMap<PathBuf, Option<BTreeSet<String>>>>>,
@@ -166,8 +176,11 @@ impl MemberCrates {
             library_roots: Arc::default(),
             imported_macro_exports: Arc::default(),
             declared_test_only_entries: Arc::default(),
+            declared_target_entries: Arc::default(),
+            custom_lib_path_roots: Arc::default(),
             custom_lib_roots: Arc::default(),
             foreign_dependencies: Arc::default(),
+            native_host_test_build: Arc::default(),
             possible_features: Arc::default(),
             tree_manifests: Arc::default(),
         }
@@ -552,6 +565,19 @@ impl MemberCrates {
     /// [`Self::is_default_target_root`]; this admits only a root the manifest
     /// moved there. Without manifest authority the answer is no.
     pub(crate) fn is_custom_lib_path_root(&self, crate_root: &Path) -> bool {
+        if let Ok(memo) = self.custom_lib_path_roots.lock()
+            && let Some(answer) = memo.get(crate_root)
+        {
+            return *answer;
+        }
+        let answer = self.read_custom_lib_path_root(crate_root);
+        if let Ok(mut memo) = self.custom_lib_path_roots.lock() {
+            memo.insert(crate_root.to_path_buf(), answer);
+        }
+        answer
+    }
+
+    fn read_custom_lib_path_root(&self, crate_root: &Path) -> bool {
         let Some(root) = &self.root else {
             return false;
         };
@@ -1258,7 +1284,13 @@ impl MemberCrates {
         let root = lexical(self.root.as_ref()?);
         let file = lexical(&root.join(file));
         let (package, _) = nearest_package_snapshot(&root, file.parent()?, true)?;
-        self.package_default_features(&package)
+        let mut features = self.package_default_features(&package)?;
+        if *self.native_host_test_build.get_or_init(|| {
+            !crate::analysis::workspace::cargo_configuration_may_select_a_target(&root)
+        }) {
+            features.insert(crate::analysis::facts::NATIVE_HOST_TEST_BUILD.to_string());
+        }
+        Some(features)
     }
 
     /// Every feature of the package owning `file` (root-relative) that a
@@ -1609,7 +1641,16 @@ impl MemberCrates {
     /// through the committed-source overlay; a missing, unreadable or
     /// virtual manifest, or absent manifest authority, answers no.
     pub(crate) fn is_declared_target_entry(&self, file: &Path) -> bool {
-        self.is_declared_entry_of(file, &["bin", "example", "test", "bench"])
+        if let Ok(memo) = self.declared_target_entries.lock()
+            && let Some(answer) = memo.get(file)
+        {
+            return *answer;
+        }
+        let answer = self.is_declared_entry_of(file, &["bin", "example", "test", "bench"]);
+        if let Ok(mut memo) = self.declared_target_entries.lock() {
+            memo.insert(file.to_path_buf(), answer);
+        }
+        answer
     }
 
     /// [`Self::is_declared_target_entry`] for `[[test]]` targets only: the
