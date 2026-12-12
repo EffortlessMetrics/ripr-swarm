@@ -910,6 +910,16 @@ admits.
    workspace module that defines `name`, under the RIPR-SPEC-0028 module
    identity rules. That import is a local binding for the reference check
    of R6. A bare call with no import of the name keeps R1.
+   A bare call of a builtin name is the builtin (#17858): a bare `name(`
+   does not relate a free-function owner in another file, by R1 or by the
+   reference and proximity rules after it, when `name` is a Python builtin
+   (`sum`, `all`, `len`, ...) and the test module binds it nowhere: no
+   import under that name or alias, no star import, no module, global or
+   test-body rebinding, and no module the scan could not read. A dotted
+   call through an imported module (`pkg.sum(`) and a bound name keep
+   their relation. Pinned by
+   `python_builtin_call_not_module_function` and its control
+   `python_builtin_named_function_imported_control`.
 
 ### Static limits
 
