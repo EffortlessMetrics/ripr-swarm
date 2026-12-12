@@ -508,6 +508,7 @@ fn assertion_from_expression_any(
                 ava_assertion_from_expression(
                     expr,
                     source,
+                    context.bindings,
                     r,
                     context.bindings.ava_runner && context.receiver_only_called,
                     context.returned_to_runner,
@@ -1644,7 +1645,7 @@ pub(crate) fn expect_assertion_from_expression(
 /// `t.throws` takes a plain function and `t.throwsAsync` an async one (or a
 /// promise, which this reading leaves broad): any other first argument may not
 /// throw the error the expectation describes.
-fn ava_thrower_matches(thrower: &Argument<'_>, asynchronous: bool) -> bool {
+pub(super) fn inline_thrower_matches(thrower: &Argument<'_>, asynchronous: bool) -> bool {
     match thrower {
         Argument::ArrowFunctionExpression(arrow) => arrow.r#async == asynchronous,
         Argument::FunctionExpression(function) => {
@@ -1695,6 +1696,7 @@ fn ava_message_object_text(expectation: &Argument<'_>, source: &str) -> Option<S
 pub(crate) fn ava_assertion_from_expression(
     expr: &Expression<'_>,
     source: &SourceText<'_>,
+    bindings: &TypeScriptAssertionBindings,
     receiver: &str,
     ava_runner: bool,
     returned_to_runner: bool,
@@ -1717,7 +1719,12 @@ pub(crate) fn ava_assertion_from_expression(
         return None;
     }
     let method = member.property.name.as_str();
-    let (oracle_kind, oracle_strength) = oracle_for_ava_assertion(method);
+    let (oracle_kind, oracle_strength) = if bindings.tap_runner && method == "same" {
+        // node-tap compares recursively with coercion, including 1 and "1".
+        (OracleKind::RelationalCheck, OracleStrength::Weak)
+    } else {
+        oracle_for_ava_assertion(method)
+    };
     if matches!(oracle_kind, OracleKind::Unknown) {
         // Fail closed: only an explicitly recognized AVA assertion counts.
         return None;
@@ -1761,7 +1768,7 @@ pub(crate) fn ava_assertion_from_expression(
             call.arguments
                 .get(1)
                 .zip(call.arguments.first())
-                .filter(|(_, thrower)| ava_thrower_matches(thrower, method == "throwsAsync"))
+                .filter(|(_, thrower)| inline_thrower_matches(thrower, method == "throwsAsync"))
                 .and_then(|(arg, _)| {
                     node_assert_error_payload(method == "throwsAsync", arg, source)
                 })
@@ -1915,6 +1922,8 @@ pub(crate) struct TypeScriptAssertionBindings {
     /// `node_test_locals`; set only by `for_registration`, so any other
     /// path reads no context assert.
     node_test_runner: bool,
+    /// A Tap registration whose callback passed the context and completion checks.
+    tap_runner: bool,
     /// Identifiers bound to AVA's `test` (`import test from "ava"`), whose
     /// `t.throws` expectation object is AVA's (RIPR-SPEC-0243 rule 10).
     ava_tests: Vec<String>,
@@ -2119,9 +2128,10 @@ impl TypeScriptAssertionBindings {
         }
     }
 
-    /// Runners such as tap do not supply Jest's ambient `expect`. Explicit
-    /// assertion imports retain their own independently established bindings.
-    pub(crate) fn without_ambient_expect(mut self) -> Self {
+    /// Tap does not supply Jest's ambient `expect`. Explicit assertion imports
+    /// retain their own independently established bindings.
+    pub(crate) fn for_tap_registration(mut self) -> Self {
+        self.tap_runner = true;
         if self.expect_binding == ExpectBinding::Global {
             self.expect_binding = ExpectBinding::Other;
         }
@@ -2183,6 +2193,7 @@ impl TypeScriptAssertionBindings {
                 .cloned()
                 .collect(),
             node_test_runner: self.node_test_runner,
+            tap_runner: self.tap_runner,
             ava_tests: self
                 .ava_tests
                 .iter()
