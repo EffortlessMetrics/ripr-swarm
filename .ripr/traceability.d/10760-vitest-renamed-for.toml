@@ -1,0 +1,6 @@
+[[extend]]
+id = "RIPR-SPEC-0027"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/vitest_for_tests.rs::named_context_equality_reads_only_its_single_running_matcher",
+  "crates/ripr/src/analysis/language/typescript/tests/vitest_for_tests.rs::renamed_vitest_roots_read_rows_only_while_the_runner_is_intact",
+]
