@@ -1783,6 +1783,30 @@ mutant calibrates the rule; ripr reports only the static shape.
     its `__test__` binding is unseen. A space-separated value of a known
     value-taking option (`--junitxml`, `--html`, `--log-file`,
     `--basetemp`, ...) is not treated as a positional path.
+    A skip raised by setup code controls the test the same way (#17964): a
+    fixture the test requests by parameter or `usefixtures`, an autouse
+    fixture of its module, its class or a chain `conftest.py`, a
+    `setup_module` / `setup_function` hook, a `setup_method` / `setUp` /
+    `setUpClass` / `setup_class` hook of the test's own class, and a chain
+    conftest's `pytest_runtest_setup` hook, when a top-level statement of
+    that body, before any `yield`, calls `pytest.skip(...)`,
+    `self.skipTest(...)` or `pytest.importorskip(...)` of a module that is
+    not always present. The finding is `static_unknown` with
+    `decorator_indirection`. A skip under an `if`, in a `try` or in a helper
+    the setup code calls, a hook inherited from a base class, and a fixture
+    the test does not run under control nothing.
+    `pytest.xfail(...)` in such a body counts the same way (#18278): it
+    raises before the test body runs. Pytest resolves a requested fixture
+    name to the nearest definition (the test's class, then its module, then
+    each conftest up the chain; the last def of a name in one scope wins), so
+    a skipping fixture that a nearer fixture of the same name overrides
+    controls nothing; an override that requests its own name, a renamed def
+    and a non-literal `name=` fixture cannot be shown to replace it and keep
+    the control, and so does a fixture def that a later non-fixture binding
+    of its name in the same scope (a plain `def`, an assignment, an import
+    or a class) rebinds. A later `setup_module` (or other hook) def of the same name
+    replaces an earlier skipping one. The fixture substitution read shares
+    this resolution.
 25. **A property check pins no value.** A single `==` in an `assert`
     statement is a weak relational check, as a tautology is (rule 1), when
     one side is a call and the other side is either a call that appears in

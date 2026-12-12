@@ -1,0 +1,14 @@
+# RIPR-SPEC-0238 rule 24: nearest fixture definition wins; xfail in setup code (#18278).
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/fixture_substitution_tests.rs::a_nearer_fixture_of_the_same_name_overrides_a_skipping_one",
+  "crates/ripr/src/analysis/language/python/fixture_substitution_tests.rs::an_override_that_cannot_be_shown_to_replace_the_skip_keeps_the_control",
+  "crates/ripr/src/analysis/language/python/fixture_substitution_tests.rs::a_later_non_fixture_binding_of_the_override_name_keeps_the_control",
+  "crates/ripr/src/analysis/language/python/fixture_substitution_tests.rs::a_later_setup_hook_of_the_same_name_replaces_a_skipping_one",
+  "crates/ripr/src/analysis/language/python/fixture_substitution_tests.rs::an_xfail_raised_by_a_fixture_or_hook_controls_the_test",
+]
+fixtures = [
+  "fixtures/python_fixture_xfail_static_unknown",
+  "fixtures/python_fixture_skip_overridden_exposed",
+]

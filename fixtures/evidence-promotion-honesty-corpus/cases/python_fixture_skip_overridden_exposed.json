@@ -1,0 +1,20 @@
+{
+  "id": "python_fixture_skip_overridden_exposed",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_fixture_skip_overridden_exposed",
+  "vector": "skipping_conftest_fixture_overridden_by_a_nearer_fixture_keeps_exposed",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    },
+    {
+      "type": "must_not_report_clean"
+    }
+  ]
+}
