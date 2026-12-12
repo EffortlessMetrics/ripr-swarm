@@ -278,7 +278,10 @@ fn generated_owner(finding: &Finding, index: &RustIndex) -> Option<(String, Form
 fn indexed_file<'a>(
     index: &'a RustIndex,
     file: &std::path::Path,
-) -> Option<(&'a std::path::PathBuf, crate::analysis::facts::FileFactsView<'a>)> {
+) -> Option<(
+    &'a std::path::PathBuf,
+    crate::analysis::facts::FileFactsView<'a>,
+)> {
     let components: Vec<_> = file
         .components()
         .filter(|component| !matches!(component, std::path::Component::CurDir))

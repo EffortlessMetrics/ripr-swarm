@@ -779,7 +779,10 @@ fn generated_owner_advice(lib: &str, before: &str, after: &str) -> Result<String
             .iter()
             .any(|finding| finding.class == ExposureClass::Exposed)
     {
-        return Err(format!("no gap or credit expected, got {:?}", summary(&findings)));
+        return Err(format!(
+            "no gap or credit expected, got {:?}",
+            summary(&findings)
+        ));
     }
     finding
         .recommended_next_step
@@ -805,8 +808,7 @@ fn an_expandable_item_macro_owner_stays_withheld_and_says_it_was_read() -> Resul
 /// Each shape outside the bounded expansion keeps the unexpanded advice and
 /// the same limit.
 #[test]
-fn an_item_macro_outside_the_bounded_expansion_keeps_the_unexpanded_advice()
--> Result<(), String> {
+fn an_item_macro_outside_the_bounded_expansion_keeps_the_unexpanded_advice() -> Result<(), String> {
     let second_arm = MACRO_OWNER.replace(
         "    };\n}\n\ndef_add!",
         "    };\n    ($name:ident) => {\n        pub fn $name(x: u32) -> u32 {\n            x\n        }\n    };\n}\n\ndef_add!",
@@ -828,7 +830,9 @@ fn an_item_macro_outside_the_bounded_expansion_keeps_the_unexpanded_advice()
             generated_owner_advice(&lib, "def_add!(add_five, 5);", "def_add!(add_five, 2 + 3);")
                 .map_err(|error| format!("{label}: {error}"))?;
         if advice.contains(EXPANDED_ADVICE) || !advice.contains("does not expand the macro") {
-            return Err(format!("{label}: expected the unexpanded advice, got {advice}"));
+            return Err(format!(
+                "{label}: expected the unexpanded advice, got {advice}"
+            ));
         }
     }
     Ok(())

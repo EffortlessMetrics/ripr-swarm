@@ -92,7 +92,9 @@ pub(crate) fn expand_owner_macro_at(source: &str, line: usize) -> Option<Expande
         return None;
     }
     let path = call.path()?;
-    if path.qualifier().is_some() || path.segment()?.syntax().text().to_string() != path.syntax().text().to_string() {
+    if path.qualifier().is_some()
+        || path.segment()?.syntax().text().to_string() != path.syntax().text().to_string()
+    {
         return None;
     }
     let name = path.syntax().text().to_string();
