@@ -13877,7 +13877,7 @@ tests = [
   "crates/ripr/src/analysis/classifier/evidence/tests.rs::gather_retains_selected_call_identity_without_completing_ledger_path",
   "crates/ripr/tests/helper_wrapper_reach.rs::forwarder_method_relates_and_pairs_its_boundary_pin",
   "crates/ripr/tests/helper_wrapper_reach.rs::forwarder_method_that_drops_or_transforms_the_result_is_not_credited",
-  "crates/ripr/tests/helper_wrapper_reach.rs::forwarder_method_name_shared_with_another_type_relates_only_a_typed_receiver",
+  "crates/ripr/tests/helper_wrapper_reach.rs::forwarder_method_name_shared_with_another_type_unresolved_receiver_is_not_related",
   "crates/ripr/tests/helper_wrapper_reach.rs::forwarder_method_to_an_owner_name_with_two_candidates_is_not_related",
   "crates/ripr/tests/helper_wrapper_reach.rs::forwarder_method_shadowed_in_the_test_is_not_related",
   "crates/ripr/tests/helper_wrapper_reach.rs::forwarder_method_called_by_path_or_value_is_not_related",

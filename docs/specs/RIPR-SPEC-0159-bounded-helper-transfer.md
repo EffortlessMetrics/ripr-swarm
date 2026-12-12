@@ -685,7 +685,10 @@ assertion on a forwarded result.
    inherent method of the same type, a type name two modules declare and an
    undeclared receiver keep the uniqueness stop. In the test-side entry
    routes the receiver must be typed as the entry's type before the shared
-   name is accepted (`method_entry_call_is_shadowed`). When a callee has
+   name is accepted: `test_calls_method_entry` keeps #18017's
+   `inherent_entry_type_is_unambiguous` gate and types the receiver, a
+   helper-borne one included, through `receivers_are_entry_type_for_call`.
+   When a callee has
    several callers, a caller whose chain enters through such a method counts
    as reached only by a test call whose receiver is typed as that method's own
    type (`tests_call_any`), so two callers entered through two types'
