@@ -264,3 +264,27 @@ fn record_field_parameters_are_named_by_position() -> Result<(), String> {
     assert_eq!(fold.at(None, &values), Some(Folded::Scalar(Value::Int(12))));
     Ok(())
 }
+
+/// #17022: a receiver field's declared type is not read, so arithmetic
+/// inside a comparison on it (`self.x + 250 > 5` on a `u8` field) has no
+/// known width and the fold is unevaluated. A comparison of the bare field
+/// and arithmetic in the tail, held to the return width, still fold.
+#[test]
+fn comparison_arithmetic_on_a_receiver_field_is_not_folded() -> Result<(), String> {
+    let fields = receiver(&[("x", 10)]);
+    let compared = OwnerFold::read("fn f(&self) -> i32 { if self.x + 250 > 5 { 1 } else { 0 } }")
+        .ok_or("method reads")?;
+    assert_eq!(compared.at(Some(&fields), &[]), None);
+    let bare = OwnerFold::read("fn f(&self) -> i32 { if self.x > 5 { 1 } else { 0 } }")
+        .ok_or("method reads")?;
+    assert_eq!(
+        bare.at(Some(&fields), &[]),
+        Some(Folded::Scalar(Value::Int(1)))
+    );
+    let tail = OwnerFold::read("fn f(&self) -> i32 { self.x + 250 }").ok_or("method reads")?;
+    assert_eq!(
+        tail.at(Some(&fields), &[]),
+        Some(Folded::Scalar(Value::Int(260)))
+    );
+    Ok(())
+}

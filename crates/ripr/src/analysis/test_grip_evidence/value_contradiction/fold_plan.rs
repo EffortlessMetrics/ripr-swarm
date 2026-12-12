@@ -2,8 +2,8 @@
 //! what the per-call reading answered (#11738).
 
 use super::{
-    FOLD_PLAN_READS, RangeTail, Value, admits_width_sensitive_reads, declared_integer_range,
-    fold_block, fold_function_value, tokenize,
+    FOLD_PLAN_READS, RangeTail, Value, admits_width_sensitive_reads, comparison_operand_width,
+    declared_integer_range, fold_block, fold_function_value, tokenize,
 };
 use crate::analysis::syntax::parse_clean_source_file;
 use crate::analysis::syntax::run_memo;
@@ -89,7 +89,18 @@ fn reference_fold_function_value(body: &str, arguments: &[i128]) -> Option<Value
         return None;
     }
     let uniform = fold_range.filter(|range| widths.iter().all(|width| *width == Some(*range)));
-    fold_block(&tokens, &environment, fold_range, uniform, &declared)
+    let has_cast = tokens
+        .iter()
+        .any(|token| matches!(token, super::Token::Ident(name) if name == "as"));
+    let operand_width = comparison_operand_width(fold_range, uniform, &widths, has_cast);
+    fold_block(
+        &tokens,
+        &environment,
+        fold_range,
+        uniform,
+        &declared,
+        operand_width,
+    )
 }
 
 const BODIES: &[&str] = &[
@@ -102,6 +113,8 @@ const BODIES: &[&str] = &[
     "fn no_return(x: u32) { x + 1; }",
     "fn is_big(x: u32) -> bool { x > 10 }",
     "fn branch(x: i32) -> i32 { if x > 3 { x - 3 } else { x + 3 } }",
+    "fn narrow_compare(a: u8) -> i32 { if a + 250 > 5 { 1 } else { 0 } }",
+    "fn mixed_compare(a: u8, b: u32) -> u32 { if a + 1 > 5 { b } else { 0 } }",
     "fn early(x: i32) -> i32 { if x < 0 { return 0; } x * 2 }",
     "fn local(x: u16) -> u16 { let y = x + 4; y * 2 }",
     "fn commented(x: u32) -> u32 { /* } */ x + 1 // { \n }",

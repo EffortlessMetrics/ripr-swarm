@@ -1584,3 +1584,243 @@ fn a_call_wrapper_peel_refuses_casts_mixed_parameters_and_different_callees() ->
     assert!(!invisible(swapped, "level(n)", "other(n)", test)?);
     Ok(())
 }
+
+/// #17022: arithmetic inside a comparison runs in its operands' own type,
+/// which can be narrower than the return width. `a + 250` at `a: u8 = 10`
+/// overflows `u8` (a debug panic, a release wrap to 4), so the fold must
+/// not answer from the exact 260 that fits the `i32` return.
+#[test]
+fn comparison_arithmetic_is_held_to_its_operands_width() {
+    let int = |body: &str, arguments: &[i128]| {
+        fold_function_value(body, arguments).map(|value| match value {
+            Value::Int(value) => value,
+            Value::Bool(_) => i128::MIN,
+        })
+    };
+    let refused: [(&str, &[i128]); 11] = [
+        // Below the operand type's low bound: `u8` underflow.
+        (
+            "fn owner(a: u8) -> i32 { if a - 10 > 5 { 1 } else { 0 } }",
+            &[3],
+        ),
+        // A signed narrow parameter.
+        (
+            "fn owner(a: i8) -> i32 { if a * 2 > 5 { 1 } else { 0 } }",
+            &[100],
+        ),
+        // No return width: the parameter alone bounds the operands.
+        (
+            "fn owner(a: u8) -> Count { if a + 250 > 5 { 1 } else { 0 } }",
+            &[10],
+        ),
+        // A sibling of `&&` and a comparison nested in an operand.
+        (
+            "fn owner(a: u8) -> i32 { if a > 1 && a + 250 > 5 { 1 } else { 0 } }",
+            &[10],
+        ),
+        (
+            "fn owner(a: u8) -> i32 { if (a + 250 > 5) == true { 1 } else { 0 } }",
+            &[10],
+        ),
+        (
+            "fn owner(a: u8) -> i32 { if a + 250 > 5 { 1 } else { 0 } }",
+            &[10],
+        ),
+        (
+            "fn owner(a: u8) -> i32 { if 5 < a * 30 { 1 } else { 0 } }",
+            &[10],
+        ),
+        // Parenthesized and nested operands are the comparison's too.
+        (
+            "fn owner(a: u8) -> i32 { if (a + 250) > 5 { 1 } else { 0 } }",
+            &[10],
+        ),
+        (
+            "fn owner(a: u8) -> i32 { if (a + 250) - 255 > 5 { 1 } else { 0 } }",
+            &[10],
+        ),
+        // Two parameter widths: the narrower one bounds the operands.
+        (
+            "fn owner(a: u8, b: u32) -> u32 { if a + 250 > 5 { b } else { 0 } }",
+            &[10, 3],
+        ),
+        // A parameter of unknown width leaves the operand's type unknown.
+        (
+            "fn owner(a: Byte) -> i32 { if a + 1 > 5 { 1 } else { 0 } }",
+            &[10],
+        ),
+    ];
+    for (body, arguments) in refused {
+        assert_eq!(int(body, arguments), None, "{body} at {arguments:?}");
+    }
+    let folded: [(&str, &[i128], i128); 8] = [
+        // Mixed widths with every operand's arithmetic inside the narrowest
+        // one, across `&&` siblings.
+        (
+            "fn owner(a: u8, b: i32) -> i32 { if b * 10 > 5 && a > 1 { 1 } else { 0 } }",
+            &[10, 10],
+            1,
+        ),
+        (
+            "fn owner(a: u8) -> i32 { if a + 1 > 5 && a - 1 < 100 { 1 } else { 0 } }",
+            &[10],
+            1,
+        ),
+        // In range of the operands' own width, the fold still reads.
+        (
+            "fn owner(a: u8) -> i32 { if a + 250 > 5 { 1 } else { 0 } }",
+            &[5],
+            1,
+        ),
+        (
+            "fn owner(a: u8, b: u32) -> u32 { if a + 1 > 5 { b } else { 0 } }",
+            &[10, 3],
+            3,
+        ),
+        // One shared integer type: the result width already bounds them.
+        (
+            "fn owner(a: i64) -> i64 { if a * 1_000_000_000 > 5 { 1 } else { 0 } }",
+            &[10],
+            1,
+        ),
+        (
+            "fn owner(a: u8) -> u8 { if a + 200 > 5 { 1 } else { 0 } }",
+            &[10],
+            1,
+        ),
+        // Arithmetic outside any comparison is held to the result width.
+        (
+            "fn owner(a: u8) -> i32 { if a > 5 { 300 + 1 } else { 0 } }",
+            &[10],
+            301,
+        ),
+        // A comparison without arithmetic has nothing to overflow.
+        (
+            "fn owner(a: Byte) -> i32 { if a > 5 { 1 } else { 0 } }",
+            &[10],
+            1,
+        ),
+    ];
+    for (body, arguments, expected) in folded {
+        assert_eq!(
+            int(body, arguments),
+            Some(expected),
+            "{body} at {arguments:?}"
+        );
+    }
+    // Conservative: a cast to a wider type before the comparison computes in
+    // that type, but the operand width is still bounded by the `u8`
+    // parameter, so the fold stays unevaluated rather than guessing.
+    assert_eq!(
+        int(
+            "fn owner(a: u8) -> u32 { if a as u32 + 250 > 5 { 1 } else { 0 } }",
+            &[10]
+        ),
+        None
+    );
+    // The shared-type fold of the same comparison overflows its own width.
+    assert_eq!(
+        int(
+            "fn owner(a: u8) -> u8 { if a + 250 > 5 { 1 } else { 0 } }",
+            &[10]
+        ),
+        None
+    );
+}
+
+#[test]
+fn comparison_operand_width_intersects_the_declared_widths() {
+    let u8_range = Some((0, 255));
+    let i32_range = Some((i128::from(i32::MIN), i128::from(i32::MAX)));
+    assert_eq!(
+        comparison_operand_width(i32_range, None, &[u8_range], false),
+        OperandWidth::Within {
+            low: 0,
+            high: 255,
+            certain: Some((0, 255))
+        }
+    );
+    assert_eq!(
+        comparison_operand_width(i32_range, i32_range, &[i32_range], false),
+        OperandWidth::Result
+    );
+    assert_eq!(
+        comparison_operand_width(None, None, &[Some((0, u32::MAX.into()))], false),
+        OperandWidth::Within {
+            low: 0,
+            high: i32::MAX.into(),
+            certain: Some((0, u32::MAX.into()))
+        }
+    );
+    // Two parameter widths: the hull is the wider; a cast leaves no hull.
+    assert_eq!(
+        comparison_operand_width(
+            i32_range,
+            None,
+            &[u8_range, Some((0, u32::MAX.into()))],
+            false
+        ),
+        OperandWidth::Within {
+            low: 0,
+            high: 255,
+            certain: Some((0, u32::MAX.into()))
+        }
+    );
+    assert_eq!(
+        comparison_operand_width(i32_range, None, &[u8_range], true),
+        OperandWidth::Within {
+            low: 0,
+            high: 255,
+            certain: None
+        }
+    );
+    assert_eq!(
+        comparison_operand_width(i32_range, None, &[u8_range, None], false),
+        OperandWidth::Unknown
+    );
+}
+
+/// #17022: a refusal because a comparison operand overflowed its declared
+/// width is observed as an overflow (the owner really overflows there);
+/// a refusal for a shape the fold cannot read, an unknown operand width, or
+/// a successful fold is not.
+#[test]
+fn operand_overflow_is_observed_apart_from_other_refusals() {
+    let observe = |body: &str, argument: i128| {
+        observe_operand_overflow(|| fold_function_value(body, &[argument]))
+    };
+    let (value, overflowed) = observe("fn f(n: u32) -> bool { n & (n - 1) == 0 }", 0);
+    assert_eq!((value, overflowed), (None, true));
+    let (value, overflowed) = observe("fn f(n: u32) -> bool { n & (n - 1) == 0 }", 4);
+    assert_eq!((value, overflowed), (Some(Value::Bool(true)), false));
+    let (value, overflowed) = observe("fn f(n: Count) -> bool { n - 1 > 0 }", 0);
+    assert_eq!((value, overflowed), (None, false));
+    let (value, overflowed) = observe("fn f(n: u32) -> bool { other(n) > 0 }", 0);
+    assert_eq!((value, overflowed), (None, false));
+    // Refused only by the conservative bound, not an overflow of the
+    // operand's own type: `b` is `u32`, so `b + 300` fits; and a `u32`
+    // product past `i32::MAX` but inside `u32`.
+    let (value, overflowed) = observe_operand_overflow(|| {
+        fold_function_value(
+            "fn f(a: u8, b: u32) -> u32 { if b + 300 > 5 { 1 } else { 0 } }",
+            &[0, 0],
+        )
+    });
+    assert_eq!((value, overflowed), (None, false));
+    let (value, overflowed) = observe("fn f(n: u32) -> bool { n * 40000 > 5 }", 65_536);
+    assert_eq!((value, overflowed), (None, false));
+    // Past every parameter's width: a real overflow.
+    let (value, overflowed) = observe("fn f(n: u32) -> bool { n * 70000 > 5 }", 65_536);
+    assert_eq!((value, overflowed), (None, true));
+    // A cast leaves the operand's type open.
+    let (value, overflowed) = observe("fn f(n: u8) -> bool { n as i32 - 300 > 5 }", 0);
+    assert!(!overflowed, "{value:?}");
+    // A short-circuited operand is not evaluated, so it cannot overflow.
+    let (value, overflowed) = observe("fn f(n: u32) -> bool { n > 1 && n - 1 > 0 }", 0);
+    assert_eq!((value, overflowed), (Some(Value::Bool(false)), false));
+    // The observation does not leak into the next fold.
+    let (_, overflowed) = observe("fn f(n: u32) -> bool { n & (n - 1) == 0 }", 0);
+    assert!(overflowed);
+    let (_, overflowed) = observe("fn f(n: u32) -> bool { other(n) > 0 }", 0);
+    assert!(!overflowed);
+}
