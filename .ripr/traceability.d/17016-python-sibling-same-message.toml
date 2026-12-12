@@ -1,0 +1,31 @@
+# Same-old-message sibling reach for a Python raise-message edit (#17016).
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/classify/tests.rs::same_message_sibling_pattern_without_raise_reach_is_weakly_exposed",
+  "crates/ripr/src/analysis/language/python/classify/tests.rs::same_message_sibling_pattern_reaching_the_changed_raise_stays_exposed",
+  "crates/ripr/src/analysis/language/python/message_pin/tests.rs::same_message_sibling_reads_version_conditional_owner_body",
+  "crates/ripr/src/analysis/language/python/message_pin/tests.rs::owner_bound_to_local_reads_plain_owner_object_assignment",
+  "crates/ripr/src/output/gap_decision_ledger/tests.rs::python_repair_card_corpus_pins_alignment_inventory",
+]
+fixtures = [
+  "fixtures/python_sibling_raise_same_message_no_credit",
+  "fixtures/evidence-promotion-honesty-corpus/cases/17016-python-sibling-raise-same-message.json",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/message_pin.rs::python_message_pin_gap",
+  "crates/ripr/src/analysis/language/python/message_pin.rs::owner_has_same_message_sibling",
+  "crates/ripr/src/analysis/language/python/guard_activation.rs::python_line_entered_by_every_call",
+]
+outputs = [
+  "docs/specs/RIPR-SPEC-0238-python-oracle-and-reach-rules.md",
+  "fixtures/python_sibling_raise_same_message_no_credit/expected/check.json",
+  "fixtures/python_sibling_raise_same_message_no_credit/expected/human.txt",
+  "fixtures/python_sibling_raise_same_message_no_credit/expected/human-full.txt",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/evidence-promotion-honesty-corpus/cases/17016-python-sibling-raise-same-message.json",
+]

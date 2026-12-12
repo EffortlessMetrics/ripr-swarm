@@ -30,6 +30,8 @@ Linked issues:
 - #6733 (a removed term that is zero at every asserted input; rule 20)
 - #9185 (a message-only change under a literal pattern that fits both
   messages; rule 2)
+- #17016 (a stale literal pattern beside an unchanged sibling raise that
+  carries the same old message; rule 2)
 - #7586 (a mock passed for a called parameter, and the wrapped-argument
   gate; rule 17, example 9)
 - #14803 (async test styles: `IsolatedAsyncioTestCase`, `asyncSetUp`,
@@ -331,11 +333,24 @@ one changed raise only (#12952); the general class-only table row stays weak.
    message with a prefix) is not read, so a pattern on that wrapped text can
    still read as matching neither; that residual can read `weakly_exposed`
    for a test that does discriminate (a missed credit), never `exposed` for
-   one that does not. One pattern that matches exactly one of the two
-   messages, regex syntax in a pattern, a non-literal pattern, a comparison of
-   `str(exc.value)`, an f-string message, an exception class change and a
-   matches-neither pattern under any other raised class fail open and keep
-   the existing verdict.
+   one that does not.
+   Same-message sibling reach (#17016): a literal pattern that matches the old
+   message and rejects the new one can pass on an unchanged sibling `raise` of
+   the same exception that still carries the old message, without executing
+   the edited raise. When the owner's own body holds such a sibling, that
+   pattern keeps the existing verdict only when static evidence establishes
+   that every strong owner call represented by the candidate reaches the
+   edited raise before any same-message sibling. The reach proof is strict:
+   an opaque input, an unreadable owner call, a potentially intercepted owner,
+   or control flow outside the plain literal `if` proof cannot establish it.
+   In those shapes the pattern counts with the non-discriminating patterns and
+   the finding is `weakly_exposed` with missing discriminator
+   `message "<new message>"`; a missed credit is allowed, a false `exposed`
+   is not. Without such a sibling, a pattern matching exactly one of the two
+   messages keeps the existing verdict. Regex syntax in a pattern, a
+   non-literal pattern, a comparison of `str(exc.value)`, an f-string message,
+   an exception class change and a matches-neither pattern under any other
+   raised class fail open and keep the existing verdict.
    The two-step form reads the same way: when the changed line is a plain
    `name = "..."` assignment (one name, one string literal on each side, the
    same name) and the owner function mentions `name` as a whole identifier
