@@ -2951,3 +2951,40 @@ unchanged. Rationale: hosted mutation runs on real Python repositories killed
 132 of 143 (cosmic-ray) and 1043 of 1219 (mutmut) mutants that ripr read as
 having no discriminating test, so an instruction to add a test the user
 usually already has was the wrong default.
+
+## Module-Level Table Reader Reach (2026-12-09, #16975)
+
+An edit inside the one module-scope `NAME = <list, tuple, set or dict literal>`
+statement (annotated or not) relates tests through the functions that read the
+table. `NAME` must be bound once at module scope, with no `global`, walrus,
+attribute write, star import or dynamic namespace writer. A reader is a unique
+top-level function of the same file whose own scope loads the bare name `NAME`
+and does not bind it (parameter, local, loop, `with`, `except`, comprehension
+target) or nest a `def`, `class` or `lambda`. A test that calls a reader by the
+direct-call rules, or calls a same-module caller of one through the bounded
+helper-caller walk, relates as `helper_owner_call`: reach evidence only, never
+an oracle. The finding is at most `weakly_exposed`; the name-proximity
+abstention for `<module>` owners does not apply while such a row exists. Which
+row a test input selects is not read, so an edit to a row no tested input
+selects is reached, not credited, and exact-value credit stays with the
+module-value evaluator. A reader may iterate the table or test membership (`for row in NAME`,
+`x in NAME`) and may add rows (`NAME.insert`, `append`, `extend`); an alias,
+`pop`, `remove`, `clear`, item store or other use of the bare name withdraws
+the reach. A foreign file that rebinds, writes or names the table, any workspace
+file whose code (not comments or strings) spells a name-writing reflective
+construct (`getattr`, `setattr`, `exec`, `importlib`, ...), a test that
+replaces a reader's code, and a reflective spelling in the table's own file
+withdraw it too. A `sys.path` edit alone (a Sphinx `conf.py`) does not. A test
+that calls a reader with a number, bool, `None` or container literal argument
+is not followed, since the key it selects is not a string row key. Matching
+the 2026-12 independent corpus, the reflective, bool-key and scalar-receiver
+table fixtures keep `static_unknown`.
+The reader link is a heuristic: it does not model package-init shadowing (an
+`__init__` or sibling module that rebinds the name a reader resolves), so the
+reach is a weak relation only. The table facts and reader scan are computed
+once per file and table per run, shared by every changed row of that table.
+A table no function reads, a reader no test reaches, a
+shadowing reader, a rebound table and a method reader keep their earlier
+result. Rationale: inflection's `PLURALS` row edit read `no_static_path` with
+"no related test reaches this change" though `pluralize` is called by ten
+tests and the mutant fails one.

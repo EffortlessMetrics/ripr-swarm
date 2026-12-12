@@ -404,6 +404,7 @@ mod self_container_reader_tests;
 mod setup_receivers;
 mod sink_alignment;
 mod source_facts;
+mod table_readers;
 mod table_reads;
 mod table_rows;
 mod value_helpers;
@@ -3015,6 +3016,8 @@ mod import_adds_binding_tests;
 mod loop_walk_tests;
 #[cfg(test)]
 mod range_activation_tests;
+#[cfg(test)]
+mod table_readers_tests;
 #[cfg(test)]
 mod type_checking_block_tests;
 #[cfg(test)]
