@@ -893,6 +893,16 @@ call keeps its plain truthiness reading, `smoke_only` / smoke.
   contexts have no such method and `node:test` spells it
   `t.assert.snapshot`, so there and with no argument the call yields no
   assertion. (Amended 2026-12-09, #17566.)
+- Direct uvu tests (#11137 item 2a) can import named methods or a
+  namespace from `uvu/assert`. The runner must be the named `test` import
+  from `uvu`, with ordinary top-level `test(title, callback)` calls and a
+  final `test.run()`. A missing run, an earlier run, a focused sibling or
+  a generator callback withholds this credit. A flat file can import and
+  bind a constant from a static member. The `is` assertion uses strict
+  equality (`===`) and `equal` uses deep equality. Both are exact checks.
+  Plain `ok` and `not` check truthiness and falsiness and carry smoke
+  strength. An explicit strict equality in `ok` follows the existing
+  equality rule. Shadowed imports and unknown methods do not qualify.
 - `node:assert` / chai `assert`: `strictEqual` and `deepStrictEqual` are
   `exact_value` / strong; `equal` is strong only under a strict module or
   the `strict` export; `deepEqual` is strong unless the module is legacy

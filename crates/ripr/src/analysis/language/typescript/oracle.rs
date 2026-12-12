@@ -1998,6 +1998,86 @@ fn deno_assert_method(export: &str) -> Option<&'static str> {
     }
 }
 
+/// Direct uvu tests are collected until `test.run()` snapshots the list.
+/// Only accept the flat file form with a final run and no other registration
+/// path. In particular, `test.only` can prevent ordinary tests from running.
+fn runs_uvu_tests(statements: &[Statement<'_>]) -> bool {
+    let [before @ .., Statement::ExpressionStatement(last)] = statements else {
+        return false;
+    };
+    let Expression::CallExpression(run) = &last.expression else {
+        return false;
+    };
+    let Expression::StaticMemberExpression(member) = &run.callee else {
+        return false;
+    };
+    if run.optional
+        || !run.arguments.is_empty()
+        || member.optional
+        || member.property.name != "run"
+        || !matches!(&member.object, Expression::Identifier(id) if id.name == "test")
+    {
+        return false;
+    }
+
+    let mut imported = false;
+    for statement in before {
+        match statement {
+            Statement::ImportDeclaration(import) => {
+                if import.source.value == "uvu"
+                    && import.import_kind != ImportOrExportKind::Type
+                    && let Some(specifiers) = &import.specifiers
+                {
+                    imported |= specifiers.iter().any(|specifier| {
+                        matches!(specifier, ImportDeclarationSpecifier::ImportSpecifier(named)
+                            if named.import_kind != ImportOrExportKind::Type
+                                && named.local.name == "test"
+                                && super::owners::module_export_name_text(&named.imported).as_deref() == Some("test"))
+                    });
+                }
+            }
+            Statement::EmptyStatement(_) => {}
+            // clsx binds the implementation with `const fn = mod.default`.
+            Statement::VariableDeclaration(decl) => {
+                if decl.kind != oxc_ast::ast::VariableDeclarationKind::Const {
+                    return false;
+                }
+                for binding in &decl.declarations {
+                    let Some(Expression::StaticMemberExpression(access)) = &binding.init else {
+                        return false;
+                    };
+                    if !matches!(binding.id, BindingPattern::BindingIdentifier(_))
+                        || !matches!(&access.object, Expression::Identifier(_))
+                    {
+                        return false;
+                    }
+                }
+            }
+            Statement::ExpressionStatement(expression) => {
+                let Expression::CallExpression(call) = &expression.expression else {
+                    return false;
+                };
+                let [Argument::StringLiteral(_), callback] = call.arguments.as_slice() else {
+                    return false;
+                };
+                if call.optional
+                    || !matches!(&call.callee, Expression::Identifier(id) if id.name == "test")
+                    || !matches!(
+                        callback,
+                        Argument::ArrowFunctionExpression(_) | Argument::FunctionExpression(_)
+                    )
+                    // uvu awaits the handler result, but never iterates it.
+                    || callback_is_generator(callback)
+                {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+    }
+    imported
+}
+
 /// The chai module specifier.
 const CHAI_MODULE: &str = "chai";
 
@@ -2013,6 +2093,8 @@ pub(crate) enum AssertFlavor {
     /// chai's TDD `assert`: `equal` is loose `==`, `deepEqual` is strict deep
     /// equality.
     Chai,
+    /// `uvu/assert`: `is` uses strict equality, `equal` compares deeply.
+    Uvu,
 }
 
 /// Module-level bindings through which a test file reaches an assertion
@@ -2136,6 +2218,38 @@ impl TypeScriptAssertionBindings {
             // The relation inventory also records re-exports. Only actual
             // local value imports can establish the new runner credit.
             if let Statement::ImportDeclaration(import) = stmt {
+                // Bind an actual ESM value import only. Re-exports and
+                // similarly named local helpers supply no uvu assertions.
+                if import.source.value == "uvu/assert"
+                    && import.import_kind != ImportOrExportKind::Type
+                    && let Some(specifiers) = &import.specifiers
+                    && runs_uvu_tests(statements)
+                {
+                    for specifier in specifiers {
+                        match specifier {
+                            ImportDeclarationSpecifier::ImportNamespaceSpecifier(ns) => {
+                                bindings.assert_objects.push((
+                                    ns.local.name.to_string(),
+                                    false,
+                                    AssertFlavor::Uvu,
+                                ));
+                            }
+                            ImportDeclarationSpecifier::ImportSpecifier(named)
+                                if named.import_kind != ImportOrExportKind::Type
+                                    && let Some(method) =
+                                        super::owners::module_export_name_text(&named.imported)
+                                    && assert_method_is_recognized(&method, AssertFlavor::Uvu) =>
+                            {
+                                bindings.assert_methods.push((
+                                    named.local.name.to_string(),
+                                    method,
+                                    AssertFlavor::Uvu,
+                                ));
+                            }
+                            _ => {}
+                        }
+                    }
+                }
                 if import.import_kind != ImportOrExportKind::Type
                     && matches!(import.source.value.as_str(), "vitest" | "@jest/globals")
                     && let Some(specifiers) = &import.specifiers
@@ -2523,6 +2637,13 @@ pub(crate) fn oracle_for_assert_method(
     let relational = (OracleKind::RelationalCheck, OracleStrength::Weak);
     let smoke = (OracleKind::SmokeOnly, OracleStrength::Smoke);
     let broad_error = (OracleKind::BroadError, OracleStrength::Weak);
+    if flavor == AssertFlavor::Uvu {
+        return match method {
+            "is" | "equal" => exact,
+            "ok" | "not" => smoke,
+            _ => (OracleKind::Unknown, OracleStrength::Unknown),
+        };
+    }
     let chai = flavor == AssertFlavor::Chai;
     match method {
         "strictEqual" | "deepStrictEqual" => exact,
@@ -2689,6 +2810,22 @@ fn assert_call_assertion(
     callee_text: String,
     literal_consts: &[LooseLiteralConst],
 ) -> Option<TypeScriptAssertion> {
+    if flavor == AssertFlavor::Uvu {
+        let required = if matches!(method, "is" | "equal") {
+            2
+        } else {
+            1
+        };
+        if call.optional
+            || !(required..=required + 1).contains(&call.arguments.len())
+            || call
+                .arguments
+                .iter()
+                .any(|arg| matches!(arg, Argument::SpreadElement(_)))
+        {
+            return None;
+        }
+    }
     let (mut oracle_kind, mut oracle_strength) = oracle_for_assert_method(method, flavor);
     if matches!(oracle_kind, OracleKind::Unknown) {
         return None;
@@ -2786,7 +2923,8 @@ fn assert_call_assertion(
         // reference comparison (`strictEqual`, loose `equal`) never holds
         // against a fresh literal, so it keeps the dynamic reading.
         (None, None)
-            if matches!(method, "deepEqual" | "deepStrictEqual")
+            if (matches!(method, "deepEqual" | "deepStrictEqual")
+                || (flavor == AssertFlavor::Uvu && method == "equal"))
                 && expected_arg.is_some_and(is_literal_container_argument) =>
         {
             (
@@ -2828,9 +2966,8 @@ fn assert_call_assertion(
         rendered_call: Some(rendered_call),
         loose_number_expected,
         expected_object_const: None,
-        compares_reference_identity: TypeScriptAssertion::node_assert_compares_reference_identity(
-            method,
-        ),
+        compares_reference_identity: (flavor == AssertFlavor::Uvu && method == "is")
+            || TypeScriptAssertion::node_assert_compares_reference_identity(method),
     })
 }
 
