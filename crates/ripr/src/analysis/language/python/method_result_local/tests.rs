@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! #17865: an assertion on a method-result local observes the change only
 //! through the part of the result it reads.
 use super::super::owners_tests::{extract_owners, extract_tests};

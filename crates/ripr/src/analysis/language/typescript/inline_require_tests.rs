@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 //! A test's inline `require("<literal>").member` reads as a file-level
 //! namespace import (#17557).
 

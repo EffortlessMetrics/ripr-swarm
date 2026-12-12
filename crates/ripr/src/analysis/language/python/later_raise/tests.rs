@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! #17974: an exception pin on an earlier guard does not credit a later
 //! line that nothing raising can follow.
 
