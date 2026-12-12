@@ -2261,7 +2261,7 @@ impl TypeScriptAdapter {
                     AnalysisStage::LanguageAdapter,
                     AnalysisRecovery::new(
                         AnalysisRecoveryKind::IncreaseConfiguredLimit,
-                        "Raise RIPR_TS_MAX_WORKSPACE_FILES, then re-run the analysis.",
+                        crate::analysis_outcome::TYPESCRIPT_DISCOVERY_LIMIT_RECOVERY,
                     )?,
                 )
                 .with_detail(format!(
