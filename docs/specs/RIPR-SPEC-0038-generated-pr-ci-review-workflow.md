@@ -310,6 +310,9 @@ that generated CI can create tests, edit source, or run provider-backed repair.
 - A missing front panel leaves lower-level artifacts visible and shows the
   front-panel regeneration command when the command is known.
 - A missing optional calibration report is a warning, not a workflow failure.
+- A non-regular file or a file over 256 MiB at `GITHUB_EVENT_PATH` makes
+  `ripr reports ci-packet` exit `2` before any step runs. A missing file or
+  malformed event JSON remains advisory during label capture (#19236).
 - A configured blocked gate points to `gate-decision.md` as authority and does
   not treat the job summary as the gate.
 - A configured blocked gate makes `ripr reports ci-packet` exit `3` (the gate's
@@ -328,6 +331,10 @@ that generated CI can create tests, edit source, or run provider-backed repair.
   gate defaults.
 
 ## Test Mapping
+
+The event input tests in `crates/ripr/tests/cli_smoke/implicit_inputs.rs`
+cover refusal before output (`ci_packet_refuses_unsafe_events_before_starting_a_step`)
+and label capture (`ci_packet_keeps_regular_event_labels_and_advisory_diagnostics`).
 
 Existing generated-workflow tests cover advisory defaults, artifact upload, and
 non-blocking workflow generation:
