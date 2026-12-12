@@ -735,8 +735,11 @@ keeps exit 0 when the other checks pass, and recommends
 `ripr check`. The probe runs only after `HEAD` resolved, so an unanswered Git
 never produces the advisory, and a failed prerequisite still outranks it.
 
-When the repository is mid-merge, mid-rebase or mid-cherry-pick (Git's
-operation marker exists), doctor records an advisory `git_operation` check
+When the repository is mid-merge, mid-rebase, mid-am, mid-cherry-pick or
+mid-revert (Git's operation marker exists, or, under the reftable ref backend,
+the root ref `CHERRY_PICK_HEAD` or `REVERT_HEAD` itself exists; a branch of
+that name does not count), doctor records an
+advisory `git_operation` check
 naming the operation and its finish and abort commands, and keeps exit 0 when
 the other checks pass. While conflict markers remain, `ripr check` quarantines
 their regions, including regions a zero-context diff splits across hunks,
@@ -778,7 +781,8 @@ failures first and a `Fix:` line each; `-v`/`--verbose` restores the full
 detail dump. `ripr doctor --json` remains the complete typed report. Compact
 `--profile source-build` still reports enabled primary language runtimes as
 advisory lines; optional extra tools stay behind verbose. Compact still
-discloses a refused `[perl].executable` (not run). A failing `cargo_toml`
+discloses a refused `[perl].executable` (not run) and names its
+`RIPR_ALLOW_REPO_PERL_EXECUTABLE=1` recovery route. A failing `cargo_toml`
 or required runtime does not recommend `ripr check`. The compact enablement
 tip is one physical line and names `enabled = [...]` under `[languages]`,
 not as same-line TOML. A tool probe that ran and then exited nonzero

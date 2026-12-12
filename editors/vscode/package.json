@@ -1,7 +1,7 @@
 {
   "name": "ripr",
   "displayName": "ripr: Static Mutation Exposure",
-  "description": "Static check for Rust changes in your editor: see which changed behavior your tests would not notice, with a focused test brief and agent handoff commands.",
+  "description": "Static check for Rust changes (plus Python and TypeScript/JavaScript, in preview) in your editor: see which changed behavior your tests would not notice, with a focused test brief and agent handoff commands.",
   "version": "0.11.0",
   "publisher": "EffortlessMetrics",
   "preview": true,
@@ -24,6 +24,12 @@
   ],
   "keywords": [
     "rust",
+    "python",
+    "typescript",
+    "javascript",
+    "pytest",
+    "vitest",
+    "jest",
     "testing",
     "mutation-testing",
     "ripr",
@@ -214,7 +220,7 @@
         "ripr.seamDiagnostics": {
           "type": "boolean",
           "default": true,
-          "description": "Also report gaps found elsewhere in the saved workspace, not only in the code you changed.",
+          "description": "Also report gaps found elsewhere in the saved workspace, not only in the code you changed. Takes effect only when ripr.diagnosticProfile is set to full, and runs on \"ripr: Refresh Full Analysis\" rather than on open or save.",
           "scope": "resource"
         },
         "ripr.diagnosticProfile": {
