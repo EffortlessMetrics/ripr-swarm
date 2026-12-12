@@ -115,13 +115,21 @@ Python and JavaScript developers can install ripr without Rust or a manual
 download. These registries carry 0.11 alpha prereleases for Linux x86-64 only;
 on macOS, Windows or ARM64, use an archive above.
 
-Python (the PyPI name is `ripr-rs`; `pip install ripr` installs an unrelated
-project):
+The Python wheel requires Python 3.10 or newer and glibc 2.34 or newer.
+Use the PyPI name `ripr-rs`. The package named `ripr` installs a different
+tool. From the repository you want to check, run these commands in Bash.
 
 ```bash
-uv tool install ripr-rs     # or: pipx install ripr-rs
-ripr --version
+uv tool install ripr-rs
+"$(uv tool dir --bin)/ripr" --version
+"$(uv tool dir --bin)/ripr" check
 ```
+
+Use `"$(uv tool dir --bin)/ripr"` in place of the leading `ripr` in printed
+follow-up commands too. A bare `ripr` can select an older install or fail
+when the tool directory is missing from PATH. If you use pipx instead,
+install with `pipx install ripr-rs` and verify the executable in your pipx
+bin directory.
 
 JavaScript or TypeScript, as a project dev dependency:
 

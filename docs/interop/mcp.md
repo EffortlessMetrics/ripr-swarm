@@ -100,13 +100,21 @@ runs no tests; run them yourself. A refresh whose attempt failed returns
 after a related test's line first) and reports `observed_values_total` and
 `observed_values_omitted`.
 
-An agent edits the worktree, so `ripr_refresh` with no `source` makes the
-same choice as `ripr check` (#13096): it analyzes saved staged and unstaged
-tracked edits when any exist, and the committed default-branch diff when the
-tree is clean or has only untracked files. The result then reports
-`requested_source: "default"` beside `captured_source` so the choice is
-visible. `{"source": "worktree"}` or `{"source": "committed"}` forces one
-input. A worktree snapshot is tagged `source: "worktree"` and discloses that
+With no `source`, `ripr_refresh` makes the same choice as `ripr check`
+on each call (#13096). It compares the selected base with the saved
+worktree when it detects staged or unstaged tracked edits. Otherwise it
+compares the base with committed history, including when the only new files
+are untracked. Pass `{"source": "worktree"}` or `{"source": "committed"}`
+to force one input.
+
+The result includes `requested_source` and `captured_source` only when the
+requested or retained input is the worktree. For example, an omitted
+`source` that selects saved edits yields `requested_source: "default"` and
+`captured_source: "worktree"` on success. A successful committed refresh
+omits both fields. On failure, `captured_source`, when present, describes
+the retained snapshot or is `null` if there is none.
+
+A worktree snapshot is tagged `source: "worktree"` and discloses that
 unsaved editor buffers are outside. The findings producer and the seam
 inventory each record the raw Rust bytes they read; when they agree
 (`scope.consumed_source_commitment: "established"`, `repair_cards:
@@ -974,9 +982,12 @@ evaluated at read admission. Offloading preserves the async executor for
 timers and teardown; it does not establish concurrent reads or cancellation
 of an already running Git read before its existing deadline.
 
+Pass the selected `attempt_id` as the `receipt_id` argument to
+`ripr_get_receipt_status`, or read the attempt's `links.receipt` URI.
+The attempt document does not have a separate `receipt_id` field.
+
 `ripr_get_receipt_status` (and `ripr://receipt/{receipt_id}`) projects the
-current receipt state for one attempt identity (receipt ids are
-attempt-bound) onto the vocabulary `awaiting_edit`, `after_pending`,
+current receipt state for one attempt onto the vocabulary `awaiting_edit`, `after_pending`,
 `verification_pending`, `improved`, `closed`, `unchanged`, `regressed`,
 `limited`, `stale`, `invalid`. Session transactions report `awaiting_edit`
 with an explicit `null` receipt; a finished durable attempt with a

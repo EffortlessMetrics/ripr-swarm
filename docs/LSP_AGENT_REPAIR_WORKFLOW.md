@@ -1,9 +1,9 @@
 # LSP-First Repair/Receipt Workflow for Agents
 
-This guide documents the end-to-end loop an agent runs via the RIPR LSP/IDE
-cockpit to work through one bounded repair attempt: surface a gap, acquire the
-bounded packet, make a focused edit, verify, record a receipt, and inspect the
-outcome and route quality before deciding to iterate or defer.
+Use the language server to inspect one gap, copy the instructions for a
+focused test change and review the result. The client displays evidence
+from the saved workspace. You or your agent make the edit and run the
+commands you have reviewed.
 
 The companion human-facing tutorial is
 [Editor First Run To First Receipt](EDITOR_FIRST_RUN_TO_FIRST_RECEIPT.md).
@@ -19,264 +19,201 @@ bar that governs all RIPR output.
 
 ---
 
-## Non-Claims (Honesty Bar)
+## What the evidence means
 
-Read this section first. It is not a disclaimer; it is the contract that makes
-the loop safe to automate.
-
-- **RIPR does not edit code.** The agent makes every edit. RIPR hands over a
-  bounded packet; the edit is the agent's responsibility, not RIPR's.
-- **A receipt records the verify evidence that was run; it is not absolute
-  semantic proof of correctness.** A receipt whose movement is `improved` means the
-  static exposure evidence moved in the expected direction in the bounded region.
-  It does not mean the behavior is semantically equivalent or runtime-correct.
-- **Limitations are not repair packets.** When RIPR reports a top limitation
-  instead of an actionable packet, the limitation describes a gap that cannot be
-  safely delegated yet. Do not treat it as a repair; do not run a repair receipt
-  command for a limitation.
-- **Limited, stale, or incomplete evidence cannot establish improvement.** When
-  the receipt outcome is `unknown` or `not_available`, the evidence was
-  insufficient to determine movement — that is informative, not a failure to
-  report. `not_available` means "not derivable yet", distinct from a real zero
-  or a real empty result.
-- **Counts must have real producers.** Any count reported as a number must come
-  from a real LSP command output or a RIPR artifact. If a count is not directly
-  producible, write `not_available` rather than zero. Zero is a real answer;
-  `not_available` is honest silence. Never substitute fake-zero for a count that
-  was not collected.
-- **`not_available` is not the same as zero.** `not_available` means "not
-  derivable yet". A count of zero means the producer ran and found nothing.
+- A current packet identifies a gap, the allowed test edits and the checks
+  to run. If you see a limitation instead, follow its recovery steps.
+- Record test execution separately from a change in static evidence. An
+  `improved` movement describes the comparison for this gap at that point
+  in time. It cannot establish runtime correctness.
+- Preserve `unknown` and `not_available` when the comparison is incomplete,
+  stale or unavailable. Only report a count of zero when the producer
+  actually counted zero.
 
 ---
 
 ## Overview
 
-```text
-Show Status
-  -> top packet exists?
-     YES -> Copy Top Repair Packet
-            -> edit ONLY allowed_edit_surface
-            -> run verify_command
-            -> run receipt_command
-            -> Show Result Record Status
-            -> Show Repair Route Summary
-            -> outcome improved? -> done for this gap
-               outcome unchanged/regressed? -> inspect route-quality guidance; do NOT repeat blindly
-     NO  -> inspect top limitation via Show Main Analysis Limit
-            -> repair_route describes what would unlock it
-            -> do NOT run a repair receipt command for a limitation
-```
+1. Save your changes, check status and refresh stale evidence.
+2. Inspect the complete packet for one gap. If no packet is available,
+   follow the [limitation path](#limitation-path).
+3. Edit only the permitted tests, verify the change and record the result.
+4. Match the recorded outcome to that gap and attempt before deciding
+   whether to try another edit.
 
 ---
 
 ## Step 1 — Show Status (`ripr.collectWorkspaceStatus`)
 
-**Command palette:** `ripr: Show Status`
-**LSP executeCommand:** `ripr.collectWorkspaceStatus`
+In VS Code, run **ripr: Show Status** from the Command Palette. Most
+specialized commands below are hidden from the palette. Use the listed
+shortcut or assign one to the VS Code command ID in Keyboard Shortcuts.
+An LSP client can call the corresponding server command directly through
+`workspace/executeCommand` with an empty `arguments` array.
 
-Run this first. The status panel reports:
+**LSP command** `ripr.collectWorkspaceStatus`
 
-- The current workspace run status (`run_status`): whether evidence is fresh,
-  stale, or incomplete.
-- The top actionable packet summary, if one is available: the target seam, the
-  exposure class, and the `repair_kind`.
-- The top limitation, if no actionable packet is available: a named gap with a
-  `repair_route` that describes what is required to unlock delegation.
+In the LSP response, read `run_status` and `analysis_status`. When
+`top_actionable_packet` is available, the VS Code status view summarizes
+its canonical gap ID, file and repair kind. The raw response also includes
+commands. A diagnostic can exist without a packet.
 
-Do not proceed to copy a packet if the status is stale or incomplete. Run
-`ripr check --base origin/main` first to refresh evidence, then re-run Show
-Status.
+If evidence is stale or incomplete, save the relevant files and run
+`ripr: Refresh Full Analysis` (`ripr.refreshDiagnostics` in VS Code,
+`ripr.refresh` over LSP). Check status again
+before acting. Running `ripr check` in a terminal leaves the editor's snapshot
+unchanged. If a limitation persists, follow the reported recovery route.
 
-If the status reports a limitation at the top, go to the
-[Limitation Path](#limitation-path) section below.
+If there is no actionable packet, read the [limitation path](#limitation-path).
 
 ---
 
 ## Step 2 — Copy Top Repair Packet (`ripr.collectRepairPacket`)
 
-**Command palette:** `ripr: Copy Top Repair Packet`
-**LSP executeCommand:** `ripr.collectRepairPacket`
+**VS Code command** `ripr.copyTopRepairPacket`
+
+**LSP command** `ripr.collectRepairPacket`
 
 Only invoke this step when Show Status reported a complete, actionable packet.
+With the editor focused, press `Ctrl+Alt+P` (`Cmd+Alt+P` on macOS) to copy it.
 
-The packet shape (defined in [Scoped PR Contract](SCOPED_PR_CONTRACT.md))
-carries:
+Check the returned fields against the [Scoped PR Contract](SCOPED_PR_CONTRACT.md).
 
 | Field | What it means |
 | --- | --- |
 | `allowed_edit_surface` | The bounded region the agent is permitted to edit (the edit cage). Edits outside this region violate the packet contract. |
-| `verify_command` | The command to run after the edit to capture static exposure evidence. |
-| `receipt_command` | The canonical command to record the verify evidence as a receipt. |
+| `verify_command` | The check for the edit. This may run a project test or compare static evidence. |
+| `receipt_command` | The command that records the result for this gap. Check its required inputs before running it. |
 | `must_not_change` | Fields the edit must leave unchanged to satisfy the packet contract. |
 | `repair_kind` | The category of repair (e.g. `add_boundary_assertion`, `add_exact_error_variant`, or ledger route kinds such as `AddBoundaryAssertion`). Used by route-quality reporting. |
 | `source_location` | File and line of the primary anchor, or `source_location_unresolved`. |
 | `confidence` | The packet's `confidence_basis`, such as `static_only` or `fixture_backed`; `static_only` when the packet names none. Either way it is static evidence, not a runtime result. |
 
-If the packet field is absent or the status reported `not_available`, the packet
-is not ready. Do not fabricate a packet or attempt an edit without one.
+Stop if the reply is missing, carries `status: "not_actionable_or_incomplete"`
+or lacks the target, allowed edit surface or commands. Check the `reason`
+and `recovery` fields when present. A reply with `kind: "repair_packet"`
+can still be a refusal.
 
-The command takes no arguments for the top packet, or one object
-`{"gap_id": "..."}` for a specific gap; any other first argument is a `-32602`
-InvalidParams error. A `gap_id` that is present but not a string (for
-example `42`, `true` or an array) is also an InvalidParams error naming
-`gap_id`; it never falls back to the top packet. An absent, `null`, empty or
-blank `gap_id` asks for the top packet. When neither `target/ripr/reports/actionable-gaps.json` nor
-`target/ripr/reports/gap-decision-ledger.json` holds a packet, the result is a
-`not_actionable_or_incomplete` packet whose `reason` names both files, says
-that `ripr check` writes neither (rerunning this command after it still finds
-no packet), and names the CLI route for the current change instead: `ripr check --root .` to list its gaps, then
-the repair start `check` prints for one (`ripr repair <id> --root .` for Rust;
-Python and TypeScript gaps use the gap-bound start `check` prints). The result is `null` only when the server
-cannot read its own workspace-root state after an internal failure; restart
-the language server if that happens.
+For `ripr.collectRepairPacket`, pass `arguments: []` for the top packet or
+`arguments: [{"gap_id": "..."}]` for a specific gap. A null first argument
+also selects the top packet. Other non-object first arguments return
+`-32602` (InvalidParams), as does a non-null `gap_id` of the wrong type.
+An absent, null, empty or blank `gap_id` selects the top packet.
+
+The server looks in `target/ripr/reports/actionable-gaps.json`, then in
+`target/ripr/reports/gap-decision-ledger.json`. If neither supplies a
+packet, the response explains why. Running `ripr check` writes neither file.
+To work on the current change through the CLI, run `ripr check --root .`
+and follow the repair command it prints, if any.
 
 ---
 
 ## Step 3 — Edit Only the `allowed_edit_surface`
 
-Make the narrowest focused edit that addresses the gap named in the packet.
-
-Rules:
-- Edit **only** files and symbols within `allowed_edit_surface`. Edits outside
-  that surface violate the edit cage and invalidate the receipt.
-- Do not change behavior named in `must_not_change`.
-- Do not add production logic; the gap is a test-coverage gap, not a missing
-  production feature.
-- Do not run a receipt command before the edit is complete.
-
-If the edit surface is ambiguous or the packet seems to describe a production
-gap rather than a test gap, stop and re-read the limitation path. A packet that
-requires a production change is not an actionable test-coverage packet.
+Check that `canonical_gap_id` and the source location match the change you
+intend to address. Edit only the test files and symbols the packet allows,
+respect `must_not_change` and save the edit. If the scope is unclear or the
+change would require a production edit, stop and inspect the evidence again.
 
 ---
 
 ## Step 4 — Run the `verify_command`
 
-Run the `verify_command` from the packet exactly as provided.
+Review the command, working directory and selected test or comparison before
+running it. For example, a packet can name a focused `cargo test` command.
+Record its exit status and which tests actually ran. A command that compares
+static before/after artifacts instead reports how the analysis changed.
+Keep those observations separate.
 
-The verify command captures a static exposure snapshot after the edit. Its
-output feeds the receipt in step 5. Do not modify the command or substitute a
-different comparison; the packet's verify command is the canonical measure for
-this gap.
-
-If the verify command fails (non-zero exit), inspect the output before
-proceeding. A compile error or test failure means the edit introduced a defect;
-fix it before recording a receipt.
+If verification fails, check whether the edit, setup or a missing
+prerequisite caused it. Do not record a successful run.
 
 ---
 
 ## Step 5 — Run the `receipt_command`
 
-Run the `receipt_command` from the packet to record the verify evidence.
+Inspect the supplied command and check that its inputs belong to this
+attempt. Run it only when the required inputs are present. The command
+determines what you can learn from the resulting record.
 
-The receipt command is the canonical `ripr receipt write` / `ripr agent receipt`
-invocation. It writes a structured receipt artifact that records:
+- `ripr agent receipt` reports static movement under `provenance.movement`.
+- `ripr receipt write` records `verify_status` such as `passed`, `failed`,
+  `not_run` or `unknown`.
 
-- which seam was targeted
-- the before/after exposure evidence
-- the static movement: `ripr agent receipt` records `provenance.movement`
-  (`improved`, `changed`, `regressed`, `unchanged`, `new`, or `resolved`);
-  `ripr receipt write` records `verify_status` (`passed`, `failed`, `not_run`,
-  or `unknown`)
-
-In the editor, `ripr: Show Result Record Status` projects the top gap's receipt
-movement as `receipt_status`. A receipt movement of `improved` means the static exposure evidence moved in the
-expected direction. It does not mean the behavior is semantically verified or
-runtime-correct.
-
-A receipt outcome of `unknown` or `not_available` means the evidence was
-insufficient to determine movement. Do not re-run the receipt to force a
-different outcome; inspect the route-quality guidance in step 7 instead.
+A passing verification by itself cannot tell you whether static evidence
+improved. Keep the record and the command output for the same gap together.
 
 ---
 
 ## Step 6 — Show Result Record Status (`ripr.collectReceiptStatus`)
 
-**Command palette:** `ripr: Show Result Record Status`
-**LSP executeCommand:** `ripr.collectReceiptStatus`
+**VS Code command** `ripr.showReceiptStatus`
+
+**LSP command** `ripr.collectReceiptStatus`
 
 Run after the receipt command completes.
 
-The receipt status panel reports:
+Check the three fields separately.
 
-- The `receipt_status`: `improved`, `unchanged`, or `not_available` for the
-  current gap's receipt movement state.
-- The `latest_attempt_outcome`: `evidence_improved`, `unchanged`, `regressed`,
-  `unknown`, or `not_available`.
-- The `missing_receipt_reason`: why receipt movement is unavailable when it
-  cannot be derived.
+- `receipt_status` reports the matching gap's recorded movement from
+  `gap-decision-ledger.json`, such as `improved` or `unchanged`.
+- `latest_attempt_outcome` comes from `swarm-attempt-ledger.json`.
+  Without a selected gap, it can describe the first entry in that file.
+- `missing_receipt_reason` can say `no_attempt_recorded` when an actionable
+  record has a receipt command but no movement.
 
-If `receipt_status` is `improved`
-and `latest_attempt_outcome` is `evidence_improved`,
-the current receipt evidence reports movement in the expected direction. The
-packet loop is complete for this gap.
+These fields can each be `not_available`. Writing a receipt alone does not
+populate the two ledgers.
 
-If `latest_attempt_outcome` is `unchanged`, `regressed`, or `unknown`, do not
-repeat the edit blindly. Proceed to step 7.
+Check the gap ID and attempt in the underlying records before attributing
+either result to the edit. If they match and show `improved` and
+`evidence_improved`, record that movement. For an unchanged, regressed or
+unknown outcome, inspect the route summary before editing again.
 
 ---
 
 ## Step 7 — Show Repair Route Summary (VS Code command)
 
-**Command palette:** `ripr: Show Repair Route Summary`
-**Backing LSP executeCommand:** `ripr.collectReceiptStatus`
+**VS Code command** `ripr.showRouteQuality`
+
+**LSP command** `ripr.collectReceiptStatus`
 
 Run when the receipt outcome is `unchanged`, `regressed`, or `unknown`, or any
 time you want to understand whether this `repair_kind` tends to move evidence.
 
-Route quality reports:
-
-- The report `status` and up to three `top_repair_kind_rows` entries, including
-  each row's `repair_kind`, `attempted`, and `success_rate` when available.
-- Whether this `repair_kind` has a track record of moving exposure evidence in
-  the `improved` direction.
-- Whether the gap structure (exposure class, propagation path, oracle strength)
-  suggests that a test edit is the right repair route at all.
-- Advisory guidance on what a more effective next step might be (e.g. a
-  different `repair_kind`, a production fix first, or a limitation acknowledgment).
-
-If route quality reports that this repair kind rarely moves evidence for this
-exposure class, do not iterate. Record the outcome as `unknown` or `unchanged`,
-read the guidance, and consider whether the gap should be escalated to a named
-limitation.
+Read `route_quality_summary`. It gives the report status and up to three
+`top_repair_kind_rows`, each with a repair kind, attempt count and success
+rate when available. A missing, empty or blocked report returns
+`not_available`. Compare the rows with the selected gap's evidence before
+choosing another edit. The summary cannot tell you why this attempt failed.
 
 ---
 
 ## Limitation Path
 
-When Show Status reports a limitation at the top instead of an actionable
-packet, the loop takes a different branch:
+When Show Status reports a limitation without an actionable packet,
+inspect the main analysis limit.
 
-**Command palette:** `ripr: Show Main Analysis Limit`
-**LSP executeCommand:** `ripr.collectTopLimitation`
+**VS Code command** `ripr.showTopLimitation`
 
-The limitation panel reports:
+**LSP command** `ripr.collectTopLimitation`
 
-- The named gap that blocks delegation.
-- The `repair_route`: what must happen before an actionable packet can be
-  produced. Common routes include: production behavior needs a test-facing
-  discriminator, exposure class is `no_static_path` (no reachable probe), or
-  evidence is `infection_unknown` (analysis could not determine propagation).
-- Whether the route is something the agent can address (e.g. by adding a
-  specific integration test), or whether it requires a human decision (e.g. a
-  design change that would make the behavior observable).
+Read `limitation_category` and `why_not_actionable` to identify what
+blocked the packet. `recovery_route` (also returned as `repair_route`)
+names the next action, such as a refresh or selecting a single root and
+restarting. Check the reported scope and completeness before retrying.
 
-**Do not treat a limitation as a repair packet.** There is no `allowed_edit_surface`
-for a limitation because the repair is not bounded. Do not run a repair receipt
-command for a limitation; such a receipt would record an unbounded edit as
-evidence, which violates the honesty bar.
-
-Instead: read the `repair_route`, record it in the relevant issue or PR body,
-and either address the prerequisite condition or defer the gap with a named
-explanation.
+A limitation grants no edit scope. Record what blocked the repair, then
+address the prerequisite or defer the gap. Skip the receipt command.
 
 ---
 
 ## Supporting Commands
 
-| Command palette title | LSP or VS Code command | When to use |
+| VS Code title | LSP or VS Code command | When to use |
 | --- | --- | --- |
 | `ripr: Show Status` | `ripr.collectWorkspaceStatus` | Start of every loop iteration |
+| `ripr: Refresh Full Analysis` | `ripr.refresh` | Refresh the saved workspace before checking status again |
 | `ripr: Copy Top Repair Packet` | `ripr.collectRepairPacket` | When an actionable packet is available |
 | `ripr: Copy Verify Command (Top Repair Packet)` | `ripr.copyTopVerifyCommand` | Copy the verify command to the clipboard |
 | `ripr: Copy Result Record Command (Top Repair Packet)` | `ripr.copyTopReceiptCommand` | Copy the top packet's receipt command to the clipboard |
@@ -295,10 +232,10 @@ Stop iterating when one of the following is true:
 
 | Condition | Action |
 | --- | --- |
-| `receipt_status: improved`, `latest_attempt_outcome: evidence_improved` | Gap is validated by receipt evidence for this attempt. Record and move to the next gap. |
-| Route quality advises against this repair kind | Record the outcome, read the guidance, escalate or defer. |
+| `receipt_status: improved`, `latest_attempt_outcome: evidence_improved` | Confirm both records refer to this gap and attempt, then record the static movement. |
+| The route summary shows little improvement for this repair kind | Review the underlying attempts and decide whether another edit is warranted. |
 | Two consecutive `unchanged` or `regressed` outcomes | Do not iterate a third time without re-reading route quality and the packet. |
-| Status reports stale or incomplete evidence | Refresh evidence first (`ripr check --base origin/main`), then re-evaluate. |
+| Status reports stale or incomplete evidence | Save, run `ripr: Refresh Full Analysis` (`ripr.refresh` over LSP), then check status again. |
 | Limitation at top with no actionable packet | Follow the [Limitation Path](#limitation-path); do not attempt a bounded edit. |
 
 A receipt with movement `improved` states that evidence moved; it does not close
