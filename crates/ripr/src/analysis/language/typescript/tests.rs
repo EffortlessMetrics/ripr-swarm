@@ -21929,12 +21929,49 @@ fn changed_enum_member_is_a_limited_finding_not_silence() -> Result<(), String> 
     Ok(())
 }
 
+/// #18443 gives a directly exported namespace function its own qualified owner.
+#[test]
+fn owner_extraction_gap_excludes_exported_namespace_function() -> Result<(), String> {
+    let root = ts_unique_tempdir("owner-exported-namespace")?;
+    let path = "src/geometry.ts";
+    ts_write_file(
+        &root.join(path),
+        "export namespace Pricing {\n  export function tax(amount: number): number {\n    if (amount >= 200) {\n      return amount * 0.3;\n    }\n    return 0;\n  }\n}\n",
+    )?;
+    let result = TypeScriptAdapter.analyze_diff(
+        &ts_analysis_options(root.clone()),
+        &OraclePolicy::default(),
+        &[changed_with_lines(
+            path,
+            &[(4, "      return amount * 0.3;")],
+        )],
+    );
+    let _ = std::fs::remove_dir_all(&root);
+    let result = result?;
+    assert!(result.findings.iter().any(|finding| {
+        finding.probe.location.line == 4
+            && finding
+                .probe
+                .owner
+                .as_ref()
+                .is_some_and(|owner| owner.0.ends_with("::Pricing.tax"))
+    }));
+    assert!(!result.limitations.iter().any(|limitation| {
+        limitation
+            .bounded_detail
+            .as_deref()
+            .is_some_and(|detail| detail.contains("typescript_owner_extraction_partial"))
+    }));
+    Ok(())
+}
+
+/// #4104-A still discloses private members, even alongside a supported export.
 #[test]
 fn owner_extraction_gap_discloses_namespace_function() -> Result<(), String> {
     assert_owner_extraction_gap_disclosed(
         "owner-gap-namespace",
         "src/geometry.ts",
-        "export namespace Pricing {\n  export function tax(amount: number): number {\n    if (amount >= 200) {\n      return amount * 0.3;\n    }\n    return 0;\n  }\n}\n",
+        "export namespace Pricing {\n  function tax(amount: number): number {\n    if (amount >= 200) {\n      return amount * 0.3;\n    }\n    return 0;\n  }\n  export function publicRate() { return 1; }\n}\n",
         (4, "      return amount * 0.3;"),
         "module/namespace declaration",
     )
