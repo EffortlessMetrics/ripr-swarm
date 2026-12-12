@@ -14,9 +14,11 @@ run-name: ${{ format('Focused tests {0} [{1}] {2}', github.ref_name, inputs.pack
 #   gh api -X POST repos/EffortlessMetrics/ripr-swarm/actions/workflows/focused-tests.yml/dispatches \
 #     -f ref=<branch> -f 'inputs[packages]=ripr' -f 'inputs[filter]=test(/lsp::/)'
 #
-# It is manual development evidence only. It is not qualification, it is not a
-# required check, it never saves a cache, and nothing reads its result as merge
-# authority; `Ripr Rust Small Result` in the merge queue stays the proof of record.
+# It is not qualification and it never saves a cache. Merge-ready H admission
+# (routed-rust.yml) requires a green run of it with filter `all()` covering the
+# changed packages on the exact admitted head (#17709); that is an admission
+# precondition, not merge authority. `Ripr Rust Small Result` in the merge queue
+# stays the proof of record.
 on:
   workflow_dispatch:
     inputs:

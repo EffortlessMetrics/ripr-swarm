@@ -32,6 +32,8 @@ CORE = {"Detect Docs-Only Surface", "Admit PR Candidate", "vscode surface"}
 FAILURE_STOPS = {"Stop the merge group after a hosted gate failure", "Stop the merge group after a hosted test failure"}
 # #17438: the H-only policy preflight is a skipped row in every main run.
 ADMISSION_POLICY = "Repository policy preflight for the admitted head"
+# #17709: the H-only Focused Tests evidence check is likewise a skipped row.
+ADMISSION_FOCUSED = "Focused Tests evidence for the admitted head"
 LEGACY_ROUTE = "Route Ripr Rust Small"
 UNSELECTED = {f"Ripr Rust Small on {runner}" for runner in ("CX43", "CPX42", "CX53")}
 RESULT_STEPS = {
@@ -261,6 +263,9 @@ def judge(run, jobs, result):
     if ADMISSION_POLICY in jobs:
         require(not legacy, "admission_policy_on_retired_execution_route")
         skipped.add(ADMISSION_POLICY)
+    if ADMISSION_FOCUSED in jobs:
+        require(not legacy, "admission_focused_tests_on_retired_execution_route")
+        skipped.add(ADMISSION_FOCUSED)
     require(all(name in jobs and jobs[name].get("conclusion") == "success" for name in required)
             and all(name in jobs and jobs[name].get("conclusion") == "skipped" for name in skipped),
             "incomplete_or_unsupported_producer_layout")
