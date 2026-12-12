@@ -1650,19 +1650,23 @@ StaticUnknown families always pass it.
   root is the instance under test), or a call hands it the root as an
   argument or receiver, or a bare, `this.` or `super.` callee that resolves
   to exactly one declaration in the owner's file names it in its body (up to
-  three levels). A method call on a receiver other than `this`/`super` and a
-  `new` construction are not resolved by name: they reach the state only
-  through their receiver or arguments, except that a receiver that is a
-  parameter or import (an undeclared, non-builtin identifier) may run
-  test-supplied code. That includes a global such as `console`, `process`,
-  `globalThis` or `window`: a test, a hook, a helper module or a setup file
-  may replace its methods, so only a receiver the owner's file declares
-  itself is ruled out. Pure string/array methods never write the state. The asserted root is resolved only when it is
-  an import, a `new X()` instance, or a local initialized from a literal that
-  names nothing and that the test never mentions again outside the
-  assertion; a local copied from other state, built from any other call, or
-  written or passed on after its declaration may hold what the statement
-  writes. A bare name of a test-built instance (`const r = new X()`), a callee that does not
+  three levels). A method call on another receiver may run test-supplied
+  code unless the owner's file declares that receiver privately: a
+  parameter, an import, a global such as `console`, `process`, `globalThis`
+  or `window`, and an exported binding can all have their methods replaced
+  by a test, a hook, a helper module or a setup file, so they keep the
+  reading. On a module-private receiver (or a `this`/`super` field), a method
+  declared in the owner's file (a class or object-literal member, resolved
+  by name to exactly one body) is read like a callee; with no declaration
+  there, only a builtin collection or string method, which writes nothing
+  but its receiver, is ruled out. A `new` construction reads the file's one
+  `constructor` body, and keeps the reading when there is not exactly one.
+  The asserted root is resolved only when it is an import or a `new X()`
+  instance. A test local initialized from a literal that names nothing and
+  that the test never mentions again outside the assertion cannot be written
+  by anything, so it never witnesses the change. Any other local (copied
+  from other state, built from another call, written or passed on after its
+  declaration) may hold what the statement writes. A bare name of a test-built instance (`const r = new X()`), a callee that does not
   resolve to exactly one body (an import, a method inherited from an imported
   base class, a name declared twice, a bare `super(...)`, an unreadable
   file), a spy or mock call record (`spy.mock.calls`, a local made by

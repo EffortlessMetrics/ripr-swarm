@@ -251,10 +251,12 @@ fn a_method_on_an_instance_that_writes_other_state_is_not_observed() -> Result<(
 #[test]
 fn a_same_named_function_is_not_the_called_method() -> Result<(), String> {
     // `new Other().audit(..)` runs the class method, not the top-level
-    // `audit` that writes `log`.
+    // `audit` that writes `log`. Two declarations share the name and the
+    // reading does not scope methods to classes, so the call stays
+    // unresolved and keeps main's reading rather than guess.
     let old = "export const log: string[] = [];\nfunction audit(m: string): void {\n  log.push(m);\n}\nclass Other {\n  audit(m: string): void {\n    void m;\n  }\n}\nexport function process(n: number): number {\n  log.push('start');\n  new Other().audit('x' + n);\n  return n * 2;\n}\n";
     let new = old.replace("  new Other().audit('x' + n);\n", "  ;\n");
-    assert_eq!(class(old, &new, LOG_TEST)?, "weakly_exposed");
+    assert_eq!(class(old, &new, LOG_TEST)?, "exposed");
     Ok(())
 }
 
@@ -446,5 +448,51 @@ fn a_global_receiver_keeps_the_side_channel_reading() -> Result<(), String> {
     // Control: a receiver the owner file declares is still resolved.
     let helper = "const sink = { write(m: string) { void m; } };\nfunction audit(msg: string): void {\n  sink.write(msg);\n}";
     assert_eq!(helper_case(helper)?, "weakly_exposed", "{helper}");
+    Ok(())
+}
+
+#[test]
+fn a_method_or_constructor_declared_in_the_owner_file_is_read() -> Result<(), String> {
+    // #18766 Graphite review: a method on a receiver the owner file declares,
+    // and a constructor the statement runs, can write module state.
+    for helper in [
+        "const logger = { info(m: string) { log.push(m); } };\nfunction audit(msg: string): void {\n  logger.info(msg);\n}",
+        "class Recorder {\n  constructor(m: string) {\n    log.push(m);\n  }\n}\nfunction audit(msg: string): void {\n  new Recorder(msg);\n}",
+    ] {
+        let old = owner("audit('processed ' + n);", helper);
+        let new = owner(";", helper);
+        let test = LOG_TEST.replace("['start']", "['start', 'processed 2']");
+        assert_eq!(class(&old, &new, &test)?, "exposed", "{helper}");
+    }
+    let old = "export class P {\n  log: string[] = [];\n  logger = { info: (v: string) => { this.log.push(v); } };\n  process(n: number): number {\n    this.log.push('start');\n    this.logger.info('x');\n    return n * 2;\n  }\n}\n";
+    let new = old.replace("    this.logger.info('x');\n", "    ;\n");
+    let test = "import { P } from '../src/m';\ntest('p', () => {\n  const p = new P();\n  p.process(2);\n  expect(p.log).toEqual(['start', 'x']);\n});";
+    assert_eq!(class(old, &new, test)?, "exposed");
+    // Control: a declared method that writes other state is still resolved.
+    let helper = "const logger = { info(m: string) { void m; } };\nfunction audit(msg: string): void {\n  logger.info(msg);\n}";
+    assert_eq!(helper_case(helper)?, "weakly_exposed", "{helper}");
+    Ok(())
+}
+
+#[test]
+fn an_exported_receiver_keeps_the_side_channel_reading() -> Result<(), String> {
+    // Ninth review on #18766: the test can replace a method on a receiver the
+    // owner module exports, so only module-private receivers are resolved.
+    let old = "export const log: string[] = [];\nexport const sink = { write(m: string) { void m; } };\nexport function process(n: number): number {\n  sink.write('x');\n  return n * 2;\n}\n";
+    let new = old.replace("  sink.write('x');\n", "  ;\n");
+    for setup in [
+        "sink.write = (v: string) => { log.push(v); };",
+        "vi.spyOn(sink, 'write').mockImplementation((v: string) => { log.push(v); });",
+    ] {
+        let test = format!(
+            "import {{ vi }} from 'vitest';\nimport {{ log, process, sink }} from '../src/m';\ntest('p', () => {{\n  {setup}\n  process(2);\n  expect(log).toEqual(['x']);\n}});"
+        );
+        assert_eq!(class(old, &new, &test)?, "exposed", "{setup}");
+    }
+    // `export { sink }` exports it too.
+    let old = old.replace("export const sink", "const sink") + "export { sink };\n";
+    let new = old.replace("  sink.write('x');\n", "  ;\n");
+    let test = "import { log, process } from '../src/m';\ntest('p', () => {\n  process(2);\n  expect(log).toEqual([]);\n});";
+    assert_eq!(class(&old, &new, test)?, "exposed");
     Ok(())
 }

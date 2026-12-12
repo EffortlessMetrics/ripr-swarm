@@ -38,6 +38,57 @@ const GLOBAL_CALLEES: &[&str] = &[
     "Date",
 ];
 
+/// Builtin methods that write nothing but their receiver (and so reach the
+/// asserted state only through it), or compute a value.
+const RECEIVER_ONLY_METHODS: &[&str] = &[
+    "push",
+    "pop",
+    "shift",
+    "unshift",
+    "splice",
+    "sort",
+    "reverse",
+    "fill",
+    "copyWithin",
+    "set",
+    "add",
+    "delete",
+    "clear",
+    "get",
+    "has",
+    "forEach",
+    "replace",
+    "replaceAll",
+    "slice",
+    "map",
+    "filter",
+    "join",
+    "concat",
+    "trim",
+    "trimStart",
+    "trimEnd",
+    "toString",
+    "toUpperCase",
+    "toLowerCase",
+    "split",
+    "includes",
+    "indexOf",
+    "startsWith",
+    "endsWith",
+    "padStart",
+    "padEnd",
+    "stringify",
+    "keys",
+    "values",
+    "entries",
+    "find",
+    "findIndex",
+    "some",
+    "every",
+    "reduce",
+    "at",
+];
+
 /// Method names that compute a value and write nothing on their receiver.
 const PURE_METHODS: &[&str] = &[
     "replace",
@@ -71,10 +122,13 @@ const KEYWORDS: &[&str] = &[
 /// How the test binds the root of the observed state.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ObservedRoot {
-    /// An import, or a local initialized from a literal that names nothing
-    /// and is never written or passed on again: state the owner reaches only
-    /// by naming it (or by being handed it).
+    /// An import: state the owner reaches only by naming it (or by being
+    /// handed it).
     Plain,
+    /// A test local initialized from a literal that names nothing and that
+    /// the test never mentions again outside the assertion: no code, the
+    /// owner's or the test's, can write it.
+    Untouched,
     /// A local built by `new`: an instance whose whole state an assertion on
     /// the bare name may read.
     Built,
@@ -557,6 +611,46 @@ fn declaration_bodies<'s>(source: &'s str, name: &str) -> Vec<&'s str> {
             bodies.push(body);
         }
     }
+    bodies.extend(inline_member_bodies(source, name));
+    bodies
+}
+
+/// Bodies of `name(..) { .. }` and `name: (..) => ..` members that start
+/// after a `{` or `,` inside a line (`const o = { name(m) { .. } }`), which
+/// the line-start scan above does not see.
+fn inline_member_bodies<'s>(source: &'s str, name: &str) -> Vec<&'s str> {
+    let mut bodies = Vec::new();
+    for (at, _) in source.match_indices(name) {
+        let end = at + name.len();
+        if source[..at].chars().next_back().is_some_and(ident_char)
+            || source[end..].chars().next().is_some_and(ident_char)
+        {
+            continue;
+        }
+        let before = source[..at].trim_end();
+        if !before.ends_with(['{', ',']) {
+            continue;
+        }
+        // Skip a member that starts its line: the line-start scan owns it.
+        if source[..at]
+            .rsplit('\n')
+            .next()
+            .is_some_and(|line| line.trim().is_empty())
+        {
+            continue;
+        }
+        let tail = source[end..].trim_start();
+        let body = if tail.starts_with('(') {
+            function_body(source, end)
+        } else if let Some(value) = tail.strip_prefix(':') {
+            expression_body(source, source.len() - value.len())
+        } else {
+            None
+        };
+        if let Some(body) = body {
+            bodies.push(body);
+        }
+    }
     bodies
 }
 
@@ -581,14 +675,33 @@ fn receiver_may_run_test_code(receiver: &str, method: &str, source: &str) -> boo
     {
         return false;
     }
-    let mut previous = "";
-    for token in identifiers(source) {
-        if token == root && matches!(previous, "const" | "let" | "var" | "class" | "function") {
-            return false;
-        }
-        previous = token;
+    // A module-private declaration is out of the test's reach; an exported
+    // one is not (`sink.write = ..`, `vi.spyOn(sink, 'write')`).
+    let tokens = identifiers(source);
+    let declared = tokens.windows(2).enumerate().any(|(at, pair)| {
+        pair[1] == root
+            && matches!(pair[0], "const" | "let" | "var" | "class" | "function")
+            && !(at > 0 && tokens.get(at - 1) == Some(&"export"))
+    });
+    !declared || exported(source, &root)
+}
+
+/// `true` when `source` (masked) exports `name`: `export default name` or an
+/// `export { .. name .. }` list.
+fn exported(source: &str, name: &str) -> bool {
+    let tokens = identifiers(source);
+    if tokens
+        .windows(3)
+        .any(|w| w[0] == "export" && w[1] == "default" && w[2] == name)
+    {
+        return true;
     }
-    true
+    source.match_indices("export").any(|(at, _)| {
+        let rest = source[at + "export".len()..].trim_start();
+        rest.strip_prefix('{')
+            .and_then(|list| list.split('}').next())
+            .is_some_and(|list| identifiers(list).contains(&name))
+    })
 }
 
 /// `true` when `call` may write the asserted path.
@@ -612,14 +725,29 @@ fn call_reaches(
         return true;
     }
     let bodies = match call.receiver.as_deref().map(str::trim) {
-        // A method on anything but `this`, or a construction, cannot be
-        // resolved by name: it reaches the state only through its receiver
-        // or arguments (checked above).
         Some("this" | "super") => declaration_bodies(source, &call.name),
         Some(receiver) => {
-            return receiver_may_run_test_code(receiver, &call.name, source);
+            if receiver_may_run_test_code(receiver, &call.name, source) {
+                return true;
+            }
+            // A receiver this file declares: its method may be declared here
+            // too (a class or object-literal method that writes the state),
+            // so resolve it by name. With no declaration here, only a builtin
+            // collection method that writes nothing but its receiver
+            // (checked above) is ruled out.
+            let bodies = declaration_bodies(source, &call.name);
+            if bodies.is_empty() {
+                return !RECEIVER_ONLY_METHODS.contains(&call.name.as_str());
+            }
+            bodies
         }
-        None if call.is_new => return false,
+        // A construction runs a constructor body, which can write the state.
+        None if call.is_new => {
+            if GLOBAL_CALLEES.contains(&call.name.as_str()) {
+                return false;
+            }
+            declaration_bodies(source, "constructor")
+        }
         None => {
             let bodies = declaration_bodies(source, &call.name);
             if bodies.is_empty() {
@@ -661,8 +789,10 @@ pub(super) fn observed_may_reach_changed_statement(
     changed_line: &str,
     owner_file_source: Option<&str>,
 ) -> bool {
-    if root_binding == ObservedRoot::Opaque {
-        return true;
+    match root_binding {
+        ObservedRoot::Opaque => return true,
+        ObservedRoot::Untouched => return false,
+        ObservedRoot::Plain | ObservedRoot::Built => {}
     }
     let Some(segments) = state_path_segments(observed) else {
         return true;

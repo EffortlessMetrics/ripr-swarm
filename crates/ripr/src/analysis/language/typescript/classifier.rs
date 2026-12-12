@@ -1689,7 +1689,7 @@ fn ts_effect_observed_may_reach_changed_statement(
                 } else if ts_effect_literal_names_nothing(init)
                     && ts_effect_local_untouched(&test.body_text, &root, observed)
                 {
-                    effect_target::ObservedRoot::Plain
+                    effect_target::ObservedRoot::Untouched
                 } else {
                     // `const seen = log`, `const r = day(0)`, `out.push(..)`:
                     // the local may hold or receive the state the change writes.
