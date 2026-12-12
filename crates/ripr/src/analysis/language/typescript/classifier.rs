@@ -4505,7 +4505,7 @@ fn observed_wraps_owner_call(
 }
 
 /// The expression of a complete one-line `return <expression>;`.
-fn returned_line_expression(line_text: &str) -> Option<&str> {
+pub(super) fn returned_line_expression(line_text: &str) -> Option<&str> {
     let expression = line_text
         .trim()
         .strip_prefix("return ")?

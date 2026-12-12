@@ -270,3 +270,45 @@ fn numeric_pin_mismatch_requires_a_complete_result_and_plain_owner() -> Result<(
     }
     Ok(())
 }
+
+#[test]
+fn a_different_export_or_ambiguous_file_can_change_the_answer() -> Result<(), String> {
+    let check = "expect(price(150)).toBe(131);";
+    for (source, test, sibling) in [
+        (
+            format!("{PRICE}\nconst original = price;\nprice = n => original(n) + 1;\n"),
+            price_test(check),
+            None,
+        ),
+        (
+            PRICE.to_string(),
+            price_test(check),
+            Some((
+                "src/owner.js",
+                "export function price(n) { return n - 19; }",
+            )),
+        ),
+        (
+            PRICE.to_string(),
+            price_test(check).replace("../src/owner", "../src/owner.js"),
+            None,
+        ),
+    ] {
+        let finding = super::direct_comparison_tests::finding_with_sibling(
+            "ambiguous-offset",
+            &source,
+            OLD_PRICE,
+            &test,
+            sibling,
+        )?;
+        assert!(
+            !finding
+                .missing
+                .iter()
+                .any(|reason| reason.contains("fails on both versions")),
+            "{:?}",
+            finding.missing
+        );
+    }
+    Ok(())
+}

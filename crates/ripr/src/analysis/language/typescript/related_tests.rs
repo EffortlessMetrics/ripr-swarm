@@ -7675,8 +7675,52 @@ fn normalized_relative_import_module_uncached(
     Some(strip_typescript_module_extension(&normalized))
 }
 
+/// Reach can match an extension-stripped module name. A positive result
+/// needs the actual file. In particular Vitest can prefer owner.js to
+/// owner.ts even for the same extensionless relative specifier.
+pub(super) fn exact_owner_file(root: &Path, test: &Path, source: &str, owner: &Path) -> bool {
+    if !(source.starts_with("./") || source.starts_with("../"))
+        || source.ends_with('/')
+        || source.contains(['\\', '?', '#', '%'])
+    {
+        return false;
+    }
+    let Some(base) = relative_import_base(test, source) else {
+        return false;
+    };
+    if base == owner {
+        return true;
+    }
+    if base.extension().is_some() || base != owner.with_extension("") {
+        return false;
+    }
+    // Treat a directory, symlink or unreadable sibling as ambiguous. Check
+    // the same committed overlay that supplied the owner and test sources.
+    let absent = |path: &Path| {
+        use crate::analysis::committed_source::{CommittedSourceRead, lookup};
+        match lookup(root, path) {
+            CommittedSourceRead::AbsentAtHead => true,
+            CommittedSourceRead::Committed(_) => false,
+            CommittedSourceRead::Worktree => {
+                let path = root.join(path);
+                crate::analysis::input_boundary::observe_module_read(root, &path, false);
+                std::fs::symlink_metadata(path)
+                    .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+            }
+        }
+    };
+    absent(&base)
+        && DIRECTORY_MODULE_EXTENSIONS
+            .iter()
+            .chain(["json"].iter())
+            .all(|ext| {
+                let sibling = base.with_extension(ext);
+                sibling == owner || absent(&sibling)
+            })
+}
+
 /// Extensions probed for a file module, in the TypeScript/Node lookup order.
-pub(super) const DIRECTORY_MODULE_EXTENSIONS: [&str; 8] =
+const DIRECTORY_MODULE_EXTENSIONS: [&str; 8] =
     ["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs"];
 
 /// Resolve a workspace-relative module path that names a DIRECTORY to the

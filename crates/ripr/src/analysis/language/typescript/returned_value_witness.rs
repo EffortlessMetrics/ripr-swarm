@@ -268,13 +268,9 @@ pub(crate) fn ts_unmatched_offset_pin(
     let [param] = owner.params.as_slice() else {
         return None;
     };
-    if !matches!(
-        owner.owner_kind,
-        OwnerKind::Function | OwnerKind::ArrowFunction
-    ) {
-        return None;
-    }
-    let (old, new) = plain_changed_return(line, line_text, old_line_text, owner, workspace_root)?;
+    let root = workspace_root?;
+    let old = returned_line_expression(old_line_text?)?;
+    let new = returned_line_expression(line_text)?;
     let offset = |expr: &str| {
         let rest = expr.strip_prefix(param.as_str())?.trim_start();
         if let Some(value) = rest.strip_prefix('+') {
@@ -284,12 +280,10 @@ pub(crate) fn ts_unmatched_offset_pin(
         }
     };
     let (before, after) = (offset(old)?, offset(new)?);
-    if before == after
-        || !changed_return_runs_unconditionally(line, owner, workspace_root)
-        || !changed_return_is_first_statement(line, owner, workspace_root)
-    {
+    if before == after {
         return None;
     }
+    direct_comparison::sole_return(root, owner, line, line_text)?;
     let mut sample = None;
     for candidate in candidates
         .iter()
@@ -298,11 +292,16 @@ pub(crate) fn ts_unmatched_offset_pin(
         let test = candidate.test;
         let name = owner.name.as_str();
         if !test.mocks_in_file.is_empty()
+            || test
+                .type_only_import_locals
+                .iter()
+                .any(|local| local == name)
             || local_identifier_declared_in_test_body(&test.body_text, name)
             || !test.imports_in_file.iter().any(|import| {
                 !import.namespace
                     && import.local == name
                     && import.imported.as_deref() == Some(name)
+                    && exact_owner_file(root, &test.file, &import.source, &owner.file)
                     && import_source_matches_owner(
                         import,
                         &test.file,
@@ -359,9 +358,5 @@ pub(crate) fn ts_unmatched_offset_pin(
 // A u32 plus or minus a u32 is exact in both i64 and a JavaScript Number.
 // Leading zeros may use legacy octal semantics, so refuse them.
 fn unsigned_integer(text: &str) -> Option<i64> {
-    let text = text.trim();
-    if (text.len() > 1 && text.starts_with('0')) || !text.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    text.parse::<u32>().ok().map(i64::from)
+    boundary_input::integer_literal(text).filter(|value| u32::try_from(*value).is_ok())
 }
