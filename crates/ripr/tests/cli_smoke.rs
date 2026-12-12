@@ -39903,6 +39903,61 @@ fn doctor_names_config_enabled_languages_when_the_root_scan_finds_none() -> Resu
     Ok(())
 }
 
+/// #17751: `ripr init` lists only the detected languages when the repository
+/// has no Rust, keeps `rust` first when it does, and keeps `["rust"]` when
+/// nothing is detected.
+#[cfg(all(feature = "lang-python", feature = "lang-typescript"))]
+#[test]
+fn init_dry_run_lists_rust_only_when_rust_is_detected() -> Result<(), String> {
+    type Case<'a> = (&'a str, &'a [(&'a str, &'a str)], &'a str);
+    let cases: [Case<'_>; 4] = [
+        (
+            "ts-only",
+            &[
+                ("tsconfig.json", "{}\n"),
+                ("package.json", "{}\n"),
+                ("src/a.ts", "export const f = (x: number) => x;\n"),
+            ],
+            "enabled = [\"typescript\"]",
+        ),
+        (
+            "py-only",
+            &[("pyproject.toml", "[project]\nname = \"d\"\n")],
+            "enabled = [\"python\"]",
+        ),
+        (
+            "rust-py",
+            &[
+                ("Cargo.toml", "[package]\nname = \"d\"\n"),
+                ("pyproject.toml", "[project]\nname = \"d\"\n"),
+            ],
+            "enabled = [\"rust\", \"python\"]",
+        ),
+        ("empty", &[], "enabled = [\"rust\"]"),
+    ];
+    for (label, files, expected) in cases {
+        let repo = unique_temp_workspace(&format!("init-detected-{label}"));
+        std::fs::create_dir_all(&repo).map_err(|e| format!("mkdir: {e}"))?;
+        for (path, body) in files {
+            let target = repo.join(path);
+            if let Some(parent) = target.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| format!("mkdir {path}: {e}"))?;
+            }
+            std::fs::write(&target, body).map_err(|e| format!("write {path}: {e}"))?;
+        }
+        let root = repo.display().to_string();
+        let output = run_ripr(&["init", "--root", &root, "--dry-run"]);
+        assert_success(&output);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            stdout.lines().any(|line| line.trim() == expected),
+            "{label}: expected `{expected}` in:\n{stdout}"
+        );
+        let _ = std::fs::remove_dir_all(&repo);
+    }
+    Ok(())
+}
+
 /// #5252 item 7: `init` into a directory that is not a Git work tree warns
 /// instead of silently writing branch-based configuration; a real repo stays
 /// quiet. The warning is advisory: files are still written, exit stays 0.

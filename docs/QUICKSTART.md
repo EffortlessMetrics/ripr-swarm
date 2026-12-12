@@ -643,9 +643,11 @@ ripr init --ci github
 ```
 
 Review the generated files before committing them. `init` writes a `ripr.toml`
-beside the workflow. Its `[languages] enabled` list starts at `["rust"]` and
-adds `python` or `typescript` when `init` detects that project (for example
-`enabled = ["rust", "python"]`). Once the file exists that list is
+beside the workflow. Its `[languages] enabled` list names the languages `init`
+detects: `python` or `typescript` for those projects, with `rust` first when the
+repository has Rust (for example `enabled = ["rust", "python"]`, or just
+`enabled = ["python"]` in a Python-only repository). Nothing detected keeps
+`["rust"]`. Once the file exists that list is
 authoritative: a preview language it does not name is no longer auto-enabled.
 Add a language you start using later. Marker-based detection applies
 whenever no `enabled` list is set, so a `ripr.toml` that only tunes other
