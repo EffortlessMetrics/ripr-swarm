@@ -12,7 +12,7 @@ use std::path::PathBuf;
 
 use crate::app::task_first::{
     ContinueSelection, RepairRefusalCode, RepairStartDecision, RepairSubject, resolve_repair_start,
-    resolve_repair_subject, select_continue_attempt,
+    resolve_repair_start_with_progress, resolve_repair_subject, select_continue_attempt,
 };
 use crate::cli::CommandError;
 use crate::cli::agent::{
@@ -490,8 +490,23 @@ fn run_facade_repair(mut options: RepairFacadeOptions) -> Result<(), CommandErro
             }
         }
         None => {
-            let resolved = resolve_repair_start(&options.root, options.base.as_deref())
-                .map_err(CommandError::from)?;
+            // #15616: with no readable change the selector classifies the
+            // whole repository (minutes on a large workspace), so its
+            // inventory reports the shared progress stages on stderr. The
+            // progress run covers the inventory only and ends here, so a
+            // start, menu or refusal below prints after `completed`.
+            let progress = repair_start_progress_sink(options.quiet, options.json);
+            let resolved = resolve_repair_start_with_progress(
+                &options.root,
+                options.base.as_deref(),
+                progress
+                    .as_deref()
+                    .map(|sink| sink as &dyn crate::app::AnalysisProgressSink),
+            )
+            .map_err(CommandError::from)?;
+            if let Some(sink) = progress {
+                sink.commit_success();
+            }
             // #13701: a start or menu chosen with no readable change says it is
             // not narrowed to the change and names the `--base` rerun.
             let bound = crate::agent::loop_commands::bound_root(&options.root.to_string_lossy());
@@ -667,6 +682,24 @@ fn run_facade_repair(mut options: RepairFacadeOptions) -> Result<(), CommandErro
     print!("{before_stdout}");
     print!("{card_stdout}");
     Ok(())
+}
+
+/// The stderr progress sink for a repair start's seam inventory (#15616),
+/// silenced by `--quiet`, `RIPR_QUIET` and, off a terminal, `--json`, as
+/// `ripr pilot`'s is.
+fn repair_start_progress_sink(
+    quiet: bool,
+    json: bool,
+) -> Option<std::sync::Arc<crate::cli::progress::CliProgressSink>> {
+    if crate::cli::progress::progress_silenced(quiet, json) {
+        return None;
+    }
+    Some(std::sync::Arc::new(
+        crate::cli::progress::CliProgressSink::for_stderr(
+            crate::cli::progress::stderr_interactive(),
+            crate::cli::progress::ProgressPolicy::STANDARD,
+        ),
+    ))
 }
 
 /// Why a bare `ripr repair` start or menu is not narrowed to the change
