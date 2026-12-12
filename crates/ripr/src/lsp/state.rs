@@ -2815,6 +2815,45 @@ impl DocumentStore {
         state.quarantine.is_none()
     }
 
+    /// Adopt the persisted saved digest as the analyzed identity of a
+    /// just-opened non-Rust document whose buffer equals those saved bytes
+    /// (#18070). This is the basis `pending_analyzed_digests` records for an
+    /// open non-Rust document at refresh time; the caller has already checked
+    /// that a committed snapshot exists and no refresh is in flight. Returns
+    /// `false`, leaving the state untouched, for a Rust path, an unreadable
+    /// saved identity, an unknown buffer authority, a buffer that differs
+    /// from the saved bytes, or a file whose persisted bytes may postdate
+    /// `analysis_started` (created or rewritten on disk after the committed
+    /// analysis began, which that analysis may not have read).
+    pub(super) fn adopt_persisted_non_rust_identity(
+        &mut self,
+        uri: &Uri,
+        input_identity: Option<String>,
+        analysis_started: SystemTime,
+    ) -> bool {
+        let Some(mut state) = self.documents.get_mut(uri) else {
+            return false;
+        };
+        let Some(saved) = state.saved_digest.clone() else {
+            return false;
+        };
+        if state
+            .path
+            .extension()
+            .is_some_and(|extension| extension == "rs")
+            || state.buffer_authority_unknown
+            || state.buffer_digest() != saved
+            || !persisted_file_predates(&state.path, analysis_started)
+        {
+            return false;
+        }
+        state.analyzed_saved_digest = Some(saved);
+        state.saved_after_analysis = false;
+        state.analyzed_input_identity = input_identity;
+        state.refresh_quarantine();
+        state.quarantine.is_none()
+    }
+
     pub(super) fn change(
         &mut self,
         params: DidChangeTextDocumentParams,
@@ -3253,6 +3292,85 @@ pub(super) fn format_duration(duration: Duration) -> String {
         return "1 second".to_string();
     }
     format!("{} seconds", duration.as_secs())
+}
+
+/// Timestamp slack for [`persisted_file_predates`]: a write within this
+/// window of the analysis start may share a coarse filesystem timestamp tick
+/// with it, so it is not treated as older (#18070).
+const PERSISTED_PREDATES_SLACK: Duration = Duration::from_secs(2);
+
+/// Whether the file at `path` was last written, changed and created clearly
+/// before `analysis_started`, so an analysis that began then read its
+/// current bytes. Unreadable metadata, a missing required timestamp, or a
+/// timestamp within [`PERSISTED_PREDATES_SLACK`] of the start returns
+/// `false`, the conservative answer (#18070).
+pub(super) fn persisted_file_predates(path: &Path, analysis_started: SystemTime) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    #[cfg(unix)]
+    let changed = {
+        use std::os::unix::fs::MetadataExt;
+        match (
+            u64::try_from(meta.ctime()),
+            u32::try_from(meta.ctime_nsec()),
+        ) {
+            (Ok(secs), Ok(nanos)) => SystemTime::UNIX_EPOCH.checked_add(Duration::new(secs, nanos)),
+            _ => None,
+        }
+    };
+    #[cfg(not(unix))]
+    let changed = None;
+    persisted_timestamps_predate(
+        analysis_started,
+        PersistedTimestamps {
+            modified: meta.modified().ok(),
+            changed,
+            created: meta.created().ok(),
+        },
+    )
+}
+
+/// The persisted-file timestamps [`persisted_file_predates`] weighs.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct PersistedTimestamps {
+    /// Last write time. A copy or archive extraction can preserve it, so it
+    /// is never enough alone.
+    pub(super) modified: Option<SystemTime>,
+    /// Inode change time (Unix). No writer can set it back, so a file put in
+    /// place after the analysis started always shows it.
+    pub(super) changed: Option<SystemTime>,
+    /// Creation (birth) time where the platform reports it. On Windows,
+    /// which has no change time in std, an ordinary copy keeps the source's
+    /// write time but gets a new creation time. This is a best-effort
+    /// heuristic there: a same-volume move, or a tool that copies creation
+    /// times too, keeps both old timestamps and is not detected (#18070
+    /// route (a), producer-captured bytes, would close that).
+    pub(super) created: Option<SystemTime>,
+}
+
+/// The decision behind [`persisted_file_predates`]: the write time must
+/// predate the analysis start, every reported change or creation time must
+/// too, and at least one of those two must be reported, because a write
+/// time alone can be preserved by a copy made after the analysis started.
+pub(super) fn persisted_timestamps_predate(
+    analysis_started: SystemTime,
+    timestamps: PersistedTimestamps,
+) -> bool {
+    let predates = |instant: SystemTime| {
+        analysis_started
+            .duration_since(instant)
+            .is_ok_and(|age| age > PERSISTED_PREDATES_SLACK)
+    };
+    let PersistedTimestamps {
+        modified,
+        changed,
+        created,
+    } = timestamps;
+    modified.is_some_and(predates)
+        && (changed.is_some() || created.is_some())
+        && changed.is_none_or(predates)
+        && created.is_none_or(predates)
 }
 
 #[cfg(test)]

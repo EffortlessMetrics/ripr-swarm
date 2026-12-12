@@ -314,6 +314,114 @@ fn adopting_the_committed_digest_lifts_never_analyzed_quarantine_only_for_matchi
     Ok(())
 }
 
+/// #18070: an unchanged Python or TypeScript file opened after the first
+/// analysis adopts its persisted saved bytes as its analyzed basis (the
+/// basis a refresh records for an open non-Rust document), so it is not
+/// paused as never analyzed. A diverging buffer, an unreadable saved
+/// identity, unknown buffer authority, a Rust path, and a file written after
+/// the analysis started still keep the quarantine.
+#[test]
+fn non_rust_clean_open_adopts_persisted_saved_bytes_only() -> Result<(), String> {
+    let stamp = SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    let dir = std::env::temp_dir().join(format!(
+        "ripr-state-non-rust-adopt-{}-{stamp}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).map_err(|err| format!("create temp dir failed: {err}"))?;
+    let result = non_rust_clean_open_cases(&dir);
+    let _ = std::fs::remove_dir_all(&dir);
+    result
+}
+
+fn non_rust_clean_open_cases(dir: &Path) -> Result<(), String> {
+    let never_analyzed = |name: &str, text: &str| -> Result<(Uri, DocumentState), String> {
+        let path = dir.join(name);
+        std::fs::write(&path, text).map_err(|err| format!("write {name} failed: {err}"))?;
+        let uri = crate::lsp::uri::file_uri_for_path(&path)
+            .map_err(|err| format!("file URI failed: {err}"))?;
+        let mut state = clean_document_state(&uri, text);
+        state.path = path;
+        state.analyzed_saved_digest = None;
+        state.analyzed_input_identity = None;
+        if state.refresh_quarantine() != QuarantineTransition::Entered {
+            return Err(format!("{name} must start quarantined as never analyzed"));
+        }
+        Ok((uri, state))
+    };
+    let is_quarantined = |store: &DocumentStore, uri: &Uri| {
+        store
+            .state_for_uri(uri)
+            .is_some_and(DocumentState::is_quarantined)
+    };
+    // Files written just now predate an analysis that starts well after them,
+    // and postdate one that started well before them.
+    let later_start = SystemTime::now() + Duration::from_secs(60);
+    let earlier_start = SystemTime::now() - Duration::from_secs(60);
+
+    let mut store = DocumentStore::default();
+    let (fresh, state) = never_analyzed("fresh.py", "def fresh(): pass\n")?;
+    store.documents.insert(fresh.clone(), state);
+    if store.adopt_persisted_non_rust_identity(&fresh, None, earlier_start)
+        || !is_quarantined(&store, &fresh)
+    {
+        return Err("a file written after the analysis started must stay quarantined".to_string());
+    }
+
+    let (python, state) = never_analyzed("test_utils.py", "def test(): pass\n")?;
+    store.documents.insert(python.clone(), state);
+    if !store.adopt_persisted_non_rust_identity(&python, Some("input:7".to_string()), later_start) {
+        return Err("a clean Python open must adopt its persisted bytes".to_string());
+    }
+    let Some(state) = store.state_for_uri(&python) else {
+        return Err("expected the Python document state".to_string());
+    };
+    if state.is_quarantined()
+        || state.analyzed_saved_digest.as_deref() != Some(digest_of("def test(): pass\n").as_str())
+        || state.analyzed_input_identity.as_deref() != Some("input:7")
+    {
+        return Err("adoption must clear quarantine and record the saved basis".to_string());
+    }
+
+    let (typescript, mut state) = never_analyzed("util.ts", "export const a = 1;\n")?;
+    state.text = "export const a = 2;\n".to_string();
+    store.documents.insert(typescript.clone(), state);
+    if store.adopt_persisted_non_rust_identity(&typescript, None, later_start)
+        || !is_quarantined(&store, &typescript)
+    {
+        return Err("a buffer that differs from the saved bytes must stay quarantined".to_string());
+    }
+
+    let (unreadable, mut state) = never_analyzed("gone.ts", "x\n")?;
+    state.saved_digest = None;
+    store.documents.insert(unreadable.clone(), state);
+    if store.adopt_persisted_non_rust_identity(&unreadable, None, later_start)
+        || !is_quarantined(&store, &unreadable)
+    {
+        return Err("an unreadable saved identity must stay quarantined".to_string());
+    }
+
+    let (unknown, mut state) = never_analyzed("unknown.ts", "y\n")?;
+    state.buffer_authority_unknown = true;
+    store.documents.insert(unknown.clone(), state);
+    if store.adopt_persisted_non_rust_identity(&unknown, None, later_start)
+        || !is_quarantined(&store, &unknown)
+    {
+        return Err("unknown buffer authority must stay quarantined".to_string());
+    }
+
+    let (rust, state) = never_analyzed("lib.rs", "fn saved() {}")?;
+    store.documents.insert(rust.clone(), state);
+    if store.adopt_persisted_non_rust_identity(&rust, None, later_start)
+        || !is_quarantined(&store, &rust)
+    {
+        return Err("a Rust path keeps the producer-captured digest route".to_string());
+    }
+    Ok(())
+}
+
 #[test]
 fn save_lifts_quarantine_when_buffer_matches_analyzed_saved_content() -> Result<(), String> {
     let uri = test_uri("file:///workspace/src/lib.rs")?;
@@ -2995,6 +3103,51 @@ fn batch_document_lookup_preserves_exact_alias_and_overflow_authority() -> Resul
             lookup(&absent).and_then(|state| state.quarantine.as_ref().map(|q| q.reason)),
             overflow.then_some(DocumentStalenessReason::DocumentStoreLimitReached)
         );
+    }
+    Ok(())
+}
+
+/// #18070 review: a write time alone can be preserved by a copy made after
+/// the analysis started (Windows has no change time in std), so adoption
+/// also needs a change or creation time, and every reported one must
+/// predate the analysis start.
+#[test]
+fn persisted_timestamps_need_change_or_creation_evidence() -> Result<(), String> {
+    let started = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+    let old = Some(started - Duration::from_secs(600));
+    let new = Some(started + Duration::from_secs(5));
+    let within_slack = Some(started - Duration::from_secs(1));
+    let decide = |modified, changed, created| {
+        persisted_timestamps_predate(
+            started,
+            PersistedTimestamps {
+                modified,
+                changed,
+                created,
+            },
+        )
+    };
+    let cases = [
+        ("old write, change and creation", old, old, old, true),
+        ("old write and change, no creation", old, old, None, true),
+        ("old write and creation, no change", old, None, old, true),
+        ("copy: old write, new creation", old, None, new, false),
+        ("copy: old write, new change", old, new, old, false),
+        (
+            "old write with no change or creation",
+            old,
+            None,
+            None,
+            false,
+        ),
+        ("new write", new, old, old, false),
+        ("missing write", None, old, old, false),
+        ("creation within the slack", old, None, within_slack, false),
+    ];
+    for (name, modified, changed, created, expected) in cases {
+        if decide(modified, changed, created) != expected {
+            return Err(format!("{name}: expected adoption {expected}"));
+        }
     }
     Ok(())
 }

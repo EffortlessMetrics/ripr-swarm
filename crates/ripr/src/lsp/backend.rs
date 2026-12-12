@@ -4286,26 +4286,78 @@ impl Backend {
     }
 
     /// Adopt the committed snapshot's analyzed identity for a clean open of a
-    /// Rust file the snapshot already analyzed byte-for-byte, so reopening an
-    /// unchanged file does not quarantine it as never analyzed. Returns
-    /// whether the document is now clean.
-    fn adopt_committed_snapshot_for_clean_open(&self, uri: &Uri) -> bool {
+    /// file the snapshot already analyzed (byte-for-byte for Rust; see below
+    /// for other languages), so opening an unchanged file does not quarantine
+    /// it as never analyzed. Returns whether the document is now clean, and
+    /// whether a running or queued refresh refused an analyzed non-Rust source.
+    ///
+    /// A non-Rust file has no producer-captured byte commitment: the Python
+    /// and TypeScript adapters read persisted bytes, and a refresh records an
+    /// open non-Rust document's persisted saved digest as its analyzed basis
+    /// (`pending_analyzed_digests`). A clean open after that refresh committed
+    /// gets the same basis, so an unchanged Python or TypeScript file the
+    /// user opens is not paused as never analyzed (#18070). Watched-file
+    /// events do not refresh on a non-Rust content edit, so the file's
+    /// timestamps must predate the committed analysis's start: a file created
+    /// or rewritten on disk after that keeps the quarantine. While a
+    /// refresh is running or queued the open keeps the quarantine, because
+    /// that refresh may read bytes the committed snapshot did not, and the
+    /// result says so, so the open keeps its own refresh even when that
+    /// refresh commits before the open decides.
+    fn adopt_committed_snapshot_for_clean_open(&self, uri: &Uri) -> CleanOpenAdoption {
         let committed = self.latest_analysis.lock().ok().and_then(|latest| {
             let snapshot = latest.as_ref()?;
             let relative = super::uri::file_uri_relative_to_root(&snapshot.root, uri)?;
-            let digest = snapshot.rust_consumed_sources.digest(&relative)?;
-            Some((digest, snapshot.input_identity_id()))
+            let basis = if relative
+                .extension()
+                .is_some_and(|extension| extension == "rs")
+            {
+                CommittedOpenBasis::RustConsumed(snapshot.rust_consumed_sources.digest(&relative)?)
+            } else {
+                // The refresh duration bounds when the analysis began; a
+                // snapshot without one cannot vouch for any persisted bytes.
+                let duration = snapshot.refresh.duration?;
+                CommittedOpenBasis::PersistedNonRust {
+                    analysis_started: snapshot.refresh.generated_at.checked_sub(duration)?,
+                }
+            };
+            Some((
+                basis,
+                snapshot.input_identity_id(),
+                path_is_analyzed_non_rust_source(&relative),
+            ))
         });
-        let Some((digest, input_identity)) = committed else {
-            return false;
+        let Some((basis, input_identity, analyzed_non_rust)) = committed else {
+            return CleanOpenAdoption::Refused;
         };
-        self.quarantine
-            .documents
-            .lock()
-            .ok()
-            .is_some_and(|mut documents| {
-                documents.adopt_committed_identity(uri, &digest, input_identity)
-            })
+        if matches!(basis, CommittedOpenBasis::PersistedNonRust { .. })
+            && self.refresh.scheduler.has_active_or_pending()
+        {
+            // Only an analyzed source needs the open's own refresh; other
+            // files (Markdown, TOML) open without one, as before #18070.
+            return if analyzed_non_rust {
+                CleanOpenAdoption::RefusedDuringRefresh
+            } else {
+                CleanOpenAdoption::Refused
+            };
+        }
+        let adopted =
+            self.quarantine
+                .documents
+                .lock()
+                .ok()
+                .is_some_and(|mut documents| match basis {
+                    CommittedOpenBasis::RustConsumed(digest) => {
+                        documents.adopt_committed_identity(uri, &digest, input_identity)
+                    }
+                    CommittedOpenBasis::PersistedNonRust { analysis_started } => documents
+                        .adopt_persisted_non_rust_identity(uri, input_identity, analysis_started),
+                });
+        if adopted {
+            CleanOpenAdoption::Adopted
+        } else {
+            CleanOpenAdoption::Refused
+        }
     }
 
     /// Whether a clean open still carries an input the committed snapshot
@@ -4317,15 +4369,52 @@ impl Backend {
     /// keeps the interactive refresh. An absent commitment (the file is
     /// outside the committed snapshot, or the snapshot holds no captured
     /// bytes for it) preserves the clean-open skip.
+    ///
+    /// A non-Rust file has no captured digest; its persisted bytes count as
+    /// changed when their timestamps do not clearly predate the committed
+    /// analysis's start (#18070), the same bound non-Rust adoption uses, so
+    /// a file created or rewritten on disk since then gets a refresh instead
+    /// of a lasting "paused" marker. A non-Rust source opened while a refresh
+    /// is running or queued also keeps its refresh, which coalesces with the
+    /// queued one. Only Python and TypeScript/JavaScript sources, the files
+    /// the non-Rust adapters read, take this route.
     fn opened_file_differs_from_committed_snapshot(&self, uri: &Uri) -> bool {
         let committed = self.latest_analysis.lock().ok().and_then(|latest| {
             let snapshot = latest.as_ref()?;
             let relative = super::uri::file_uri_relative_to_root(&snapshot.root, uri)?;
-            let analyzed_digest = snapshot.rust_consumed_sources.digest(&relative);
-            Some((relative, analyzed_digest))
+            if !relative
+                .extension()
+                .is_some_and(|extension| extension == "rs")
+            {
+                if !path_is_analyzed_non_rust_source(&relative) {
+                    return None;
+                }
+                let analysis_started = snapshot
+                    .refresh
+                    .duration
+                    .and_then(|duration| snapshot.refresh.generated_at.checked_sub(duration))?;
+                return Some(CommittedOpenCheck::PersistedNonRust {
+                    path: snapshot.root.join(&relative),
+                    analysis_started,
+                });
+            }
+            Some(CommittedOpenCheck::RustConsumed(
+                snapshot.rust_consumed_sources.digest(&relative)?,
+            ))
         });
-        let Some((_relative, Some(analyzed_digest))) = committed else {
-            return false;
+        let analyzed_digest = match committed {
+            Some(CommittedOpenCheck::RustConsumed(digest)) => digest,
+            // A refresh in flight may already have prepared its analyzed
+            // digests without this document, so it cannot be relied on to
+            // cover the open; queue one that will.
+            Some(CommittedOpenCheck::PersistedNonRust {
+                path,
+                analysis_started,
+            }) => {
+                return self.refresh.scheduler.has_active_or_pending()
+                    || !super::state::persisted_file_predates(&path, analysis_started);
+            }
+            None => return false,
         };
         let saved_digest_matches = self
             .quarantine
@@ -7370,10 +7459,14 @@ impl LanguageServer for Backend {
         // captured for the same Rust path keeps the refresh too: the file
         // changed on disk while closed, so the session's committed evidence
         // predates the input it would otherwise keep serving.
-        if transition == QuarantineTransition::Entered
+        let adoption = if transition == QuarantineTransition::Entered
             && self.refresh_scheduler_has_analysis_state()
-            && self.adopt_committed_snapshot_for_clean_open(&uri)
         {
+            self.adopt_committed_snapshot_for_clean_open(&uri)
+        } else {
+            CleanOpenAdoption::Refused
+        };
+        if adoption == CleanOpenAdoption::Adopted {
             // The open created the document already quarantined as never
             // analyzed and the adoption lifted that. Report the lift so the
             // committed diagnostics are re-served: a stale withdrawal marker
@@ -7384,6 +7477,16 @@ impl LanguageServer for Backend {
         }
         let open_matches_saved = self.open_document_matches_saved_content(&uri);
         let session_has_analysis = self.refresh_scheduler_has_analysis_state();
+        // Decide before the awaits below whether the open still needs a
+        // refresh (#18070): a refresh in flight refused the non-Rust
+        // adoption above, and if it commits before this point or during the
+        // awaits below without this document, a later check would see an
+        // idle scheduler and skip the refresh, leaving the document paused.
+        // The adoption's own refusal reason covers the first window and this
+        // check the second. The later check still runs, so this only adds
+        // refreshes.
+        let differed_at_open = adoption == CleanOpenAdoption::RefusedDuringRefresh
+            || self.opened_file_differs_from_committed_snapshot(&uri);
         self.handle_document_quarantine_transition(&uri, transition, decision_version)
             .await;
         if !matches!(transition, QuarantineTransition::Exited { .. }) {
@@ -7396,6 +7499,7 @@ impl LanguageServer for Backend {
         // failure does not see silence or a stale restore.
         if open_matches_saved
             && session_has_analysis
+            && !differed_at_open
             && !self.opened_file_differs_from_committed_snapshot(&uri)
             && self.configuration_failure().is_none()
         {
@@ -10505,6 +10609,9 @@ mod empty_scope_retry_route_tests;
 mod quarantine_message_tests;
 
 #[cfg(test)]
+mod non_rust_clean_open_tests;
+
+#[cfg(test)]
 mod list_actionable_items_tests;
 
 #[cfg(test)]
@@ -10733,6 +10840,48 @@ fn disk_path_may_be_remote(path: &Path) -> bool {
         let _ = path;
         false
     }
+}
+
+/// Whether `path` has an extension the Python or TypeScript/JavaScript
+/// adapters analyze. Other non-Rust files (Markdown, TOML, JSON) open
+/// without a refresh, as before #18070.
+fn path_is_analyzed_non_rust_source(path: &Path) -> bool {
+    matches!(
+        path.extension().and_then(|extension| extension.to_str()),
+        Some("py" | "pyi" | "ts" | "tsx" | "mts" | "cts" | "js" | "jsx" | "mjs" | "cjs")
+    )
+}
+
+/// What a clean `didOpen` compares against the committed snapshot to decide
+/// whether it still needs a refresh (#18070).
+enum CommittedOpenCheck {
+    RustConsumed(String),
+    PersistedNonRust {
+        path: PathBuf,
+        analysis_started: std::time::SystemTime,
+    },
+}
+
+/// Outcome of a clean open's adoption of the committed snapshot (#18070).
+/// `RefusedDuringRefresh` records that a running or queued refresh refused
+/// the adoption, so the open must keep its own refresh even if that refresh
+/// commits before the open decides whether to refresh.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CleanOpenAdoption {
+    Adopted,
+    Refused,
+    RefusedDuringRefresh,
+}
+
+/// The analyzed basis a clean `didOpen` may adopt from the committed snapshot
+/// (#18070): a Rust path's producer-captured digest, or, for a non-Rust path,
+/// its persisted saved bytes, the basis a refresh records for an open
+/// non-Rust document, when those bytes predate the analysis start.
+enum CommittedOpenBasis {
+    RustConsumed(String),
+    PersistedNonRust {
+        analysis_started: std::time::SystemTime,
+    },
 }
 
 type DiskEqualityDigestCache = Mutex<BTreeMap<PathBuf, (DiskContentStatKey, Option<String>)>>;
