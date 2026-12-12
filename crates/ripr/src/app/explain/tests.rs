@@ -158,7 +158,7 @@ fn explain_finding_renders_typescript_actionable_packet_field_note() -> Result<(
     require_contains(&rendered, "edit surface: tests/discount.test.ts")?;
     require_contains(
         &rendered,
-        "verify: npx --no-install jest tests/discount.test.ts",
+        "verify: npx --no-install jest --coverage=false tests/discount.test.ts",
     )?;
     require_contains(
         &rendered,

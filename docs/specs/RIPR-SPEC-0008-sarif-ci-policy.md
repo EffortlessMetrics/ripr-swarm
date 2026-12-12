@@ -128,7 +128,11 @@ The SARIF layer should:
   `runs[].properties.results_rendered`, `results_total`, `results_omitted`,
   `results_byte_budget`, `limited_results_bound: true` and
   `document_complete: false` (absent when nothing was omitted), so a bounded
-  document never reads as the complete set.
+  document never reads as the complete set. A bounded run whose status would
+  otherwise be `complete` reports `run_status: "incomplete"` in `sarif` and
+  `run_status: "limited_results_bound"` in `repo-sarif` (#17458);
+  `analysis_complete` keeps the analysis verdict, and a status that already
+  names a limit is kept.
 
 ## Rule IDs
 

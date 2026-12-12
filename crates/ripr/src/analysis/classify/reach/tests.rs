@@ -184,6 +184,69 @@ fn given_only_proximity_relations_when_building_reach_evidence_then_reach_is_no(
     );
 }
 
+/// #8387 (serde_json `d8bbd39`): a name-token test the diff itself adds is
+/// named first, ahead of same-file neighbours; untouched name-token tests
+/// stay unnamed and the reach state and confidence do not move.
+#[test]
+fn given_a_diff_added_name_token_test_when_building_reach_evidence_then_it_is_named_first() {
+    let owner = function("as_f32");
+    let doc = TestSummary {
+        file: PathBuf::from("src/number.rs"),
+        start_line: 176,
+        end_line: 180,
+        ..test("src/number.rs - from_f64 (line 176)")
+    };
+    let added = TestSummary {
+        file: PathBuf::from("tests/test.rs"),
+        start_line: 2178,
+        end_line: 2191,
+        ..test("test_partialeq_f32_out_of_range")
+    };
+    let other_token = TestSummary {
+        file: PathBuf::from("tests/lexical/num.rs"),
+        start_line: 72,
+        end_line: 80,
+        ..test("float_test")
+    };
+    let related = vec![
+        (&doc, RelationReason::SameTestFile),
+        (&added, RelationReason::WeakTokenSubstring),
+        (&other_token, RelationReason::WeakTokenSubstring),
+    ];
+    let files = [crate::analysis::diff::ChangedFile {
+        path: PathBuf::from("tests/test.rs"),
+        added_lines: vec![crate::analysis::diff::ChangedLine {
+            line: 2180,
+            text: String::new(),
+            new_side_line: 2180,
+        }],
+        removed_lines: Vec::new(),
+    }];
+    let touched = crate::analysis::classify::DiffTouchedTests::from_changed_files(
+        &files,
+        [&doc, &added, &other_token],
+    );
+
+    let plain = reach_evidence(&related, Some(&owner), || false);
+    let with_diff = reach_evidence_with_diff(&related, Some(&owner), Some(&touched), || false);
+
+    assert_eq!(
+        plain.summary,
+        "No test is seen calling as_f32; tests share only its file or a name token: src/number.rs - from_f64 (line 176)"
+    );
+    assert_eq!(
+        with_diff.summary,
+        "No test is seen calling as_f32; tests share only its file or a name token: test_partialeq_f32_out_of_range, src/number.rs - from_f64 (line 176)"
+    );
+    assert!(
+        !with_diff.summary.contains("float_test"),
+        "{}",
+        with_diff.summary
+    );
+    assert_eq!(with_diff.state, plain.state);
+    assert_eq!(with_diff.confidence, plain.confidence);
+}
+
 /// #8387: when every related row is a name-token match, reach still
 /// reports the honest no-call fact but must not name those tests as
 /// where to look.
