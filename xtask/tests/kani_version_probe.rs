@@ -490,7 +490,7 @@ fn kani_probe_watchdog_stops_a_hung_probe_and_pipe_inheriting_descendant() -> Re
     );
     assert!(!observed.output.status.success());
     assert_eq!(observed.calls, ["kani --version"]);
-    // The lane publishes a non-success marker before discovery, so a killed
+    // The lane publishes a non-success marker before discovery, so a terminated
     // run leaves that marker and no completed process observation.
     assert!(
         observed.report.contains("Lane success: `false`"),
