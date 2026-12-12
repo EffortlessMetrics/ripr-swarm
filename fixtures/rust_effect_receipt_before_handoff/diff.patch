@@ -1,0 +1,8 @@
+diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -13,3 +13,4 @@ impl Inventory {
+     pub fn receive(&mut self, qty: u32) {
+         self.stock += qty;
++        self.refresh_low_stock();
+     }

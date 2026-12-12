@@ -1,10 +1,8 @@
 //! The `tower-lsp-server` `LanguageServer` implementation for the ripr sidecar.
 //!
-//! [`Backend`] owns client handles, workspace roots, open-document state,
-//! refresh and publication barriers, and the config-pull coordinator. It
-//! delegates analysis scheduling to `refresh_scheduler`, diagnostic shaping to
-//! `diagnostics`, and code actions to `actions`; keep protocol plumbing here
-//! and decisions in those owners.
+//! [`Backend`] owns the client, workspace roots, documents and publication state.
+//! Its refresh orchestrator drives scheduled attempts through completion or
+//! cancellation. Diagnostic shaping and code actions live in their own modules.
 
 use super::AnalysisStatusNotification;
 use super::actions::{code_action_response, disable_retained_analysis_actions, resolve_action};
@@ -103,33 +101,6 @@ const INTERACTIVE_REFRESH_DEBOUNCE: Duration = Duration::from_millis(200);
 /// refresh gesture never looks dead (#8733).
 const EXPLICIT_REFRESH_SETTINGS_WAIT: Duration = Duration::from_secs(5);
 
-/// Claims the one in-flight interactive debounce window (#8528).
-///
-/// `try_acquire` fails when a window is already open: that trigger has
-/// already advanced the workspace revision, so it returns without parking a
-/// notification slot. The owner drops the claim after the sleep, then reads
-/// `workspace_revision` so a folded trigger cannot be sampled into a request
-/// that has already chosen its revision.
-struct InteractiveDebounceClaim<'a> {
-    flag: &'a AtomicBool,
-}
-
-impl<'a> InteractiveDebounceClaim<'a> {
-    fn try_acquire(flag: &'a AtomicBool) -> Option<Self> {
-        if flag.swap(true, Ordering::AcqRel) {
-            None
-        } else {
-            Some(Self { flag })
-        }
-    }
-}
-
-impl Drop for InteractiveDebounceClaim<'_> {
-    fn drop(&mut self) {
-        self.flag.store(false, Ordering::Release);
-    }
-}
-
 /// Upper bound on the optional client disclosures that follow an
 /// initialize-time failure commit (#3802). The owning session failure is
 /// recorded synchronously first, so a wedged or undriven peer can delay only
@@ -140,7 +111,7 @@ impl Drop for InteractiveDebounceClaim<'_> {
 const INITIALIZE_FAILURE_DISCLOSURE_BUDGET: Duration = Duration::from_secs(2);
 
 const SAVED_WORKTREE_LIMITS_NOTE: &str = "Static evidence only; staged and unstaged tracked files are analyzed; untracked files remain out of scope until staged or supplied through an explicit diff.";
-use tokio::sync::{Mutex as AsyncMutex, Notify};
+use tokio::sync::Mutex as AsyncMutex;
 use tower_lsp_server::jsonrpc::{Error as LspError, Result as LspResult};
 use tower_lsp_server::ls_types::notification::{LogTrace, ShowMessage};
 use tower_lsp_server::ls_types::{
@@ -160,7 +131,9 @@ use tower_lsp_server::ls_types::{
 use tower_lsp_server::{Client, LanguageServer};
 
 mod command_handler;
+mod refresh_orchestrator;
 use command_handler::*;
+use refresh_orchestrator::RefreshOrchestrator;
 
 pub(super) struct Backend {
     client: Client,
@@ -241,6 +214,10 @@ pub(super) struct Backend {
     /// transition; the async lock serializes concurrent transitions across
     /// the client round trips.
     diagnostics_input_watch: AsyncMutex<DiagnosticsInputWatch>,
+    /// The ref stores of the accepted Git ref registration, readable without
+    /// `diagnostics_input_watch`, which a registration round trip can hold:
+    /// most watched-file events are not ref events and must not wait on it.
+    registered_git_ref_paths: std::sync::Mutex<Vec<super::git_ref_watch::RefWatchPath>>,
     /// The degradation signature covered by the last `window/logMessage`
     /// component warning (#1997, RIPR-SPEC-0141). Compared per committed
     /// snapshot: a byte-identical repeated degradation warns once, a new
@@ -293,13 +270,8 @@ pub(super) struct Backend {
     /// omission locally instead of dropping it silently. Reflects the most
     /// recent disclosure attempt.
     initialize_failure_disclosure_omitted: AtomicBool,
-    refresh_scheduler: Arc<RefreshScheduler>,
+    refresh: RefreshOrchestrator,
     workspace_revision: Mutex<u64>,
-    /// One in-flight interactive debounce window (#8528). A trigger that
-    /// finds this set returns immediately; the owner sleeps, then drops the
-    /// claim before reading the latest workspace revision.
-    interactive_debounce_window_open: AtomicBool,
-    refresh_idle: Notify,
     #[cfg(test)]
     last_requested_workspace_revision: AtomicU64,
     #[cfg(test)]
@@ -358,7 +330,8 @@ struct RefreshPublicationBarrier {
 
 /// Registration id of the root-anchored diagnostics-input watchers (#4896).
 const DIAGNOSTICS_INPUT_WATCH_ID: &str = "ripr-diagnostics-input-watch";
-const REFTABLE_WATCH_ID: &str = "ripr-reftable-watch";
+/// Registration id of the Git ref-store watchers (#16660, #18077).
+const GIT_REF_WATCH_ID: &str = "ripr-git-ref-watch";
 
 #[derive(Default)]
 struct DiagnosticsInputWatch {
@@ -373,10 +346,12 @@ struct DiagnosticsInputWatch {
     /// stack watch: a rejecting or silent client must not cost every analysis
     /// attempt another bounded registration round trip.
     ordinary_attempted: bool,
-    stack_registered: bool,
-    /// An inconclusive probe is retried on the next ordinary analysis attempt.
-    primary_reftable: Option<bool>,
-    checkout: Option<super::reftable_watch::Checkout>,
+    ref_registered: bool,
+    /// Where this root's ref stores live. `None` is unprobed or inconclusive
+    /// and is retried on the next ordinary analysis attempt; an empty list
+    /// means there is nothing to watch.
+    ref_paths: Option<Vec<super::git_ref_watch::RefWatchPath>>,
+    checkout: Option<super::git_ref_watch::Checkout>,
 }
 
 pub(super) struct RefreshTransaction {
@@ -445,6 +420,7 @@ impl Backend {
             dynamic_file_watch_registration: Mutex::new(false),
             watched_files_relative_pattern_support: AtomicBool::new(false),
             diagnostics_input_watch: AsyncMutex::new(DiagnosticsInputWatch::default()),
+            registered_git_ref_paths: std::sync::Mutex::new(Vec::new()),
             last_component_degradation: Mutex::new(None),
             last_profile_filtered_notice: Mutex::new(None),
             last_scope_outcome: Mutex::new(None),
@@ -454,10 +430,8 @@ impl Backend {
             last_pushed_settings_warning: Mutex::new(None),
             unavailable_language_notices_shown: Mutex::new(BTreeSet::new()),
             initialize_failure_disclosure_omitted: AtomicBool::new(false),
-            refresh_scheduler: Arc::new(RefreshScheduler::default()),
+            refresh: RefreshOrchestrator::default(),
             workspace_revision: Mutex::new(0),
-            interactive_debounce_window_open: AtomicBool::new(false),
-            refresh_idle: Notify::new(),
             #[cfg(test)]
             last_requested_workspace_revision: AtomicU64::new(0),
             #[cfg(test)]
@@ -583,22 +557,13 @@ impl Backend {
         // already chose its revision. The scheduler still deduplicates
         // matching active/pending work once a request is issued.
         //
-        // The earlier version of this block used a `tokio::select!` arm on
-        // `refresh_idle.notified()` to "cancel" when a superseding
-        // notification arrived. That arm was dead code for the described
-        // race: `notify_waiters` is called when an in-flight analysis
-        // finishes and when a root-authority transition completes — not
-        // when a new save arrives. The dedup never depended on it.
-        // Removed in the post-merge review of #2041.
         let is_interactive = matches!(
             reason,
             RefreshReason::DidOpen | RefreshReason::DidSave | RefreshReason::DidClose
         );
         if is_interactive {
             {
-                let Some(_claim) =
-                    InteractiveDebounceClaim::try_acquire(&self.interactive_debounce_window_open)
-                else {
+                let Some(_claim) = self.refresh.claim_debounce() else {
                     return;
                 };
                 tokio::time::sleep(INTERACTIVE_REFRESH_DEBOUNCE).await;
@@ -650,7 +615,7 @@ impl Backend {
         if let Ok(mut last) = self.last_requested_root.lock() {
             *last = Some((root.clone(), authority_epoch));
         }
-        let decision = self.refresh_scheduler.request(
+        let decision = self.refresh.scheduler.request(
             root,
             config,
             workspace_revision,
@@ -658,93 +623,7 @@ impl Backend {
             scope,
             reason,
         );
-        // Dropping the handle detaches announcement from refresh completion.
-        drop(self.emit_progress_for_decision(&decision).await);
-        let mut request = match decision {
-            RefreshDecision::Start(request) => {
-                let request = *request;
-                self.mark_attempt_queued(&request);
-                self.publish_analysis_status().await;
-                request
-            }
-            RefreshDecision::Queued { generation, .. } => {
-                if let Some(request) = self.refresh_scheduler.pending_request(generation) {
-                    self.mark_pending_attempt(&request);
-                    self.publish_analysis_status().await;
-                    // #14526: no inline pull-marker re-serve here. It would
-                    // await `workspace/diagnostic/refresh` (bounded only by
-                    // the 30s client-request timeout) and hold this handler
-                    // despite the answer-once-queued contract below; the
-                    // active attempt's loop re-serves on its next transition.
-                }
-                self.log_refresh_queued(generation).await;
-                // #8733: answer once the scheduler has accepted (and
-                // deduplicated) the queued request. The old idle-wait held
-                // the `ripr.refresh` executeCommand response — and one of
-                // the four notification-handler slots for interactive
-                // triggers — parked for the entire in-flight analysis, up
-                // to the production refresh deadline, so the recovery
-                // gesture every failure surface names appeared dead. The
-                // queued request still starts when the active attempt
-                // finishes; nothing downstream depended on this wait.
-                return;
-            }
-            RefreshDecision::Deduplicated | RefreshDecision::Stopped => return,
-        };
-        let mut cancellation_guard = RefreshCancellationGuard::new(
-            self,
-            &self.refresh_scheduler,
-            &self.refresh_idle,
-            request.clone(),
-        );
-        // #14447: re-serve the marker only once the cancellation guard is
-        // armed, so a handler dropped while the pull client answers the
-        // refresh request still finishes the scheduler's active request. The
-        // re-serve runs alongside the attempt and is dropped once the attempt
-        // ends, so a pull client slow to answer `workspace/diagnostic/refresh`
-        // delays neither analysis nor the attempt's outcome handling.
-        loop {
-            let attempt_started = Instant::now();
-            let outcome = {
-                let attempt = self.run_refresh_request(&request);
-                let marker = self.refresh_pending_marker_surfaces();
-                tokio::pin!(attempt, marker);
-                tokio::select! {
-                    biased;
-                    outcome = &mut attempt => outcome,
-                    () = &mut marker => attempt.await,
-                }
-            };
-            let attempt_duration = attempt_started.elapsed();
-            self.refresh_scheduler
-                .record_attempt_outcome(outcome, attempt_duration);
-            self.record_health_outcome(&request, outcome);
-            self.disclose_deadline_exceeded(&request, outcome).await;
-            self.publish_analysis_status().await;
-            self.end_progress_for_attempt(&request, outcome).await;
-            self.log_refresh_attempt_outcome(outcome, attempt_duration)
-                .await;
-            let Some(next) = self
-                .refresh_scheduler
-                .finish(&request, outcome == RefreshAttemptOutcome::Published)
-            else {
-                cancellation_guard.disarm();
-                self.refresh_idle.notify_waiters();
-                // #14447: an attempt that ended without a snapshot, with no
-                // follow-up request, leaves the marker naming the route that
-                // starts analysis again. A follow-up keeps "in progress", so
-                // the start route never flashes between handed-off attempts.
-                self.refresh_pending_marker_surfaces().await;
-                return;
-            };
-            request = next;
-            cancellation_guard.update(request.clone());
-            self.progress
-                .transition_to_analyzing(request.generation)
-                .await;
-            self.mark_attempt_running(&request);
-            self.publish_analysis_status().await;
-        }
+        self.refresh.drive(self, decision).await;
     }
 
     async fn run_refresh_request(&self, request: &RefreshRequest) -> RefreshAttemptOutcome {
@@ -769,7 +648,7 @@ impl Backend {
         let open_rust_index_paths = self.open_rust_index_paths_for_root(&root);
         let defer_seam_inventory = request.scope.defer_seam_inventory();
         let cancellation = request.cancellation.clone();
-        let execution_gate = self.refresh_scheduler.execution_gate();
+        let execution_gate = self.refresh.scheduler.execution_gate();
         let analysis_root = root.clone();
         // Physical deadline (#1972): arm a timer for this attempt. On expiry
         // the attempt's token is cancelled with the named `DeadlineExceeded`
@@ -798,7 +677,7 @@ impl Backend {
         let bridge_for_blocking = Arc::clone(&stage_bridge);
         // One long-lived thread runs every refresh so its allocations stay
         // in one malloc arena (see `analysis_thread`).
-        let analysis_thread = self.refresh_scheduler.analysis_thread();
+        let analysis_thread = self.refresh.scheduler.analysis_thread();
         let diagnostics_result = analysis_thread
             .run(move || {
                 let _execution = match execution_gate.lock() {
@@ -1661,7 +1540,7 @@ impl Backend {
         // resurrect the previous diagnostics after that clear (#5202). This
         // single choke point covers every rollback call site, including the
         // mid-clear-loop cancellation that bypasses the authority check.
-        if self.refresh_scheduler.is_stopping() {
+        if self.refresh.scheduler.is_stopping() {
             return;
         }
         let mut uris = previous_diagnostics.uris();
@@ -1915,7 +1794,7 @@ impl Backend {
 
     #[cfg(test)]
     pub(super) fn next_refresh_generation(&self) -> Option<u64> {
-        self.refresh_scheduler.next_generation_for_test()
+        self.refresh.scheduler.next_generation_for_test()
     }
 
     #[cfg(test)]
@@ -1930,7 +1809,7 @@ impl Backend {
     /// `shutdown` performs (#11439), and releases handlers waiting on a
     /// server-to-client answer that can no longer arrive (#16091).
     pub(super) fn session_end_hook(&self) -> super::session_end::SessionEndHook {
-        let scheduler = Arc::clone(&self.refresh_scheduler);
+        let scheduler = Arc::clone(&self.refresh.scheduler);
         let session_ended = self.session_ended.clone();
         Arc::new(move || {
             scheduler.stop();
@@ -1940,19 +1819,19 @@ impl Backend {
 
     #[cfg(test)]
     pub(super) fn refresh_scheduler_for_test(&self) -> &RefreshScheduler {
-        &self.refresh_scheduler
+        &self.refresh.scheduler
     }
 
     #[cfg(test)]
     pub(super) fn is_current_refresh_generation(&self, generation: u64) -> bool {
-        self.refresh_scheduler.is_current_generation(generation)
+        self.refresh.scheduler.is_current_generation(generation)
     }
 
     #[cfg(test)]
     pub(super) fn refresh_telemetry_for_test(
         &self,
     ) -> super::refresh_scheduler::RefreshTelemetrySnapshot {
-        self.refresh_scheduler.telemetry()
+        self.refresh.scheduler.telemetry()
     }
 
     #[cfg(test)]
@@ -2023,7 +1902,7 @@ impl Backend {
         if watch.synced_root != root {
             let removals = [
                 (watch.ordinary_registered, DIAGNOSTICS_INPUT_WATCH_ID),
-                (watch.stack_registered, REFTABLE_WATCH_ID),
+                (watch.ref_registered, GIT_REF_WATCH_ID),
             ]
             .into_iter()
             .filter(|(registered, _)| *registered)
@@ -2047,8 +1926,9 @@ impl Backend {
             }
             watch.ordinary_registered = false;
             watch.ordinary_attempted = false;
-            watch.stack_registered = false;
-            watch.primary_reftable = None;
+            watch.ref_registered = false;
+            watch.ref_paths = None;
+            self.set_registered_git_ref_paths(Vec::new());
             watch.checkout = None;
             watch.synced_root = root.clone();
         }
@@ -2074,22 +1954,36 @@ impl Backend {
                 .register_input_watch(DIAGNOSTICS_INPUT_WATCH_ID, watchers)
                 .await;
         }
-        if watch.stack_registered || watch.primary_reftable == Some(false) {
+        if watch.ref_registered || watch.ref_paths.as_ref().is_some_and(Vec::is_empty) {
             return;
         }
         let config = self.analysis_config().unwrap_or_default();
-        if watch.primary_reftable.is_none() {
-            watch.primary_reftable = super::reftable_watch::primary_stack(&root, &config).await;
+        if watch.ref_paths.is_none() {
+            watch.ref_paths = super::git_ref_watch::ref_watch_paths(&root, &config).await;
         }
-        if watch.primary_reftable == Some(true)
-            && let Ok(watchers) =
-                anchored_input_watchers(&root, relative, [super::reftable_watch::STACK].into_iter())
-        {
-            let checkout = super::reftable_watch::checkout(root, config).await;
-            if self.register_input_watch(REFTABLE_WATCH_ID, watchers).await {
-                watch.stack_registered = true;
-                watch.checkout = checkout;
-            }
+        let Some(paths) = watch.ref_paths.as_deref() else {
+            return;
+        };
+        let watchers = git_ref_watchers(&root, relative, paths);
+        if watchers.is_empty() {
+            return;
+        }
+        let checkout = super::git_ref_watch::checkout(root, config).await;
+        // Published before the round trip: an event the client sends once it
+        // has accepted the registration then waits on this lock instead of
+        // being dropped, and is compared against the checkout set below.
+        self.set_registered_git_ref_paths(paths.to_vec());
+        if self.register_input_watch(GIT_REF_WATCH_ID, watchers).await {
+            watch.ref_registered = true;
+            watch.checkout = checkout;
+        } else {
+            self.set_registered_git_ref_paths(Vec::new());
+        }
+    }
+
+    fn set_registered_git_ref_paths(&self, paths: Vec<super::git_ref_watch::RefWatchPath>) {
+        if let Ok(mut registered) = self.registered_git_ref_paths.lock() {
+            *registered = paths;
         }
     }
 
@@ -2142,23 +2036,32 @@ impl Backend {
         }
     }
 
-    async fn reftable_input_changed(&self, events: &[FileEvent]) -> bool {
+    /// A ref-store event refreshes only when the active HEAD name or commit,
+    /// or the effective analysis base, moved: a fetch of an unrelated branch
+    /// or a `git gc` that packs refs leaves the checkout where it was.
+    async fn git_ref_input_changed(&self, events: &[FileEvent]) -> bool {
         let Some(root) = self.effective_root() else {
             return false;
         };
-        if !events.iter().any(|event| {
-            path_from_file_uri(&event.uri).is_some_and(|path| {
-                path_matches_root_file(&root, &path, super::reftable_watch::STACK)
-            })
-        }) {
+        let is_ref_event = match self.registered_git_ref_paths.lock() {
+            Ok(paths) => events.iter().any(|event| {
+                path_from_file_uri(&event.uri).is_some_and(|path| {
+                    paths
+                        .iter()
+                        .any(|watched| git_ref_path_matches(watched, &path))
+                })
+            }),
+            Err(_) => false,
+        };
+        if !is_ref_event {
             return false;
         }
         let mut watch = self.diagnostics_input_watch.lock().await;
-        if !watch.stack_registered || watch.synced_root.as_ref() != Some(&root) {
+        if !watch.ref_registered || watch.synced_root.as_ref() != Some(&root) {
             return false;
         }
         let next =
-            super::reftable_watch::checkout(root, self.analysis_config().unwrap_or_default()).await;
+            super::git_ref_watch::checkout(root, self.analysis_config().unwrap_or_default()).await;
         // An unreadable identity cannot establish that the checkout stayed put.
         let changed = next.is_none() || next != watch.checkout;
         watch.checkout = next;
@@ -2167,7 +2070,8 @@ impl Backend {
 
     fn refresh_request_is_current(&self, request: &RefreshRequest) -> bool {
         if !self
-            .refresh_scheduler
+            .refresh
+            .scheduler
             .is_current_generation(request.generation)
         {
             return false;
@@ -2524,9 +2428,7 @@ impl Backend {
         });
         let revision_moved =
             analyzed_revision.is_some_and(|analyzed| analyzed < self.workspace_revision());
-        let debounce_open = self
-            .interactive_debounce_window_open
-            .load(Ordering::Acquire);
+        let debounce_open = self.refresh.debounce_is_open();
         if revision_moved || debounce_open {
             health.state = AnalysisAttemptState::Queued;
         }
@@ -2535,8 +2437,7 @@ impl Backend {
 
     #[cfg(test)]
     pub(super) fn set_interactive_debounce_open_for_test(&self, open: bool) {
-        self.interactive_debounce_window_open
-            .store(open, Ordering::Release);
+        self.refresh.set_debounce_open_for_test(open);
     }
 
     #[cfg(test)]
@@ -2654,7 +2555,7 @@ impl Backend {
                         .end(*superseded, AnalysisProgressEnd::Superseded)
                         .await;
                 }
-                if let Some(request) = self.refresh_scheduler.pending_request(*generation) {
+                if let Some(request) = self.refresh.scheduler.pending_request(*generation) {
                     self.progress
                         .begin_detached(&request, AnalysisProgressPhase::Queued)
                 } else {
@@ -3572,7 +3473,7 @@ impl Backend {
             self.config_pull.bump_epoch();
         }
         if changed {
-            self.refresh_scheduler.invalidate_input();
+            self.refresh.scheduler.invalidate_input();
             self.progress
                 .end_queued(AnalysisProgressEnd::Superseded)
                 .await;
@@ -3608,7 +3509,6 @@ impl Backend {
         }
         self.set_workspace_root_authority(final_authority);
         self.publish_analysis_status().await;
-        self.refresh_idle.notify_waiters();
         // A deferred configuration pull (#2031) becomes runnable once a
         // single workspace root is selected, and a root change after the
         // pull lifecycle has started needs one re-pull scoped to the new
@@ -3688,7 +3588,7 @@ impl Backend {
     }
 
     fn invalidate_analysis_input(&self, reason: &str) {
-        self.refresh_scheduler.invalidate_input();
+        self.refresh.scheduler.invalidate_input();
         if let Ok(mut health) = self.analysis_health.lock() {
             health.state = AnalysisAttemptState::Stopped;
             health.reason = Some(reason.to_string());
@@ -4445,7 +4345,7 @@ impl Backend {
     /// pending, or completed). A failed lock reads as state present so the
     /// conservative route is the interactive refresh.
     fn refresh_scheduler_has_analysis_state(&self) -> bool {
-        self.refresh_scheduler.has_analysis_state()
+        self.refresh.scheduler.has_analysis_state()
     }
 
     fn change_document(
@@ -5810,76 +5710,51 @@ fn anchored_input_watchers<'a>(
         .collect())
 }
 
+/// Watchers for the ref stores in `paths`, each anchored at its own base: a
+/// linked worktree's common directory lies outside the root. The root
+/// `.git/HEAD` is skipped because the ordinary registration already watches
+/// it; its events still reach [`git_ref_path_matches`]. A base whose path
+/// cannot anchor a glob is skipped, as for the root watchers.
+fn git_ref_watchers(
+    root: &Path,
+    relative_pattern_support: bool,
+    paths: &[super::git_ref_watch::RefWatchPath],
+) -> Vec<LSPAny> {
+    paths
+        .iter()
+        .filter(|watched| {
+            !path_matches_root_file(
+                root,
+                &watched.base.join(watched.pattern),
+                GIT_HEAD_WATCH_PATH,
+            )
+        })
+        .filter_map(|watched| {
+            anchored_input_watchers(
+                &watched.base,
+                relative_pattern_support,
+                [watched.pattern].into_iter(),
+            )
+            .ok()
+        })
+        .flatten()
+        .collect()
+}
+
+fn git_ref_path_matches(watched: &super::git_ref_watch::RefWatchPath, path: &Path) -> bool {
+    match watched.pattern.strip_suffix("/**") {
+        Some(tree) => path_is_within_root(&watched.base.join(tree), path),
+        None => path_matches_root_file(&watched.base, path, watched.pattern),
+    }
+}
+
 #[cfg(test)]
 mod flat_python_watch_tests;
 #[cfg(test)]
-mod reftable_watch_tests;
+mod git_ref_watch_tests;
 
 #[cfg(test)]
 mod workspace_input_tests;
-
-struct RefreshCancellationGuard<'a> {
-    backend: &'a Backend,
-    scheduler: &'a RefreshScheduler,
-    idle: &'a Notify,
-    request: RefreshRequest,
-    armed: bool,
-}
-
-impl<'a> RefreshCancellationGuard<'a> {
-    fn new(
-        backend: &'a Backend,
-        scheduler: &'a RefreshScheduler,
-        idle: &'a Notify,
-        request: RefreshRequest,
-    ) -> Self {
-        Self {
-            backend,
-            scheduler,
-            idle,
-            request,
-            armed: true,
-        }
-    }
-
-    fn update(&mut self, request: RefreshRequest) {
-        self.request = request;
-    }
-
-    fn disarm(&mut self) {
-        self.armed = false;
-    }
-}
-
-impl Drop for RefreshCancellationGuard<'_> {
-    fn drop(&mut self) {
-        if self.armed && self.scheduler.cancel(&self.request) {
-            self.backend.mark_attempt_cancelled(&self.request);
-            // The refresh loop is being dropped mid-flight (e.g. the
-            // dispatcher cancelled the future), so its outcome-based end
-            // never runs. Terminate this generation's token plus any queued
-            // token the scheduler just cancelled. Best-effort: the send is
-            // spawned because Drop is synchronous; the tracker's registry
-            // keeps the end exactly-once.
-            if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-                let progress = Arc::clone(&self.backend.progress);
-                let generation = self.request.generation;
-                runtime.spawn(async move {
-                    progress
-                        .end(generation, AnalysisProgressEnd::Cancelled)
-                        .await;
-                    progress.end_queued(AnalysisProgressEnd::Cancelled).await;
-                });
-            }
-            // Invariant: guard drops outside a current tokio runtime (sync
-            // teardown) skip the best-effort end entirely. That is accepted
-            // rather than hidden: the tracker's registry never emits a second
-            // end, and a skipped end only leaves the client without a terminal
-            // for a generation that never produced diagnostics.
-            self.idle.notify_waiters();
-        }
-    }
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct RefreshLogSummary {
@@ -6041,7 +5916,7 @@ impl Backend {
         outcome: RefreshAttemptOutcome,
         duration: Duration,
     ) {
-        let telemetry = self.refresh_scheduler.telemetry();
+        let telemetry = self.refresh.scheduler.telemetry();
         self.client
             .log_message(
                 MessageType::INFO,
@@ -6298,6 +6173,9 @@ pub(super) fn empty_scope_disclosure(
     if let Some(deletion) = deletion_only_scope_disclosure(outcome, requested_base) {
         return Some(deletion);
     }
+    if let Some(empty_diff) = default_base_empty_diff_disclosure(outcome, requested_base) {
+        return Some(empty_diff);
+    }
     let mut sentence = kind.empty_scope_cause_sentence(
         requested_base,
         crate::analysis_outcome::EmptyScopeDiffAuthority::SavedWorktree,
@@ -6305,6 +6183,33 @@ pub(super) fn empty_scope_disclosure(
     sentence.push_str(". ");
     sentence.push_str(EMPTY_SCOPE_LSP_RETRY_ROUTE);
     Some(sentence)
+}
+
+/// #17338: no base was requested and the saved diff against the default base
+/// changed no file ripr reads (`no_scope`, zero changed files). The run
+/// recorded which base it diffed against, so the sentence names it and says
+/// what happened, instead of the conditional cause that only guesses why the
+/// diff might be empty (a clean checkout of the default branch is the common
+/// case). Falls back to the shared cause sentence when the base is unknown.
+fn default_base_empty_diff_disclosure(
+    outcome: &crate::analysis_outcome::AnalysisOutcome,
+    requested_base: Option<&str>,
+) -> Option<String> {
+    if requested_base.is_some()
+        || outcome.kind != crate::analysis_outcome::AnalysisOutcomeKind::NoScope
+        || outcome.counts.changed_file_count != 0
+    {
+        return None;
+    }
+    let base = outcome
+        .identity
+        .base_revision
+        .as_deref()
+        .map(str::trim)
+        .filter(|base| !base.is_empty())?;
+    Some(format!(
+        "no base was passed, so the default base was used (`{base}`); the saved diff against it changes no file ripr reads, so nothing was analyzed. This is not an all-clear. {EMPTY_SCOPE_LSP_RETRY_ROUTE}"
+    ))
 }
 
 /// #16992: the saved diff only deleted files, so a base retry cannot help:
@@ -7194,7 +7099,7 @@ impl LanguageServer for Backend {
         .await;
         self.invalidate_rust_index_keys_for_events(&params.changes);
         let mut changes = self.watched_file_change_kinds(&params.changes);
-        changes.diagnostics_input_changed |= self.reftable_input_changed(&params.changes).await;
+        changes.diagnostics_input_changed |= self.git_ref_input_changed(&params.changes).await;
         if changes.config_changed {
             self.reload_repository_config().await;
         }
@@ -7394,7 +7299,7 @@ impl LanguageServer for Backend {
         // holds the same guard, so the clear either precedes the refresh's
         // terminal check or follows its last publish, never interleaves it.
         let transition = self.workspace_root_transition.lock().await;
-        self.refresh_scheduler.stop();
+        self.refresh.scheduler.stop();
         self.progress.end_all(AnalysisProgressEnd::Cancelled).await;
         // Mirror the root-change path: dropping the tracked URIs without
         // publishing leaves stale diagnostics in the client (#5202).
@@ -7414,7 +7319,6 @@ impl LanguageServer for Backend {
         drop(transition);
         self.reset_health_for_input_change();
         self.publish_analysis_status().await;
-        self.refresh_idle.notify_waiters();
         let result = Ok(());
         self.trace_response("shutdown", &result).await;
         result
@@ -10450,10 +10354,8 @@ impl Backend {
             // The reason stays `analysis_snapshot_stale` and the packet stays
             // withheld; the added fields only tell a client whether to retry
             // or recover (#4427).
-            let (refresh_state, recovery) = health.repair_block_guidance(
-                self.interactive_debounce_window_open
-                    .load(Ordering::Acquire),
-            );
+            let (refresh_state, recovery) =
+                health.repair_block_guidance(self.refresh.debounce_is_open());
             let mut sentinel = repair_packet_sentinel("analysis_snapshot_stale");
             sentinel["refresh_state"] = serde_json::json!(refresh_state);
             sentinel["attempt_state"] = serde_json::json!(health.state.as_str());

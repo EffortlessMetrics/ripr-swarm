@@ -1,0 +1,26 @@
+# An inherent method defined on several instantiations of one generic type
+# is credited only through a receiver written as the owner's instantiation
+# (#17959).
+[[extend]]
+id = "RIPR-SPEC-0001"
+tests = [
+  "crates/ripr/tests/rust_generic_instantiation_receiver.rs::a_receiver_of_another_instantiation_gets_no_owner_credit",
+  "crates/ripr/tests/rust_generic_instantiation_receiver.rs::a_receiver_written_as_the_owner_instantiation_keeps_credit",
+  "crates/ripr/tests/rust_generic_instantiation_receiver.rs::owners_without_a_sibling_instantiation_are_not_gated",
+]
+code = [
+  "crates/ripr/src/analysis/classify/related_tests/instantiation_sibling.rs",
+]
+fixtures = [
+  "fixtures/rust_generic_instantiation_sibling_receiver",
+  "fixtures/rust_generic_instantiation_owner_receiver",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/rust_generic_instantiation_sibling_receiver",
+  "fixtures/rust_generic_instantiation_owner_receiver",
+  "fixtures/evidence-promotion-honesty-corpus/cases/17959-rust-generic-instantiation-sibling-receiver.json",
+  "fixtures/evidence-promotion-honesty-corpus/cases/17959-rust-generic-instantiation-owner-receiver.json",
+]
