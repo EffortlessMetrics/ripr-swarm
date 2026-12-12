@@ -1076,6 +1076,8 @@ fn routed_result_with_vscode(
         // The hosted route runs its nextest step in the sharded job (#10507); a
         // green hosted gates job stands for a green sharded job in these fixtures.
         ("GITHUB_TESTS_RESULT", heavy),
+        // The H-only policy preflight (#17438) never runs in a qualification phase.
+        ("ADMISSION_POLICY_RESULT", "skipped"),
         // This fixture isolates aggregate selection. The actual late shell and
         // its changing API inputs run in routed_dispatch_result.rs.
         (

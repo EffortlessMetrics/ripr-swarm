@@ -291,6 +291,7 @@ pub(in crate::cli) fn pilot(args: &[String]) -> Result<(), String> {
                 seam_limit: None,
                 repo_exposure_byte_bound: None,
                 inventory_evidence_limitations: &[],
+                requested_base: options.base.as_deref(),
             },
         )?;
         return Ok(());
@@ -542,6 +543,7 @@ pub(in crate::cli) fn pilot(args: &[String]) -> Result<(), String> {
         seam_limit: summary_limit.as_ref(),
         repo_exposure_byte_bound: repo_exposure_byte_bound.as_ref(),
         inventory_evidence_limitations: &inventory_evidence_limitations,
+        requested_base: options.base.as_deref(),
     };
 
     let ts_guidance = output::render::detect_ts_full_repo_guidance_pub(&input.root, &classified);
