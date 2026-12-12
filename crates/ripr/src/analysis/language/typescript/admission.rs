@@ -461,6 +461,29 @@ impl TypeScriptAdmissionContext {
         })
     }
 
+    /// Whether every import in the file that binds `name` is a named or
+    /// default ES/CommonJS import from a relative module (`'..'`, `'./x'`),
+    /// and at least one does: the name is then a workspace helper, never an
+    /// ambient runner global (#18335). A graph-only re-export spelled `name`
+    /// (`export { helper as test } from './h'`) binds nothing here, so it
+    /// never counts as that evidence.
+    pub(crate) fn name_bound_only_by_relative_import(&self, name: &str) -> bool {
+        if self.reexport_names.contains(name) {
+            return false;
+        }
+        let mut bindings = self
+            .imports
+            .iter()
+            .chain(&self.registration_imports)
+            .filter(|import| import.local == name)
+            .peekable();
+        bindings.peek().is_some()
+            && bindings.all(|import| {
+                !import.namespace
+                    && (import.source.starts_with('.') || import.source.starts_with('/'))
+            })
+    }
+
     /// Validated runner imports shared by registration disclosure (#10169).
     pub(super) fn runner_declaration_imports(&self) -> impl Iterator<Item = &TypeScriptImport> {
         self.registration_imports
