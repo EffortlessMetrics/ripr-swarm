@@ -3905,9 +3905,11 @@ fn repair_route_lookup(
                 || finding.class == crate::domain::ExposureClass::NoStaticPath)
             && let Some(reason) = crate::output::human::python_no_repair_packet_reason(finding)
         {
+            // An unplaced test input is a test-side limit, not production.
             return CheckRepairRoute::Refused(RepairRouteRefusal::PreviewPacketNotComplete {
                 language: language.to_string(),
                 reason,
+                production_side_limit: false,
             });
         }
         return CheckRepairRoute::Refused(RepairRouteRefusal::NoSeamInventory {
