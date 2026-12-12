@@ -313,3 +313,14 @@ Command:
 Updated:
 - `expected/sarif.json`
 - `expected/github.txt`
+
+## Pending — python_assertion_helper_wrong_field (26)
+
+Reason:
+RIPR-SPEC-0008: GitHub annotation segments end with a period and quote the canonical gap id (#17342)
+
+Command:
+`cargo xtask goldens bless python_assertion_helper_wrong_field --reason "..."`
+
+Updated:
+- `expected/github.txt`

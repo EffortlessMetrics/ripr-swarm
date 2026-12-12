@@ -92,3 +92,14 @@ Command:
 Updated:
 - `expected/sarif.json`
 - `expected/github.txt`
+
+## Pending — python_patched_callee_reachable_unrevealed (8)
+
+Reason:
+RIPR-SPEC-0008: GitHub annotation segments end with a period and quote the canonical gap id (#17342)
+
+Command:
+`cargo xtask goldens bless python_patched_callee_reachable_unrevealed --reason "..."`
+
+Updated:
+- `expected/github.txt`
