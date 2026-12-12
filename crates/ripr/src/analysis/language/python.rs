@@ -1781,6 +1781,7 @@ impl PythonAdapter {
                 }
             }
         }
+        test_activation::apply_imported_marks(&mut all_tests, &workspace_read.sources);
         fixtures::attach_fixture_defs(&mut all_tests, &fixture_defs_by_file);
         helper_assertions::apply_helper_assertions(&mut all_tests, &helper_modules_by_file);
         // `from . import X` where the test package's `__init__.py` binds `X`

@@ -1,0 +1,6 @@
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/unreachable_assertion_tests.rs::class_marks_follow_local_bases_without_leaking_to_siblings",
+  "crates/ripr/src/analysis/language/python/unreachable_assertion_tests.rs::inert_or_rebound_base_marks_do_not_skip_a_live_subclass",
+]

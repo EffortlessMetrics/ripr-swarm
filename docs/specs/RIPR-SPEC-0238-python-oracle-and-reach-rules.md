@@ -1705,11 +1705,21 @@ mutant calibrates the rule; ripr reports only the static shape.
     top-level test, on a top-level test class or on a method of one, or
     listed in the module `pytestmark`; and a `pytestmark` bound in the body
     of a top-level class to a recognized mark or such a name, which controls
-    that class's tests at the class site. A name the module may bind twice, a
+    that class's tests at the class site. Pytest also collects those class
+    marks through plain-name bases defined earlier in the same module.
+    Marks accumulate across multiple bases and intermediate classes, even
+    when the subclass sets its own `pytestmark`. This reading requires
+    stable class and mark bindings. A name the module may bind twice, a
     name bound to anything else, and a mark whose literal condition never
-    triggers control nothing. Not read: a mark imported from another module
-    or a conftest, a `pytest.param(..., marks=...)` row mark, a subclass of a
-    marked class, or a module-level `pytest.skip` inside `try`/`except`.
+    triggers control nothing.
+    A decorator imported directly from a single workspace module or
+    `conftest.py` can also leave collection uncertain (#17963). Require a
+    stable import in the test and a stable assignment to a pytest mark at
+    the provider. A conflicting provider, a shadowed binding or a literal
+    inactive condition adds no control. Runtime import resolution remains
+    unconfirmed. This rule does not follow marks through an imported base
+    or a chain of re-exports. Parameter rows and module skip statements
+    have separate collection checks.
     A local decorator that returns a no-op function also controls the
     decorated test (#17963). A top-level synchronous test has just one
     bare decorator, defined earlier in the same module. Both names must
