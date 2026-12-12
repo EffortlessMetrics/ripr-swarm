@@ -74,6 +74,24 @@ selects: a configured [suppressions] path that does not exist fails, and a
 present manifest (default .ripr/suppressions.toml) must parse.
 Exact-path keys (analysis.production_like_targets, analysis.test_harnesses
 target, languages.*.handwritten_files) must each name a file under the root.
+Use `ripr config show --help` to inspect the resolved root, active languages,
+and effective settings.
+"#;
+pub(super) const CONFIG_SHOW_HELP: &str = r#"Show effective configuration and where language settings come from.
+
+Usage: ripr config show [--root PATH] [--json]
+
+Options:
+  --root PATH  Workspace root. Defaults to the current directory, then walks up
+               to the enclosing workspace or package, or the git top level;
+               `--root .` pins this directory.
+  --json       Print the effective configuration as JSON.
+
+Read-only inspection of the resolved workspace root, governing ripr.toml (or
+built-in defaults), active languages and whether each is `explicit` or
+`auto-detected`, effective analysis.mode, analysis.include_unchanged_tests, oracles, severity, lsp,
+reports.max_related_tests, and suppressions.path. Exits 0 on valid
+configuration and 2 on invalid configuration or usage errors.
 "#;
 pub(super) const PILOT_HELP: &str = r#"Find the top test gap in this repo and write a packet you can act on.
 

@@ -3148,6 +3148,62 @@ fn config_validate_discovers_parent_config_from_nested_directory() -> Result<(),
 }
 
 #[test]
+fn config_show_widens_implicit_root_from_subdirectory_and_fails_on_invalid_config()
+-> Result<(), Box<dyn std::error::Error>> {
+    let bin = env!("CARGO_BIN_EXE_ripr");
+    let root = unique_temp_workspace("config-show-implicit-root");
+    let _cleanup = DeclaredHunkScratch(root.clone());
+    let nested = root.join("crates/member/src");
+    std::fs::create_dir_all(&nested)?;
+    std::fs::write(
+        root.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"crates/member\"]\nresolver = \"2\"\n",
+    )?;
+    std::fs::write(
+        root.join("crates/member/Cargo.toml"),
+        "[package]\nname = \"member\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )?;
+    std::fs::write(
+        root.join("ripr.toml"),
+        "[languages]\nenabled = [\"rust\"]\n\n[analysis]\nmode = \"fast\"\n",
+    )?;
+
+    let output = run_command(bin, Some(&nested), &["config", "show", "--json"])?;
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let doc: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+    assert_eq!(doc["schema_version"], "0.1");
+    assert_eq!(doc["kind"], "config_show");
+    assert_eq!(doc["source"]["kind"], "file");
+    assert_eq!(doc["languages"]["enabled"], serde_json::json!(["rust"]));
+    assert_eq!(doc["languages"]["provenance"], "explicit");
+    assert_eq!(doc["analysis"]["mode"], "fast");
+    let canonical_root = printed_path(&root.canonicalize()?);
+    let reported_root = doc["root"].as_str().unwrap_or_default();
+    let reported_canonical = printed_path(&Path::new(reported_root).canonicalize()?);
+    assert_eq!(
+        reported_canonical, canonical_root,
+        "implicit config show from subdirectory must widen to workspace root: {doc}"
+    );
+
+    // Invalid config must exit 2.
+    std::fs::write(root.join("ripr.toml"), "[analysis\n")?;
+    let invalid = run_command(bin, Some(&nested), &["config", "show", "--json"])?;
+    assert_eq!(
+        invalid.status.code(),
+        Some(2),
+        "invalid config must exit 2: stdout={} stderr={}",
+        String::from_utf8_lossy(&invalid.stdout),
+        String::from_utf8_lossy(&invalid.stderr)
+    );
+    Ok(())
+}
+
+#[test]
 fn selector_location_misses_explain_syntax_and_preserve_retry_scope()
 -> Result<(), Box<dyn std::error::Error>> {
     let (root, diff) = agent_brief_sample_workspace("selector-location-recovery")?;

@@ -97,6 +97,7 @@ reports no runtime outcomes; a real mutation runner confirms later.
 | [`ripr start-here`](#first-pr) | Compatibility alias for first-pr; compose the same start-here bundle. | compatibility |
 | [`ripr completions`](#completions) | Print a tab-completion script for your shell. | public |
 | [`ripr config`](#config) | Show the configuration command surface. | public |
+| [`ripr config show`](#config-show) | Show effective configuration and where language settings come from. | public |
 | [`ripr config validate`](#config) | Validate ripr.toml without running analysis. | public |
 | [`ripr context`](#context) | Print one finding's changed code and related tests for an agent or script. | public |
 | [`ripr continue`](#continue) | After the test edit, check whether it closed the gap. | public |
@@ -1849,9 +1850,36 @@ selects: a configured [suppressions] path that does not exist fails, and a
 present manifest (default .ripr/suppressions.toml) must parse.
 Exact-path keys (analysis.production_like_targets, analysis.test_harnesses
 target, languages.*.handwritten_files) must each name a file under the root.
+Use `ripr config show --help` to inspect the resolved root, active languages,
+and effective settings.
 
 Examples:
   ripr config validate --root PATH
+```
+
+### config-show
+
+`ripr help config show`
+
+```text
+Show effective configuration and where language settings come from.
+
+Usage: ripr config show [--root PATH] [--json]
+
+Options:
+  --root PATH  Workspace root. Defaults to the current directory, then walks up
+               to the enclosing workspace or package, or the git top level;
+               `--root .` pins this directory.
+  --json       Print the effective configuration as JSON.
+
+Read-only inspection of the resolved workspace root, governing ripr.toml (or
+built-in defaults), active languages and whether each is `explicit` or
+`auto-detected`, effective analysis.mode, analysis.include_unchanged_tests, oracles, severity, lsp,
+reports.max_related_tests, and suppressions.path. Exits 0 on valid
+configuration and 2 on invalid configuration or usage errors.
+
+Examples:
+  ripr config show --root PATH
 ```
 
 ### context

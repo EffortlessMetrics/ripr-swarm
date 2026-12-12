@@ -1,33 +1,336 @@
 //! Repository configuration commands.
 
+use crate::app::Mode;
 use crate::cli::help;
 use crate::cli::parse::reconcile_root;
 use crate::cli::suggest::{unknown_argument, unknown_value};
-use crate::config::{RiprConfig, load_for_root};
+use crate::config::{
+    LspDiagnosticProfile, RiprConfig, languages_enabled_is_explicit, load_for_root,
+};
 use crate::output::path::human_path;
 use crate::output::suppressions::load_suppressions_for_root_at;
 use std::path::{Path, PathBuf};
 
 pub(in crate::cli) fn config(args: &[String]) -> Result<(), String> {
-    if args.iter().any(|arg| arg == "--help" || arg == "-h") {
-        help::print_config_help();
-        return Ok(());
-    }
-
     let Some((subcommand, rest)) = args.split_first() else {
         help::print_config_help();
         return Ok(());
     };
-    if subcommand != "validate" {
-        return Err(unknown_value(
+    if subcommand == "--help" || subcommand == "-h" {
+        help::print_config_help();
+        return Ok(());
+    }
+    match subcommand.as_str() {
+        "validate" => {
+            if rest.iter().any(|arg| arg == "--help" || arg == "-h") {
+                help::print_config_help();
+                return Ok(());
+            }
+            println!("{}", validate_config(&parse_validate_root(rest)?)?);
+            Ok(())
+        }
+        "show" => {
+            if rest.iter().any(|arg| arg == "--help" || arg == "-h") {
+                help::print_config_show_help();
+                return Ok(());
+            }
+            let options = parse_show_options(rest)?;
+            println!("{}", show_config(&options)?);
+            Ok(())
+        }
+        other => Err(unknown_value(
             "config subcommand",
-            subcommand,
-            &["validate"],
+            other,
+            &["show", "validate"],
+        )),
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ConfigShowOptions {
+    root: PathBuf,
+    root_explicit: bool,
+    json: bool,
+}
+
+fn parse_show_options(args: &[String]) -> Result<ConfigShowOptions, String> {
+    let mut root: Option<PathBuf> = None;
+    let mut json = false;
+    let mut rest = args;
+    while let Some((flag, tail)) = rest.split_first() {
+        match flag.as_str() {
+            "--json" => {
+                json = true;
+                rest = tail;
+            }
+            "--root" => {
+                let Some((value, after_value)) = tail.split_first() else {
+                    return Err("missing value for --root; pass a value right after it".to_string());
+                };
+                if value == "--root" || value == "--json" {
+                    return Err("missing value for --root; pass a value right after it".to_string());
+                }
+                let reconciled = reconcile_root(
+                    root.as_deref().unwrap_or(Path::new(".")),
+                    root.is_some(),
+                    value,
+                    "config show",
+                )?;
+                root = Some(reconciled);
+                rest = after_value;
+            }
+            other => return Err(unknown_argument("config show", other)),
+        }
+    }
+    let root_explicit = root.is_some();
+    Ok(ConfigShowOptions {
+        root: root.unwrap_or_else(|| PathBuf::from(".")),
+        root_explicit,
+        json,
+    })
+}
+
+fn show_config(options: &ConfigShowOptions) -> Result<String, String> {
+    let mut root = options.root.clone();
+    let _ = super::check::resolve_implicit_command_root(&mut root, options.root_explicit)?;
+    if !root.is_dir() {
+        return Err(format!(
+            "config show root {} is not a directory; pass the directory that contains the workspace (for a Cargo.toml path, its parent directory)",
+            root.display()
         ));
     }
+    let config = load_for_root(&root)?;
+    let detected: Vec<&'static str> = crate::config::language_detection::detect_languages(&root)
+        .into_iter()
+        .map(|lang| lang.as_str())
+        .collect();
+    if options.json {
+        render_config_show_json(&root, &config, &detected)
+    } else {
+        Ok(render_config_show_human(&root, &config, &detected))
+    }
+}
 
-    println!("{}", validate_config(&parse_validate_root(rest)?)?);
-    Ok(())
+/// The value a `ripr check` in this root uses: the key when set, otherwise
+/// the check input's own default.
+fn effective_include_unchanged_tests(config: &RiprConfig) -> bool {
+    config
+        .analysis()
+        .include_unchanged_tests()
+        .unwrap_or(crate::app::CheckInput::default().include_unchanged_tests)
+}
+
+fn languages_provenance(config: &RiprConfig) -> &'static str {
+    if languages_enabled_is_explicit(config) {
+        "explicit"
+    } else {
+        "auto-detected"
+    }
+}
+
+fn render_config_show_human(root: &Path, config: &RiprConfig, detected: &[&'static str]) -> String {
+    let source = match &config.source_path {
+        Some(path) => human_path(path),
+        None => "built-in defaults (no ripr.toml found)".to_string(),
+    };
+    let enabled: Vec<&'static str> = config
+        .languages()
+        .enabled()
+        .iter()
+        .map(|lang| lang.as_str())
+        .collect();
+    let provenance = languages_provenance(config);
+    let enabled_display = if enabled.is_empty() {
+        "none".to_string()
+    } else {
+        enabled.join(", ")
+    };
+    let mode_line = match config.analysis().mode() {
+        Some(mode) => mode.as_str().to_string(),
+        None => format!("{} (default)", Mode::Draft.as_str()),
+    };
+    let oracles = config.oracles();
+    let findings = &config.severity().findings;
+    let seams = &config.severity().seams;
+    let seam_diagnostics = config.lsp().seam_diagnostics().unwrap_or(true);
+    let diagnostic_profile = config
+        .lsp()
+        .diagnostic_profile()
+        .unwrap_or(LspDiagnosticProfile::Actionable)
+        .as_str();
+    let suppressions_path = config.suppressions().display_path();
+    let suppressions_suffix = if config.suppressions().is_default() {
+        " (default)"
+    } else {
+        ""
+    };
+
+    let mut lines = vec![
+        format!("Root: {}", human_path(root)),
+        format!("Config: {source}"),
+        format!("Languages: {enabled_display} ({provenance})"),
+    ];
+    if !detected.is_empty() {
+        lines.push(format!("Detected languages: {}", detected.join(", ")));
+    }
+    lines.push("Analysis:".to_string());
+    lines.push(format!("  mode: {mode_line}"));
+    // A check run without the key includes unchanged tests (`CheckInput`'s
+    // default), so print that effective value rather than omitting the row.
+    let include_unchanged_line = match config.analysis().include_unchanged_tests() {
+        Some(include) => include.to_string(),
+        None => format!("{} (default)", effective_include_unchanged_tests(config)),
+    };
+    lines.push(format!(
+        "  include_unchanged_tests: {include_unchanged_line}"
+    ));
+    lines.push("Oracles:".to_string());
+    lines.push(format!(
+        "  snapshot_strength: {}",
+        oracles.snapshot_strength.as_str()
+    ));
+    lines.push(format!(
+        "  mock_expectation_strength: {}",
+        oracles.mock_expectation_strength.as_str()
+    ));
+    lines.push(format!(
+        "  broad_error_strength: {}",
+        oracles.broad_error_strength.as_str()
+    ));
+    lines.push("Severity:".to_string());
+    lines.push(format!(
+        "  findings: exposed={}, weakly_exposed={}, reachable_unrevealed={}, no_static_path={}, infection_unknown={}, propagation_unknown={}, static_unknown={}",
+        findings.exposed.as_str(),
+        findings.weakly_exposed.as_str(),
+        findings.reachable_unrevealed.as_str(),
+        findings.no_static_path.as_str(),
+        findings.infection_unknown.as_str(),
+        findings.propagation_unknown.as_str(),
+        findings.static_unknown.as_str(),
+    ));
+    lines.push(format!(
+        "  seams: strongly_gripped={}, weakly_gripped={}, ungripped={}, reachable_unrevealed={}, activation_unknown={}, propagation_unknown={}, observation_unknown={}, discrimination_unknown={}, opaque={}, intentional={}, suppressed={}",
+        seams.strongly_gripped.as_str(),
+        seams.weakly_gripped.as_str(),
+        seams.ungripped.as_str(),
+        seams.reachable_unrevealed.as_str(),
+        seams.activation_unknown.as_str(),
+        seams.propagation_unknown.as_str(),
+        seams.observation_unknown.as_str(),
+        seams.discrimination_unknown.as_str(),
+        seams.opaque.as_str(),
+        seams.intentional.as_str(),
+        seams.suppressed.as_str(),
+    ));
+    lines.push("LSP:".to_string());
+    lines.push(format!("  seam_diagnostics: {seam_diagnostics}"));
+    lines.push(format!("  diagnostic_profile: {diagnostic_profile}"));
+    lines.push("Reports:".to_string());
+    lines.push(format!(
+        "  max_related_tests: {}",
+        config.reports().max_related_tests()
+    ));
+    lines.push("Suppressions:".to_string());
+    lines.push(format!("  path: {suppressions_path}{suppressions_suffix}"));
+    for warning in &config.deprecation_warnings {
+        lines.push(format!("Warning: {warning}"));
+    }
+    crate::terminal_text::terminal_safe(lines.join("\n"))
+}
+
+fn render_config_show_json(
+    root: &Path,
+    config: &RiprConfig,
+    detected: &[&'static str],
+) -> Result<String, String> {
+    let enabled: Vec<&'static str> = config
+        .languages()
+        .enabled()
+        .iter()
+        .map(|lang| lang.as_str())
+        .collect();
+    let (source_kind, source_path) = match &config.source_path {
+        Some(path) => ("file", Some(human_path(path))),
+        None => ("built_in_defaults", None),
+    };
+    let effective_mode = config
+        .analysis()
+        .mode()
+        .map_or(Mode::Draft.as_str(), Mode::as_str);
+    let oracles = config.oracles();
+    let findings = &config.severity().findings;
+    let seams = &config.severity().seams;
+    let seam_diagnostics = config.lsp().seam_diagnostics().unwrap_or(true);
+    let diagnostic_profile = config
+        .lsp()
+        .diagnostic_profile()
+        .unwrap_or(LspDiagnosticProfile::Actionable)
+        .as_str();
+
+    let document = serde_json::json!({
+        "schema_version": "0.1",
+        "kind": "config_show",
+        "root": human_path(root),
+        "source": {
+            "kind": source_kind,
+            "path": source_path,
+        },
+        "languages": {
+            "enabled": enabled,
+            "provenance": languages_provenance(config),
+            "detected": detected,
+        },
+        "analysis": {
+            "mode": effective_mode,
+            "mode_explicit": config.analysis().mode().is_some(),
+            "include_unchanged_tests": effective_include_unchanged_tests(config),
+            "include_unchanged_tests_explicit": config.analysis().include_unchanged_tests().is_some(),
+        },
+        "oracles": {
+            "snapshot_strength": oracles.snapshot_strength.as_str(),
+            "mock_expectation_strength": oracles.mock_expectation_strength.as_str(),
+            "broad_error_strength": oracles.broad_error_strength.as_str(),
+        },
+        "severity": {
+            "findings": {
+                "exposed": findings.exposed.as_str(),
+                "weakly_exposed": findings.weakly_exposed.as_str(),
+                "reachable_unrevealed": findings.reachable_unrevealed.as_str(),
+                "no_static_path": findings.no_static_path.as_str(),
+                "infection_unknown": findings.infection_unknown.as_str(),
+                "propagation_unknown": findings.propagation_unknown.as_str(),
+                "static_unknown": findings.static_unknown.as_str(),
+            },
+            "seams": {
+                "strongly_gripped": seams.strongly_gripped.as_str(),
+                "weakly_gripped": seams.weakly_gripped.as_str(),
+                "ungripped": seams.ungripped.as_str(),
+                "reachable_unrevealed": seams.reachable_unrevealed.as_str(),
+                "activation_unknown": seams.activation_unknown.as_str(),
+                "propagation_unknown": seams.propagation_unknown.as_str(),
+                "observation_unknown": seams.observation_unknown.as_str(),
+                "discrimination_unknown": seams.discrimination_unknown.as_str(),
+                "opaque": seams.opaque.as_str(),
+                "intentional": seams.intentional.as_str(),
+                "suppressed": seams.suppressed.as_str(),
+            },
+        },
+        "lsp": {
+            "seam_diagnostics": seam_diagnostics,
+            "diagnostic_profile": diagnostic_profile,
+        },
+        "reports": {
+            "max_related_tests": config.reports().max_related_tests(),
+        },
+        "suppressions": {
+            "path": config.suppressions().display_path(),
+            "is_default": config.suppressions().is_default(),
+        },
+        "deprecation_warnings": &config.deprecation_warnings,
+    });
+    serde_json::to_string_pretty(&document)
+        .map(crate::terminal_text::json_terminal_safe)
+        .map_err(|err| format!("failed to render config show JSON: {err}"))
 }
 
 fn parse_validate_root(args: &[String]) -> Result<PathBuf, String> {

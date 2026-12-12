@@ -11,6 +11,12 @@ fn temp_dir(label: &str) -> PathBuf {
     std::env::temp_dir().join(format!("ripr-config-{label}-{suffix}"))
 }
 
+fn temp_workspace(label: &str) -> Result<PathBuf, String> {
+    let root = temp_dir(label);
+    fs::create_dir_all(&root).map_err(|err| format!("create temp workspace: {err}"))?;
+    Ok(root)
+}
+
 #[test]
 fn validate_root_repeats_beyond_two_identical_values_are_absorbed() {
     // #13326 review: scripted invocations may repeat --root any number
@@ -312,7 +318,7 @@ fn validate_returns_the_loader_error_for_invalid_toml() -> Result<(), String> {
 fn unknown_config_subcommand_lists_validate_without_a_near_miss() {
     assert_eq!(
         config(&args(&["unknown"])),
-        Err("unknown config subcommand \"unknown\". Accepted: validate.".to_string())
+        Err("unknown config subcommand \"unknown\". Accepted: show, validate.".to_string())
     );
 }
 
@@ -321,7 +327,7 @@ fn unknown_config_subcommand_suggests_validate_for_validat() {
     assert_eq!(
         config(&args(&["validat"])),
         Err(
-            "unknown config subcommand \"validat\". Did you mean `validate`? Accepted: validate."
+            "unknown config subcommand \"validat\". Did you mean `validate`? Accepted: show, validate."
                 .to_string()
         )
     );
@@ -351,5 +357,240 @@ fn validate_parser_rejects_unknown_arguments_and_missing_root() -> Result<(), St
             return Err(format!("expected {expected:?}, got {actual:?}"));
         }
     }
+    Ok(())
+}
+
+#[test]
+fn show_without_ripr_toml_reports_built_in_defaults_and_auto_detected_languages()
+-> Result<(), String> {
+    let root = temp_workspace("show-defaults")?;
+    fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )
+    .map_err(|err| format!("write Cargo.toml: {err}"))?;
+    // Without the Python language the loader refuses a Python project it cannot
+    // analyze, so the marker is written only where the detection is asserted.
+    #[cfg(feature = "lang-python")]
+    fs::write(
+        root.join("pyproject.toml"),
+        "[project]\nname = \"demo\"\nversion = \"0.1.0\"\n",
+    )
+    .map_err(|err| format!("write pyproject.toml: {err}"))?;
+
+    let human = show_config(&ConfigShowOptions {
+        root: root.clone(),
+        root_explicit: true,
+        json: false,
+    })?;
+    assert!(
+        human.contains("Config: built-in defaults (no ripr.toml found)"),
+        "expected built-in defaults in human output: {human}"
+    );
+    assert!(
+        human.contains("(auto-detected)"),
+        "expected auto-detected provenance in human output: {human}"
+    );
+    assert!(
+        human.contains("mode: draft (default)"),
+        "expected default draft mode in human output: {human}"
+    );
+    assert!(
+        human.contains("include_unchanged_tests: true (default)"),
+        "expected the check default for unchanged tests in human output: {human}"
+    );
+    assert!(
+        human.contains("path: .ripr/suppressions.toml (default)"),
+        "expected default suppressions path in human output: {human}"
+    );
+
+    let json_text = show_config(&ConfigShowOptions {
+        root: root.clone(),
+        root_explicit: true,
+        json: true,
+    })?;
+    let doc: serde_json::Value =
+        serde_json::from_str(&json_text).map_err(|err| format!("parse show JSON: {err}"))?;
+    assert_eq!(doc["schema_version"], "0.1");
+    assert_eq!(doc["kind"], "config_show");
+    assert_eq!(doc["source"]["kind"], "built_in_defaults");
+    assert!(doc["source"]["path"].is_null());
+    assert_eq!(doc["languages"]["provenance"], "auto-detected");
+    let detected = doc["languages"]["detected"]
+        .as_array()
+        .ok_or_else(|| "languages.detected must be an array".to_string())?;
+    assert!(
+        detected.iter().any(|v| v == "rust"),
+        "expected rust in detected: {detected:?}"
+    );
+    #[cfg(feature = "lang-python")]
+    assert!(
+        detected.iter().any(|v| v == "python"),
+        "expected python in detected: {detected:?}"
+    );
+    assert_eq!(doc["analysis"]["mode"], "draft");
+    assert_eq!(doc["analysis"]["mode_explicit"], false);
+    assert_eq!(doc["analysis"]["include_unchanged_tests"], true);
+    assert_eq!(doc["analysis"]["include_unchanged_tests_explicit"], false);
+    assert_eq!(doc["oracles"]["snapshot_strength"], "medium");
+    assert_eq!(doc["oracles"]["mock_expectation_strength"], "medium");
+    assert_eq!(doc["oracles"]["broad_error_strength"], "weak");
+    assert_eq!(doc["severity"]["findings"]["exposed"], "info");
+    assert_eq!(doc["severity"]["seams"]["ungripped"], "warning");
+    assert_eq!(doc["lsp"]["seam_diagnostics"], true);
+    assert_eq!(doc["lsp"]["diagnostic_profile"], "actionable");
+    assert_eq!(
+        doc["reports"]["max_related_tests"],
+        crate::config::DEFAULT_CONTEXT_RELATED_TESTS
+    );
+    assert_eq!(doc["suppressions"]["path"], ".ripr/suppressions.toml");
+    assert_eq!(doc["suppressions"]["is_default"], true);
+    Ok(())
+}
+
+#[test]
+fn show_with_explicit_ripr_toml_reports_file_path_and_pinned_settings() -> Result<(), String> {
+    let root = temp_workspace("show-explicit")?;
+    fs::write(
+        root.join("ripr.toml"),
+        r#"[languages]
+enabled = ["rust"]
+
+[analysis]
+mode = "deep"
+
+[oracles]
+snapshot_strength = "strong"
+mock_expectation_strength = "weak"
+broad_error_strength = "smoke"
+
+[severity.findings]
+exposed = "note"
+
+[severity.seams]
+ungripped = "info"
+
+[lsp]
+seam_diagnostics = false
+diagnostic_profile = "full"
+
+[reports]
+max_related_tests = 7
+
+[suppressions]
+path = "custom/suppressions.toml"
+"#,
+    )
+    .map_err(|err| format!("write ripr.toml: {err}"))?;
+
+    let human = show_config(&ConfigShowOptions {
+        root: root.clone(),
+        root_explicit: true,
+        json: false,
+    })?;
+    assert!(
+        human.contains("ripr.toml") && !human.contains("built-in defaults"),
+        "expected explicit ripr.toml path in human output: {human}"
+    );
+    assert!(
+        human.contains("Languages: rust (explicit)"),
+        "expected explicit language provenance: {human}"
+    );
+    assert!(
+        human.contains("mode: deep") && !human.contains("mode: deep (default)"),
+        "expected explicit mode: {human}"
+    );
+    assert!(
+        human.contains("max_related_tests: 7"),
+        "expected custom max_related_tests: {human}"
+    );
+    assert!(
+        human
+            .lines()
+            .any(|line| line == "  path: custom/suppressions.toml"),
+        "expected custom suppressions path: {human}"
+    );
+
+    let json_text = show_config(&ConfigShowOptions {
+        root: root.clone(),
+        root_explicit: true,
+        json: true,
+    })?;
+    let doc: serde_json::Value =
+        serde_json::from_str(&json_text).map_err(|err| format!("parse show JSON: {err}"))?;
+    assert_eq!(doc["source"]["kind"], "file");
+    assert!(
+        doc["source"]["path"]
+            .as_str()
+            .is_some_and(|p| p.ends_with("ripr.toml")),
+        "expected source.path ending in ripr.toml: {doc}"
+    );
+    assert_eq!(doc["languages"]["enabled"], serde_json::json!(["rust"]));
+    assert_eq!(doc["languages"]["provenance"], "explicit");
+    assert_eq!(doc["analysis"]["mode"], "deep");
+    assert_eq!(doc["analysis"]["mode_explicit"], true);
+    assert_eq!(doc["oracles"]["snapshot_strength"], "strong");
+    assert_eq!(doc["oracles"]["mock_expectation_strength"], "weak");
+    assert_eq!(doc["oracles"]["broad_error_strength"], "smoke");
+    assert_eq!(doc["severity"]["findings"]["exposed"], "note");
+    assert_eq!(doc["severity"]["seams"]["ungripped"], "info");
+    assert_eq!(doc["lsp"]["seam_diagnostics"], false);
+    assert_eq!(doc["lsp"]["diagnostic_profile"], "full");
+    assert_eq!(doc["reports"]["max_related_tests"], 7);
+    assert_eq!(doc["suppressions"]["path"], "custom/suppressions.toml");
+    assert_eq!(doc["suppressions"]["is_default"], false);
+    Ok(())
+}
+
+#[test]
+fn show_parser_rejects_unknown_arguments_and_missing_root() -> Result<(), String> {
+    let cases = [
+        (
+            args(&["show", "--root"]),
+            "missing value for --root; pass a value right after it".to_string(),
+        ),
+        (
+            args(&["show", "--root", "--json"]),
+            "missing value for --root; pass a value right after it".to_string(),
+        ),
+        (
+            args(&["show", "--wat"]),
+            "unknown config show argument \"--wat\". Run `ripr config show --help`.".to_string(),
+        ),
+        (
+            args(&["show", "--root", "/tmp/workspace", "extra"]),
+            "unknown config show argument \"extra\". Run `ripr config show --help`.".to_string(),
+        ),
+    ];
+    for (input, expected) in cases {
+        let actual = config(&input);
+        if actual != Err(expected.clone()) {
+            return Err(format!("expected {expected:?}, got {actual:?}"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn show_rejects_malformed_ripr_toml() -> Result<(), String> {
+    let root = temp_workspace("show-invalid")?;
+    fs::write(root.join("ripr.toml"), "[analysis\n")
+        .map_err(|err| format!("write invalid ripr.toml: {err}"))?;
+    let err = match show_config(&ConfigShowOptions {
+        root,
+        root_explicit: true,
+        json: true,
+    }) {
+        Ok(output) => {
+            return Err(format!(
+                "malformed ripr.toml must fail config show, got: {output}"
+            ));
+        }
+        Err(err) => err,
+    };
+    assert!(
+        err.contains("ripr.toml"),
+        "expected path-qualified config error, got: {err}"
+    );
     Ok(())
 }

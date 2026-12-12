@@ -1,0 +1,8 @@
+# `ripr config show` prints the configuration a check run in the root uses (#17174).
+[[extend]]
+id = "RIPR-SPEC-0007"
+tests = [
+  "crates/ripr/src/cli/commands/config_tests.rs::show_without_ripr_toml_reports_built_in_defaults_and_auto_detected_languages",
+  "crates/ripr/src/cli/commands/config_tests.rs::show_with_explicit_ripr_toml_reports_file_path_and_pinned_settings",
+  "crates/ripr/tests/cli_smoke.rs::config_show_widens_implicit_root_from_subdirectory_and_fails_on_invalid_config",
+]
