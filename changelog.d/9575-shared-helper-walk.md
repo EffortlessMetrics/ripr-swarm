@@ -1,0 +1,2 @@
+<!-- section: Changed -->
+- Rust: `ripr pilot` spends less time deciding whether a test reaches a method through helper functions. What a helper declares and whether its body calls the method are now read once and shared by every test that calls the helper, and a test's own call to a helper is read only when that helper can reach the method. On the ripr repository itself the cold `ripr pilot --mode ready` run went from 272 s, just past the default 270 s budget, to 140 s with identical output (#9575).

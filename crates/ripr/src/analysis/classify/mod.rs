@@ -35,6 +35,8 @@ pub(in crate::analysis) use flow::inline_tail_if_has_arm;
 mod framework_oracle;
 mod gap_admission;
 mod gated_doctest;
+mod generic_dispatch;
+pub(in crate::analysis) use generic_dispatch::GenericDispatchReach;
 mod helper_transfer;
 mod hop_polling;
 mod implicit_effect;
@@ -95,14 +97,18 @@ pub(in crate::analysis) use activation::{
     LocalBoundary, TestValueFacts, UnselectedArm, activation_and_boundary_input,
     assigned_field_gap_is_placed, assigned_field_is_unread, assigned_field_of,
     assigned_field_read_confirms, assigned_field_seed_is_visible, assigned_field_weak_read_start,
-    call_parameter_names, chain_row_transfer_stop, changed_comparison_conjunct,
-    comparison_operands, computed_input_parameters,
-    function_parameters as whole_signature_parameters, guarded_boundary_row_reaches,
-    literal_operand_value, local_boundary, macro_names_rebound, owner_plain_written_value,
-    owner_receiver_borrow, owner_writes_field_only_at_probe, predicate_line_bool_guards,
-    pushed_collection_compared_whole, pushed_literal_path, repo_seam_arm_direct_selections,
-    repo_seam_arm_selected, repo_seam_enclosing_arms_selected, repo_seam_owner_named_by_a_test,
-    repo_seam_unselected_arm, signature_parameters, test_binds_owner_type,
+    call_parameter_names, case_table_budget_exhausted, case_table_budget_reason,
+    chain_row_transfer_stop, changed_comparison_conjunct, comparison_operands,
+    computed_input_parameters, function_parameters as whole_signature_parameters,
+    guarded_boundary_row_reaches, literal_operand_value, local_boundary, macro_names_rebound,
+    owner_plain_written_value, owner_receiver_borrow, owner_writes_field_only_at_probe,
+    predicate_line_bool_guards, pushed_collection_compared_whole, pushed_literal_path,
+    repo_seam_arm_direct_selections, repo_seam_arm_selected, repo_seam_enclosing_arms_selected,
+    repo_seam_owner_named_by_a_test, repo_seam_unselected_arm, signature_parameters,
+    test_binds_owner_type,
+};
+pub(in crate::analysis) use activation::{
+    mounts_path_module, owner_named_outside_related_tests, tests_may_reach_owner_unread,
 };
 pub(in crate::analysis) use arm_selection::{
     ArmSelector, error_path_arm_probe, match_arm_selection_witness_linkage,
@@ -157,8 +163,9 @@ pub(in crate::analysis) use field_reach::{
     FieldTable, mentions_in, owner_name_mentions, test_can_name_field,
 };
 pub(in crate::analysis) use flow::{
-    local_flow_sinks, predicate_branch_side_effect_only_in_body, predicate_line_arms_all_agree,
-    propagation_evidence_with_witness, returns_bare_name_tail, same_line_arm_result_in,
+    local_flow_sinks, owner_returned_error_variant, predicate_branch_side_effect_only_in_body,
+    predicate_line_arms_all_agree, propagation_evidence_with_witness, returns_bare_name_tail,
+    same_line_arm_result_in,
 };
 pub(in crate::analysis) use framework_oracle::{
     insta_field_snapshot_limitation, withhold_framework_oracle_gap,
@@ -178,7 +185,7 @@ pub(in crate::analysis) use gated_doctest::withhold_gated_doctest_gap;
 pub(in crate::analysis) use helper_transfer::{FieldProjectionReceipt, field_projection_receipt};
 pub(in crate::analysis) use helper_transfer::{
     HELPER_RESULT_NOT_FORWARDED, HelperChain, ReturnedLedger,
-    ambiguous_helper_entry_called_by_tests, callee_is_unique, chain_entry_pin_admits,
+    ambiguous_helper_entry_called_by_tests_of, callee_is_unique, chain_entry_pin_admits,
     chain_forwards_return_to_observed_hops, chain_forwards_to_observed_hops,
     chain_passes_effect_target_to_observed_hops, helper_only_reach,
     hop_reach_keeps_weak_oracle_gap, resolve_chain, returned_ledger,
@@ -249,8 +256,9 @@ pub(in crate::analysis) use propagation_witness::{
 #[cfg(test)]
 pub(in crate::analysis) use reach::take_external_docs_parse_count;
 pub(in crate::analysis) use reach::{
-    UnseenReachNames, includes_external_docs_with, invokes_opaque_macro, is_proximity_only,
-    is_trait_impl_method, names_identifier_outside_fn_definition, out_of_root_member_identity,
+    UnseenReachNames, chain_language_dispatch_caller, includes_external_docs_with,
+    invokes_opaque_macro, is_proximity_only, is_trait_impl_method,
+    names_identifier_outside_fn_definition, out_of_root_member_identity,
     owner_may_be_reached_unseen, owner_runs_through_language_dispatch,
     owner_tested_through_production_caller, owner_unreferenced_in_workspace, reach_evidence,
     reach_evidence_with_diff, relation_establishes_reach,
@@ -305,9 +313,9 @@ pub(in crate::analysis) use unpolled_future::withhold_unpolled_future_gap;
 // RIPR-SPEC-0106: re-export the variant parsers so test_grip_evidence.rs can
 // apply variant-binding without reaching into the private `text` submodule.
 pub(in crate::analysis) use text::{
-    changed_error_variant, enum_variant_values, error_constructor_call_paths,
-    error_constructor_payloads, error_result_payload_literal_sets, exact_error_variant,
-    rust_string_literals,
+    changed_error_variant, enclosing_err_construction, enum_variant_values,
+    error_constructor_call_paths, error_constructor_payloads, error_result_payload_literal_sets,
+    exact_error_variant, one_line_call_text, rust_string_literals,
 };
 // RIPR-SPEC-0114: bounded transitive-reach walk for Rust no_static_path findings.
 // RIPR-SPEC-0115: the walk now returns a witness so the limitation can name the
