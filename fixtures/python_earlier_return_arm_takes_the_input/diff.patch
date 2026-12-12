@@ -1,0 +1,9 @@
+--- a/grading.py
++++ b/grading.py
+@@ -2,5 +2,5 @@ def grade(score):
+     if score >= 90:
+         return "A"
+     if score >= 70:
+-        return "C"
++        return "D"
+     return "F"

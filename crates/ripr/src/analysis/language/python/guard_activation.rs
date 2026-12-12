@@ -144,7 +144,18 @@ fn guarded_arm_gap(
         conditions,
         else_chains,
     } = walk_guards(owner, owner_source, changed_line).unwrap_or_default();
-    let early_exits = early_exit_conditions(owner, owner_source, changed_line);
+    // An early exit that precedes an enclosing guard's header at the header's
+    // own level runs before that guard is evaluated, so it keeps a row off
+    // the changed line the same way one at the line's own level does
+    // (#17848): `if score >= 90: return "A"` before `if score >= 70:`.
+    let mut early_exits: Vec<(usize, String)> = conditions
+        .iter()
+        .chain(&else_chains)
+        .flat_map(|(header_index, _)| early_exit_conditions(owner, owner_source, header_index + 1))
+        .chain(early_exit_conditions(owner, owner_source, changed_line))
+        .collect();
+    early_exits.sort();
+    early_exits.dedup();
     if conditions.is_empty() && early_exits.is_empty() && else_chains.is_empty() {
         return None;
     }
@@ -193,8 +204,8 @@ fn guarded_arm_gap(
     // provably excluded when ANY guard is provably false. A row with an
     // unevaluable guard is never excluded, so one unreadable input keeps
     // the verdict.
-    let every_row_excluded = rows.iter().all(|row| {
-        readable_guards.iter().any(|(condition_line, condition)| {
+    let holds = |list: &[(usize, String)], row: &CallRow, wanted: bool| {
+        list.iter().any(|(condition_line, condition)| {
             super::guard_atoms::guard_condition_holds(
                 owner,
                 condition,
@@ -202,32 +213,20 @@ fn guarded_arm_gap(
                 row,
                 &constants,
                 owner_source,
-            ) == Some(false)
-        }) || readable_exits.iter().any(|(condition_line, condition)| {
-            // A row that satisfies an earlier `if X: return ...` leaves the
-            // owner before the changed line, so the line never runs for it.
-            super::guard_atoms::guard_condition_holds(
-                owner,
-                condition,
-                *condition_line,
-                row,
-                &constants,
-                owner_source,
-            ) == Some(true)
-        }) || readable_chains.iter().any(|(condition_line, condition)| {
-            // A row that satisfies any condition of the `if`/`elif` chain
-            // owning an `else` arm takes an earlier arm, so the `else` arm
-            // holding the changed line never runs for it (#9184).
-            super::guard_atoms::guard_condition_holds(
-                owner,
-                condition,
-                *condition_line,
-                row,
-                &constants,
-                owner_source,
-            ) == Some(true)
+            ) == Some(wanted)
         })
-    });
+    };
+    let fails_a_guard = |row: &CallRow| holds(&readable_guards, row, false);
+    // A row that satisfies an earlier `if X: return ...` leaves the owner
+    // before the changed line, so the line never runs for it.
+    let exits_early = |row: &CallRow| holds(&readable_exits, row, true);
+    // A row that satisfies any condition of the `if`/`elif` chain owning an
+    // `else` arm takes an earlier arm, so the `else` arm holding the changed
+    // line never runs for it (#9184).
+    let takes_chain_arm = |row: &CallRow| holds(&readable_chains, row, true);
+    let every_row_excluded = rows
+        .iter()
+        .all(|row| fails_a_guard(row) || exits_early(row) || takes_chain_arm(row));
     if !every_row_excluded {
         return None;
     }
@@ -250,7 +249,47 @@ fn guarded_arm_gap(
     crate::analysis::classify::sort_value_facts(&mut observed_values);
 
     let mut parts = Vec::new();
-    if !early_exits.is_empty() {
+    let exiting_rows = rows.iter().filter(|row| exits_early(row)).count();
+    // Some rows leave through an early exit and the rest fail an enclosing
+    // guard: neither the "each input exits" nor the "no input satisfies"
+    // sentence is true of every row, so one sentence names both ways out.
+    let split_between_exit_and_guard = exiting_rows > 0
+        && exiting_rows < rows.len()
+        && else_chains.is_empty()
+        && rows
+            .iter()
+            .all(|row| exits_early(row) || fails_a_guard(row));
+    if split_between_exit_and_guard {
+        let quoted = |list: &[(usize, String)]| {
+            list.iter()
+                .map(|(_, condition)| format!("`{condition}`"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let mut observed: Vec<String> = early_exits
+            .iter()
+            .chain(&conditions)
+            .flat_map(|(_, condition)| {
+                condition_observed_values(condition, &rows)
+                    .into_iter()
+                    .map(|value| format!("{} = {value}", condition_lhs(condition)))
+            })
+            .collect();
+        observed.sort();
+        observed.dedup();
+        parts.push(format!(
+            "each strong related test input either satisfies a preceding early-exit condition ({}) and exits the owner before the changed line, or leaves an enclosing guard ({}) untaken{}",
+            quoted(&early_exits),
+            quoted(&conditions),
+            if observed.is_empty() {
+                String::new()
+            } else {
+                format!("; observed {}", observed.join(", "))
+            }
+        ));
+    }
+    // An early exit no row takes says nothing about why the line is unreached.
+    if !early_exits.is_empty() && exiting_rows > 0 && !split_between_exit_and_guard {
         let names = early_exits
             .iter()
             .map(|(_, condition)| format!("`{condition}`"))
@@ -300,7 +339,7 @@ fn guarded_arm_gap(
             }
         ));
     }
-    for (_, condition) in &conditions {
+    for (_, condition) in conditions.iter().filter(|_| !split_between_exit_and_guard) {
         let observed = condition_observed_values(condition, &rows);
         parts.push(format!(
             "no strong related test input satisfies `{condition}`{}",

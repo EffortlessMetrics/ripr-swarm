@@ -1,0 +1,15 @@
+# An early exit beside an enclosing guard keeps its rows off the guarded line (#17848), RIPR-SPEC-0260.
+[[extend]]
+id = "RIPR-SPEC-0260"
+tests = [
+  "crates/ripr/src/analysis/language/python/classify/tests.rs::early_exit_before_an_enclosing_guard_keeps_its_rows_off_the_guarded_line",
+  "crates/ripr/src/analysis/language/python/classify/tests.rs::early_exit_before_an_enclosing_guard_is_named_only_when_a_row_takes_it",
+  "crates/ripr/src/analysis/language/python/classify/tests.rs::early_exit_before_an_enclosing_guard_keeps_credit_when_a_row_enters",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/guard_activation.rs",
+]
+fixtures = [
+  "fixtures/python_earlier_return_arm_takes_the_input",
+  "fixtures/python_earlier_return_arm_input_enters_control",
+]
