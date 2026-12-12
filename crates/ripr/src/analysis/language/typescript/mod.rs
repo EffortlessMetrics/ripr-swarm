@@ -177,6 +177,14 @@ mod owners;
 mod package;
 #[cfg(test)]
 mod predicate_activation_tests;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "policy:6435-projection-slice: command and LSP consumers follow in #6367"
+    )
+)]
+mod project_facts;
 mod prototype_methods;
 #[cfg(test)]
 mod prototype_methods_tests;

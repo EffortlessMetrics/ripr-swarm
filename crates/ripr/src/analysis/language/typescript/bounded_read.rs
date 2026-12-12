@@ -287,7 +287,7 @@ fn read_source_capped(
 /// concurrent path swap cannot stall the bounded read between the metadata
 /// check above and the open; the opened handle is then validated as a regular
 /// file before any bytes are read.
-fn open_source_read_no_follow(path: &Path) -> Result<std::fs::File, CappedReadError> {
+pub(super) fn open_source_read_no_follow(path: &Path) -> Result<std::fs::File, CappedReadError> {
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
     #[cfg(all(
