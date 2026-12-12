@@ -137,7 +137,7 @@ map is:
 | `ripr agent review-summary` | `schema_version` | `0.1` |
 | `ripr receipt write/check` | `schema_version` | `0.1` |
 | `ripr reports gap-ledger` (`kind: "gap_decision_ledger"`) | `schema_version` | `0.1` |
-| `ripr pr-ledger record` (`kind: "pr_evidence_ledger"`) | `schema_version` | `0.1` |
+| `ripr pr-ledger record` (`kind: "pr_evidence_ledger"`; published as `schemas/ripr/pr-evidence-ledger.schema.json`) | `schema_version` | `0.1` |
 | `ripr feedback record/export` | `schema_version` | `0.1` |
 | badge JSON (`badge-json`, `badge-plus-json`, `repo-badge-json`, `repo-badge-plus-json`; published as `schemas/ripr/badge.schema.json`) | `schema_version` | `0.8` |
 | `ripr cache status --json` (published as `schemas/ripr/cache-status.schema.json`) | `schema_version` | `0.3` |
@@ -201,6 +201,7 @@ records that distinction.
 | `schemas/ripr/executed-control.schema.json` | `1` | `crates/ripr-contract/src/domain/executed_control.rs` and `crates/ripr/src/output/executed_control.rs`; executed-control obligation/result/packet vocabulary (#4641) |
 | `schemas/ripr/muse-plugin-eval.schema.json` | `muse-plugin-eval-v1` | `xtask/src/reports/dx_scoreboard/muse_plugin.rs`; canonical Muse evaluation record with optional structured observations; [contract](verification/muse-plugin-eval.md) |
 | `schemas/ripr/gate-decision.schema.json` | `0.1` | `crates/ripr/src/output/gate.rs`; gate decision envelope |
+| `schemas/ripr/pr-evidence-ledger.schema.json` | `0.1` | `crates/ripr/src/output/pr_evidence_ledger.rs` (`SCHEMA_VERSION`); PR evidence ledger record (`ripr pr-ledger record` `--out`, and each `--out-jsonl` line) |
 | `schemas/ripr/pr-evidence.schema.json` | `0.1` | `crates/ripr/src/app/pr_evidence.rs` (installed `ripr pr-evidence`) and `xtask/src/reports/pr_evidence.rs` (xtask compatibility); PR evidence envelope |
 | `schemas/ripr/repair-assurance.schema.json` | `1` | `crates/ripr/src/domain/verification_result.rs`; reserved assurance vocabulary and execution result |
 | `schemas/ripr/repair-attempt.schema.json` | `0.1` | `crates/ripr/src/app/repair_attempt/mod.rs`; repair attempt manifest |
@@ -14822,6 +14823,14 @@ It uploads `pr-evidence-ledger.{json,md}` with the normal report packet and
 appends a PR movement card to the job summary. The report itself must not fail
 CI, rewrite baselines, post comments, edit source, generate tests, rerun
 analysis, call an LLM, or run mutation testing.
+
+The record is published as
+[`schemas/ripr/pr-evidence-ledger.schema.json`](../schemas/ripr/pr-evidence-ledger.schema.json)
+(#17458). The schema closes every object. It also ties the `gate`,
+`waivers`, `coverage_grip_frontier`, `history` and `repair_receipts` members to
+whether their input was supplied. An unmeasured `movement` keeps its baseline
+counts at zero. `crates/ripr/tests/pr_evidence_ledger_json_schema.rs`
+validates real `--out` and `--out-jsonl` records against it.
 
 JSON shape:
 

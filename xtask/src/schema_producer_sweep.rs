@@ -437,6 +437,25 @@ pub(crate) const VERIFICATION_CORPUS_BINDINGS: &[Binding] = &[
         ],
     },
     Binding {
+        schema_path: "schemas/ripr/pr-evidence-ledger.schema.json",
+        pointer: None,
+        corpus: Corpus::Authority(
+            "narrower authority: recorded_pr_evidence_ledgers_conform_to_the_published_schema in crates/ripr/tests/pr_evidence_ledger_json_schema.rs validates the --out and --out-jsonl records of seven real ripr pr-ledger record runs and checks they reach each status, count source, coverage state and route source, and published_ledger_schema_rejects_documents_it_forbids is the negative experiment; records depend on the supplied inputs, so the committed captures are edge fixtures beside the renderer golden",
+        ),
+        edge_fixtures: &[
+            "tests/fixtures/verification/ripr/pr-evidence-ledger.valid.json",
+            "tests/fixtures/verification/ripr/pr-evidence-ledger-gap-ledger.valid.json",
+            "tests/fixtures/verification/ripr/pr-evidence-ledger-incomplete.valid.json",
+            // The renderer golden `pr_evidence_ledger_matches_fixture_contract`
+            // compares byte for byte.
+            "fixtures/boundary_gap/expected/pr-evidence-ledger/mixed/pr-evidence-ledger.json",
+        ],
+        excluded: &[(
+            "fixtures/boundary_gap/expected/test-oracle-assistant-loop/canonical/pr-evidence-ledger.json",
+            "hand-written test-oracle assistant-loop stimulus: `generated_at: fixture`, a null PR number, a gate pass/fail authority the producer never writes, a history row with null fields and repair receipts without `canonical_gap_id`; not ripr output",
+        )],
+    },
+    Binding {
         schema_path: "schemas/ripr/pr-evidence.schema.json",
         pointer: None,
         corpus: Corpus::RuntimeOnly(
