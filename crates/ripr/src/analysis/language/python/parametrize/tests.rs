@@ -94,14 +94,41 @@ fn uncertain_shapes_record_nothing() {
         "@pytest.mark.parametrize(\"a\", [1], **options)",
         "@pytest.mark.parametrize(\"a\", [1])\n@pytest.mark.parametrize(\"a\", [2])",
         "@pytest.mark.slow",
-        // A skipped or xfail case may never run as a passing case.
-        "@pytest.mark.parametrize(\"a\", [1, pytest.param(0, marks=pytest.mark.skip)])",
+        // Every row skipped or expected to fail: no passing case is read.
         "@pytest.mark.parametrize(\"a\", [pytest.param(0, marks=[pytest.mark.xfail])])",
+        // A conditional or unrecognized mark may or may not run the row.
+        "@pytest.mark.parametrize(\"a\", [1, pytest.param(0, marks=pytest.mark.skipif(X, reason='r'))])",
+        "@pytest.mark.parametrize(\"a\", [1, pytest.param(0, marks=pytest.mark.xfail(X, reason='r'))])",
+        "@pytest.mark.parametrize(\"a\", [1, pytest.param(0, marks=pytest.mark.xfail(raises=E))])",
+        "@pytest.mark.parametrize(\"a\", [1, pytest.param(0, marks=pytest.mark.slow)])",
+        "@pytest.mark.parametrize(\"a\", [1, pytest.param(0, marks=other.skip)])",
         // pytest unpacks rows for a list/tuple argnames, even of one name.
         "@pytest.mark.parametrize([\"a\"], [1, 2])",
     ] {
         let source = format!("{decorator}\ndef test_x(a, b=0):\n    pass\n");
         assert_eq!(cases(&source), None, "{decorator}");
+    }
+}
+
+/// #17845: a row pytest always skips or expects to fail is left out, so
+/// activation reads only the rows that run as passing cases.
+#[test]
+fn unconditionally_skipped_or_xfail_rows_are_left_out() {
+    let expected = Some(vec![pairs(&[("a", "1")])]);
+    for mark in [
+        "pytest.mark.skip",
+        "pytest.mark.skip(reason='later')",
+        "pytest.mark.skip('later')",
+        "pytest.mark.xfail",
+        "pytest.mark.xfail(reason='bug', strict=True)",
+        "[pytest.mark.slow, pytest.mark.skip]",
+        "(pytest.mark.xfail(run=False),)",
+        "mark.skip",
+    ] {
+        let source = format!(
+            "@pytest.mark.parametrize(\"a\", [pytest.param(75, marks={mark}, id='x'), 1])\ndef test_x(a):\n    pass\n"
+        );
+        assert_eq!(cases(&source), expected, "{mark}");
     }
 }
 

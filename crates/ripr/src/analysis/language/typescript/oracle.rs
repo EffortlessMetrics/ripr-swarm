@@ -1617,6 +1617,13 @@ pub(crate) fn expect_assertion_from_expression(
             _ => expected_value_or_variant,
         };
 
+    // RIPR-SPEC-0243 rule 9b (#18871): a boolean projection compared with
+    // `true` / `false` is not an exact check on the changed value.
+    (oracle_kind, oracle_strength) = demote_boolean_projection(
+        (oracle_kind, oracle_strength),
+        observed_expression.as_deref(),
+        expected_value_or_variant.as_deref(),
+    );
     let oracle_confidence =
         derive_oracle_confidence(&oracle_strength, &expected_value_or_variant, matcher);
 
@@ -1808,6 +1815,12 @@ pub(crate) fn ava_assertion_from_expression(
         (oracle_kind, oracle_strength)
     };
 
+    // RIPR-SPEC-0243 rule 9b (#18871).
+    let (oracle_kind, oracle_strength) = demote_boolean_projection(
+        (oracle_kind, oracle_strength),
+        observed_expression.as_deref(),
+        expected_value_or_variant.as_deref(),
+    );
     let oracle_confidence =
         derive_oracle_confidence(&oracle_strength, &expected_value_or_variant, method);
 
@@ -2659,6 +2672,12 @@ fn assert_call_assertion(
         }
         (None, None) => expected_argument_metadata(expected_arg, source),
     };
+    // RIPR-SPEC-0243 rule 9b (#18871).
+    (oracle_kind, oracle_strength) = demote_boolean_projection(
+        (oracle_kind, oracle_strength),
+        observed_expression.as_deref(),
+        expected_value_or_variant.as_deref(),
+    );
     let oracle_confidence =
         derive_oracle_confidence(&oracle_strength, &expected_value_or_variant, method);
     let rendered_call = match &error_payload {
@@ -2993,6 +3012,12 @@ pub(crate) fn chai_expect_assertion_from_expression(
         .filter(|_| takes_expected);
     let (expected_value_or_variant, has_dynamic_matcher_arg) =
         expected_argument_metadata(expected_arg, source);
+    // RIPR-SPEC-0243 rule 9b (#18871).
+    (oracle_kind, oracle_strength) = demote_boolean_projection(
+        (oracle_kind, oracle_strength),
+        observed_expression.as_deref(),
+        expected_value_or_variant.as_deref(),
+    );
     let oracle_confidence =
         derive_oracle_confidence(&oracle_strength, &expected_value_or_variant, terminal);
     let mut rendered = format!("{expect_text}(...)");
@@ -3398,8 +3423,9 @@ pub(crate) fn mock_call_count_assertions(test: &TypeScriptTest) -> Vec<bool> {
     .unwrap_or(fallback)
 }
 
-/// `<path>.mock.callCount()`, `<path>.mock.calls.length` or a sinon-style
-/// `<path>.callCount` / `.callCount()` / `.getCalls().length` on a plain
+/// `<path>.mock.callCount()`, `<path>.mock.calls.length` or a sinon/jasmine-style
+/// `<path>.callCount` / `.callCount()` / `.getCalls().length` / `.args.length` /
+/// `.calls.count()` on a plain
 /// identifier path (no optional chaining, indexing or alias). Used only
 /// when the parse worker refuses, so a worker failure cannot restore the
 /// exact argument credit this demotion exists to withhold.
@@ -3411,6 +3437,12 @@ fn is_mock_call_count_expression(text: &str) -> bool {
         .or_else(|| text.strip_suffix(".callCount()"))
         .or_else(|| text.strip_suffix(".callCount"))
         .or_else(|| text.strip_suffix(".getCalls().length"))
+        .or_else(|| {
+            text.strip_suffix(".args.length").filter(|receiver| {
+                !is_single_call_record(receiver.rsplit('.').next().unwrap_or(receiver))
+            })
+        })
+        .or_else(|| text.strip_suffix(".calls.count()"))
     else {
         return false;
     };
@@ -3620,6 +3652,21 @@ fn mock_count_suffix(path: &[MockCountPart]) -> bool {
         || matches!(path, [.., Property(count)] if count == "callCount")
         || matches!(path, [.., Property(count), Call] if count == "callCount")
         || matches!(path, [.., Property(calls), Call, Property(length)] if calls == "getCalls" && length == "length")
+        // Sinon `spy.args.length` and Jasmine `spy.calls.count()` (#13766).
+        || matches!(path, [.., Property(receiver), Property(args), Property(length)]
+            if args == "args" && length == "length" && !is_single_call_record(receiver))
+        || matches!(path, [.., Property(calls), Property(count), Call] if calls == "calls" && count == "count")
+}
+
+/// Sinon's one-call records (`spy.firstCall.args.length`): their `args.length`
+/// is one call's arity, which discriminates an added or dropped argument, not
+/// a call count (#13766). A `getCall(n)` / `mostRecent()` receiver ends in a
+/// call, so the `args.length` rule above never matches it.
+fn is_single_call_record(receiver: &str) -> bool {
+    matches!(
+        receiver,
+        "firstCall" | "secondCall" | "thirdCall" | "lastCall"
+    )
 }
 
 /// Retain a bounded suffix, rather than refusing long receiver paths and

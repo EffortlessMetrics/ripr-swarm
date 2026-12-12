@@ -430,7 +430,52 @@ fn read_repo_exposure_summary_artifact(path: &Path) -> Result<String, String> {
             value.get("run_status").and_then(Value::as_str)
         ));
     }
+    // A refused summary (#14499) keeps the normal shape with zeroed metrics,
+    // so composing it would read the refusal as an observed zero and drop
+    // the cause. Refuse it here and carry the original cause forward.
+    if value.get("run_status").and_then(Value::as_str) == Some("refused") {
+        return Err(format!(
+            "repo exposure summary artifact {} records a refused run, not an observed zero ({}); \
+             fix that cause, then rerun `ripr check --root . --format repo-exposure-summary-json`",
+            normalize_path(path),
+            refused_summary_causes(&value)
+        ));
+    }
     Ok(json)
+}
+
+/// The `category`, `repair_route` and `message` of each limitation a refused
+/// summary records, so the RIPR+ error names the original cause.
+fn refused_summary_causes(value: &Value) -> String {
+    let causes = value
+        .get("limitations")
+        .and_then(Value::as_array)
+        .map(|limitations| {
+            limitations
+                .iter()
+                .map(|limitation| {
+                    let field = |name: &str| {
+                        limitation
+                            .get(name)
+                            .and_then(Value::as_str)
+                            .unwrap_or("unknown")
+                            .to_string()
+                    };
+                    format!(
+                        "{}: {} (repair route {})",
+                        field("category"),
+                        field("message"),
+                        field("repair_route")
+                    )
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    if causes.is_empty() {
+        "no limitation recorded".to_string()
+    } else {
+        causes.join("; ")
+    }
 }
 
 fn ripr_plus_receipt_from_repo_badge_json(
