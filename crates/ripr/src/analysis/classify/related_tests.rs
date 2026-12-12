@@ -22,6 +22,7 @@ use crate::analysis::extract::{
 use crate::analysis::facts::{FunctionContainer, FunctionImplContext, OracleFact};
 use crate::analysis::seam_cache::path_dependencies::PathDependencySection;
 use crate::analysis::sync_memo::SyncMemo;
+use crate::analysis::syntax::unraw_identifier;
 use crate::analysis::workspace::{PathDependencyAdjacency, PathDependencyGraphStatus};
 use crate::domain::{Probe, RelationConfidence, RelationReason};
 use ra_ap_syntax::{
@@ -275,7 +276,7 @@ impl RelatedTestCandidateIndex {
         for (function_index, function) in index.functions().iter().enumerate() {
             push_index(
                 &mut candidates.by_function_name,
-                function.name.clone(),
+                unraw_identifier(&function.name).to_owned(),
                 function_index,
             );
         }
@@ -695,7 +696,7 @@ impl RelatedTestCandidateIndex {
 
     fn function_indices(&self, name: &str) -> &[usize] {
         self.by_function_name
-            .get(name)
+            .get(unraw_identifier(name))
             .map(Vec::as_slice)
             .unwrap_or(&[])
     }
@@ -1164,7 +1165,7 @@ fn find_related_tests_with_candidates<'a>(
             #[cfg(test)]
             RelatedTestCandidates::FullScan => {
                 for function in &index.functions() {
-                    if function.name == owner_name {
+                    if unraw_identifier(&function.name) == unraw_identifier(owner_name) {
                         record_same_name(function);
                     }
                 }
@@ -1191,7 +1192,7 @@ fn find_related_tests_with_candidates<'a>(
             RelatedTestCandidates::FullScan => index
                 .functions()
                 .iter()
-                .filter(|function| function.name == owner_name)
+                .filter(|function| unraw_identifier(&function.name) == unraw_identifier(owner_name))
                 .collect(),
         };
         path_arg::PathArgOwner::new(owner, &same_name)
@@ -1218,7 +1219,7 @@ fn find_related_tests_with_candidates<'a>(
             RelatedTestCandidates::FullScan => index
                 .functions()
                 .iter()
-                .filter(|function| function.name == owner_name)
+                .filter(|function| unraw_identifier(&function.name) == unraw_identifier(owner_name))
                 .map(|function| function.id.0.as_str())
                 .collect(),
         }
@@ -8769,7 +8770,7 @@ pub(in crate::analysis) fn owner_call_is_direct(
     let same_name_ids: Vec<&str> = index
         .functions()
         .iter()
-        .filter(|function| function.name == owner.name)
+        .filter(|function| unraw_identifier(&function.name) == unraw_identifier(&owner.name))
         .map(|function| function.id.0.as_str())
         .collect();
     owner_call_relation_reason(

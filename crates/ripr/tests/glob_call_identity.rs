@@ -120,6 +120,44 @@ fn a_glob_import_keeps_the_credit_for_a_test_of_the_changed_module() -> Result<(
     Ok(())
 }
 
+/// A raw identifier declares the same Rust name as its ordinary spelling.
+#[test]
+fn a_raw_named_rival_and_the_real_owner_keep_distinct_reach() -> Result<(), String> {
+    for rival in ["weight", "r#weight"] {
+        let lib = format!(
+            "pub fn weight(x: u32) -> u32 {{\n    x + 2\n}}\npub mod m {{ pub fn {rival}(_: u32) -> u32 {{ 6 }} }}\n"
+        );
+        for (import, class, reach, count) in [
+            (
+                "globs::m::weight",
+                ExposureClass::StaticUnknown,
+                "unknown",
+                0,
+            ),
+            ("globs::weight", ExposureClass::Exposed, "yes", 1),
+        ] {
+            let test = format!(
+                "use {import};\n#[test]\nfn weighs() {{\n    assert_eq!(weight(4), 6);\n}}\n"
+            );
+            let findings = findings_in(&lib, &test)?;
+            let [finding] = findings.as_slice() else {
+                return Err(format!(
+                    "{rival} / {import}: expected one finding, got {findings:?}"
+                ));
+            };
+            assert_eq!(finding.probe.family.as_str(), "return_value");
+            assert_eq!(finding.class, class, "{rival} / {import}");
+            assert_eq!(
+                finding.ripr.reach.state.as_str(),
+                reach,
+                "{rival} / {import}"
+            );
+            assert_eq!(finding.related_tests.len(), count, "{rival} / {import}");
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn a_dependency_glob_still_leaves_the_call_unsettled() -> Result<(), String> {
     // Control: `b` may come from the dependency's glob, so nothing is dropped.

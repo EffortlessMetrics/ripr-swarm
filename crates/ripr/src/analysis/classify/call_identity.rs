@@ -52,7 +52,7 @@ use super::super::rust_index::{FunctionSummary, RustIndex, TestSummary};
 use crate::analysis::extract::mask_comments_and_strings;
 use crate::analysis::facts::{FunctionContainer, FunctionImplContext};
 use crate::analysis::syntax::{
-    NameScope, NameScopes, RustModuleTreeEdge, UseBinding, rust_module_tree_scan,
+    NameScope, NameScopes, RustModuleTreeEdge, UseBinding, rust_module_tree_scan, unraw_identifier,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -1018,7 +1018,9 @@ impl OwnerCallIdentity {
         }
         let mut definitions = vec![Some(definition_module_path(helper)?)];
         for function in index.functions().iter().filter(|function| {
-            function.file == helper.file && function.name == helper.name && function.id != helper.id
+            function.file == helper.file
+                && unraw_identifier(&function.name) == unraw_identifier(&helper.name)
+                && function.id != helper.id
         }) {
             match function.item.container {
                 FunctionContainer::Free if function.item.has_body => {
@@ -1101,7 +1103,7 @@ impl OwnerCallIdentity {
         let owner_absolute = super::related_tests::path_is_absolute_form(&owner.file);
         let mut rivals = Vec::new();
         for function in same_named {
-            if function.name != owner.name
+            if unraw_identifier(&function.name) != unraw_identifier(&owner.name)
                 || (function.file == owner.file && function.start_line == owner.start_line)
             {
                 continue;
@@ -1168,7 +1170,7 @@ impl OwnerCallIdentity {
         index: &RustIndex,
         function: &FunctionSummary,
     ) -> bool {
-        function.name == self.name
+        unraw_identifier(&function.name) == unraw_identifier(&self.name)
             && function.item.container == FunctionContainer::Free
             && function.item.has_body
             && package_key_in(index, &function.file) == self.owner_package
