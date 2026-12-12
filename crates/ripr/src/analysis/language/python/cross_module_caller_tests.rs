@@ -89,6 +89,36 @@ fn given_an_aliased_import_then_the_alias_call_is_the_edge() -> Result<(), Strin
 }
 
 #[test]
+fn given_a_module_import_then_the_module_qualified_call_is_the_edge() -> Result<(), String> {
+    // #17854: the wrapper binds the helper's module, not the helper, and
+    // calls it as `module.helper(...)`.
+    for wrapper in [
+        "from wscore import core\n\n\ndef checkout(price):\n    return core.discount(price)\n",
+        "import wscore.core as pricing\n\n\ndef checkout(price):\n    return pricing.discount(price)\n",
+        "from wscore import core as pricing\n\n\ndef checkout(price):\n    return pricing.discount(price)\n",
+    ] {
+        let finding = finding_with(&[("app/app.py", wrapper)], CHECKOUT_TEST_PY)?;
+        assert_cross_module_unknown(&finding, "checkout (app/app.py)");
+    }
+    Ok(())
+}
+
+#[test]
+fn attribute_callees_read_one_bare_unbound_receiver() {
+    let parameters = [PythonParameter {
+        name: "handle".to_string(),
+        default: None,
+        keyword_only: false,
+        positional_only: false,
+    }];
+    let text = "def run(handle):\n    local = make()\n    # core.hidden(1)\n    text = \"core.quoted(1)\"\n    return core.discount(1) + pkg.core.deep(2) + handle.read() + local.go() + core.discount(3)\n";
+    assert_eq!(
+        super::module_callees::attribute_callees(text, &parameters),
+        vec!["core.discount".to_string()]
+    );
+}
+
+#[test]
 fn given_a_same_module_hop_behind_the_importer_then_the_chain_is_followed() -> Result<(), String> {
     let wrapper = "from wscore.core import discount\n\n\ndef _apply(price):\n    return discount(price)\n\n\ndef checkout(price):\n    return _apply(price)\n";
     let finding = finding_with(&[("app/app.py", wrapper)], CHECKOUT_TEST_PY)?;
@@ -124,9 +154,34 @@ fn given_a_binding_that_is_not_the_owner_then_no_edge_is_made() -> Result<(), St
             "from wscore.core import discount\n\n\ndef discount(price):\n    return price\n\n\ndef checkout(price):\n    return discount(price)\n",
             vec![],
         ),
-        // A namespace import read as an attribute call is not followed.
+        // A module receiver that is a parameter of the caller (#17854).
         (
-            "from wscore import core\n\n\ndef checkout(price):\n    return core.discount(price)\n",
+            "from wscore import core\n\n\ndef checkout(price, core=None):\n    return core.discount(price)\n",
+            vec![],
+        ),
+        // A module receiver the caller's body rebinds.
+        (
+            "from wscore import core\n\n\ndef checkout(price):\n    core = object()\n    return core.discount(price)\n",
+            vec![],
+        ),
+        // A module receiver a module-level statement rebinds.
+        (
+            "from wscore import core\n\ncore = object()\n\n\ndef checkout(price):\n    return core.discount(price)\n",
+            vec![],
+        ),
+        // The receiver is another module that also defines the name.
+        (
+            "from other import core\n\n\ndef checkout(price):\n    return core.discount(price)\n",
+            vec![("other/core.py", "def discount(price):\n    return price\n")],
+        ),
+        // A longer dotted receiver is not read.
+        (
+            "import wscore.core\n\n\ndef checkout(price):\n    return wscore.core.discount(price)\n",
+            vec![],
+        ),
+        // Another attribute of the module is called, not the owner.
+        (
+            "from wscore import core\n\n\ndef checkout(price):\n    return core.other(price)\n",
             vec![],
         ),
         // The owner is passed as a value, not called.

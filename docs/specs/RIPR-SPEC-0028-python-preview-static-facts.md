@@ -2324,13 +2324,27 @@ it. A module-level assignment, or a second import inside a `try`/`if` block,
 that rebinds a name a top-level import already binds is not seen, so that
 top-level binding can still make an edge; that only moves `no_static_path` to
 `static_unknown`. A binding that exists only inside a function or a `try`/`if`
-block makes no edge. A plain `import M` read as `M.helper(...)`, a star import, a parameter or
+block makes no edge. A star import, a parameter or
 local rebinding, a binding passed as a value rather than called, and a
 same-named function of another module make no edge. When more than 32
 top-level functions of other modules call the helper, none of them is followed; with no
 other related test the finding is `static_unknown` and says that reach through
 them was not checked, so a heavily imported helper never reads
 `no_static_path` on that account alone.
+
+A module-qualified call is an edge too (#17854). When the caller's file binds
+the helper's module to one local name (`from pkg import matrix`, `import
+matrix`, `import pkg.matrix as m`) and the function calls `local.helper(`,
+the first hop enters as above and the finding reads the same
+`static_unknown`. The import's whole dotted module must be one of the
+helper's module paths under the same provenance rules; a package re-export is
+not followed. The receiver must be one bare name that is not a parameter of
+the caller, that the caller's body does not bind, that no other top-level
+import, `def` or `class` of the file binds, and that no module-level
+statement may rebind; a longer dotted receiver (`pkg.matrix.helper(`) makes
+no edge. The calls are a persisted per-file fact (file-fact schema 40).
+Pinned by `python_module_qualified_helper_caller` and
+`python_module_qualified_helper_param_receiver`.
 
 ## Bracketed String Argument Amendment (2026-11-16, #13875)
 
