@@ -210,14 +210,24 @@ Arbitrary factory results and mutable bindings are not treated as runners.
 A plain `const` function value with no reference outside its declaration
 does not execute its body. Relation discovery masks that initializer in a
 separate reach view, including heuristic fallbacks and supported named
-callback bodies, while retaining the original source for evidence. Called, aliased or passed functions retain
-the existing bounded rules; opaque `eval`, `with` and escaped identifiers
+callback bodies, while retaining the original source for evidence. Opaque
+`eval`, `with` and escaped identifiers
 prevent this unused-value proof. Byte-preserving masking keeps Unicode
 source offsets aligned with parser spans. If the owner call is only in that
 unused closure, no test path is established. If the owner executes outside
 the closure but only its assertion is dead, the existing `weakly_exposed`
 with unknown oracle remains correct. Supported executed callbacks retain
 RIPR-SPEC-0246 semantics; this is not a general invocation graph.
+
+A recognized synchronous `expect` value matcher can inspect an inline
+function without invoking it (#19280). Mask that argument, including its
+parameter defaults, in the reach view. A check on that function object
+cannot observe a separate executed call. This applies to `toBe`,
+`toHaveLength`, smoke checks, literal `toEqual` and `toStrictEqual`, and
+checks against the built-in `Function` constructor with `toBeInstanceOf`
+or `expect.any`. The same holds under `.not`. Throw matchers, promise
+modifiers, files that may register matchers, immediately invoked functions
+and other passed or aliased functions keep their existing rules.
 
 The complementary `jest-mined-local-noop-describe` and
 `jest-mined-local-noop-test` corpus cases are incorporated from #8968,
