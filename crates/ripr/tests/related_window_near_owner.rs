@@ -261,6 +261,7 @@ fn python_headline_pairs_the_assertion_with_its_boundary_call() -> Result<(), St
     Ok(())
 }
 
+#[cfg(feature = "lang-python")]
 fn python_boundary_finding(body: &str, other: Option<&str>) -> Result<Finding, String> {
     let scratch = Scratch::create()?;
     scratch.write("src/score.py", "def eligible(n):\n    return n > 10\n")?;
@@ -280,6 +281,7 @@ fn python_boundary_finding(body: &str, other: Option<&str>) -> Result<Finding, S
     Ok(output.findings.remove(0))
 }
 
+#[cfg(feature = "lang-python")]
 #[test]
 fn python_parameter_cases_preserve_one_call_without_borrowing_another() -> Result<(), String> {
     for (inputs, assertion, expected) in [
@@ -313,6 +315,7 @@ fn python_parameter_cases_preserve_one_call_without_borrowing_another() -> Resul
     Ok(())
 }
 
+#[cfg(feature = "lang-python")]
 #[test]
 fn python_single_boundary_test_must_assert_on_the_call() -> Result<(), String> {
     for (body, expected) in [
@@ -332,6 +335,7 @@ fn python_single_boundary_test_must_assert_on_the_call() -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(feature = "lang-python")]
 #[test]
 fn python_uncertain_namesake_does_not_veto_a_located_observer() -> Result<(), String> {
     let other =
