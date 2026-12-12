@@ -171,6 +171,7 @@ crates/ripr/src/edit_cage/external_test_file_region/attempt_tests.rs
 crates/ripr/src/edit_cage/kani_proofs.rs
 crates/ripr/src/git_helper_pin_tests.rs
 crates/ripr/src/lsp/actions/test_premise_tests.rs
+crates/ripr/src/lsp/backend/no_repair_packet_reason_tests.rs
 crates/ripr/src/mcp/owner_opt_out_tests.rs
 crates/ripr/src/mcp/panic_containment/injected_tool_panic_tests.rs
 crates/ripr/src/mcp/repair/injected_prepare_panic_tests.rs

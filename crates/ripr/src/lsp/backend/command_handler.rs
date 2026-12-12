@@ -758,7 +758,13 @@ pub(super) fn collect_repair_packet_from_ledger(
     serde_json::from_value(result).ok()
 }
 
-pub(super) fn no_repair_packet_reason(gap_id: Option<&str>) -> String {
+pub(super) fn no_repair_packet_reason(root: &Path, gap_id: Option<&str>) -> String {
+    no_repair_packet_reason_for(root, gap_id, cfg!(windows))
+}
+
+/// Host-parameterised core of [`no_repair_packet_reason`], so a Linux run
+/// proves the Windows console quoting too.
+fn no_repair_packet_reason_for(root: &Path, gap_id: Option<&str>, windows: bool) -> String {
     let subject = match gap_id {
         Some(id) => {
             let mut echoed: String = id.chars().take(ECHOED_ID_MAX_CHARS).collect();
@@ -775,11 +781,23 @@ pub(super) fn no_repair_packet_reason(gap_id: Option<&str>) -> String {
     // TypeScript gaps start through the gap-bound command `check` prints.
     // #16984: that route does not write either packet source, so the reason
     // says so instead of reading as a way to make this command answer.
+    // #18179: the commands name the server's workspace root, because an
+    // editor terminal is not necessarily open there (multi-root, a
+    // subfolder). A root the editor could not copy is named in words instead
+    // of falling back to a portable `--root .`.
+    let route = match crate::lsp::gap_artifacts::workspace_root_flag_for(root, windows) {
+        Some(flag) => format!(
+            "run `ripr check {flag}` to list the gaps on your change, then run the repair start \
+it prints for one (`ripr repair <id> {flag}` for Rust)"
+        ),
+        None => "run `ripr check` from the workspace root to list the gaps on your change, then \
+run the repair start it prints for one (`ripr repair <id>` from the same directory for Rust)"
+            .to_string(),
+    };
     format!(
         "{subject}: neither {DEFAULT_ACTIONABLE_GAPS_OUT} nor {DEFAULT_GAP_DECISION_LEDGER_OUT} \
 holds one, and this command reads only those files (`ripr check` writes neither); to repair \
-from the CLI instead, run `ripr check --root .` to list the gaps on your change, then run the \
-repair start it prints for one (`ripr repair <id> --root .` for Rust)"
+from the CLI instead, {route}"
     )
 }
 
@@ -928,3 +946,9 @@ pub(super) fn evidence_stage_status(evidence: &StageEvidence) -> &'static str {
         StageState::NotApplicable => "not_applicable",
     }
 }
+
+// Unix-only: these roots are absolute only on Unix; the `windows` argument
+// still proves the console quoting form from a Linux run.
+#[cfg(all(test, unix))]
+#[path = "no_repair_packet_reason_tests.rs"]
+mod no_repair_packet_reason_tests;

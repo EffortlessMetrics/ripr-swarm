@@ -124,9 +124,11 @@ blank `gap_id` asks for the top packet. When neither `target/ripr/reports/action
 `target/ripr/reports/gap-decision-ledger.json` holds a packet, the result is a
 `not_actionable_or_incomplete` packet whose `reason` names both files, says
 that `ripr check` writes neither (rerunning this command after it still finds
-no packet), and names the CLI route for the current change instead: `ripr check --root .` to list its gaps, then
-the repair start `check` prints for one (`ripr repair <id> --root .` for Rust;
-Python and TypeScript gaps use the gap-bound start `check` prints). The result is `null` only when the server
+no packet), and names the CLI route for the current change instead: `ripr check --root <workspace>` to list its
+gaps, then the repair start `check` prints for one (`ripr repair <id> --root <workspace>` for Rust;
+Python and TypeScript gaps use the gap-bound start `check` prints). `<workspace>` is the server's workspace root,
+shell-quoted, so the commands work from any terminal; a root the editor cannot copy is not printed, and the reason
+says to run the commands from the workspace root instead. The result is `null` only when the server
 cannot read its own workspace-root state after an internal failure; restart
 the language server if that happens.
 

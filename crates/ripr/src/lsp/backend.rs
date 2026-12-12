@@ -10387,7 +10387,11 @@ impl Backend {
         collect_repair_packet_from_ledger(&root, config.repo_config(), &ledger_path, gap_id)
             // Neither source holds a packet: say so and name the route,
             // instead of a null the client can only render as "no response".
-            .or_else(|| Some(repair_packet_sentinel(&no_repair_packet_reason(gap_id))))
+            .or_else(|| {
+                Some(repair_packet_sentinel(&no_repair_packet_reason(
+                    &root, gap_id,
+                )))
+            })
     }
 
     fn collect_top_limitation(&self) -> Option<LSPAny> {
