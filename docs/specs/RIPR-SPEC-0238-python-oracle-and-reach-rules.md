@@ -2264,6 +2264,16 @@ the first matching row wins (reach / observe / discriminate):
 | 7 | strong otherwise (orthogonal or error-path gate) | `weakly_exposed` | yes / weak / weak |
 | 8 | weaker than strong | `weakly_exposed` | yes / weak / weak |
 
+A changed signature default can be a fallback for an indexed lookup
+(#5573). For a single return of `items[i] if i < len(items) else default`
+or `next(islice(items, i, None), default)`, a strong check on an in-range
+call that omits the default cannot combine with a second call that passes
+an explicit fallback. To credit the change, a direct equality check must
+observe a call that both omits the default and reaches the end of the
+sequence. If the analyzer cannot confirm this on an otherwise credited
+lookup, row 1 applies with `unsupported_syntax`. When every call provides
+an explicit fallback, row 5 still applies.
+
 Confidence is 0.6 for `exposed`, 0.2 for `static_unknown` and 0.4
 otherwise. Python emits `reachable_unrevealed` only for row 2a, where every
 related test replaces the owner itself so none runs the changed code; the
