@@ -1378,15 +1378,7 @@ fn related_test_relation_with(
     // group instead (`cli_subcommand.rs`).
     if let Some(name) = name_anchor(owner)
         && !mentions(name)
-        && !(owner.owner_kind == Some(OwnerKind::Function)
-            && owner.nested_called_by_parent
-            && owner
-                .qualified_name
-                .rsplit_once('.')
-                .is_some_and(|(parent, _)| {
-                    let parent_name = parent.rsplit('.').next().unwrap_or(parent);
-                    mentions(parent_name) || mentions(parent)
-                }))
+        && !nested_reach_root(owner).is_some_and(|root| mentions(root.name))
         && !owner
             .cli_subcommand
             .as_ref()
@@ -1400,6 +1392,19 @@ fn related_test_relation_with(
         return None;
     }
     related_test_relation_scan(test, owner)
+}
+
+/// The bare name a test calls or imports to run the enclosing function of a
+/// nested owner (`outer` for `outer.inner`). `None` when the nested function
+/// sits inside a class: its parent is then a method (`Box.render`) or a def
+/// local to one, and a bare `render(...)` or `from m import render` names a
+/// module function of the same name, not that parent (#19074). The qualified
+/// parent (`Box.render(...)`) is still matched by the callers.
+fn nested_parent_bare_name<'a>(owner: &PythonOwner, parent: &'a str) -> Option<&'a str> {
+    owner
+        .class_path
+        .is_empty()
+        .then(|| parent.rsplit('.').next().unwrap_or(parent))
 }
 
 /// The name every relation of `owner` needs the test to spell, or `None` when
@@ -2522,21 +2527,60 @@ fn exception_assertion_calls_owner(test: &PythonTest, owner: &PythonOwner) -> bo
     })
 }
 
+/// The enclosing def a test calls to run a nested function's body.
+pub(super) struct NestedReachRoot<'a> {
+    pub(super) name: &'a str,
+    /// The innermost class of a method root; `None` for a module function.
+    pub(super) class: Option<&'a str>,
+}
+
+/// The outermost enclosing def of a nested function whose every enclosing
+/// def calls the next (`nested_called_by_parent` holds along the chain,
+/// `owners_tests.rs`), so a test that calls it reaches the nested body: the
+/// module function `outer` of `outer.inner`, or the method `render` of
+/// `Box.render._name`. `None` when the owner is no nested function, the chain
+/// has an uncalled def, or a class path the qualified name does not follow
+/// (a def nested under a class nested in a function) leaves the root unknown.
+pub(super) fn nested_reach_root(owner: &PythonOwner) -> Option<NestedReachRoot<'_>> {
+    if owner.owner_kind != Some(OwnerKind::Function)
+        || owner.qualified_name == owner.name
+        || !owner.nested_called_by_parent
+    {
+        return None;
+    }
+    let mut segments = owner.qualified_name.split('.');
+    let first = segments.next()?;
+    if owner.class_path.is_empty() {
+        return Some(NestedReachRoot {
+            name: first,
+            class: None,
+        });
+    }
+    let class = owner.class_path.rsplit('.').next()?;
+    (first == class).then_some(())?;
+    let name = segments.next()?;
+    // `Class.method.nested` at least.
+    segments.next()?;
+    Some(NestedReachRoot {
+        name,
+        class: Some(class),
+    })
+}
+
 pub(super) fn body_calls_owner(body_text: &str, owner: &PythonOwner) -> bool {
     contains_call_name(body_text, &owner.name)
         || (owner.qualified_name != owner.name
             && contains_call_name(body_text, &owner.qualified_name))
-        || (owner.owner_kind == Some(OwnerKind::Function)
-            && owner.qualified_name != owner.name
-            && owner.nested_called_by_parent
-            && owner
-                .qualified_name
-                .rsplit_once('.')
-                .is_some_and(|(parent, _)| {
-                    let parent_name = parent.rsplit('.').next().unwrap_or(parent);
-                    contains_call_name(body_text, parent_name)
-                        || contains_call_name(body_text, parent)
-                }))
+        || nested_reach_root(owner).is_some_and(|root| match root.class {
+            // A method root is called through a receiver (`box.render(`) or
+            // its class (`Box.render(`), never by the bare name of a
+            // same-named module function (#19074, #19075).
+            Some(class) => {
+                contains_any_attribute_call(body_text, root.name)
+                    || contains_call_name(body_text, &format!("{class}.{}", root.name))
+            }
+            None => contains_call_name(body_text, root.name),
+        })
         || (matches!(
             owner.owner_kind,
             Some(OwnerKind::Method | OwnerKind::ClassMethod)
@@ -3799,7 +3843,8 @@ fn import_binds_owner_name(import: &PythonImport, owner: &PythonOwner, test: &Py
                 .qualified_name
                 .rsplit_once('.')
                 .is_some_and(|(parent, _)| {
-                    import.imported == parent.rsplit('.').next().unwrap_or(parent)
+                    nested_parent_bare_name(owner, parent)
+                        .is_some_and(|parent_name| import.imported == parent_name)
                 }))
         || (import.imported == "*"
             && !owner.name.starts_with('_')

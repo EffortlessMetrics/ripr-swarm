@@ -2114,7 +2114,17 @@ mutant calibrates the rule; ripr reports only the static shape.
     missing discriminator "an assertion on a value computed from the result of
     `outer.inner`". A call whose value may be returned, bound, passed or
     asserted keeps the credit, and so does a related test that calls the
-    nested name itself.
+    nested name itself. The chain is followed from the outermost enclosing
+    def: a def nested two levels deep is reached only when each enclosing def
+    calls the next. When that outermost def is a method (#19075), a test
+    reaches the nested body through the method's own call shape (`box.run()`
+    on a receiver or `Box.run(box)` through the class), never through the
+    bare name of a same-named module function (#19074); a method that only
+    defines the nested def, or a method no test calls, gives no reach. Credit
+    then follows the method's bound-receiver rule (the test must bind a
+    receiver to the class and not assert the method on a foreign receiver),
+    and the class and method names are not identity tokens of the nested
+    function itself.
 32. **An assertion helper called as a module attribute reads like an
     imported helper only when the module binding is provably stable**
     (#13629). A call statement `module.helper(args)` substitutes `helper`'s

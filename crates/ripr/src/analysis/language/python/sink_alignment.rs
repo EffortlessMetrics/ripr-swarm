@@ -1298,6 +1298,16 @@ pub(super) fn sink_alignment_and_rows(
         owner.owner_kind,
         Some(OwnerKind::Method | OwnerKind::ClassMethod)
     );
+    // A function nested in a method (#19075) runs only through the enclosing
+    // method, so the test's identity is that method's: the same bound-receiver
+    // rule decides it, and the class and method names are not identity tokens
+    // of the nested function itself (a bare `render(` of a module function or
+    // a mentioned `Box` is not the enclosing method).
+    let nested_in_method: Option<(String, String)> = super::related_tests::nested_reach_root(owner)
+        .and_then(|root| {
+            root.class
+                .map(|class| (class.to_string(), root.name.to_string()))
+        });
     let owner_class_token: Option<String> = if is_method_owner {
         owner
             .qualified_name
@@ -1306,9 +1316,9 @@ pub(super) fn sink_alignment_and_rows(
             .filter(|class| !class.is_empty() && *class != "<module>")
             .map(str::to_string)
     } else {
-        None
+        nested_in_method.as_ref().map(|(class, _)| class.clone())
     };
-    let mut identity_tokens: Vec<String> = if is_method_owner {
+    let mut identity_tokens: Vec<String> = if is_method_owner || nested_in_method.is_some() {
         Vec::new()
     } else {
         owner
@@ -1326,7 +1336,7 @@ pub(super) fn sink_alignment_and_rows(
         if is_method_owner && !owner.name.is_empty() && owner.name != "<module>" {
             Some(owner.name.clone())
         } else {
-            None
+            nested_in_method.as_ref().map(|(_, method)| method.clone())
         };
     let owner_aliases_in = |test: &PythonTest| owner_import_aliases(owner, test);
     let mut alias_tokens: Vec<String> = prep.alias_tokens.clone();
