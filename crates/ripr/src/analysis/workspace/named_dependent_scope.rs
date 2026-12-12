@@ -48,6 +48,13 @@ pub(crate) fn composes_modules(bytes: &[u8]) -> bool {
             return false;
         }
         next = skip_attribute_head_comments(bytes, after_space(next + 1));
+        // The parser accepts a leading path separator and raw identifiers.
+        if bytes.get(next..next + 2) == Some(b"::") {
+            next = skip_attribute_head_comments(bytes, next + 2);
+        }
+        if bytes.get(next..next + 2) == Some(b"r#") {
+            next += 2;
+        }
         word_at(next, b"path") || word_at(next, b"cfg_attr")
     })
 }

@@ -1,0 +1,16 @@
+# Registers the short-circuiting local closure argument gate (#18096) under RIPR-SPEC-0238.
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/closure_argument_tests.rs::settled_guard_does_not_expose_a_changed_closure_argument",
+  "crates/ripr/src/analysis/language/python/closure_argument_tests.rs::one_call_that_leaves_the_guard_open_keeps_the_verdict",
+  "crates/ripr/src/analysis/language/python/closure_argument_tests.rs::guard_over_the_closures_own_argument_keeps_the_verdict",
+  "crates/ripr/tests/python_closure_argument.rs::closure_argument_never_read_under_no_user_calls_is_weakly_exposed",
+  "crates/ripr/tests/python_closure_argument.rs::user_object_that_tells_the_names_apart_stays_exposed",
+  "crates/ripr/tests/python_closure_argument.rs::pure_closure_with_an_exact_result_stays_exposed",
+  "crates/ripr/tests/python_closure_argument.rs::guard_over_the_closures_own_argument_stays_exposed",
+  "crates/ripr/tests/python_closure_argument.rs::rebound_guard_variable_is_not_read_from_the_default",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/closure_argument.rs",
+]

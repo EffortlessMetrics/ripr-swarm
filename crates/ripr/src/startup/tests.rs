@@ -1,4 +1,4 @@
-use super::routed_mcp_args;
+use super::{collect_args, routed_mcp_args};
 
 fn args(values: &[&str]) -> Vec<String> {
     values.iter().map(|value| value.to_string()).collect()
@@ -64,4 +64,46 @@ fn startup_treats_a_repeated_global_verbose_as_one_enable() {
         routed_mcp_args(&args(&["ripr", "-v", "-v", "help", "mcp"])),
         Some(args(&["--help"]))
     );
+}
+
+/// #17735: a non-UTF-8 argument is refused as usage (exit 2), naming its
+/// position and lossy spelling, instead of panicking in `std::env::args()`.
+#[cfg(unix)]
+#[test]
+fn startup_refuses_a_non_utf8_argument_instead_of_panicking() -> Result<(), String> {
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
+    let bad = OsString::from_vec(b"bad\xff.diff".to_vec());
+    let os_args = vec![
+        OsString::from("ripr"),
+        OsString::from("check"),
+        OsString::from("--diff"),
+        bad,
+    ];
+    let error = collect_args(os_args)
+        .err()
+        .ok_or("a non-UTF-8 argument must be refused")?;
+    assert_eq!(error.exit_code(), 2);
+    let message = error.message();
+    assert!(
+        message.starts_with("argument 3 `bad\u{FFFD}.diff` is not valid UTF-8"),
+        "{message}"
+    );
+    assert!(
+        message.contains("Pass a UTF-8 spelling instead"),
+        "{message}"
+    );
+
+    // A non-UTF-8 program name is never parsed, so it is kept lossily.
+    let program = OsString::from_vec(b"ri\xffpr".to_vec());
+    assert_eq!(
+        collect_args(vec![program, OsString::from("--version")]).ok(),
+        Some(args(&["ri\u{FFFD}pr", "--version"]))
+    );
+    // UTF-8 arguments pass through unchanged.
+    assert_eq!(
+        collect_args(vec![OsString::from("ripr"), OsString::from("caf\u{e9}")]).ok(),
+        Some(args(&["ripr", "caf\u{e9}"]))
+    );
+    Ok(())
 }
