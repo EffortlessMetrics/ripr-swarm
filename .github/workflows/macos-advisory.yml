@@ -70,7 +70,7 @@ jobs:
     # 60 minutes for both checks: since 30 Nov the cold library test build has
     # run past 37 minutes on three of four nightlies, and clippy ran past its
     # 37-minute step on 4 Dec and took 36 minutes on 5 Dec (#8391).
-    timeout-minutes: 90
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -130,7 +130,7 @@ jobs:
       # 2 Dec and 3 Dec nightlies (the 1 Dec build took 35 minutes).
       - name: Build the library test executable (advisory outcome)
         if: matrix.check == 'lib-build'
-        timeout-minutes: 85
+        timeout-minutes: 57
         shell: bash
         run: |
           mkdir -p "$RUNNER_TEMP/macos-advisory" "$RUNNER_TEMP/macos-lib-binary"
