@@ -1074,6 +1074,15 @@ struct MethodEntryHop<'a> {
     identity: super::call_identity::OwnerCallIdentity,
 }
 
+/// #18589: a helper-chain hop whose caller is a trait impl method taking
+/// `self` (heck's `impl ToKebabCase for str { fn to_kebab_case(&self) }`).
+struct TraitEntryHop<'a> {
+    caller: &'a FunctionSummary,
+    /// The caller's impl self type, for receiver typing and the
+    /// entity-identity refusals.
+    self_type: String,
+}
+
 fn find_related_tests_with_candidates<'a>(
     probe: &Probe,
     owner_fn: Option<&FunctionSummary>,
@@ -1466,6 +1475,55 @@ fn find_related_tests_with_candidates<'a>(
                         identity: super::call_identity::inherent_entry_type_identity(
                             index, caller,
                         )?,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    // #18589: a chain entry that is a trait impl method taking `self`
+    // (`impl ToKebabCase for str { fn to_kebab_case(&self) .. }`). The free
+    // call route above cannot see a method call, and the inherent routes
+    // refuse a trait impl. A test reaches such an entry only by calling it on
+    // a receiver the strict typed trait receiver reading types as the impl's
+    // self type, the same reading a changed trait impl method owner uses.
+    let trait_entry_hops: Vec<TraitEntryHop<'_>> = helper_chain
+        .map(|chain| {
+            chain
+                .hops
+                .iter()
+                .enumerate()
+                // Every hop up to the entry is a direct call or the #18342
+                // formatting dispatch hop (empty call text, right above a
+                // `Display`/`Debug` `fmt`). An unexpanded macro-argument hop
+                // may never call its callee, and a module-qualified hop keeps
+                // the stricter inherent route, as `test_calls_method_entry`.
+                .filter(|(at, _)| {
+                    chain.hops[..=*at].iter().enumerate().all(|(below, hop)| {
+                        !hop.module_qualified
+                            && (!hop.through_macro
+                                || (below > 0
+                                    && hop.call_text.is_empty()
+                                    && fmt_dispatch::is_fmt_dispatch_owner(
+                                        &chain.hops[below - 1].caller,
+                                    )))
+                    })
+                })
+                .map(|(_, hop)| &hop.caller)
+                .filter(|caller| {
+                    matches!(caller.item.container, FunctionContainer::TraitImpl { .. })
+                        && caller.item.has_self_param
+                        && !caller.source_role.is_evidence_role()
+                        && !fmt_dispatch::is_fmt_dispatch_owner(caller)
+                        && !caller
+                            .attrs
+                            .iter()
+                            .chain(&caller.impl_attrs)
+                            .any(|attr| attr.replace(' ', "").contains("cfg(test)"))
+                })
+                .filter_map(|caller| {
+                    Some(TraitEntryHop {
+                        caller,
+                        self_type: impl_self_type_name(&caller.id.0)?,
                     })
                 })
                 .collect()
@@ -1981,6 +2039,33 @@ fn find_related_tests_with_candidates<'a>(
             && helper_chain.is_some_and(|chain| {
                 super::helper_transfer::test_calls_method_entry(index, test, chain)
             });
+        // #18589: a receiver call of a trait impl method entry. In-package
+        // only, like the inherent method routes, and never for a test that
+        // rebinds the impl's type.
+        let calls_trait_method_entry = !calls_helper_entry
+            && !calls_method_entry
+            && !property_only_owner_call
+            && test_in_owner_package
+            && trait_entry_hops.iter().any(|entry| {
+                test.calls.iter().any(|call| call.name == entry.caller.name)
+                    && !impl_identity_is_shadowed(
+                        test,
+                        entry.caller,
+                        &entry.self_type,
+                        index
+                            .files()
+                            .get(&test.file)
+                            .map(|facts| facts.data().source.as_ref()),
+                        index,
+                    )
+                    && trait_receiver::typed_receiver_runs_trait_impl(
+                        test,
+                        entry.caller,
+                        &entry.self_type,
+                        index,
+                        false,
+                    )
+            });
         // #11199: the test hands `Type::method` to a same-file helper that
         // provably runs the argument. In-file by construction, so it rides no
         // cross-package bypass; a property-only call never reaches here.
@@ -1994,6 +2079,7 @@ fn find_related_tests_with_candidates<'a>(
             && !assertions_reference_owner
             && (calls_helper_entry
                 || calls_method_entry
+                || calls_trait_method_entry
                 || dispatches_to_helper_fmt_entry
                 || calls_helper_method_entry
                 || hands_owner_path_to_helper);

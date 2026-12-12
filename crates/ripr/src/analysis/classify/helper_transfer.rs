@@ -1369,6 +1369,38 @@ fn resolve_multi_caller(
     {
         return chain.clone();
     }
+    // #18589 (heck): `transform` runs inside eight `impl Display { fn fmt }`
+    // bodies, each formatted by its own production function. When every
+    // reached non-test chain already carries reach only (a hop that binds no
+    // argument and forwards no result), which caller a test enters through
+    // decides no value, so the first reached chain, in caller source order,
+    // stands as a reach-only witness. Tests through the other callers stay
+    // unrelated, which under-relates but never binds a value.
+    if reached.len() > 1 {
+        let mut non_test: Vec<&HelperChain> = reached
+            .iter()
+            .filter(|(_, is_test)| !is_test)
+            .map(|(chain, _)| chain)
+            .collect();
+        if !non_test.is_empty()
+            && non_test
+                .iter()
+                .all(|chain| chain.hops.iter().any(HelperHop::reach_only))
+        {
+            non_test.sort_by(|a, b| {
+                let key = |chain: &HelperChain| {
+                    chain
+                        .hops
+                        .first()
+                        .map(|hop| (hop.caller.file.clone(), hop.caller.start_line))
+                };
+                key(a).cmp(&key(b))
+            });
+            if let Some(first) = non_test.first() {
+                return (*first).clone();
+            }
+        }
+    }
     let mut reached: Vec<HelperChain> = reached.into_iter().map(|(chain, _)| chain).collect();
     match reached.len() {
         0 => declined("; no related test reaches any of them"),

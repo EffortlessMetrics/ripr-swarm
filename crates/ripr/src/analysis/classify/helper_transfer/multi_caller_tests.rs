@@ -185,3 +185,44 @@ fn more_callers_than_the_binding_bound_decline() -> Result<(), String> {
     assert!(chain.hops.is_empty(), "{chain:?}");
     Ok(())
 }
+
+/// #18589 (heck): `transform` runs inside two `Display::fmt` bodies, each
+/// formatted by its own production function. Tests reach both; the hops
+/// above `fmt` carry reach only, so the first reached chain stands.
+const TWO_DISPLAY_CALLERS: &str = "use std::fmt;\n\
+fn transform(s: &str) -> String {\n    s.to_lowercase()\n}\n\
+pub struct AsKebab<'a>(pub &'a str);\n\
+impl fmt::Display for AsKebab<'_> {\n    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {\n        f.write_str(&transform(self.0))\n    }\n}\n\
+pub struct AsSnake<'a>(pub &'a str);\n\
+impl fmt::Display for AsSnake<'_> {\n    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {\n        f.write_str(&transform(self.0))\n    }\n}\n\
+pub fn to_kebab(s: &str) -> String {\n    AsKebab(s).to_string()\n}\n\
+pub fn to_snake(s: &str) -> String {\n    AsSnake(s).to_string()\n}\n";
+
+fn display_crate(tests_body: &str) -> String {
+    format!(
+        "{TWO_DISPLAY_CALLERS}#[cfg(test)]\nmod tests {{\n    use super::*;\n    #[test]\n    fn t() {{\n{tests_body}\n    }}\n}}\n"
+    )
+}
+
+#[test]
+fn reach_only_chains_through_several_display_callers_keep_the_first() -> Result<(), String> {
+    let source = display_crate(
+        "        assert_eq!(to_kebab(\"A\"), \"a\");\n        assert_eq!(to_snake(\"A\"), \"a\");",
+    );
+    let chain = resolve_chain("transform", &index_of(&source)?, true, &[]);
+    assert_eq!(callers(&chain), vec!["fmt", "to_kebab"], "{chain:?}");
+    assert!(chain.hops.iter().any(HelperHop::reach_only), "{chain:?}");
+    Ok(())
+}
+
+#[test]
+fn a_binding_chain_among_several_reached_callers_keeps_the_decline() -> Result<(), String> {
+    // `render` calls `fmt_size` directly and binds its arguments, so which
+    // caller a test enters through still decides a value.
+    let chain = chain_of(&crate_with(
+        OTHER_CALLER,
+        "        check(\"215 B\", ByteSize(215), true);\n        render(&ByteSize(1));",
+    ))?;
+    assert!(chain.hops.is_empty(), "{chain:?}");
+    Ok(())
+}
