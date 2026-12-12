@@ -1251,3 +1251,117 @@ fn ambiguous_name_only_test_dual_layout_is_not_an_evidence_root() -> Result<(), 
     std::fs::remove_dir_all(root).map_err(|error| error.to_string())?;
     std::fs::remove_dir_all(sole_file).map_err(|error| error.to_string())
 }
+
+/// #17734: the cache-key text names each resolved link, where it lands and
+/// what kind of target it is, and nothing for a workspace without links.
+#[cfg(unix)]
+#[test]
+fn symlink_identity_follows_each_link_and_its_target() -> Result<(), String> {
+    let root = fixture(
+        "symlink-identity",
+        &[
+            ("Cargo.toml", MANIFEST),
+            ("src/lib.rs", ""),
+            ("docs/notes.txt", ""),
+            ("docs/more/notes.txt", ""),
+            ("target/debug/out.txt", ""),
+        ],
+    )?;
+    let link = |name: &str, target: &str| {
+        let path = root.join(name);
+        let _ = std::fs::remove_file(&path);
+        std::os::unix::fs::symlink(root.join(target), &path).map_err(|error| error.to_string())
+    };
+    let none = workspace_symlink_identity(&root);
+    link("alias", "docs")?;
+    let docs = workspace_symlink_identity(&root);
+    link("alias", "docs/more")?;
+    let retargeted = workspace_symlink_identity(&root);
+    link("alias", "docs/notes.txt")?;
+    let file = workspace_symlink_identity(&root);
+    link("alias", "docs")?;
+    let back = workspace_symlink_identity(&root);
+    link("other", "docs")?;
+    let moved_only = {
+        std::fs::remove_file(root.join("alias")).map_err(|error| error.to_string())?;
+        workspace_symlink_identity(&root)
+    };
+    // Build output is listed too: the manifest inventory reads it.
+    link("target/debug/latest", "docs")?;
+    let in_target = workspace_symlink_identity(&root);
+    std::fs::remove_file(root.join("other")).map_err(|error| error.to_string())?;
+    std::fs::remove_file(root.join("target/debug/latest")).map_err(|error| error.to_string())?;
+    link("dangling", "missing")?;
+    let dangling = workspace_symlink_identity(&root);
+    let _ = std::fs::remove_dir_all(&root);
+
+    assert_eq!(none, None);
+    assert_eq!(dangling, None, "a dangling link aliases nothing");
+    assert_eq!(docs.as_deref(), Some("alias\0in\0docs\0dir"));
+    assert_eq!(retargeted.as_deref(), Some("alias\0in\0docs/more\0dir"));
+    assert_eq!(file.as_deref(), Some("alias\0in\0docs/notes.txt\0file"));
+    assert_eq!(back, docs);
+    assert_eq!(moved_only.as_deref(), Some("other\0in\0docs\0dir"));
+    assert_eq!(
+        in_target.as_deref(),
+        Some("other\0in\0docs\0dir\ntarget/debug/latest\0in\0docs\0dir")
+    );
+    Ok(())
+}
+
+/// #17938 review: on Unix `a\b` is one directory name and `a/b` two, so a
+/// link retargeted from one to the other must change the identity. Two
+/// non-UTF-8 names that read alike lossily must not share one either.
+#[cfg(unix)]
+#[test]
+fn symlink_identity_keeps_backslash_and_non_utf8_names_apart() -> Result<(), String> {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    let root = fixture(
+        "symlink-identity-spelling",
+        &[
+            ("Cargo.toml", MANIFEST),
+            ("src/lib.rs", ""),
+            ("a/b/notes.txt", ""),
+            ("a\\b/notes.txt", ""),
+        ],
+    )?;
+    let first = root.join(OsStr::from_bytes(b"raw\xff"));
+    let second = root.join(OsStr::from_bytes(b"raw\xfe"));
+    std::fs::create_dir_all(&first).map_err(|error| error.to_string())?;
+    std::fs::create_dir_all(&second).map_err(|error| error.to_string())?;
+    let link = |target: &Path| {
+        let path = root.join("alias");
+        let _ = std::fs::remove_file(&path);
+        std::os::unix::fs::symlink(target, &path).map_err(|error| error.to_string())
+    };
+    link(&root.join("a/b"))?;
+    let two_components = workspace_symlink_identity(&root);
+    link(&root.join("a\\b"))?;
+    let one_component = workspace_symlink_identity(&root);
+    link(&first)?;
+    let first_raw = workspace_symlink_identity(&root);
+    link(&second)?;
+    let second_raw = workspace_symlink_identity(&root);
+    let _ = std::fs::remove_dir_all(&root);
+
+    assert_eq!(two_components.as_deref(), Some("alias\0in\0a/b\0dir"));
+    assert_eq!(one_component.as_deref(), Some("alias\0in\0a%5Cb\0dir"));
+    assert_eq!(first_raw.as_deref(), Some("alias\0in\0raw%FF\0dir"));
+    assert_eq!(second_raw.as_deref(), Some("alias\0in\0raw%FE\0dir"));
+    Ok(())
+}
+
+/// The spelling splits only on real separators and escapes everything a
+/// component could use to imitate one, including the escape itself.
+#[test]
+fn symlink_identity_spelling_is_unambiguous_for_separators_and_escapes() {
+    assert_eq!(symlink_identity_spelling(Path::new("a/b")), "a/b");
+    assert_eq!(symlink_identity_spelling(Path::new("/a/b")), "/a/b");
+    assert_eq!(symlink_identity_spelling(Path::new("a b/c")), "a b/c");
+    assert_eq!(symlink_identity_spelling(Path::new("a%5Cb")), "a%255Cb");
+    assert_ne!(
+        symlink_identity_spelling(Path::new("a%2Fb")),
+        symlink_identity_spelling(Path::new("a/b"))
+    );
+}
