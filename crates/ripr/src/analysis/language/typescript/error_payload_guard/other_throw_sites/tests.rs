@@ -56,3 +56,54 @@ fn unreadable_or_built_messages_may_carry_any_message() {
     assert!(site_may_carry("throw new Error('x')", "x"));
     assert!(!site_may_carry("throw new Error('y')", "x"));
 }
+
+#[test]
+fn an_unrelated_literal_does_not_rule_out_an_unread_alternative() {
+    // Review of #18977: `supplied` may be the pinned message; `'fallback'`
+    // says nothing about it.
+    for site in [
+        "throw new Error(select ? supplied : 'fallback')",
+        "throw new Error(supplied || 'fallback')",
+        "throw new Error(supplied ?? 'fallback')",
+        "throw new Error(format('fallback', supplied))",
+        "throw new Error(messages['fallback'])",
+        "throw new HttpError(supplied, 'E_FALLBACK')",
+        "throw new HttpError(prefix + detail, 'E_FALLBACK')",
+        "throw new Error((select ? supplied : 'fall') + 'back')",
+        "throw new Error('fallback', { cause: supplied })",
+        "throw select ? supplied : 'fallback'",
+        "reject(new Error(select ? supplied : 'fallback'))",
+        "reject(select ? supplied : new Error('fallback'))",
+        "throw wrap(new Error('fallback'))",
+    ] {
+        assert!(site_may_carry(site, "old"), "{site}");
+    }
+}
+
+#[test]
+fn a_fully_read_distinct_message_is_ruled_out() {
+    for site in [
+        "throw new Error('fallback')",
+        "throw new Error('fallback');",
+        "throw new TypeError(\n    'fallback'\n  )",
+        "throw Error('fallback')",
+        "throw new errors.HttpError(400, 'fallback')",
+        "throw new Error('fall' + 'back')",
+        "throw new Error('fallback: ' + supplied)",
+        "throw new Error(supplied + ' fallback ' + other.detail)",
+        "throw 'fallback'",
+        "throw 400",
+        "reject(new Error('fallback'))",
+        "reject('fallback')",
+    ] {
+        assert!(!site_may_carry(site, "old"), "{site}");
+    }
+    assert!(site_may_carry(
+        "throw new errors.HttpError(400, 'old')",
+        "old"
+    ));
+    assert!(site_may_carry("throw new Error('o' + 'ld')", "old"));
+    assert!(site_may_carry("throw new Error('ol' + suffix)", "old"));
+    assert!(site_may_carry("reject('old')", "old"));
+    assert!(site_may_carry("throw 400", "400"));
+}

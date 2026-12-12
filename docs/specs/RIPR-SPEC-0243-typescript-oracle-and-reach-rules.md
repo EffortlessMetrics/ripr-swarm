@@ -889,7 +889,12 @@ message from a template or a `+` concatenation that could form it, or holds
 no literal at all (a forwarded error, a message read from a name) lets the
 test pass on both versions without reaching the changed line, so it reads
 `broad_error` / weak, as does an owner ripr cannot read (amended
-2026-12-10, #18868). An
+2026-12-10, #18868). Another site is ruled out only when ripr reads every
+argument of its error as a literal, a number or a flat `+` chain: an
+argument that picks between alternatives or calls something
+(`cond ? supplied : 'fallback'`, `supplied || 'fallback'`,
+`format('fallback', supplied)`) may throw the pinned message whatever
+unrelated literal it holds (amended 2026-12-12, #18868). An
 anchored regex credits only when ripr can match it as a plain literal
 (no flags other than `u`, no metacharacters between the anchors other
 than escapes) whose text equals `String(err)` on exactly one side.

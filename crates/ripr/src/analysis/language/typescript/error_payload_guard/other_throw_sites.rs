@@ -45,31 +45,109 @@ pub(super) fn other_throw_sites(owner_source: &str, changed_line: &str) -> Optio
     Some(sites)
 }
 
-/// Whether a thrown or rejected site may carry `message`: it holds that
-/// literal, a template or `+` concatenation that might build it, or no
-/// literal at all (a forwarded error or a message read from a variable),
-/// so ripr cannot tell what it throws.
+/// Whether a thrown or rejected site may carry `message`. A site is ruled
+/// out only when ripr reads every argument of its error: each one a
+/// literal, a number, or a flat `+` chain that holds a literal `message`
+/// does not contain. Anything else may carry it: a forwarded error, a
+/// message read from a variable, a template, and an argument that picks
+/// between alternatives (`cond ? supplied : 'fallback'`,
+/// `supplied || 'fallback'`, `format('fallback', supplied)`), where an
+/// unrelated literal says nothing about the other alternative.
 pub(super) fn site_may_carry(site: &str, message: &str) -> bool {
     let Some(tokens) = tokenize(site) else {
         return true;
     };
-    let mut any_literal = false;
-    let concatenates = tokens
-        .iter()
-        .any(|token| matches!(token, LineToken::Other(op) if op == "+"));
-    for token in &tokens {
-        match token {
-            LineToken::Literal(value) => {
-                any_literal = true;
-                if value == message || (concatenates && message.contains(value.as_str())) {
-                    return true;
-                }
+    let Some(arguments) = error_arguments(&tokens) else {
+        return true;
+    };
+    arguments
+        .split(|token| is_punctuation(token, ","))
+        .any(|argument| argument_may_be(argument, message))
+}
+
+/// The argument tokens of the error a site throws or rejects:
+/// `throw new E(<arguments>)`, `reject(new E(<arguments>))`, `throw E(..)`,
+/// or the operand of a primitive `throw <operand>`. `None` when the site
+/// has another shape or an argument holds a bracket, so a nested call,
+/// array or object is never read as a flat argument.
+fn error_arguments(tokens: &[LineToken]) -> Option<&[LineToken]> {
+    let (mut rest, wrapped) = match tokens {
+        [LineToken::Other(word), rest @ ..] if word == "throw" => (rest, false),
+        [LineToken::Other(word), LineToken::Other(open), rest @ ..]
+            if word == "reject" && open == "(" =>
+        {
+            (rest, true)
+        }
+        _ => return None,
+    };
+    while let [rest_but_last @ .., last] = rest
+        && is_punctuation(last, ";")
+    {
+        rest = rest_but_last;
+    }
+    if wrapped {
+        let [inner @ .., close] = rest else {
+            return None;
+        };
+        if !is_punctuation(close, ")") {
+            return None;
+        }
+        rest = inner;
+    }
+    if let [LineToken::Other(word), after @ ..] = rest
+        && word == "new"
+    {
+        rest = after;
+    }
+    let arguments = match rest {
+        [
+            LineToken::Other(callee),
+            LineToken::Other(open),
+            arguments @ ..,
+            LineToken::Other(close),
+        ] if is_word(callee) && open == "(" && close == ")" => arguments,
+        operand => operand,
+    };
+    let flat = arguments.iter().all(|token| match token {
+        LineToken::Other(text) => is_word(text) || text == "+" || text == ",",
+        LineToken::Literal(_) | LineToken::Template { .. } => true,
+    });
+    flat.then_some(arguments)
+}
+
+/// Whether one flat argument may evaluate to `message`. A lone literal is
+/// that literal and a lone number is that number. A `+` chain may build
+/// `message` unless one of its literals does not occur in it. Every other
+/// argument, such as a lone variable or a template, may be anything.
+fn argument_may_be(argument: &[LineToken], message: &str) -> bool {
+    match argument {
+        [LineToken::Literal(value)] => value == message,
+        [LineToken::Other(number)] if number.starts_with(|c: char| c.is_ascii_digit()) => {
+            number == message
+        }
+        _ => {
+            let operands: Vec<&[LineToken]> =
+                argument.split(|token| is_punctuation(token, "+")).collect();
+            let chain_of_single_operands =
+                operands.len() > 1 && operands.iter().all(|operand| operand.len() == 1);
+            if !chain_of_single_operands {
+                return true;
             }
-            LineToken::Template { .. } => return true,
-            LineToken::Other(_) => {}
+            let mut literals = argument.iter().filter_map(literal_value).peekable();
+            literals.peek().is_none() || literals.all(|value| message.contains(value))
         }
     }
-    !any_literal
+}
+
+fn is_punctuation(token: &LineToken, punctuation: &str) -> bool {
+    matches!(token, LineToken::Other(text) if text == punctuation)
+}
+
+/// Whether an `Other` token is a name, a member path or a number rather
+/// than one punctuation character.
+fn is_word(text: &str) -> bool {
+    text.chars()
+        .all(|c| c.is_alphanumeric() || c == '_' || c == '$' || c == '.')
 }
 
 /// Byte offsets where `word` starts as a whole word in masked code.
