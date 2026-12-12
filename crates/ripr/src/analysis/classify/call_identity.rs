@@ -2626,11 +2626,32 @@ pub(super) fn root_library_item_module_path(
 /// (however its tokens are spaced or commented) or invokes any macro in item
 /// position (when `item_position_macros`). Read from the syntax tree, so `include /* c */ !(..)` counts.
 pub(super) fn source_may_splice_items(source: &str, item_position_macros: bool) -> bool {
+    source_may_splice_items_in(source, item_position_macros, false)
+}
+
+/// [`source_may_splice_items`] for a test target file. With
+/// `native_host_build` (a plain `cargo test` builds the target for the host,
+/// #17399), a macro definition or call that a native host build does not
+/// compile (`#[cfg(target_family = "wasm")]
+/// wasm_bindgen_test_configure!(run_in_browser);`) splices nothing (#17829).
+pub(super) fn source_may_splice_items_in(
+    source: &str,
+    item_position_macros: bool,
+    native_host_build: bool,
+) -> bool {
     use ra_ap_syntax::{AstNode, ast};
     let Some(parse) = crate::analysis::syntax::parse_clean_source_file(source) else {
         return true;
     };
     parse.tree().syntax().descendants().any(|node| {
+        if native_host_build
+            && (ast::MacroRules::can_cast(node.kind())
+                || ast::MacroDef::can_cast(node.kind())
+                || ast::MacroCall::can_cast(node.kind()))
+            && crate::analysis::syntax::native_host_items::compiled_out_on_native_host(&node)
+        {
+            return false;
+        }
         if ast::MacroRules::can_cast(node.kind()) || ast::MacroDef::can_cast(node.kind()) {
             return true;
         }

@@ -3402,13 +3402,21 @@ fn crate_name_unshadowed_in_file(
     };
     // A macro the file defines or calls in item position may splice an item
     // that rebinds the crate name, unless every such macro is in view and
-    // none can emit a type-namespace binder (#17827).
+    // none can emit a type-namespace binder (#17827). An item only a
+    // WebAssembly build compiles splices nothing into the host build a plain
+    // `cargo test` runs (#17829).
+    let native_host_build = crate::analysis::syntax::native_host_items::is_native_host_test_build(
+        index.member_crates.default_test_features(file).as_ref(),
+    );
     if facts.source.contains("include!")
-        || (super::call_identity::source_may_splice_items(&facts.source, true)
-            && !super::call_identity::local_macros_cannot_rebind_path_root(
-                &facts.source,
-                crate_name,
-            ))
+        || (super::call_identity::source_may_splice_items_in(
+            &facts.source,
+            true,
+            native_host_build,
+        ) && !super::call_identity::local_macros_cannot_rebind_path_root(
+            &facts.source,
+            crate_name,
+        ))
     {
         return false;
     }
