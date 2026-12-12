@@ -2195,6 +2195,13 @@ fn extract_imports_from_statements_inner(
     // Names whose members the file may replace (computed on the first
     // namespace binding).
     let mut mutated_names: Option<std::collections::HashSet<String>> = None;
+    // `import * as lib from './y'` namespace bindings whose members the file
+    // never replaces, so `const f = lib.f` picks the module's own export `f`
+    // (#18016). An ES namespace object is read-only, but a rebinding spelling
+    // such as `lib.f = stub` still goes through `member_mutations`.
+    let mut es_namespaces: std::collections::HashMap<String, String> =
+        std::collections::HashMap::new();
+    let mut es_mutated_names: Option<std::collections::HashSet<String>> = None;
     for (position, stmt) in statements.iter().enumerate() {
         // ES module import declarations: `import { x } from './y'`
         if let Statement::ImportDeclaration(import) = stmt {
@@ -2236,6 +2243,14 @@ fn extract_imports_from_statements_inner(
                         );
                     }
                     ImportDeclarationSpecifier::ImportNamespaceSpecifier(specifier) => {
+                        if whole_file
+                            && !es_mutated_names
+                                .get_or_insert_with(|| member_mutations_with(statements, false))
+                                .contains(specifier.local.name.as_str())
+                        {
+                            es_namespaces
+                                .insert(specifier.local.name.as_str().to_string(), source.clone());
+                        }
                         push_unique_import(
                             &mut out,
                             TypeScriptImport {
@@ -2324,6 +2339,26 @@ fn extract_imports_from_statements_inner(
                 let Some(init) = &declarator.init else {
                     continue;
                 };
+                // One member of an ES namespace import: a top-level `const f =
+                // lib.f` (or `lib.default`) binds the module's export, the twin
+                // of `import { f }` (#18016). Only a `const` binding is read:
+                // it cannot be reassigned, so every later `f(...)` reaches it.
+                if var_decl.kind == oxc_ast::ast::VariableDeclarationKind::Const
+                    && !var_decl.declare
+                    && let Some(local) = binding_identifier_name(&declarator.id)
+                    && let Some((member_source, member)) = es_namespace_member(init, &es_namespaces)
+                {
+                    push_unique_import(
+                        &mut out,
+                        TypeScriptImport {
+                            source: member_source,
+                            imported: Some(member),
+                            local: local.to_string(),
+                            namespace: false,
+                        },
+                    );
+                    continue;
+                }
                 if !require_is_ambient {
                     continue;
                 }
@@ -2596,6 +2631,28 @@ fn require_member_parts(
         }
         _ => None,
     }
+}
+
+/// `lib.name` or `lib["name"]` read off an ES namespace import: the module
+/// and the export name. Optional chains and computed keys other than a string
+/// literal are not read.
+fn es_namespace_member(
+    expr: &Expression<'_>,
+    namespaces: &std::collections::HashMap<String, String>,
+) -> Option<(String, String)> {
+    let (object, name) = match expr {
+        Expression::StaticMemberExpression(member) if !member.optional => {
+            (&member.object, member.property.name.as_str().to_string())
+        }
+        Expression::ComputedMemberExpression(member) if !member.optional => {
+            let Expression::StringLiteral(key) = &member.expression else {
+                return None;
+            };
+            (&member.object, key.value.to_string())
+        }
+        _ => return None,
+    };
+    Some((namespace_source(object, namespaces)?, name))
 }
 
 /// The module of a plain identifier naming a `const x = require("<literal>")`
@@ -3841,12 +3898,24 @@ pub(super) fn member_root_name<'a>(mut expr: &'a Expression<'_>) -> Option<&'a s
 /// `delete lib.f`, or any use of the bare namespace beyond a member read
 /// (`Object.assign(lib, ...)`, `Object.defineProperty(lib, ...)`).
 fn member_mutations(statements: &[Statement<'_>]) -> std::collections::HashSet<String> {
+    member_mutations_with(statements, true)
+}
+
+/// [`member_mutations`], where `calls_mutate` says whether a call through a
+/// namespace member counts as a write. A CommonJS `lib.f()` runs with `this =
+/// lib`, which can replace exports; an ES namespace object cannot be written
+/// through `this`, so its member calls are passive reads.
+fn member_mutations_with(
+    statements: &[Statement<'_>],
+    calls_mutate: bool,
+) -> std::collections::HashSet<String> {
     use oxc_ast::ast::Expression;
     // A namespace used any way but as the object of a member read or a
     // destructuring initializer (`const again = lib`, `f(lib)`, `{ lib }`)
     // escapes, and what it reaches can replace members.
     #[derive(Default)]
     struct Mutations {
+        calls_mutate: bool,
         mutated: std::collections::HashSet<String>,
         refs: std::collections::HashMap<String, usize>,
         safe: std::collections::HashMap<String, usize>,
@@ -3899,10 +3968,12 @@ fn member_mutations(statements: &[Statement<'_>]) -> std::collections::HashSet<S
         // and can replace the exports, so a call through a namespace member
         // is not a passive read (#10464 review).
         fn visit_call_expression(&mut self, call: &oxc_ast::ast::CallExpression<'a>) {
-            if matches!(
-                call.callee.get_inner_expression(),
-                Expression::StaticMemberExpression(_) | Expression::ComputedMemberExpression(_)
-            ) {
+            if self.calls_mutate
+                && matches!(
+                    call.callee.get_inner_expression(),
+                    Expression::StaticMemberExpression(_) | Expression::ComputedMemberExpression(_)
+                )
+            {
                 self.mutated
                     .extend(member_root_name(&call.callee).map(str::to_owned));
             }
@@ -3915,10 +3986,12 @@ fn member_mutations(statements: &[Statement<'_>]) -> std::collections::HashSet<S
             &mut self,
             tagged: &oxc_ast::ast::TaggedTemplateExpression<'a>,
         ) {
-            if matches!(
-                tagged.tag.get_inner_expression(),
-                Expression::StaticMemberExpression(_) | Expression::ComputedMemberExpression(_)
-            ) {
+            if self.calls_mutate
+                && matches!(
+                    tagged.tag.get_inner_expression(),
+                    Expression::StaticMemberExpression(_) | Expression::ComputedMemberExpression(_)
+                )
+            {
                 self.mutated
                     .extend(member_root_name(&tagged.tag).map(str::to_owned));
             }
@@ -3963,7 +4036,10 @@ fn member_mutations(statements: &[Statement<'_>]) -> std::collections::HashSet<S
             }
         }
     }
-    let mut mutations = Mutations::default();
+    let mut mutations = Mutations {
+        calls_mutate,
+        ..Mutations::default()
+    };
     for statement in statements {
         oxc_ast_visit::walk::walk_statement(&mut mutations, statement);
     }

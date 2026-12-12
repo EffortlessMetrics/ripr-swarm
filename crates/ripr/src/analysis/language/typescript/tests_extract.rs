@@ -1418,8 +1418,13 @@ pub(crate) fn collect_tests_from_statements<'s, 'a>(
             &functions,
             Some(resolved),
         ) {
+            let mut alias_guard = None;
             if let Some(call) = statement_call(stmt) {
                 test.assertion_admission = scope.admission.admission_of(call, &test.assertions);
+                alias_guard = scope
+                    .admission
+                    .conditional_alias_guard(call)
+                    .map(str::to_owned);
             }
             // Test callback parameters (`it.each` rows, Vitest fixtures)
             // shadow every enclosing binding of the same name.
@@ -1459,10 +1464,20 @@ pub(crate) fn collect_tests_from_statements<'s, 'a>(
                 resolved.into()
             };
             test.setup_hook_bodies = scope.hook_levels.iter().flatten().cloned().collect();
-            if !scope.guards.is_empty() {
+            if !scope.guards.is_empty() || alias_guard.is_some() {
                 // Fail-closed cap: the test still reaches its owner, but a
                 // registration that may not happen cannot credit an oracle.
-                test.conditional_registration = Some(scope.guards.join(" && "));
+                // A conditional runner alias (`cond ? test.skip : test`) is
+                // one more guard (#18016 review).
+                test.conditional_registration = Some(
+                    scope
+                        .guards
+                        .iter()
+                        .map(String::as_str)
+                        .chain(alias_guard.as_deref())
+                        .collect::<Vec<_>>()
+                        .join(" && "),
+                );
                 test.assertions.clear();
                 test.assertion_admission = TypeScriptAssertionAdmission::Unresolved;
             }
