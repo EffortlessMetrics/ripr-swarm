@@ -526,9 +526,25 @@ pub(crate) fn render_human_triage(
                             .selected
                             .is_some_and(|finding| finding.static_limit_kind.is_some()) =>
                 {
-                    out.push_str(
-                        "  Safe next action: preview-language evidence is advisory; the repair packet is blocked by the named static limitation, not by missing fields; resolve the limitation and rerun preview evidence before acting\n",
-                    );
+                    // #17693: a limit raised from the changed production code is
+                    // not resolved by a test change, so a rerun does not clear it.
+                    let production_side = triage.selected.is_some_and(|finding| {
+                        matches!(
+                            finding.language,
+                            Some(LanguageId::TypeScript | LanguageId::JavaScript)
+                        ) && finding
+                            .static_limit_kind
+                            .is_some_and(|kind| kind.is_production_side_in_typescript())
+                    });
+                    if production_side {
+                        out.push_str(
+                            "  Safe next action: preview-language evidence is advisory; the repair packet is blocked by a named static limitation that comes from the changed production code, so a test change will not clear it; check the changed behavior by hand\n",
+                        );
+                    } else {
+                        out.push_str(
+                            "  Safe next action: preview-language evidence is advisory; the repair packet is blocked by the named static limitation, not by missing fields; resolve the limitation and rerun preview evidence before acting\n",
+                        );
+                    }
                 }
                 not_ready => match triage.selected {
                     Some(finding) if finding.language == Some(LanguageId::Python) => {
@@ -608,6 +624,17 @@ pub(crate) fn render_human_triage(
                     "  Safe next action: this root has no changes, but {}; run `{}` to analyze them\n",
                     super::escape_terminal_display(&changes.summary()),
                     super::escape_terminal_display(&changes.command())
+                ));
+            } else if let Some(base) = output.base.as_deref()
+                && let Some(deleted) =
+                    crate::analysis::deleted_files_scope_fact(output.analysis_outcome.as_ref())
+            {
+                // #17931: a deletion is a change. Never tell the reader that
+                // nothing changed; name what was deleted and that ripr cannot
+                // analyze it.
+                out.push_str(&format!(
+                    "  Safe next action: against `{base}`, {}; this is not an all-clear for the deleted behavior or the tests it held; review them by hand, or change a remaining file and re-run\n",
+                    super::escape_terminal_display(&deleted)
                 ));
             } else if let Some(base) = output.base.as_deref()
                 && crate::output::analyzed_revisions::is_working_tree_read(output)
