@@ -386,8 +386,10 @@ pub(crate) fn empty_macro_binding_ambiguities(
     .collect()
 }
 
-/// Where a file may rebind a trusted macro name, and how.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// Where a file may rebind a trusted macro name, and how. Serialized only by
+/// the persisted per-file macro-site scan (`repo-macro-site-scans`), whose
+/// schema version must move with any change to this shape.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct MacroBindingSite {
     /// 1-based line of the binding item; 0 when the file did not parse.
     pub(crate) line: usize,
@@ -412,7 +414,7 @@ pub(crate) struct MacroBindingSite {
     pub(crate) module_local: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) enum MacroBindingKind {
     /// The file is not parser-clean, so any binding may hide in it.
     Unparsed,
