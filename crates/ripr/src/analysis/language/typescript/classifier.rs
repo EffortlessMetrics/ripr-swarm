@@ -11647,7 +11647,7 @@ fn classify_resolved_owner_once(
         };
         // The stronger fact wins: a changed line no test input enters is
         // infection `no`, whatever shape the edit has.
-        let untaken = if weak && !is_predicate {
+        let untaken = if weak {
             ts_unentered_guard(&post_ladder_context)
         } else {
             None
@@ -11660,10 +11660,7 @@ fn classify_resolved_owner_once(
         if let Some(guard) = untaken {
             verdict.class = ExposureClass::ReachableUnrevealed;
             verdict.discriminate_state = StageState::Unknown;
-            verdict.missing = vec![format!(
-                "The change to `{}` sits inside `{}`, and no related test call enters it: {}. The changed line never runs under the tests, so no assertion can observe it. Add a test input that enters the guard.",
-                owner.name, guard.condition, guard.observed
-            )];
+            verdict.missing = vec![guard.missing(&owner.name)];
             infection = Some(TsInfectionVerdict {
                 state: StageState::No,
                 shape: "branch_not_entered",
@@ -12539,15 +12536,10 @@ fn ts_apply_post_ladder_rules(
         }
     }
     // #8569: a changed line under an `if` arm no related test call enters.
-    if !matches!(context.probe_shape.family, ProbeFamily::Predicate)
-        && let Some(guard) = ts_unentered_guard(context)
-    {
+    if let Some(guard) = ts_unentered_guard(context) {
         verdict.class = ExposureClass::WeaklyExposed;
         verdict.discriminate_state = StageState::Weak;
-        verdict.missing = vec![format!(
-            "The change to `{}` sits inside `{}`, and no related test call enters it: {}. The changed line never runs under the tests, so no assertion can observe it. Add a test input that enters the guard.",
-            context.owner.name, guard.condition, guard.observed
-        )];
+        verdict.missing = vec![guard.missing(&context.owner.name)];
         return;
     }
     // #15393: a changed default parameter value no related call lets apply.
@@ -12901,8 +12893,24 @@ fn ts_catch_arm_json_parse_unreached(context: &TsPostLadderContext<'_>) -> Optio
 
 /// The guard no related test call enters, and what the tests pass instead.
 struct TsUnenteredGuard {
+    inline: bool,
     condition: String,
     observed: String,
+}
+
+impl TsUnenteredGuard {
+    fn missing(&self, owner: &str) -> String {
+        // The condition still runs on a single-line throw.
+        let subject = if self.inline {
+            "changed throw"
+        } else {
+            "changed line"
+        };
+        format!(
+            "The change to `{owner}` sits inside `{}`, and no related test call enters it: {}. The {subject} never runs under the tests, so no assertion can observe it. Add a test input that enters the guard.",
+            self.condition, self.observed
+        )
+    }
 }
 
 /// #8569: `Some` when the changed line sits under `if` / `else` arms and
@@ -12920,12 +12928,19 @@ fn ts_unentered_guard(context: &TsPostLadderContext<'_>) -> Option<TsUnenteredGu
     if context.candidates.is_empty() {
         return None;
     }
-    let enclosing = enclosing_conditions(source, owner.start_line, context.line, context.line_text);
-    let after_nonzero_return = enclosing.is_none();
+    // An inline message edit is classified as a predicate because its
+    // line starts with `if`. A change to the predicate itself may take a
+    // different arm, so never use the new guard alone to exclude it.
+    let inline = matches!(context.probe_shape.family, ProbeFamily::Predicate);
+    let enclosing = if inline {
+        None
+    } else {
+        enclosing_conditions(source, owner.start_line, context.line, context.line_text)
+    };
+    let isolated_throw = enclosing.is_none();
     let conditions = enclosing.or_else(|| {
         let error = context.ladder.error_facts;
         if !context.single_line_replacement
-            || !matches!(context.probe_shape.family, ProbeFamily::ErrorPath)
             || !error.sole_throw_site
             || !error.message_only
             || error.old_message.is_none()
@@ -12933,7 +12948,12 @@ fn ts_unentered_guard(context: &TsPostLadderContext<'_>) -> Option<TsUnenteredGu
         {
             return None;
         }
-        super::guard_entry_guard::isolated_throw_after_return(
+        let read = match context.probe_shape.family {
+            ProbeFamily::Predicate => super::guard_entry_guard::inline_throw_guard,
+            ProbeFamily::ErrorPath => super::guard_entry_guard::isolated_throw_after_return,
+            _ => return None,
+        };
+        read(
             source,
             owner.start_line,
             context.line,
@@ -13058,9 +13078,12 @@ fn ts_unentered_guard(context: &TsPostLadderContext<'_>) -> Option<TsUnenteredGu
             }
             for arguments in owner_calls {
                 // An actual argument named `undefined` may also bind a local value.
-                // The early-return witness only admits a direct numeric literal.
-                if after_nonzero_return
-                    && !matches!(arguments.as_slice(), [arg] if signed_numeric_expected_value(arg).is_some())
+                // Isolated throw guards admit only direct numeric arguments.
+                if isolated_throw
+                    && (arguments.len() != params.len()
+                        || arguments
+                            .iter()
+                            .any(|arg| signed_numeric_expected_value(arg).is_none()))
                 {
                     return None;
                 }
@@ -13089,6 +13112,7 @@ fn ts_unentered_guard(context: &TsPostLadderContext<'_>) -> Option<TsUnenteredGu
     observed.sort();
     observed.dedup();
     Some(TsUnenteredGuard {
+        inline,
         condition: conditions
             .iter()
             .map(|condition| condition.display())
