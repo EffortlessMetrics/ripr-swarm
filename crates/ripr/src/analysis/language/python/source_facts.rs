@@ -80,6 +80,10 @@ pub(super) struct PythonSourceFacts {
     /// #14144/#14145). Default for a test file or one that does not parse.
     #[serde(default)]
     pub(super) route_apps: super::route_apps::RouteAppFacts,
+    /// Module-level `Name = Machine.TestCase` registrations of Hypothesis
+    /// state machines in a test file (#10761).
+    #[serde(default)]
+    pub(super) generated_machines: Vec<super::generated_machine::PythonGeneratedMachine>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -686,6 +690,7 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
         module_attribute_writes: Vec::new(),
         derived_bindings: None,
         route_apps: super::route_apps::RouteAppFacts::default(),
+        generated_machines: Vec::new(),
     };
     let module = match parse_module_result(file, source) {
         Ok(Mod::Module(module)) => module,
@@ -830,6 +835,10 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
         },
         &mut snapshot.tests,
     );
+    if is_test_file(file) {
+        snapshot.generated_machines =
+            super::generated_machine::collect_generated_machines(source, &module.body, &imports);
+    }
     snapshot.fixtures = super::fixtures::collect_fixture_defs(file, source, &module.body, &imports);
     snapshot.fixture_side_effects =
         super::fixtures::collect_fixture_side_effects(source, &module.body, &imports);
