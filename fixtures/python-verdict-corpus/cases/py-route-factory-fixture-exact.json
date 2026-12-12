@@ -1,0 +1,45 @@
+{
+  "case_id": "py-route-factory-fixture-exact",
+  "subject_id": "authored-py-pytest-route-factory-exact",
+  "diff": "cases/py-route-factory-fixture-exact.diff",
+  "anchor": {
+    "file": "routeapps/ledgers.py",
+    "line": 8
+  },
+  "edit_kind": "behavior_change",
+  "behavior_family": "value_return",
+  "test_shape": "pytest_client_fixture_over_a_factory_built_app_exact_assertion",
+  "hard_case": "the `client` fixture builds its client over `build_app()`, a factory that returns the route's application, and the test asserts the exact response",
+  "truth": {
+    "state": "discriminated",
+    "method": "runtime_mutant_kill",
+    "test_command": "python -m pytest -q -p no:cacheprovider",
+    "toolchain": "Python 3.13.18, pytest 9.1.1, x86_64-linux",
+    "mutants": [
+      {
+        "replacement": "return {\"rows\": 4}",
+        "mutated_line": null,
+        "outcome": "tests_failed",
+        "failing_test": "tests/ledgers/test_ledgers.py::test_ledgers_rows",
+        "equivalence_review": "not equivalent: the ledger row count changes and the exact assertion compares it"
+      }
+    ]
+  },
+  "expected": {
+    "ideal_verdict": "credited",
+    "acceptable_verdicts": [
+      "credited",
+      "limited",
+      "silent"
+    ]
+  },
+  "reasoning": "`tests/ledgers/conftest.py` builds the `client` fixture as `TestClient(build_app())`, and `build_app()` in `routeapps/ledgers.py` returns the module-level `app` the `ledgers` route is registered on. The test asserts the exact response, so a changed row count fails it. The factory fact ties the client to the route's own application (#14144).",
+  "labeling_observation": {
+    "ripr_commit": "2b7f2112",
+    "full_checkout_verdict": "limited",
+    "full_checkout_classifications": [
+      "static_unknown"
+    ],
+    "excerpt_parity": "matched"
+  }
+}
