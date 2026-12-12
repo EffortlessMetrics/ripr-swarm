@@ -95,8 +95,10 @@ does.
 
 Provable matching is defined for this pattern grammar and no other:
 
-- integer, char, bool and string literals;
-- integer ranges with literal bounds (`a..=b`, `a..b`, `..=b`, `a..`);
+- integer, char, bool and string literals, and ASCII byte literals, which
+  are their `u8` value (`b'a'` is `97`; #18957);
+- integer ranges with integer or byte literal bounds (`a..=b`, `a..b`,
+  `..=b`, `a..`, `b'a'..=b'z'`);
 - enum variant paths, qualified (`Kind::A`) or bare imported, including the
   prelude constructors `Some`, `None`, `Ok` and `Err`;
 - tuple-variant and tuple patterns whose subpatterns are in this grammar,
