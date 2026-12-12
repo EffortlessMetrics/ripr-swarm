@@ -44,8 +44,8 @@ use super::related_tests::{
 use super::row_miss::{RowMissChange, annotate_row_misses};
 use super::self_container_reader;
 use super::sink_alignment::{
-    AlignmentPrep, CreditedAssertion, SinkAlignment, classify_sink_alignment_prepared,
-    enclosing_literal_pair, sink_alignment_and_rows,
+    AlignmentPrep, AlignmentSite, CreditedAssertion, SinkAlignment,
+    classify_sink_alignment_prepared, enclosing_literal_pair, sink_alignment_and_rows,
 };
 use super::static_limits::{
     IMPORTED_NAME_LIMIT_EVIDENCE, LAMBDA_LIMIT_EVIDENCE, PythonStaticLimit,
@@ -968,6 +968,13 @@ fn classify_change_for_owner_inner<'a>(
     });
     let literal_pair = owner_source
         .and_then(|source| enclosing_literal_pair(source, line, line_text, old_line_text));
+    let result_selectors = super::method_result_local::changed_result_selectors(
+        owner_source,
+        owner,
+        line,
+        line_text,
+        old_line_text,
+    );
     // The alignment index depends only on the owner and the run's tests, so a
     // run's memo builds it once per owner (#10914).
     let built_prep;
@@ -985,7 +992,10 @@ fn classify_change_for_owner_inner<'a>(
         &related,
         alignment_prep,
         guard_entered,
-        literal_pair.as_ref(),
+        AlignmentSite {
+            literal_pair: literal_pair.as_ref(),
+            result_selectors: result_selectors.as_deref(),
+        },
     );
     // The credit retains the original assertion and its parsed context;
     // another strong assertion in the same test cannot donate or erase it.
@@ -1071,8 +1081,13 @@ fn classify_change_for_owner_inner<'a>(
     };
     // The bound result of a self-returning owner method, asserted exactly on
     // the changed field: the shape the unread-owner-result-field repair asks
-    // for, credited so that repair can close.
-    let owner_result_read = (module_value.is_empty() && !alignment.observes())
+    // for, credited so that repair can close. It also names a credit the
+    // bound-receiver branch already gave through a result local (#17650):
+    // this reader is the narrower owner of that shape.
+    let owner_result_read = (module_value.is_empty()
+        && (!alignment.observes()
+            || alignment.alignment_reason
+                == "strong_oracle_observes_owner_method_on_bound_receiver"))
         .then(|| {
             owner_source.and_then(|source| {
                 owner_result_field_read(owner, source, line, &family, &related, &related_candidates)
@@ -2469,7 +2484,10 @@ fn classify_change_for_owner_inner<'a>(
             &strength_only_related,
             alignment_prep,
             guard_entered,
-            literal_pair.as_ref(),
+            AlignmentSite {
+                literal_pair: literal_pair.as_ref(),
+                result_selectors: result_selectors.as_deref(),
+            },
         );
         let reason = strength_only.alignment_reason;
         if reason == "no_strong_oracle"
@@ -3091,6 +3109,7 @@ fn classify_change_for_owner_inner<'a>(
             old_line_text,
             guard_entered,
             literal_pair: literal_pair.as_ref(),
+            result_selectors: result_selectors.as_deref(),
             focus: &focus,
             boundary_fact: crate::domain::input_boundary_fact(
                 &missing_discriminators,
@@ -3218,8 +3237,15 @@ fn classify_change_for_owner_inner<'a>(
             .iter()
             .find(|helper| std::ptr::eq(helper.candidate.test, test))
         {
+            // Name the functions between the caller the test calls and the
+            // owner, so the reach reads as the real call chain (#17855).
+            let through = if helper.via.is_empty() {
+                String::new()
+            } else {
+                format!(" through {}", helper.via.join(" -> "))
+            };
             evidence.push(format!(
-                "{}: {} calls {} ({})",
+                "{}: {} calls {}{through} ({})",
                 if helper.candidate.relation == PythonRelationKind::RouteHelperCall {
                     "route_helper_call"
                 } else if helper.cross_module {
