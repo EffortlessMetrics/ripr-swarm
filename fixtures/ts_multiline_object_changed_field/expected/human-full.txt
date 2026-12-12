@@ -88,4 +88,4 @@ Drill in:
   ripr explain --root <cwd>/fixtures/ts_multiline_object_changed_field/input --diff <cwd>/fixtures/ts_multiline_object_changed_field/diff.patch --mode fast probe:src_m.ts:typescript_preview:d3ccffaf
   ripr context --root <cwd>/fixtures/ts_multiline_object_changed_field/input --diff <cwd>/fixtures/ts_multiline_object_changed_field/diff.patch --mode fast --at probe:src_m.ts:typescript_preview:d3ccffaf
 
-Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.
