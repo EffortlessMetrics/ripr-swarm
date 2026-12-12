@@ -19961,6 +19961,7 @@ tests = [
   "crates/ripr/tests/typescript_operand_comparison_far_input.rs::a_comparison_that_is_not_a_whole_operand_keeps_the_ladder_result",
   "crates/ripr/tests/typescript_operand_comparison_far_input.rs::an_owner_that_runs_again_inside_the_tested_call_keeps_the_ladder_result",
   "crates/ripr/tests/typescript_operand_comparison_far_input.rs::a_comparison_that_opens_a_continuation_line_is_not_read_as_an_operand",
+  "crates/ripr/tests/typescript_operand_comparison_far_input.rs::a_comparison_that_ends_the_line_is_not_read_as_an_operand",
   "fixtures/typescript_field_comparison_far_input",
   "fixtures/typescript_recursive_comparison_reached_boundary",
   "crates/ripr/src/analysis/language/typescript/tests/comparison_edit_tests.rs::an_input_where_the_comparisons_differ_keeps_the_credit",
