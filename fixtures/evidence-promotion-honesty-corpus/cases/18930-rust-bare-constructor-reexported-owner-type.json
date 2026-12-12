@@ -1,0 +1,25 @@
+{
+  "id": "18930-rust-bare-constructor-reexported-owner-type",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/rust_bare_constructor_reexported_owner_type",
+  "vector": "bare_tuple_constructor_head_names_the_reexported_owner_type",
+  "control": "must_stay_exposed",
+  "probe_family": "return_value",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    }
+  ]
+}
