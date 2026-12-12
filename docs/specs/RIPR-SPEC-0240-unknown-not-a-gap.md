@@ -171,8 +171,10 @@ guarded-return refusal stands: its twin `trap-steps-early-return`
 (`if steps(2) < 1000 { return; }` before `assert_eq!(steps(2), 14)`, which
 also returns early for every wrong value below 1000) stays
 `reachable_unrevealed`. A guard that holds at `e` but at no wrong value
-(`== e`) lets every wrong value reach the assertion; it still reads as a
-gap and is a separate, pre-existing case (#7044). A call with a
+(`== e`) lets every wrong value reach the assertion, so it is the same
+analyzer limit (#7044): `AssertionRefusal::ValueGuard` with
+`fires_at_expected`, disclosed as returning only at the value the assertion
+expects rather than as sparing it. A call with a
 string or char literal argument stays out, since matching the guard's
 call ignores whitespace. Both cases' labeled mutants were run (runtime mutant
 kill truth in the verdict corpus). An unconditional `return;` before the
@@ -1173,8 +1175,9 @@ TypeScript discovery counts at most `RIPR_TS_MAX_WORKSPACE_FILES` candidate
 source files (20,000 by default; routed extensions minus the generated-name
 family). Directories, assets and generated files do not consume that cap. A
 separate total-entry backstop of five times the cap (100,000 by default) still
-ends a walk over a huge non-source tree, and entries are visited in sorted-name
-order. Either bound sets the one `truncated` flag, so the disclosure names both
+ends a walk over a huge non-source tree. A diff visits directories on changed
+source paths first, then the immediate children of the containing directories
+below the workspace root. This can admit a nearby test before the cut. Either bound sets the one `truncated` flag, so the disclosure names both
 bounds rather than which tripped. When a bound trips, the test universe is partial, so a finding that would say no test
 reaches the change rests on tests the walk may never have read.
 

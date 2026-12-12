@@ -3714,6 +3714,12 @@ fn ambiguous_candidates_describe_what_tells_them_apart() {
             && text.contains("in pricing::discounted_total"),
         "{text}"
     );
+    // #18062: the line tells apart candidates whose kind, expression and
+    // owner are identical (two `None =>` arms in one function).
+    assert!(
+        text.ends_with(&format!(", line {})", entry.seam.display_line())),
+        "{text}"
+    );
     let mut long = gate_entry(SeamGripClass::Ungripped, Vec::new());
     long.seam = crate::analysis::seams::RepoSeam::new(
         "src/pricing.rs",
