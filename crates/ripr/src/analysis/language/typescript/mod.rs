@@ -721,6 +721,8 @@ impl TypeScriptAdapter {
         let mut all_owners: Vec<TypeScriptOwner> = Vec::new();
         let mut all_tests: Vec<TypeScriptTest> = Vec::new();
         let mut node_test_lines = std::collections::HashMap::new();
+        let workspace_vitest = WorkspaceVitest::discover(&options.root);
+        let mut vitest_lines = std::collections::HashMap::new();
         let mut parse_limits: Vec<TypeScriptParseLimit> = Vec::new();
         let mut read_failures: Vec<TypeScriptReadFailure> = Vec::new();
         let mut extraction_gaps: Vec<TypeScriptTestExtractionGap> = Vec::new();
@@ -1150,6 +1152,12 @@ impl TypeScriptAdapter {
                 let registrations = node_test_registration_lines(relative, source, &tests);
                 if !registrations.is_empty() {
                     node_test_lines.insert(relative.clone(), registrations);
+                }
+                if workspace_vitest.is_some() {
+                    let lines = direct_vitest_lines(source, &tests);
+                    if !lines.is_empty() {
+                        vitest_lines.insert(relative.clone(), lines);
+                    }
                 }
                 all_tests.extend(tests);
             } else {
@@ -1774,6 +1782,21 @@ impl TypeScriptAdapter {
                         VerifyRoute::TestPackage => test_package.as_ref(),
                         VerifyRoute::NoRoute => None,
                     };
+                    // #17529: the root can collect a workspace member's own
+                    // tests. Never override a sibling refusal or nested route.
+                    let workspace_route = workspace_vitest.as_ref().and_then(|workspace| {
+                        let (file, line) = best_test.as_ref()?;
+                        let local = test_package.as_ref()?;
+                        if local.package_root != pkg_discovery.package_root {
+                            return None;
+                        }
+                        workspace.route(local, file, &options.root, || {
+                            vitest_lines
+                                .get(file)
+                                .is_some_and(|lines| lines.contains(line))
+                        })
+                    });
+                    let verify_discovery = workspace_route.or(verify_discovery);
                     match verify_discovery {
                         Some(discovery) => finding.evidence.extend(discovery.evidence_lines()),
                         // No package names a runnable route: the related test's

@@ -208,3 +208,99 @@ fn only_a_direct_runner_with_a_quoted_pattern_accepts_the_file() -> Result<(), S
     assert_eq!(registered.readiness()?["verify_command_count"], 1);
     Ok(())
 }
+
+const MEMBER_TEST: &str = "import { test, expect } from 'vitest';\nimport { pad } from '../src/size.js';\ntest('pads', () => {\n  expect(pad(30)).toBe(true);\n});\n";
+
+/// Keep the test file and the changed owner in the same tool-free member.
+/// The sibling and nested selection cases are covered by #18727.
+fn npm_workspace(member_test: &str, members: &str) -> Result<Subject, std::io::Error> {
+    let subject = Subject::create("vitest run", member_test).map_err(std::io::Error::other)?;
+    let root = &subject.0;
+    let dir = root.join("packages/a");
+    std::fs::create_dir_all(&dir)?;
+    for name in ["test", "src"] {
+        std::fs::rename(root.join(name), dir.join(name))?;
+    }
+    std::fs::write(dir.join("package.json"), r#"{"name":"a"}"#)?;
+    std::fs::write(
+        root.join("package.json"),
+        format!(
+            r#"{{"private":true,"workspaces":{members},"devDependencies":{{"vitest":"4.1.11"}},"scripts":{{"test":"vitest run"}}}}"#
+        ),
+    )?;
+    std::fs::rename(root.join("pnpm-lock.yaml"), root.join("package-lock.json"))?;
+    std::fs::write(root.join("package-lock.json"), "{}")?;
+    std::fs::write(
+        root.join("change.diff"),
+        DIFF.replace("src/size.js", "packages/a/src/size.js"),
+    )?;
+    Ok(subject)
+}
+
+#[test]
+fn member_with_direct_vitest_registration_uses_root_runner_and_root_relative_file()
+-> Result<(), Box<dyn std::error::Error>> {
+    let spaced = MEMBER_TEST.replace("test(", "test \t(");
+    for (members, test) in [
+        (r#"["packages/*"]"#, MEMBER_TEST),
+        (r#"["packages/a"]"#, MEMBER_TEST),
+        (r#"["packages/a"]"#, spaced.as_str()),
+    ] {
+        let subject = npm_workspace(test, members)?;
+        let output = subject.check_json()?;
+        assert!(output.contains("typescript_package_root: ."), "{output}");
+        assert!(output.contains("typescript_verify_command: npx --no-install vitest run packages/a/test/size.test.js"), "{output}");
+        assert!(!output.contains("typescript_framework_hint_unresolved"));
+        assert_eq!(subject.readiness()?["verify_command_count"], 1);
+    }
+    Ok(())
+}
+
+#[test]
+fn member_without_compatible_workspace_evidence_preserves_the_missing_command()
+-> Result<(), Box<dyn std::error::Error>> {
+    let wildcard = r#"["packages/*"]"#;
+    let focused = MEMBER_TEST.replace("test(", "test.only(");
+    for (label, members, test, override_file) in [
+        ("focused suite", wildcard, focused.as_str(), None),
+        ("unlisted", r#"["packages/b"]"#, MEMBER_TEST, None),
+        (
+            "exclusion",
+            r#"["packages/*","!packages/a"]"#,
+            MEMBER_TEST,
+            None,
+        ),
+        (
+            "root excludes suite",
+            wildcard,
+            MEMBER_TEST,
+            Some("vitest.config.ts"),
+        ),
+        (
+            "member config",
+            wildcard,
+            MEMBER_TEST,
+            Some("packages/a/vite.config.mts"),
+        ),
+        ("different runner", wildcard, UVU_TEST_JS, None),
+    ] {
+        let subject = npm_workspace(test, members)?;
+        if let Some(config) = override_file {
+            std::fs::write(
+                subject.0.join(config),
+                "export default {test:{exclude:['**/size.test.js']}};",
+            )?;
+        }
+        let output = subject.check_json()?;
+        assert!(
+            output.contains("typescript_package_root: packages/a"),
+            "{label} {output}"
+        );
+        assert!(
+            !output.contains("typescript_verify_command:"),
+            "{label} {output}"
+        );
+        assert_eq!(subject.readiness()?["verify_command_count"], 0, "{label}");
+    }
+    Ok(())
+}
