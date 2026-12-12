@@ -169,6 +169,34 @@ fn a_variant_other_production_code_builds_stays_unconfirmed() -> Result<(), Stri
 }
 
 #[test]
+fn a_variant_production_code_builds_under_another_name_stays_unconfirmed() -> Result<(), String> {
+    // #17873: a rename lets production code build a `BadDigit` value with no
+    // `BadDigit {` head (`Bad { pos: 0 }`), so the owner's literal is no
+    // longer the only source of the value the pattern matches. The rename
+    // may sit at file level or inside the function that uses it.
+    for items in [
+        "\npub fn first_bad() -> ParseError {\n    use ParseError::BadDigit as Bad;\n    Bad { pos: 0 }\n}\n",
+        "\nuse ParseError::BadDigit as Bad;\n\npub fn first_bad() -> ParseError {\n    Bad { pos: 0 }\n}\n",
+        "\npub use self::ParseError::BadDigit\n    as Bad;\n",
+    ] {
+        let finding = pos_finding(
+            "assert_matches!(parse_num(\"x1\"), Err(ParseError::BadDigit { pos: 0 }));",
+            items,
+            "",
+        )?;
+        assert_ne!(finding["classification"], "exposed", "{items}: {finding}");
+    }
+    // A rename of another name leaves the reading as it was.
+    let finding = pos_finding(
+        "assert_matches!(parse_num(\"x1\"), Err(ParseError::BadDigit { pos: 0 }));",
+        "\npub fn none() -> ParseError {\n    use ParseError::Empty as Nothing;\n    Nothing\n}\n",
+        "",
+    )?;
+    assert_eq!(finding["classification"], "exposed", "{finding}");
+    Ok(())
+}
+
+#[test]
 fn a_test_side_build_or_input_stays_unconfirmed() -> Result<(), String> {
     for (assertions, test_items) in [
         // A test-module helper builds the variant and might feed the owner.
