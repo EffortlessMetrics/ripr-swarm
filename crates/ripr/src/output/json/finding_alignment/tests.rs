@@ -7,6 +7,7 @@ use crate::domain::{
     Probe, ProbeFamily, ProbeId, RelatedTest, RevealEvidence, RiprEvidence, SourceLocation,
     StageEvidence, StageState,
 };
+use std::path::Path;
 
 #[test]
 fn groups_const_declaration_and_adjacent_literal() -> Result<(), String> {
@@ -27,7 +28,7 @@ fn groups_const_declaration_and_adjacent_literal() -> Result<(), String> {
         ),
     ];
 
-    let report = report_for_findings(&findings)
+    let report = report_for_findings(Path::new(""), &findings)
         .ok_or_else(|| "presentation text should align".to_string())?;
     assert_eq!(report.summary.raw_signals, 2);
     assert_eq!(report.summary.canonical_items, 1);
@@ -44,7 +45,7 @@ fn groups_const_declaration_and_adjacent_literal() -> Result<(), String> {
         .primary_anchor
         .as_ref()
         .ok_or_else(|| "grouped item should expose a primary anchor".to_string())?;
-    assert_eq!(primary_anchor.file, "src/device_labels.rs");
+    assert_eq!(primary_anchor.file, "./src/device_labels.rs");
     assert_eq!(primary_anchor.line, 46);
     assert_eq!(primary_anchor.kind, "exposed");
     assert_eq!(
@@ -105,10 +106,10 @@ fn canonical_id_is_stable_across_line_movement() -> Result<(), String> {
         ),
     ];
 
-    let before_report =
-        report_for_findings(&before).ok_or_else(|| "before should align".to_string())?;
-    let after_report =
-        report_for_findings(&after).ok_or_else(|| "after should align".to_string())?;
+    let before_report = report_for_findings(Path::new(""), &before)
+        .ok_or_else(|| "before should align".to_string())?;
+    let after_report = report_for_findings(Path::new(""), &after)
+        .ok_or_else(|| "after should align".to_string())?;
 
     assert_eq!(
         before_report.items[0].canonical_gap_id,
@@ -154,7 +155,7 @@ fn similar_text_in_different_constants_does_not_collide() -> Result<(), String> 
         ),
     ];
 
-    let report = report_for_findings(&findings)
+    let report = report_for_findings(Path::new(""), &findings)
         .ok_or_else(|| "presentation text should align".to_string())?;
 
     assert_eq!(report.summary.canonical_items, 2);
@@ -179,7 +180,7 @@ fn string_literal_without_text_constant_does_not_create_item() {
         "\"apple-m3-air-cpu-neon = M3 MacBook Air Apple CPU/NEON lane\";",
     )];
 
-    assert!(report_for_findings(&findings).is_none());
+    assert!(report_for_findings(Path::new(""), &findings).is_none());
 }
 
 #[test]
@@ -192,7 +193,7 @@ fn non_presentation_string_constant_does_not_create_item() {
         "pub const CACHE_KEY: &str = \"apple-m3-air-cpu-neon\";",
     )];
 
-    assert!(report_for_findings(&findings).is_none());
+    assert!(report_for_findings(Path::new(""), &findings).is_none());
 }
 
 #[test]
@@ -205,7 +206,7 @@ fn declaration_without_literal_uses_owner_identity_group() -> Result<(), String>
         "pub const APPLE_DEVICE_LABEL: &str =",
     )];
 
-    let report = report_for_findings(&findings)
+    let report = report_for_findings(Path::new(""), &findings)
         .ok_or_else(|| "presentation text should align".to_string())?;
 
     assert_eq!(report.items[0].raw_group_size, 1);
@@ -255,7 +256,7 @@ fn visible_help_text_without_supported_observer_is_actionable() -> Result<(), St
         ),
     ];
 
-    let report = report_for_findings(&findings)
+    let report = report_for_findings(Path::new(""), &findings)
         .ok_or_else(|| "visible help text should align".to_string())?;
     let item = &report.items[0];
 
@@ -316,7 +317,7 @@ fn config_policy_route_coverage_requires_top_level_structured_route() {
     );
     let mut item = super::config_policy_item(
         "REPORT_POLICY_LABEL",
-        vec![super::raw_finding_for(&finding)],
+        vec![super::raw_finding_for(Path::new(""), &finding)],
         classification,
     );
     item.repair_route = None;
@@ -353,7 +354,7 @@ fn config_policy_verify_coverage_rejects_unknown_sentinel() {
     );
     let mut item = super::config_policy_item(
         "REPORT_POLICY_LABEL",
-        vec![super::raw_finding_for(&finding)],
+        vec![super::raw_finding_for(Path::new(""), &finding)],
         classification,
     );
     item.verify_command = "verify_command_unknown".to_string();
@@ -395,7 +396,7 @@ fn visible_report_text_with_golden_observer_is_already_observed() -> Result<(), 
         ),
     ];
 
-    let report = report_for_findings(&findings)
+    let report = report_for_findings(Path::new(""), &findings)
         .ok_or_else(|| "visible report text should align".to_string())?;
     let item = &report.items[0];
 
@@ -443,8 +444,8 @@ fn internal_only_label_is_no_action() -> Result<(), String> {
         ),
     ];
 
-    let report =
-        report_for_findings(&findings).ok_or_else(|| "internal label should align".to_string())?;
+    let report = report_for_findings(Path::new(""), &findings)
+        .ok_or_else(|| "internal label should align".to_string())?;
     let item = &report.items[0];
 
     assert_eq!(report.summary.internal_no_action, 1);
@@ -477,7 +478,7 @@ fn help_named_text_without_supported_sink_stays_visibility_unknown() -> Result<(
         "pub const HELP_DEVICE_LABEL: &str = \"Device label\";",
     )];
 
-    let report = report_for_findings(&findings)
+    let report = report_for_findings(Path::new(""), &findings)
         .ok_or_else(|| "opaque help label should align".to_string())?;
     let item = &report.items[0];
 
@@ -535,7 +536,7 @@ fn internal_policy_metadata_is_no_action() -> Result<(), String> {
         ),
     ];
 
-    let report = report_for_findings(&findings)
+    let report = report_for_findings(Path::new(""), &findings)
         .ok_or_else(|| "internal policy constant should align".to_string())?;
     let item = &report.items[0];
     let config_policy = config_policy_for(item)?;
@@ -588,7 +589,7 @@ fn rendered_policy_label_without_observer_is_actionable() -> Result<(), String> 
         ),
     ];
 
-    let report = report_for_findings(&findings)
+    let report = report_for_findings(Path::new(""), &findings)
         .ok_or_else(|| "rendered policy label should align".to_string())?;
     let item = &report.items[0];
     let config_policy = config_policy_for(item)?;
@@ -643,7 +644,7 @@ fn behavior_selector_without_discriminator_is_actionable() -> Result<(), String>
         ),
     ];
 
-    let report = report_for_findings(&findings)
+    let report = report_for_findings(Path::new(""), &findings)
         .ok_or_else(|| "behavior selector should align".to_string())?;
     let item = &report.items[0];
     let config_policy = config_policy_for(item)?;
@@ -716,7 +717,7 @@ fn behavior_selector_with_discriminator_is_already_observed() -> Result<(), Stri
         ),
     ];
 
-    let report = report_for_findings(&findings)
+    let report = report_for_findings(Path::new(""), &findings)
         .ok_or_else(|| "observed behavior selector should align".to_string())?;
     let item = &report.items[0];
     let config_policy = config_policy_for(item)?;
@@ -774,7 +775,7 @@ fn actionable_canonical_items_require_repair_routes() -> Result<(), String> {
         ),
     ];
 
-    let report = report_for_findings(&findings)
+    let report = report_for_findings(Path::new(""), &findings)
         .ok_or_else(|| "actionable items should align".to_string())?;
 
     assert_eq!(report.summary.actionable_gaps, 2);
@@ -827,7 +828,7 @@ fn schema_label_with_golden_observer_is_already_observed() -> Result<(), String>
         ),
     ];
 
-    let report = report_for_findings(&findings)
+    let report = report_for_findings(Path::new(""), &findings)
         .ok_or_else(|| "schema policy field should align".to_string())?;
     let item = &report.items[0];
     let config_policy = config_policy_for(item)?;
@@ -869,7 +870,7 @@ fn cross_file_config_flow_stays_named_limitation() -> Result<(), String> {
         ),
     ];
 
-    let report = report_for_findings(&findings)
+    let report = report_for_findings(Path::new(""), &findings)
         .ok_or_else(|| "config flow unknown should align".to_string())?;
     let item = &report.items[0];
     let config_policy = config_policy_for(item)?;
@@ -924,7 +925,7 @@ fn opaque_config_lookup_stays_named_limitation() -> Result<(), String> {
         ),
     ];
 
-    let report = report_for_findings(&findings)
+    let report = report_for_findings(Path::new(""), &findings)
         .ok_or_else(|| "opaque config lookup should align".to_string())?;
     let item = &report.items[0];
     let config_policy = config_policy_for(item)?;
@@ -976,7 +977,7 @@ fn opaque_report_helper_names_without_supported_lookup_signal_stay_limited() -> 
         ),
     ];
 
-    let report = report_for_findings(&findings)
+    let report = report_for_findings(Path::new(""), &findings)
         .ok_or_else(|| "opaque helper name guard should align".to_string())?;
     let item = &report.items[0];
     let config_policy = config_policy_for(item)?;
@@ -1032,7 +1033,7 @@ fn fixture_backed_opaque_report_lookup_with_supported_signal_becomes_actionable(
         ),
     ];
 
-    let report = report_for_findings(&findings)
+    let report = report_for_findings(Path::new(""), &findings)
         .ok_or_else(|| "fixture-backed opaque lookup should align".to_string())?;
     let item = &report.items[0];
     let config_policy = config_policy_for(item)?;
@@ -1093,7 +1094,7 @@ fn fixture_backed_opaque_report_lookup_can_be_observed() -> Result<(), String> {
         ),
     ];
 
-    let report = report_for_findings(&findings)
+    let report = report_for_findings(Path::new(""), &findings)
         .ok_or_else(|| "observed opaque lookup should align".to_string())?;
     let item = &report.items[0];
     let config_policy = config_policy_for(item)?;
@@ -1133,7 +1134,7 @@ fn macro_generated_config_output_stays_named_limitation() -> Result<(), String> 
         ),
     ];
 
-    let report = report_for_findings(&findings)
+    let report = report_for_findings(Path::new(""), &findings)
         .ok_or_else(|| "macro-generated config output should align".to_string())?;
     let item = &report.items[0];
     let config_policy = config_policy_for(item)?;
@@ -1178,7 +1179,7 @@ fn dynamic_config_dispatch_stays_named_limitation() -> Result<(), String> {
         ),
     ];
 
-    let report = report_for_findings(&findings)
+    let report = report_for_findings(Path::new(""), &findings)
         .ok_or_else(|| "dynamic config dispatch should align".to_string())?;
     let item = &report.items[0];
     let config_policy = config_policy_for(item)?;
@@ -1220,6 +1221,57 @@ fn parses_escaped_string_literal() {
         parse_string_literal("\"Help \\\"quoted\\\" label\";").as_deref(),
         Some("Help \"quoted\" label")
     );
+}
+
+/// #14230: the item reads the file below the analysis root. A checkout
+/// directory named `internal-tools` turned a config-constant limitation into
+/// `no_action_internal` when `--root` was absolute, and the anchor printed the
+/// absolute path; a relative `./` spelling of the root leaked into it too.
+#[test]
+fn checkout_location_and_root_spelling_do_not_change_an_item() -> Result<(), String> {
+    let decl = "pub(crate) const OBSERVATION_SCHEMA_GENERATION: u32 = 3;";
+    let item_for = |root: &str, file: &str| {
+        let findings = vec![finding_in_file(
+            file,
+            "decl",
+            1,
+            ExposureClass::StaticUnknown,
+            ProbeFamily::StaticUnknown,
+            decl,
+        )];
+        report_for_findings(Path::new(root), &findings)
+            .and_then(|report| report.items.into_iter().next())
+            .map(|item| {
+                (
+                    item.gap_state,
+                    item.actionability,
+                    item.primary_anchor.map(|anchor| anchor.file),
+                )
+            })
+    };
+    let relative = item_for("app", "app/src/lib.rs").ok_or("relative root should align")?;
+    assert_eq!(relative.0, "static_limitation");
+    assert_eq!(relative.2.as_deref(), Some("./src/lib.rs"));
+    for (root, file) in [
+        (
+            "/work/internal-tools/app",
+            "/work/internal-tools/app/src/lib.rs",
+        ),
+        ("./app/", "./app/src/lib.rs"),
+        ("/srv/cli/proof/app", "/srv/cli/proof/app/src/lib.rs"),
+    ] {
+        assert_eq!(
+            item_for(root, file).as_ref(),
+            Some(&relative),
+            "root {root}"
+        );
+    }
+    // The file's own path below the root still decides: a constant in an
+    // `internal` module stays internal-only.
+    let internal = item_for("/work/app", "/work/app/src/internal/lib.rs")
+        .ok_or("internal module should align")?;
+    assert_eq!(internal.0, "internal_only");
+    Ok(())
 }
 
 fn finding_at(
@@ -1374,7 +1426,7 @@ fn base_deleted_findings_form_no_alignment_items() -> Result<(), String> {
     );
     deleted.source_currentness = crate::domain::SourceCurrentness::BaseDeleted;
     assert!(
-        report_for_findings(&[deleted]).is_none(),
+        report_for_findings(Path::new(""), &[deleted]).is_none(),
         "base-side evidence forms no alignment items"
     );
 
@@ -1386,8 +1438,8 @@ fn base_deleted_findings_form_no_alignment_items() -> Result<(), String> {
         "pub const POLICY_LABEL: &str = \"x\";",
     );
     current.source_currentness = crate::domain::SourceCurrentness::CandidateCurrent;
-    let report =
-        report_for_findings(&[current]).ok_or("candidate-current finding forms an item")?;
+    let report = report_for_findings(Path::new(""), &[current])
+        .ok_or("candidate-current finding forms an item")?;
     assert_eq!(report.summary.raw_signals, 1);
     assert!(
         !report.items.is_empty(),

@@ -85,6 +85,26 @@ On 2026-11-13 the corpus was cut from 12 to nine crates: `glob`, `bitflags`, and
 42521117016 and wrote no `LEG_COMPLETE`. The remaining population comprises the
 eight legs that completed in that run plus `itoa`, which completed in diagnostic
 run 43375450639. This is a hosted-reliability cut, not an analyzer recall change.
+
+On 2026-12-09 `adler`, `either`, `heck` and `pathdiff` were added as held-out
+crates: no analyzer fix had been tuned on them. A local run of five crates (these
+four plus `rust-shlex`, which stays out of the manifest after the 2026-11-13
+cut) on main `6fb113c7` (cargo-mutants 27.1.0, 4 vCPU, about 10 minutes of
+mutation after the builds) gave no `exposed` verdict on any of the 266 scored
+diff-mode mutants. 27 of the 37 no-discriminator claims (`no_static_path`,
+`reachable_unrevealed`) were caught mutants. The run's findings went to #18064,
+#17944, #6485 and #17761. To repeat it on one machine, with each crate cloned
+under `../corpus/` at its manifest revision (`rust-shlex` at
+`653936e120cdd0a8d1b4f0837e2cce0f347da4c0`):
+
+```bash
+cargo build --release -p ripr --bin ripr
+cargo xtask mutation-spot-check --repo adler=../corpus/adler --repo either=../corpus/either \
+  --repo heck=../corpus/heck --repo pathdiff=../corpus/pathdiff \
+  --repo rust-shlex=../corpus/rust-shlex \
+  --run-mutants --rust-diff-mode --max-mutants 400 --jobs 3 --ripr target/release/ripr
+```
+
 A `repos` batch is for trying a crate, not for promotion: before promoting, check
 that the receipt's repository names and revisions exactly match `corpus.json`,
 and never promote a filtered receipt while the manifest still lists more crates.
@@ -106,7 +126,10 @@ other keys are unaffected):
 - `corpus` counts the selected and scored repositories, while top-level
   `limitations` explicitly names each selected repository that produced no
   scored run and why (`leg_incomplete`, `mutants_timeout`, `runner_shutdown`,
-  `missing_stryker_report`, or `invalid_stryker_report`). The Markdown headline
+  `missing_stryker_report`, `invalid_stryker_report`, or
+  `instrument_baseline_failed`: the package's own tests did not all load and
+  pass before any mutant was applied, so its outcomes would not measure the
+  suite, #17792). The Markdown headline
   says **N of M scored**, including `limitations: []` and `N == M` when every
   selected repository completed. Rates cover only the scored set; receipts with
   different scored sets are not directly comparable without naming that delta.
@@ -307,6 +330,13 @@ failed. Before scoring, `cargo xtask mutation-spot-check --validate-stryker-repo
 validates each raw report offline. A missing or invalid report is retained where
 possible and recorded as a named limitation instead of suppressing the whole
 receipt; the final validation status still makes that hosted run fail.
+A corpus package may name one of its own npm scripts as `prepare_script`; the
+workflow runs it after install (ohash needs its `build`, because its sources
+import the built `dist` by package name). Before Stryker, the workflow runs the
+package's tests once unmutated. If any test file fails to load or any test
+fails, Stryker is not run for that package and the receipt names it with the
+`instrument_baseline_failed` limitation (#17792): outcomes from a suite that
+did not run are not evidence about ripr's verdicts.
 First hosted run (2026-11-08, Stryker 9.6.1): defu and ufo installed, ran
 under Stryker and were scored (1,107 mutants); scule was dropped because its
 vitest crashes the Stryker vitest runner. Figures bind to the recorded
