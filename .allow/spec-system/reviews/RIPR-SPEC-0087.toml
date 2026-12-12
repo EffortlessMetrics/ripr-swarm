@@ -1,0 +1,16 @@
+schema_version = "1"
+producer = "xtask specs close"
+spec_id = "RIPR-SPEC-0087"
+spec_path = "docs/specs/RIPR-SPEC-0087-typescript-preview-actionable-repair-packet.md"
+content_digest = "sha256:e52bc017b9b942df32eaa5a33c89d2cdfe780d2c4825f7dbdab840403870fea5"
+status_observed = "proposed"
+observed_at = "2026-12-11"
+reviewed_by = "OpenAI Codex review for #2708 (verified by landing PR review)"
+disposition = "retain_proposed_named_evidence_gap"
+disposition_detail = "The shared packet validator permits complete records and rejects missing, dynamic and cross-language evidence. The projection tests also pin IDs and the receipt command. The named TypeScript fixtures cover complete and limited cases. Independent downstream packet and repair outcomes remain outstanding."
+reasons_inspected = []
+evidence_refs = []
+limitations = []
+receipt_id = "sha256:cc10d2e5cdecbc48fc3ce891a95ed211847fd50bb8d4d15b27c6c92159047d3d"
+claim_boundary = "An asserted, content-bound record that this exact spec content was observed by the named reviewer and reached the labeled advisory maintenance disposition; the PR review that lands the receipt is the verification act."
+non_claims = ["specification correctness or completeness", "normative document status, requirement lifecycle, implementation, evidence, or support state", "acceptance, deprecation, supersession, migration, merge eligibility, or branch protection"]

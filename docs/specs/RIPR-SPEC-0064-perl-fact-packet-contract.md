@@ -817,7 +817,18 @@ Expected RIPR behavior:
 
 ## Test Mapping
 
-Follow-up implementation tests should map as:
+The adapter tests require the opt-in Perl feature.
+
+```bash
+cargo test -p ripr --lib --features lang-perl analysis::language::perl::tests::
+```
+
+- `crates/ripr/src/analysis/language/perl/tests.rs::perl_fact_packet_adapter_accepts_v1_and_v2_schema_versions`
+- `crates/ripr/src/analysis/language/perl/tests.rs::perl_fact_packet_adapter_rejects_unknown_schema_version`
+- `crates/ripr/src/analysis/language/perl/tests.rs::perl_fact_packet_adapter_keeps_verify_command_as_fact_not_result`
+- `crates/ripr/src/analysis/language/perl/tests.rs::h1_dynamic_dispatch_limitation_suppresses_concrete_repair_gap`
+
+The original coverage plan grouped these concerns by work item.
 
 - `spec/ripr-perl-facts-v1`: packet parse, schema version, enum validation,
   deterministic sort, and fixture roundtrip.
@@ -838,7 +849,11 @@ Follow-up implementation tests should map as:
 
 ## Implementation Mapping
 
-The next PRs are:
+- `crates/ripr/src/analysis/language/perl/mod.rs` owns the opt-in adapter.
+  It consumes packet facts. A supplied verification command is data until
+  a separate runner executes it.
+
+The original implementation sequence was as follows.
 
 1. Add packet model and parser tests for canned fixtures.
 2. Add fixture-only `PerlAdapter` consuming the packet.
