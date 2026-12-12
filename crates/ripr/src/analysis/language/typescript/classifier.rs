@@ -135,6 +135,10 @@ pub(crate) struct CreditFacts<'a> {
     /// never touched still cannot witness the change.
     pub(crate) changed_fields: &'a [TypeScriptChangedField],
     pub(crate) unchanged_shorthand: Option<&'a str>,
+    /// #18007: a key-level edit of a one-line returned literal (a key added,
+    /// removed or renamed, or a spread member changed) and the fields it
+    /// provably leaves alone.
+    pub(crate) key_change: Option<&'a TypeScriptObjectKeyChange>,
 }
 
 /// Shared inputs for row-local and aggregate changed-sink observation (#5528).
@@ -258,6 +262,7 @@ pub(crate) fn ts_candidate_changed_sink_observation(
         changed_field,
         changed_fields,
         unchanged_shorthand,
+        key_change,
     } = credits;
     let owner_name = owner.name.as_str();
     // Apply the guard to effect families (SideEffect / CallDeletion) and value
@@ -481,6 +486,23 @@ pub(crate) fn ts_candidate_changed_sink_observation(
                 owner_is_method,
                 &namespace_receivers,
             ) {
+                merged = merged.merge(TypeScriptChangedSinkObservation::AffirmativelyOtherSink);
+                continue;
+            }
+            // #18007: a key-level edit (a key added, removed or renamed, or a
+            // spread member changed) has no changed field, but a read of a
+            // field it provably leaves alone cannot witness it either.
+            if let Some(change) = key_change
+                && ts_value_observed_reads_key_change_untouched_field(
+                    observed,
+                    change,
+                    &owner_names,
+                    owner_is_method,
+                    &namespace_receivers,
+                    candidate.test,
+                    &changed_tokens,
+                )
+            {
                 merged = merged.merge(TypeScriptChangedSinkObservation::AffirmativelyOtherSink);
                 continue;
             }
@@ -1155,6 +1177,56 @@ fn ts_base_is_owner_call(base: &str, owner_names: &[&str]) -> bool {
 /// field the change never touched, so it cannot witness the change. A read
 /// that names any changed field (`f().retries`, `f().retries.n`) keeps the
 /// credit, as do the whole result (`f()`) and a method call (`f().format()`).
+/// #18007: whether `observed` is a plain read, off the owner's result, of a
+/// field a key-level edit provably leaves alone. A read of a key the literal
+/// does not list may come from a spread member, so only a listed untouched
+/// key counts.
+fn ts_value_observed_reads_key_change_untouched_field(
+    observed: &str,
+    change: &TypeScriptObjectKeyChange,
+    owner_names: &[&str],
+    owner_is_method: bool,
+    namespace_receivers: &[String],
+    test: &TypeScriptTest,
+    changed_tokens: &[String],
+) -> bool {
+    let normalized = ts_normalize_bracket_field_reads(observed.trim());
+    let masked = ts_mask_literals_and_comments(&normalized);
+    let Some((_, read)) = masked.rsplit_once('.') else {
+        return false;
+    };
+    if !change.untouched.iter().any(|key| key == read.trim()) {
+        return false;
+    }
+    // The touched keys play the changed fields; a spread-only edit names
+    // none, so a placeholder that no identifier read can equal stands in.
+    let mut touched: Vec<TypeScriptChangedField> = change
+        .touched
+        .iter()
+        .map(|key| TypeScriptChangedField {
+            key: key.clone(),
+            value: String::new(),
+            old_value: String::new(),
+        })
+        .collect();
+    if touched.is_empty() {
+        touched.push(TypeScriptChangedField {
+            key: "...".to_string(),
+            value: String::new(),
+            old_value: String::new(),
+        });
+    }
+    ts_value_observed_reads_untouched_field(
+        observed,
+        &touched,
+        owner_names,
+        owner_is_method,
+        namespace_receivers,
+        test,
+        changed_tokens,
+    )
+}
+
 fn ts_value_observed_reads_untouched_field(
     observed: &str,
     changed: &[TypeScriptChangedField],
@@ -10963,6 +11035,7 @@ fn classify_resolved_owner_once(
         )
     });
     let unchanged_shorthand = ts_unchanged_shorthand_sibling(old_line_text, line_text);
+    let key_change = ts_object_key_change(old_line_text, line_text);
     let changed_field = changed_fields
         .as_ref()
         .and_then(|fields| (fields.len() == 1).then(|| fields[0].clone()));
@@ -11292,6 +11365,7 @@ fn classify_resolved_owner_once(
                     changed_field: changed_field.as_ref(),
                     changed_fields: changed_fields.as_deref().unwrap_or(&[]),
                     unchanged_shorthand,
+                    key_change: key_change.as_ref(),
                 },
             ));
 
@@ -11591,6 +11665,7 @@ fn classify_resolved_owner_once(
             changed_field: changed_field.as_ref(),
             changed_fields: changed_fields.as_deref().unwrap_or(&[]),
             unchanged_shorthand,
+            key_change: key_change.as_ref(),
         },
         mock_paths: &context.mock_paths,
         alias_map,
@@ -11953,6 +12028,7 @@ fn classify_resolved_owner_once(
                 changed_field: changed_field.as_ref(),
                 changed_fields: changed_fields.as_deref().unwrap_or(&[]),
                 unchanged_shorthand,
+                key_change: key_change.as_ref(),
             },
             boundary_fact: missing_discriminators.first(),
         },
@@ -15730,6 +15806,7 @@ struct Rule8LadderFacts<'a> {
     changed_field: Option<&'a TypeScriptChangedField>,
     changed_fields: &'a [TypeScriptChangedField],
     unchanged_shorthand: Option<&'a str>,
+    key_change: Option<&'a TypeScriptObjectKeyChange>,
 }
 
 /// RIPR-SPEC-0243 rule 8 over the related candidates of an `exposed` ladder
@@ -15760,6 +15837,7 @@ fn ts_rule8_mocked_changed_callee(
         changed_field,
         changed_fields,
         unchanged_shorthand,
+        key_change,
     } = ladder;
     let mut files: Vec<&Path> = Vec::new();
     for candidate in candidates {
@@ -15818,6 +15896,7 @@ fn ts_rule8_mocked_changed_callee(
                     changed_field,
                     changed_fields,
                     unchanged_shorthand,
+                    key_change,
                 },
             )
         {

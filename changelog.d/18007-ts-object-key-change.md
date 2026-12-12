@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- TypeScript and JavaScript: when an edit adds, removes or renames a key of a one-line returned object literal, or adds a spread member before the other fields, an assertion on a field the edit leaves alone (`expect(settings(1).retries)` while `timeout` was added) no longer reads `exposed`; it reads `weakly_exposed`. A read of the added or renamed key, a whole-result assertion, and a read of a field a new spread may override keep their credit (#18007).
