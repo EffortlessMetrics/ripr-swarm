@@ -594,6 +594,11 @@ pub(crate) fn detect_framework_for_root(root: &Path) -> Option<TsFramework> {
     {
         return Some(framework);
     }
+    framework_from_config_files(root)
+}
+
+/// The config-file and lockfile markers of [`detect_framework_for_root`].
+fn framework_from_config_files(root: &Path) -> Option<TsFramework> {
     if [
         "jest.config.js",
         "jest.config.ts",
@@ -617,6 +622,183 @@ pub(crate) fn detect_framework_for_root(root: &Path) -> Option<TsFramework> {
         return Some(TsFramework::Bun);
     }
     None
+}
+
+/// Candidate test runners whose registrations ripr does not read (#16962).
+/// Dependency names match exactly or, for `*` entries, by prefix. A candidate
+/// is flagged only when `admission::models_runner_source` also says ripr does
+/// not model it, so the recognised set stays owned by admission rather than
+/// by a second hand-maintained list here. Not candidates, because ripr
+/// already reads them: `uvu`, `tape`, `tap`, `@tapjs/*` and `@playwright/test`
+/// (admission's runner modules), and `cypress` and `jasmine` (global
+/// `describe`/`it` registrations).
+const UNMODELLED_RUNNER_CANDIDATES: &[&str] = &["qunit", "zora", "@playwright/experimental-ct-*"];
+
+/// Executables of those candidates as a `scripts.test` command word.
+const UNMODELLED_RUNNER_COMMANDS: &[&str] = &["qunit", "zora"];
+
+/// Dependencies that name a runner (or its typings and plugins) ripr models,
+/// beyond the ones admission reads as imports.
+/// An entry ending in `/` matches by prefix, any other exactly.
+const RECOGNIZED_RUNNER_DEPS: &[&str] = &[
+    "jest",
+    "jest-cli",
+    "@jest/",
+    "@types/jest",
+    "ts-jest",
+    "babel-jest",
+    "vitest",
+    "@vitest/",
+    // Not plain `vite`: a project can build with Vite and test with an
+    // unmodelled runner, so `vite` alone is not runner evidence (#16962
+    // review); Vitest names itself through `vitest`/`@vitest/*`.
+    "bun-types",
+    "mocha",
+    "@types/mocha",
+    "ava",
+    "cypress",
+    "jasmine",
+];
+
+/// `scripts.test` command words of runners ripr models.
+const RECOGNIZED_RUNNER_COMMANDS: &[&str] = &[
+    "jest",
+    "jest-cli",
+    "vitest",
+    "mocha",
+    "ava",
+    "bun",
+    "tape",
+    "uvu",
+    "tap",
+    "playwright",
+    "cypress",
+    "jasmine",
+];
+
+fn dep_matches(dep: &str, known: &str) -> bool {
+    if known.ends_with('/') {
+        dep.starts_with(known)
+    } else {
+        dep == known
+    }
+}
+
+fn script_words(script: &str) -> impl Iterator<Item = &str> {
+    script
+        .split(|c: char| c.is_whitespace() || matches!(c, '&' | ';' | '|' | '(' | ')'))
+        .filter_map(|word| word.rsplit('/').next())
+}
+
+/// Whether the manifest names a runner ripr models, from dependencies or
+/// `scripts.test` words, independent of `@types/node` (typings, not a runner).
+fn manifest_names_recognized_runner(pkg_json: &str, facts: &ManifestFacts) -> bool {
+    let script = facts.test_script.as_deref().unwrap_or("");
+    if script.contains("node --test") || script.contains("node:test") {
+        return true;
+    }
+    // The `playwright` executable also runs component tests
+    // (`playwright test -c playwright-ct.config.ts`), whose registrations
+    // ripr does not read, so beside a component-testing dependency that word
+    // does not make the package look recognised.
+    let component_testing = facts
+        .dep_names
+        .iter()
+        .any(|dep| dep.starts_with("@playwright/experimental-ct-"));
+    if script_words(script).any(|word| {
+        RECOGNIZED_RUNNER_COMMANDS.contains(&word) && !(component_testing && word == "playwright")
+    }) {
+        return true;
+    }
+    if facts.dep_names.iter().any(|dep| {
+        super::admission::models_runner_source(dep)
+            || RECOGNIZED_RUNNER_DEPS
+                .iter()
+                .any(|known| dep_matches(dep, known))
+    }) {
+        return true;
+    }
+    detect_framework_signals(pkg_json)
+        .into_iter()
+        .any(|framework| framework != TsFramework::NodeTest)
+}
+
+/// The unmodelled runner a manifest declares, or `None` when it names none or
+/// also names a recognised one.
+fn unmodelled_runner_in_facts(pkg_json: &str, facts: &ManifestFacts) -> Option<String> {
+    if manifest_names_recognized_runner(pkg_json, facts) {
+        return None;
+    }
+    let unmodelled = |name: &str| !super::admission::models_runner_source(name);
+    let from_deps = facts.dep_names.iter().find(|dep| {
+        UNMODELLED_RUNNER_CANDIDATES.iter().any(|known| {
+            known
+                .strip_suffix('*')
+                .map_or(dep.as_str() == *known, |prefix| dep.starts_with(prefix))
+        }) && unmodelled(dep)
+    });
+    if let Some(dep) = from_deps {
+        return Some(dep.clone());
+    }
+    script_words(facts.test_script.as_deref().unwrap_or(""))
+        .find(|word| UNMODELLED_RUNNER_COMMANDS.contains(word) && unmodelled(word))
+        .map(str::to_string)
+}
+
+/// The name of a test runner this manifest declares that ripr does not
+/// recognise, or `None` when it names no such runner or also names a
+/// recognised one (Jest, Vitest, Bun, Mocha, Ava, `node --test`, or any runner
+/// admission models), whose tests may be the ones that reach the owner
+/// (#16962). Fail-closed toward silence: only manifest dependency and
+/// `scripts.test` command-word evidence counts.
+pub(crate) fn unrecognized_runner_in_manifest(pkg_json: &str) -> Option<String> {
+    let facts = parse_manifest_facts(pkg_json)?;
+    unmodelled_runner_in_facts(pkg_json, &facts)
+}
+
+/// [`unrecognized_runner_in_manifest`] for the nearest `package.json` above
+/// `owner_file` (relative to `workspace_root` or absolute). A nearest manifest
+/// that names no recognised runner defers to the workspace root manifest and
+/// the config-file markers (`jest.config.*`, `vitest.config.*`, bun lockfile)
+/// of the package and workspace roots, as a monorepo leaf commonly inherits
+/// its runner from the root.
+pub(crate) fn unrecognized_runner_for_owner(
+    owner_file: &Path,
+    workspace_root: &Path,
+) -> Option<String> {
+    let absolute = if owner_file.is_absolute() {
+        owner_file.to_path_buf()
+    } else {
+        workspace_root.join(owner_file)
+    };
+    let pkg_root = find_nearest_package_json(absolute.parent()?, workspace_root)?;
+    let text = read_config_capped(&pkg_root.join("package.json")).ok()?;
+    let runner = unrecognized_runner_in_manifest(&text)?;
+    let mut roots = vec![pkg_root.clone()];
+    for root in [
+        find_workspace_root(&pkg_root, workspace_root),
+        Some(workspace_root.to_path_buf()),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if !roots.contains(&root) {
+            roots.push(root);
+        }
+    }
+    for root in &roots {
+        if framework_from_config_files(root).is_some() {
+            return None;
+        }
+        if root != &pkg_root
+            && let Ok(root_text) = read_config_capped(&root.join("package.json"))
+            && let Some(root_facts) = parse_manifest_facts(&root_text)
+            && manifest_names_recognized_runner(&root_text, &root_facts)
+        {
+            return None;
+        }
+    }
+    Some(runner)
 }
 
 /// Parsed view of the `package.json` fields this module consumes.

@@ -1329,3 +1329,92 @@ fn a_missing_test_script_cannot_take_a_file() {
     ));
     assert!(!manifest_test_script_cannot_forward_file("not json"));
 }
+
+// ── Unrecognised runner (#16962) ───────────────────────────────────────────
+
+#[test]
+fn manifest_names_an_unrecognised_runner_only_without_a_recognised_one() {
+    let cases: [(&str, Option<&str>); 24] = [
+        (r#"{"devDependencies":{"qunit":"^2"}}"#, Some("qunit")),
+        // The `playwright` script word does not hide component testing.
+        (
+            r#"{"scripts":{"test":"playwright test -c playwright-ct.config.ts"},"devDependencies":{"@playwright/experimental-ct-react":"1"}}"#,
+            Some("@playwright/experimental-ct-react"),
+        ),
+        (
+            r#"{"scripts":{"test":"playwright test"},"devDependencies":{"qunit":"1"}}"#,
+            None,
+        ),
+        (r#"{"scripts":{"test":"c8 zora tests"}}"#, Some("zora")),
+        (
+            r#"{"devDependencies":{"@playwright/experimental-ct-react":"1"}}"#,
+            Some("@playwright/experimental-ct-react"),
+        ),
+        (
+            r#"{"scripts":{"test":"node_modules/.bin/qunit t/*.js"}}"#,
+            Some("qunit"),
+        ),
+        // Runners ripr already models never downgrade.
+        (r#"{"devDependencies":{"uvu":"^0.5.0","qunit":"1"}}"#, None),
+        (
+            r#"{"scripts":{"test":"c8 uvu tests"},"devDependencies":{"qunit":"1"}}"#,
+            None,
+        ),
+        (r#"{"devDependencies":{"tape":"5","zora":"1"}}"#, None),
+        (
+            r#"{"devDependencies":{"@playwright/test":"1","qunit":"1"}}"#,
+            None,
+        ),
+        (r#"{"devDependencies":{"cypress":"13","qunit":"1"}}"#, None),
+        (r#"{"devDependencies":{"jasmine":"5","qunit":"1"}}"#, None),
+        (r#"{"devDependencies":{"tap":"18","qunit":"1"}}"#, None),
+        (
+            r#"{"devDependencies":{"@tapjs/core":"1","qunit":"1"}}"#,
+            None,
+        ),
+        // A recognised runner beside it may own the reaching tests.
+        (r#"{"devDependencies":{"qunit":"1","jest":"29"}}"#, None),
+        (
+            r#"{"scripts":{"test":"node --test"},"devDependencies":{"qunit":"1"}}"#,
+            None,
+        ),
+        // `@types/node` is typings, not a runner, and must not hide a
+        // recognised runner named only by the test script (or add one).
+        (
+            r#"{"devDependencies":{"qunit":"1","@types/node":"20"}}"#,
+            Some("qunit"),
+        ),
+        (
+            r#"{"scripts":{"test":"vitest run"},"devDependencies":{"@types/node":"20","qunit":"1"}}"#,
+            None,
+        ),
+        (
+            r#"{"devDependencies":{"@vitest/coverage-v8":"1","qunit":"1"}}"#,
+            None,
+        ),
+        (
+            r#"{"devDependencies":{"@jest/globals":"29","zora":"1"}}"#,
+            None,
+        ),
+        // Plain Vite builds the app; it is not runner evidence (#16962
+        // review), while a Vitest dependency beside it still is.
+        (
+            r#"{"scripts":{"test":"qunit"},"devDependencies":{"qunit":"2","vite":"5"}}"#,
+            Some("qunit"),
+        ),
+        (
+            r#"{"devDependencies":{"qunit":"2","vite":"5","vitest":"1"}}"#,
+            None,
+        ),
+        // Free text is not evidence.
+        (r#"{"description":"qunit tests"}"#, None),
+        ("not json", None),
+    ];
+    for (manifest, expected) in cases {
+        assert_eq!(
+            unrecognized_runner_in_manifest(manifest).as_deref(),
+            expected,
+            "{manifest}"
+        );
+    }
+}

@@ -426,6 +426,7 @@ fn changed_owner_line_context<'a>(
     );
     context.cross_module_fan_in_limited =
         fan_in_limited.contains(&(owner.file.clone(), owner.name.clone(), owner.start_line));
+    context.unrecognized_runner = unrecognized_runner_for_owner(&owner.file, workspace_root);
     context
 }
 

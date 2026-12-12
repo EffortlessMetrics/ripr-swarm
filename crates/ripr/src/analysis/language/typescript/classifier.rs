@@ -10202,6 +10202,11 @@ pub(crate) struct OwnerLineContext<'a> {
     /// `MAX_CROSS_MODULE_ENTRIES`, so none were followed (#13592); a
     /// `no_static_path` finding says so.
     pub(crate) cross_module_fan_in_limited: bool,
+    /// The package's manifest declares a test runner ripr does not recognise
+    /// (#16962), so an empty relation set does not establish that no test
+    /// reaches the owner; a `no_static_path` finding becomes unknown and names
+    /// it.
+    pub(crate) unrecognized_runner: Option<String>,
 }
 
 pub(crate) fn owner_line_context<'a>(
@@ -10245,6 +10250,7 @@ pub(crate) fn owner_line_context<'a>(
         single_line_replacement: false,
         removed_throw_candidates: Vec::new(),
         cross_module_fan_in_limited: false,
+        unrecognized_runner: None,
     }
 }
 
@@ -11300,6 +11306,21 @@ fn classify_resolved_owner_once(
                 missing
             },
         )
+    } else if related.is_empty() && context.unrecognized_runner.is_some() {
+        // #16962: the manifest declares a test runner ripr does not
+        // recognise, so an empty relation set may only mean its tests were
+        // not read. Unknown, not the confident negative `no_static_path` would be.
+        (
+            ExposureClass::StaticUnknown,
+            StageState::Unknown,
+            StageState::Unknown,
+            StageState::Unknown,
+            context
+                .unrecognized_runner
+                .iter()
+                .map(|runner| unrecognized_runner_missing(owner, runner))
+                .collect(),
+        )
     } else if related.is_empty() {
         (
             ExposureClass::NoStaticPath,
@@ -11523,9 +11544,16 @@ fn classify_resolved_owner_once(
         && !private_member_unknown
         && related.is_empty()
         && context.cross_module_fan_in_limited;
+    // #16962: the unrecognised-runner arm, the other empty-relation unknown.
+    let unrecognized_runner_unknown = ladder_unresolved_unknown
+        && !private_member_unknown
+        && !fan_in_limited_unknown
+        && related.is_empty()
+        && context.unrecognized_runner.is_some();
     let conditional_registration_unknown = ladder_unresolved_unknown
         && !private_member_unknown
         && !fan_in_limited_unknown
+        && !unrecognized_runner_unknown
         && only_conditionally_registered_tests(related_candidates);
     let post_ladder_context = TsPostLadderContext {
         single_line_replacement: context.single_line_replacement,
@@ -11748,10 +11776,13 @@ fn classify_resolved_owner_once(
         && !loop_count_unknown;
     // #10440: a `#private` owner's unknown is unmodeled reach through a public
     // caller, not an assertion in an unresolved callback.
-    let private_reach_unknown =
-        matches!(class, ExposureClass::StaticUnknown) && private_member_unknown;
+    // #16962: an unrecognised runner's reach is likewise unresolved, not an
+    // assertion in a callback.
+    let unmodelled_reach_unknown = matches!(class, ExposureClass::StaticUnknown)
+        && (private_member_unknown || unrecognized_runner_unknown);
     let unresolved_callback_unknown = matches!(class, ExposureClass::StaticUnknown)
         && !private_member_unknown
+        && !unrecognized_runner_unknown
         && (ladder_unresolved_unknown || hook_owner_unknown);
     let entry_reach_unknown = matches!(class, ExposureClass::StaticUnknown) && ladder_entry_unknown;
     // Collect named TS-specific limitations (RIPR-SPEC-0085 §PR4 taxonomy).
@@ -11878,14 +11909,19 @@ fn classify_resolved_owner_once(
         expected_sinks,
         required_oracles,
     };
-    let actionability = typescript_actionability_for(
-        &class,
-        static_limit.as_ref(),
-        has_owner_call_evidence,
-        &missing_discriminators,
-        observed_evidence_label(&related),
-        private_member_unknown,
-    );
+    let actionability = match &context.unrecognized_runner {
+        Some(runner) if unrecognized_runner_unknown => {
+            TypeScriptActionability::for_unrecognized_runner(runner)
+        }
+        _ => typescript_actionability_for(
+            &class,
+            static_limit.as_ref(),
+            has_owner_call_evidence,
+            &missing_discriminators,
+            observed_evidence_label(&related),
+            private_member_unknown,
+        ),
+    };
     missing.push(actionability.missing_summary());
 
     // #5495: the row-local miss is assigned last, from the final class, and
@@ -11985,6 +12021,8 @@ fn classify_resolved_owner_once(
         format!(
             "TypeScript preview adapter: more than {MAX_CROSS_MODULE_ENTRIES} exported functions of other modules import and call the changed owner, past the limit ripr follows, so reach through them was not checked; discriminate unknown (RIPR-SPEC-0243)."
         )
+    } else if unrecognized_runner_unknown {
+        "TypeScript preview adapter: this package declares a test runner ripr does not recognise, so no related test was linked and reach is not established either way; discriminate unknown (RIPR-SPEC-0243).".to_string()
     } else if conditional_registration_unknown {
         "TypeScript preview adapter: every related test is registered under a condition or loop static analysis cannot evaluate; discriminate unknown (RIPR-SPEC-0243).".to_string()
     } else if ladder_unresolved_unknown {
@@ -12103,6 +12141,9 @@ fn classify_resolved_owner_once(
             format!(
                 "TypeScript preview advisory: more than {MAX_CROSS_MODULE_ENTRIES} exported functions of other modules import and call the changed owner, so reach through them was not checked; that evidence cannot show whether a new assertion is needed, so check it by hand. No repair packet is emitted."
             )
+        }
+        ExposureClass::StaticUnknown if unrecognized_runner_unknown => {
+            "TypeScript preview advisory: this package declares a test runner ripr does not recognise, so no related test was linked and reach is not established; that evidence cannot show whether a new assertion is needed, so check the suite by hand. No repair packet is emitted.".to_string()
         }
         ExposureClass::StaticUnknown if conditional_registration_unknown => {
             "TypeScript preview advisory: every related test is registered under a condition or loop static analysis cannot evaluate, so whether it runs is not established; that evidence cannot show whether a new assertion is needed, so check it by hand. No repair packet is emitted.".to_string()
@@ -12398,7 +12439,7 @@ fn classify_resolved_owner_once(
             vec![StopReason::InfectionEvidenceUnknown]
         } else if static_unknown_by_mock {
             vec![StopReason::StaticProbeUnknown]
-        } else if private_reach_unknown {
+        } else if unmodelled_reach_unknown {
             vec![StopReason::TransitiveReachUnresolved]
         } else if unresolved_callback_unknown || loop_count_unknown {
             vec![StopReason::GapEvidenceUnresolved]
@@ -15765,6 +15806,15 @@ fn observed_evidence_label(related: &[RelatedTest]) -> &'static str {
 pub(crate) fn cross_module_fan_in_limit_missing(owner: &TypeScriptOwner) -> String {
     format!(
         "More than {MAX_CROSS_MODULE_ENTRIES} exported functions of other modules import and call `{}`, past the limit ripr follows, so reach through one of them was not checked.",
+        owner.name
+    )
+}
+
+/// Disclosure for an owner whose package declares a test runner ripr does not
+/// recognise (#16962, RIPR-SPEC-0243).
+pub(crate) fn unrecognized_runner_missing(owner: &TypeScriptOwner, runner: &str) -> String {
+    format!(
+        "This package's tests run under `{runner}`, which ripr does not recognise (ripr reads test registrations for Jest, Vitest, Bun, Mocha, Ava and `node --test`), so whether a test reaches `{}` is not established either way; run the suite or inspect its test files by hand.",
         owner.name
     )
 }

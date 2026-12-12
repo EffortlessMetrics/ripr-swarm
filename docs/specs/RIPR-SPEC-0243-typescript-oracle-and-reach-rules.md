@@ -307,6 +307,30 @@ reasons, actionability and preview cards must not invent a candidate test path
 or prescribe an assertion for this unknown. Resolving the call chain from the
 tests' public entry, extracting nested private owners and disclosing a wholly deleted private member (boundaries come from candidate-side source, so removing the entire method stays a silent gap) are future work.
 
+**Rule 21b. A package whose tests run under an unmodelled runner is unknown, not unreached (#16962).**
+When the nearest `package.json` above the changed owner names a test runner
+ripr does not model (`qunit`, `zora`, `@playwright/experimental-ct-*`), as a
+dependency or as a `scripts.test` command word, and neither it nor the
+workspace root manifest (or a `jest.config.*`/`vitest.config.*`/bun lockfile
+marker) names a recognised one, an empty relation set says only that the suite
+was not read. Recognised means Jest, Vitest, Bun, Mocha, Ava, `node --test`
+(read from dependencies or `scripts.test` words, independent of `@types/node`,
+which is typings) and every runner the admission module reads: its runner
+modules (`uvu`, `tape`, `@playwright/test`, `node:test`, ...), `tap` and
+`@tapjs/*`, and the global `describe`/`it` registrations of Cypress and
+Jasmine. The downgrade consults admission's runner list rather than a second
+one. `uvu` is therefore not an unrecognised runner: its imported `test`
+registrations are read, and a package registering through `suite()` or helper
+calls keeps `no_static_path` until those forms are modelled. The finding reads
+`static_unknown` with reach, observation and discrimination unknown, a missing
+line and recommendation that name the runner, category
+`unrecognized_test_runner` and stop reason `transitive_reach_unresolved`, never
+the confident `no_static_path`. A package with a recognised runner, with or
+without an unmodelled one beside it, keeps `no_static_path`; a non-empty
+relation set is unaffected. The rule only lowers confidence: it never produces
+`exposed` or a repair packet. Reading unmodelled-runner test files is future
+work.
+
 **Rule 22. A test inside `describe.skipIf(cond)` / `describe.runIf(cond)` is reached, never credited (#10629).**
 Vitest's conditional suite factories take a runtime condition static analysis
 does not evaluate. A `describe.skipIf(cond)('name', () => { ... })` or

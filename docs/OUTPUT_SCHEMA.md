@@ -3282,6 +3282,11 @@ The evidence-first fields are additive in schema `0.2`:
   `private_member_reach_unknown` names unmodeled reach through public callers
   into a TypeScript private method. It infers neither a related test nor a
   missing assertion; its preview card retains the reach investigation route.
+  `unrecognized_test_runner` marks a `static_unknown` finding whose package
+  declares a test runner ripr does not model (`qunit`, `zora`,
+  `@playwright/experimental-ct-*`) and no recognised one; no test was read, so
+  it infers neither a related test nor a missing assertion, and its preview
+  card keeps the inspect-the-suite route (#16962).
   When flipped, the actionability fields are rewritten to read as actionable
   (RIPR-SPEC-0088 §PR8) so they do not contradict the complete packet:
   `repair_route` names the actual repair action (the suggested assertion shape

@@ -1093,6 +1093,17 @@ enum ImportClass {
 /// the `test` registration function itself (#16431).
 const DEFAULT_TEST_RUNNERS: &[&str] = &["tape", "ava", "node:test", "test"];
 
+/// Whether admission models `source` (a package name) as a test runner whose
+/// registrations it reads: its runner modules, the default-export runners and
+/// the `tap` family (#16962; the one list the unrecognised-runner downgrade
+/// consults).
+pub(super) fn models_runner_source(source: &str) -> bool {
+    RUNNER_MODULES.contains(&source)
+        || DEFAULT_TEST_RUNNERS.contains(&source)
+        || source == "tap"
+        || source.starts_with("@tapjs/")
+}
+
 const RUNNER_MODULES: &[&str] = &[
     "vitest",
     "@playwright/test",
