@@ -179,22 +179,27 @@ fn asserted_integer(argument: &Argument<'_>, source: &str) -> Option<i64> {
     ) {
         return None;
     }
-    let Expression::NumericLiteral(number) = assertion.expression.without_parentheses() else {
+    decimal_integer(&assertion.expression, source)
+}
+
+fn decimal_integer(expression: &Expression<'_>, source: &str) -> Option<i64> {
+    let Expression::NumericLiteral(number) = expression.without_parentheses() else {
         return None;
     };
     super::boundary_input::integer_literal(number.span.source_text(source))
         .filter(|value| super::boundary_input::is_safe_number_integer(*value))
 }
 
-/// Read through grouping or a generic call's sole asserted integer.
+/// Read through grouping or a generic call's single numeric input.
 /// A comma expression can run the owner and return a different value.
 /// A continuation can transform it. Parse the entire initializer first.
 pub(super) fn normalized_call(test: &TypeScriptTest, value: &str) -> Option<String> {
     let value = value.trim();
     let grouped = value.starts_with('(');
-    let possible_assertion =
-        value.contains('<') && value.contains("as") && value.contains("number");
-    if !value.ends_with(')') || !(grouped || possible_assertion) {
+    let numeric_generic = value.contains('<')
+        && value.contains("number")
+        && (value.contains("as") || value.contains('\n'));
+    if !value.ends_with(')') || !(grouped || numeric_generic) {
         return None;
     }
     parse_on_worker(&test.file, value, move |file, source, allocator| {
@@ -217,13 +222,19 @@ pub(super) fn normalized_call(test: &TypeScriptTest, value: &str) -> Option<Stri
         let suffix = if let Some(types) = &call.type_arguments {
             // Erase only the types of a direct call. The bounded scan and
             // the parser must agree on where its value arguments start.
-            let list = super::related_tests::same_line_generic_arguments(
-                call.span.source_text(source),
-                name,
-            )?;
+            let text = call.span.source_text(source);
             let args = source
                 .get(types.span.end as usize..call.span.end as usize)?
                 .trim_start();
+            if super::related_tests::split_number_prefix(text, name, args) {
+                let [argument] = call.arguments.as_slice() else {
+                    return None;
+                };
+                let value = decimal_integer(argument.as_expression()?, source)
+                    .or_else(|| asserted_integer(argument, source))?;
+                return Some(format!("{name}({value})"));
+            }
+            let list = super::related_tests::same_line_generic_arguments(text, name)?;
             if list.len() != args.len() {
                 return None;
             }
