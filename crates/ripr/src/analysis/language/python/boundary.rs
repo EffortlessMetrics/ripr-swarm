@@ -55,8 +55,8 @@ use super::no_behavior::{
 };
 use super::related_tests::{
     PythonHiddenCode, PythonRelatedCandidate, import_module_may_be_owners,
-    import_source_module_matches_owner, is_python_identifier_char, owner_module_callees,
-    owner_module_paths, python_text_hides_code, test_body_binds_local,
+    import_source_module_matches_owner, is_python_identifier_char, method_call_receiver_is_foreign,
+    owner_module_callees, owner_module_paths, python_text_hides_code, test_body_binds_local,
 };
 use super::{PythonOwner, PythonTest};
 use crate::{
@@ -2112,9 +2112,23 @@ fn candidate_call_rows(
             .map(|call| (assertion.line, call))
     }));
     let mut candidate_rows = 0usize;
+    // A method call on a receiver bound to another class does not run the
+    // owner, so its arguments are no owner inputs (#11044).
+    let owner_class = owner
+        .qualified_name
+        .rsplit_once('.')
+        .map(|(class, _)| class)
+        .filter(|class| !class.is_empty() && *class != "<module>");
     for name in owner_call_names(owner, candidate.test, method_call) {
         for (first_line, text) in &sources {
             for (offset, arglist) in call_arglists_with_offsets(text, &name, method_call) {
+                if method_call
+                    && owner_class.is_some_and(|class| {
+                        method_call_receiver_is_foreign(candidate.test, owner, class, text, offset)
+                    })
+                {
+                    continue;
+                }
                 // A name's value is only read from the test body itself, at
                 // the call's position in it (#10707).
                 let call_start = std::ptr::eq(*text, candidate.test.body_text.as_str())
