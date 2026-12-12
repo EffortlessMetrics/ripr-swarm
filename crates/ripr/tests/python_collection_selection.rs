@@ -62,6 +62,8 @@ const MIXED_PYTESTMARK: &str = "import pytest\nfrom m import price\n\nEXTRA = py
 const REASSIGNED_PYTESTMARK: &str = "import pytest\nfrom m import price\n\npytestmark = pytest.mark.slow\npytestmark = []\n\n\ndef test_p():\n    assert price(2) == 6\n";
 const REBOUND_BASE: &str = "import pytest\nfrom m import price\n\n\n@pytest.mark.slow\nclass Base:\n    pass\n\n\nclass Plain:\n    pass\n\n\nBase = Plain\n\n\nclass TestP(Base):\n    def test_p(self):\n        assert price(2) == 6\n";
 const ROW_MARK: &str = "import pytest\nfrom m import price\n\n\n@pytest.mark.parametrize(\"n\", [pytest.param(2, marks=pytest.mark.slow)])\ndef test_p(n):\n    assert price(n) == 6\n";
+const NAMED_ROW_MARK: &str = "import pytest\nfrom m import price\n\nROW = pytest.param(2, marks=pytest.mark.slow)\n\n\n@pytest.mark.parametrize(\"n\", [ROW])\ndef test_p(n):\n    assert price(n) == 6\n";
+const PLAIN_ROWS: &str = "import pytest\nfrom m import price\n\n\n@pytest.mark.parametrize(\"n\", [2, pytest.param(2, id=\"two\")])\ndef test_p(n):\n    assert price(n) == 6\n";
 const LOCAL_DECORATOR: &str = "from m import price\n\n\ndef slow(f):\n    return f\n\n\n@slow\ndef test_p():\n    assert price(2) == 6\n";
 const MARKING_DECORATOR: &str = "import pytest\nfrom m import price\n\n\ndef heavy(f):\n    return pytest.mark.slow(f)\n\n\n@heavy\ndef test_p():\n    assert price(2) == 6\n";
 const ALIAS_DECORATOR: &str = "import pytest\nfrom m import price\n\nslow = pytest.mark.slow\n\n\n@slow\ndef test_p():\n    assert price(2) == 6\n";
@@ -244,6 +246,12 @@ fn a_test_the_default_invocation_deselects_is_not_credited() -> Result<(), Strin
         ),
         case("rebound-base", Some("-m slow"), REBOUND_BASE, None),
         case("row-mark", Some("-m 'not slow'"), ROW_MARK, None),
+        case(
+            "named-row-mark",
+            Some("-m 'not slow'"),
+            NAMED_ROW_MARK,
+            None,
+        ),
         case("local-decorator", Some("-m slow"), LOCAL_DECORATOR, None),
         case(
             "marking-decorator",
@@ -336,6 +344,8 @@ fn a_test_the_default_invocation_selects_keeps_its_credit() -> Result<(), String
             REASSIGNED_PYTESTMARK,
             None,
         ),
+        // Literal rows with no row mark leave `-m` reading the function.
+        case("plain-rows", Some("-m 'not slow'"), PLAIN_ROWS, None),
         // A module name bound once to a literal mark is that mark.
         case("alias-decorator", Some("-m slow"), ALIAS_DECORATOR, None),
         // A conftest that names the hook only in a comment has no hook.

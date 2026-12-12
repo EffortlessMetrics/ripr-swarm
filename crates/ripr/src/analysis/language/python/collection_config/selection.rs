@@ -461,8 +461,9 @@ fn mark_expr_name(expr: &Expr) -> Option<String> {
     (holder == "pytest.mark" || holder == "mark").then(|| attribute.attr.to_string())
 }
 
-/// A `parametrize` call whose rows are a literal list or tuple and whose
-/// text spells no row mark.
+/// A `parametrize` call whose rows are a literal list or tuple of literal
+/// values (or `pytest.param` calls of them) and whose text spells no row
+/// mark. A row read from a name (`[ROW]`) may carry marks.
 fn plain_parametrize(decorator: &Expr, source: &str) -> bool {
     let Expr::Call(call) = decorator else {
         return false;
@@ -473,8 +474,35 @@ fn plain_parametrize(decorator: &Expr, source: &str) -> bool {
             .find(|keyword| keyword.arg.as_deref() == Some("argvalues"))
             .map(|keyword| &keyword.value)
     });
-    matches!(rows, Some(Expr::List(_) | Expr::Tuple(_)))
+    let elements = match rows {
+        Some(Expr::List(list)) => &list.elts,
+        Some(Expr::Tuple(tuple)) => &tuple.elts,
+        _ => return false,
+    };
+    elements.iter().all(|row| literal_row(row, 0))
         && !slice(source, decorator.range()).contains("marks")
+}
+
+/// A constant, a tuple or list of them, or a `pytest.param(...)` of them.
+fn literal_row(expr: &Expr, depth: usize) -> bool {
+    if depth > 8 {
+        return false;
+    }
+    match expr {
+        Expr::Constant(_) => true,
+        Expr::UnaryOp(node) => matches!(node.operand.as_ref(), Expr::Constant(_)),
+        Expr::Tuple(node) => node.elts.iter().all(|e| literal_row(e, depth + 1)),
+        Expr::List(node) => node.elts.iter().all(|e| literal_row(e, depth + 1)),
+        Expr::Call(call) => {
+            expr_full_name(&call.func).is_some_and(|name| name == "pytest.param" || name == "param")
+                && call.args.iter().all(|e| literal_row(e, depth + 1))
+                && call.keywords.iter().all(|keyword| {
+                    keyword.arg.as_deref() != Some("marks")
+                        && literal_row(&keyword.value, depth + 1)
+                })
+        }
+        _ => false,
+    }
 }
 
 /// Counts every name binding in `body` and below, and records attribute
