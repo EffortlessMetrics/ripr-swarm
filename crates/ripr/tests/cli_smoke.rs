@@ -16371,6 +16371,84 @@ fn doctor_json_separates_detected_languages_from_enabled_languages() -> Result<(
     Ok(())
 }
 
+/// A nested package marker is enough for the doctor inventory, even when the
+/// web root owns detection and the user explicitly enabled only Rust.
+#[test]
+#[cfg(all(feature = "lang-python", feature = "lang-typescript"))]
+fn doctor_lists_nested_python_without_enabling_or_probing_it()
+-> Result<(), Box<dyn std::error::Error>> {
+    let scratch = tempfile::tempdir()?;
+    let root = scratch.path();
+    // Keep the checkout's ripr.toml out of the no-config control.
+    run_git(root, &["init"])?;
+    std::fs::write(root.join("tsconfig.json"), "{}")?;
+    std::fs::write(
+        root.join("ripr.toml"),
+        "[languages]\nenabled = [\"rust\"]\n",
+    )?;
+    let package = root.join("pyapp");
+    let vendor = root.join("node_modules").join("vendor_pkg");
+    std::fs::create_dir_all(&vendor)?;
+    std::fs::write(vendor.join("pyproject.toml"), "[project]\n")?;
+    let excluded = doctor_json_for(root)?;
+    if json_array(&excluded, "detected_languages")?
+        .iter()
+        .any(|row| row["language"] == "python")
+    {
+        return Err("a dependency's marker was counted as a Python project".into());
+    }
+
+    std::fs::create_dir_all(package.join("src"))?;
+    std::fs::write(package.join("pyproject.toml"), "[project]\n")?;
+    std::fs::write(package.join("src/calc.py"), "def calc(n): return n + 1\n")?;
+    let report = doctor_json_for(root)?;
+    let human = doctor_human_stdout(root)?;
+    let python = json_array(&report, "detected_languages")?
+        .iter()
+        .find(|row| row["language"] == "python");
+    let gap = json_array(&report, "preview_language_gaps")?
+        .iter()
+        .any(|row| row["config_entry"] == "python");
+    if python.and_then(|row| row["enabled"].as_bool()) != Some(false)
+        || !gap
+        || !human.lines().any(|line| {
+            line.starts_with("- Detected languages:")
+                && line.contains("python (preview) [not enabled]")
+        })
+        || !human
+            .lines()
+            .any(|line| line.starts_with("- Tip:") && line.contains("\"python\""))
+    {
+        return Err(format!(
+            "nested Python missing from the inventory or enable tip: {human}\n{report}"
+        )
+        .into());
+    }
+    if json_array(&report, "languages")?
+        .iter()
+        .any(|lang| lang == "python")
+        || json_array(&report, "runtime_probes")?
+            .iter()
+            .any(|row| row["language"] == "python")
+    {
+        return Err(format!(
+            "listing the package changed root enablement or runtime probes: {report}"
+        )
+        .into());
+    }
+    std::fs::remove_file(root.join("ripr.toml"))?;
+    let defaults = doctor_json_for(root)?;
+    if json_array(&defaults, "languages")?
+        .iter()
+        .any(|lang| lang == "python")
+    {
+        return Err(
+            format!("nested package auto-enabled Python at the web root: {defaults}").into(),
+        );
+    }
+    Ok(())
+}
+
 /// #5214 acceptance 6 / RIPR-SPEC-0007. A malformed `ripr.toml` must not leak
 /// its source excerpt into any newly typed field, and the document must not
 /// claim a configuration default it never verified.

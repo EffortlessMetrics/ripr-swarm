@@ -68,6 +68,28 @@ fn language_detection_partial_advisory(outcome: &LanguageDetectionOutcome) -> Op
     ))
 }
 
+/// Root markers determine checks and runtime probes. The broader inventory
+/// adds nested package markers for the visible list, tip and budget advisory.
+struct DoctorLanguageScan {
+    detection: LanguageDetectionOutcome,
+    inventory: LanguageDetectionOutcome,
+    elapsed: std::time::Duration,
+}
+
+impl DoctorLanguageScan {
+    fn new(root: &Path) -> Self {
+        let started = std::time::Instant::now();
+        let detection = detect_languages_with_outcome(root);
+        let inventory =
+            crate::config::language_detection::doctor_language_inventory(root, &detection);
+        Self {
+            detection,
+            inventory,
+            elapsed: started.elapsed(),
+        }
+    }
+}
+
 fn doctor_progress_sink(quiet: bool, json_output: bool) -> Option<CliProgressSink> {
     use std::io::IsTerminal;
     if crate::cli::progress::progress_silenced(quiet, json_output) {
@@ -208,26 +230,16 @@ pub(in crate::cli) fn doctor(args: &[String]) -> Result<(), CommandError> {
     progress.emit(AnalysisProgressStage::LoadingInput);
     check_doctor_cancelled()?;
 
-    // One marker scan per run, shared by both surfaces. `--json` used to branch
+    // Share root detection between JSON and human output. `--json` used to branch
     // away before any of the environment facts were gathered, so the machine
     // surface reported none of them (#5214).
-    let detection_started = std::time::Instant::now();
-    let language_detection = detect_languages_with_outcome(&root);
-    let language_detection_elapsed = detection_started.elapsed();
+    let scan = DoctorLanguageScan::new(&root);
     check_doctor_cancelled()?;
-    let detected = &language_detection.languages;
+    let detected = &scan.detection.languages;
     progress.emit(AnalysisProgressStage::Analyzing);
 
     if json_output {
-        let result = doctor_json(
-            &root,
-            profile,
-            &language_detection,
-            run_started,
-            language_detection_elapsed,
-            timings,
-            &mut progress,
-        );
+        let result = doctor_json(&root, profile, &scan, run_started, timings, &mut progress);
         if result.is_ok()
             && let Some(sink) = &progress_sink
         {
@@ -242,22 +254,21 @@ pub(in crate::cli) fn doctor(args: &[String]) -> Result<(), CommandError> {
     let core_evaluation = output::doctor::evaluate_doctor_core_for_detection(
         &root,
         detected,
-        language_detection.partial,
+        scan.detection.partial,
         profile,
     );
     check_doctor_cancelled()?;
     let mut report = core_evaluation.report;
-    if let Some(advisory) = language_detection_partial_advisory(&language_detection) {
+    if let Some(advisory) = language_detection_partial_advisory(&scan.inventory) {
         report.add_advisory_check(LANGUAGE_DETECTION_PARTIAL_CHECK, advisory);
     }
     let mut ok = matches!(report.status, output::doctor::DoctorStatus::Pass);
     let enabled_languages = enabled_languages(&core_evaluation.config);
     let environment = DoctorEnvironment::probe(
         &root,
-        detected,
+        &scan,
         &core_evaluation.config,
         core_evaluation.nested_cargo_manifest,
-        language_detection_elapsed,
     );
     check_doctor_cancelled()?;
     for (name, advisory) in bounded_scan_advisories(&environment) {
@@ -335,22 +346,21 @@ pub(in crate::cli) fn doctor(args: &[String]) -> Result<(), CommandError> {
 fn doctor_json(
     root: &Path,
     profile: output::doctor::DoctorProfile,
-    language_detection: &LanguageDetectionOutcome,
+    scan: &DoctorLanguageScan,
     run_started: std::time::Instant,
-    language_detection_elapsed: std::time::Duration,
     timings: bool,
     progress: &mut ProgressRun<'_>,
 ) -> Result<(), CommandError> {
-    let detected = &language_detection.languages;
+    let detected = &scan.detection.languages;
     let evaluation = output::doctor::evaluate_doctor_core_for_detection(
         root,
         detected,
-        language_detection.partial,
+        scan.detection.partial,
         profile,
     );
     check_doctor_cancelled()?;
     let mut report = evaluation.report;
-    if let Some(advisory) = language_detection_partial_advisory(language_detection) {
+    if let Some(advisory) = language_detection_partial_advisory(&scan.inventory) {
         report.add_advisory_check(LANGUAGE_DETECTION_PARTIAL_CHECK, advisory);
     }
     let binary = output::doctor_binary::probe_binary_identity(root);
@@ -371,10 +381,9 @@ fn doctor_json(
     }
     let environment = DoctorEnvironment::probe(
         root,
-        detected,
+        scan,
         &evaluation.config,
         evaluation.nested_cargo_manifest,
-        language_detection_elapsed,
     );
     check_doctor_cancelled()?;
     for (name, advisory) in bounded_scan_advisories(&environment) {
@@ -412,10 +421,8 @@ fn doctor_json(
 /// The typed facts live in one owner
 /// ([`output::doctor::DoctorEnvironmentFacts`]) that both surfaces read, so a
 /// fact cannot be printed for a user and missing from the machine document.
-/// Each one reuses a probe the human screen already performs; nothing here adds
-/// a new observation, and none of it can change a check's status or the exit
-/// code. The tip's own inputs stay here because the tip is prose, not an
-/// observation.
+/// Check status and exit code come from the checks themselves. The human tip
+/// uses these environment facts to suggest configuration changes.
 struct DoctorEnvironment {
     facts: output::doctor::DoctorEnvironmentFacts,
     preview_enablement: Option<PreviewEnablement>,
@@ -429,19 +436,19 @@ struct DoctorEnvironment {
 impl DoctorEnvironment {
     fn probe(
         root: &Path,
-        detected: &[LanguageId],
+        scan: &DoctorLanguageScan,
         config: &Result<RiprConfig, String>,
         nested_cargo_manifest: bool,
-        language_detection_elapsed: std::time::Duration,
     ) -> Self {
         let loaded = config.as_ref().ok();
-        let preview_enablement = preview_languages_to_enable(root, detected, config);
+        let listed = &scan.inventory.languages;
+        let preview_enablement = preview_languages_to_enable(root, listed, config);
         // #8540 follow-up: each expensive computation is timed where it runs
         // and named after itself, so the segment list can explain the run
         // total alongside the timed checks and probes.
         let mut segments = vec![output::doctor::DoctorSegmentTiming {
             name: "language_detection".to_string(),
-            elapsed_ms: language_detection_elapsed.as_millis() as u64,
+            elapsed_ms: scan.elapsed.as_millis() as u64,
         }];
         let segment_started = std::time::Instant::now();
         let (unanalyzed_source_languages, unanalyzed_partial) = unanalyzed_language_entries(root);
@@ -457,7 +464,7 @@ impl DoctorEnvironment {
             elapsed_ms: segment_started.elapsed().as_millis() as u64,
         });
         let segment_started = std::time::Instant::now();
-        let (test_surfaces, perl_counts) = detect_test_surfaces(root, detected);
+        let (test_surfaces, perl_counts) = detect_test_surfaces(root, &scan.detection.languages);
         segments.push(output::doctor::DoctorSegmentTiming {
             name: "test_surfaces".to_string(),
             elapsed_ms: segment_started.elapsed().as_millis() as u64,
@@ -472,7 +479,7 @@ impl DoctorEnvironment {
         Self {
             facts: output::doctor::DoctorEnvironmentFacts {
                 detected_languages: detected_language_entries(
-                    &listed_languages(detected, nested_cargo_manifest),
+                    &listed_languages(listed, nested_cargo_manifest),
                     loaded.map(|config| config.languages().enabled()),
                     loaded.is_some_and(|config| config.source_text().is_none()),
                 ),
@@ -492,13 +499,13 @@ impl DoctorEnvironment {
 }
 
 /// The languages the detected-languages line and JSON list: the shallow
-/// marker scan, plus Rust when the `cargo_toml` check credited a crate below
+/// package inventory, plus Rust when the `cargo_toml` check credited a crate below
 /// the root and the scan named another language (#17341). `ripr check`
 /// analyzes that nested Rust under the default enablement, so a line naming
 /// only Python beside a passing `Cargo.toml found at safetensors/Cargo.toml`
 /// contradicts itself. An empty scan keeps its own line (#15195), which names
 /// the configured languages instead. Only the listing changes: scope, probes
-/// and tips keep reading the shallow scan.
+/// and tips keep their separate inputs.
 fn listed_languages(detected: &[LanguageId], nested_cargo_manifest: bool) -> Vec<LanguageId> {
     let mut listed = detected.to_vec();
     if nested_cargo_manifest && !listed.is_empty() && !listed.contains(&LanguageId::Rust) {

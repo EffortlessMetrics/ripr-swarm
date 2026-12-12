@@ -207,3 +207,59 @@ fn cancelled_token_aborts_language_detection_walk_promptly() -> Result<(), Strin
     assert!(!outcome.partial);
     Ok(())
 }
+
+#[test]
+fn doctor_inventory_shares_the_root_budget_without_changing_scope()
+-> Result<(), Box<dyn std::error::Error>> {
+    let root = tempfile::tempdir()?;
+    let package = root.path().join("tools/py");
+    std::fs::create_dir_all(&package)?;
+    std::fs::write(package.join("pyproject.toml"), "[project]")?;
+    std::fs::write(root.path().join("tsconfig.json"), "{}")?;
+    let scope = detect_languages_with_budget(root.path(), 100);
+    let inventory = doctor_language_inventory(root.path(), &scope);
+    if scope.languages != [LanguageId::TypeScript]
+        || scope.partial
+        || inventory.languages != [LanguageId::TypeScript, LanguageId::Python]
+        || inventory.partial
+        || inventory.entries_visited <= scope.entries_visited
+    {
+        return Err(format!("scope {scope:?}, inventory {inventory:?}").into());
+    }
+    let remaining_one = detect_languages_with_budget(root.path(), scope.entries_visited + 1);
+    let limited = doctor_language_inventory(root.path(), &remaining_one);
+    if remaining_one.partial
+        || !limited.partial
+        || limited.entries_visited != remaining_one.entry_budget
+        || limited.languages != remaining_one.languages
+        || doctor_language_inventory(root.path(), &limited) != limited
+    {
+        return Err(format!("scope {remaining_one:?}, inventory {limited:?}").into());
+    }
+    Ok(())
+}
+
+#[test]
+fn doctor_inventory_honors_cancellation_after_root_detection()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::analysis::cancellation::{AnalysisAbortKind, AnalysisCancellationToken, with_token};
+
+    let root = tempfile::tempdir()?;
+    std::fs::create_dir(root.path().join("pkg"))?;
+    std::fs::write(root.path().join("pkg/pyproject.toml"), "[project]")?;
+    std::fs::write(root.path().join("Cargo.toml"), "[workspace]")?;
+    let scope = detect_languages_with_outcome(root.path());
+    if !doctor_language_inventory(root.path(), &scope)
+        .languages
+        .contains(&LanguageId::Python)
+    {
+        return Err("control did not find the nested package".into());
+    }
+    let token = AnalysisCancellationToken::new();
+    token.cancel(AnalysisAbortKind::Cancelled);
+    let stopped = with_token(&token, || doctor_language_inventory(root.path(), &scope));
+    if stopped != scope {
+        return Err(format!("cancelled inventory continued: {stopped:?}").into());
+    }
+    Ok(())
+}

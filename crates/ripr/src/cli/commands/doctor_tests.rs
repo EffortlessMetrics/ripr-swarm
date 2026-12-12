@@ -4909,9 +4909,8 @@ fn doctor_json_and_tool_failures_return_errors() -> Result<(), String> {
         doctor_json(
             &dir,
             output::doctor::DoctorProfile::Analysis,
-            &detect_languages_with_outcome(&dir),
+            &DoctorLanguageScan::new(&dir),
             std::time::Instant::now(),
-            std::time::Duration::ZERO,
             false,
             &mut progress,
         ),

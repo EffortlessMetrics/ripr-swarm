@@ -1105,7 +1105,7 @@ pub(crate) struct DoctorSegmentTiming {
 /// here can change a check's status or the exit code.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct DoctorEnvironmentFacts {
-    /// What the root marker scan found, whether or not the configuration
+    /// What doctor found in the selected tree, whether or not the configuration
     /// enables it.
     pub(crate) detected_languages: Vec<DoctorDetectedLanguage>,
     /// Source languages no adapter reads.
@@ -1147,7 +1147,7 @@ pub(crate) struct DoctorReport {
     /// The command adapter fills it; core evaluation leaves it unset.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) binary: Option<super::doctor_binary::DoctorBinaryIdentity>,
-    /// What the root marker scan found, whether or not the configuration
+    /// What doctor found in the selected tree, whether or not the configuration
     /// enables it (additive in schema `0.4`). Distinct from `languages`, which
     /// is what `ripr.toml` enables.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
