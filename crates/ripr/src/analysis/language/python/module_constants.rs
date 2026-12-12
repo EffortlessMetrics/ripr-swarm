@@ -574,6 +574,28 @@ pub(super) fn function_bound_names(
     Some(names)
 }
 
+/// [`function_bound_names`] for an owner that may define closures (#18096):
+/// the names its own scope binds, nested function and class names included,
+/// with each nested scope left unread. None when a `global` or `nonlocal`
+/// declaration could let a nested scope rebind an owner name, or when the
+/// scope binds names the walk cannot enumerate.
+pub(super) fn closure_owner_scope_names(
+    args: &ast::Arguments,
+    body: &[Stmt],
+    body_text: &str,
+) -> Option<Vec<String>> {
+    if mentions_identifier(body_text, "nonlocal") || mentions_identifier(body_text, "global") {
+        return None;
+    }
+    let mut names = function_scope_names(args, body)?;
+    names.extend(
+        walrus_target_names(body_text)
+            .into_iter()
+            .map(str::to_string),
+    );
+    Some(names)
+}
+
 /// What a test file can do to a module constant's value, for one test.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(super) struct PythonTestRebinding {
@@ -1436,6 +1458,13 @@ fn writes_namespace_dynamically(source: &str) -> bool {
             // alias (`import patch as p`) hides later calls, so it counts.
             Tok::Name { .. }
                 if in_import && !matches!(tokens.get(index + 1), Some((Tok::As, _))) => {}
+            // `def patch(self, path)` names a function or method; it calls
+            // no writer. A later call of that name is still read (#7567).
+            Tok::Name { .. }
+                if index
+                    .checked_sub(1)
+                    .and_then(|previous| tokens.get(previous))
+                    .is_some_and(|(previous, _)| matches!(previous, Tok::Def | Tok::Class)) => {}
             Tok::Name { name } => {
                 if (DYNAMIC_NAMESPACE_WRITERS.contains(&name.as_str())
                     && (name != "patch" || patch_reachable))
@@ -2048,7 +2077,11 @@ fn walrus_targets(text: &str, name: &str) -> bool {
 /// Walking back from each `:=` over whitespace to the maximal word run before
 /// it finds exactly the names `walrus_targets` accepts: that run is a
 /// whole-word occurrence followed by whitespace and `:=`.
-fn walrus_target_names(text: &str) -> std::collections::HashSet<&str> {
+///
+/// The set is ordered: callers turn it into stored fact lists (an owner's
+/// `bound_names`), and a hash order made a cached envelope differ from a fresh
+/// extraction of the same file.
+fn walrus_target_names(text: &str) -> std::collections::BTreeSet<&str> {
     let is_word = |ch: char| ch.is_alphanumeric() || ch == '_';
     text.match_indices(":=")
         .filter_map(|(start, _)| {

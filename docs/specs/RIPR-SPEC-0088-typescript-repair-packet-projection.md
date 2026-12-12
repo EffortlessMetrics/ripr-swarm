@@ -379,6 +379,10 @@ accepts, three surfaces agree on one recommended follow-through:
   outcome. It cannot see the working tree, and `check` may print the resolved
   dirty origin as `--base` where first-pr prints its own, so the two can
   differ in that one argument; the start itself still refuses a dirty tree.
+  Under a `--root` below the exact Git top-level the start would refuse
+  before writing anything, so the field is absent and
+  `selected.repair_start_withheld` carries `ripr check`'s refusal naming the
+  top-level instead (#15488).
 - A TypeScript preview card whose `repair_packet_ready` is `true` no longer
   states "This card is advisory and is not a repair packet."; it says the card
   is an advisory summary and the complete packet is projected separately. A
