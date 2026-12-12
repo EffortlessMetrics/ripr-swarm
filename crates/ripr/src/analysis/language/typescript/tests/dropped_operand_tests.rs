@@ -229,6 +229,56 @@ fn collapsed_condition_reads_condition_positions_in_both_directions() {
 }
 
 #[test]
+fn grouped_assignments_and_optional_calls_are_not_pure_conditions() {
+    let collapsed = "return true ? a : b;";
+    for op in [
+        "=", "+=", "-=", "*=", "/=", "%=", "**=", "<<=", ">>=", ">>>=", "&=", "|=", "^=", "&&=",
+        "||=", "??=",
+    ] {
+        for condition in [format!("(x {op} y)"), format!("(flag || (x{op}y))")] {
+            let original = format!("return {condition} ? a : b;");
+            assert_eq!(
+                ts_collapsed_condition(&original, collapsed),
+                None,
+                "{condition}"
+            );
+            assert_eq!(
+                ts_collapsed_condition(collapsed, &original),
+                None,
+                "{condition}"
+            );
+        }
+    }
+    for condition in ["next?.()", "obj.next?. /* trivia */ ()", "((next?.()))"] {
+        let original = format!("return {condition} ? a : b;");
+        assert_eq!(
+            ts_collapsed_condition(&original, collapsed),
+            None,
+            "{condition}"
+        );
+    }
+    for condition in [
+        "x == y",
+        "x === y",
+        "x != y",
+        "x !== y",
+        "x <= y",
+        "x >= y",
+        "(a || b)",
+        "(x => x)",
+        "obj?.ready",
+        "x === 'a=b'",
+        "x /* next?.() */ === y",
+    ] {
+        let original = format!("return {condition} ? a : b;");
+        assert!(
+            ts_collapsed_condition(&original, collapsed).is_some(),
+            "{condition}"
+        );
+    }
+}
+
+#[test]
 fn collapsed_condition_limitation_names_the_input_side_it_needs() {
     let collapsed = CollapsedCondition {
         condition: "typeof value === \"string\"".to_string(),

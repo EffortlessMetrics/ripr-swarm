@@ -1488,6 +1488,12 @@ namespace import, `import { default as u2 }`, a `require()`, or a dynamic `impor
 the relation, since it could reach the sibling outside `local.member(` calls
 (`u2.extend()`, `ns.default.extend()`, `extend()`); this is a blanket
 fail-closed rule, not a check of which names the second binding uses (#13750).
+A discarded method call such as `logger.require(message);` is not by
+itself evidence of a dynamic module load (#18679). This exception requires
+an ambient receiver and one identifier argument, with no other mention of
+the receiver or `require` in the file. A bare `require(message)`,
+a module receiver, signs of a loader alias, a literal specifier or a call
+whose result is used keeps the previous load check.
 A second binding that names a barrel counts too (#14083 A4): a named import
 whose name the barrel's re-exports resolve to the owner's module
 (`import { extend } from '../src/index'` where the index has
@@ -2017,8 +2023,10 @@ operator (`a + true ? ...`) and an `&&` / `||` operand in a value position
 (`return name || fallback.label`, which returns the operand's value rather
 than its truth, so `name || true` changes the result for any input where the
 operand is not exactly `true`) are not read (#18632 review). Nor is a
-condition that may have a side effect: an increment or decrement, `new`,
-`await`, `yield`, `delete`, a call or a tagged template (`++count ? ...` or
+condition that may have a side effect. This includes ordinary and compound
+assignments at any depth, optional calls such as `next?.()` (#18679),
+increments and decrements, `new`, `await`, `yield`, `delete`, calls and tagged
+templates (`++count ? ...` or
 `if (it.next().done)` becoming `true` also drops the effect, so every input
 can tell the versions apart); `typeof (x)` and `void (x)` are not calls.
 

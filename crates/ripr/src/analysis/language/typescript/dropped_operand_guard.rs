@@ -212,41 +212,42 @@ fn collapsed_condition_one_way(
 /// template), no `new`, `await`, `yield` or `delete` (#18632 review).
 /// `return ++n ? n : 0` becoming `return true ? n : 0` returns 2 before and
 /// 1 after for `f(1)`, although the condition is truthy on both, so an exact
-/// assertion tells the versions apart. Assignments are refused earlier by
-/// `is_single_operand`. A getter with side effects is not detected.
+/// assertion tells the versions apart. Unlike `is_single_operand`, this
+/// check looks inside groups. A getter with side effects is not detected.
 fn side_effect_free(condition: &str) -> bool {
-    let masked: Vec<char> = ts_mask_literals_and_comments(condition).chars().collect();
-    if masked
-        .windows(2)
-        .any(|pair| pair == ['+', '+'] || pair == ['-', '-'])
-    {
+    let text = ts_mask_literals_and_comments(condition);
+    if text.contains("++") || text.contains("--") {
         return false;
     }
-    let text: String = masked.iter().collect();
+    // Every assignment ends in `=`. Exclude equality, comparisons and
+    // arrows, keeping shift assignments (`<<=`, `>>=`, `>>>=`) distinct
+    // from `<=` and `>=` even inside nested groups (#18679).
+    for (at, _) in text.match_indices('=') {
+        let before = &text[..at];
+        let after = &text[at + 1..];
+        if before.ends_with(['=', '!']) || after.starts_with(['=', '>']) {
+            continue;
+        }
+        if !before.ends_with(['<', '>']) || before.ends_with("<<") || before.ends_with(">>") {
+            return false;
+        }
+    }
     let keyword = text
         .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
         .any(|word| matches!(word, "new" | "await" | "yield" | "delete"));
     if keyword {
         return false;
     }
-    // A `(` or template opening right after an operand is a call.
-    !masked.iter().enumerate().any(|(index, &c)| {
-        matches!(c, '(' | '`')
-            && masked[..index]
-                .iter()
-                .rev()
-                .find(|c| !c.is_whitespace())
-                .is_some_and(|&previous| {
-                    previous.is_alphanumeric() || matches!(previous, '_' | '$' | ')' | ']' | '`')
-                })
-            && !text[..text
-                .char_indices()
-                .nth(index)
-                .map_or(text.len(), |(at, _)| at)]
-                .trim_end()
+    // A call may use the optional-call operator before the parentheses.
+    !text.match_indices(['(', '`']).any(|(at, _)| {
+        let before = text[..at].trim_end();
+        before.ends_with("?.")
+            || (before.chars().next_back().is_some_and(|previous| {
+                previous.is_alphanumeric() || matches!(previous, '_' | '$' | ')' | ']' | '`')
+            }) && !before
                 .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
                 .next_back()
-                .is_some_and(|word| matches!(word, "typeof" | "void" | "in" | "of" | "instanceof"))
+                .is_some_and(|word| matches!(word, "typeof" | "void" | "in" | "of" | "instanceof")))
     })
 }
 
