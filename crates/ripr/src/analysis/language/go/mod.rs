@@ -4,6 +4,7 @@ mod binding_project;
 mod bindings;
 mod build_context;
 mod build_expression;
+mod coordinates;
 #[cfg_attr(
     not(test),
     expect(
