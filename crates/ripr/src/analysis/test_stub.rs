@@ -2742,7 +2742,7 @@ fn escape(text: &str) -> String {
 mod expected_value;
 mod format_alignment;
 mod length_inputs;
-mod match_inputs;
+pub(in crate::analysis) mod match_inputs;
 mod receiver;
 mod reused_inputs;
 
