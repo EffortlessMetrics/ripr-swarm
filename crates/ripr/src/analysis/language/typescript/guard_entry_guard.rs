@@ -18,7 +18,7 @@ use super::{ts_mask_literals_and_comments, ts_parameter_is_stable};
 
 /// One condition an enclosing block needs (`want == true`) or needs to be
 /// false (`want == false`, an `else` arm) for the changed line to run.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct GuardCondition {
     pub(crate) text: String,
     pub(crate) want: bool,
@@ -27,6 +27,15 @@ pub(crate) struct GuardCondition {
 }
 
 impl GuardCondition {
+    /// A single unbraced statement entered when this condition holds.
+    pub(super) fn inline(text: String) -> Self {
+        Self {
+            text,
+            want: true,
+            ..Self::default()
+        }
+    }
+
     /// The condition as a reader would write the arm's guard.
     pub(crate) fn display(&self) -> String {
         if self.want {
