@@ -1740,6 +1740,11 @@ fn fixture_owner_call(test: &PythonTest, owner: &PythonOwner) -> bool {
             return false;
         }
         let mut view = test.clone();
+        // A conftest resolves class names in its own module, even when a
+        // class of the same name in the test file is an inert double.
+        if test.file != def.file {
+            view.module_classes = Default::default();
+        }
         view.file = def.file.clone();
         view.body_text = def.body_text.clone();
         view.imports = def.imports.clone();
@@ -4432,9 +4437,7 @@ pub(super) fn method_calls_only_on_test_module_classes(test: &PythonTest, method
     }
     let body = test.body_text.as_str();
     let is_test_class = |name: &str| {
-        classes.iter().any(|class| class.name == name)
-            && !keyword_or_operator_binds_text(body, name, true)
-            && assignment_count(body, name) == 0
+        classes.iter().any(|class| class.name == name) && !test_binds_local(test, name)
     };
     let local_instance = |receiver: &str| {
         assignment_count(body, receiver) == 1
@@ -4449,6 +4452,7 @@ pub(super) fn method_calls_only_on_test_module_classes(test: &PythonTest, method
                         })
                         .any(|(idx, _)| {
                             binding_target_for_construction(body, idx).as_deref() == Some(receiver)
+                                && construction_is_whole_value(body, idx + class.name.len())
                         })
             })
     };
@@ -4475,6 +4479,15 @@ pub(super) fn method_calls_only_on_test_module_classes(test: &PythonTest, method
         }
     }
     saw_call
+}
+
+/// A prefix like `client = FakeClient() if flag else view` does not prove
+/// which receiver holds the method. Only a trailing comment is harmless.
+fn construction_is_whole_value(body: &str, open: usize) -> bool {
+    super::no_behavior::matching_call_paren(body, open).is_some_and(|close| {
+        let rest = body[close + 1..].lines().next().unwrap_or_default().trim();
+        rest.is_empty() || rest.starts_with('#')
+    })
 }
 
 /// The callee name of the trailing call in `before` (`Cart(...)` -> `Cart`,

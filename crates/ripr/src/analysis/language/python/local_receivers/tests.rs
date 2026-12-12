@@ -172,3 +172,115 @@ fn a_test_double_that_may_delegate_to_the_owner_keeps_the_relation() -> Result<(
     );
     Ok(())
 }
+
+const DOUBLE: &str = "from app.views import StatusView\n\nclass FakeClient:\n    def get(self, path):\n        return 200\n";
+const INLINE: &str =
+    "\ndef test_inline():\n    assert FakeClient().get(None) == {\"status\": 500}\n";
+
+#[test]
+fn an_injected_instance_method_keeps_the_relation() -> Result<(), String> {
+    let injected = format!("{DOUBLE}{INLINE}")
+        .replace(
+            "class FakeClient:",
+            "class FakeClient:\n    def __init__(self, impl):\n        self.get = impl\n",
+        )
+        .replace("FakeClient()", "FakeClient(StatusView(False).get)");
+    assert_eq!(
+        relation(&injected, "test_inline")?,
+        Some(PythonRelationKind::SyntacticCall)
+    );
+    // Setting an unrelated field does not replace the inert method.
+    let inert = injected
+        .replace("self.get = impl", "self.handler = impl")
+        .replace("{\"status\": 500}", "200");
+    assert_eq!(relation(&inert, "test_inline")?, None);
+    Ok(())
+}
+
+#[test]
+fn a_conditional_or_shadowed_receiver_keeps_the_relation() -> Result<(), String> {
+    let local = format!(
+        "{DOUBLE}\ndef test_local():\n    view = StatusView(False)\n    client = FakeClient() if view.healthy else view\n    assert client.get(None) == {{\"status\": 500}}\n"
+    );
+    assert_eq!(
+        relation(&local, "test_local")?,
+        Some(PythonRelationKind::SyntacticCall)
+    );
+    let plain = local
+        .replace(
+            "FakeClient() if view.healthy else view",
+            "FakeClient(\n    )  # inert",
+        )
+        .replace("{\"status\": 500}", "200");
+    assert_eq!(relation(&plain, "test_local")?, None);
+
+    let param = format!(
+        "import pytest\n{DOUBLE}\n@pytest.mark.parametrize('FakeClient', [StatusView]){INLINE}"
+    )
+    .replace("test_inline()", "test_inline(FakeClient)")
+    .replace("FakeClient()", "FakeClient(False)");
+    assert_eq!(
+        relation(&param, "test_inline")?,
+        Some(PythonRelationKind::SyntacticCall)
+    );
+    assert_eq!(relation(FAKE_CLIENT, "test_inline")?, None);
+    Ok(())
+}
+
+#[test]
+fn a_wrapped_replaced_or_guarded_method_keeps_the_relation() -> Result<(), String> {
+    let module = format!("{DOUBLE}{INLINE}");
+    let decorated = module.replace(
+        "class FakeClient:",
+        "def forward(fn):\n    return lambda self, path: StatusView(False).get(path)\n\nclass FakeClient:\n    @forward",
+    );
+    let replaced = format!("{DOUBLE}    get = StatusView(False).get\n{INLINE}");
+    let guarded = module.replace(
+        "return 200",
+        "match path:\n            case _ if StatusView(False).get(path)[\"status\"] == 500:\n                return {\"status\": 500}",
+    );
+    let unpacked = format!("{DOUBLE}\nFakeClient, = (StatusView,)\n{INLINE}")
+        .replace("FakeClient()", "FakeClient(False)");
+    for candidate in [decorated, replaced, guarded, unpacked] {
+        assert_eq!(
+            relation(&candidate, "test_inline")?,
+            Some(PythonRelationKind::SyntacticCall),
+            "{candidate}"
+        );
+    }
+    let plain = module.replace("{\"status\": 500}", "200");
+    assert_eq!(relation(&plain, "test_inline")?, None);
+    Ok(())
+}
+
+#[test]
+fn conftest_dispatch_uses_its_own_module() -> Result<(), String> {
+    use super::super::fixtures_tests::workspace;
+
+    let fixture = "import pytest\nfrom app.views import StatusView as FakeClient\n\n@pytest.fixture\ndef answer():\n    return FakeClient(False).get(None)\n";
+    let plain = INLINE.replace("{\"status\": 500}", "200");
+    let module = format!(
+        "{DOUBLE}{plain}\n\ndef test_answer(answer):\n    assert answer == {{\"status\": 500}}\n"
+    );
+    let (owners, tests) = workspace(&[
+        ("app/views.py", VIEW),
+        ("tests/conftest.py", fixture),
+        ("tests/test_api.py", &module),
+    ]);
+    let owner = owners
+        .iter()
+        .find(|owner| owner.qualified_name == "StatusView.get")
+        .ok_or("expected the StatusView.get owner")?;
+    let test = |name: &str| {
+        tests
+            .iter()
+            .find(|test| test.name == name)
+            .ok_or("missing test")
+    };
+    assert_eq!(
+        related_test_relation(test("test_answer")?, owner),
+        Some(PythonRelationKind::FixtureOwnerCall)
+    );
+    assert_eq!(related_test_relation(test("test_inline")?, owner), None);
+    Ok(())
+}
