@@ -1079,3 +1079,51 @@ fn ordinary_seam_hover_still_offers_brief_handoff() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// #17514: the changed expression, observed values, missing values and
+/// related test names come from the analyzed repository's source text. A
+/// backtick in one of them must not close its code span and render the rest
+/// of the value as a live link in the editor hover.
+#[test]
+fn repository_text_with_backticks_stays_inside_one_hover_code_span() -> Result<(), String> {
+    use pulldown_cmark::{Event, Parser, Tag};
+
+    let expression = "name == \"a`[x](https://evil.example)`\"";
+    let value = "b``![i](https://evil.example/i.png)``";
+    let mut entry = weakly_gripped_classified();
+    entry.seam = RepoSeam::new(
+        "src/pricing.rs",
+        "pricing::discounted_total",
+        SeamKind::PredicateBoundary,
+        42,
+        88,
+        expression,
+        RequiredDiscriminator::BoundaryValue {
+            description: expression.to_string(),
+        },
+        ExpectedSink::ReturnValue,
+    );
+    entry.evidence.missing_discriminators[0].value = value.to_string();
+    if let Some(fact) = entry.evidence.observed_values.first_mut() {
+        fact.value = value.to_string();
+    }
+    let md = classified_seam_hover_markdown(&entry, None);
+    let mut code = Vec::new();
+    for event in Parser::new(&md) {
+        match event {
+            Event::Start(Tag::Link { dest_url, .. } | Tag::Image { dest_url, .. }) => {
+                return Err(format!("hover renders a live link to {dest_url}:\n{md}"));
+            }
+            Event::Code(text) => code.push(text.to_string()),
+            _ => {}
+        }
+    }
+    for wanted in [expression, value] {
+        if !code.iter().any(|span| span == wanted) {
+            return Err(format!(
+                "{wanted:?} is not one code span in {code:?}:\n{md}"
+            ));
+        }
+    }
+    Ok(())
+}

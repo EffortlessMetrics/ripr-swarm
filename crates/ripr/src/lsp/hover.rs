@@ -159,7 +159,7 @@ pub(super) fn hover_response_without_evidence(
         NoEvidenceState::AnalyzedNoChanges { base } => {
             let base_text = base.map_or_else(
                 || "the base ref".to_string(),
-                |base| format!("the base ref `{base}`"),
+                |base| format!("the base ref {}", code_span(&base.to_string())),
             );
             format!(
                 "**ripr** found no changed lines against {base_text} at its last analysis, so there is nothing to grade. ripr estimates static RIPR exposure for changed {language_text} behavior; findings appear here after a change against the base is saved and analyzed."
@@ -330,13 +330,16 @@ pub(super) fn line_findings_hover_response(
     for finding in findings.iter().take(MAX_LINE_HOVER_FINDINGS) {
         lines.push(String::new());
         lines.push(format!(
-            "### `{}` {} `{}`",
+            "### `{}` {} {}",
             finding.class.as_str(),
             finding.probe.family.as_str(),
             // #14420: a head-only arm names its result (`Size::Medium => 450`).
-            crate::output::flow_sink_line::with_arm_result(finding, &finding.probe.expression)
+            code_span(&crate::output::flow_sink_line::with_arm_result(
+                finding,
+                &finding.probe.expression
+            ))
         ));
-        lines.push(format!("Finding: `{}`", finding.id));
+        lines.push(format!("Finding: {}", code_span(&finding.id.to_string())));
         lines.extend([
             stage_line("reach", &finding.ripr.reach),
             stage_line("infection", &finding.ripr.infect),
@@ -508,7 +511,7 @@ fn hover_header(classification: &str) -> String {
     if EXPOSURE_CLASSIFICATIONS.contains(&classification) {
         format!("**ripr** finding: {}", class_header_label(classification))
     } else {
-        format!("**ripr** `{classification}`")
+        format!("**ripr** {}", code_span(classification))
     }
 }
 
@@ -541,16 +544,16 @@ fn diagnostic_hover_markdown(diagnostic: &Diagnostic) -> String {
     if let Some(data) = &diagnostic.data {
         if let Some(finding_id) = data.get("finding_id").and_then(|value| value.as_str()) {
             lines.push(String::new());
-            lines.push(format!("Finding: `{finding_id}`"));
+            lines.push(format!("Finding: {}", code_span(finding_id)));
         }
         if let Some(probe_id) = data.get("probe_id").and_then(|value| value.as_str()) {
-            lines.push(format!("Probe: `{probe_id}`"));
+            lines.push(format!("Probe: {}", code_span(probe_id)));
         }
         if let Some(gap_id) = data
             .get("canonical_gap_id")
             .and_then(|value| value.as_str())
         {
-            lines.push(format!("Canonical gap: `{gap_id}`"));
+            lines.push(format!("Canonical gap: {}", code_span(gap_id)));
         }
     }
     lines.join("\n")
@@ -662,7 +665,7 @@ fn push_gap_repair_route(lines: &mut Vec<String>, data: &Value) {
             target.push(':');
             target.push_str(&line.to_string());
         }
-        lines.push(format!("- target: `{target}`"));
+        lines.push(format!("- target: {}", code_span(&target)));
     }
     push_optional_data_line(lines, "related test", route, &["related_test"]);
     push_optional_data_line(lines, "assertion shape", route, &["assertion_shape"]);
@@ -722,7 +725,7 @@ fn push_gap_verify_and_receipt(lines: &mut Vec<String>, data: &Value) {
     lines.push(String::new());
     lines.push("## Verify and receipt".to_string());
     for command in verify_commands {
-        lines.push(format!("- verify: `{command}`"));
+        lines.push(format!("- verify: {}", code_span(command)));
     }
     for spec in &regeneration_specs {
         let Some(mode) = spec.get("execution_mode").and_then(string_value) else {
@@ -731,22 +734,22 @@ fn push_gap_verify_and_receipt(lines: &mut Vec<String>, data: &Value) {
         let Some(display) = spec.get("human_display").and_then(string_value) else {
             continue;
         };
-        lines.push(format!("- regenerate ({mode}): `{display}`"));
+        lines.push(format!("- regenerate ({mode}): {}", code_span(display)));
     }
     for command in regeneration_commands {
-        lines.push(format!("- regenerate: `{command}`"));
+        lines.push(format!("- regenerate: {}", code_span(command)));
     }
     if let Some(path) = receipt
         .and_then(|receipt| value_at(receipt, &["path"]))
         .and_then(string_value)
     {
-        lines.push(format!("- receipt artifact: `{path}`"));
+        lines.push(format!("- receipt artifact: {}", code_span(path)));
     }
     if let Some(movement) = receipt
         .and_then(|receipt| value_at(receipt, &["movement"]))
         .and_then(string_value)
     {
-        lines.push(format!("- receipt movement: `{movement}`"));
+        lines.push(format!("- receipt movement: {}", code_span(movement)));
     }
 }
 
@@ -762,7 +765,7 @@ fn push_gap_hover_limits(lines: &mut Vec<String>) {
 
 fn push_optional_data_line(lines: &mut Vec<String>, label: &str, value: &Value, path: &[&str]) {
     if let Some(text) = value_at(value, path).and_then(string_value) {
-        lines.push(format!("- {label}: `{text}`"));
+        lines.push(format!("- {label}: {}", code_span(text)));
     }
 }
 
@@ -772,8 +775,8 @@ fn push_optional_data_line(lines: &mut Vec<String>, label: &str, value: &Value, 
 fn push_optional_spoken_line(lines: &mut Vec<String>, label: &str, value: &Value, path: &[&str]) {
     if let Some(text) = value_at(value, path).and_then(string_value) {
         lines.push(format!(
-            "- {label}: `{}`",
-            super::diagnostics::camel_case_words(text)
+            "- {label}: {}",
+            code_span(&super::diagnostics::camel_case_words(text))
         ));
     }
 }
@@ -812,7 +815,7 @@ fn finding_hover_markdown(diagnostic: &Diagnostic, finding: &Finding) -> String 
     if let Some(gap) = &finding.canonical_gap {
         lines.push(String::new());
         lines.push("## Gap ID".to_string());
-        lines.push(format!("ID: `{}`", gap.id));
+        lines.push(format!("ID: {}", code_span(&gap.id.to_string())));
     }
     if let Some(mut witness) = DiagnosticWitness::from_finding(finding) {
         // The diagnostic carries the session-bound drill-in (#3948); the
@@ -862,8 +865,10 @@ fn finding_hover_markdown(diagnostic: &Diagnostic, finding: &Finding) -> String 
             let label = crate::output::related_test_miss::related_test_miss_label(test);
             let oracle_text = match (&why, &test.oracle) {
                 (Some(why), Some(oracle)) if test.is_examined_only() => format!(
-                    " {label}: {why}; checked `{}`",
-                    crate::output::related_test_miss::checked_assertion_text(oracle)
+                    " {label}: {why}; checked {}",
+                    code_span(&crate::output::related_test_miss::checked_assertion_text(
+                        oracle
+                    ))
                 ),
                 (Some(why), None) => format!(" {label}: {why}"),
                 (why, Some(oracle)) => {
@@ -885,10 +890,9 @@ fn finding_hover_markdown(diagnostic: &Diagnostic, finding: &Finding) -> String 
                 (None, None) => String::new(),
             };
             lines.push(format!(
-                "- `{}:{}` `{}`{}",
-                test.file.display(),
-                test.line,
-                test.name,
+                "- {} {}{}",
+                code_span(&format!("{}:{}", test.file.display(), test.line)),
+                code_span(&test.name.to_string()),
                 oracle_text
             ));
         }
@@ -926,61 +930,70 @@ fn fix_instruction_label(summary: &crate::domain::FixInstructionSummary) -> Stri
 fn push_diagnostic_witness(lines: &mut Vec<String>, witness: &DiagnosticWitness) {
     lines.push(String::new());
     lines.push("## Missing check details".to_string());
-    lines.push(format!("- kind: `{}`", witness.kind));
-    lines.push(format!("- probe family: `{}`", witness.probe_family));
+    lines.push(format!("- kind: {}", code_span(&witness.kind)));
+    lines.push(format!(
+        "- probe family: {}",
+        code_span(&witness.probe_family)
+    ));
     // #17414: producers can carry source indentation (a leading tab) into
     // these fields; an inline code span shows it as stray whitespace.
     let changed = witness.changed_expression.trim();
-    lines.push(format!("- changed expression: `{changed}`"));
+    lines.push(format!("- changed expression: {}", code_span(changed)));
     if let Some(before) = &witness.before {
-        lines.push(format!("- before: `{}`", before.trim()));
+        lines.push(format!("- before: {}", code_span(before.trim())));
     }
     if let Some(condition) = &witness.before_condition {
-        lines.push(format!("- old condition: `{}`", condition.trim()));
+        lines.push(format!("- old condition: {}", code_span(condition.trim())));
     }
     if let Some(after) = &witness.after {
         // #17414: with no old side to compare against, an `after` that only
         // repeats the changed expression reads as a second, different fact.
         let has_old_side = witness.before.is_some() || witness.before_condition.is_some();
         if has_old_side || after.trim() != changed {
-            lines.push(format!("- after: `{}`", after.trim()));
+            lines.push(format!("- after: {}", code_span(after.trim())));
         }
     }
     if let Some(expected_sink) = &witness.expected_sink {
-        lines.push(format!("- expected sink: `{expected_sink}`"));
+        lines.push(format!("- expected sink: {}", code_span(expected_sink)));
     }
     for missing in &witness.missing_discriminators {
         lines.push(format!(
-            "- missing value or check: `{}` — {}",
-            missing.value,
+            "- missing value or check: {} — {}",
+            code_span(&missing.value),
             plain_observation_wording(&missing.reason)
         ));
     }
     if let Some(fix_site) = &witness.fix_site {
         lines.push(format!(
-            "- fix site: `{}:{}` `{}`",
-            fix_site.file, fix_site.line, fix_site.test_name
+            "- fix site: {} {}",
+            code_span(&format!("{}:{}", fix_site.file, fix_site.line)),
+            code_span(&fix_site.test_name)
         ));
         if let Some(oracle) = &fix_site.current_oracle {
             lines.push(format!(
-                "- current oracle: `{oracle}` ({}/{})",
-                fix_site.oracle_kind, fix_site.oracle_strength
+                "- current oracle: {} ({}/{})",
+                code_span(oracle),
+                fix_site.oracle_kind,
+                fix_site.oracle_strength
             ));
         }
         if let Some(location) = &fix_site.oracle_location {
             lines.push(format!(
-                "- oracle source: `{}:{}`",
-                location.file, location.line
+                "- oracle source: {}",
+                code_span(&format!("{}:{}", location.file, location.line))
             ));
         }
     }
     if let Some(assertion) = &witness.suggested_assertion {
-        lines.push(format!("- suggested assertion: `{assertion}`"));
+        lines.push(format!("- suggested assertion: {}", code_span(assertion)));
         if let Some(note) = fill_in_note_line("  ", assertion) {
             lines.push(note);
         }
     }
-    lines.push(format!("- explain: `{}`", witness.explain_command));
+    lines.push(format!(
+        "- explain: {}",
+        code_span(&witness.explain_command)
+    ));
     if let Some(value) = witness.confidence.value {
         lines.push(format!(
             "- confidence: {value:.2} ({})",
@@ -994,8 +1007,9 @@ fn push_diagnostic_witness(lines: &mut Vec<String>, witness: &DiagnosticWitness)
     }
     for limitation in &witness.limitations {
         lines.push(format!(
-            "- limitation: `{}` — {}",
-            limitation.kind, limitation.detail
+            "- limitation: {} — {}",
+            code_span(&limitation.kind),
+            limitation.detail
         ));
     }
 }
@@ -1077,10 +1091,10 @@ fn push_ts_repair_packet_section(lines: &mut Vec<String>, finding: &Finding) {
     };
     lines.push("## Repair instructions (TypeScript preview, advisory)".to_string());
     if let Some(verify) = record.verification_commands.first() {
-        lines.push(format!("Verify: `{verify}`"));
+        lines.push(format!("Verify: {}", code_span(verify)));
     }
     if let Some(receipt) = &record.receipt_command {
-        lines.push(format!("Receipt: `{receipt}`"));
+        lines.push(format!("Receipt: {}", code_span(receipt)));
     }
     if let Some(route) = &record.repair_route {
         let edit_surface = allowed_edit_surface_for_gap_route(route);
@@ -1091,7 +1105,10 @@ fn push_ts_repair_packet_section(lines: &mut Vec<String>, finding: &Finding) {
     let must_not = gap_record_packet_do_not_do(&record);
     lines.push(format!("Must not change: {} item(s)", must_not.len()));
     if !record.canonical_gap_id.trim().is_empty() {
-        lines.push(format!("Canonical gap: `{}`", record.canonical_gap_id));
+        lines.push(format!(
+            "Canonical gap: {}",
+            code_span(&record.canonical_gap_id)
+        ));
     }
     lines.push("Authority: preview advisory only".to_string());
     lines.push(String::new());
@@ -1308,7 +1325,7 @@ fn discriminator_stage_line(finding: &Finding) -> String {
         .activation
         .missing_discriminators
         .iter()
-        .map(|fact| format!("`{}`", fact.value))
+        .map(|fact| code_span(&fact.value))
         .collect::<Vec<_>>();
     if missing.is_empty() {
         format!(
@@ -1365,7 +1382,7 @@ fn classified_seam_hover_markdown(
     let mut lines = vec![
         "**ripr** changed behavior".to_string(),
         String::new(),
-        format!("`{}`", seam.expression()),
+        code_span(seam.expression()),
         String::new(),
         "## How well tests check this".to_string(),
         super::diagnostics::seam_class_phrase(entry.class).to_string(),
@@ -1388,7 +1405,7 @@ fn classified_seam_hover_markdown(
         lines.push(String::new());
         lines.push("## Observed values".to_string());
         for value in evidence.observed_values.iter().take(5) {
-            lines.push(format!("- `{}`", value.value));
+            lines.push(format!("- {}", code_span(&value.value)));
         }
     }
 
@@ -1397,8 +1414,8 @@ fn classified_seam_hover_markdown(
         lines.push("## Missing value or check".to_string());
         for missing in &evidence.missing_discriminators {
             lines.push(format!(
-                "- `{}` — {}",
-                missing.value,
+                "- {} — {}",
+                code_span(&missing.value),
                 plain_observation_wording(&missing.reason)
             ));
         }
@@ -1412,10 +1429,9 @@ fn classified_seam_hover_markdown(
             // Density chosen for hover; full per-field detail belongs
             // in repo exposure JSON or the agent packet.
             lines.push(format!(
-                "- `{}:{}` `{}` — {} / {} · {} / {}",
-                display_hover_path(&grip.file),
-                grip.line,
-                grip.test_name,
+                "- {} {} — {} / {} · {} / {}",
+                code_span(&format!("{}:{}", display_hover_path(&grip.file), grip.line)),
+                code_span(&grip.test_name),
                 grip.oracle_kind.as_str(),
                 grip.oracle_strength.as_str(),
                 grip.relation_reason.as_str(),
@@ -1491,10 +1507,10 @@ fn push_test_shape(lines: &mut Vec<String>, entry: &ClassifiedSeam) {
     if let Some(selected) = selected_new_test_proposal(entry) {
         lines.push(format!("- proposed new test: {}", selected.statement()));
     }
-    lines.push(format!("- file: `{}`", outline.suggested_file));
-    lines.push(format!("- name: `{}`", outline.suggested_name));
+    lines.push(format!("- file: {}", code_span(&outline.suggested_file)));
+    lines.push(format!("- name: {}", code_span(&outline.suggested_name)));
     if let Some(candidate) = outline.candidate_value {
-        lines.push(format!("- candidate value: `{candidate}`"));
+        lines.push(format!("- candidate value: {}", code_span(&candidate)));
     }
     lines.push(format!("- assertion shape: {}", outline.assertion_shape));
     if let Some(note) = fill_in_note_line("  ", &outline.assertion_shape) {
@@ -1507,7 +1523,7 @@ fn push_test_shape(lines: &mut Vec<String>, entry: &ClassifiedSeam) {
     if let Some(assertion) = suggested_assertion_for_classified_seam(entry)
         && assertion != outline.assertion_shape
     {
-        lines.push(format!("- assertion shape: `{assertion}`"));
+        lines.push(format!("- assertion shape: {}", code_span(&assertion)));
         if let Some(note) = fill_in_note_line("  ", &assertion) {
             lines.push(note);
         }
@@ -1517,26 +1533,29 @@ fn push_test_shape(lines: &mut Vec<String>, entry: &ClassifiedSeam) {
 fn push_first_useful_action(lines: &mut Vec<String>, first_action: &FirstUsefulActionHover) {
     lines.push(String::new());
     lines.push("## First useful action".to_string());
-    lines.push(format!("- status: `{}`", first_action.status));
-    lines.push(format!("- action: `{}`", first_action.action_kind));
+    lines.push(format!("- status: {}", code_span(&first_action.status)));
+    lines.push(format!(
+        "- action: {}",
+        code_span(&first_action.action_kind)
+    ));
     lines.push(format!("- title: {}", first_action.title));
     if let Some(location) = &first_action.selected_location {
-        lines.push(format!("- location: `{location}`"));
+        lines.push(format!("- location: {}", code_span(location)));
     }
     if let Some(missing) = &first_action.missing_discriminator {
-        lines.push(format!("- missing value or check: `{missing}`"));
+        lines.push(format!("- missing value or check: {}", code_span(missing)));
     }
     if let Some(target) = &first_action.target {
-        lines.push(format!("- target: `{target}`"));
+        lines.push(format!("- target: {}", code_span(target)));
     }
     if let Some(related_test) = &first_action.related_test {
-        lines.push(format!("- related test: `{related_test}`"));
+        lines.push(format!("- related test: {}", code_span(related_test)));
     }
     if let Some(verify) = &first_action.verify_command {
-        lines.push(format!("- verify: `{verify}`"));
+        lines.push(format!("- verify: {}", code_span(verify)));
     }
     if let Some(receipt) = &first_action.receipt_command {
-        lines.push(format!("- receipt: `{receipt}`"));
+        lines.push(format!("- receipt: {}", code_span(receipt)));
     }
 }
 
@@ -1571,14 +1590,16 @@ fn push_editor_commands(
         match super::actions::seam_start_step(&snapshot.root, &root, entry) {
             super::actions::SeamStartStep::Commit(commit) => {
                 lines.push(format!(
-                    "- commit first (the repair start refuses to begin while source files are uncommitted): `{commit}`"
+                    "- commit first (the repair start refuses to begin while source files are uncommitted): {}",
+                    code_span(&commit)
                 ));
-                lines.push(format!("- then repair: `{repair}`"));
+                lines.push(format!("- then repair: {}", code_span(&repair)));
             }
             // #16518: no path commit records the dirty files as they are.
             super::actions::SeamStartStep::UnsafeCommit(unsafe_commit) => lines.push(format!(
-                "- repair: no start offered while no commit ripr can print records your files as they are: {}; inspect them with `{}`",
-                unsafe_commit.reasons, unsafe_commit.inspect
+                "- repair: no start offered while no commit ripr can print records your files as they are: {}; inspect them with {}",
+                unsafe_commit.reasons,
+                code_span(&unsafe_commit.inspect)
             )),
             // #16381: a dirty file whose name breaks a line can be named in
             // no printed commit, and the start refuses until it is committed.
@@ -1590,17 +1611,17 @@ fn push_editor_commands(
                 "- repair: could not validate the prerequisites for the repair start".to_string(),
             ),
             super::actions::SeamStartStep::Runnable => {
-                lines.push(format!("- repair (start here): `{repair}`"));
+                lines.push(format!("- repair (start here): {}", code_span(&repair)));
             }
         }
     }
     lines.push(format!(
-        "- packet: `{}`",
-        loop_commands::agent_packet_command(
+        "- packet: {}",
+        code_span(&loop_commands::agent_packet_command(
             &root,
             seam_id,
             loop_commands::EDITOR_AGENT_PACKET_ARTIFACT,
-        )
+        ))
     ));
     // Gate the brief handoff rather than reroute or annotate it: `ripr
     // agent brief --seam-id` already refuses static-limitation classes
@@ -1610,40 +1631,40 @@ fn push_editor_commands(
     // packets still render `inspect_static_limitation` for those seams.
     if !entry.class.is_static_limitation() {
         lines.push(format!(
-            "- brief: `{}`",
-            loop_commands::agent_brief_command(
+            "- brief: {}",
+            code_span(&loop_commands::agent_brief_command(
                 &root,
                 seam_id,
                 loop_commands::EDITOR_AGENT_BRIEF_ARTIFACT,
-            )
+            ))
         ));
     }
     lines.push(format!(
-        "- after snapshot: `{}`",
-        loop_commands::check_repo_exposure_command_with_base(
+        "- after snapshot: {}",
+        code_span(&loop_commands::check_repo_exposure_command_with_base(
             &root,
             base,
             mode,
             loop_commands::PILOT_AFTER_SNAPSHOT_ARTIFACT,
-        )
+        ))
     ));
     lines.push(format!(
-        "- verify: `{}`",
-        loop_commands::agent_verify_command(
+        "- verify: {}",
+        code_span(&loop_commands::agent_verify_command(
             &root,
             loop_commands::PILOT_BEFORE_SNAPSHOT_ARTIFACT,
             loop_commands::PILOT_AFTER_SNAPSHOT_ARTIFACT,
             Some(loop_commands::EDITOR_AGENT_VERIFY_ARTIFACT),
-        )
+        ))
     ));
     lines.push(format!(
-        "- receipt: `{}`",
-        loop_commands::agent_receipt_command(
+        "- receipt: {}",
+        code_span(&loop_commands::agent_receipt_command(
             &root,
             loop_commands::EDITOR_AGENT_VERIFY_ARTIFACT,
             seam_id,
             Some(loop_commands::EDITOR_AGENT_RECEIPT_ARTIFACT),
-        )
+        ))
     ));
 }
 
@@ -1850,8 +1871,8 @@ fn push_classification_explanation(
     for missing in &evidence.missing_discriminators {
         has_gap_evidence = true;
         lines.push(format!(
-            "- missing value or check `{}`: {}",
-            missing.value,
+            "- missing value or check {}: {}",
+            code_span(&missing.value),
             plain_observation_wording(&missing.reason)
         ));
     }

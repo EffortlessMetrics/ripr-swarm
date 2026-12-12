@@ -780,7 +780,7 @@ fn given_ci_summary_why_markup_when_rendered_then_one_literal_span() -> TestResu
 
 /// Legacy field spelling is retained outside the explicitly repaired fields.
 #[test]
-fn field_values_are_escaped_into_one_inline_code_span() -> TestResult {
+fn field_values_are_fenced_into_one_inline_code_span() -> TestResult {
     let fixture = Fixture::new("inline")?;
     fixture.json(
         "target/ripr/reports/first-useful-action.json",
@@ -788,8 +788,11 @@ fn field_values_are_escaped_into_one_inline_code_span() -> TestResult {
     )?;
     let summary = fixture.render(&[])?;
     let first_run = block(&summary, "#### First-run status");
-    // Trailing newlines drop, inner ones become spaces, backticks escape.
-    assert!(first_run.contains("- Title: `a \\`b\\` c `"), "{first_run}");
+    // Trailing newlines drop and inner ones become spaces. A backslash does
+    // not escape a backtick inside a code span, so the value takes a fence
+    // longer than its own backtick runs instead (#17514).
+    assert!(first_run.contains("- Title: ``a `b` c ``"), "{first_run}");
+    assert!(!first_run.contains("\\`"), "{first_run}");
     assert!(first_run.contains("- Why: `7`"));
     assert!(
         first_run.contains("- Safe next action: `[   \"x\" ]`"),
@@ -818,8 +821,10 @@ fn malformed_and_mistyped_artifacts_keep_their_fallbacks() -> TestResult {
     assert!(gate.contains("- Mode: `unknown`"));
     assert!(gate.contains("- Counts: blocking=`0`, acknowledged=`0`"));
     assert!(gate.contains("- Active PR labels: `unknown`"));
-    // jq printed nothing for an empty input and succeeded.
-    assert!(block(&summary, "### Waiver aging").contains("- Status: ``"));
+    // jq printed nothing for an empty input and succeeded. An empty value
+    // renders as `markdown::code_span("")`, a one-space span: a bare pair of
+    // backticks is not a code span in CommonMark and shows as literal text.
+    assert!(block(&summary, "### Waiver aging").contains("- Status: ` `"));
     let zero = block(&summary, "### RIPR Zero status");
     assert!(zero.contains("- State: `unknown`"), "{zero}");
     assert!(zero.contains("- Visible unresolved: `0`"));
@@ -1010,7 +1015,7 @@ fn workflow_settings_choose_the_sarif_baseline_and_comment_lines() -> TestResult
         "{no_diff_sarif}"
     );
     let comments = block(&disabled, "### PR inline comments");
-    assert!(comments.starts_with("- Mode: `plan\\`x`\n- Status: `planned`\n- Counts: publishable=`1`, skipped=`0`, blocked=`0`\n- Safe to publish: `true`\n"), "{comments}");
+    assert!(comments.starts_with("- Mode: ``plan`x``\n- Status: `planned`\n- Counts: publishable=`1`, skipped=`0`, blocked=`0`\n- Safe to publish: `true`\n"), "{comments}");
 
     let empty = Fixture::new("settings-empty")?;
     let without = empty.render_with(&[], "", "", "")?;

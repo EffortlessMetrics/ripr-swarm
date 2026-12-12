@@ -52,7 +52,7 @@ use crate::output::first_pr::{
     REPAIR_AFTER_PHASE_LABEL, REPAIR_AFTER_PHASE_STEP, VERIFY_AFTER_EDIT_LABEL,
 };
 use crate::output::markdown::code_span;
-use jq::{Doc, Fail, Q, RepoRelative, captured, inline};
+use jq::{Doc, Fail, Inline, Q, RepoRelative, captured, inline};
 use serde_json::Value;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -708,7 +708,7 @@ impl Summary {
 
     /// Lead with a carried repair start and its after phase (#3906).
     fn repair_start(&mut self, label: &str, command: &str) {
-        self.line(&format!("- {label}: `{command}`"));
+        self.line(&format!("- {label}: {}", code_span(command)));
         self.line(&format!(
             "- {REPAIR_AFTER_PHASE_LABEL}: {REPAIR_AFTER_PHASE_STEP}"
         ));
@@ -853,9 +853,9 @@ impl Summary {
             } else if path == "not_available" {
                 self.line("- Start-here artifact: `not_available`");
             } else {
-                let name = artifact_path(&path);
+                let name = code_span(artifact_path(&path));
                 self.line(&format!(
-                    "- Start-here artifact: `{name}` in the `ripr-reports` artifact"
+                    "- Start-here artifact: {name} in the `ripr-reports` artifact"
                 ));
             }
         } else if self.panel.markdown && self.is_file(FRONT_PANEL_MD) {
@@ -968,9 +968,12 @@ impl Summary {
                 // cannot succeed.
                 self.line("- Safe next action: no base is derivable from the event payload (base_ref and default_branch are both empty); re-run with an event JSON that names the repository's default branch, or resolve the base commit and pass `ripr first-pr --base <ref>` explicitly.");
             } else {
-                self.line(&format!(
-                    "- Safe next action: run `ripr first-pr --root . --base origin/{base_ref} --head HEAD --gap-ledger target/ripr/reports/gap-decision-ledger.json --first-action target/ripr/reports/first-useful-action.json --review-comments target/ripr/review/comments.json --agent-packet {WORKFLOW_AGENT_PACKET_ARTIFACT} --gate-decision target/ripr/reports/gate-decision.json --receipts-dir target/ripr/receipts --output-dir target/ripr/reports`."
-                ));
+                // #17514: the base ref names a branch of the analyzed
+                // repository, so the whole command takes the shared fence.
+                let command = format!(
+                    "ripr first-pr --root . --base origin/{base_ref} --head HEAD --gap-ledger target/ripr/reports/gap-decision-ledger.json --first-action target/ripr/reports/first-useful-action.json --review-comments target/ripr/review/comments.json --agent-packet {WORKFLOW_AGENT_PACKET_ARTIFACT} --gate-decision target/ripr/reports/gate-decision.json --receipts-dir target/ripr/receipts --output-dir target/ripr/reports"
+                );
+                self.line(&format!("- Safe next action: run {}.", code_span(&command)));
             }
             self.line("- Fallback safe next action: run `ripr first-action --root . --pr-guidance target/ripr/review/comments.json --out target/ripr/reports/first-useful-action.json --out-md target/ripr/reports/first-useful-action.md` after attaching at least one explicit input.");
             self.line("- Boundary: missing start-here packet does not fail generated CI or create gate authority.");
@@ -1078,8 +1081,8 @@ impl Summary {
         if !repair_command.is_empty() {
             self.repair_start("Start repair", &inline(&relative.value(&repair_command)));
         }
-        self.status_row(&status, &format!("- Status: `{status}`"));
-        self.status_row(&state, &format!("- Selected state: `{state}`"));
+        self.status_row(&status, &format!("- Status: {status}"));
+        self.status_row(&state, &format!("- Selected state: {state}"));
         // #14148: a blocked packet carries its own reason; without it the
         // reader sees a state token and a command, and the sentence that
         // explains both is only in the start-here report in the uploaded artifact.
@@ -1087,14 +1090,14 @@ impl Summary {
         if !reason.is_empty() {
             self.line(&format!("- Reason: {}", code_span(&reason)));
         }
-        self.status_row(&gap, &format!("- Canonical gap: `{gap}`"));
-        self.status_row(&language, &format!("- Language: `{language}`"));
-        self.status_row(&kind, &format!("- Top gap/no-action: `{kind}`"));
+        self.status_row(&gap, &format!("- Canonical gap: {gap}"));
+        self.status_row(&language, &format!("- Language: {language}"));
+        self.status_row(&kind, &format!("- Top gap/no-action: {kind}"));
         self.status_row(&repair, &format!("- Repair: {}", code_span(&repair)));
         self.status_row(&changed_raw, &format!("- Changed behavior: {changed}"));
         self.status_row(
             &evidence,
-            &format!("- Current evidence strength: `{evidence}`"),
+            &format!("- Current evidence strength: {evidence}"),
         );
         self.status_row(
             &missing,
@@ -1104,19 +1107,16 @@ impl Summary {
             &focused,
             &format!("- Focused proof intent: {}", code_span(&focused)),
         );
-        self.status_row(&boundary, &format!("- Boundary: `{boundary}`"));
-        self.status_row(&target, &format!("- Repair target: `{target}`"));
-        self.status_row(&related, &format!("- Related test: `{related}`"));
-        self.status_row(&limit, &format!("- Static limit: `{limit}`"));
-        self.status_row(&verify, &format!("- {}: `{verify}`", labels.verify));
-        self.status_row(&receipt, &format!("- {}: `{receipt}`", labels.receipt));
-        self.status_row(&receipt_path, &format!("- Receipt path: `{receipt_path}`"));
-        self.status_row(
-            &receipt_state,
-            &format!("- Receipt state: `{receipt_state}`"),
-        );
-        self.status_row(&next, &format!("- Safe next action command: `{next}`"));
-        self.status_row(&warnings, &format!("- Warnings: `{warnings}`"));
+        self.status_row(&boundary, &format!("- Boundary: {boundary}"));
+        self.status_row(&target, &format!("- Repair target: {target}"));
+        self.status_row(&related, &format!("- Related test: {related}"));
+        self.status_row(&limit, &format!("- Static limit: {limit}"));
+        self.status_row(&verify, &format!("- {}: {verify}", labels.verify));
+        self.status_row(&receipt, &format!("- {}: {receipt}", labels.receipt));
+        self.status_row(&receipt_path, &format!("- Receipt path: {receipt_path}"));
+        self.status_row(&receipt_state, &format!("- Receipt state: {receipt_state}"));
+        self.status_row(&next, &format!("- Safe next action command: {next}"));
+        self.status_row(&warnings, &format!("- Warnings: {warnings}"));
         self.line("- Artifacts: `ripr/reports/start-here.json`, `ripr/reports/start-here.md` in the `ripr-reports` artifact");
         self.line("- Boundary: start-here is advisory first-run guidance only; gate decision remains separate pass/fail authority when configured.");
         if self.is_file(START_HERE_MD) {
@@ -1210,17 +1210,14 @@ impl Summary {
         if led {
             self.repair_start("Repair start", &repair);
         }
-        self.status_row(&status, &format!("- Status: `{status}`"));
-        self.status_row(
-            &action_kind,
-            &format!("- Safe next action: `{action_kind}`"),
-        );
-        self.status_row(&title, &format!("- Title: `{title}`"));
+        self.status_row(&status, &format!("- Status: {status}"));
+        self.status_row(&action_kind, &format!("- Safe next action: {action_kind}"));
+        self.status_row(&title, &format!("- Title: {title}"));
         self.status_row(&why_raw, &format!("- Why: {why}"));
         self.status_row(&changed_raw, &format!("- Changed behavior: {changed}"));
         self.status_row(
             &evidence,
-            &format!("- Current evidence strength: `{evidence}`"),
+            &format!("- Current evidence strength: {evidence}"),
         );
         self.status_row(
             &missing,
@@ -1230,13 +1227,13 @@ impl Summary {
             &proof,
             &format!("- Focused proof intent: {}", code_span(&proof)),
         );
-        self.status_row(&gap, &format!("- Gap: `{gap}`"));
-        self.status_row(&target, &format!("- Repair target: `{target}`"));
-        self.status_row(&packet, &format!("- Agent packet: `{packet}`"));
-        self.status_row(&verify, &format!("- {}: `{verify}`", labels.verify));
-        self.status_row(&receipt, &format!("- {}: `{receipt}`", labels.receipt));
-        self.status_row(&fallback, &format!("- Fallback/no-action: `{fallback}`"));
-        self.status_row(&warnings, &format!("- Warnings: `{warnings}`"));
+        self.status_row(&gap, &format!("- Gap: {gap}"));
+        self.status_row(&target, &format!("- Repair target: {target}"));
+        self.status_row(&packet, &format!("- Agent packet: {packet}"));
+        self.status_row(&verify, &format!("- {}: {verify}", labels.verify));
+        self.status_row(&receipt, &format!("- {}: {receipt}", labels.receipt));
+        self.status_row(&fallback, &format!("- Fallback/no-action: {fallback}"));
+        self.status_row(&warnings, &format!("- Warnings: {warnings}"));
         self.line(&format!(
             "- Artifacts: `ripr/reports/first-useful-action.json`, `ripr/reports/first-useful-action.md`, `{}`",
             artifact_path(WORKFLOW_AGENT_PACKET_ARTIFACT)
@@ -1269,11 +1266,11 @@ impl Summary {
         grouped.dedup();
         self.line("### Language preview grouping");
         self.line(&format!(
-            "- Configured languages: `{}`",
+            "- Configured languages: {}",
             inline(&configured.join(","))
         ));
         self.line(&format!(
-            "- Grouped preview evidence languages: `{}`",
+            "- Grouped preview evidence languages: {}",
             inline(&grouped.join(" "))
         ));
         self.line("- Boundary: preview-language groups are advisory presentation only; `ripr gate evaluate` remains pass/fail authority when explicitly configured.");
@@ -1283,11 +1280,11 @@ impl Summary {
             let name = inline(language);
             if stats.artifact_entries == "0" {
                 self.line(&format!(
-                    "- `{name}`: configured preview/advisory; no language findings were emitted in this run; gate_impact=`none`."
+                    "- {name}: configured preview/advisory; no language findings were emitted in this run; gate_impact=`none`."
                 ));
             } else {
                 self.line(&format!(
-                    "- `{name}`: artifact_entries=`{}`, preview_entries=`{}`, missing_preview_status=`{}`, static_limit_entries=`{}`, classifications=`{}`, static_limit_kinds=`{}`, actionability_states=`{}`, actionability_categories=`{}`, repair_packet_ready=`{}`, gate_impact=`none`",
+                    "- {name}: artifact_entries={}, preview_entries={}, missing_preview_status={}, static_limit_entries={}, classifications={}, static_limit_kinds={}, actionability_states={}, actionability_categories={}, repair_packet_ready={}, gate_impact=`none`",
                     stats.artifact_entries,
                     stats.preview_entries,
                     stats.missing_preview_status,
@@ -1406,27 +1403,27 @@ impl Summary {
                 self.repair_start("Repair start", &repair);
             }
             let verify_label = ProofLabels::new(led).verify;
-            self.line(&format!("- Status: `{status}`"));
-            self.line(&format!("- Headline: `{headline}`"));
-            self.line(&format!("- Top issue state: `{top_state}`"));
-            self.line(&format!("- Policy state: `{policy_state}`"));
-            self.line(&format!("- Placement: `{placement}`"));
-            self.line(&format!("- Static movement: `{movement}`"));
-            self.line(&format!("- Coverage/grip: `{coverage_grip}`"));
-            self.line(&format!("- Counts: new_policy_eligible=`{new_policy_eligible}`, baseline_still_present=`{baseline_present}`, baseline_resolved=`{baseline_resolved}`, acknowledged=`{acknowledged}`, suppressed=`{suppressed}`, blocking_candidates=`{blocking}`"));
-            self.line(&format!("- Top issue: `{issue}` class=`{class}`"));
-            self.line(&format!("- Missing discriminator: `{missing}`"));
-            self.line(&format!("- Suggested focused test: `{suggested}`"));
-            self.line(&format!("- Related test: `{related}`"));
-            self.line(&format!("- {verify_label}: `{verify}`"));
+            self.line(&format!("- Status: {status}"));
+            self.line(&format!("- Headline: {headline}"));
+            self.line(&format!("- Top issue state: {top_state}"));
+            self.line(&format!("- Policy state: {policy_state}"));
+            self.line(&format!("- Placement: {placement}"));
+            self.line(&format!("- Static movement: {movement}"));
+            self.line(&format!("- Coverage/grip: {coverage_grip}"));
+            self.line(&format!("- Counts: new_policy_eligible={new_policy_eligible}, baseline_still_present={baseline_present}, baseline_resolved={baseline_resolved}, acknowledged={acknowledged}, suppressed={suppressed}, blocking_candidates={blocking}"));
+            self.line(&format!("- Top issue: {issue} class={class}"));
+            self.line(&format!("- Missing discriminator: {missing}"));
+            self.line(&format!("- Suggested focused test: {suggested}"));
+            self.line(&format!("- Related test: {related}"));
+            self.line(&format!("- {verify_label}: {verify}"));
             if agent != repair {
-                self.line(&format!("- Agent handoff: `{agent}`"));
+                self.line(&format!("- Agent handoff: {agent}"));
             }
-            self.line(&format!("- Receipt: `{receipt}`"));
+            self.line(&format!("- Receipt: {receipt}"));
             self.line(&format!(
-                "- Gate: mode=`{gate_mode}`, decision=`{gate_decision}`"
+                "- Gate: mode={gate_mode}, decision={gate_decision}"
             ));
-            self.line(&format!("- Warnings: `{warnings}`"));
+            self.line(&format!("- Warnings: {warnings}"));
             self.full_report(FRONT_PANEL_JSON);
             self.line("- Pass/fail authority remains `ripr gate evaluate` when an explicit gate mode is configured.");
             self.blank();
@@ -1484,16 +1481,16 @@ impl Summary {
                 self.repair_start("Repair start", &repair);
             }
             let labels = ProofLabels::new(led);
-            self.line(&format!("- Status: `{status}`"));
-            self.line(&format!("- Safe next action: `{kind}`"));
-            self.line(&format!("- Title: `{title}`"));
+            self.line(&format!("- Status: {status}"));
+            self.line(&format!("- Safe next action: {kind}"));
+            self.line(&format!("- Title: {title}"));
             self.line(&format!("- Why: {why}"));
-            self.line(&format!("- Seam: `{seam}`"));
-            self.line(&format!("- Target: `{target}`"));
-            self.line(&format!("- {}: `{verify}`", labels.verify));
-            self.line(&format!("- {}: `{receipt}`", labels.receipt));
-            self.line(&format!("- Fallback: `{fallback}`"));
-            self.line(&format!("- Warnings: `{warnings}`"));
+            self.line(&format!("- Seam: {seam}"));
+            self.line(&format!("- Target: {target}"));
+            self.line(&format!("- {}: {verify}", labels.verify));
+            self.line(&format!("- {}: {receipt}", labels.receipt));
+            self.line(&format!("- Fallback: {fallback}"));
+            self.line(&format!("- Warnings: {warnings}"));
             self.line("- Action artifacts: `ripr/reports/first-useful-action.json`, `ripr/reports/first-useful-action.md`");
             self.line("- Boundary: static evidence only; no runtime mutation execution.");
             self.blank();
@@ -1600,16 +1597,16 @@ impl Summary {
             let warning_kinds =
                 inline(&doc.text(|value| each_field(value, "warnings", "kind"), "unknown"));
             self.line("#### Uploaded artifacts at a glance");
-            self.line(&format!("- Status: `{status}`"));
-            self.line(&format!("- Entries: total=`{entries}`, available=`{available}`, missing_expected=`{missing}`, warnings=`{warnings}`, failures=`{failures}`"));
+            self.line(&format!("- Status: {status}"));
+            self.line(&format!("- Entries: total={entries}, available={available}, missing_expected={missing}, warnings={warnings}, failures={failures}"));
             if self.stale_index_start(&start) {
                 self.line("- The index points to a stale first-run report.");
             } else {
-                self.line(&format!("- Start here: `{start}`"));
+                self.line(&format!("- Start here: {start}"));
             }
-            self.line(&format!("- Gate authority: `{gate}`"));
-            self.line(&format!("- Missing expected: `{missing_labels}`"));
-            self.line(&format!("- Warning kinds: `{warning_kinds}`"));
+            self.line(&format!("- Gate authority: {gate}"));
+            self.line(&format!("- Missing expected: {missing_labels}"));
+            self.line(&format!("- Warning kinds: {warning_kinds}"));
             self.line("- Index artifacts: `ripr/reports/index.json`, `ripr/reports/index.md`");
             self.line("- Boundary: advisory artifact map only; gate-decision remains configured pass/fail authority.");
             self.blank();
@@ -1651,24 +1648,24 @@ impl Summary {
                 self.repair_start("Repair start", &repair);
             }
             let verify_label = ProofLabels::new(led).verify;
-            self.line(&format!("- Status: `{status}`"));
+            self.line(&format!("- Status: {status}"));
             self.line(&format!(
-                "- Gate: mode=`{gate_mode}`, decision=`{gate_decision}`"
+                "- Gate: mode={gate_mode}, decision={gate_decision}"
             ));
             // F60-4: counts with no baseline delta or RIPR Zero status
             // behind them were never measured; do not print their zeros.
             if doc.field(&["movement.count_source"], "unknown", "unknown") == "not_measured" {
-                self.line(&format!("- Counts: gap counts not measured (no baseline debt delta or RIPR Zero status); acknowledged=`{acknowledged}`, suppressed=`{suppressed}`, blocking_candidates=`{blocking}`"));
+                self.line(&format!("- Counts: gap counts not measured (no baseline debt delta or RIPR Zero status); acknowledged={acknowledged}, suppressed={suppressed}, blocking_candidates={blocking}"));
             } else {
-                self.line(&format!("- Counts: new_policy_eligible=`{new_policy_eligible}`, baseline_still_present=`{still_present}`, baseline_resolved=`{resolved}`, acknowledged=`{acknowledged}`, suppressed=`{suppressed}`, blocking_candidates=`{blocking}`, visible_unresolved=`{visible}`"));
+                self.line(&format!("- Counts: new_policy_eligible={new_policy_eligible}, baseline_still_present={still_present}, baseline_resolved={resolved}, acknowledged={acknowledged}, suppressed={suppressed}, blocking_candidates={blocking}, visible_unresolved={visible}"));
             }
-            self.line(&format!("- Top repair route: `{route}`"));
-            self.line(&format!("- {verify_label}: `{verify}`"));
+            self.line(&format!("- Top repair route: {route}"));
+            self.line(&format!("- {verify_label}: {verify}"));
             if agent != repair {
-                self.line(&format!("- Agent command: `{agent}`"));
+                self.line(&format!("- Agent command: {agent}"));
             }
-            self.line(&format!("- Coverage/grip frontier: `{coverage}`"));
-            self.line(&format!("- History trend: `{trend}`"));
+            self.line(&format!("- Coverage/grip frontier: {coverage}"));
+            self.line(&format!("- History trend: {trend}"));
             self.line("- Ledger artifacts: `ripr/reports/pr-evidence-ledger.json`, `ripr/reports/pr-evidence-ledger.md`");
             self.line("- Pass/fail authority remains `ripr gate evaluate` when an explicit gate mode is configured.");
             self.blank();
@@ -1709,15 +1706,15 @@ impl Summary {
             let coverage = field(&["ci_projection.coverage_frontier"], "not_supplied");
             let warnings = inline(&doc.length("warnings"));
             self.line("#### Assistant proof at a glance");
-            self.line(&format!("- Status: `{status}`"));
-            self.line(&format!("- Seam: `{seam}`"));
-            self.line(&format!("- Missing discriminator: `{missing}`"));
-            self.line(&format!("- Placement: `{placement}`"));
-            self.line(&format!("- Static movement: `{movement}`"));
-            self.line(&format!("- Receipt: `{receipt}`"));
-            self.line(&format!("- Gate input: `{gate}`"));
-            self.line(&format!("- Coverage/grip frontier input: `{coverage}`"));
-            self.line(&format!("- Warnings: `{warnings}`"));
+            self.line(&format!("- Status: {status}"));
+            self.line(&format!("- Seam: {seam}"));
+            self.line(&format!("- Missing discriminator: {missing}"));
+            self.line(&format!("- Placement: {placement}"));
+            self.line(&format!("- Static movement: {movement}"));
+            self.line(&format!("- Receipt: {receipt}"));
+            self.line(&format!("- Gate input: {gate}"));
+            self.line(&format!("- Coverage/grip frontier input: {coverage}"));
+            self.line(&format!("- Warnings: {warnings}"));
             self.line("- Proof artifacts: `ripr/reports/test-oracle-assistant-proof.json`, `ripr/reports/test-oracle-assistant-proof.md`");
             self.line("- Pass/fail authority remains `ripr gate evaluate` when an explicit gate mode is configured.");
             self.blank();
@@ -1768,14 +1765,12 @@ impl Summary {
                 "unknown",
             ));
             self.line("#### Agent proof status at a glance");
-            self.line(&format!("- Status: `{status}`"));
-            self.line(&format!("- Proof packets: total=`{proofs}`, complete=`{complete}`, partial=`{partial}`, missing_required=`{missing_required}`, missing_optional=`{missing_optional}`"));
-            self.line(&format!("- Evidence movement: improved=`{improved}`, unchanged=`{unchanged}`, regressed=`{regressed}`, unknown=`{unknown}`"));
+            self.line(&format!("- Status: {status}"));
+            self.line(&format!("- Proof packets: total={proofs}, complete={complete}, partial={partial}, missing_required={missing_required}, missing_optional={missing_optional}"));
+            self.line(&format!("- Evidence movement: improved={improved}, unchanged={unchanged}, regressed={regressed}, unknown={unknown}"));
+            self.line(&format!("- Warnings: total={warnings}, top={top_warning}"));
             self.line(&format!(
-                "- Warnings: total=`{warnings}`, top=`{top_warning}`"
-            ));
-            self.line(&format!(
-                "- Repair queue: total=`{repairs}`, first=`{top_repair}`"
+                "- Repair queue: total={repairs}, first={top_repair}"
             ));
             self.line("- Health artifacts: `ripr/reports/assistant-loop-health.json`, `ripr/reports/assistant-loop-health.md`");
             self.line("- Boundary: advisory static health over proof artifacts; gate evaluator remains pass/fail authority.");
@@ -1804,11 +1799,11 @@ impl Summary {
             let next = inline(&doc.field(&["next_policy_action"], "not_available", "unknown"));
             self.note_attention(&doc, READINESS, &["warnings", "unknowns"]);
             self.line("#### Policy readiness at a glance");
-            self.line(&format!("- Status: `{status}`"));
-            self.line(&format!("- Recommended mode: `{mode}`"));
-            self.line(&format!("- Axes: blocking=`{blocking}`, baseline=`{baseline}`, waiver=`{waiver}`, suppression=`{suppression}`, calibration=`{calibration}`, preview=`{preview}`"));
-            self.line(&format!("- Warnings: `{warnings}`; unknowns: `{unknowns}`"));
-            self.line(&format!("- Next policy action: `{next}`"));
+            self.line(&format!("- Status: {status}"));
+            self.line(&format!("- Recommended mode: {mode}"));
+            self.line(&format!("- Axes: blocking={blocking}, baseline={baseline}, waiver={waiver}, suppression={suppression}, calibration={calibration}, preview={preview}"));
+            self.line(&format!("- Warnings: {warnings}; unknowns: {unknowns}"));
+            self.line(&format!("- Next policy action: {next}"));
             self.line("- Policy readiness artifacts: `ripr/reports/policy-readiness.json`, `ripr/reports/policy-readiness.md`");
             self.line("- Boundary: advisory readiness projection only; `ripr gate evaluate` remains pass/fail authority when configured.");
             self.blank();
@@ -1839,15 +1834,15 @@ impl Summary {
                 &["promotion_blockers", "warnings", "unknowns"],
             );
             self.line("#### Policy operations at a glance");
-            self.line(&format!("- Current ceiling: `{ceiling}`"));
-            self.line(&format!("- Next safe action: `{next}`"));
+            self.line(&format!("- Current ceiling: {ceiling}"));
+            self.line(&format!("- Next safe action: {next}"));
             self.line(&format!(
-                "- Promotion modes: allowed=`{safe}`, blocked=`{blocked}`"
+                "- Promotion modes: allowed={safe}, blocked={blocked}"
             ));
             self.line(&format!(
-                "- Blockers: total=`{blockers}`, first=`{top_blocker}`"
+                "- Blockers: total={blockers}, first={top_blocker}"
             ));
-            self.line(&format!("- Warnings: `{warnings}`; unknowns: `{unknowns}`"));
+            self.line(&format!("- Warnings: {warnings}; unknowns: {unknowns}"));
             self.line("- Policy operations artifacts: `ripr/reports/policy-operations.json`, `ripr/reports/policy-operations.md`");
             self.line("- Boundary: advisory operations packet only; promotion requires manual review and separate configuration changes.");
             self.blank();
@@ -1875,10 +1870,10 @@ impl Summary {
             self.note_attention(&doc, HISTORY, &["warnings", "unknowns"]);
             self.line("#### Policy history at a glance");
             self.line(&format!(
-                "- Current ceiling: `{ceiling}`; history entries: `{entries}`"
+                "- Current ceiling: {ceiling}; history entries: {entries}"
             ));
-            self.line(&format!("- Trends: readiness=`{readiness}`, waiver_pressure=`{waiver}`, suppression_health=`{suppression}`, baseline_still_present=`{baseline_present}`, baseline_resolved=`{baseline_resolved}`, preview_boundary=`{preview}`"));
-            self.line(&format!("- Warnings: `{warnings}`; unknowns: `{unknowns}`"));
+            self.line(&format!("- Trends: readiness={readiness}, waiver_pressure={waiver}, suppression_health={suppression}, baseline_still_present={baseline_present}, baseline_resolved={baseline_resolved}, preview_boundary={preview}"));
+            self.line(&format!("- Warnings: {warnings}; unknowns: {unknowns}"));
             self.line("- Policy history artifacts: `ripr/reports/policy-history.json`, `ripr/reports/policy-history.md`");
             self.line("- Boundary: history is read-only and never appends to `.ripr/policy-history.jsonl` automatically.");
             self.blank();
@@ -1905,7 +1900,7 @@ impl Summary {
             let unknowns = inline(&doc.length("unknowns"));
             let reason = inline(&doc.field(&["why_or_why_not"], "not_available", "unknown"));
             self.note_attention(&doc, PROMOTION, &["warnings", "unknowns"]);
-            self.line(&format!("- `{target}`: allowed_now=`{allowed}`, repairs=`{repairs}`, receipts=`{receipts}`, warnings=`{warnings}`, unknowns=`{unknowns}`, why=`{reason}`"));
+            self.line(&format!("- {target}: allowed_now={allowed}, repairs={repairs}, receipts={receipts}, warnings={warnings}, unknowns={unknowns}, why={reason}"));
         }
         if found {
             self.line("- Promotion packet artifacts: `ripr/reports/policy-promotion-*.json`, `ripr/reports/policy-promotion-*.md`");
@@ -1938,7 +1933,7 @@ impl Summary {
             let warnings = inline(&doc.length("warnings"));
             let unknowns = inline(&doc.length("unknowns"));
             self.note_attention(&doc, PREVIEW, &["warnings", "unknowns"]);
-            self.line(&format!("- `{language}`/`{class}`: allowed_now=`{allowed}`, supplied_evidence=`{supplied}`, missing_evidence=`{missing}`, warnings=`{warnings}`, unknowns=`{unknowns}`"));
+            self.line(&format!("- {language}/{class}: allowed_now={allowed}, supplied_evidence={supplied}, missing_evidence={missing}, warnings={warnings}, unknowns={unknowns}"));
         }
         if jsons.iter().any(|json| self.is_file(json)) {
             self.line("- Preview promotion artifacts: `ripr/reports/preview-promotion-*.json`, `ripr/reports/preview-promotion-*.md`");
@@ -1995,9 +1990,9 @@ impl Summary {
                 &["summary.durable_suppression_candidates", "summary.warnings"],
             );
             self.line("#### Waiver aging at a glance");
-            self.line(&format!("- Status: `{status}`"));
-            self.line(&format!("- Counts: waivers=`{waivers}`, identities=`{identities}`, repeated_seams=`{repeated_seams}`, repeated_files=`{repeated_files}`"));
-            self.line(&format!("- Review signals: focused_test_candidates=`{focused}`, durable_suppression_candidates=`{suppression}`, warnings=`{warnings}`"));
+            self.line(&format!("- Status: {status}"));
+            self.line(&format!("- Counts: waivers={waivers}, identities={identities}, repeated_seams={repeated_seams}, repeated_files={repeated_files}"));
+            self.line(&format!("- Review signals: focused_test_candidates={focused}, durable_suppression_candidates={suppression}, warnings={warnings}"));
             self.line("- Waiver-aging artifacts: `ripr/reports/waiver-aging.json`, `ripr/reports/waiver-aging.md`");
             self.line("- Boundary: repeated waiver is a visible signal, not a failure or durable suppression.");
             self.blank();
@@ -2042,11 +2037,11 @@ impl Summary {
                 ],
             );
             self.line("#### Suppression health at a glance");
-            self.line(&format!("- Status: `{status}`"));
-            self.line(&format!("- Counts: suppressions=`{total}`, healthy=`{healthy}`, missing_owner=`{missing_owner}`, missing_reason=`{missing_reason}`"));
-            self.line(&format!("- Review signals: stale=`{stale}`, overbroad_scope=`{overbroad}`, unknown_selector=`{unknown_selector}`, preview_without_preview_label=`{preview_gap}`"));
+            self.line(&format!("- Status: {status}"));
+            self.line(&format!("- Counts: suppressions={total}, healthy={healthy}, missing_owner={missing_owner}, missing_reason={missing_reason}"));
+            self.line(&format!("- Review signals: stale={stale}, overbroad_scope={overbroad}, unknown_selector={unknown_selector}, preview_without_preview_label={preview_gap}"));
             self.line(&format!(
-                "- Warnings: `{warnings}`; config_errors: `{config_errors}`"
+                "- Warnings: {warnings}; config_errors: {config_errors}"
             ));
             self.line("- Suppression-health artifacts: `ripr/reports/suppression-health.json`, `ripr/reports/suppression-health.md`");
             self.line("- Boundary: suppressions remain visible durable exceptions; this report never applies or gates on suppressions.");
@@ -2151,21 +2146,25 @@ impl Summary {
                 "unknown",
             ));
             self.line("#### Gate decision at a glance");
-            self.line(&format!("- Mode: `{mode}`"));
-            self.line(&format!("- Status: `{status}`"));
-            self.line(&format!("- Counts: blocking=`{blocking}`, acknowledged=`{acknowledged}`, advisory=`{advisory}`, suppressed=`{suppressed}`, not_applicable=`{not_applicable}`, unknown_confidence=`{unknown_confidence}`"));
-            self.line(&format!("- Active PR labels: `{active_labels}`"));
+            self.line(&format!("- Mode: {mode}"));
+            self.line(&format!("- Status: {status}"));
+            self.line(&format!("- Counts: blocking={blocking}, acknowledged={acknowledged}, advisory={advisory}, suppressed={suppressed}, not_applicable={not_applicable}, unknown_confidence={unknown_confidence}"));
+            self.line(&format!("- Active PR labels: {active_labels}"));
             self.line(&format!(
-                "- Acknowledgement labels: `{acknowledgement_labels}`"
+                "- Acknowledgement labels: {acknowledgement_labels}"
             ));
-            self.line(&format!("- Applied waiver label: `{applied_waiver}`"));
-            self.line(&format!("- Baseline artifact: `{baseline}`"));
-            self.line(&format!("- Recommendation calibration: `{recommendation}` (effects: {recommendation_effects})"));
+            self.line(&format!("- Applied waiver label: {applied_waiver}"));
+            self.line(&format!("- Baseline artifact: {baseline}"));
             self.line(&format!(
-                "- Mutation calibration: `{mutation}` (effects: {mutation_effects})"
+                "- Recommendation calibration: {recommendation} (effects: {})",
+                recommendation_effects.bare()
             ));
             self.line(&format!(
-                "- Blocking reason (`{blocking}`): `{blocking_reason}`"
+                "- Mutation calibration: {mutation} (effects: {})",
+                mutation_effects.bare()
+            ));
+            self.line(&format!(
+                "- Blocking reason ({blocking}): {blocking_reason}"
             ));
             self.line("- Gate artifacts: `ripr/reports/gate-decision.json`, `ripr/reports/gate-decision.md`");
             self.line("- Related inputs: `ripr/review/comments.json`, `ci/labels.json`");
@@ -2195,9 +2194,9 @@ impl Summary {
                 "unknown",
             ));
             self.line("#### Baseline debt movement");
-            self.line(&format!("- Baseline: `{baseline}`"));
-            self.line(&format!("- Counts: still_present=`{still_present}`, resolved=`{resolved}`, new_policy_eligible=`{new_policy_eligible}`, acknowledged=`{acknowledged}`, suppressed=`{suppressed}`, stale=`{stale}`, invalid=`{invalid}`, missing_current_input=`{missing_current}`, legacy_fallback=`{legacy}`"));
-            self.line(&format!("- Boundary: {limits}"));
+            self.line(&format!("- Baseline: {baseline}"));
+            self.line(&format!("- Counts: still_present={still_present}, resolved={resolved}, new_policy_eligible={new_policy_eligible}, acknowledged={acknowledged}, suppressed={suppressed}, stale={stale}, invalid={invalid}, missing_current_input={missing_current}, legacy_fallback={legacy}"));
+            self.line(&format!("- Boundary: {}", limits.bare()));
             self.line("- Baseline delta artifacts: `ripr/reports/baseline-debt-delta.json`, `ripr/reports/baseline-debt-delta.md`");
             self.blank();
         }
@@ -2238,20 +2237,20 @@ impl Summary {
             ));
             let trend = inline(&doc.field(&["trend.source"], "not_available", "unknown"));
             self.line("#### RIPR Zero at a glance");
-            self.line(&format!("- State: `{state}`"));
-            self.line(&format!("- Visible unresolved: `{visible}`"));
-            self.line(&format!("- New policy-eligible: `{new_policy_eligible}`"));
-            self.line(&format!("- Blocking candidates: `{blocking}`"));
-            self.line(&format!("- Acknowledged: `{acknowledged}`"));
-            self.line(&format!("- Suppressed: `{suppressed}`"));
-            self.line(&format!("- Baseline still present: `{still_present}`"));
-            self.line(&format!("- Baseline resolved: `{resolved}`"));
+            self.line(&format!("- State: {state}"));
+            self.line(&format!("- Visible unresolved: {visible}"));
+            self.line(&format!("- New policy-eligible: {new_policy_eligible}"));
+            self.line(&format!("- Blocking candidates: {blocking}"));
+            self.line(&format!("- Acknowledged: {acknowledged}"));
+            self.line(&format!("- Suppressed: {suppressed}"));
+            self.line(&format!("- Baseline still present: {still_present}"));
+            self.line(&format!("- Baseline resolved: {resolved}"));
             self.line(&format!(
-                "- Baseline metadata: stale=`{metadata_stale}`, missing=`{metadata_missing}`"
+                "- Baseline metadata: stale={metadata_stale}, missing={metadata_missing}"
             ));
-            self.line(&format!("- Top debt area: `{top_area}`"));
-            self.line(&format!("- Top repair route: `{top_route}`"));
-            self.line(&format!("- Trend source: `{trend}`"));
+            self.line(&format!("- Top debt area: {top_area}"));
+            self.line(&format!("- Top repair route: {top_route}"));
+            self.line(&format!("- Trend source: {trend}"));
             self.line("- RIPR Zero artifacts: `ripr/reports/ripr-zero-status.json`, `ripr/reports/ripr-zero-status.md`");
             self.blank();
         }
@@ -2353,7 +2352,7 @@ impl Summary {
     fn inline_comments(&mut self, comment_mode: &str, full: bool) {
         self.line("### PR inline comments");
         let mode = effective_comment_mode(comment_mode);
-        self.line(&format!("- Mode: `{}`", inline(mode)));
+        self.line(&format!("- Mode: {}", inline(mode)));
         if let Some(doc) = self.doc("target/ripr/review/comment-publish-plan.json") {
             let count = |path: &str| inline(&doc.field(&[path], "0", "0"));
             let status = inline(&doc.field(&["status"], "unknown", "unknown"));
@@ -2361,11 +2360,11 @@ impl Summary {
             let skipped = count("summary.skipped");
             let blocked = count("summary.blocked");
             let safe = inline(&doc.field(&["summary.safe_to_publish"], "false", "false"));
-            self.line(&format!("- Status: `{status}`"));
+            self.line(&format!("- Status: {status}"));
             self.line(&format!(
-                "- Counts: publishable=`{publishable}`, skipped=`{skipped}`, blocked=`{blocked}`"
+                "- Counts: publishable={publishable}, skipped={skipped}, blocked={blocked}"
             ));
-            self.line(&format!("- Safe to publish: `{safe}`"));
+            self.line(&format!("- Safe to publish: {safe}"));
             self.line("- Plan artifacts: `ripr/review/comment-publish-plan.json`, `ripr/review/comment-publish-plan.md` in the `ripr-reports` artifact");
             self.line("- Boundary: inline comments remain opt-in; gate decisions remain separate pass/fail authority.");
             self.blank();
@@ -2417,7 +2416,7 @@ impl Summary {
         };
         let status = refusal.status.as_deref().unwrap_or("producer refusal");
         self.line("#### PR analysis did not run");
-        self.line(&format!("- Producer run status: `{status}`"));
+        self.line(&format!("- Producer run status: {}", code_span(status)));
         self.line(&format!(
             "- Producer message: {}",
             code_span(&refusal.message)
@@ -2515,30 +2514,30 @@ fn repair_route(route: &Value) -> Q {
 
 /// The per-language counts of the Language preview grouping block.
 struct LanguageStats {
-    artifact_entries: String,
-    preview_entries: String,
-    missing_preview_status: String,
-    static_limit_entries: String,
-    class_counts: String,
-    static_limit_kinds: String,
-    actionability_states: String,
-    actionability_categories: String,
-    repair_packet_ready: String,
+    artifact_entries: Inline,
+    preview_entries: Inline,
+    missing_preview_status: Inline,
+    static_limit_entries: Inline,
+    class_counts: Inline,
+    static_limit_kinds: Inline,
+    actionability_states: Inline,
+    actionability_categories: Inline,
+    repair_packet_ready: Inline,
 }
 
 impl LanguageStats {
     fn of(inputs: Option<&Result<Vec<Value>, Fail>>, language: &str) -> Self {
         let Some(inputs) = inputs else {
             return Self {
-                artifact_entries: "0".to_string(),
-                preview_entries: "0".to_string(),
-                missing_preview_status: "0".to_string(),
-                static_limit_entries: "0".to_string(),
-                class_counts: "none".to_string(),
-                static_limit_kinds: "none".to_string(),
-                actionability_states: "none".to_string(),
-                actionability_categories: "none".to_string(),
-                repair_packet_ready: "0".to_string(),
+                artifact_entries: inline("0"),
+                preview_entries: inline("0"),
+                missing_preview_status: inline("0"),
+                static_limit_entries: inline("0"),
+                class_counts: inline("none"),
+                static_limit_kinds: inline("none"),
+                actionability_states: inline("none"),
+                actionability_categories: inline("none"),
+                repair_packet_ready: inline("0"),
             };
         };
         let mut objects = Vec::new();
@@ -2558,8 +2557,8 @@ impl LanguageStats {
         let query = |run: &dyn Fn() -> Q, fail: &str| match inputs {
             Ok(_) => run()
                 .map(|value| inline(&captured(&jq::raw(&value))))
-                .unwrap_or_else(|Fail| fail.to_string()),
-            Err(Fail) => fail.to_string(),
+                .unwrap_or_else(|Fail| inline(fail)),
+            Err(Fail) => inline(fail),
         };
         let counted = |keep: &ObjectTest<'_>| {
             query(

@@ -63,7 +63,10 @@ fn raw_and_interpolated_print_the_way_jq_does() {
     assert_eq!(interpolated(&json!("s")), "s");
     assert_eq!(interpolated(&json!([1, "a"])), "[1,\"a\"]");
     assert_eq!(interpolated(&json!(null)), "null");
-    assert_eq!(inline("a`b\r\nc"), "a\\`b  c");
+    assert_eq!(&*inline("a`b\r\nc"), "a`b  c");
+    assert_eq!(inline("a`b\r\nc").to_string(), "``a`b  c``");
+    assert_eq!(inline("plain").to_string(), "`plain`");
+    assert_eq!(inline("a`b").bare(), "a\\`b");
     assert_eq!(captured("x\n\n"), "x");
     assert_eq!(captured("\nx"), "\nx");
 }
