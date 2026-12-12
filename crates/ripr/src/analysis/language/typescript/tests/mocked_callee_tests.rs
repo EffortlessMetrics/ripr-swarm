@@ -206,7 +206,10 @@ fn spec0243_ex32_mock_of_unrelated_module_stays_exposed_without_observer_limitat
 
 /// Read per test file: when a second exposing test file runs the real `fee`,
 /// not every exposing file mocks the callee, so the class stays `exposed`.
-/// When both files mock it, the finding reads `static_unknown`.
+/// That file mocks nothing and credits on its own, so the other file's mock
+/// lifts no further than its own tests (#17532): no `mocked_module`, and the
+/// changed line's imported call keeps `missing_import_graph`. When both
+/// files mock it, the finding reads `static_unknown`.
 #[test]
 fn spec0243_rule8_reads_every_exposing_test_file() -> Result<(), String> {
     let mocked = test_file(
@@ -223,7 +226,18 @@ fn spec0243_rule8_reads_every_exposing_test_file() -> Result<(), String> {
             ("tests/real.test.ts", real),
         ],
     })?;
-    assert_exposed_with_advisory_mock(&finding);
+    assert_eq!(finding.class, ExposureClass::Exposed);
+    assert_eq!(
+        finding.static_limit_kind,
+        Some(StaticLimitKind::MissingImportGraph)
+    );
+    assert!(finding.stop_reasons.is_empty());
+    assert_evidence_lacks(&finding, "typescript_mock_only_observer");
+    assert_evidence_lacks(&finding, "static_limit mocked_module");
+    assert_evidence_contains(
+        &finding,
+        "typescript_mock_scope: exposed by related test file(s) that mock no module",
+    );
 
     let also_mocked = test_file(
         "vi.mock(\"../src/other.ts\");",
