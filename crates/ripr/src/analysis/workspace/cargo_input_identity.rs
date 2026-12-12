@@ -55,6 +55,48 @@ fn cargo_input_identity_with_env(root: &Path, env: &dyn home::env::Env) -> Optio
     Some(crate::config::bytes_fingerprint(&identity))
 }
 
+/// Whether the Cargo configuration a plain `cargo test` run at `root` reads
+/// may build for a target other than the host (#17399): `CARGO_BUILD_TARGET`
+/// is set, or a `.cargo/config` / `.cargo/config.toml` in `root`, one of its
+/// ancestors or the Cargo home sets `[build] target`. A configuration file
+/// that cannot be read or parsed, or a home that cannot be resolved, answers
+/// yes. These are the inputs [`cargo_input_identity`] binds into the seam
+/// cache key, so a configuration change cannot reuse an answer it changes.
+pub(crate) fn cargo_configuration_may_select_a_target(root: &Path) -> bool {
+    if std::env::var_os("CARGO_BUILD_TARGET").is_some() {
+        return true;
+    }
+    let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let Ok(cargo_home) = home::env::cargo_home_with_cwd_env(&home::env::OS_ENV, &root) else {
+        return true;
+    };
+    let cargo_home = if cargo_home.is_absolute() {
+        cargo_home
+    } else {
+        root.join(cargo_home)
+    };
+    configuration_paths(&root, Some(&cargo_home))
+        .into_iter()
+        .filter(|path| {
+            path.file_name()
+                .is_some_and(|name| name == "config" || name == "config.toml")
+        })
+        .any(|path| match std::fs::metadata(&path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+            Ok(metadata) if metadata.is_file() && metadata.len() <= MAX_CONFIG_BYTES as u64 => {
+                std::fs::read_to_string(&path)
+                    .ok()
+                    .and_then(|text| text.parse::<toml::Table>().ok())
+                    .is_none_or(|config| {
+                        config
+                            .get("build")
+                            .is_some_and(|build| build.get("target").is_some())
+                    })
+            }
+            _ => true,
+        })
+}
+
 /// Windows preserves spelling while resolving environment names without case.
 /// Normalize selected names there; Unix retains its case-sensitive contract.
 fn selected_environment_name(name: &[u8], case_insensitive: bool) -> Option<Vec<u8>> {

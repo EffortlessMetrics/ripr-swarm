@@ -6,8 +6,8 @@ use serde_json::{Value, json};
 use super::{
     COMMAND_LINE_BUDGET, RustfmtInvocation, WINDOWS_COMMAND_LINE_LIMIT, argument_length, batch,
     canonical_or_keep, cargo_fmt, cargo_home_bin, checked_metadata, command_line_length, formatter,
-    home_bin_for, invocations, metadata_arguments, metadata_document, preflight, prepare,
-    read_document, read_metadata, read_metadata_through, run_all, run_plan, serving_cargo,
+    home_bin_for, invocations, is_executable, metadata_arguments, metadata_document, preflight,
+    prepare, read_document, read_metadata, read_metadata_through, run_all, run_plan, serving_cargo,
     utf8_program, windows_command_line, windows_command_line_units,
 };
 
@@ -1523,5 +1523,44 @@ fn the_plan_lists_the_roots_cargo_fmt_lists() -> Result<(), String> {
         attributed, planned,
         "every planned root is under one of the four manifests"
     );
+    Ok(())
+}
+
+/// A regular file is a program cargo can run on every host, and a directory
+/// or an absent path is not. On Unix the permission bit decides, so the test
+/// sets it before asking.
+#[test]
+fn is_executable_names_a_regular_file_and_nothing_else() -> Result<(), String> {
+    let scratch = std::path::absolute(
+        std::env::temp_dir().join(format!("ripr-is-executable-{}", std::process::id())),
+    )
+    .map_err(|error| format!("an absolute scratch path: {error}"))?;
+    let _ = std::fs::remove_dir_all(&scratch);
+    std::fs::create_dir_all(&scratch).map_err(|error| format!("a scratch directory: {error}"))?;
+    let program = scratch.join("cargo-fmt");
+    std::fs::write(&program, b"#!/bin/sh\n")
+        .map_err(|error| format!("a candidate program: {error}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))
+            .map_err(|error| format!("the executable bit: {error}"))?;
+    }
+    assert!(
+        is_executable(&program),
+        "{} is a program cargo can run",
+        program.display()
+    );
+    assert!(
+        !is_executable(&scratch),
+        "{} is a directory, not a program",
+        scratch.display()
+    );
+    assert!(
+        !is_executable(&scratch.join("absent")),
+        "an absent path is not a program"
+    );
+    std::fs::remove_dir_all(&scratch)
+        .map_err(|error| format!("the scratch directory is removed: {error}"))?;
     Ok(())
 }

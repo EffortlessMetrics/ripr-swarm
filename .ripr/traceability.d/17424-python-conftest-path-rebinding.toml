@@ -1,0 +1,9 @@
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/tests/python_src_layout_verify_confidence.rs::local_import_can_rebind_conftest_path_before_insertion",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/verify_interpreter.rs",
+  "crates/ripr/src/analysis/language/python/verify_interpreter/import_scan.rs",
+]
