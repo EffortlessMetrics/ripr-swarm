@@ -88,6 +88,17 @@ pub(super) fn apply_collection_config(tests: &mut [PythonTest], root: &Path) {
         if chain.is_empty() {
             continue;
         }
+        // `--runxfail` runs a condition-free `xfail` row as an ordinary case,
+        // so the cases that leave it out are not the input set: keep the
+        // table unread (#17845 review).
+        if chain.iter().any(|(_, rules)| rules.may_run_xfail())
+            && test
+                .parametrize
+                .as_ref()
+                .is_some_and(|cases| cases.dropped_expected_failures)
+        {
+            test.parametrize = None;
+        }
         let file_reason = *file_reasons.entry(test.file.clone()).or_insert_with(|| {
             chain
                 .iter()
@@ -168,6 +179,10 @@ impl DirRules {
 
     fn is_empty(&self) -> bool {
         self.configs.is_empty() && self.conftest.as_ref().is_none_or(ConftestRules::is_inert)
+    }
+
+    fn may_run_xfail(&self) -> bool {
+        self.configs.iter().any(IniRules::may_run_xfail)
     }
 
     fn file_exclusion(&self, relative: &str) -> Option<&'static str> {
@@ -710,6 +725,9 @@ struct IniRules {
     /// `addopts` contains `-c` / `--rootdir` / `--config-file`, so pytest may
     /// not be using this file as the inifile.
     config_file_override: bool,
+    /// `addopts` contains `--runxfail`: an `xfail` mark is ignored and the
+    /// test reports like any other (#17845 review).
+    runxfail: bool,
 }
 
 impl IniRules {
@@ -722,6 +740,12 @@ impl IniRules {
 
     fn rewrites_config_file(&self) -> bool {
         self.config_file_override
+    }
+
+    /// Whether pytest may run with `--runxfail` under this section: it says
+    /// so, or the section is not read whole (`addopts` unread, `-o`).
+    fn may_run_xfail(&self) -> bool {
+        self.runxfail || self.unevaluated
     }
 
     fn from_options(options: BTreeMap<String, Option<Vec<String>>>) -> Self {
@@ -793,6 +817,9 @@ impl IniRules {
                     Some((name, value)) => (format!("--{name}"), Some(value.to_string())),
                     None => (word.clone(), None),
                 };
+                if name == "--runxfail" {
+                    self.runxfail = true;
+                }
                 if let Some(kind) = ignore_kind(&name) {
                     let separate = inline.is_none();
                     let value = inline.or_else(|| {

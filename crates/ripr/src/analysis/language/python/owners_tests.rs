@@ -1276,6 +1276,15 @@ pub(super) fn collect_tests_from_statements(
                         ))
                         .chain(
                             (framework == PythonFramework::Pytest
+                                && super::parametrize::every_row_skipped(
+                                    source,
+                                    &function.decorator_list,
+                                    parametrize_scope,
+                                ))
+                            .then(super::test_activation::every_row_skipped_control),
+                        )
+                        .chain(
+                            (framework == PythonFramework::Pytest
                                 && super::parametrize::collection_error(
                                     &function.decorator_list,
                                     parametrize_scope,
@@ -1426,6 +1435,15 @@ pub(super) fn collect_tests_from_statements(
                         .chain(super::test_activation::empty_parametrize_control(
                             &function.decorator_list,
                         ))
+                        .chain(
+                            (framework == PythonFramework::Pytest
+                                && super::parametrize::every_row_skipped(
+                                    source,
+                                    &function.decorator_list,
+                                    parametrize_scope,
+                                ))
+                            .then(super::test_activation::every_row_skipped_control),
+                        )
                         .chain(
                             (framework == PythonFramework::Pytest
                                 && super::parametrize::collection_error(
