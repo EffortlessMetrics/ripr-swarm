@@ -1127,6 +1127,14 @@ input unresolved. A plain write to the constant from another file that runs
 before the test (a sibling test module assigning `module.THRESHOLD` at
 import) is not seen; no extra fact is read for it.
 
+An argument the test computes from integers it spells out resolves to its
+value (#17881): `x = 3` then `clamp(x + 2)` is read as `clamp(5)`. The folded
+shape is integer literals and names the rule above binds to an integer
+literal, joined by `+`, `-`, `*`, a sign and parentheses, within the
+evaluator's integer width. A float, a division, a power, a bitwise operator,
+a bool, a call such as `abs(-1)` and a name that rule refuses stay unread, so
+such a call binds no input, as before.
+
 A changed line whose old and new text differ only in a trailing `#` comment or
 in whitespace between tokens emits no probe (#10706). Both lines are lexed and
 compared by the source spelling of each token, so the statement is the same

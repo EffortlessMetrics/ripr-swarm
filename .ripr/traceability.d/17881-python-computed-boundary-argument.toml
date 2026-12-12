@@ -1,0 +1,18 @@
+# Reads an owner-call argument computed from spelled-out integers as its value (#17881 item 3) under RIPR-SPEC-0028.
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/src/analysis/language/python/computed_argument_tests.rs::a_computed_integer_argument_folds_to_its_value",
+  "crates/ripr/src/analysis/language/python/computed_argument_tests.rs::every_other_argument_shape_stays_unread",
+  "crates/ripr/src/analysis/language/python/computed_argument_tests.rs::a_computed_input_away_from_the_boundary_does_not_credit",
+  "crates/ripr/src/analysis/language/python/computed_argument_tests.rs::a_computed_input_on_the_boundary_keeps_its_credit",
+  "crates/ripr/src/analysis/language/python/computed_argument_tests.rs::an_unfolded_computed_argument_reads_as_it_did_before",
+  "crates/ripr/src/analysis/language/python/row_miss_tests.rs::direct::single_row_folded_integer_operand_reads_like_its_literal",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/computed_argument.rs",
+]
+fixtures = [
+  "fixtures/python_boundary_computed_argument_no_exposed_credit",
+  "fixtures/python_boundary_computed_argument_on_boundary_control",
+]

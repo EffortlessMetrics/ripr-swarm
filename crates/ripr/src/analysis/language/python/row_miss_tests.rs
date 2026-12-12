@@ -1953,11 +1953,14 @@ mod direct {
     }
 
     #[test]
-    fn single_row_unresolved_or_computed_operand_gets_no_missing_input() -> Result<(), String> {
+    fn single_row_unresolved_or_unfoldable_operand_gets_no_missing_input() -> Result<(), String> {
         let source = "def can_reserve(qty, on_hand):\n    if qty >= on_hand:\n        return True\n    return False\n";
+        // An unbound parameter and a call or floor division the #17881
+        // computed-argument reader refuses still place no input.
         for body in [
             "def test_unresolved(n):\n    assert can_reserve(n, 3) == True\n",
-            "def test_computed():\n    assert can_reserve(2 + 3, 3) == True\n",
+            "def test_called():\n    assert can_reserve(abs(-5), 3) == True\n",
+            "def test_divided():\n    assert can_reserve(10 // 2, 3) == True\n",
         ] {
             let case = case(
                 source,
@@ -1970,6 +1973,32 @@ mod direct {
             assert_eq!(rows.len(), 1, "{body}");
             assert_ne!(rows[0].1, Some(RelatedTestMiss::MissingInput), "{body}");
         }
+        Ok(())
+    }
+
+    #[test]
+    fn single_row_folded_integer_operand_reads_like_its_literal() -> Result<(), String> {
+        // #17881: `2 + 3` folds to `5`, so the row miss matches the spelled
+        // literal `can_reserve(5, 3)` exactly, whichever reason that gets.
+        let source = "def can_reserve(qty, on_hand):\n    if qty >= on_hand:\n        return True\n    return False\n";
+        let mut misses = Vec::new();
+        for body in [
+            "def test_literal():\n    assert can_reserve(5, 3) == True\n",
+            "def test_computed():\n    assert can_reserve(2 + 3, 3) == True\n",
+        ] {
+            let case = case(
+                source,
+                &format!("from src.subject import can_reserve\n{body}"),
+                2,
+                "    if qty > on_hand:",
+                "    if qty >= on_hand:",
+            )?;
+            let rows = run(&case, &ExposureClass::WeaklyExposed, false);
+            assert_eq!(rows.len(), 1, "{body}");
+            misses.push(rows[0].1);
+        }
+        assert_eq!(misses[0], Some(RelatedTestMiss::MissingInput));
+        assert_eq!(misses[0], misses[1]);
         Ok(())
     }
 

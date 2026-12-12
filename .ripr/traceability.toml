@@ -18114,7 +18114,7 @@ tests = [
   "crates/ripr/src/analysis/language/python/conftest_admission_tests.rs::conftest_reexports_option_splats_and_autouse_factories_make_admission_unresolved",
   "crates/ripr/src/analysis/language/python/row_miss_tests.rs::direct::same_name_function_from_another_module_is_not_an_owner_call",
   "crates/ripr/src/analysis/language/python/row_miss_tests.rs::direct::non_predicate_family_never_gets_missing_input",
-  "crates/ripr/src/analysis/language/python/row_miss_tests.rs::direct::single_row_unresolved_or_computed_operand_gets_no_missing_input",
+  "crates/ripr/src/analysis/language/python/row_miss_tests.rs::direct::single_row_unresolved_or_unfoldable_operand_gets_no_missing_input",
   "crates/ripr/src/analysis/language/python/row_miss_tests.rs::direct::old_equality_operands_count_as_the_boundary",
   "crates/ripr/src/analysis/language/python/row_miss_tests.rs::direct::positive_control_off_boundary_direct_call_is_an_omission",
   "crates/ripr/src/analysis/language/python/row_miss_tests.rs::direct::unreadable_old_equality_operand_is_not_an_omission",
