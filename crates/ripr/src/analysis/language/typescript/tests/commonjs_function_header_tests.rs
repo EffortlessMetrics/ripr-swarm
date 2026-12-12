@@ -257,6 +257,7 @@ fn block_arrow_header_starts_at_the_assigned_value() -> Result<(), String> {
         ("exports.f = (x = 1): (() => number) => {", "};"),
         ("exports.f = (x = /[)]/) => {", "};"),
         ("exports.f = (x = /* ) */ 1) => {", "};"),
+        ("exports.f = (item = <span />) => {", "};"),
         ("exports.f = x =>", "{ };"),
         ("exports.f = functionName => {", "};"),
         ("exports.f = async => {", "};"),
@@ -264,8 +265,12 @@ fn block_arrow_header_starts_at_the_assigned_value() -> Result<(), String> {
         ("exports.f = function f(x)", "{ };"),
     ] {
         let source = format!("{header}\n{tail}");
-        let facts =
-            extraction_cache::compute_file_facts(Path::new("k.ts"), &source, Path::new("."), None)?;
+        let facts = extraction_cache::compute_file_facts(
+            Path::new("k.tsx"),
+            &source,
+            Path::new("."),
+            None,
+        )?;
         assert_eq!(facts.parse_error, None, "{header}");
         assert_eq!(facts.phase_two.probe_shape_for_line(1), None, "{header}");
         assert_eq!(

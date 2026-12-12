@@ -316,9 +316,14 @@ fn assigned_function_header(assigned: &str) -> bool {
     // right side distinguishes a curried arrow from a callback return type,
     // and handles delimiters inside regexes, comments and generic arguments.
     let expression = format!("{head} {{}}");
-    parse_on_worker(Path::new("header.ts"), &expression, |file, text, allocator| {
+    // The fragment has no source path. Use the JSX nesting budget as a
+    // default value can itself be JSX, then try the two dialects.
+    parse_on_worker(Path::new("header.tsx"), &expression, |_, text, allocator| {
+        let parsed = Parser::new(allocator, text, SourceType::ts())
+            .parse_expression()
+            .or_else(|_| Parser::new(allocator, text, SourceType::tsx()).parse_expression());
         matches!(
-            Parser::new(allocator, text, source_type_for(file)).parse_expression(),
+            parsed,
             Ok(Expression::ArrowFunctionExpression(arrow))
                 if !arrow.expression && arrow.span.start == 0 && arrow.span.end as usize == text.len()
         )
