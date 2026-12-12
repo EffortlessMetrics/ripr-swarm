@@ -358,7 +358,10 @@ fn parameter_fields_read(
 
 /// #17961: the initializer texts of the fields in `read` when `argument` is a
 /// record literal (`&P { age: 40, score: 18 }` -> `40` for `{age}`), a
-/// shorthand field giving its name. `None` when it is not one.
+/// shorthand field giving its name. `None` when it is not one, when it has
+/// a `..base` spread (a read field's value may come from the base, which
+/// this text does not show), or when a read field has no written
+/// initializer.
 fn record_argument_fields(
     argument: &str,
     read: &std::collections::BTreeSet<String>,
@@ -372,19 +375,31 @@ fn record_argument_fields(
         return None;
     };
     let list = record.record_expr_field_list()?;
-    Some(
-        list.fields()
-            .filter(|field| {
-                field
-                    .field_name()
-                    .is_some_and(|name| read.contains(name.text().trim_start_matches("r#")))
-            })
-            .filter_map(|field| match field.expr() {
-                Some(value) => Some(value.syntax().text().to_string()),
-                None => field.field_name().map(|name| name.text().to_string()),
-            })
-            .collect(),
-    )
+    if list.spread().is_some() || list.dotdot_token().is_some() {
+        return None;
+    }
+    let mut written = std::collections::BTreeSet::new();
+    let mut values = Vec::new();
+    for field in list.fields() {
+        let Some(name) = field.field_name() else {
+            continue;
+        };
+        let name = name.text().trim_start_matches("r#").to_string();
+        if !read.contains(&name) {
+            continue;
+        }
+        values.push(match field.expr() {
+            Some(value) => value.syntax().text().to_string(),
+            None => name.clone(),
+        });
+        written.insert(name);
+    }
+    // Every read field must carry its own written value; otherwise keep the
+    // whole argument rather than drop an input that does reach the owner.
+    if !read.is_subset(&written) {
+        return None;
+    }
+    Some(values)
 }
 
 /// The value context of a qualified path token found in a test (#5357):

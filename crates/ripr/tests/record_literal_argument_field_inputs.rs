@@ -139,3 +139,24 @@ fn an_owner_that_passes_the_record_on_keeps_its_reading() -> Result<(), String> 
         _ => Ok(()),
     }
 }
+
+#[test]
+fn a_spread_base_record_keeps_the_whole_argument() -> Result<(), String> {
+    // `age` comes from the `..B` base, whose `40` (and its `18` on `score`)
+    // this argument text does not show field by field. The argument keeps
+    // its whole reading, as before #17961: the boundary literal `18` must
+    // not newly read exposed through an empty field split.
+    let cases = [
+        "const B: P = P { age: 40, score: 18 }; assert!(adult(&P { score: 3, ..B }));",
+        "const B: P = P { age: 40, score: 7 }; assert!(adult(&P { score: 3, ..B }));",
+    ];
+    for body in cases {
+        let finding = return_value_finding(OWNER, BEFORE, body)?;
+        if classification(&finding) == "exposed" {
+            return Err(format!(
+                "a spread-base record read exposed: {body}: {finding}"
+            ));
+        }
+    }
+    Ok(())
+}
