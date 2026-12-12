@@ -294,6 +294,12 @@ mod python_identity_review_controls;
 /// batch is folded, bounding how many unfolded fact sets are alive at once.
 const FACT_EXTRACTION_BATCH_FILES: usize = 256;
 
+// New modules: declare a helper as a child of the module that uses it
+// (`mod patch_scope;` in `bool_oracle.rs`, file `bool_oracle/patch_scope.rs`)
+// and a module's unit tests as its own `#[cfg(test)] mod tests;`. Insertions
+// here from independent PRs keep landing in the same alphabetical gap and the
+// merge queue ejects one of them (#19099). Add a line here only for a module
+// several siblings import through this file.
 mod approx_band;
 mod arm_activation;
 mod body_guard;
@@ -2755,6 +2761,10 @@ impl PythonAdapter {
         })
     }
 }
+
+// New tests: put them in the tested module's own `#[cfg(test)] mod tests;`
+// (file `<module>/tests.rs`), not in a new entry here. Entries appended to
+// this list from independent PRs collide in the merge queue (#19099).
 
 #[cfg(test)]
 mod parse_budget_limitation_tests;
