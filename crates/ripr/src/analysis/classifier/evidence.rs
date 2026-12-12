@@ -300,10 +300,7 @@ impl ClassifiedProbeEvidence {
             Some(owner)
                 if reach.state == StageState::No
                     && context.related_tests.is_empty()
-                    && crate::analysis::classify::owner_runs_through_language_dispatch(
-                        owner,
-                        context.index,
-                    ) =>
+                    && context.owner_runs_through_language_dispatch(owner) =>
             {
                 StageEvidence::new(
                     StageState::Weak,

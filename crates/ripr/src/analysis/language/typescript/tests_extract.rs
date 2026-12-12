@@ -2356,6 +2356,7 @@ fn namespace_member_call_locals(imports: &[TypeScriptImport], code: &str) -> Vec
             // through the namespace.
             let mut path_end = tail;
             let mut reaches_prototype = false;
+            let mut chain: Vec<String> = Vec::new();
             loop {
                 let rest = path_end.trim_start();
                 let Some(next) = ["?.", "!.", "."]
@@ -2370,6 +2371,7 @@ fn namespace_member_call_locals(imports: &[TypeScriptImport], code: &str) -> Vec
                 }
                 reaches_prototype |= segment == "prototype" || segment == "__proto__";
                 path_end = &next[segment.len()..];
+                chain.push(segment);
             }
             let after = path_end.trim_start();
             let assigned =
@@ -2391,6 +2393,14 @@ fn namespace_member_call_locals(imports: &[TypeScriptImport], code: &str) -> Vec
             }
             if tail.starts_with('(') && !members.contains(&name) {
                 members.push(name);
+            } else if !chain.is_empty() && after.starts_with('(') {
+                // A call through a member chain (`ns.a.b.fn(`, #18086) is
+                // recorded with its dotted path; consumers that read plain
+                // member names never match it.
+                let path = format!("{name}.{}", chain.join("."));
+                if !members.contains(&path) {
+                    members.push(path);
+                }
             }
         }
         if clean {
@@ -4209,6 +4219,13 @@ fn renamed_registration_is_known(
     let Some(resolved) = registration else {
         return false;
     };
+    if matches!(root, TestDeclarationRoot::Test) && resolved.context.tap_test_member(call).is_some()
+    {
+        return declaration_options_are_active_with_undefined(call, resolved.unshadowed_undefined)
+            && resolved
+                .context
+                .registration_is_known_in(call, false, &resolved.names);
+    }
     // The renamed local is the root of the callee chain (`t(...)`,
     // `t.only(...)`); a member read off the namespace (`runner.test(...)`)
     // is not a renamed spelling and stays unindexed as before.
@@ -4333,8 +4350,10 @@ fn test_name_and_assertions_from_registration(
     // (#4638 review, fail-closed).
     let receiver =
         test_callback_receiver_name(callback).filter(|receiver| !bindings.binds_local(receiver));
-    let tap_registration = registration
-        .is_some_and(|scope| scope.context.binds_tap_test(callee_root_name(&call.callee)));
+    let tap_registration = registration.is_some_and(|scope| {
+        scope.context.binds_tap_test(callee_root_name(&call.callee))
+            || scope.context.tap_test_member(call).is_some()
+    });
     if tap_registration
         && (!registration.is_some_and(|scope| scope.tap_arguments.admits(call))
             || !super::tap::callback_has_assertion_authority(callback, receiver.as_deref(), source))

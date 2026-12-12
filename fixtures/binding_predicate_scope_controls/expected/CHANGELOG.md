@@ -578,3 +578,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — binding_predicate_scope_controls (43)
+
+Reason:
+RIPR-SPEC-0113: give an ordinary Rust change with an empty test inventory a concrete first-test action.
+
+Command:
+`cargo xtask goldens bless binding_predicate_scope_controls --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

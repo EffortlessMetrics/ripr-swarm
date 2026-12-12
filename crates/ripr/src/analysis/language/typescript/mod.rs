@@ -94,6 +94,7 @@ mod decorated_entries;
 mod deleted_lines;
 #[cfg(test)]
 mod deleted_lines_tests;
+mod destructured_result;
 mod discovery;
 mod dropped_operand_guard;
 mod dropped_term_guard;
@@ -690,10 +691,20 @@ impl TypeScriptAdapter {
         // Phase 1: discover and index every accepted file in the workspace
         // so we can find related tests for any owner regardless of whether
         // the test file itself changed in this diff.
-        let workspace_scan = collect_workspace_typescript_files_with_handwritten(
+        let changed_sources: Vec<&Path> = changed_files
+            .iter()
+            .map(|changed| changed.path.as_path())
+            .filter(|path| {
+                TypeScriptAdapter.accepts_path(path)
+                    && !typescript_adapter_excludes_path(path, handwritten, excluded_file_patterns)
+            })
+            .collect();
+        let workspace_scan = visit_workspace_with_changed_paths(
             &options.root,
+            ts_workspace_file_limit(),
             handwritten,
             excluded_file_patterns,
+            &changed_sources,
         );
         let mut workspace_files = workspace_scan.files;
         if workspace_scan.truncated {
@@ -701,16 +712,9 @@ impl TypeScriptAdapter {
             // names, which would leave that change with no owner and no
             // finding at all. The diff is the authority for what changed, so
             // every accepted changed source joins the partial set.
-            for changed in changed_files {
-                if TypeScriptAdapter.accepts_path(&changed.path)
-                    && !typescript_adapter_excludes_path(
-                        &changed.path,
-                        handwritten,
-                        excluded_file_patterns,
-                    )
-                    && !workspace_files.contains(&changed.path)
-                {
-                    workspace_files.push(changed.path.clone());
+            for path in changed_sources {
+                if !workspace_files.iter().any(|file| file == path) {
+                    workspace_files.push(path.to_path_buf());
                 }
             }
             workspace_files.sort();
