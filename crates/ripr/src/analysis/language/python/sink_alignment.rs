@@ -3,13 +3,14 @@ use super::coarse_projection::{element_only_change, owner_call_only_in_coarse_pr
 use super::effect_alignment::{
     ChangedEffect, EffectReads, calls_owner_through_module, expected_computed_through_owner,
 };
+use super::method_result_local::{assertion_runs_after_bind, oracle_reads_result_local};
 use super::owners_tests::collect_imports_from_statements;
 use super::probe_shape::classify_probe_shape;
 use super::related_tests::TestLookup;
 use super::related_tests::{
     exception_body_calls, exception_body_observes_token, oracle_operand_calls,
     oracle_operand_names, oracle_operand_protocol_entry, owner_method_bound_locals,
-    owner_module_callees, owner_result_locals, setup_bound_receivers,
+    owner_method_result_locals, owner_module_callees, owner_result_locals, setup_bound_receivers,
 };
 use super::source_facts::parse_module_result;
 use super::wrapped_call::owner_call_only_inside_opaque_wrapper;
@@ -204,8 +205,8 @@ pub(super) fn classify_sink_alignment(
         None,
         related,
         all_tests,
-        ChangedLineFacts::default(),
-        None,
+        Default::default(),
+        AlignmentSite::default(),
     )
 }
 
@@ -249,6 +250,37 @@ fn is_control_flow_change_line(line_text: &str) -> bool {
         || trimmed.starts_with("except* ")
         || trimmed.starts_with("finally:")
         || (trimmed.starts_with("with ") && trimmed.contains("raises("))
+}
+
+/// The plain name a function or method owner's changed line assigns
+/// (`code = ...`, `code: int = ...`), which is a local of that owner. `None`
+/// for an attribute, subscript, tuple or augmented target, a comparison, and
+/// for class and module owners, whose assignments bind readable attributes.
+fn function_local_assignment_target<'a>(
+    line_text: &'a str,
+    owner: &PythonOwner,
+) -> Option<&'a str> {
+    if !matches!(
+        owner.owner_kind,
+        Some(OwnerKind::Function | OwnerKind::Method | OwnerKind::ClassMethod)
+    ) {
+        return None;
+    }
+    let trimmed = line_text.trim_start();
+    let name_end = trimmed
+        .find(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+        .unwrap_or(trimmed.len());
+    let name = &trimmed[..name_end];
+    if name.is_empty() || name.starts_with(|ch: char| ch.is_ascii_digit()) {
+        return None;
+    }
+    let rest = trimmed[name_end..].trim_start();
+    let after_annotation = match rest.strip_prefix(':') {
+        Some(annotation) => &annotation[annotation.find('=')?..],
+        None => rest,
+    };
+    let value = after_annotation.strip_prefix('=')?;
+    (!value.starts_with('=')).then_some(name)
 }
 
 /// Parse a dict-literal line (a `return {...}` or `lhs = {...}`) into its top-level
@@ -769,11 +801,6 @@ pub(super) fn oracle_is_pure_len_aggregate(oracle: &str, changed_literals: &str)
     !(trimmed.len() >= 2 && oracle.contains(trimmed))
 }
 
-/// Per-finding state that does not depend on the related rows: the test index
-/// and the owner's import-alias locals across every test. Built once so a
-/// caller that aligns many rows separately does not rebuild it per row. The
-/// index covers every test, not one owner, so a run shares one across all of
-/// its owners and only the alias tokens are per owner.
 /// What the classifier read about the changed line from the owner's source,
 /// for every sink-alignment read of that line (finding, rows, row misses).
 #[derive(Clone, Copy, Debug, Default)]
@@ -786,6 +813,20 @@ pub(in crate::analysis::language::python) struct ChangedLineFacts {
     pub(in crate::analysis::language::python) result_unread_effect: bool,
 }
 
+/// What the owner source says about the changed line beyond its text: the
+/// enclosing literal pair, and the keys and attributes it writes into the
+/// owner's result (#17865).
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct AlignmentSite<'a> {
+    pub(super) literal_pair: Option<&'a (String, String)>,
+    pub(super) result_selectors: Option<&'a [String]>,
+}
+
+/// Per-finding state that does not depend on the related rows: the test index
+/// and the owner's import-alias locals across every test. Built once so a
+/// caller that aligns many rows separately does not rebuild it per row. The
+/// index covers every test, not one owner, so a run shares one across all of
+/// its owners and only the alias tokens are per owner.
 pub(super) struct AlignmentPrep<'a> {
     lookup: Rc<TestLookup<'a>>,
     alias_tokens: Vec<String>,
@@ -870,7 +911,7 @@ pub(super) fn classify_sink_alignment_with_old(
     related: &[RelatedTest],
     all_tests: &[PythonTest],
     line_facts: ChangedLineFacts,
-    literal_pair: Option<&(String, String)>,
+    site: AlignmentSite<'_>,
 ) -> SinkAlignment {
     let prep = AlignmentPrep::new(owner, all_tests);
     classify_sink_alignment_prepared(
@@ -880,7 +921,7 @@ pub(super) fn classify_sink_alignment_with_old(
         related,
         &prep,
         line_facts,
-        literal_pair,
+        site,
     )
 }
 
@@ -892,7 +933,7 @@ pub(in crate::analysis::language::python) fn row_sink_alignments_prepared(
     related: &[RelatedTest],
     prep: &AlignmentPrep<'_>,
     line_facts: ChangedLineFacts,
-    literal_pair: Option<&(String, String)>,
+    site: AlignmentSite<'_>,
 ) -> Vec<PythonRowSinkAlignment> {
     sink_alignment_and_rows(
         owner,
@@ -901,7 +942,7 @@ pub(in crate::analysis::language::python) fn row_sink_alignments_prepared(
         related,
         prep,
         line_facts,
-        literal_pair,
+        site,
     )
     .1
 }
@@ -1127,7 +1168,7 @@ pub(super) fn classify_sink_alignment_prepared(
     related: &[RelatedTest],
     prep: &AlignmentPrep<'_>,
     line_facts: ChangedLineFacts,
-    literal_pair: Option<&(String, String)>,
+    site: AlignmentSite<'_>,
 ) -> SinkAlignment {
     sink_alignment_and_rows(
         owner,
@@ -1136,7 +1177,7 @@ pub(super) fn classify_sink_alignment_prepared(
         related,
         prep,
         line_facts,
-        literal_pair,
+        site,
     )
     .0
 }
@@ -1148,7 +1189,7 @@ pub(super) fn sink_alignment_and_rows(
     related: &[RelatedTest],
     prep: &AlignmentPrep<'_>,
     line_facts: ChangedLineFacts,
-    literal_pair: Option<&(String, String)>,
+    site: AlignmentSite<'_>,
 ) -> (SinkAlignment, Vec<PythonRowSinkAlignment>) {
     let ChangedLineFacts {
         guard_entered,
@@ -1163,6 +1204,10 @@ pub(super) fn sink_alignment_and_rows(
     // (`total = base - bonus`), which would wrongly keep the operand fallback and
     // re-introduce the false-`exposed`. Value/effect changes are observed via the
     // owner call, not an input operand.
+    let AlignmentSite {
+        literal_pair,
+        result_selectors,
+    } = site;
     let changed_line_is_control_flow = is_control_flow_change_line(line_text);
     // `changed_sink` describes the changed line; deduped, joined for display.
     let change_tokens = significant_change_tokens(line_text);
@@ -1338,7 +1383,16 @@ pub(super) fn sink_alignment_and_rows(
             // for non-control empty deltas we credit nothing rather than the operands.
             if delta.is_empty() {
                 if changed_line_is_control_flow {
-                    change_only.clone()
+                    // A conditional expression assigned to a function local
+                    // (`code = 200 if ok else 503`) writes a name no test can
+                    // read; the same word in an assertion (`response.code`) is
+                    // another object's field, not this sink (#17644).
+                    let local_target = function_local_assignment_target(line_text, owner);
+                    change_only
+                        .iter()
+                        .filter(|token| local_target != Some(token.as_str()))
+                        .cloned()
+                        .collect()
                 } else {
                     Vec::new()
                 }
@@ -1428,6 +1482,29 @@ pub(super) fn sink_alignment_and_rows(
             test_lookup,
         )
     });
+    // The assertion compares a local the test bound once to the method's
+    // result on a bound receiver (`response = View().m(r)`, then
+    // `response["K"] == expected`), as the inline call would (#17650). It
+    // reads the whole local or a key or attribute the change writes, the
+    // local is not changed in place, and the assertion runs whenever the
+    // bind does (#17865).
+    let method_result_local_observed = |unit: &AlignmentUnit<'_>| match (
+        unit.test,
+        owner_class_token.as_ref(),
+        method_name_token.as_ref(),
+    ) {
+        (Some(test), Some(class), Some(method)) => {
+            matches!(unit.kind, OracleKind::ExactValue)
+                && owner_method_result_locals(test, owner, class, method)
+                    .iter()
+                    .any(|local| {
+                        oracle_operand_names(&unit.text, local)
+                            && oracle_reads_result_local(&unit.text, local, result_selectors)
+                            && assertion_runs_after_bind(test, local, unit.line)
+                    })
+        }
+        _ => false,
+    };
     // The relation above reads the whole test body; the assertion itself must
     // not call the method only on some other receiver (#8247).
     let asserts_foreign_receiver = |unit: &AlignmentUnit<'_>| match (
@@ -1773,9 +1850,10 @@ pub(super) fn sink_alignment_and_rows(
             "direct",
             "strong_oracle_observes_owner_method_on_bound_receiver",
             &|unit| {
-                method_name_token
+                (method_name_token
                     .as_ref()
                     .is_some_and(|token| observes(unit, std::slice::from_ref(token)))
+                    || method_result_local_observed(unit))
                     && binds_method_receiver(unit)
                     && !asserts_foreign_receiver(unit)
                     && result_gates_ok(unit)

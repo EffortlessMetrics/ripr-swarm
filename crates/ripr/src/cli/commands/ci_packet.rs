@@ -1364,10 +1364,9 @@ impl PacketRun {
             let _ = fs::remove_file(self.path(&pending));
             return Err(err);
         }
-        fs::rename(
-            self.path(&pending),
-            self.path(WORKFLOW_AGENT_PACKET_ARTIFACT),
-        )
+        let packet = self.path(WORKFLOW_AGENT_PACKET_ARTIFACT);
+        crate::atomic_file::replace_retry::rename_replacing(&self.path(&pending), &packet)
+        .map_err(|err| crate::atomic_file::replace_retry::with_holder_hint(&packet, err))
         .map_err(|err| format!("cannot move the agent packet into place: {err}; check you can write under target/ripr, then rerun"))?;
         self.copy(WORKFLOW_AGENT_PACKET_ARTIFACT, EDITOR_AGENT_PACKET_ARTIFACT)?;
         self.copy(WORKFLOW_AGENT_BRIEF_ARTIFACT, EDITOR_AGENT_BRIEF_ARTIFACT)
