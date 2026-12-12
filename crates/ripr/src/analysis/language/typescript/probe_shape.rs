@@ -257,8 +257,19 @@ pub(crate) fn classify_probe_shape_detail(line_text: &str) -> TypeScriptProbeSha
             // declaration would be, so a changed default parameter or
             // signature keeps the conservative fallback instead of crediting
             // an exact-value oracle as a field write (#17743).
-            let assigned = leading[eq_idx + 3..].trim_start();
+            let mut assigned = leading[eq_idx + 3..].trim();
+            while let Some((target, value)) = assigned.split_once('=')
+                && !value.starts_with(['=', '>'])
+                && is_safe_javascript_member_path(target)
+            {
+                assigned = value.trim_start();
+            }
             if assigned_function_header(assigned) {
+                // An Allman function signature ends in `)` and would
+                // otherwise be read as a call statement.
+                if assigned.ends_with(')') {
+                    return TypeScriptProbeShape::ambiguous_fallback();
+                }
                 return classify_probe_shape_detail(assigned);
             }
             return TypeScriptProbeShape::new(ProbeFamily::FieldConstruction, DeltaKind::Value);
@@ -299,22 +310,39 @@ pub(crate) fn classify_probe_shape_detail(line_text: &str) -> TypeScriptProbeSha
 
 /// Whether the right side of an assignment opens a function value: a
 /// `function` expression (optionally `async`, a generator, named or not) or
-/// an arrow whose body is a block opened on this line (`(a, b = 1) => {`).
-/// An arrow with an expression body (`(xs) => xs.length`) is not matched, so
-/// its value reading is unchanged.
+/// an arrow ending at `=>` or `=> {`. The parameters must start the assigned
+/// value, so `register(x => {` still reads as an assignment of a call result.
 fn assigned_function_header(assigned: &str) -> bool {
-    let assigned = assigned
+    let value = assigned
         .strip_prefix("async ")
         .map_or(assigned, str::trim_start);
-    if let Some(rest) = assigned.strip_prefix("function") {
-        return rest.starts_with(|ch: char| ch.is_whitespace() || ch == '*' || ch == '(');
+    if let Some(rest) = value.strip_prefix("function")
+        && rest.starts_with(|ch: char| ch.is_whitespace() || ch == '*' || ch == '(')
+    {
+        return true;
     }
-    if !assigned.starts_with(|ch: char| ch == '(' || ch == '_' || ch == '$' || ch.is_alphabetic()) {
+    let head = assigned.strip_suffix('{').unwrap_or(assigned).trim_end();
+    if !head.ends_with("=>") {
         return false;
     }
-    assigned
-        .rsplit_once("=>")
-        .is_some_and(|(_, body)| body.trim() == "{")
+    // Complete just the block for the line-text fallback. Parsing the whole
+    // right side distinguishes a curried arrow from a callback return type,
+    // and handles delimiters inside regexes, comments and generic arguments.
+    let expression = format!("{head} {{}}");
+    // The fragment has no source path. Use the JSX nesting budget as a
+    // default value can itself be JSX, then try the two dialects.
+    parse_on_worker(Path::new("header.tsx"), &expression, |_, text, allocator| {
+        let parsed = Parser::new(allocator, text, SourceType::ts())
+            .parse_expression()
+            .or_else(|_| Parser::new(allocator, text, SourceType::tsx()).parse_expression());
+        matches!(
+            parsed,
+            Ok(Expression::ArrowFunctionExpression(arrow))
+                if !arrow.expression && arrow.span.start == 0 && arrow.span.end as usize == text.len()
+        )
+    })
+    // A worker refusal cannot justify field credit for a possible header.
+    .unwrap_or(true)
 }
 
 /// The shape a finding presents (#14381). Analysis keeps the conservative
