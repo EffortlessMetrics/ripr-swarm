@@ -127,9 +127,9 @@ uv tool install ripr-rs
 
 Use `"$(uv tool dir --bin)/ripr"` in place of the leading `ripr` in printed
 follow-up commands too. A bare `ripr` can select an older install or fail
-when the tool directory is missing from PATH. If you use pipx instead,
-install with `pipx install ripr-rs` and verify the executable in your pipx
-bin directory.
+when the tool directory is missing from PATH. If you use pipx, install
+with `pipx install ripr-rs` and use
+`"$(pipx environment --value PIPX_BIN_DIR)/ripr"` for the same commands.
 
 JavaScript or TypeScript, as a project dev dependency:
 
