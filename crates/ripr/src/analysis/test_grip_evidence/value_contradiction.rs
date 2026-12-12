@@ -553,9 +553,14 @@ pub(in crate::analysis) fn change_is_invisible_at_receiver_discriminants(
     // the fold could miss (a helper that calls it makes the owner have other
     // callers, which the caller checks), so it neither blocks nor supports
     // the reading; at least one test must name the owner.
+    // #17956: the owner's name in a comment, an assertion message or a
+    // `println!` string is prose, not a call. Mentions are counted on the
+    // body with comment and string contents erased, so prose can neither
+    // make a test "name" the owner nor break the one-call-per-assertion
+    // count below.
     let naming_tests = tests
         .iter()
-        .filter(|test| count_name_tokens(test.body.as_str(), &owner.name) > 0);
+        .filter(|test| code_name_tokens(test.body.as_str(), &owner.name) > 0);
     naming_tests.clone().next()?;
     // A mixture of equality and relational assertions reads as relational:
     // "the same truth value on both versions" holds for every member, while
@@ -617,7 +622,7 @@ pub(in crate::analysis) fn change_is_invisible_at_receiver_discriminants(
             })
             .map(|operand| count_name_tokens(&operand.text, &owner.name))
             .sum();
-        if count_name_tokens(test.body.as_str(), &owner.name)
+        if code_name_tokens(test.body.as_str(), &owner.name)
             != resolved_mentions + relational_mentions
         {
             return None;
@@ -1622,6 +1627,15 @@ fn let_pattern_binds_name(rest: &str, name: &str) -> bool {
         }
     }
     count_name_tokens(&rest[..end], name) > 0
+}
+
+/// How many whole-identifier occurrences of `name` the code of `text` holds:
+/// comment and string contents are erased first (#17956).
+fn code_name_tokens(text: &str, name: &str) -> usize {
+    count_name_tokens(
+        &crate::analysis::extract::mask_comments_and_strings(text),
+        name,
+    )
 }
 
 /// How many whole-identifier occurrences of `name` the `text` holds.

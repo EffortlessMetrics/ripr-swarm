@@ -4347,6 +4347,10 @@ unmet condition keeps today's reading:
    under the current and the baseline body (`backoff_ms(3, 100) >
    backoff_ms(1, 100)` is true for `2^n` and `3^n`; `backoff_ms(3, 100) >
    1000` is not, so that test keeps the credit).
+   The owner's name inside a comment or a string of the test (an assertion
+   message, a `println!` format string) is prose, not a call: mentions are
+   counted with comment and string contents erased, so prose neither makes a
+   test name the owner nor counts as a call the fold did not see (#17956).
 4. At every such call the owner folds to the same value under the current and
    the baseline body, while a grid of integer arguments (each parameter over
    `0, 1, 2, 3, 5, 6, 7, 10`, at most three parameters; a single-parameter
