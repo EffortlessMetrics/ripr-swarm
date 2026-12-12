@@ -367,7 +367,9 @@ Options:
   --seam-id ID        Select one seam from the verify JSON.
   --attempt ID        Bind the receipt to one repair attempt by id. Without
                       it the seam must have exactly one repair attempt; the
-                      refusal names the ids found.
+                      refusal names the ids found. A repository with neither
+                      a repair packet nor an attempt store (a manual verify
+                      pair only) gets a receipt with no attempt binding.
   --json              Required until a human receipt surface exists.
   --test NAME         Optional focused test added or changed by the agent.
   --command CMD       Optional verification command that was run. Repeatable.
@@ -1037,6 +1039,7 @@ Diff options:
 Update options:
   --baseline PATH               Reviewed baseline ledger to refresh.
   --current PATH                Current gate-decision JSON from `ripr gate evaluate`.
+                                A decision with status config_error is refused.
   --remove-resolved             Shrink-only mode; remove identities absent from current evidence.
   --migrate-legacy-identities   Replace reviewed legacy fallback identities with the
                                 unambiguously joined current canonical gap id. One of
@@ -1172,6 +1175,7 @@ Usage:
 Update options:
   --baseline PATH               Reviewed baseline ledger to refresh.
   --current PATH                Current gate-decision JSON from `ripr gate evaluate`.
+                                A decision with status config_error is refused.
   --remove-resolved             Shrink-only mode; remove identities absent from current evidence.
   --migrate-legacy-identities   Replace reviewed legacy fallback identities with the
                                 unambiguously joined current canonical gap id. One of

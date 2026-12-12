@@ -2668,9 +2668,13 @@ configure the workflow, so changing a mode never means editing the file:
   trying; the job summary, annotations and artifacts do not depend on it.
   When the upload works, GitHub code scanning adds a `ripr` check and turns
   each diff finding on a changed line into a pull request review comment from
-  `github-advanced-security[bot]`, including findings ripr could not judge.
-  `RIPR_COMMENT_MODE` does not control those comments; `"false"` here is the
-  switch that stops them.
+  `github-advanced-security[bot]`. `RIPR_COMMENT_MODE` does not control those
+  comments; `"false"` here is the switch that stops them. Findings ripr could
+  not judge (`infection_unknown`, `propagation_unknown`, `static_unknown`) are
+  left out of the uploaded file, which records how many in its run property
+  `ripr_omitted_unjudged_findings`; they stay in `target/ripr/pr/check.json`
+  and the `ripr-reports` artifact (#17422). `ripr check --format sarif` run
+  directly, for example through the `ripr-check` action, still lists them.
 
 Pilot deadline (#11205). Set the optional `RIPR_PILOT_TIMEOUT_MS` repository
 variable (positive milliseconds) when `ripr pilot` stops at its deadline on a
