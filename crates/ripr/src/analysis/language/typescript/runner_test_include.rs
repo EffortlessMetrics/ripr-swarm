@@ -14,8 +14,16 @@
 //!
 //! Bounded, syntax-only and positive-only:
 //!
-//! - configs: `vitest.config.*`, `vite.config.*`, `vitest.workspace.*` and
-//!   `jest.config.*` source files in the workspace;
+//! - configs: `vitest.config.*`, `vite.config.*` and `jest.config.*` source
+//!   files in the workspace. A `vitest.workspace.*` file adds nothing: its
+//!   inline projects' patterns are relative to each project's own root, which
+//!   this pass does not resolve, and the project configs it points at are
+//!   read as configs of their own (#17705);
+//! - an `include` beside `projects` or `workspace` in one `test` object is
+//!   skipped: with projects listed, the root config is not itself a project
+//!   unless a project names it, so its own `include` may not run. Inline
+//!   projects in `projects` resolve against the root config's root, as the
+//!   patterns here already do, and keep being read;
 //! - keys: Vitest `include` directly inside a `test` object (so
 //!   `coverage.include` and `typecheck.include` are not read), and Jest
 //!   `testMatch`, at any depth;
@@ -41,6 +49,10 @@
 //!
 //! A pattern only adds test files. It never removes a file the conventions
 //! already recognize.
+//!
+//! Diff mode and repo mode share this predicate (#17705): diff mode reads
+//! from its workspace source cache, repo mode reads the configs and the
+//! matched files it needs under the same per-file bound.
 
 use super::parse::parse_on_worker;
 use super::paths::normalized_path;
@@ -52,6 +64,7 @@ use oxc_ast::ast::{
     StringLiteral, TemplateLiteral,
 };
 use oxc_parser::Parser;
+use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
@@ -79,12 +92,36 @@ const VITEST_NARROWING_KEY: &str = "exclude";
 const BASE_KEYS: [&str; 3] = ["root", "rootDir", "roots"];
 /// Vitest key that narrows a `test` object's scan to a directory.
 const VITEST_DIR_KEY: &str = "dir";
+/// Vitest keys, directly inside a `test` object, that list projects; the
+/// root config's own `include` then may not run (#17705).
+const VITEST_PROJECT_KEYS: [&str; 2] = ["projects", "workspace"];
+/// Vitest workspace file stem; its entries are projects, not patterns.
+const VITEST_WORKSPACE_STEM: &str = "vitest.workspace";
 
 /// Workspace files (normalized, workspace-relative) that a runner config's
 /// include patterns name and the conventions do not.
 pub(crate) fn runner_included_test_files(
     workspace_files: &[PathBuf],
     sources: &HashMap<PathBuf, String>,
+    is_convention_test: impl Fn(&Path) -> bool,
+) -> BTreeSet<String> {
+    runner_included_test_files_with(
+        workspace_files,
+        |file| {
+            sources
+                .get(file)
+                .map(|source| Cow::Borrowed(source.as_str()))
+        },
+        is_convention_test,
+    )
+}
+
+/// [`runner_included_test_files`] over a source reader. `source` is asked
+/// only for runner config files and for files a pattern matches, so repo
+/// mode reads those few files and nothing else.
+pub(crate) fn runner_included_test_files_with<'s>(
+    workspace_files: &[PathBuf],
+    mut source: impl FnMut(&Path) -> Option<Cow<'s, str>>,
     is_convention_test: impl Fn(&Path) -> bool,
 ) -> BTreeSet<String> {
     let mut patterns: Vec<(String, String)> = Vec::new();
@@ -94,7 +131,7 @@ pub(crate) fn runner_included_test_files(
         .map(|file| parent_dir(&normalized_path(file)).to_string())
         .collect();
     for file in workspace_files {
-        if !is_runner_config_source(file) {
+        if !is_runner_config_source(file) || is_config_named(file, VITEST_WORKSPACE_STEM) {
             continue;
         }
         // Vitest reads `vitest.config.*` over a `vite.config.*` beside it.
@@ -103,15 +140,15 @@ pub(crate) fn runner_included_test_files(
         {
             continue;
         }
-        let Some(source) = sources.get(file) else {
+        let Some(config) = source(file) else {
             continue;
         };
-        if !source.contains(VITEST_INCLUDE_KEY) && !source.contains(JEST_MATCH_KEY) {
+        if !config.contains(VITEST_INCLUDE_KEY) && !config.contains(JEST_MATCH_KEY) {
             continue;
         }
         let normalized = normalized_path(file);
         let config_dir = parent_dir(&normalized).to_string();
-        for pattern in config_patterns(file, source).unwrap_or_default() {
+        for pattern in config_patterns(file, &config).unwrap_or_default() {
             patterns.push((config_dir.clone(), pattern));
         }
     }
@@ -135,11 +172,7 @@ pub(crate) fn runner_included_test_files(
             };
             path_glob_matches(pattern, relative)
         });
-        if matched
-            && sources
-                .get(file)
-                .is_some_and(|source| registers_tests(source))
-        {
+        if matched && source(file).is_some_and(|source| registers_tests(file, &source)) {
             out.insert(normalized);
         }
     }
@@ -157,59 +190,72 @@ fn is_config_named(file: &Path, stem: &str) -> bool {
             .is_some_and(|rest| rest.starts_with('.'))
 }
 
-/// Cheap shape gate: the file calls a test registration function. The name
-/// must stand alone at a call position: `it(`, `test.each(`, ``it.each` ``
-/// or `describe.only(` match, while `split(`, `emit(`, `latest(`, `x.it(` and
-/// a declaration `function test(` do not, so a broad include pattern cannot
-/// turn production code that merely contains those letters into tests.
-fn registers_tests(source: &str) -> bool {
-    ["test", "it", "describe"]
-        .iter()
-        .any(|name| registration_call_at(source, name))
+/// Shape gate: the file calls a test registration function. Read from the
+/// syntax tree, so the name must be the root of a call's callee: `it(`,
+/// `test.each(`, ``test.each` `` or `describe.only(` count, while `split(`,
+/// `x.it(`, a declaration `function test(`, and `test(` inside a string or a
+/// comment do not, so a broad include pattern cannot turn production code
+/// into tests. A file that does not parse is not read as a test.
+fn registers_tests(file: &Path, source: &str) -> bool {
+    if !REGISTRATION_NAMES.iter().any(|name| source.contains(name)) {
+        return false;
+    }
+    parse_on_worker(file, source, |file, source, allocator| {
+        use oxc_ast_visit::Visit;
+        let ret = Parser::new(allocator, source, source_type_for(file)).parse();
+        if !ret.errors.is_empty() {
+            return false;
+        }
+        let mut finder = RegistrationFinder::default();
+        finder.visit_program(&ret.program);
+        finder.found
+    })
+    .unwrap_or(false)
 }
 
-fn registration_call_at(source: &str, name: &str) -> bool {
-    let is_ident = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
-    source.match_indices(name).any(|(at, _)| {
-        let before = &source[..at];
-        if before
-            .chars()
-            .next_back()
-            .is_some_and(|c| is_ident(c) || c == '.')
-        {
-            return false;
+/// Test registration functions.
+const REGISTRATION_NAMES: [&str; 3] = ["test", "it", "describe"];
+
+#[derive(Default)]
+struct RegistrationFinder {
+    found: bool,
+}
+
+impl<'a> oxc_ast_visit::Visit<'a> for RegistrationFinder {
+    fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+        if registration_root(&call.callee).is_some() {
+            self.found = true;
+            return;
         }
-        if before.trim_end().ends_with("function")
-            && before
-                .trim_end()
-                .strip_suffix("function")
-                .is_some_and(|head| !head.chars().next_back().is_some_and(is_ident))
-        {
-            return false;
-        }
-        let mut rest = &source[at + name.len()..];
-        let mut hopped = false;
-        // `it.each(`, `test.only(`, `describe.skip.each(`: member hops on the
-        // registration name before the call.
-        while let Some(tail) = rest.strip_prefix('.') {
-            let len = tail
-                .chars()
-                .take_while(|c| is_ident(*c))
-                .map(char::len_utf8)
-                .sum::<usize>();
-            if len == 0 {
-                return false;
-            }
-            rest = &tail[len..];
-            hopped = true;
-        }
-        if rest.chars().next().is_some_and(is_ident) {
-            return false;
-        }
-        let rest = rest.trim_start();
+        oxc_ast_visit::walk::walk_call_expression(self, call);
+    }
+
+    fn visit_tagged_template_expression(
+        &mut self,
+        tagged: &oxc_ast::ast::TaggedTemplateExpression<'a>,
+    ) {
         // A tagged template registers only through a member (`test.each`).
-        rest.starts_with('(') || (hopped && rest.starts_with('`'))
-    })
+        if registration_root(&tagged.tag).is_some_and(|hopped| hopped) {
+            self.found = true;
+            return;
+        }
+        oxc_ast_visit::walk::walk_tagged_template_expression(self, tagged);
+    }
+}
+
+/// `Some(hopped)` when `callee` is a registration name followed by static
+/// member hops (`it`, `test.each`, `describe.skip.each`); `hopped` says
+/// whether there was at least one hop.
+fn registration_root(callee: &Expression<'_>) -> Option<bool> {
+    match callee.get_inner_expression() {
+        Expression::Identifier(identifier) => REGISTRATION_NAMES
+            .contains(&identifier.name.as_str())
+            .then_some(false),
+        Expression::StaticMemberExpression(member) => {
+            registration_root(&member.object).map(|_| true)
+        }
+        _ => None,
+    }
 }
 
 /// Expanded include patterns of one config source, relative to its
@@ -249,6 +295,8 @@ struct IncludeReader {
     raw: Vec<(String, String)>,
     /// `dir` of each enclosing `test` object.
     dirs: Vec<String>,
+    /// Whether each enclosing `test` object lists projects (#17705).
+    lists_projects: Vec<bool>,
     /// Depth of enclosing pattern values; literals are patterns while it is
     /// positive.
     in_patterns: usize,
@@ -275,6 +323,11 @@ impl<'a> oxc_ast_visit::Visit<'a> for IncludeReader {
             return;
         }
         let vitest_include = key == Some(VITEST_INCLUDE_KEY) && self.in_test_object > 0;
+        // The root config's own `include` beside listed projects may not run:
+        // skip it, but keep reading the inline projects beside it.
+        if vitest_include && self.lists_projects.last().copied().unwrap_or(false) {
+            return;
+        }
         if vitest_include || key == Some(JEST_MATCH_KEY) {
             // Patterns handed to another call (`merge(base, { .. })`) are
             // combined with a config this reader does not see.
@@ -301,9 +354,12 @@ impl<'a> oxc_ast_visit::Visit<'a> for IncludeReader {
                 return;
             };
             self.dirs.push(dir);
+            self.lists_projects
+                .push(test_object_lists_projects(&property.value));
             self.in_test_object += 1;
             self.visit_expression(&property.value);
             self.in_test_object -= 1;
+            self.lists_projects.pop();
             self.dirs.pop();
             return;
         }
@@ -390,6 +446,23 @@ fn test_object_dir(value: &oxc_ast::ast::Expression<'_>) -> Option<String> {
         return join_normalized("", dir);
     }
     Some(String::new())
+}
+
+/// Whether a `test` object value has a `projects` or `workspace` key.
+fn test_object_lists_projects(value: &Expression<'_>) -> bool {
+    let Expression::ObjectExpression(object) = value.get_inner_expression() else {
+        return false;
+    };
+    object.properties.iter().any(|property| {
+        let ObjectPropertyKind::ObjectProperty(property) = property else {
+            return false;
+        };
+        !property.computed
+            && property
+                .key
+                .static_name()
+                .is_some_and(|key| VITEST_PROJECT_KEYS.contains(&key.as_ref()))
+    })
 }
 
 /// An array whose every element is a string literal or a template literal
