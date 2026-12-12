@@ -274,7 +274,7 @@ A non-zero fold now keeps the credit only when all of these hold:
 
 The same holds for a term witnessed by the string amendment (#17784): the
 audit's string cases (`wrap('a', '*')` with the dead store, the untaken
-branch and `(str + ch + ch).trim().slice(0, 1)`) read `weakly_exposed`.
+branch and `(str + ch + ch).trim().slice(0, 1)`) are not credited.
 
 Otherwise the finding reads `weakly_exposed` with the missing line "The
 change to `wrap` only adds or drops the additive term `b`, which is not
@@ -285,7 +285,10 @@ Acceptance examples (tested with `wrap(1, 5)`):
 
 - `const unused = a + b + b;` with `return a + b;` unchanged:
   `weakly_exposed` (fixture `javascript_dropped_term_dead_store_control`).
-- `return a + b + b;` inside `if (a > 3) { ... }`: `weakly_exposed`.
+- `return a + b + b;` inside `if (a > 3) { ... }`: not credited. The
+  unentered-guard reader reads it first as `reachable_unrevealed`, because
+  no test call enters `a > 3`; this gate would otherwise leave it
+  `weakly_exposed`.
 - `return Math.sign(a + b + b);` and `(s + c + c).trim().slice(0, 1)`:
   `weakly_exposed`.
 - `return a + b + b;`, `return 2 + (a + b + b);`,

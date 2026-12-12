@@ -665,7 +665,9 @@ fn dropped_term_credit_needs_the_sum_to_reach_the_returned_value() -> Result<(),
             "dropped-term-untaken-branch",
             "  if (a > 3) {\n    return a + b;\n  }\n  return a + b;",
             "  if (a > 3) {\n    return a + b + b;\n  }\n  return a + b;",
-            ExposureClass::WeaklyExposed,
+            // The unentered-guard reader on main reads this first: no test
+            // call enters `a > 3`, so the changed line never runs.
+            ExposureClass::ReachableUnrevealed,
         ),
         (
             "dropped-term-folded-sum",
