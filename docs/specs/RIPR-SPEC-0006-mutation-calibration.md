@@ -419,16 +419,16 @@ Current tests:
 - `crates/ripr/tests/cli_smoke.rs::calibration_runtime_fixture_v3_matches_checked_reports`
 - `crates/ripr/tests/cli_smoke.rs::calibration_span_containment_atuin_fixture_matches_checked_reports`
 - `crates/ripr/tests/cli_smoke.rs::calibration_span_containment_semver_display_refuses_same_line_pairing`
-- `xtask/src/main.rs::mutation_calibration_args_parse_root_and_input_paths`
-- `xtask/src/main.rs::mutation_calibration_imports_static_seams_and_runtime_outcomes`
-- `xtask/src/main.rs::mutation_calibration_merges_mutants_and_outcomes_by_mutant_id`
-- `xtask/src/main.rs::mutation_calibration_imports_span_based_mutant_locations`
-- `xtask/src/main.rs::mutation_calibration_directory_input_combines_outcomes_and_mutants`
-- `xtask/src/main.rs::mutation_calibration_joins_by_seam_id_then_file_line`
-- `xtask/src/main.rs::mutation_calibration_summarizes_static_runtime_agreement`
-- `xtask/src/main.rs::mutation_calibration_reports_ambiguous_file_line_without_selecting_first`
-- `xtask/src/main.rs::mutation_calibration_uses_same_static_without_runtime_sample_limit_for_json_and_markdown`
-- `xtask/src/main.rs::mutation_calibration_reports_are_advisory_and_structured`
+- `xtask/src/tests.rs::mutation_calibration_args_parse_root_and_input_paths`
+- `xtask/src/tests.rs::mutation_calibration_imports_static_seams_and_runtime_outcomes`
+- `xtask/src/tests.rs::mutation_calibration_merges_mutants_and_outcomes_by_mutant_id`
+- `xtask/src/tests.rs::mutation_calibration_imports_span_based_mutant_locations`
+- `xtask/src/tests.rs::mutation_calibration_directory_input_combines_outcomes_and_mutants`
+- `xtask/src/tests.rs::mutation_calibration_joins_by_seam_id_then_file_line`
+- `xtask/src/tests.rs::mutation_calibration_summarizes_static_runtime_agreement`
+- `xtask/src/tests.rs::mutation_calibration_reports_ambiguous_file_line_without_selecting_first`
+- `xtask/src/tests.rs::mutation_calibration_uses_same_static_without_runtime_sample_limit_for_json_and_markdown`
+- `xtask/src/tests.rs::mutation_calibration_reports_are_advisory_and_structured`
 
 Checked fixture-backed samples:
 

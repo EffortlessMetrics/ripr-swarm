@@ -162,7 +162,7 @@ related test row pins the exact label per arm.
 
 ## Test Mapping
 
-- `crates/ripr/src/analysis/classify/match_transfer.rs::tests` —
+- `crates/ripr/src/analysis/classify/match_transfer/tests.rs` —
   per-arm resolution, source order, no-match stop, fail-closed family.
 - `fixtures/match_arm_positive` — the flip and the hop provenance.
 - `fixtures/match_arm_controls` — two fail-closed variants with zero hop
@@ -184,11 +184,11 @@ related test row pins the exact label per arm.
 
 ## Implementation Mapping
 
-- `analysis/classify/match_transfer.rs` — the shape parser, literal
+- `crates/ripr/src/analysis/classify/match_transfer.rs` — the shape parser, literal
   rules, and first-match evaluator (new).
-- `analysis/classify/helper_transfer.rs` — the match branch sits after
+- `crates/ripr/src/analysis/classify/helper_transfer.rs` — the match branch sits after
   the scanner branch in `helper_return_value`.
-- `analysis/classify/mod.rs` — module registration.
+- `crates/ripr/src/analysis/classify/mod.rs` — module registration.
 
 ## Metrics
 

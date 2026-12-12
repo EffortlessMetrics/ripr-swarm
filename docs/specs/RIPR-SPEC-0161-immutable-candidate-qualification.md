@@ -100,10 +100,10 @@ rebase_finding_paths_to_repository` (replayable paths).
 
 ## Implementation Mapping
 
-- `config.rs` — `config_for_candidate`.
-- `analysis/git_candidate_execution.rs` — `candidate_config_bytes`.
-- `analysis/pipeline.rs` — the path rebase.
-- `tests/immutable_candidate_falsifier.rs` — the corpus.
+- `crates/ripr/src/config.rs` — `config_for_candidate`.
+- `crates/ripr/src/analysis/git_candidate_execution.rs` — `candidate_config_bytes`.
+- `crates/ripr/src/analysis/pipeline.rs` — the path rebase.
+- `crates/ripr/tests/immutable_candidate_falsifier.rs` — the corpus.
 
 ## Metrics
 

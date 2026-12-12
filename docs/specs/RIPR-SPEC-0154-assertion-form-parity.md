@@ -147,10 +147,10 @@ pins inline/helper twins, discarded/opaque controls and inert macro input.
 
 ## Implementation Mapping
 
-- `analysis/extract/oracles/scan.rs` — guard recognition +
+- `crates/ripr/src/analysis/extract/oracles/scan.rs` — guard recognition +
   twin construction.
-- `analysis/probes/repo.rs` — owner-role filter.
-- `analysis/syntax/ra.rs` — `cfg(all(test, ...))` membership.
+- `crates/ripr/src/analysis/probes/repo.rs` — owner-role filter.
+- `crates/ripr/src/analysis/syntax/ra.rs` — `cfg(all(test, ...))` membership.
 
 ## Metrics
 
