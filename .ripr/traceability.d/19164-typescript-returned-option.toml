@@ -1,0 +1,9 @@
+[[extend]]
+id = "RIPR-SPEC-0246"
+code = [
+  "crates/ripr/src/analysis/language/typescript/returned_option_guard.rs",
+  "crates/ripr/src/analysis/language/typescript/classifier.rs",
+]
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/nullish_chain_tests.rs::a_direct_comparison_must_observe_the_returned_option_value",
+]

@@ -11734,6 +11734,23 @@ fn classify_resolved_owner_once(
             });
         }
     }
+    // #19164: the input can reach the changed fallback, but direct equality
+    // on the call alone does not establish discrimination of that value.
+    if static_limit.is_none()
+        && context.single_line_replacement
+        && verdict.class == ExposureClass::Exposed
+        && matches!(probe_shape.family, ProbeFamily::ReturnValue)
+        && let Some(change) =
+            old_line_text.and_then(|old| super::returned_option_guard::read(owner, old, line_text))
+        && only_direct_omitted_option_calls(&post_ladder_context, change.parameter)
+    {
+        verdict.class = ExposureClass::WeaklyExposed;
+        verdict.discriminate_state = StageState::Weak;
+        verdict.missing = vec![format!(
+            "The related tests omit the option in `{}`, but {}. Check the value produced by the changed fallback.",
+            owner.name, change.reason
+        )];
+    }
     let TsLadderVerdict {
         class,
         observe_state,
@@ -15092,6 +15109,44 @@ fn ts_owner_mentions_in(text: &str, names: &[&str]) -> usize {
                 .count()
         })
         .sum()
+}
+
+/// Keep the prior reading if a related test consumes a promise or iterator,
+/// supplies the options argument, or uses the owner outside a direct assertion.
+fn only_direct_omitted_option_calls(context: &TsPostLadderContext<'_>, parameter: usize) -> bool {
+    let owner = context.owner;
+    !context.candidates.is_empty()
+        && context.candidates.iter().all(|candidate| {
+            let test = candidate.test;
+            let body = ts_mask_literals_and_comments(&test.body_text);
+            if !candidate.relation.uses_oracle()
+                || body.contains("resolves")
+                || body.contains("rejects")
+            {
+                return false;
+            }
+            let names =
+                ts_owner_call_names(candidate, owner, context.alias_map, context.workspace_root);
+            let mut direct = 0;
+            for assertion in &test.assertions {
+                if !ts_assertion_mentions_owner(assertion, &names, &[]) {
+                    continue;
+                }
+                let Some(actual) = assertion.observed_expression.as_deref() else {
+                    return false;
+                };
+                if !ts_is_value_assertion(assertion)
+                    || actual.trim_start().starts_with("await ")
+                    || actual.contains("...")
+                    || !ts_whole_owner_call_arguments(actual, &names, owner, &[])
+                        .is_some_and(|args| args.len() <= parameter)
+                {
+                    return false;
+                }
+                direct += 1;
+            }
+            direct > 0 && ts_owner_mentions_in(&body, &names) == direct
+        })
 }
 
 /// RIPR-SPEC-0248 rule 2: the changed line only rewrites one operator's

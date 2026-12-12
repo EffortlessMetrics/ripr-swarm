@@ -251,6 +251,14 @@ the receiver (`f().owner(x)`, `f().a.owner(x)`, `a[0].owner(x)`) is some other r
 does not tie (#9354).
 
 **Rule 5. An edit to a fallback `??` operand needs an input that reaches it.**
+For an option parameter defaulting to `{}`, a direct equality on a call that
+omits the parameter observes a promise or iterator when the function is
+asynchronous or a generator. If every related test compares only the direct
+call and the sole return changes the literal in `options.key ?? literal`,
+`exposed` becomes `weakly_exposed`. A binary operation on the fallback also
+needs evidence for the transformed result. An awaited or resolved promise, an
+advanced iterator or another use of the call keeps the earlier reading (#19164).
+
 (Added 2026-10-22, #9437.) When the changed line's removed and added text are
 both `return a ?? b ?? ...;`, or both `const x = a ?? ...;` / `let x = a ?? ...;` with the same head (#15357) (operands are `param?.prop`, `param.prop` or a
 literal; no `||`, `&&`, ternary, call or bracket; at least two operands) and
