@@ -762,7 +762,7 @@ fn condition_only_note(finding: &Finding, root: &Path) -> Option<String> {
     }
     Some(format!(
         "          (condition only; before is the whole old line; open {}:{} to read the new line)\n",
-        crate::analysis::finding_location_text(root, &finding.probe.location.file),
+        crate::output::path::human_location_text(root, &finding.probe.location.file),
         finding.probe.location.line
     ))
 }
