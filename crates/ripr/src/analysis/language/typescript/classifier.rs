@@ -510,6 +510,24 @@ pub(crate) fn ts_candidate_changed_sink_observation(
             ) {
                 return TypeScriptChangedSinkObservation::ConfirmedChangedSink;
             }
+            if let Some(field) = changed_field
+                && matches!(
+                    candidate.relation,
+                    TypeScriptRelationKind::DirectOwnerCall
+                        | TypeScriptRelationKind::ImportAliasOwnerCall
+                        | TypeScriptRelationKind::ImportedOwnerCall
+                )
+                && destructured_result::witnesses(
+                    candidate.test,
+                    assertion,
+                    field,
+                    owner,
+                    &owner_names,
+                    line_text,
+                )
+            {
+                return TypeScriptChangedSinkObservation::ConfirmedChangedSink;
+            }
             // RIPR-SPEC-0243 rule 17: `<owner call or alias of one>.<key>`
             // reads the changed field of the returned literal.
             if let Some(field) = changed_field
@@ -2451,6 +2469,10 @@ fn ts_mask_lexically(
                     next_char(&mut chars, &mut source_offset);
                     mode = Mode::Code;
                     out.push_str("  ");
+                } else if matches!(c, '\n' | '\r') {
+                    // Keep line structure: consumers count lines in the
+                    // masked text against the source (#18312).
+                    out.push(c);
                 } else {
                     out.push(' ');
                 }
@@ -6864,7 +6886,14 @@ fn ts_observed_local_owner_call_arguments(
         }
         found?
     };
-    let after_open = after_name.trim_start().strip_prefix('(')?;
+    // `pick<number>(2)` (#6655): the parser-confirmed type arguments sit
+    // between the name and the argument list, as `owner_call_arguments`
+    // already reads them.
+    let callee = stripped.get(stripped.len() - after_name.len() - owner_name.len()..)?;
+    let after_open = after_name
+        .trim_start()
+        .strip_prefix('(')
+        .or_else(|| generic_owner_argument_list(callee, owner_name)?.strip_prefix('('))?;
     let close = balanced_close_offset(after_open)?;
     if !after_open[close + 1..].trim().is_empty() {
         return None;
@@ -12993,6 +13022,8 @@ fn ts_unentered_guard(context: &TsPostLadderContext<'_>) -> Option<TsUnenteredGu
                 }
             } else if import.imported.as_deref() == Some(owner.name.as_str())
                 || import.local == owner.name
+                || (import.imported.as_deref() == Some("default")
+                    && names.contains(&import.local.as_str()))
             {
                 if !import_source_matches_owner(
                     import,
@@ -15829,6 +15860,36 @@ fn replaced_member_target(owner: &TypeScriptOwner) -> String {
     }
 }
 
+/// Most exported entry names a next step lists.
+const MAX_LISTED_ENTRY_NAMES: usize = 3;
+
+/// The exported names (of the owner's module or a module importing it) a
+/// test can call to reach it (`module_entries`), backticked and comma-joined,
+/// at most
+/// [`MAX_LISTED_ENTRY_NAMES`] with a count of the rest. Class members,
+/// decorated methods and instance factories are reached through a receiver
+/// or a getter read, not by calling the name, so they are left out. Empty
+/// when there is none.
+fn exported_entry_names(owner: &TypeScriptOwner) -> String {
+    let names: std::collections::BTreeSet<&str> = owner
+        .module_entries
+        .iter()
+        .filter(|entry| {
+            entry.class_member.is_none() && entry.decorated.is_none() && !entry.instance_factory
+        })
+        .map(|entry| entry.name.as_str())
+        .collect();
+    let mut listed: Vec<String> = names
+        .iter()
+        .take(MAX_LISTED_ENTRY_NAMES)
+        .map(|name| format!("`{name}`"))
+        .collect();
+    if names.len() > MAX_LISTED_ENTRY_NAMES {
+        listed.push(format!("{} more", names.len() - MAX_LISTED_ENTRY_NAMES));
+    }
+    listed.join(", ")
+}
+
 pub(crate) fn no_static_path_recommendation(owner: &TypeScriptOwner) -> String {
     if matches!(
         owner.method_kind,
@@ -15896,6 +15957,15 @@ pub(crate) fn no_static_path_recommendation(owner: &TypeScriptOwner) -> String {
             // No exact test file or verify command is named: neither is
             // evidenced for an owner with no static link. Repair readiness
             // stays suppressed on the finding itself.
+            // #6655: an owner other exports of its module reach may be
+            // module-private, so the call to add goes through those exports.
+            let entries = exported_entry_names(owner);
+            if !entries.is_empty() {
+                return format!(
+                    "TypeScript preview advisory: no statically linked test calls `{}(` or the exports that reach it ({}); inspect existing test calls and their import/export paths; if no suitable test exists, add a test that calls one of those exports and asserts the changed behavior with `toBe` / `toEqual`. Then run the project's native test command and rerun `ripr check` to refresh the finding.",
+                    owner.name, entries
+                );
+            }
             format!(
                 "TypeScript preview advisory: no statically linked test calls `{}(`; inspect existing test calls and their import/export paths; if no suitable test exists, add a test that calls the changed owner and asserts the changed behavior with `toBe` / `toEqual`. Then run the project's native test command and rerun `ripr check` to refresh the finding.",
                 owner.name

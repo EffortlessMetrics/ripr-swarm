@@ -1161,8 +1161,20 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
    through the bound-receiver branch (`Cls.m(`, `Cls(...).m(`, or
    `v = Cls(...)` then `v.m(`, where `v` is assigned once; another
    construction of the class in the test, such as `expected = Cls(...)`,
-   leaves that binding intact, #17495), through `changed_sink_token` as
-   today, or
+   leaves that binding intact, #17495; an exact-value operand may also name a
+   local the test binds once to the whole `<bound receiver>.m(...)` result,
+   `r = Cls(...).m(x)` then `r["k"] == v`, #17650; the assertion must
+   read `r` whole or through a key, index or attribute the changed line
+   writes, or, for a changed condition, one the owner stores after it;
+   the test must not change `r` in place or pass it, positionally, starred
+   or by keyword, to any call other than a bare read-only builtin such as
+   `len` or a unittest `self.assertX` method; arguments are read from the
+   parsed test body, so `assert normalize((r))`, `normalize(payload=r)`,
+   `assert_valid(r)` and `obj.len(r)` withhold, and a body that does not
+   parse counts every call argument; and the assertion must follow the bind at the same
+   indentation, inside nothing but `with` blocks that cannot skip their
+   body, #17865), through
+   `changed_sink_token` as today, or
    through rule 17 when the test calls the method on a local bound to its
    class. A method owner has no `alias` tokens: a class import alias is
    the class token again, so that branch no longer credits it (credit
@@ -1835,12 +1847,37 @@ mutant calibrates the rule; ripr reports only the static shape.
     comparison (`assert_doctest_output_matches(call, expected)`, an unknown
     custom helper), so the collected example reaches the owner and the
     finding abstains (`static_unknown`, `opaque_custom_assertion_helper`)
-    instead of claiming no test path (#13869). An example that calls another
+    instead of claiming no test path (#13869). When every opaque comparison
+    among the related tests is such an example, the limit text names the
+    unevaluated doctest instead of a custom helper (#17649). An example that calls another
     function is not read for the owner. Strings are capped at 4 KiB and
     expressions at 48 levels so a reviewed diff cannot exhaust the analyzer. A credited
     example advertises no verification command, because pytest has no node
-    for the synthetic test (`py-idioms-doctest-separator` credited,
+    for the generated assertion. Every doctest pointer names its real file and
+    the 1-based line of the prompt (`py-idioms-doctest-separator` credited,
     `py-idioms-doctest-short-input` stays a gap, #9619).
+    Text files are collected the same way through `--doctest-glob` (#17649).
+    When `addopts` holds one or more `--doctest-glob` patterns (`=value` or
+    the next token) and nothing else the refusals above name, the walk
+    visits the text files under the root that a pattern matches as pytest's
+    `fnmatch_ex` does (a pattern with no `/` matches the file name; one with
+    a `/` matches the end of the path, `*` crossing directories; a character
+    class or an absolute pattern refuses the read), skipping the directories
+    pytest does not recurse into and refusing every file past 4096 visited
+    entries or 32 matches. The `testpaths` and `conftest.py` refusals apply
+    to each file. In such a file, an example `>>> name(...)` followed by an
+    expected line is read when an earlier `>>> from <module> import name`
+    line of the file, with no rename, parentheses or star, imports a
+    function the changed module defines, and no later `>>>` statement
+    rebinds the name. A `# doctest:` directive or a backslash anywhere in
+    the file refuses it. The examples of one file share a namespace, so
+    they are not evaluated. A prompt that refers to `pytest.skip` or obtains
+    a fixture through `getfixture` withholds that file's examples. Mentions in
+    plain prose, output, comments and strings do not withhold a file. The
+    bounded walk and collection-hook checks are shared by all changed modules
+    in the analysis. Each accepted example is kept as the opaque comparison above, and
+    the finding abstains (`static_unknown`,
+    `opaque_custom_assertion_helper`) instead of reading `no_static_path`.
 27. **An assertion helper called through a re-raising wrapper is the
     helper's assertion.** A top-level test statement
     `wrapper(lambda: helper(args))` reads as `helper(args)` when `wrapper`

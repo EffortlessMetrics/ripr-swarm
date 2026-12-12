@@ -551,6 +551,34 @@ reason = "Machine-readable capability and metrics metadata."
 covered_by = ["cargo xtask check-capabilities"]
 
 [[allow]]
+glob = "metrics/python-judged-pr-panel/replay/*.json"
+kind = "python_judged_panel_replay_evidence"
+owner = "ripr/evidence-quality"
+surface = "repo"
+classification = "metadata"
+reason = "Sanitized retained offline replay provenance for the current Python judged-panel rows; volatile host paths are symbolic placeholders, typed not_run rows remain non-results, and accepted judgment is never rewritten."
+covered_by = ["cargo xtask python-judged-panel replay --ripr-bin target/debug/ripr --out target/ripr/python-judged-panel", "cargo test -p xtask python_judged_panel_replay", "cargo xtask check-file-policy"]
+
+[[allow]]
+glob = "metrics/python-judged-pr-panel/adjudications/*.json"
+kind = "python_judged_panel_adjudication_evidence"
+owner = "ripr/evidence-quality"
+surface = "repo"
+classification = "metadata"
+reason = "Recorded two-role adjudication evidence for the replayable synthetic Python rows; disagreement on admitted quality axes remains disclosed rather than averaged."
+covered_by = ["cargo xtask python-judged-panel report --records metrics/python-judged-pr-panel/replay --adjudications metrics/python-judged-pr-panel/adjudications --out metrics/python-judged-pr-panel --check", "cargo xtask check-file-policy"]
+
+[[allow]]
+glob = "metrics/python-judged-pr-panel/report.json"
+kind = "python_judged_panel_report"
+owner = "ripr/evidence-quality"
+surface = "repo"
+classification = "generated"
+reason = "Byte-stable portable review projection of the retained offline Python replay and adjudication evidence; advisory only, with no support-tier, threshold, gate, or live-rerun claim."
+generated_by = "cargo xtask python-judged-panel report --records metrics/python-judged-pr-panel/replay --adjudications metrics/python-judged-pr-panel/adjudications --out metrics/python-judged-pr-panel"
+covered_by = ["cargo xtask python-judged-panel report --records metrics/python-judged-pr-panel/replay --adjudications metrics/python-judged-pr-panel/adjudications --out metrics/python-judged-pr-panel --check", "cargo xtask check-generated-clean", "cargo xtask check-file-policy"]
+
+[[allow]]
 glob = "metrics/rust-judged-behavior-panel/*.json"
 kind = "judged_panel_metadata"
 owner = "ripr/evidence-quality"
@@ -1083,6 +1111,15 @@ surface = "fixtures"
 classification = "fixture"
 reason = "Pins the public check JSON evidence for direct dependent tests, a specific facade witness and an independent Cargo package."
 covered_by = ["cargo test -p ripr --test cross_crate_reach dependent_test_host_hint_yields_to_the_facade_witness", "cargo xtask check-file-policy"]
+
+[[allow]]
+glob = "crates/ripr/tests/fixtures/owner_call_ranking.json"
+kind = "json_fixture"
+owner = "analysis/related-tests"
+surface = "fixtures"
+classification = "fixture"
+reason = "Pins public repo-exposure related-test ordering for connected and redirected named callers."
+covered_by = ["cargo test -p ripr --test related_window_near_owner named_caller_orders_tied_repo_rows_ahead_of_unindexed_calls", "cargo xtask check-file-policy"]
 
 [[allow]]
 glob = "crates/ripr/tests/fixtures/causal-attribution/*.json"
