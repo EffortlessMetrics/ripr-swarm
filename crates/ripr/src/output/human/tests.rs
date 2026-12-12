@@ -9058,6 +9058,64 @@ fn render_python_not_enabled_note_uses_typed_nested_packages() {
     );
     let none = render_with(".", &[], "services/a/x.py");
     assert!(!none.contains("--root"), "got:\n{none}");
+    // #17537: the one-package hint says the other packages' tests go unread.
+    assert!(
+        picked.contains("`; tests in the other packages are then not read."),
+        "got:\n{picked}"
+    );
+}
+
+/// #17537: changes in two nested packages name both and point back at
+/// enabling Python at this root; no single `--root <package>` is offered.
+#[test]
+fn render_python_not_enabled_note_names_every_changed_package() {
+    if !cfg!(feature = "lang-python") {
+        return;
+    }
+    let mut output = CheckOutput {
+        value_origins: Default::default(),
+        harness_projections: Vec::new(),
+        schema_version: "0.1".to_string(),
+        tool: "ripr".to_string(),
+        mode: Mode::Draft,
+        root: PathBuf::from("."),
+        base: None,
+        summary: Summary::default(),
+        findings: vec![],
+        preview_language_advisories: vec![PreviewLanguageAdvisory {
+            language: "python".to_string(),
+            file_count: 2,
+            sample_paths: vec![
+                "services/a/src/x.py".to_string(),
+                "services/b/src/y.py".to_string(),
+            ],
+            javascript_file_count: 0,
+            enabled: false,
+            nested_packages: vec!["services/a".to_string(), "services/b".to_string()],
+        }],
+        language_runs: Vec::new(),
+        no_scope_provided: false,
+        unanalyzed_working_tree: false,
+        untracked_working_tree_source_paths: Vec::new(),
+        ignored_working_tree_source_paths: Vec::new(),
+        unlinked_python_tests: None,
+        outside_root_changes: None,
+        owner_opt_outs: Vec::new(),
+        file_fact_cache: None,
+        suppression: None,
+        analysis_outcome: None,
+        partial_scope: None,
+        analyzed_revisions: None,
+    };
+    let rendered = render(&output);
+    assert!(
+        rendered.contains("Your changes are in `services/a`, `services/b`;"),
+        "got:\n{rendered}"
+    );
+    assert!(!rendered.contains("ripr check --root "), "got:\n{rendered}");
+    output.preview_language_advisories[0].sample_paths = vec!["services/b/src/y.py".to_string()];
+    let one = render(&output);
+    assert!(!one.contains("Your changes are in"), "got:\n{one}");
 }
 
 #[test]
