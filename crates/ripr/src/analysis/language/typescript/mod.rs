@@ -2198,7 +2198,7 @@ impl TypeScriptAdapter {
                     AnalysisStage::LanguageAdapter,
                     AnalysisRecovery::new(
                         AnalysisRecoveryKind::Retry,
-                        "Re-run analysis after the adapter learns to extract the disclosed owner shape.",
+                        static_limit::owner_extraction_partial_recovery(gap.shape),
                     )?,
                 )
                 .with_path(gap.file.to_string_lossy())?
