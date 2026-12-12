@@ -22,3 +22,14 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — typescript_effect_owner_result_derived_values (3)
+
+Reason:
+RIPR-SPEC-0108: explain related test matches when ripr cannot name a test that would notice the change (#17440 item 6)
+
+Command:
+`cargo xtask goldens bless typescript_effect_owner_result_derived_values --reason "..."`
+
+Updated:
+- `expected/human.txt`
