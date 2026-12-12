@@ -5651,7 +5651,7 @@ pub(crate) fn test_file_names_owner_only_in_test_bodies(
     names: &[&str],
     root: &Path,
 ) -> bool {
-    test_file_names_owner_only_outside_inert_text(test, sibling_tests, names, root, &[])
+    test_file_names_owner_only_outside(test, sibling_tests, names, root, TestFileSetup::None)
 }
 
 /// [`test_file_names_owner_only_in_test_bodies`] that also tolerates a
@@ -5667,12 +5667,17 @@ pub(crate) fn test_file_names_owner_only_beside_inert_constants(
     names: &[&str],
     root: &Path,
 ) -> bool {
-    test_file_names_owner_only_outside(test, sibling_tests, names, root, &[], true)
+    test_file_names_owner_only_outside(
+        test,
+        sibling_tests,
+        names,
+        root,
+        TestFileSetup::LiteralConstants,
+    )
 }
 
-/// [`test_file_names_owner_only_in_test_bodies`] with `inert_text` (a
-/// resolved loop header and its literal table, from `loop_rows`) removed
-/// from the file first, as the statements the reader already folded.
+/// The rounding reader also knows the source of named test callbacks and
+/// the loop header and matching table of a resolved row.
 pub(crate) fn test_file_names_owner_only_outside_inert_text(
     test: &TypeScriptTest,
     sibling_tests: &[TypeScriptTest],
@@ -5680,7 +5685,34 @@ pub(crate) fn test_file_names_owner_only_outside_inert_text(
     root: &Path,
     inert_text: &[String],
 ) -> bool {
-    test_file_names_owner_only_outside(test, sibling_tests, names, root, inert_text, false)
+    test_file_names_owner_only_outside(
+        test,
+        sibling_tests,
+        names,
+        root,
+        TestFileSetup::Rounding(inert_text),
+    )
+}
+
+enum TestFileSetup<'a> {
+    None,
+    LiteralConstants,
+    Rounding(&'a [String]),
+}
+
+/// The extractor joins a registration and its resolved callback declaration
+/// with a newline. Their original slices can occur in either order. Leave the
+/// file check to verify that each slice occurs exactly once.
+fn named_callback_parts<'a>(body: &'a str, file_text: &str) -> Option<(&'a str, &'a str)> {
+    let (registration, rest) = body.split_once("\nfunction ")?;
+    let function = &body[registration.len() + 1..];
+    let name = rest.split_once('(')?.0.trim();
+    // The declaration and this registration must be the only mentions. In
+    // particular a shared callback cannot be removed for several tests.
+    (oxc_syntax::identifier::is_identifier_name(name)
+        && registration.strip_suffix(')')?.rsplit_once(',')?.1.trim() == name
+        && word_occurrences(file_text, name) == 2)
+        .then_some((registration, function))
 }
 
 fn test_file_names_owner_only_outside(
@@ -5688,8 +5720,7 @@ fn test_file_names_owner_only_outside(
     sibling_tests: &[TypeScriptTest],
     names: &[&str],
     root: &Path,
-    inert_text: &[String],
-    literal_constants: bool,
+    setup: TestFileSetup<'_>,
 ) -> bool {
     // The test bodies come from the analyzed snapshot, so the file text is
     // read from the same one (a committed-history diff reads HEAD).
@@ -5707,6 +5738,25 @@ fn test_file_names_owner_only_outside(
         .filter(|sibling| sibling.file == test.file && !sibling.body_text.is_empty())
         .map(|sibling| sibling.body_text.as_str())
         .collect();
+    let mut test = std::borrow::Cow::Borrowed(test);
+    let mut bodies = bodies;
+    let (inert_text, literal_constants) = match setup {
+        TestFileSetup::None => (&[][..], false),
+        TestFileSetup::LiteralConstants => (&[][..], true),
+        TestFileSetup::Rounding(rows) => {
+            for index in 0..bodies.len() {
+                let body = bodies[index];
+                if let Some((registration, function)) = named_callback_parts(body, &file_text) {
+                    if body == test.body_text {
+                        test.to_mut().body_text.truncate(registration.len());
+                    }
+                    bodies[index] = registration;
+                    bodies.push(function);
+                }
+            }
+            (rows, false)
+        }
+    };
     // Blanking a body that occurs twice would also blank its copy outside
     // the tests, hiding an owner reference there; refuse instead.
     if source.matches(test.body_text.as_str()).count() != 1
@@ -5886,7 +5936,8 @@ fn closed_import_statement(statement: &str) -> Option<bool> {
         .unwrap_or(clause);
     if clause.is_empty()
         || !clause.chars().all(|ch| {
-            ch.is_ascii_alphanumeric() || matches!(ch, '_' | '$' | '{' | '}' | ',' | '*' | ' ')
+            oxc_syntax::identifier::is_identifier_part(ch)
+                || matches!(ch, '{' | '}' | ',' | '*' | ' ')
         })
     {
         return Some(false);
@@ -6236,7 +6287,7 @@ pub(crate) fn every_owner_reference_is_a_call(
     body.match_indices(name).all(|(idx, _)| {
         let before = &body[..idx];
         let after = &body[idx + name.len()..];
-        let is_ident = |ch: char| ch.is_ascii_alphanumeric() || ch == '_' || ch == '$';
+        let is_ident = oxc_syntax::identifier::is_identifier_part;
         if before.chars().next_back().is_some_and(is_ident)
             || after.chars().next().is_some_and(is_ident)
         {
@@ -8012,7 +8063,7 @@ pub(crate) fn owner_call_arguments(
         let preceded_by_identifier = before
             .chars()
             .next_back()
-            .is_some_and(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '$');
+            .is_some_and(oxc_syntax::identifier::is_identifier_part);
         if preceded_by_identifier {
             continue;
         }
