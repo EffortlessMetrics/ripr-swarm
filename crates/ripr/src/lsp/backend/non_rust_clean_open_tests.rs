@@ -106,7 +106,7 @@ fn non_rust_clean_open_adopts_only_bytes_older_than_the_idle_analysis() -> Resul
         std::time::SystemTime::now() + Duration::from_secs(60),
     )?;
     let unchanged = open_clean(backend, &root.0, "tests/test_utils.py")?;
-    if !backend.adopt_committed_snapshot_for_clean_open(&unchanged)
+    if backend.adopt_committed_snapshot_for_clean_open(&unchanged) != CleanOpenAdoption::Adopted
         || backend.opened_file_differs_from_committed_snapshot(&unchanged)
     {
         return Err("an unchanged Python file must adopt the basis and skip the refresh".into());
@@ -126,6 +126,7 @@ fn non_rust_clean_open_adopts_only_bytes_older_than_the_idle_analysis() -> Resul
         return Err("SETUP: the refresh must start".into());
     };
     if backend.adopt_committed_snapshot_for_clean_open(&in_flight)
+        != CleanOpenAdoption::RefusedDuringRefresh
         || !backend.opened_file_differs_from_committed_snapshot(&in_flight)
     {
         return Err("an open during an in-flight refresh must keep its refresh".into());
@@ -141,7 +142,7 @@ fn non_rust_clean_open_adopts_only_bytes_older_than_the_idle_analysis() -> Resul
         std::time::SystemTime::now() - Duration::from_secs(60),
     )?;
     let fresh = open_clean(backend, &root.0, "tests/test_fresh.py")?;
-    if backend.adopt_committed_snapshot_for_clean_open(&fresh)
+    if backend.adopt_committed_snapshot_for_clean_open(&fresh) != CleanOpenAdoption::Refused
         || !backend.opened_file_differs_from_committed_snapshot(&fresh)
     {
         return Err("a file newer than the analysis must stay quarantined and refresh".into());

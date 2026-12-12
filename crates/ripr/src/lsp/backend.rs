@@ -4300,8 +4300,10 @@ impl Backend {
     /// timestamps must predate the committed analysis's start: a file created
     /// or rewritten on disk after that keeps the quarantine. While a
     /// refresh is running or queued the open keeps the quarantine, because
-    /// that refresh may read bytes the committed snapshot did not.
-    fn adopt_committed_snapshot_for_clean_open(&self, uri: &Uri) -> bool {
+    /// that refresh may read bytes the committed snapshot did not, and the
+    /// result says so, so the open keeps its own refresh even when that
+    /// refresh commits before the open decides.
+    fn adopt_committed_snapshot_for_clean_open(&self, uri: &Uri) -> CleanOpenAdoption {
         let committed = self.latest_analysis.lock().ok().and_then(|latest| {
             let snapshot = latest.as_ref()?;
             let relative = super::uri::file_uri_relative_to_root(&snapshot.root, uri)?;
@@ -4321,24 +4323,30 @@ impl Backend {
             Some((basis, snapshot.input_identity_id()))
         });
         let Some((basis, input_identity)) = committed else {
-            return false;
+            return CleanOpenAdoption::Refused;
         };
         if matches!(basis, CommittedOpenBasis::PersistedNonRust { .. })
             && self.refresh.scheduler.has_active_or_pending()
         {
-            return false;
+            return CleanOpenAdoption::RefusedDuringRefresh;
         }
-        self.quarantine
-            .documents
-            .lock()
-            .ok()
-            .is_some_and(|mut documents| match basis {
-                CommittedOpenBasis::RustConsumed(digest) => {
-                    documents.adopt_committed_identity(uri, &digest, input_identity)
-                }
-                CommittedOpenBasis::PersistedNonRust { analysis_started } => documents
-                    .adopt_persisted_non_rust_identity(uri, input_identity, analysis_started),
-            })
+        let adopted =
+            self.quarantine
+                .documents
+                .lock()
+                .ok()
+                .is_some_and(|mut documents| match basis {
+                    CommittedOpenBasis::RustConsumed(digest) => {
+                        documents.adopt_committed_identity(uri, &digest, input_identity)
+                    }
+                    CommittedOpenBasis::PersistedNonRust { analysis_started } => documents
+                        .adopt_persisted_non_rust_identity(uri, input_identity, analysis_started),
+                });
+        if adopted {
+            CleanOpenAdoption::Adopted
+        } else {
+            CleanOpenAdoption::Refused
+        }
     }
 
     /// Whether a clean open still carries an input the committed snapshot
@@ -7410,10 +7418,14 @@ impl LanguageServer for Backend {
         // captured for the same Rust path keeps the refresh too: the file
         // changed on disk while closed, so the session's committed evidence
         // predates the input it would otherwise keep serving.
-        if transition == QuarantineTransition::Entered
+        let adoption = if transition == QuarantineTransition::Entered
             && self.refresh_scheduler_has_analysis_state()
-            && self.adopt_committed_snapshot_for_clean_open(&uri)
         {
+            self.adopt_committed_snapshot_for_clean_open(&uri)
+        } else {
+            CleanOpenAdoption::Refused
+        };
+        if adoption == CleanOpenAdoption::Adopted {
             // The open created the document already quarantined as never
             // analyzed and the adoption lifted that. Report the lift so the
             // committed diagnostics are re-served: a stale withdrawal marker
@@ -7425,12 +7437,15 @@ impl LanguageServer for Backend {
         let open_matches_saved = self.open_document_matches_saved_content(&uri);
         let session_has_analysis = self.refresh_scheduler_has_analysis_state();
         // Decide before the awaits below whether the open still needs a
-        // refresh (#18070): a refresh in flight now refused the non-Rust
-        // adoption above, and if it commits during those awaits without this
-        // document, a later check would see an idle scheduler and skip the
-        // refresh, leaving the document paused. The later check still runs,
-        // so this only adds refreshes.
-        let differed_at_open = self.opened_file_differs_from_committed_snapshot(&uri);
+        // refresh (#18070): a refresh in flight refused the non-Rust
+        // adoption above, and if it commits before this point or during the
+        // awaits below without this document, a later check would see an
+        // idle scheduler and skip the refresh, leaving the document paused.
+        // The adoption's own refusal reason covers the first window and this
+        // check the second. The later check still runs, so this only adds
+        // refreshes.
+        let differed_at_open = adoption == CleanOpenAdoption::RefusedDuringRefresh
+            || self.opened_file_differs_from_committed_snapshot(&uri);
         self.handle_document_quarantine_transition(&uri, transition, decision_version)
             .await;
         if !matches!(transition, QuarantineTransition::Exited { .. }) {
@@ -10800,6 +10815,17 @@ enum CommittedOpenCheck {
         path: PathBuf,
         analysis_started: std::time::SystemTime,
     },
+}
+
+/// Outcome of a clean open's adoption of the committed snapshot (#18070).
+/// `RefusedDuringRefresh` records that a running or queued refresh refused
+/// the adoption, so the open must keep its own refresh even if that refresh
+/// commits before the open decides whether to refresh.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CleanOpenAdoption {
+    Adopted,
+    Refused,
+    RefusedDuringRefresh,
 }
 
 /// The analyzed basis a clean `didOpen` may adopt from the committed snapshot
