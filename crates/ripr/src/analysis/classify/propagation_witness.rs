@@ -10,8 +10,10 @@ use crate::domain::{FlowSinkFact, FlowSinkKind, Probe, ProbeFamily, SymbolId};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-mod collection_argument;
-pub(in crate::analysis) use collection_argument::assertion_observes_collection_argument;
+pub(super) mod collection_argument;
+pub(in crate::analysis) use collection_argument::{
+    assertion_observes_collection_argument, direct_collection_call_reaches_read,
+};
 mod collection_out_parameter;
 pub(in crate::analysis) use collection_out_parameter::{
     assertion_pins_pushed_collection_count, sole_pushed_buffer_at,

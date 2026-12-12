@@ -102,7 +102,10 @@ reached the caller.
   one ordinary check or diff document, with `analysis_complete: false`; it is not
   replaced by a refusal envelope. This changes the earlier unsupported-input
   exit-`0` contract (#7440 for check, #7793 for diff). Empty or whitespace-only input stays complete
-  `no_scope` with exit `0`; it does not establish analyzed behavior.
+  `no_scope` with exit `0`; it does not establish analyzed behavior. A bare
+  UTF-16 byte-order mark with no text after it is refused with exit `2`, unlike
+  a zero-byte file; a mark followed only by whitespace still behaves like
+  whitespace-only input (#17739).
   An `unsupported_input` run with `--write-artifact` neither creates nor
   replaces the requested reusable artifact; its report keeps direct-input
   drill-in commands rather than pointing to that unwritten artifact.
