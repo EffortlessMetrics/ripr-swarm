@@ -1,0 +1,9 @@
+[[extend]]
+id = "RIPR-SPEC-0028"
+code = [
+  "crates/ripr/src/analysis/language/python/truthiness_swap/attribute_writes.rs",
+]
+tests = [
+  "crates/ripr/src/analysis/language/python/truthiness_swap/tests.rs::self_attr_swap_refuses_dynamic_writes_in_the_class",
+  "crates/ripr/src/analysis/language/python/truthiness_swap/tests.rs::self_attr_swap_keeps_reads_and_writes_to_other_fields",
+]
