@@ -342,17 +342,15 @@ typescript_repair_packet field absent (invariant: no partial packet surfaced)
 
 ## Test Mapping
 
+- `crates/ripr/src/output/human/tests.rs::repo_scoped_typescript_closed_packet_names_scope`
+- `crates/ripr/src/output/gap_decision_ledger/tests.rs::check_output_typescript_repair_packet_becomes_agent_packet_gap_record`
+- `crates/ripr/src/output/agent_seam_packets_tests.rs::typescript_gap_repair_packet_stays_fail_closed`
+- `crates/ripr/src/lsp/tests.rs::typescript_preview_finding_hover_shows_actionability_before_evidence`
+
+The following fixtures cover the CLI projections. A live editor exercise
+is still needed to confirm the copy action end to end.
+
 ```text
-crates/ripr/src/output/human/sections.rs::tests::
-  ts_actionable_packet_renders_field_note_section
-  ts_blocked_packet_renders_named_limitation
-crates/ripr/src/output/json/report.rs::tests::
-  ts_actionable_packet_emits_typescript_repair_packet_json_field
-  ts_blocked_packet_omits_typescript_repair_packet_json_field
-crates/ripr/src/lsp/hover.rs::tests::
-  ts_actionable_packet_hover_includes_repair_packet_section
-crates/ripr/src/lsp/actions.rs::tests::
-  ts_actionable_packet_action_includes_copy_repair_packet
 fixtures/ts_repair_packet_complete   — complete contract (additive golden)
 fixtures/ts_static_limit             — named limitation (additive golden)
 fixtures/ts_no_verify_command        — named limitation (additive golden)
@@ -391,22 +389,14 @@ its input is missing.
 
 ## Implementation Mapping
 
-```text
-MOD  crates/ripr/src/output/human/sections.rs
-     (push_typescript_preview_card: add repair-packet field-note subsection
-      for actionable; named-limitation subsection for blocked)
-
-MOD  crates/ripr/src/output/json/report.rs
-     (finding_json_with_config_and_counts: add typescript_repair_packet field
-      when repair_packet_ready: true)
-
-MOD  crates/ripr/src/lsp/hover.rs
-     (push_preview_actionability: add ## Repair packet section when actionable)
-
-MOD  crates/ripr/src/lsp/actions.rs
-     (push_gap_actions / preview_actionability path: add Copy TypeScript repair
-      packet action when repair_packet_ready: true in diagnostic data)
-```
+- `crates/ripr/src/output/human/sections.rs` renders the field note with
+  `push_typescript_repair_packet_field_note`.
+- `crates/ripr/src/output/json/report.rs` builds the packet object with
+  `typescript_repair_packet_json`.
+- `crates/ripr/src/lsp/hover.rs` renders the hover section with
+  `push_ts_repair_packet_section`.
+- `crates/ripr/src/lsp/actions.rs` selects the copy target with
+  `typescript_repair_packet_target`.
 
 ## Metrics
 
