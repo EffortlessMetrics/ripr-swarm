@@ -10017,6 +10017,7 @@ tests = [
   "crates/ripr/src/analysis/classify/reveal/tests.rs::names_only_sibling_variants_requires_a_sibling_path_and_no_changed_path",
   "crates/ripr/src/analysis/classify/flow/tests.rs::question_mark_ok_or_scan_masks_char_literals_but_keeps_lifetimes",
   "crates/ripr/src/analysis/seam_inventory/tests.rs::ok_or_question_mark_discriminator_stores_the_returned_variant_identity",
+  "crates/ripr/src/analysis/seam_inventory/tests.rs::ok_or_question_mark_variant_of_another_error_type_stays_opaque",
   "crates/ripr/src/analysis/test_grip_evidence.rs::tests::ok_or_question_mark_seam_discriminates_only_the_returned_variant",
   "crates/ripr/tests/error_path_sibling_variant.rs::sibling_variant_matches_pin_cannot_expose_the_changed_return_err",
   "crates/ripr/tests/error_path_sibling_variant.rs::sibling_variant_matches_pin_cannot_expose_the_changed_ok_or_else",
