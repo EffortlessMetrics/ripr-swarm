@@ -8762,12 +8762,7 @@ fn boundary_literal_reaches_read_argument(
                 .is_some_and(|argument| {
                     object_argument_pins_literal(argument, field, literal)
                         || (field == "length"
-                            && numeric_literal_value(literal).as_deref() == Some("0")
-                            && argument
-                                .trim()
-                                .strip_prefix('[')
-                                .and_then(|rest| rest.strip_suffix(']'))
-                                .is_some_and(|body| body.trim().is_empty()))
+                            && argument_pins_length(owner, base, argument, literal))
                 });
     }
     if !can_read_positional_argument(operand, owner) {
@@ -8785,6 +8780,46 @@ fn boundary_literal_reaches_read_argument(
             && (argument_stands_alone_as_literal(argument, literal)
                 || object_argument_pins_literal(argument, operand, literal))
     })
+}
+
+/// A plain string carries its JavaScript length in UTF-16 code units. Count
+/// only a whole, unescaped literal at the receiver's own position (#11137).
+fn argument_pins_length(
+    owner: &TypeScriptOwner,
+    base: &str,
+    argument: &str,
+    literal: &str,
+) -> bool {
+    let value = argument.trim();
+    if let Some(body) = value
+        .strip_prefix('[')
+        .and_then(|rest| rest.strip_suffix(']'))
+    {
+        return body.trim().is_empty() && numeric_literal_value(literal).as_deref() == Some("0");
+    }
+    quoted_plain_string(value)
+        && !value.contains(['\r', '\n'])
+        && super::boundary_input::integer_literal(literal)
+            .and_then(|length| usize::try_from(length).ok())
+            == Some(value[1..value.len() - 1].encode_utf16().count())
+        && owner.source_text.as_deref().is_some_and(|source| {
+            // A later initializer can reassign an earlier parameter before
+            // the body runs. A Unicode escape can hide a write from the
+            // body scanner, which compares the spelling of each name.
+            // For `str => ...` the first parentheses belong to the body.
+            // The sole bare parameter cannot have a default initializer.
+            let bare_arrow = owner.params.as_slice() == [base]
+                && source
+                    .split_once("=>")
+                    .is_some_and(|(head, _)| head.trim() == base);
+            !source.contains("\\u")
+                && identifier_offsets(source, "arguments").is_empty()
+                && identifier_offsets(source, "eval").is_empty()
+                && (bare_arrow
+                    || super::guard_entry_guard::parameter_defaults(source, &owner.params)
+                        .is_some_and(|defaults| !defaults.contains(&true)))
+                && ts_parameter_is_stable(source, base)
+        })
 }
 
 /// `true` when the whole argument is exactly the literal value: a plain
