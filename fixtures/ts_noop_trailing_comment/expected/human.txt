@@ -12,4 +12,4 @@ Analysis outcome: no changed line is behavior ripr checks (analysis complete)
 
 No findings: ripr checked no changed behavior.
 
-Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. An empty result here is NOT a clean Rust-grade result.
+Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. An empty result here is not an all-clear.

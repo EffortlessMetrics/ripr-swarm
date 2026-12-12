@@ -19,4 +19,4 @@ Analysis outcome: limitations below (analysis incomplete; partial_with_limitatio
 
 No findings reported: the analysis was incomplete, so this is not a clean result.
 
-Note: 1 JavaScript file analyzed under preview support — preview evidence is advisory and may be incomplete. An empty result here is NOT a clean Rust-grade result.
+Note: 1 JavaScript file analyzed under preview support — preview evidence is advisory and may be incomplete. An empty result here is not an all-clear.

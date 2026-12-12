@@ -12,3 +12,15 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — typescript_runner_include_composed_config (2)
+
+Reason:
+RIPR-SPEC-0082: preview note wording (#17751)
+
+Command:
+`cargo xtask goldens bless typescript_runner_include_composed_config --reason "..."`
+
+Updated:
+- `expected/human.txt`
+- `expected/human-full.txt`

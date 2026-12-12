@@ -89,4 +89,4 @@ Drill in:
   ripr explain --root <cwd>/fixtures/typescript_vitest_ternary_boundary_off_input/input --diff <cwd>/fixtures/typescript_vitest_ternary_boundary_off_input/diff.patch --mode fast probe:src_pricing.ts:typescript_preview:9145100c
   ripr context --root <cwd>/fixtures/typescript_vitest_ternary_boundary_off_input/input --diff <cwd>/fixtures/typescript_vitest_ternary_boundary_off_input/diff.patch --mode fast --at probe:src_pricing.ts:typescript_preview:9145100c
 
-Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.

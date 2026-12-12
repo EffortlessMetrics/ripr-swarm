@@ -36,7 +36,7 @@ Next: drill into the top finding:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/javascript_jest_cjs_unexported_class/input --diff <cwd>/fixtures/javascript_jest_cjs_unexported_class/diff.patch --mode fast probe:shop_src_cart.js:typescript_preview:f1c538a8
   ripr context --root <cwd>/fixtures/javascript_jest_cjs_unexported_class/input --diff <cwd>/fixtures/javascript_jest_cjs_unexported_class/diff.patch --mode fast --at probe:shop_src_cart.js:typescript_preview:f1c538a8
-  no repair start offered: ripr has no complete repair packet for this JavaScript finding (no trusted related Jest/Vitest test or observer is available for a bounded TypeScript repair route); add or strengthen the test by hand as the Next step above says, then rerun `ripr check`
+  no repair start offered: ripr has no complete repair packet for this JavaScript finding (no trusted related Jest/Vitest test or observer is available for a bounded JavaScript repair route); add or strengthen the test by hand as the Next step above says, then rerun `ripr check`
   Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
@@ -60,4 +60,4 @@ Note: ripr found no static test path for any of the 1 changed expression(s) in t
   integration tests that ripr's static model does not yet trace; if none does, add co-located tests
   that observe the changed behavior.
 
-Note: 1 JavaScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 JavaScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.

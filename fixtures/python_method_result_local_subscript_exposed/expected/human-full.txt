@@ -57,4 +57,4 @@ Drill in:
   ripr explain --root <cwd>/fixtures/python_method_result_local_subscript_exposed/input --diff <cwd>/fixtures/python_method_result_local_subscript_exposed/diff.patch --mode fast probe:app_cache.py:python_preview:faf3b5d9
   ripr context --root <cwd>/fixtures/python_method_result_local_subscript_exposed/input --diff <cwd>/fixtures/python_method_result_local_subscript_exposed/diff.patch --mode fast --at probe:app_cache.py:python_preview:faf3b5d9
 
-Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.

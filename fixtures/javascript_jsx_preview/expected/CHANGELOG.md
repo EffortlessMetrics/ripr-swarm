@@ -929,3 +929,14 @@ Command:
 
 Updated:
 - `expected/check.json`
+
+## Pending — javascript_jsx_preview (48)
+
+Reason:
+RIPR-SPEC-0002: #17731 item 5, the withheld repair-start reason names JavaScript for a JavaScript finding (human text only)
+
+Command:
+`cargo xtask goldens bless javascript_jsx_preview --reason "..."`
+
+Updated:
+- `expected/human.txt`

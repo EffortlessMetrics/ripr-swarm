@@ -104,3 +104,14 @@ Command:
 
 Updated:
 - `expected/check.json`
+
+## Pending — javascript_tap_template_eval (10)
+
+Reason:
+RIPR-SPEC-0002: #17731 item 5, the withheld repair-start reason names JavaScript for a JavaScript finding (human text only)
+
+Command:
+`cargo xtask goldens bless javascript_tap_template_eval --reason "..."`
+
+Updated:
+- `expected/human.txt`

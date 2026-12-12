@@ -1615,7 +1615,7 @@ pub(super) fn wrap_human_prose(
 /// Three wordings per the producer-owned completion state:
 ///
 /// - enabled and completed — the preview adapter ran; the empty/partial result
-///   is advisory and may be incomplete, not Rust-grade clean.
+///   is advisory and may be incomplete, not an all-clear.
 /// - enabled but failed — the files were routed but not analyzed to adapter
 ///   completion; the typed `language_runs` status is disclosed.
 /// - not enabled — the files were detected but not analyzed because the
@@ -1636,9 +1636,9 @@ fn render_preview_language_advisories(out: &mut String, output: &CheckOutput, co
         if advisory.analyzed(&output.language_runs) {
             // The empty-result caveat only applies when there is no finding.
             let caveat = if output.findings.is_empty() {
-                "An empty result here is NOT a clean Rust-grade result."
+                "An empty result here is not an all-clear."
             } else {
-                "Treat its findings as advisory, not Rust-grade."
+                "Treat its findings as advisory."
             };
             out.push_str(&format!(
                 "\nNote: {} {} analyzed under preview support — preview evidence is advisory and may be incomplete. {caveat}\n",
@@ -1649,12 +1649,12 @@ fn render_preview_language_advisories(out: &mut String, output: &CheckOutput, co
             // edit cannot enable it (config load rejects it), so name the
             // real prerequisites instead of the TOML block.
             out.push_str(&format!(
-                "\nNote: this diff contains {} {}. The {} adapter is not compiled into this ripr binary, so these files were not analyzed — this is NOT a clean Rust-grade result. {recovery}.\n",
+                "\nNote: this diff contains {} {}. The {} adapter is not compiled into this ripr binary, so these files were not analyzed — this is not an all-clear. {recovery}.\n",
                 advisory.file_count, file_label, language,
             ));
         } else if !advisory.enabled {
             out.push_str(&format!(
-                "\nNote: this diff contains {} {}. The {} adapter is preview and not enabled, so these files were not analyzed — this is NOT a clean Rust-grade result. Enable it in ripr.toml [languages] to analyze them.\n",
+                "\nNote: this diff contains {} {}. The {} adapter is preview and not enabled, so these files were not analyzed — this is not an all-clear. Enable it in ripr.toml [languages] to analyze them.\n",
                 advisory.file_count, file_label, language,
             ));
             if snippet_count == 1 {
@@ -1678,12 +1678,12 @@ fn render_preview_language_advisories(out: &mut String, output: &CheckOutput, co
                 "were"
             };
             out.push_str(&format!(
-                "\nNote: the {language} preview adapter did not complete successfully ({}), so {} {} {verb} not analyzed — this is NOT a clean Rust-grade result.\n",
+                "\nNote: the {language} preview adapter did not complete successfully ({}), so {} {} {verb} not analyzed — this is not an all-clear.\n",
                 run.status.as_str(), advisory.file_count, file_label,
             ));
         } else {
             out.push_str(&format!(
-                "\nNote: the {language} preview adapter was enabled but no {file_label} were routed, so nothing was analyzed — this is NOT a clean Rust-grade result.\n"
+                "\nNote: the {language} preview adapter was enabled but no {file_label} were routed, so nothing was analyzed — this is not an all-clear.\n"
             ));
         }
     }

@@ -846,7 +846,13 @@ pub(crate) fn render_human_triage(
                         && navigation.repair_route_for(&finding.id).is_none()
                         && let Some(refusal) = navigation.repair_route_refusal()
                     {
-                        let advisory = refusal.advisory(&navigation.repair_command(&finding.id));
+                        // #17731: the refusal quotes the shared adapter's
+                        // reason ("TypeScript preview has ..."); a JavaScript
+                        // finding names JavaScript here as in its block above.
+                        let advisory = super::sections::name_finding_language(
+                            finding,
+                            refusal.advisory(&navigation.repair_command(&finding.id)),
+                        );
                         out.push_str(&format!("  {advisory}\n"));
                     }
                 }
