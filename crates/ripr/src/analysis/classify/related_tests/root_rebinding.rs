@@ -98,11 +98,14 @@ pub(super) fn file_root_rebinds_free_function(index: &RustIndex, file: &Path, na
     };
     let root = tree.syntax();
     let name = unraw(name);
-    // A function the root itself declares wins over every glob.
-    if root.children().filter_map(ast::Fn::cast).any(|function| {
-        function
-            .name()
-            .is_some_and(|bound| bound.text().trim_start_matches("r#") == name)
+    // A function or struct the root itself declares wins over every glob:
+    // `Money(1)` beside `use std::ops::*;` is the root's own tuple struct.
+    let declared = |bound: Option<ast::Name>| {
+        bound.is_some_and(|bound| bound.text().trim_start_matches("r#") == name)
+    };
+    if root.children().any(|item| {
+        ast::Fn::cast(item.clone()).is_some_and(|function| declared(function.name()))
+            || ast::Struct::cast(item).is_some_and(|item| declared(item.name()))
     }) {
         return false;
     }

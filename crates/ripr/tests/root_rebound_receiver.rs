@@ -147,3 +147,32 @@ fn an_annotation_the_test_file_aliases_or_renames_types_nothing() -> Result<(), 
     }
     Ok(())
 }
+
+#[test]
+fn a_tuple_struct_the_root_declares_beside_a_foreign_glob_types_the_receiver() -> Result<(), String>
+{
+    // The root's own declaration wins over any glob, so `Meter(1)` is the
+    // changed owner's type although `use std::ops::*;` sits beside it.
+    let library = "use std::ops::*;\n\npub struct Meter(pub u32);\n\nimpl Meter {\n    \
+pub fn over(&self, price: u32) -> bool {\n        price >= 100 && self.0 == 0\n    }\n}\n\n\
+pub fn span() -> Range<u32> {\n    0..1\n}\n\n\
+#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn boundary() {\n        \
+assert!(Meter(0).over(100));\n        assert!(!Meter(0).over(99));\n    }\n}\n";
+    let diff = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -5,3 +5,3 @@ impl Meter {\n     pub fn over(&self, price: u32) -> bool {\n-        price > 100 && self.0 == 0\n+        price >= 100 && self.0 == 0\n     }\n";
+    if library.lines().nth(6) != Some("        price >= 100 && self.0 == 0") {
+        return Err("the library does not spell the changed line where the diff says".to_string());
+    }
+    // Without the root's own declaration winning, the receiver relation is
+    // withheld and the finding reads `reachable_unrevealed`. The compound
+    // predicate keeps the class at `weakly_exposed`.
+    assert_eq!(
+        class_of(
+            library,
+            diff,
+            "// no integration test\n",
+            ProbeFamily::Predicate
+        )?,
+        ExposureClass::WeaklyExposed
+    );
+    Ok(())
+}
