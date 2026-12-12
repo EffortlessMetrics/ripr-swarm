@@ -19,6 +19,7 @@ use super::discriminators::{
     python_missing_discriminators, python_multiline_return_dict_entry_discriminator,
 };
 use super::dunder_truthiness;
+use super::effect_alignment;
 use super::exception_variant::exception_variant_credits;
 use super::guard_activation;
 use super::imported_call_operator::imported_call_credits;
@@ -44,7 +45,7 @@ use super::related_tests::{
 use super::row_miss::{RowMissChange, annotate_row_misses};
 use super::self_container_reader;
 use super::sink_alignment::{
-    AlignmentPrep, AlignmentSite, CreditedAssertion, SinkAlignment,
+    AlignmentPrep, AlignmentSite, ChangedLineFacts, CreditedAssertion, SinkAlignment,
     classify_sink_alignment_prepared, enclosing_literal_pair, sink_alignment_and_rows,
 };
 use super::static_limits::{
@@ -968,6 +969,13 @@ fn classify_change_for_owner_inner<'a>(
     });
     let literal_pair = owner_source
         .and_then(|source| enclosing_literal_pair(source, line, line_text, old_line_text));
+    let result_unread_effect = owner_source.is_some_and(|source| {
+        effect_alignment::result_cannot_read_effect(owner, source, line, line_text, old_line_text)
+    });
+    let line_facts = ChangedLineFacts {
+        guard_entered,
+        result_unread_effect,
+    };
     let result_selectors = super::method_result_local::changed_result_selectors(
         owner_source,
         owner,
@@ -991,7 +999,7 @@ fn classify_change_for_owner_inner<'a>(
         old_line_text,
         &related,
         alignment_prep,
-        guard_entered,
+        line_facts,
         AlignmentSite {
             literal_pair: literal_pair.as_ref(),
             result_selectors: result_selectors.as_deref(),
@@ -2483,7 +2491,7 @@ fn classify_change_for_owner_inner<'a>(
             old_line_text,
             &strength_only_related,
             alignment_prep,
-            guard_entered,
+            line_facts,
             AlignmentSite {
                 literal_pair: literal_pair.as_ref(),
                 result_selectors: result_selectors.as_deref(),
@@ -3107,7 +3115,7 @@ fn classify_change_for_owner_inner<'a>(
             owner,
             line_text,
             old_line_text,
-            guard_entered,
+            line_facts,
             literal_pair: literal_pair.as_ref(),
             result_selectors: result_selectors.as_deref(),
             focus: &focus,
