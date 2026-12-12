@@ -11503,6 +11503,10 @@ fn classify_resolved_owner_once(
                     &strongest_kind,
                     &probe_shape.family,
                     mock_payload_oracle.as_deref(),
+                    related_candidates
+                        .iter()
+                        .flat_map(|candidate| &candidate.test.assertions)
+                        .all(super::oracle::assertion_is_jest_matcher_form),
                 )
             }],
         )

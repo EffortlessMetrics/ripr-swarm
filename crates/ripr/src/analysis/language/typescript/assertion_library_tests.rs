@@ -1540,3 +1540,58 @@ test('range counts up', () => {
     );
     assert!(!chai[0].has_dynamic_matcher_arg);
 }
+
+/// #17786: only a Jest-style matcher call lets advice name `toBe`. A
+/// `node:assert`, chai or AVA assertion has no such method, so the
+/// missing-check line names the test's own assertion library instead.
+#[test]
+fn advice_names_jest_matchers_only_for_jest_style_assertions() {
+    for (label, source, jest_form) in [
+        (
+            "jest matcher",
+            "import { expect, it } from 'vitest'\nit('s', () => { expect(score(1)).toBeGreaterThan(0) })\n",
+            true,
+        ),
+        (
+            "jest negated matcher",
+            "import { expect, it } from 'vitest'\nit('s', () => { expect(score(1)).not.toBe(0) })\n",
+            true,
+        ),
+        (
+            "node:assert",
+            "import assert from 'node:assert/strict'\nit('s', () => { assert.notEqual(score(1), 0) })\n",
+            false,
+        ),
+        (
+            "chai expect chain",
+            "import { expect } from 'chai'\nit('s', () => { expect(score(1)).to.be.ok })\n",
+            false,
+        ),
+        (
+            "ava",
+            "import test from 'ava'\ntest('s', (t) => { t.truthy(score(1)) })\n",
+            false,
+        ),
+    ] {
+        let assertions = only_assertions("test/score.test.js", source);
+        assert_eq!(assertions.len(), 1, "{label}: {assertions:?}");
+        assert_eq!(
+            assertion_is_jest_matcher_form(&assertions[0]),
+            jest_form,
+            "{label}: {assertions:?}"
+        );
+        let missing = weak_oracle_missing_summary(
+            "score",
+            &OracleKind::RelationalCheck,
+            &ProbeFamily::ReturnValue,
+            None,
+            jest_form,
+        );
+        assert_eq!(missing.contains("`toBe`"), jest_form, "{label}: {missing}");
+        assert_eq!(
+            missing.contains("from the test's own assertion library"),
+            !jest_form,
+            "{label}: {missing}"
+        );
+    }
+}

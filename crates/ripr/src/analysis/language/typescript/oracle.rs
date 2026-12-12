@@ -84,11 +84,22 @@ pub(crate) fn oracle_for_ava_assertion(method: &str) -> (OracleKind, OracleStren
     }
 }
 
+/// Whether an assertion is written as a Jest-style matcher call
+/// (`expect(x).toBe(y)`), so advice may name `toBe` / `toEqual`. `node:assert`,
+/// chai and AVA assertions render their own call and are not (#17786).
+pub(crate) fn assertion_is_jest_matcher_form(assertion: &TypeScriptAssertion) -> bool {
+    match &assertion.rendered_call {
+        Some(rendered) => rendered.starts_with("expect(...).rejects."),
+        None => !is_execution_context_assertion_matcher(&assertion.matcher),
+    }
+}
+
 pub(crate) fn weak_oracle_missing_summary(
     owner_name: &str,
     oracle_kind: &OracleKind,
     probe_family: &ProbeFamily,
     mock_payload_oracle: Option<&str>,
+    jest_matcher_form: bool,
 ) -> String {
     match oracle_kind {
         OracleKind::Snapshot => format!(
@@ -109,6 +120,11 @@ pub(crate) fn weak_oracle_missing_summary(
         }
         OracleKind::BroadError => format!(
             "Related test reaches `{owner_name}` with broad error evidence; keep it weak until TypeScript preview can establish the thrown or rejected payload and emit a bounded error-path repair packet."
+        ),
+        // #17786: a `node:assert`, chai or AVA test has no `toBe`.
+        _ if !jest_matcher_form => format!(
+            "Related test reaches `{owner_name}` but the strongest extracted oracle is `{}`; upgrade by adding an exact-value equality assertion from the test's own assertion library, or an error assertion with an exact payload (string, object, or class reference).",
+            oracle_kind.as_str()
         ),
         _ => format!(
             "Related test reaches `{owner_name}` but the strongest extracted oracle is `{}`; upgrade by adding an exact-value (`toBe` / `toEqual` / `toStrictEqual`) assertion or a `toThrow` form with an exact payload (string, object, or class reference).",
