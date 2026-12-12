@@ -687,6 +687,7 @@ pub(crate) fn known_commands() -> Vec<&'static str> {
         "python-repair-trust report [--manifest <path>] [--attempts <dir-or-file>] [--receipts <dir-or-file>]",
         "python-repair-trust check-driver [--manifest <path>] --bindings <dir-or-file>",
         "python-repair-trust check-verification [--manifest <path>] --receipts <dir-or-file>",
+        "verdict-corpus inventory [--out <dir>]",
         "verdict-corpus validate [--language <language>]",
         "verdict-corpus check [--language <language>] [--cases <id,...>] [--out <dir>]",
         "verdict-corpus check-all",
@@ -1514,6 +1515,14 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             false,
             false,
             "Validates retained #3570 verification candidate receipts against the accepted selection manifest offline (RIPR-SPEC-0176): manifest and selection-digest staleness, native-identity and target agreement, the closed execution and movement vocabularies bound to their retained process dispositions, output commitments on real runs, typed reasons for stale/uncertain/limited movements, unrelated-finding visibility, rollback evidence, and the standing non-claims. No rule derives movement from execution or execution from movement, and the schema admits no lifecycle field, so a passing execution alone can never mark an attempt accepted or closed. It executes no external command and makes no support-tier or repair-correctness claim.",
+        ),
+        command_entry(
+            "verdict-corpus inventory [--out <dir>]",
+            "report_only",
+            "target/ripr/reports/semantic-evidence-inventory/inventory.{json,md} or --out <dir>",
+            false,
+            false,
+            "Indexes repository fixtures, retained judgments, observations, runtime witnesses and their source identities offline. Historical evidence stays attributed to its original owner.",
         ),
         command_entry(
             "verdict-corpus validate [--language <language>]",

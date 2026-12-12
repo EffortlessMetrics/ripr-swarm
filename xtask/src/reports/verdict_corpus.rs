@@ -3293,7 +3293,7 @@ fn refuse_expected_out(out: &Path, expected_dir: &Path, language: &str) -> Resul
 /// --out fixtures/rust-verdict-corpus/expected` would otherwise pass the
 /// selected guard and let `write_report` pollute the sibling's blessed
 /// state, failing the next run on files only `bless` should write.
-fn refuse_any_expected_out(out: &Path, dir: &Path) -> Result<(), String> {
+pub(super) fn refuse_any_expected_out(out: &Path, dir: &Path) -> Result<(), String> {
     // The selected corpus is always guarded, even when sibling discovery
     // fails or this corpus lives outside a fixtures tree.
     refuse_expected_out(out, &dir.join("expected"), &corpus_language(dir)?)?;
@@ -4083,6 +4083,11 @@ pub(crate) fn parse_corpus_args(args: &[String]) -> Result<CorpusArgs, String> {
 }
 
 pub(crate) fn verdict_corpus(args: &[String]) -> Result<(), String> {
+    if let Some((sub, rest)) = args.split_first()
+        && sub == "inventory"
+    {
+        return super::semantic_inventory::run(rest);
+    }
     if args.first().map(String::as_str) == Some("relabel") {
         return super::verdict_corpus_relabel::relabel(&args[1..]);
     }
