@@ -8,6 +8,64 @@ use rustpython_parser::text_size::TextRange;
 use rustpython_parser::{Mode, Tok, lexer::lex};
 use std::path::Path;
 
+/// One module's native token stream, lexed once and replayed for every
+/// changed line of that module (#16443). Without it each changed line lexed
+/// the whole prefix again, so a diff of many changed lines inside one large
+/// function cost O(changed lines x file).
+struct LexedSource {
+    source: String,
+    /// Byte offset of the start of every physical line.
+    line_starts: Vec<usize>,
+    /// Every token the lexer produced before its first error, with its
+    /// range and the 1-indexed line of its start.
+    tokens: Vec<(Tok, TextRange, usize)>,
+    /// Whether the lexer stopped on an error after `tokens`.
+    errored: bool,
+}
+
+impl LexedSource {
+    fn new(source: &str) -> Self {
+        #[cfg(test)]
+        PREFIX_LEXES.with(|count| count.set(count.get() + 1));
+        let text = SourceText::new(source);
+        let line_starts = std::iter::once(0)
+            .chain(source.match_indices('\n').map(|(offset, _)| offset + 1))
+            .collect();
+        let mut tokens = Vec::new();
+        let mut errored = false;
+        for result in lex(source, Mode::Module) {
+            let Ok((token, range)) = result else {
+                errored = true;
+                break;
+            };
+            let line = text.line_for_offset(usize::from(range.start()));
+            tokens.push((token, range, line));
+        }
+        Self {
+            source: source.to_owned(),
+            line_starts,
+            tokens,
+            errored,
+        }
+    }
+}
+
+// The changed lines of one owner arrive together, so one cached module is
+// enough. Only source-derived tokens are kept, never an owner's answer.
+thread_local! {
+    static LAST_LEXED: std::cell::RefCell<Option<std::rc::Rc<LexedSource>>> =
+        const { std::cell::RefCell::new(None) };
+    #[cfg(test)]
+    static PREFIX_LEXES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn lexed_source(source: &str) -> std::rc::Rc<LexedSource> {
+    LAST_LEXED.with_borrow_mut(|last| match last {
+        Some(lexed) if lexed.source == source => std::rc::Rc::clone(lexed),
+        _ => std::rc::Rc::clone(last.insert(std::rc::Rc::new(LexedSource::new(source)))),
+    })
+}
+
 /// Last significant byte on each physical prefix line. Interior string lines
 /// and comment-only lines have no entry. Unknown execution/binding syntax
 /// refuses only the new guarded-write credit, leaving direct writes unchanged.
@@ -16,21 +74,26 @@ pub(super) fn safe_prefix_line_ends(
     source: &str,
     changed_index: usize,
 ) -> Option<Vec<Option<usize>>> {
-    let starts: Vec<usize> = std::iter::once(0)
-        .chain(source.match_indices('\n').map(|(offset, _)| offset + 1))
-        .collect();
+    let lexed = lexed_source(source);
+    let starts = &lexed.line_starts;
     // Below the whole `def` header: an annotated parameter on a continuation
     // line (`kind: str,`) is not a body statement that writes it (#15292).
     let body_start = *starts.get(super::guard_activation::owner_body_start(source, owner))?;
     let changed_start = *starts.get(changed_index)?;
-    let text = SourceText::new(source);
     let mut ends = vec![None; changed_index];
-    let mut tokens = Vec::new();
-    for result in lex(source, Mode::Module) {
-        let (token, range) = result.ok()?;
+    let mut tokens: Vec<&Tok> = Vec::new();
+    // The cached stream replays exactly what the lexer yielded: its tokens,
+    // then its error, if any, at the same position.
+    let replay = lexed
+        .tokens
+        .iter()
+        .map(Ok)
+        .chain(lexed.errored.then_some(Err(())));
+    for result in replay {
+        let (token, range, token_line) = result.ok()?;
         let start = usize::from(range.start());
         if start >= changed_start {
-            if text.line_for_offset(start) > changed_index + 1 {
+            if *token_line > changed_index + 1 {
                 break;
             }
             // The effect parser admits the first assignment on a line. A
@@ -50,7 +113,7 @@ pub(super) fn safe_prefix_line_ends(
             tokens.push(token);
             continue;
         }
-        match &token {
+        match token {
             Tok::Return
             | Tok::Raise
             | Tok::Assert
@@ -76,12 +139,12 @@ pub(super) fn safe_prefix_line_ends(
             }
             _ => {}
         }
-        let line = text.line_for_offset(start).checked_sub(1)?;
+        let line = token_line.checked_sub(1)?;
         let line_end = starts.get(line + 1).copied().unwrap_or(source.len());
         *ends.get_mut(line)? = Some(usize::from(range.end()).min(line_end));
         tokens.push(token);
     }
-    for (index, token) in tokens.iter().enumerate() {
+    for (index, &token) in tokens.iter().enumerate() {
         let Tok::Name { name } = token else { continue };
         if !matches!(name.as_str(), "self" | "cls")
             && !owner
@@ -363,11 +426,11 @@ fn can_name_field(key: &ast::Expr, field: &str) -> bool {
     }
 }
 
-fn target_is_written(tail: &[Tok]) -> bool {
+fn target_is_written(tail: &[&Tok]) -> bool {
     let next = tail
         .iter()
         .find(|token| !matches!(token, Tok::Rpar | Tok::Rsqb));
-    next.is_some_and(binding_operator)
+    next.is_some_and(|token| binding_operator(token))
         || matches!(next, Some(Tok::Comma))
             && tail
                 .iter()
@@ -420,3 +483,6 @@ fn literal_tokens_supported(
     }
     true
 }
+
+#[cfg(test)]
+mod prefix_lex_tests;

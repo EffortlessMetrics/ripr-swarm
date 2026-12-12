@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Python: a test skipped through a named mark no longer credits a change as `exposed`. A module-level name bound to a skip, skipif or xfail mark (`requires_backend = pytest.mark.skipif(...)`, `slow = unittest.skip(...)`) and applied as a decorator on a test or test class, or listed in `pytestmark`, is now read like the inline mark, and so is a `pytestmark` set in a class body (#17963).
