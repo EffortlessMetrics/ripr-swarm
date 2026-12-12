@@ -22,6 +22,7 @@ Linked issues:
 
 - #6654 (TypeScript corpus cases scored false after RIPR-SPEC-0243)
 - #17553 (AVA `t.like` read as a relational check)
+- #18986 (Vitest string and string-array comparisons)
 
 Linked PRs:
 
@@ -146,16 +147,21 @@ key, but which rule 1 did not credit, names
 compare the changed field, so the finding keeps its weak reading and offers no
 repair start instead of asking for an assertion the test may already make.
 
-**Scalar expected value** (rule 4, #11256). `toMatchObject` with a string,
-number, boolean or `null` literal (or a signed number) is not an object
-subset. Vitest compares a non-object expected value for plain equality
-(`equals(actual, expected, [..., subsetEquality])`); Jest throws a matcher
-error unless the received value is an object. Which reading applies depends on
-the runner, so the assertion reads `unknown` / unknown, neither "too weak" nor
-`exact_value`, and names `typescript_match_object_scalar_unresolved` (not
-"unrecognised matcher"). The finding offers no repair start. Objects and arrays
-(rule 1 and the literal-container reading), `.not.toMatchObject` and
-`.rejects.toMatchObject` are unchanged.
+**Scalar expected value** (rule 4, #11256, #18986). Vitest compares a
+string by value. For an array of strings it compares the length and each
+position. A direct `expect(value).toMatchObject(expected)` with an
+unshadowed `import { expect } from "vitest"` reads `exact_value` / strong
+when `expected` is a string literal or a flat, dense array of string
+literals, including `[]`. This includes literal `test.each` rows after
+substitution. The ordinary derived-property guard still applies. A file
+that may register matchers or mentions `addEqualityTesters` receives no
+new credit.
+
+Jest rejects a primitive received value. Outside this Vitest case a
+string, number, boolean or `null` literal (or a signed number) keeps
+`unknown` / unknown and names `typescript_match_object_scalar_unresolved`.
+The finding offers no repair start. Objects, other arrays, negation and
+async modifiers retain their current readings.
 
 **Getter key** (#13592, cause B4). A class getter that no test reads as
 `recv.getter` is still run by `expect(recv).toMatchObject({ getter: <literal> })`
@@ -274,7 +280,7 @@ documented decisions and proceed"). Recorded on #6654.
    `adult: age >= 18, senior: 18 <= age,` line where only `senior` changed:
    rule 1 reads no pin.
 
-7. `expect(buildProfile("bo", 18)).toMatchObject("bo")` (a scalar literal),
+7. With a global `expect`, `expect(buildProfile("bo", 18)).toMatchObject("bo")`,
    or `5`, `true`, `null`: the row reads `unknown` / unknown, the finding
    lists `typescript_match_object_scalar_unresolved`, is not `exposed` and
    offers no repair start; `toMatchObject({ name: "bo" })` keeps its weak
@@ -289,7 +295,15 @@ documented decisions and proceed"). Recorded on #6654.
    same matcher text in a comment, a string or template literal, or the
    test-name string beside a real matcher that does not name the getter.
 
+9. With `import { expect } from "vitest"`, `expect(shout("b")).toMatchObject("B!")`
+   reads `exact_value` / strong. A changed return reads `exposed` for that
+   assertion or a `test.each` row comparing the returned string or string array.
+   An array of object subsets retains its relational reading.
+
 ## Test Mapping
+
+- `crates/ripr/tests/typescript_vitest_match_object.rs` pins example 9 and
+  checks the import, argument and comparison boundaries.
 
 - `crates/ripr/src/analysis/language/typescript/tests/match_object_tests.rs`
   pins examples 1 to 6 and the owner-side conditions;

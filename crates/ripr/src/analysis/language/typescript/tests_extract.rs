@@ -260,6 +260,7 @@ fn extract_tests_expanding_suite_factories(
             assertion_bindings: TypeScriptAssertionBindings::from_program(
                 &ret.program.body,
                 &imports,
+                source,
             )
             .with_strict_matchers(strict_equality_matchers(&ret.program.body, source))
             .with_registers_matchers(file_may_register_matchers(source)),
