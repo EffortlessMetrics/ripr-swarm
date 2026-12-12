@@ -160,7 +160,8 @@ pub(crate) fn ts_boundary_fact_for_change(
         return None;
     }
     let root = workspace_root?;
-    let source = std::fs::read_to_string(root.join(&owner.file)).ok()?;
+    let source =
+        super::bounded_read::normalize_crlf(std::fs::read_to_string(root.join(&owner.file)).ok()?);
     ts_boundary_fact_in_source(&source, line, line_text, owner)
 }
 
@@ -1131,7 +1132,10 @@ fn is_call_argument(source: &str, tokens: &[Tok], at: usize) -> bool {
         return false;
     };
     let callee_ok = match callee.kind {
-        Kind::RParen | Kind::RBrack => true,
+        // `pick<number>(NAME)` (#18650): the type-argument list closes on
+        // `>` (or `>>` / `>>>` when lists nest). Nothing declares through
+        // `> (`, and in `a > (NAME)` the name is a read either way.
+        Kind::RParen | Kind::RBrack | Kind::RAngle | Kind::ShiftRight | Kind::ShiftRight3 => true,
         Kind::Ident => {
             // `function name(...)`, `get name(...)`, `async name(...)`, and a
             // generator `*name(...)` declare, they do not call.
