@@ -1,0 +1,1 @@
+crates/ripr/src/output/markdown/windows_python/tests.rs|Command::new|1|output/shell-proof|#17657: test-only Bash and Windows PowerShell fixture replays the generated pytest route under OwnedProcess with a 30-second deadline to check the selected directory, literal selector and native exit status.

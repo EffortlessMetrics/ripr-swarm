@@ -3249,6 +3249,18 @@ The evidence-first fields are additive in schema `0.2`:
   a route that would have moved into a nested project is then at most
   `medium`, because run from the root pytest may not import that project's
   package (#14230).
+  For a uniquely selected pytest function in a confined nested project,
+  Windows also supplies `repair_placement.project_verify` and
+  `python_repair_card.verify.project` (#17657). Each carries a project
+  `cwd` relative to the workspace, the executable `program`, literal `args`,
+  and `shells.powershell` and `shells.bash` (Git Bash). These forms start
+  from the selected workspace. The human and editor actions bind them to the
+  current checkout. The PowerShell form resolves the first Python application
+  on PATH and requires a native executable to preserve literal arguments.
+  A selected batch shim produces an explicit error before pytest runs.
+  The ledger's optional `project_verify` carries
+  its cwd, executable and arguments. The legacy `verify_command` retains its original
+  directory and confidence. Other runners and opaque commands keep that route.
   In raw `ripr check` output, `receipt.command` may still be `null` because the
   renderer does not know where the caller will save before/after check
   snapshots. Raw check cards include `receipt.guidance`, and pilot projections

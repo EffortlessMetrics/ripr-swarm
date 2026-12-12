@@ -4409,6 +4409,12 @@ id = "RIPR-SPEC-0028"
 name = "Python preview static facts"
 spec = "docs/specs/RIPR-SPEC-0028-python-preview-static-facts.md"
 tests = [
+  "crates/ripr/src/output/human/tests.rs::nested_windows_pytest_adds_a_project_route_and_retains_the_generic_command",
+  "crates/ripr/src/lsp/diagnostics/seam_diagnostic_tests.rs::windows_project_pytest_diagnostic_confines_the_copy_and_keeps_the_root_command",
+  "crates/ripr/src/lsp/diagnostics/seam_diagnostic_tests.rs::stored_project_pytest_argv_must_match_the_recorded_root_command",
+  "crates/ripr/src/output/markdown/windows_python/tests.rs::windows_pytest_forms_quote_raw_values_and_omit_unrepresentable_routes",
+  "crates/ripr/src/output/markdown/windows_python/tests.rs::git_bash_pytest_form_preserves_project_selector_and_exit_status",
+  "crates/ripr/src/output/markdown/windows_python/tests.rs::windows_powershell_pytest_form_preserves_project_selector_and_exit_status",
   "crates/ripr/src/analysis/language/python/dunder_class_method_relation_tests.rs::given_an_instance_built_by_a_class_method_when_getitem_changes_then_the_finding_abstains",
   "crates/ripr/src/analysis/language/python/dunder_class_method_relation_tests.rs::given_a_raises_block_over_a_class_method_built_local_then_the_finding_abstains",
   "crates/ripr/src/analysis/language/python/dunder_class_method_relation_tests.rs::given_an_alias_or_module_spelling_of_the_class_then_the_class_method_call_relates",

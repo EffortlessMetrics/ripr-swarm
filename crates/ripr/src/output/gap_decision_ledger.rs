@@ -253,6 +253,22 @@ pub(crate) struct GapRecord {
     /// from (#15302); absent when it runs from the selected root.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) verify_cwd: Option<String>,
+    /// An independent Windows pytest route. Its fixed argv is checked
+    /// against the root-relative compatibility command before projection.
+    #[serde(
+        default,
+        deserialize_with = "optional_project_pytest_route",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(crate) project_verify: Option<crate::output::python_repair_card::ProjectPytestRoute>,
+}
+
+// An unusable advisory alternative must not invalidate the existing ledger route.
+fn optional_project_pytest_route<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<crate::output::python_repair_card::ProjectPytestRoute>, D::Error> {
+    let value = Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).ok())
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -1607,6 +1623,7 @@ fn gap_record_from_repo_exposure_seam(seam: &Value) -> Option<GapRecord> {
         authority_boundary: "gate_decision_artifact_only".to_string(),
         typescript_package_root: None,
         verify_cwd: None,
+        project_verify: None,
     })
 }
 
@@ -1797,7 +1814,7 @@ fn gap_record_from_python_repair_finding(finding: &Value, index: usize) -> Optio
         evidence_ids.push(canonical_gap_id.clone());
     }
 
-    Some(GapRecord {
+    let mut record = GapRecord {
         source_currentness: None,
         gap_id: format!("gap:pr:{canonical_gap_id}"),
         canonical_gap_id,
@@ -1838,7 +1855,13 @@ fn gap_record_from_python_repair_finding(finding: &Value, index: usize) -> Optio
             .to_string(),
         typescript_package_root: None,
         verify_cwd,
-    })
+        project_verify: card
+            .pointer("/verify/project")
+            .and_then(|value| serde_json::from_value(value.clone()).ok()),
+    };
+    record.project_verify =
+        crate::output::python_repair_card::ProjectPytestRoute::from_record(&record);
+    Some(record)
 }
 
 /// Whether the finding carries the analyzer's unread-owner-result-field fact
@@ -2213,6 +2236,7 @@ fn gap_record_from_typescript_repair_finding(finding: &Value, index: usize) -> O
             finding,
         ),
         verify_cwd: None,
+        project_verify: None,
     })
 }
 
@@ -2360,6 +2384,7 @@ fn gap_record_from_typescript_not_delegatable_finding(
         authority_boundary: "preview_advisory_only".to_string(),
         typescript_package_root: None,
         verify_cwd: None,
+        project_verify: None,
     })
 }
 
@@ -2464,6 +2489,7 @@ fn gap_record_from_typescript_no_action_finding(
         authority_boundary: "preview_advisory_only".to_string(),
         typescript_package_root: None,
         verify_cwd: None,
+        project_verify: None,
     })
 }
 
@@ -2627,6 +2653,7 @@ fn gap_record_from_perl_preview_finding(finding: &Value, index: usize) -> Option
             .to_string(),
         typescript_package_root: None,
         verify_cwd: None,
+        project_verify: None,
     })
     .filter(|record| {
         record.repair_route.is_some()
@@ -2718,6 +2745,7 @@ fn gap_record_from_python_static_limit_finding(finding: &Value, index: usize) ->
         authority_boundary: "preview_advisory_only".to_string(),
         typescript_package_root: None,
         verify_cwd: None,
+        project_verify: None,
     })
 }
 
@@ -2806,6 +2834,7 @@ fn gap_record_from_python_no_action_finding(finding: &Value, index: usize) -> Op
         authority_boundary: "preview_advisory_only".to_string(),
         typescript_package_root: None,
         verify_cwd: None,
+        project_verify: None,
     })
 }
 
@@ -2945,6 +2974,7 @@ fn gap_record_from_python_no_repair_card_finding(
         authority_boundary: "preview_advisory_only".to_string(),
         typescript_package_root: None,
         verify_cwd: None,
+        project_verify: None,
     })
 }
 
@@ -3340,6 +3370,7 @@ fn gap_record_from_finding_alignment_item(item: &Value, index: usize) -> Option<
         authority_boundary: "gate_decision_artifact_only".to_string(),
         typescript_package_root: None,
         verify_cwd: None,
+        project_verify: None,
     })
 }
 

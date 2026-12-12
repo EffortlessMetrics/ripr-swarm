@@ -185,6 +185,10 @@ pub(crate) use ripr_contract::domain::pytest_verify_interpreter;
 #[cfg(feature = "lang-python")]
 pub(crate) use ripr_contract::domain::python_pytest_verify_display;
 pub(crate) use ripr_contract::domain::python_pytest_verify_display_for;
+
+/// Alternate cwd for the Windows Python project route. The legacy command
+/// continues to use the workspace root.
+pub(crate) const WINDOWS_PYTEST_PROJECT_CWD: &str = "suggested_pytest_project_cwd: ";
 pub(crate) use ripr_contract::domain::python_unittest_verify_display;
 #[cfg(feature = "lang-python")]
 pub(crate) use ripr_contract::domain::row_exact_discriminator_fact;

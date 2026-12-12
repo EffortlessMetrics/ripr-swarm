@@ -167,6 +167,22 @@ fn apply_at_on(root: &Path, findings: &mut [Finding], windows: bool) {
         // the root, below `high`, and gets the root route's other caps.
         let kept_at_root = windows && nested.is_some();
         let nested = if kept_at_root {
+            if let Some((dir, _, _)) = &nested
+                && finding.evidence.iter().any(|line| {
+                    line.strip_prefix(SUGGESTED)
+                        .is_some_and(|cmd| cmd.starts_with(PATH_PYTEST))
+                })
+                && crate::analysis::confined_path::confined_nested_directory(root, dir).is_some()
+                && !finding
+                    .evidence
+                    .iter()
+                    .any(|line| line.starts_with(crate::domain::WINDOWS_PYTEST_PROJECT_CWD))
+            {
+                finding.evidence.push(format!(
+                    "{}{dir}",
+                    crate::domain::WINDOWS_PYTEST_PROJECT_CWD
+                ));
+            }
             None
         } else {
             nested.map(|(dir, moved, foreign)| {
