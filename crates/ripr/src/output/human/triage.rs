@@ -1825,6 +1825,10 @@ pub(crate) fn last_commit_retry_applies(output: &CheckOutput) -> bool {
         return false;
     }
     crate::analysis::base_is_checked_out_head_with_parent(&output.root, base, None)
+        // #17747: an ignored Rust file the note leaves out still is local
+        // source; an unreadable status counts as one.
+        && !crate::analysis::committed_source::ignored_source_left_out_of_note(&output.root, None)
+            .unwrap_or(true)
 }
 
 /// #17001: whether the last-commit retry must pin committed history. A run
