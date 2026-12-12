@@ -4,9 +4,9 @@ use super::*;
 
 #[path = "tests_extract_hook_identity.rs"]
 mod hook_identity;
-#[path = "tests_extract_wrapped_callee.rs"]
-mod wrapped_callee;
 use hook_identity::HookCalls;
+
+mod wrapped_callee;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum TestDeclarationRoot {

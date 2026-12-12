@@ -6,5 +6,5 @@ tests = [
   "crates/ripr/tests/typescript_wrapped_callee.rs::direct_callee_wrappers_still_require_an_independent_observation",
 ]
 code = [
-  "crates/ripr/src/analysis/language/typescript/tests_extract_wrapped_callee.rs::direct_call_source",
+  "crates/ripr/src/analysis/language/typescript/tests_extract/wrapped_callee.rs::direct_call_source",
 ]
