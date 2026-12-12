@@ -65,6 +65,8 @@ use crate::{
 };
 use std::collections::BTreeMap;
 
+mod guarded_rebinding;
+
 /// One strong related call to the owner with the literal value each bound
 /// parameter takes (an explicit argument or a literal default).
 pub(super) struct PythonOwnerCallValues {
@@ -401,6 +403,7 @@ pub(super) fn python_boundary_evidence(
                 && name_rebound_in_owner(source, owner, operand)
                 && walk.is_none()
                 && !numeric_coercion_rebinding(source, owner, operand, &rows, small_bound)
+                && !guarded_rebinding::never_runs(source, owner, operand, &rows)
             {
                 // The owner rebinds the operand (a loop counter such as
                 // `start -= 1`), so the call argument does not stay the
