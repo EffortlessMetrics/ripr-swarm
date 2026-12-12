@@ -228,8 +228,10 @@ pub(crate) struct HelperHop {
     /// rows (`arguments` is empty) and never forwards the callee's result.
     pub(crate) multi_site: bool,
     /// Bound by the own-module qualified-call route (#8999). Its receiver
-    /// entry needs the stricter identity rules, and the hop establishes only
-    /// reach, never result forwarding. Preserve this provenance through chains.
+    /// entry needs the stricter identity rules, and the hop establishes
+    /// reach; it forwards a result only through the tail rule's exact
+    /// qualified-call shape (`qualified_hop::own_module_qualifier`, #5330)
+    /// and never carries an effect or data-carrier proof. Preserve this provenance through chains.
     pub(crate) module_qualified: bool,
     /// Bound by the cross-crate route (#11401): the path the call is spelled
     /// through, led by the one crate name read from the caller package's
@@ -3789,15 +3791,11 @@ fn hops_forward_owner_result_with(
         && hops.iter().enumerate().all(|(step, hop)| {
             // #6614: a macro-argument hop is not expanded; whether the
             // macro hands the callee's result on is unknown.
-            // #8999: a module-qualified hop has no result-forwarding proof.
+            // #8999: a module-qualified hop forwards only through the
+            // qualifier its route resolved (#11401 crate name, #5330 own
+            // module path); any other qualified hop has no forwarding proof.
             // #9329: a method hop never forwards: its caller makes a
             // receiver call whose result no tail-forwarding rule reads.
-            if hop.reach_only()
-                || (hop.module_qualified && hop.crate_qualifier.is_none())
-                || hop.receiver.is_some()
-            {
-                return false;
-            }
             let callee = match step.checked_sub(1) {
                 None => owner_name,
                 Some(below) => match hops.get(below) {
@@ -3805,13 +3803,21 @@ fn hops_forward_owner_result_with(
                     None => return false,
                 },
             };
+            let own_module = qualified_hop::own_module_qualifier(hop, callee);
+            let qualifier = hop.crate_qualifier.as_deref().or(own_module.as_deref());
+            if hop.reach_only()
+                || (hop.module_qualified && qualifier.is_none())
+                || hop.receiver.is_some()
+            {
+                return false;
+            }
             caller_tail_forwards_call(
                 &hop.caller,
                 callee,
                 &hop.call_text,
                 &hop.diverging_handlers,
                 integer_offset,
-                hop.crate_qualifier.as_deref(),
+                qualifier,
             )
                 // #10284: a caller that binds its callee's name
                 // (`let is_bulk = |_| true;`) calls the binding, and a
@@ -4695,7 +4701,7 @@ fn caller_tail_forwards_call(
     call_text: &str,
     diverging_handlers: &[String],
     integer_offset: bool,
-    crate_qualifier: Option<&str>,
+    qualifier: Option<&str>,
 ) -> bool {
     let body: &str = &caller.body;
     let masked = crate::analysis::language::mask_rust_comments_and_strings(body);
@@ -4756,7 +4762,9 @@ fn caller_tail_forwards_call(
     // shapes below apply to it.
     // The hop admits one mention of the callee, spelled through the crate
     // name or (after a `use` by name) bare; the tail must be exactly it.
-    if let Some(qualifier) = crate_qualifier {
+    // #5330: an own-module qualified hop passes its resolved qualifier here
+    // under the same rule; its route admits only the qualified spelling.
+    if let Some(qualifier) = qualifier {
         return is_exact_call(tail, callee)
             || tail
                 .strip_prefix(qualifier)
