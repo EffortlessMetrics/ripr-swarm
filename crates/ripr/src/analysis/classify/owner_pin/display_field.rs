@@ -241,12 +241,15 @@ fn write_may_be_rebound_unseen(fmt: &FunctionSummary, index: &RustIndex) -> bool
 fn defines_a_macro_under_an_unread_name(source: &str) -> bool {
     source.match_indices("macro_rules").any(|(at, word)| {
         let rest = source[at + word.len()..].trim_start();
-        rest.strip_prefix('!').is_some_and(|name| {
-            let name = name.trim_start();
-            // `r#write` defines `write` too, under a spelling the scan skips.
-            name.starts_with("r#")
-                || !name.starts_with(|first: char| first.is_alphabetic() || first == '_')
-        })
+        // Anything but `!` right after the word is unread as well: a comment
+        // there (`macro_rules /* c */ ! r#write`) still defines the macro.
+        let Some(name) = rest.strip_prefix('!') else {
+            return true;
+        };
+        let name = name.trim_start();
+        // `r#write` defines `write` too, under a spelling the scan skips.
+        name.starts_with("r#")
+            || !name.starts_with(|first: char| first.is_alphabetic() || first == '_')
     })
 }
 

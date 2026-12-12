@@ -878,6 +878,18 @@ fn display_credit_refuses_a_write_macro_the_rebinding_scan_cannot_see() -> Resul
             10,
         ),
         (
+            // Bot review: a comment between `macro_rules` and `!` hid the
+            // raw-name definition from the unread-name check.
+            "raw name behind a comment",
+            library.replacen(
+                "use std::fmt;\n",
+                "use std::fmt;\nmacro_rules /* c */ ! r#write { ($f:expr, $($t:tt)*) => { $f.write_str(\"static\") }; }\n// A second line keeps the constructor where the nested row has it.\n",
+                1,
+            ),
+            DIFF.replace("@@ -5,7 +5,7 @@", "@@ -7,7 +7,7 @@"),
+            10,
+        ),
+        (
             "declarative macro feature",
             format!("{library}// #![feature(decl_macro)]\n"),
             DIFF.to_string(),
