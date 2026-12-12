@@ -5,6 +5,8 @@ use crate::core_error::CoreError;
 use crate::domain::LanguageId;
 
 mod base_advice;
+mod outside_git;
+pub(crate) use outside_git::root_is_outside_git;
 mod binary_rendering;
 #[cfg(test)]
 mod contract_tests;
@@ -102,6 +104,17 @@ fn decode_utf16_diff_text(source: &str, bytes: &[u8]) -> Option<Result<String, S
         [0xFE, 0xFF, payload @ ..] => (payload, false),
         _ => return None,
     };
+    if payload.is_empty() {
+        // A mark with no text after it decodes to an empty diff, which the
+        // run would report as "nothing was in scope (analysis complete)": a
+        // misleading-clean result for a file that holds no diff at all
+        // (#17739). A zero-byte file stays the explicit empty diff.
+        return Some(Err(format!(
+            "failed to read {source}: the input is only a UTF-16 byte-order mark with no \
+             diff text after it, so nothing can be analyzed; regenerate the diff as UTF-8 \
+             with `git diff --output=<file> ...` and pass that file"
+        )));
+    }
     let (pairs, trailing) = payload.as_chunks::<2>();
     let units = pairs.iter().map(|pair| {
         if little_endian {

@@ -338,62 +338,6 @@ fn item_has_name(item: &ast::Item, name: &str) -> bool {
     declared.is_some_and(|declared| declared.text().trim_start_matches("r#") == name)
 }
 
-fn ident_binds(binding: &ast::IdentPat, name: &str) -> bool {
-    binding
-        .name()
-        .is_some_and(|ident| unraw(ident.text()) == name)
-}
-
-/// A let binding's declaration, initializer and lifetime in the parsed source.
-/// The binding first becomes visible after the entire statement; an initializer
-/// that assigns the same name still assigns the preceding binding.
-#[derive(Debug)]
-pub(crate) struct LocalLetValue {
-    pub(crate) at: usize,
-    pub(crate) pattern_end: usize,
-    pub(crate) visible_from: usize,
-    pub(crate) scope_end: usize,
-    pub(crate) rhs: Option<std::ops::Range<usize>>,
-}
-
-/// Collect declarations of a comparison local in source order. A non-let
-/// binding with that spelling has a different scope rule and is unresolved.
-pub(crate) fn local_let_values(source: &str, name: &str) -> Option<Vec<LocalLetValue>> {
-    let tree = super::parse_clean_source_file(source)?.tree();
-    let mut values = Vec::new();
-    for binding in tree.syntax().descendants().filter_map(ast::IdentPat::cast) {
-        if !ident_binds(&binding, name) {
-            continue;
-        }
-        let statement = binding.syntax().ancestors().find_map(ast::LetStmt::cast)?;
-        let pattern = statement.pat()?;
-        if !pattern
-            .syntax()
-            .text_range()
-            .contains_range(binding.syntax().text_range())
-        {
-            return None;
-        }
-        let scope = ast::StmtList::cast(statement.syntax().parent()?)?;
-        let plain = pattern.syntax() == binding.syntax()
-            && binding.at_token().is_none()
-            && binding.ref_token().is_none()
-            && statement.attrs().next().is_none();
-        let rhs = statement.initializer().filter(|_| plain).map(|expr| {
-            let range = expr.syntax().text_range();
-            usize::from(range.start())..usize::from(range.end())
-        });
-        values.push(LocalLetValue {
-            at: usize::from(statement.syntax().text_range().start()),
-            pattern_end: usize::from(pattern.syntax().text_range().end()),
-            visible_from: usize::from(statement.syntax().text_range().end()),
-            scope_end: usize::from(scope.syntax().text_range().end()),
-            rhs,
-        });
-    }
-    Some(values)
-}
-
 /// Whether a parameter of `params` binds `name` by a plain pattern.
 fn params_bind(params: &ast::ParamList, name: &str) -> bool {
     params.params().any(|param| {
@@ -409,7 +353,11 @@ fn pattern_binds(pattern: &SyntaxNode, name: &str) -> bool {
     pattern
         .descendants()
         .filter_map(ast::IdentPat::cast)
-        .any(|binding| ident_binds(&binding, name))
+        .any(|binding| {
+            binding
+                .name()
+                .is_some_and(|ident| unraw(ident.text()) == name)
+        })
 }
 
 #[cfg(test)]

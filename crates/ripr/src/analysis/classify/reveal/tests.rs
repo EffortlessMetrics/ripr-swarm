@@ -388,6 +388,7 @@ fn keyed_field_read_refuses_should_panic_tests() {
         sibling_exclusion_admitted: &|_, _| true,
         proximity_may_reach_owner: &|_| false,
         assertion_pins_other_function: &|_, _| false,
+        assertion_reads_other_receiver_method: &|_, _| false,
         closed_constant_call: &|_, _, _| false,
         owner_parameters: &[],
         owner_value_helper_ignores_argument: &|_, _| false,
@@ -2148,6 +2149,7 @@ fn discriminate_with_owner_pin(
             sibling_exclusion_admitted: &|_, _| true,
             proximity_may_reach_owner: &|_| false,
             assertion_pins_other_function: &|_, _| false,
+            assertion_reads_other_receiver_method: &|_, _| false,
             closed_constant_call: &|_, _, _| false,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
@@ -2254,6 +2256,7 @@ fn a_payload_change_needs_the_whole_value_owner_pin() -> Result<(), String> {
                 sibling_exclusion_admitted: &|_, _| true,
                 proximity_may_reach_owner: &|_| false,
                 assertion_pins_other_function: &|_, _| false,
+                assertion_reads_other_receiver_method: &|_, _| false,
                 closed_constant_call: &|_, _, _| false,
                 owner_parameters: &[],
                 owner_value_helper_ignores_argument: &|_, _| false,
@@ -2443,6 +2446,7 @@ fn effect_target_rooted_at_an_owner_local_needs_more_than_the_local_name() -> Re
                 sibling_exclusion_admitted: &|_, _| true,
                 proximity_may_reach_owner: &|_| false,
                 assertion_pins_other_function: &|_, _| false,
+                assertion_reads_other_receiver_method: &|_, _| false,
                 closed_constant_call: &|_, _, _| false,
                 owner_parameters: &[],
                 owner_value_helper_ignores_argument: &|_, _| false,
@@ -2563,6 +2567,7 @@ fn a_clone_field_owner_pin_is_credited_only_through_reveals_gates() -> Result<()
                 sibling_exclusion_admitted: &|_, _| true,
                 proximity_may_reach_owner: &|_| false,
                 assertion_pins_other_function: &|_, _| false,
+                assertion_reads_other_receiver_method: &|_, _| false,
                 closed_constant_call: &|_, _, _| false,
                 owner_parameters: &[],
                 owner_value_helper_ignores_argument: &|_, _| false,
@@ -3000,6 +3005,7 @@ fn examined_misses_never_push_a_second_oracle_row_out_of_the_window() {
             sibling_exclusion_admitted: &|_, _| true,
             proximity_may_reach_owner: &|_| false,
             assertion_pins_other_function: &|_, _| false,
+            assertion_reads_other_receiver_method: &|_, _| false,
             closed_constant_call: &|_, _, _| false,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
@@ -3102,6 +3108,7 @@ fn a_matched_test_ranks_ahead_of_an_examined_miss_and_keeps_its_window_slot() {
             sibling_exclusion_admitted: &|_, _| true,
             proximity_may_reach_owner: &|_| false,
             assertion_pins_other_function: &|_, _| false,
+            assertion_reads_other_receiver_method: &|_, _| false,
             closed_constant_call: &|_, _, _| false,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
@@ -4524,6 +4531,7 @@ fn reveal_with_assigned_field_read(
             sibling_exclusion_admitted: &|_, _| true,
             proximity_may_reach_owner: &|_| false,
             assertion_pins_other_function: &|_, _| false,
+            assertion_reads_other_receiver_method: &|_, _| false,
             closed_constant_call: &|_, _, _| false,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
@@ -5025,6 +5033,7 @@ fn foreign_same_name_import_defeats_owner_confirmation() {
             sibling_exclusion_admitted: &|_, _| true,
             proximity_may_reach_owner: &|_| false,
             assertion_pins_other_function: &|_, _| false,
+            assertion_reads_other_receiver_method: &|_, _| false,
             closed_constant_call: &|_, _, _| false,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
@@ -5106,6 +5115,7 @@ fn no_import_or_own_crate_import_keeps_owner_confirmation() {
             sibling_exclusion_admitted: &|_, _| true,
             proximity_may_reach_owner: &|_| false,
             assertion_pins_other_function: &|_, _| false,
+            assertion_reads_other_receiver_method: &|_, _| false,
             closed_constant_call: &|_, _, _| false,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
@@ -5156,6 +5166,7 @@ fn no_import_or_own_crate_import_keeps_owner_confirmation() {
             sibling_exclusion_admitted: &|_, _| true,
             proximity_may_reach_owner: &|_| false,
             assertion_pins_other_function: &|_, _| false,
+            assertion_reads_other_receiver_method: &|_, _| false,
             closed_constant_call: &|_, _, _| false,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
@@ -5227,6 +5238,7 @@ fn aliased_foreign_import_does_not_defeat_owner_confirmation() {
             sibling_exclusion_admitted: &|_, _| true,
             proximity_may_reach_owner: &|_| false,
             assertion_pins_other_function: &|_, _| false,
+            assertion_reads_other_receiver_method: &|_, _| false,
             closed_constant_call: &|_, _, _| false,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
@@ -5300,6 +5312,7 @@ fn nested_module_foreign_import_defeats_owner_confirmation() {
             sibling_exclusion_admitted: &|_, _| true,
             proximity_may_reach_owner: &|_| false,
             assertion_pins_other_function: &|_, _| false,
+            assertion_reads_other_receiver_method: &|_, _| false,
             closed_constant_call: &|_, _, _| false,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
@@ -5553,6 +5566,7 @@ fn cross_package_same_name_defeat_blocks_owner_confirmation() {
             sibling_exclusion_admitted: &|_, _| true,
             proximity_may_reach_owner: &|_| false,
             assertion_pins_other_function: &|_, _| false,
+            assertion_reads_other_receiver_method: &|_, _| false,
             closed_constant_call: &|_, _, _| false,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
@@ -5608,6 +5622,7 @@ fn cross_package_same_name_defeat_blocks_owner_confirmation() {
             sibling_exclusion_admitted: &|_, _| true,
             proximity_may_reach_owner: &|_| false,
             assertion_pins_other_function: &|_, _| false,
+            assertion_reads_other_receiver_method: &|_, _| false,
             closed_constant_call: &|_, _, _| false,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
@@ -6094,6 +6109,7 @@ fn refused_implicit_kind_preserves_independent_token_confirmation() {
                     // The observer sibling may reach the owner (#9167).
                     proximity_may_reach_owner: &|_| true,
                     assertion_pins_other_function: &|_, _| false,
+                    assertion_reads_other_receiver_method: &|_, _| false,
                     closed_constant_call: &|_, _, _| false,
                     owner_parameters: &[],
                     owner_value_helper_ignores_argument: &|_, _| false,
@@ -6184,6 +6200,7 @@ fn sibling_effect_kind_cannot_confirm_beside_owner_caller() {
                 sibling_exclusion_admitted: &|_, _| true,
                 proximity_may_reach_owner: &|_| true,
                 assertion_pins_other_function: &|_, _| false,
+                assertion_reads_other_receiver_method: &|_, _| false,
                 closed_constant_call: &|_, _, _| false,
                 owner_parameters: &[],
                 owner_value_helper_ignores_argument: &|_, _| false,
@@ -6277,6 +6294,7 @@ fn a_refused_effect_carrier_withholds_only_the_whole_object_observer() {
                 sibling_exclusion_admitted: &|_, _| true,
                 proximity_may_reach_owner: &|_| false,
                 assertion_pins_other_function: &|_, _| false,
+                assertion_reads_other_receiver_method: &|_, _| false,
                 closed_constant_call: &|_, _, _| false,
                 owner_parameters: &[],
                 owner_value_helper_ignores_argument: &|_, _| false,
@@ -6618,6 +6636,7 @@ fn match_arm_proximity_test_cannot_confirm_beside_reaching_test() {
             sibling_exclusion_admitted: &|_, _| true,
             proximity_may_reach_owner: &|test| test.name == "from_str_fortnight",
             assertion_pins_other_function: &|_, _| false,
+            assertion_reads_other_receiver_method: &|_, _| false,
             closed_constant_call: &|_, _, _| false,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
@@ -6734,6 +6753,7 @@ fn error_variant_proximity_test_cannot_confirm_beside_reaching_test() {
                 sibling_exclusion_admitted: &|_, _| true,
                 proximity_may_reach_owner: &|test| test.name == "a_large_refund_hits_the_limit",
                 assertion_pins_other_function: &|_, _| false,
+                assertion_reads_other_receiver_method: &|_, _| false,
                 closed_constant_call: &|_, _, _| false,
                 owner_parameters: &[],
                 owner_value_helper_ignores_argument: &|_, _| false,
@@ -6793,6 +6813,7 @@ fn error_variant_proximity_test_cannot_confirm_beside_reaching_test() {
             sibling_exclusion_admitted: &|_, _| true,
             proximity_may_reach_owner: &|_| false,
             assertion_pins_other_function: &|_, _| false,
+            assertion_reads_other_receiver_method: &|_, _| false,
             closed_constant_call: &|_, _, _| false,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
@@ -7373,6 +7394,7 @@ fn error_path_parser_context_cannot_replace_emitted_probe_variant() {
             sibling_exclusion_admitted: &|_, _| true,
             proximity_may_reach_owner: &|_| false,
             assertion_pins_other_function: &|_, _| false,
+            assertion_reads_other_receiver_method: &|_, _| false,
             closed_constant_call: &|_, _, _| false,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
@@ -7931,6 +7953,7 @@ fn tax_reveal_with_operand(
             sibling_exclusion_admitted: &|_, _| true,
             proximity_may_reach_owner: &|_| false,
             assertion_pins_other_function: &|_, _| false,
+            assertion_reads_other_receiver_method: &|_, _| false,
             closed_constant_call: &|_, _, _| false,
             owner_parameters,
             owner_value_helper_ignores_argument: &|_, _| false,
@@ -8706,10 +8729,12 @@ fn twin_independent(lines: &str, binding: &str, lib: &[(&str, &str)], fed: &[&st
     TwinIndependence {
         test: &test,
         owner: "add",
+        path: "items",
         read_line: body.lines().count() - 1,
         callee_bodies: &bodies,
         owner_fed: &owner_fed,
         body_cache: std::cell::RefCell::new(std::collections::BTreeMap::new()),
+        visiting: std::cell::RefCell::new(Vec::new()),
     }
     .binding_independent(binding, 0)
 }
@@ -9038,4 +9063,125 @@ fn operators_dispatched_traits_and_crate_macros_reach_the_owner() {
     assert!(!twin_numeric_literal("0..n"));
     assert!(!twin_numeric_literal("1.max"));
     assert!(!twin_numeric_literal("20abc"));
+}
+
+/// #18003 queue ejection: a twin whose compared field is wholly replaced
+/// after the owner ran (`clear` or an assignment at the declaration's own
+/// depth) is judged only by what follows, so it keeps credit; a rewrite in a
+/// nested block, or owner work after it, does not.
+#[test]
+fn a_field_rewritten_after_the_owner_is_judged_from_the_rewrite() {
+    let ok = |lines: &str| twin_independent(lines, "d", TWIN_LIB, &["c"]);
+    let bad = |lines: &str| !twin_independent(lines, "d", TWIN_LIB, &["c"]);
+    assert!(ok(
+        "    let mut d = Bag::new();\n    d.add(20);\n    d.items.clear();\n    d.items.push(20);"
+    ));
+    assert!(ok(
+        "    let mut d = Bag::new();\n    d.add(20);\n    d.items.clear(); d.items.push(20);"
+    ));
+    assert!(ok("    let mut d = make_bag(20);\n    d.items = vec![20];"));
+    assert!(bad(
+        "    let mut d = Bag::new();\n    d.add(20);\n    if ready() { d.items.clear(); }\n    d.items.push(20);"
+    ));
+    assert!(bad(
+        "    let mut d = Bag::new();\n    d.items.clear();\n    d.add(20);"
+    ));
+    assert!(bad(
+        "    let mut d = Bag::new();\n    d.add(20);\n    d.items = make_bag(20).items;"
+    ));
+    assert!(bad(
+        "    let mut d = Bag::new();\n    d.add(20);\n    d.items = c.items.clone();"
+    ));
+    // A snapshot taken before the rewrite carries the owner's effect back.
+    assert!(bad(
+        "    let mut d = Bag::new();\n    d.add(20);\n    let snap = d.items.clone();\n    d.items.clear();\n    d.items.extend(snap);"
+    ));
+    assert!(bad(
+        "    let mut d = Bag::new();\n    d.add(20);\n    let snap = d.items.clone();\n    let kept = snap;\n    d.items.clear();\n    d.items.extend(kept);"
+    ));
+    // A snapshot held in another binding's field and assigned back as the
+    // rewrite itself.
+    assert!(bad(
+        "    let mut d = Bag::new();\n    d.add(20);\n    let mut e = Bag::new();\n    e.items = d.items.clone();\n    d.items.clear();\n    d.items = e.items;"
+    ));
+    assert!(bad(
+        "    let mut d = Bag::new();\n    d.add(20);\n    let mut e = Bag::new();\n    e.items = d.items.clone();\n    d.items = e.items;"
+    ));
+    // A value declared independently after the rewrite is not a snapshot.
+    assert!(ok(
+        "    let mut d = Bag::new();\n    d.add(20);\n    d.items.clear();\n    let x = 20;\n    d.items.push(x);"
+    ));
+    // Owner work without a rewrite stays dependent.
+    assert!(bad(
+        "    let mut d = Bag::new();\n    d.add(20);\n    d.items.sort();"
+    ));
+}
+
+/// #18003 review: the live definition of a twin is not simply the textually
+/// last `let` or reassignment. One inside an `if`, an inner block or a loop
+/// body may not run or may not reach the read, so the owner-built outer
+/// definition can still be the compared value.
+#[test]
+fn a_nested_rebinding_does_not_replace_an_owner_built_twin() {
+    let ok = |lines: &str| twin_independent(lines, "d", TWIN_LIB, &["c"]);
+    let bad = |lines: &str| !twin_independent(lines, "d", TWIN_LIB, &["c"]);
+    assert!(bad("    let d = make_bag(20);"));
+    assert!(bad(
+        "    let mut d = make_bag(20);\n    if flag() { d = Bag::new(); }"
+    ));
+    assert!(bad(
+        "    let d = make_bag(20);\n    { let d = Bag::new(); let _ = d.items.len(); }"
+    ));
+    assert!(bad(
+        "    let mut d = make_bag(20);\n    for _ in 0..0 { d = Bag::new(); }"
+    ));
+    // An assignment in a match arm or a closure body cannot be traced.
+    assert!(bad(
+        "    let mut d = Bag::new();\n    match k { 1 => d = make_bag(20), _ => {} }"
+    ));
+    assert!(bad(
+        "    let mut d = Bag::new();\n    let mut f = || d = make_bag(20);\n    f();"
+    ));
+    // A same-depth reassignment still replaces the earlier definition.
+    assert!(ok("    let mut d = make_bag(20);\n    d = Bag::new();"));
+}
+
+/// #18003 CodeRabbit review: values fed into the twin, turbofish calls,
+/// repeat-count `vec!`, shadowed aliases, uppercase snapshots and a crate
+/// type named like a std one.
+#[test]
+fn values_fed_into_a_twin_are_traced() {
+    let ok = |lines: &str| twin_independent(lines, "d", TWIN_LIB, &["c"]);
+    let bad = |lines: &str| !twin_independent(lines, "d", TWIN_LIB, &["c"]);
+    assert!(bad(
+        "    let e = make_bag(20);\n    let mut d = Bag::new();\n    d.items.extend(e.items);"
+    ));
+    assert!(ok(
+        "    let e = Bag { items: vec![20] };\n    let mut d = Bag::new();\n    d.items.extend(e.items);"
+    ));
+    assert!(bad("    let d = make_bag::<u32>(20);"));
+    assert!(ok("    let d = Bag { items: Vec::<u32>::new() };"));
+    assert!(bad(
+        "    let d = Bag { items: vec![20; make_bag(20).items.len()] };"
+    ));
+    assert!(ok("    let d = Bag { items: vec![20; 1] };"));
+    assert!(bad(
+        "    let e = make_bag(20);\n    let d = e;\n    let e = Bag::new();"
+    ));
+    assert!(bad(
+        "    let mut d = Bag::new();\n    d.add(20);\n    let Saved = d.items.clone();\n    d.items.clear();\n    d.items.extend(Saved);"
+    ));
+    let crate_vec: &[(&str, &str)] = &[
+        ("Vec::new", "fn new() -> Vec { make_bag(20).items }"),
+        (
+            "make_bag",
+            "fn make_bag(x: u32) -> Bag { let mut b = Bag::new(); b.add(x); b }",
+        ),
+    ];
+    assert!(!twin_independent(
+        "    let d = Bag { items: crate::Vec::new() };",
+        "d",
+        crate_vec,
+        &["c"]
+    ));
 }

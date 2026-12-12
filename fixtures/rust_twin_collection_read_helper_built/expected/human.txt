@@ -10,11 +10,11 @@ Analysis outcome: findings below (analysis complete)
 Start here:
   State: a test gap to inspect or repair
   Safe next action: follow the Next step below; this is static advisory evidence only
-  File: ./src/lib.rs:10
+  File: ./src/lib.rs:11
   Static exposure: weak (severity: warning, confidence 0.92)
   Why weak: a related test reaches this change but does not observe the exact changed value
   Gap ID (for scripts): gap:rust:src/lib.rs:impl Bag::add:call_deletion:call_deletion:self.items.push_x
-  Changed behavior: self.items.push(x);
+  Changed behavior: self.items.push(x)
   Missing check: No assertion was tied to the changed value
   No discriminating test identified: the retained rows do not identify an observer (5 matched before the display limit).
   Next step: The related test `twin_reassigned_from_a_helper` already asserts an exact value; the
@@ -29,9 +29,9 @@ Start here:
 
 Next: drill into the top finding:
   (finding id, for explain/context)
-  ripr explain --root <cwd>/fixtures/rust_twin_collection_read_helper_built/input --diff <cwd>/fixtures/rust_twin_collection_read_helper_built/diff.patch --mode fast probe:src_lib.rs:call_deletion:3c28bb05
-  ripr context --root <cwd>/fixtures/rust_twin_collection_read_helper_built/input --diff <cwd>/fixtures/rust_twin_collection_read_helper_built/diff.patch --mode fast --at probe:src_lib.rs:call_deletion:3c28bb05
-  no repair start offered: ripr found 9 spots in this finding's file, but could not tie one to this finding's changed line, so it cannot pick one for you; `ripr pilot` lists them, or follow the Next step above
+  ripr explain --root <cwd>/fixtures/rust_twin_collection_read_helper_built/input --diff <cwd>/fixtures/rust_twin_collection_read_helper_built/diff.patch --mode fast probe:src_lib.rs:call_deletion:e7829156
+  ripr context --root <cwd>/fixtures/rust_twin_collection_read_helper_built/input --diff <cwd>/fixtures/rust_twin_collection_read_helper_built/diff.patch --mode fast --at probe:src_lib.rs:call_deletion:e7829156
+  no repair start offered: ripr cannot build a repair packet for this finding yet because it is still missing: a way to follow the changed value to something a test can check; follow the Next step above, then rerun `ripr check`
 No test stub here: the change shows up as a side effect or call, which needs an observer or mock ripr cannot write
 Write this test by hand: call the function, then assert the visible change the changed call makes (a changed value, state, or output); then rerun `ripr check`.
   Evidence terms:
@@ -49,7 +49,7 @@ Write this test by hand: call the function, then assert the visible change the c
 
 Hidden:
   1 lower-priority finding(s) omitted from default human output.
-    - ./src/lib.rs:10 (weak); kind: side_effect; reason: No strong assertion was detected
+    - ./src/lib.rs:11 (weak); kind: side_effect; reason: No strong assertion was detected
   Hidden classes:
     weak = linked to a test, with only weak evidence of a check
   Full evidence: rerun with --format human-full

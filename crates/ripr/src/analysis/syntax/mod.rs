@@ -81,8 +81,7 @@ pub(crate) use module_tree::{RustModuleTreeEdge, RustModuleTreeScan, rust_module
 pub(crate) use name_scope::{
     NameScope, NameScopes, UseBinding, expansion_declares_items, file_exports_a_std_macro,
     fn_call_has_local_binding, function_type_param_names, function_with_name_scopes,
-    local_let_values, name_scope_for_file, name_scope_for_items, name_scopes_for_fn,
-    use_item_bindings,
+    name_scope_for_file, name_scope_for_items, name_scopes_for_fn, use_item_bindings,
 };
 #[cfg(test)]
 pub(crate) use nesting::nesting_parse_calls;
@@ -91,6 +90,7 @@ pub(crate) use nesting::{
     parse_clean_source_file_memoized, rust_nesting_refusal, string_literal_continuation_lines,
 };
 pub(crate) use parent_module_cfg_gate::owner_gated_by_parent_mod_declarations;
+pub(crate) use ra::cfg_gated_statement_lines;
 pub(crate) use ra::drop_in_assertion_leaf;
 #[cfg(test)]
 pub(crate) use ra::production_owner_module_path;

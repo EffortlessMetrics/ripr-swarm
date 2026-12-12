@@ -19,7 +19,7 @@ Shared evidence and guidance
   E3 [findings 1, 2]: propagation yes: Changed behavior appears to influence state write: self.items.push(x)
   E4 [findings 1, 2]: observation yes: A related test observes a value or effect near the changed behavior
   E5 [findings 1, 2]: discriminator weak: Discriminator unconfirmed: no assertion text references the changed expression
-  E6 [findings 1, 2]: local flow reaches state write: self.items.push(x) (line 10)
+  E6 [findings 1, 2]: local flow reaches state write: self.items.push(x) (line 11)
   E7 [findings 1, 2]: related test tests/api.rs:29 twin_bound_by_a_pattern_let uses strong exact value oracle: assert_eq!(c.items, d.items); unconfirmed: ripr could not confirm that this assertion observes the changed behavior
   E8 [findings 1, 2]: related test tests/api.rs:12 twin_built_by_a_builder uses strong exact value oracle: assert_eq!(c.items, d.items); unconfirmed: ripr could not confirm that this assertion observes the changed behavior
   E9 [findings 1, 2]: related test tests/api.rs:4 twin_built_by_a_helper uses strong exact value oracle: assert_eq!(c.items, d.items); unconfirmed: ripr could not confirm that this assertion observes the changed behavior
@@ -31,11 +31,11 @@ Shared evidence and guidance
   E15 [findings 1, 2]: source function argument value x = 20 at line 31
   E16 [findings 1, 2]: source function argument value x = 20 at line 39
 
-Finding 1: WARNING ./src/lib.rs:10
-  id: probe:src_lib.rs:call_deletion:3c28bb05
+Finding 1: WARNING ./src/lib.rs:11
+  id: probe:src_lib.rs:call_deletion:e7829156
 Changed
-  before: self.items.push(x + 1);
-  after:  self.items.push(x);
+  before: self.items.push(x + 1)
+  after:  self.items.push(x)
 Change type
   a line that makes a call changed
   family: call_deletion
@@ -55,14 +55,14 @@ Next step
   - The related test `twin_reassigned_from_a_helper` already asserts an exact value; the gap is not the assertion shape. Check whether the value that test asserts depends on the changed call. If it does, the assertion may already notice this change, which ripr could not confirm from the source. If it does not, assert the effect the call produces
 Drill in:
   (finding id, for explain/context)
-  ripr explain --root <cwd>/fixtures/rust_twin_collection_read_helper_built/input --diff <cwd>/fixtures/rust_twin_collection_read_helper_built/diff.patch --mode fast probe:src_lib.rs:call_deletion:3c28bb05
-  ripr context --root <cwd>/fixtures/rust_twin_collection_read_helper_built/input --diff <cwd>/fixtures/rust_twin_collection_read_helper_built/diff.patch --mode fast --at probe:src_lib.rs:call_deletion:3c28bb05
+  ripr explain --root <cwd>/fixtures/rust_twin_collection_read_helper_built/input --diff <cwd>/fixtures/rust_twin_collection_read_helper_built/diff.patch --mode fast probe:src_lib.rs:call_deletion:e7829156
+  ripr context --root <cwd>/fixtures/rust_twin_collection_read_helper_built/input --diff <cwd>/fixtures/rust_twin_collection_read_helper_built/diff.patch --mode fast --at probe:src_lib.rs:call_deletion:e7829156
 
-Finding 2: WARNING ./src/lib.rs:10
-  id: probe:src_lib.rs:side_effect:fe1fff37
+Finding 2: WARNING ./src/lib.rs:11
+  id: probe:src_lib.rs:side_effect:d82b9648
 Changed
-  before: self.items.push(x + 1);
-  after:  self.items.push(x);
+  before: self.items.push(x + 1)
+  after:  self.items.push(x)
 Change type
   a side effect changed
   family: side_effect
@@ -82,5 +82,5 @@ Next step
   - Add a mock expectation, event receiver assertion, persisted-state check, or metric assertion for the changed effect
 Drill in:
   (finding id, for explain/context)
-  ripr explain --root <cwd>/fixtures/rust_twin_collection_read_helper_built/input --diff <cwd>/fixtures/rust_twin_collection_read_helper_built/diff.patch --mode fast probe:src_lib.rs:side_effect:fe1fff37
-  ripr context --root <cwd>/fixtures/rust_twin_collection_read_helper_built/input --diff <cwd>/fixtures/rust_twin_collection_read_helper_built/diff.patch --mode fast --at probe:src_lib.rs:side_effect:fe1fff37
+  ripr explain --root <cwd>/fixtures/rust_twin_collection_read_helper_built/input --diff <cwd>/fixtures/rust_twin_collection_read_helper_built/diff.patch --mode fast probe:src_lib.rs:side_effect:d82b9648
+  ripr context --root <cwd>/fixtures/rust_twin_collection_read_helper_built/input --diff <cwd>/fixtures/rust_twin_collection_read_helper_built/diff.patch --mode fast --at probe:src_lib.rs:side_effect:d82b9648
