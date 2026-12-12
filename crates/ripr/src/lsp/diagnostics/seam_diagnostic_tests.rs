@@ -1822,8 +1822,11 @@ fn nested_python_gap_clipboard_runs_from_the_project_directory() -> Result<(), S
         let clipboard = nested["verify_command_clipboard"]
             .as_str()
             .ok_or_else(|| format!("nested record carried no clipboard: {nested}"))?;
+        // The command forms spell the directory as `human_path` displays it:
+        // forward slashes and no Windows verbatim prefix (#18384).
+        let project = crate::output::path::human_path(&project);
         if nested["verify_cwd"] != "py"
-            || !clipboard.contains(project.to_string_lossy().as_ref())
+            || !clipboard.contains(&project)
             || !clipboard.ends_with(&format!("&& {command})"))
         {
             return Err(format!("clipboard does not run from py: {nested}"));
