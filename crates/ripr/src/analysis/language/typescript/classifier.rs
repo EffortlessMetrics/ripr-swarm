@@ -16004,7 +16004,7 @@ pub(crate) fn no_static_path_missing(owner: &TypeScriptOwner) -> String {
     }
     if owner.method_kind == TypeScriptMethodKind::PrototypeWritten {
         return format!(
-            "This file writes to a prototype in a form ripr does not follow to one member (`Object.assign(Class.prototype, ...)`, a computed key, `Object.getPrototypeOf(...)`, or an alias of a prototype), so a call of `{}` may run a written value, not the changed code (RIPR-SPEC-0243 rule 29).",
+            "This file writes to a prototype in a form ripr does not follow to one member (`Object.assign(Class.prototype, ...)`, a computed key, `Object.getPrototypeOf(...)`, or an alias of a prototype), so a call of `{}` may run a written value, not the changed code.",
             owner.name
         );
     }

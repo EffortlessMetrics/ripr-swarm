@@ -191,7 +191,9 @@ fn a_source_prototype_write_that_names_no_statement_withholds_the_method() -> Re
         );
         assert!(
             reading.missing.contains("writes to a prototype")
-                && reading.missing.contains("RIPR-SPEC-0243 rule 29"),
+                && reading
+                    .missing
+                    .contains("a call of `first` may run a written value"),
             "{label}: the withheld relation names the prototype write, got: {}",
             reading.missing
         );
