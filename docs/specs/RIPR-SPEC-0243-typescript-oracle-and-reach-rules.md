@@ -1654,13 +1654,10 @@ StaticUnknown families always pass it.
   `new` construction are not resolved by name: they reach the state only
   through their receiver or arguments, except that a receiver that is a
   parameter or import (an undeclared, non-builtin identifier) may run
-  test-supplied code. `console`, `Math`, `JSON` and the other builtin
-  receivers, and pure string/array methods, never write the state, unless
-  the test file mentions that receiver at all (it may replace the method
-  with its own code: `console.log = ..`, `console['log'] = ..`,
-  `vi.spyOn(console, 'log')`, `vi.stubGlobal('console', ..)`,
-  `Object.assign(console, ..)`, in a hook, a helper or at module level) or
-  cannot be read. The asserted root is resolved only when it is
+  test-supplied code. That includes a global such as `console`, `process`,
+  `globalThis` or `window`: a test, a hook, a helper module or a setup file
+  may replace its methods, so only a receiver the owner's file declares
+  itself is ruled out. Pure string/array methods never write the state. The asserted root is resolved only when it is
   an import, a `new X()` instance, or a local initialized from a literal that
   names nothing and that the test never mentions again outside the
   assertion; a local copied from other state, built from any other call, or

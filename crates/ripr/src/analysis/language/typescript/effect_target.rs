@@ -13,7 +13,7 @@
 //! named by the changed statement, when a callee the changed statement
 //! invokes (resolved in the owner's file, up to a few levels) names it, or
 //! when anything cannot be resolved (an imported, inherited or ambiguous
-//! callee, a method on a receiver the test file mentions, a test-built instance read whole, a spy or mock call record, an
+//! callee, a method on a receiver the owner file does not declare, a test-built instance read whole, a spy or mock call record, an
 //! unreadable file).
 
 use super::classifier::ts_mask_literals_and_comments;
@@ -61,12 +61,6 @@ const PURE_METHODS: &[&str] = &[
     "padStart",
     "padEnd",
     "stringify",
-];
-
-/// Receivers that are never test-supplied state.
-const BUILTIN_RECEIVERS: &[&str] = &[
-    "console", "Math", "JSON", "Object", "Array", "String", "Number", "Date", "Promise", "process",
-    "Reflect", "Symbol", "Intl", "this", "super",
 ];
 
 const KEYWORDS: &[&str] = &[
@@ -568,7 +562,9 @@ fn declaration_bodies<'s>(source: &'s str, name: &str) -> Vec<&'s str> {
 
 /// `true` when a method call on `receiver` may run code the test supplied: its
 /// root is a plain identifier that no `const`/`let`/`var`/`class`/`function`
-/// in the file declares (a parameter or an import) and is not a builtin.
+/// in the owner's file declares (a parameter, an import, or a global such as
+/// `console`, `process` or `window` that any file the runner loads, including
+/// a helper module or a setup file, may replace).
 fn receiver_may_run_test_code(receiver: &str, method: &str, source: &str) -> bool {
     if PURE_METHODS.contains(&method) {
         return false;
@@ -578,10 +574,10 @@ fn receiver_may_run_test_code(receiver: &str, method: &str, source: &str) -> boo
         .chars()
         .take_while(|c| ident_char(*c))
         .collect();
+    // `this.field` and `super.field` are state the owner's class declares.
     if root.is_empty()
-        || root == "new"
+        || matches!(root.as_str(), "new" | "this" | "super")
         || root.starts_with(|c: char| c.is_ascii_digit())
-        || BUILTIN_RECEIVERS.contains(&root.as_str())
     {
         return false;
     }
@@ -595,35 +591,10 @@ fn receiver_may_run_test_code(receiver: &str, method: &str, source: &str) -> boo
     true
 }
 
-/// `true` when the test file may replace a method on `receiver` with its
-/// own code. Any mention of the receiver's root in the test file counts
-/// (`console.log = ..`, `console['log'] = ..`, `globalThis.console`,
-/// `Object.assign(console, ..)`, `vi.spyOn(console, 'log')`,
-/// `vi.stubGlobal('console', ..)`, in the test, a hook, a helper or at module
-/// level), and so does an unreadable test file: that code can write any state
-/// the test reads, so the call cannot be ruled out.
-fn test_file_may_replace(test_source: Option<&str>, receiver: &str) -> bool {
-    let Some(test_source) = test_source else {
-        return true;
-    };
-    let root: String = receiver
-        .trim_start()
-        .chars()
-        .take_while(|c| ident_char(*c))
-        .collect();
-    if root.is_empty() || root == "new" {
-        return false;
-    }
-    identifiers(&ts_mask_literals_and_comments(test_source)).contains(&root.as_str())
-        || test_source.contains(&format!("'{root}'"))
-        || test_source.contains(&format!("\"{root}\""))
-}
-
 /// `true` when `call` may write the asserted path.
 fn call_reaches(
     call: &Call,
     source: &str,
-    test_source: Option<&str>,
     segments: &[String],
     visited: &mut BTreeSet<String>,
     depth: usize,
@@ -646,8 +617,7 @@ fn call_reaches(
         // or arguments (checked above).
         Some("this" | "super") => declaration_bodies(source, &call.name),
         Some(receiver) => {
-            return test_file_may_replace(test_source, receiver)
-                || receiver_may_run_test_code(receiver, &call.name, source);
+            return receiver_may_run_test_code(receiver, &call.name, source);
         }
         None if call.is_new => return false,
         None => {
@@ -680,7 +650,7 @@ fn call_reaches(
     }
     callees(body)
         .iter()
-        .any(|inner| call_reaches(inner, source, test_source, segments, visited, depth + 1))
+        .any(|inner| call_reaches(inner, source, segments, visited, depth + 1))
 }
 
 /// `true` when the observed state may be written by the changed statement.
@@ -690,7 +660,6 @@ pub(super) fn observed_may_reach_changed_statement(
     root_binding: ObservedRoot,
     changed_line: &str,
     owner_file_source: Option<&str>,
-    test_source: Option<&str>,
 ) -> bool {
     if root_binding == ObservedRoot::Opaque {
         return true;
@@ -711,14 +680,7 @@ pub(super) fn observed_may_reach_changed_statement(
     }
     let masked_source = ts_mask_literals_and_comments(source);
     let mut visited = BTreeSet::new();
-    callees(&changed).iter().any(|call| {
-        call_reaches(
-            call,
-            &masked_source,
-            test_source,
-            &segments,
-            &mut visited,
-            0,
-        )
-    })
+    callees(&changed)
+        .iter()
+        .any(|call| call_reaches(call, &masked_source, &segments, &mut visited, 0))
 }

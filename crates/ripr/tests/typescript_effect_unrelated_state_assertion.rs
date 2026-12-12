@@ -51,6 +51,16 @@ fn diff(old: &str, new: &str) -> Result<String, String> {
 }
 
 fn finding(old: &str, new: &str, test_body: &str) -> Result<Value, String> {
+    finding_with(old, new, test_body, &[])
+}
+
+/// [`finding`] with `extra` (path, contents) files beside the owner and test.
+fn finding_with(
+    old: &str,
+    new: &str,
+    test_body: &str,
+    extra: &[(&str, &str)],
+) -> Result<Value, String> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let root = std::env::temp_dir().join(format!(
         "ripr-ts-effect-target-{}-{}",
@@ -72,6 +82,9 @@ fn finding(old: &str, new: &str, test_body: &str) -> Result<Value, String> {
         "test/m.test.ts",
         &format!("import {{ expect, test }} from 'vitest';\n{test_body}\n"),
     )?;
+    for (path, contents) in extra {
+        write_file(root, path, contents)?;
+    }
     write_file(root, "change.diff", &diff(old, new)?)?;
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_ripr"))
         .current_dir(root)
@@ -195,11 +208,9 @@ fn helper_case(helper: &str) -> Result<String, String> {
 #[test]
 fn an_unresolvable_method_inside_a_helper_does_not_reach_the_asserted_state() -> Result<(), String>
 {
-    // `console.info`, `forEach` and `trim` are unresolvable methods whose
-    // receivers and arguments do not name `log`.
+    // `forEach` on a literal and `trim` are methods whose receivers and
+    // arguments do not name `log` and that no test code can replace.
     for helper in [
-        "function audit(msg: string): void {\n  console.info(msg);\n}",
-        "function audit(msg: string): void {\n  console.log(msg);\n}",
         "function audit(msg: string): void {\n  [msg].forEach((x) => void x);\n}",
         "function audit(msg: string): void {\n  msg.trim();\n}",
     ] {
@@ -399,5 +410,41 @@ fn a_test_local_that_may_hold_the_state_keeps_the_side_channel_reading() -> Resu
     // Control: a literal local nothing else touches cannot see the deletion.
     let test = "import { process } from '../src/m';\ntest('p', () => {\n  const seen = 0;\n  process(2);\n  expect(seen).toBe(0);\n});";
     assert_eq!(class(old, &new, test)?, "weakly_exposed");
+    Ok(())
+}
+
+#[test]
+fn a_global_receiver_keeps_the_side_channel_reading() -> Result<(), String> {
+    // Ninth review on #18766: a global the owner file does not declare can be
+    // replaced by any file the runner loads (a helper module, a setup file),
+    // not only by the test file. Each of these vitest tests fails on the
+    // deletion of `console.log('x')`, so main's `exposed` reading stands.
+    let old = "export const log: string[] = [];\nexport function process(n: number): number {\n  console.log('x');\n  return n * 2;\n}\n";
+    let new = old.replace("  console.log('x');\n", "  ;\n");
+    let helper = "import { log } from '../src/m';\nexport function capture(): void {\n  console.log = (v: string) => { log.push(v); };\n}\n";
+    let test = "import { log, process } from '../src/m';\nimport { capture } from './helpers';\ntest('p', () => {\n  capture();\n  process(2);\n  expect(log).toEqual(['x']);\n});";
+    let finding = finding_with(old, &new, test, &[("test/helpers.ts", helper)])?;
+    assert_eq!(finding["classification"], "exposed", "{finding}");
+    let setup = "import { log } from '../src/m';\nconsole.log = (v: string) => { log.push(v); };\n";
+    let config = "import { defineConfig } from 'vitest/config';\nexport default defineConfig({ test: { setupFiles: ['./test/setup.ts'] } });\n";
+    let test = "import { log, process } from '../src/m';\ntest('p', () => {\n  process(2);\n  expect(log).toEqual(['x']);\n});";
+    let finding = finding_with(
+        old,
+        &new,
+        test,
+        &[("test/setup.ts", setup), ("vitest.config.ts", config)],
+    )?;
+    assert_eq!(finding["classification"], "exposed", "{finding}");
+    // A helper that only logs through `console` keeps the reading too: the
+    // global may be replaced where this file cannot see.
+    for helper in [
+        "function audit(msg: string): void {\n  console.info(msg);\n}",
+        "function audit(msg: string): void {\n  console.log(msg);\n}",
+    ] {
+        assert_eq!(helper_case(helper)?, "exposed", "{helper}");
+    }
+    // Control: a receiver the owner file declares is still resolved.
+    let helper = "const sink = { write(m: string) { void m; } };\nfunction audit(msg: string): void {\n  sink.write(msg);\n}";
+    assert_eq!(helper_case(helper)?, "weakly_exposed", "{helper}");
     Ok(())
 }
