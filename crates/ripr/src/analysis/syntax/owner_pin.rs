@@ -4632,7 +4632,13 @@ pub(crate) fn returns_leave_the_function_uncached(item: &str) -> bool {
     })
 }
 
+/// The empty catch-all `macro_rules!` names a file defines once at file or
+/// item-list level. Only a `macro_rules!` item is a candidate, so a source
+/// that never spells the keyword has none and is not parsed (#18913).
 pub(crate) fn local_empty_macro_names(source: &str) -> BTreeSet<String> {
+    if !source.contains("macro_rules") {
+        return BTreeSet::new();
+    }
     parse_clean_source_file(source)
         .map(|parse| {
             local_empty_macros(parse.tree().syntax())
@@ -9608,3 +9614,6 @@ mod literal_nested_expansion_tests;
 
 #[cfg(test)]
 mod scan_per_name_work_tests;
+
+#[cfg(test)]
+mod empty_macro_names_tests;
