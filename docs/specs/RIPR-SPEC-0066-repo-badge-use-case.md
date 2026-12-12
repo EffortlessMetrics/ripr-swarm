@@ -311,7 +311,7 @@ artifact — never a silent green.
 
 The pure projection contract (the state-mapping table, the fail-closed
 precedence, and every reject-list entry) is pinned by unit tests on
-`crates/ripr/src/output/badge/public_projection.rs`:
+`crates/ripr/src/output/badge/public_projection/tests.rs`:
 
 - `tests::full_current_zero_gaps_is_zero_actionable` — clean full run renders
   `0 actionable`.

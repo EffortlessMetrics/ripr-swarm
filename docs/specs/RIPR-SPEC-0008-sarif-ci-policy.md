@@ -28,7 +28,7 @@ request renders and uploads only the diff-scoped `ripr-findings` category,
 and a manual run renders and uploads only the repo-scoped `ripr-seams`
 category. The job summary names the file that is absent by design on that
 event and reports the expected one as `missing or skipped` when it did not
-render. `ci_packet.rs::repo_seam_sarif_renders_on_manual_runs_only`,
+render. `crates/ripr/src/cli/commands/ci_packet_tests.rs::repo_seam_sarif_renders_on_manual_runs_only`,
 `manual_run_flags_a_missing_seam_sarif_not_the_diff_sarif` and the empty-root
 summary test pin this split.
 
@@ -460,30 +460,30 @@ Implemented renderer tests:
 - `crates/ripr/tests/sarif_uri_identity.rs::ordinary_escaping_controls`
 - `crates/ripr/tests/sarif_uri_identity.rs::native_backslash_does_not_alias_directory`
 - `crates/ripr/tests/sarif_uri_identity.rs::native_windows_separators_are_slashes`
-- `crates/ripr/src/output/sarif.rs::tests::sarif_renders_findings_with_stable_rule_ids`
-- `crates/ripr/src/output/sarif.rs::tests::sarif_renders_seams_with_stable_rule_ids`
-- `crates/ripr/src/output/sarif.rs::tests::sarif_finding_identity_moves_locations_but_retains_file_and_rule_boundaries`
-- `crates/ripr/src/output/sarif.rs::tests::sarif_seam_identity_is_line_independent_but_file_and_rule_bound`
-- `crates/ripr/src/output/sarif.rs::tests::sarif_finding_identity_keeps_distinct_native_unix_filenames` (`#[cfg(unix)]`: `src/a.rs` is a nested path on Windows, so this control does not run there; Windows separator conversion is pinned by `sarif_uri_identity.rs::native_windows_separators_are_slashes`)
-- `crates/ripr/src/output/sarif.rs::tests::sarif_uses_configured_finding_severity`
-- `crates/ripr/src/output/sarif.rs::tests::sarif_uses_configured_seam_severity`
-- `crates/ripr/src/output/sarif.rs::tests::sarif_omits_off_seam_class`
-- `crates/ripr/src/output/sarif.rs::tests::sarif_attaches_suppression_metadata`
-- `crates/ripr/src/output/sarif.rs::tests::sarif_projects_python_repair_card_properties`
-- `crates/ripr/src/output/sarif.rs::tests::sarif_projects_python_static_limit_no_action_properties`
-- `crates/ripr/src/output/sarif.rs::tests::sarif_projects_python_ordinary_no_action_properties`
-- `crates/ripr/src/output/sarif.rs::tests::sarif_run_with_only_not_current_findings_records_omitted_property`
-- `crates/ripr/src/output/sarif.rs::tests::sarif_empty_findings_run_omits_omitted_not_current_property`
-- `crates/ripr/src/output/sarif.rs::tests::sarif_mixed_current_and_not_current_records_omitted_count_beside_results`
-- `crates/ripr/src/output/sarif.rs::tests::same_line_same_class_findings_fold_into_one_alert_that_names_the_rest`
-- `crates/ripr/src/output/sarif.rs::tests::findings_that_differ_in_class_or_line_stay_separate`
-- `crates/ripr/src/output/sarif.rs::tests::the_kept_alert_does_not_depend_on_input_order`
-- `crates/ripr/src/output/sarif.rs::tests::a_suppressed_finding_is_not_folded_into_an_active_one`
-- `crates/ripr/src/output/sarif.rs::tests::findings_without_a_line_are_never_folded`
-- `crates/ripr/src/output/sarif.rs::tests::anchored_sarif_uris_name_member_root_files_from_the_checkout_top_level`
-- `crates/ripr/src/output/path.rs::tests::anchored_display_path_names_the_file_from_the_checkout_top_level`
-- `crates/ripr/src/output/path.rs::tests::anchored_paths_never_climb_or_invent_a_location`
-- `crates/ripr/src/output/path.rs::tests::checkout_anchor_discovers_a_member_root_below_the_git_top_level`
+- `crates/ripr/src/output/sarif/tests.rs::sarif_renders_findings_with_stable_rule_ids`
+- `crates/ripr/src/output/sarif/tests.rs::sarif_renders_seams_with_stable_rule_ids`
+- `crates/ripr/src/output/sarif/tests.rs::sarif_finding_identity_moves_locations_but_retains_file_and_rule_boundaries`
+- `crates/ripr/src/output/sarif/tests.rs::sarif_seam_identity_is_line_independent_but_file_and_rule_bound`
+- `crates/ripr/src/output/sarif/tests.rs::sarif_finding_identity_keeps_distinct_native_unix_filenames` (`#[cfg(unix)]`: `src/a.rs` is a nested path on Windows, so this control does not run there; Windows separator conversion is pinned by `sarif_uri_identity.rs::native_windows_separators_are_slashes`)
+- `crates/ripr/src/output/sarif/tests.rs::sarif_uses_configured_finding_severity`
+- `crates/ripr/src/output/sarif/tests.rs::sarif_uses_configured_seam_severity`
+- `crates/ripr/src/output/sarif/tests.rs::sarif_omits_off_seam_class`
+- `crates/ripr/src/output/sarif/tests.rs::sarif_attaches_suppression_metadata`
+- `crates/ripr/src/output/sarif/tests.rs::sarif_projects_python_repair_card_properties`
+- `crates/ripr/src/output/sarif/tests.rs::sarif_projects_python_static_limit_no_action_properties`
+- `crates/ripr/src/output/sarif/tests.rs::sarif_projects_python_ordinary_no_action_properties`
+- `crates/ripr/src/output/sarif/tests.rs::sarif_run_with_only_not_current_findings_records_omitted_property`
+- `crates/ripr/src/output/sarif/tests.rs::sarif_empty_findings_run_omits_omitted_not_current_property`
+- `crates/ripr/src/output/sarif/tests.rs::sarif_mixed_current_and_not_current_records_omitted_count_beside_results`
+- `crates/ripr/src/output/sarif/tests.rs::same_line_same_class_findings_fold_into_one_alert_that_names_the_rest`
+- `crates/ripr/src/output/sarif/tests.rs::findings_that_differ_in_class_or_line_stay_separate`
+- `crates/ripr/src/output/sarif/tests.rs::the_kept_alert_does_not_depend_on_input_order`
+- `crates/ripr/src/output/sarif/tests.rs::a_suppressed_finding_is_not_folded_into_an_active_one`
+- `crates/ripr/src/output/sarif/tests.rs::findings_without_a_line_are_never_folded`
+- `crates/ripr/src/output/sarif/tests.rs::anchored_sarif_uris_name_member_root_files_from_the_checkout_top_level`
+- `crates/ripr/src/output/path/tests.rs::anchored_display_path_names_the_file_from_the_checkout_top_level`
+- `crates/ripr/src/output/path/tests.rs::anchored_paths_never_climb_or_invent_a_location`
+- `crates/ripr/src/output/path/tests.rs::checkout_anchor_discovers_a_member_root_below_the_git_top_level`
 - `crates/ripr/tests/checkout_anchored_locations.rs::member_root_rust_findings_name_files_from_the_checkout_top_level`
 - `crates/ripr/tests/checkout_anchored_locations.rs::member_root_python_findings_name_files_from_the_checkout_top_level`
 

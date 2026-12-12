@@ -831,13 +831,13 @@ change to the witness rules (such as the owner-call spellings in state 2,
   `output/agent_seam_packets.rs` pin ungraded classified and unclassified rows,
   graded rows, reason-only absent-assertion hover and producer-owned fix-site
   selection beside a stronger row.
-- `crates/ripr/src/analysis/classify/reveal.rs::tests` — examined misses are
+- `crates/ripr/src/analysis/classify/reveal/tests.rs` — examined misses are
   listed and rank after matched tests.
-- `crates/ripr/src/analysis/classify/reveal.rs::tests::near_owner_rows_name_tests_that_call_the_owner_or_its_caller`,
-  `crates/ripr/src/analysis/classify/reveal.rs::tests::finalized_related_tests_lead_with_rows_near_the_owner_within_a_tier`
+- `crates/ripr/src/analysis/classify/reveal/tests.rs::near_owner_rows_name_tests_that_call_the_owner_or_its_caller`,
+  `crates/ripr/src/analysis/classify/reveal/tests.rs::finalized_related_tests_lead_with_rows_near_the_owner_within_a_tier`
   and `crates/ripr/tests/related_window_near_owner.rs::wrapper_tests_fill_the_window_before_file_only_neighbours`
   — rows near the owner lead their tier and fill the window (#15026).
-- `crates/ripr/src/output/related_test_miss.rs::tests` — reason prose and the
+- `crates/ripr/src/output/related_test_miss/tests.rs` — reason prose and the
   row-owned support controls (#5564): per-row boundaries, no cross-row or
   finding-wide borrowing, typed-family wording, absent support, row-order
   permutation and serde ownership.
@@ -849,14 +849,14 @@ change to the witness rules (such as the owner-call spellings in state 2,
   packet-backed matrix: advisory, deferred, weak, missing and limited rows keep
   no miss; the reason follows relation, test and oracle IDs under reordered
   packet arrays; and the rule writes no field but `miss`.
-- `crates/ripr/src/output/related_test_miss.rs::tests`,
-  `crates/ripr/src/output/human.rs::tests`, `crates/ripr/src/lsp/tests.rs`,
-  `crates/ripr/src/mcp/gaps.rs::tests` — the same packet-backed row, token and
+- `crates/ripr/src/output/related_test_miss/tests.rs`,
+  `crates/ripr/src/output/human/tests.rs`, `crates/ripr/src/lsp/tests.rs`,
+  `crates/ripr/src/mcp/gaps/tests.rs` — the same packet-backed row, token and
   shared sentence in check JSON, the context packet, human-full, `ripr
   explain`, the human digest, LSP hover, related information and diagnostic
   data, and MCP gap evidence; no projected surface adds a decision that reads
   `miss` beyond the Rust gaps listed above.
-- `crates/ripr/src/output/human/explain.rs::tests` — an unconfirmed row is not
+- `crates/ripr/src/output/human/explain/tests.rs` — an unconfirmed row is not
   labelled a miss.
 - `crates/ripr/src/analysis/language/python/python_tests.rs` and
   `crates/ripr/src/analysis/language/typescript/admission_tests.rs`
@@ -876,7 +876,7 @@ change to the witness rules (such as the owner-call spellings in state 2,
 - `crates/ripr/src/analysis/language/typescript/owner_path_tests.rs` — the
   owner-path disposition controls: each parsed case asserts relation,
   disposition, parity with the frozen pre-#5523 boolean, and the row oracle.
-- `crates/ripr/src/output/typescript_packet_projection.rs`
+- `crates/ripr/src/output/typescript_packet_projection/tests.rs`
   (`moved_assertion_selection_is_never_agent_packet_eligible`) — a moved row
   keeps the finding out of the repair packet.
 - `crates/ripr/src/app/tests/python_family_selection_packets.rs` — end-to-end

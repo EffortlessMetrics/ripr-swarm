@@ -1596,9 +1596,9 @@ report with zero records still carries its route.
 
 ## Test Mapping
 
-- `crates/ripr/src/output/human/triage/removal_action.rs::tests::removed_lines_name_their_static_evidence` — #15335 positive: removed lines name their class counts.
-- `crates/ripr/src/output/human/triage/removal_action.rs::tests::a_moved_line_keeps_the_earlier_wording` — #15335 negative: a moved line keeps the generic base-side line.
-- `crates/ripr/src/output/human/triage/removal_action.rs::tests::unresolved_or_empty_sets_keep_the_earlier_wording` — #15335 negative: unresolved currentness and empty sets.
+- `crates/ripr/src/output/human/triage/removal_action/tests.rs::removed_lines_name_their_static_evidence` — #15335 positive: removed lines name their class counts.
+- `crates/ripr/src/output/human/triage/removal_action/tests.rs::a_moved_line_keeps_the_earlier_wording` — #15335 negative: a moved line keeps the generic base-side line.
+- `crates/ripr/src/output/human/triage/removal_action/tests.rs::unresolved_or_empty_sets_keep_the_earlier_wording` — #15335 negative: unresolved currentness and empty sets.
 - `crates/ripr/src/output/human/agent_tests.rs::agent_explain_navigation_preserves_scope_format_and_policy_compatibility` — three branches, source scopes, quoting and explicit-policy fallback.
 - `crates/ripr/tests/agent_compact_navigation.rs::compact_check_explain_context_journey_preserves_the_selected_subject` — literal built-binary check, explain and context journeys.
 - `crates/ripr/src/output/human/agent_tests.rs::static_limited_run_stops_and_names_the_limit_instead_of_a_gap` — #13594 negative: no `missing=-` record, `limits=` and drill-in kept.
@@ -1608,9 +1608,9 @@ report with zero records still carries its route.
 - `crates/ripr/tests/weak_reach_hint.rs::unestablished_reach_never_takes_the_weak_discriminator_shortcut` — every non-`yes` reach state withholds the reaching-test hint (#7330).
 - `crates/ripr/tests/weak_reach_hint.rs::guard_refusal_does_not_override_unestablished_reach` — guard refusal positive and unestablished-reach controls (#7330).
 - `crates/ripr/tests/weak_reach_hint.rs::unrevealed_weak_reach_why_line_does_not_contradict_summary` — real proximity-only unrevealed finding names the file/name link; reach `yes` keeps the reaching-test hint (#15336).
-- `crates/ripr/src/output/human/sections.rs::unrevealed_weak_reach_names_the_link_only_for_proximity_summaries` — marker gate: non-marker weak, `No` and callee-only reach keep their hints (#15336).
-- `crates/ripr/src/output/human.rs::unconfirmed_reach_finding_renders_at_note_severity` — unsupported reach renders `note` on the digest, full and explain renders; reach `yes` keeps `warning`; configured `off` passes through (#15336).
-- `crates/ripr/src/output/human.rs::unconfirmed_reach_state_and_glossaries_do_not_claim_reach` — possible-gap `State:` words through first-run and repeat legend renders; legend and `human-full` `Terms:` never say these buckets prove reach; machine classes and counts are identical to the confirmed control (#15336).
+- `crates/ripr/src/output/human/sections/classification_hint_tests.rs::unrevealed_weak_reach_names_the_link_only_for_proximity_summaries` — marker gate: non-marker weak, `No` and callee-only reach keep their hints (#15336).
+- `crates/ripr/src/output/human/tests.rs::unconfirmed_reach_finding_renders_at_note_severity` — unsupported reach renders `note` on the digest, full and explain renders; reach `yes` keeps `warning`; configured `off` passes through (#15336).
+- `crates/ripr/src/output/human/tests.rs::unconfirmed_reach_state_and_glossaries_do_not_claim_reach` — possible-gap `State:` words through first-run and repeat legend renders; legend and `human-full` `Terms:` never say these buckets prove reach; machine classes and counts are identical to the confirmed control (#15336).
 
 - `crates/ripr/src/output/human/agent_tests.rs::explain_agent_gap_is_one_record_one_test_open_terminal_and_context_next`
 - `crates/ripr/src/output/human/agent_tests.rs::explain_agent_undiscriminated_gap_carries_owner_and_before_and_skips_context`
@@ -1629,32 +1629,32 @@ report with zero records still carries its route.
 - `crates/ripr/tests/cli_smoke.rs::explain_format_agent_prints_compact_lines_and_json_is_refused`
 - `crates/ripr/tests/cli_smoke.rs::explain_format_agent_from_artifact_replays_the_context_next_command`
 
-- `crates/ripr/src/output/human.rs::tests::plain_language_default_and_glossed_human_full` (#10691: the default view carries none of probe, canonical gap, observable sink, unsuppressed, Missing discriminator; `human-full` keeps the glossed tokens)
-- `crates/ripr/src/output/human.rs::tests::bounded_adapter_unavailable_limitation_is_one_plain_pointer` (#10691)
-- `crates/ripr/src/output/human.rs::tests::render_finding_marks_a_match_arm_head_only_after_row`
-- `crates/ripr/src/output/human.rs::tests::render_finding_adds_no_arm_note_when_the_after_row_is_complete`
-- `crates/ripr/src/output/human.rs::tests::render_finding_arm_note_ignores_arrows_in_literals_and_comments`
+- `crates/ripr/src/output/human/tests.rs::plain_language_default_and_glossed_human_full` (#10691: the default view carries none of probe, canonical gap, observable sink, unsuppressed, Missing discriminator; `human-full` keeps the glossed tokens)
+- `crates/ripr/src/output/human/tests.rs::bounded_adapter_unavailable_limitation_is_one_plain_pointer` (#10691)
+- `crates/ripr/src/output/human/tests.rs::render_finding_marks_a_match_arm_head_only_after_row`
+- `crates/ripr/src/output/human/tests.rs::render_finding_adds_no_arm_note_when_the_after_row_is_complete`
+- `crates/ripr/src/output/human/tests.rs::render_finding_arm_note_ignores_arrows_in_literals_and_comments`
 - `crates/ripr/tests/cli_smoke.rs::check_human_full_marks_head_only_match_arm_after_row`
-- `crates/ripr/src/output/human.rs::tests::render_finding_arm_note_preserves_literal_body_presence`
+- `crates/ripr/src/output/human/tests.rs::render_finding_arm_note_preserves_literal_body_presence`
 - `crates/ripr/tests/cli_smoke.rs::check_human_full_keeps_a_final_literal_arm_body_note_without_a_comma`
-- `crates/ripr/src/analysis/classify/decision.rs::tests::infection_unknown_next_step_names_a_concrete_action`
-- `crates/ripr/src/analysis/classify/decision.rs::tests::infection_unknown_next_step_only_names_condition_sides_for_predicates`
-- `crates/ripr/src/output/human.rs::tests::human_evidence_spells_the_unconfirmed_observation_in_words`
-- `crates/ripr/src/output/human.rs::tests::plain_observation_wording_handles_each_producer_form`
-- `crates/ripr/src/output/human.rs::tests::shared_evidence_rows_spell_the_unconfirmed_observation_in_words`
-- `crates/ripr/src/output/human.rs::tests::weakness_list_drops_producer_marker_but_keeps_embedded_token_and_json`
+- `crates/ripr/src/analysis/classify/decision/tests.rs::infection_unknown_next_step_names_a_concrete_action`
+- `crates/ripr/src/analysis/classify/decision/tests.rs::infection_unknown_next_step_only_names_condition_sides_for_predicates`
+- `crates/ripr/src/output/human/tests.rs::human_evidence_spells_the_unconfirmed_observation_in_words`
+- `crates/ripr/src/output/human/tests.rs::plain_observation_wording_handles_each_producer_form`
+- `crates/ripr/src/output/human/tests.rs::shared_evidence_rows_spell_the_unconfirmed_observation_in_words`
+- `crates/ripr/src/output/human/tests.rs::weakness_list_drops_producer_marker_but_keeps_embedded_token_and_json`
 - `crates/ripr/src/lsp/tests.rs::finding_hover_spells_the_unconfirmed_observation_in_words`
 - `crates/ripr/src/lsp/tests.rs::finding_hover_with_named_missing_discriminator_spells_markers_in_words`
-- `crates/ripr/src/lsp/hover.rs::seam_hover_tests::seam_hover_spells_the_unconfirmed_observation_in_words`
-- `crates/ripr/src/output/human.rs::tests::plain_wording_leaves_backticked_source_literals_alone`
-- `crates/ripr/src/output/human.rs::tests::evidence_path_keeps_the_assertion_not_credited_reason_beside_flow_rows`
-- `crates/ripr/src/output/human.rs::tests::plain_observation_wording_never_modifies_embedded_source_text`
+- `crates/ripr/src/lsp/hover/seam_hover_tests.rs::seam_hover_spells_the_unconfirmed_observation_in_words`
+- `crates/ripr/src/output/human/tests.rs::plain_wording_leaves_backticked_source_literals_alone`
+- `crates/ripr/src/output/human/tests.rs::evidence_path_keeps_the_assertion_not_credited_reason_beside_flow_rows`
+- `crates/ripr/src/output/human/tests.rs::plain_observation_wording_never_modifies_embedded_source_text`
 - `crates/ripr/tests/observation_wording_python_literals.rs::single_backtick_before_the_token_prints_as_written`
 - `crates/ripr/tests/observation_wording_python_literals.rs::bare_token_message_prints_as_written`
 - `crates/ripr/tests/observation_wording_source_literals.rs::renamed_parameter_equal_to_the_token_prints_as_written`
 - `crates/ripr/tests/observation_wording_source_literals.rs::renamed_parameter_containing_the_token_prints_as_written`
 - `crates/ripr/tests/observation_wording_source_literals.rs::ordinary_parameter_keeps_the_prose_free_of_the_raw_marker`
-- `crates/ripr/src/output/human.rs::tests::no_static_path_weakness_list_drops_restated_evidence` (a `no_static_path` finding's Weakness list and digest pointer omit the three generic entries its Evidence block already states as `no`; distinct entries and other classes are unchanged)
+- `crates/ripr/src/output/human/tests.rs::no_static_path_weakness_list_drops_restated_evidence` (a `no_static_path` finding's Weakness list and digest pointer omit the three generic entries its Evidence block already states as `no`; distinct entries and other classes are unchanged)
 - `crates/ripr/tests/agent_stub_at_disclosure.rs::non_rust_paths_refuse_before_rust_analysis_and_never_write`
 - `crates/ripr/tests/agent_stub_at_disclosure.rs::python_marker_without_config_keeps_feature_admission`
 - `crates/ripr/tests/agent_stub_at_disclosure.rs::malformed_config_precedes_non_rust_stub_refusal`
@@ -1663,66 +1663,66 @@ report with zero records still carries its route.
 - `crates/ripr/tests/agent_stub_compiles.rs::kind_nearest_hint_filters_before_the_cap_and_recovers_the_error_stub`
 - `crates/ripr/tests/agent_stub_compiles.rs::kind_not_found_without_a_matching_family_suggests_no_other_seams`
 - `crates/ripr/tests/agent_stub_compiles.rs::kind_suffix_refusal_does_not_claim_filtered_family_is_absent`
-- `crates/ripr/src/output/human.rs::tests::bounded_human_output_caps_many_findings_and_reports_omitted_count`
-- `crates/ripr/src/output/human.rs::tests::terminal_safe_escapes_controls_and_bidi_but_keeps_lines_and_tabs`
+- `crates/ripr/src/output/human/tests.rs::bounded_human_output_caps_many_findings_and_reports_omitted_count`
+- `crates/ripr/src/output/human/tests.rs::terminal_safe_escapes_controls_and_bidi_but_keeps_lines_and_tabs`
 - `crates/ripr/tests/hostile_repos.rs::terminal_control_bytes_in_repo_text_never_reach_the_terminal`
 - `crates/ripr/tests/hostile_repos.rs::control_bytes_in_names_and_config_never_reach_github_output_stderr_or_commands`
-- `crates/ripr/src/output/human.rs::tests::bounded_human_output_does_not_select_exposed_over_non_exposed_repair`
-- `crates/ripr/src/output/human.rs::tests::bounded_human_output_reports_missing_scope_as_start_here_state`
-- `crates/ripr/src/output/human.rs::tests::start_here_prefers_a_python_finding_with_a_repair_card`
-- `crates/ripr/src/output/human.rs::tests::bounded_human_output_keeps_preview_language_in_preview_limited_state`
-- `crates/ripr/src/output/human.rs::tests::bounded_human_output_prefers_stable_gap_over_preview_with_route`
-- `crates/ripr/src/output/human.rs::tests::bounded_human_output_reports_no_actionable_gap_when_all_findings_suppressed`
-- `crates/ripr/src/output/human.rs::tests::digest_labels_observation_rationale_as_observed_advisory_for_exposed`
-- `crates/ripr/src/output/human.rs::tests::digest_keeps_missing_discriminator_label_for_non_exposed_classes`
-- `crates/ripr/src/output/human.rs::tests::preview_limited_safe_action_names_terminal_manual_step_for_closed_packet`
-- `crates/ripr/src/output/human.rs::tests::preview_limited_safe_action_says_no_repair_for_exposed_typescript`
+- `crates/ripr/src/output/human/tests.rs::bounded_human_output_does_not_select_exposed_over_non_exposed_repair`
+- `crates/ripr/src/output/human/tests.rs::bounded_human_output_reports_missing_scope_as_start_here_state`
+- `crates/ripr/src/output/human/tests.rs::start_here_prefers_a_python_finding_with_a_repair_card`
+- `crates/ripr/src/output/human/tests.rs::bounded_human_output_keeps_preview_language_in_preview_limited_state`
+- `crates/ripr/src/output/human/tests.rs::bounded_human_output_prefers_stable_gap_over_preview_with_route`
+- `crates/ripr/src/output/human/tests.rs::bounded_human_output_reports_no_actionable_gap_when_all_findings_suppressed`
+- `crates/ripr/src/output/human/tests.rs::digest_labels_observation_rationale_as_observed_advisory_for_exposed`
+- `crates/ripr/src/output/human/tests.rs::digest_keeps_missing_discriminator_label_for_non_exposed_classes`
+- `crates/ripr/src/output/human/tests.rs::preview_limited_safe_action_names_terminal_manual_step_for_closed_packet`
+- `crates/ripr/src/output/human/tests.rs::preview_limited_safe_action_says_no_repair_for_exposed_typescript`
 - `crates/ripr/src/output/human.rs::tests::preview_limited_closed_packet_unknown_class_asks_for_manual_check`
-- `crates/ripr/src/output/human.rs::tests::preview_limited_closed_packet_shows_validator_cause_over_preamble`
-- `crates/ripr/src/output/human.rs::tests::preview_limited_safe_action_names_complete_but_advisory_packet`
-- `crates/ripr/src/output/human.rs::tests::preview_limited_safe_action_names_limitation_block_when_no_fields_missing`
-- `crates/ripr/src/output/human.rs::tests::preview_limited_safe_action_uses_closed_packet_line_without_static_limit_kind`
-- `crates/ripr/src/output/human.rs::tests::preview_limited_python_no_static_path_names_untested_code`
+- `crates/ripr/src/output/human/tests.rs::preview_limited_closed_packet_shows_validator_cause_over_preamble`
+- `crates/ripr/src/output/human/tests.rs::preview_limited_safe_action_names_complete_but_advisory_packet`
+- `crates/ripr/src/output/human/tests.rs::preview_limited_safe_action_names_limitation_block_when_no_fields_missing`
+- `crates/ripr/src/output/human/tests.rs::preview_limited_safe_action_uses_closed_packet_line_without_static_limit_kind`
+- `crates/ripr/src/output/human/tests.rs::preview_limited_python_no_static_path_names_untested_code`
 - `crates/ripr/tests/cli_smoke.rs::check_python_finding_without_repair_card_names_the_terminal_manual_step`
 - `crates/ripr/tests/cli_smoke.rs::check_python_finding_with_repair_card_points_at_the_card`
-- `crates/ripr/src/output/human.rs::tests::human_full_preserves_legacy_all_findings_output`
-- `crates/ripr/src/output/format.rs::tests::parses_human_full_aliases`
-- `crates/ripr/src/output/format.rs::tests::human_full_is_not_repo_scope`
+- `crates/ripr/src/output/human/tests.rs::human_full_preserves_legacy_all_findings_output`
+- `crates/ripr/src/output/format/tests.rs::parses_human_full_aliases`
+- `crates/ripr/src/output/format/tests.rs::human_full_is_not_repo_scope`
 - `crates/ripr/src/cli/commands.rs::tests::repo_scope_format_with_base_emits_scope_warning`
 - `crates/ripr/src/cli/commands.rs::tests::repo_scope_format_with_diff_emits_scope_warning`
 - `crates/ripr/src/cli/commands.rs::tests::diff_json_with_base_does_not_emit_repo_scope_warning`
-- `crates/ripr/src/output/first_pr.rs::tests::first_pr_check_missing_packet_error_explains_validate_only_mode`
-- `crates/ripr/src/output/first_pr.rs::tests::first_pr_write_command_preserves_explicit_gap_ledger_only`
-- `crates/ripr/src/output/first_pr.rs::tests::first_pr_write_command_renders_only_an_explicit_base`
+- `crates/ripr/src/output/first_pr/tests.rs::first_pr_check_missing_packet_error_explains_validate_only_mode`
+- `crates/ripr/src/output/first_pr/tests.rs::first_pr_write_command_preserves_explicit_gap_ledger_only`
+- `crates/ripr/src/output/first_pr/tests.rs::first_pr_write_command_renders_only_an_explicit_base`
 - `crates/ripr/tests/cli_smoke.rs::first_pr_check_missing_packet_suggests_rooted_out_dir`
 - `crates/ripr/tests/cli_smoke.rs::first_pr_check_missing_packet_recovers_without_a_resolvable_base`
 - `crates/ripr/tests/cli_smoke.rs::first_pr_check_recovery_write_resolves_the_default_base`
-- `crates/ripr/src/output/human.rs::tests::evidence_window_discloses_related_tests_cap`
-- `crates/ripr/src/output/human.rs::tests::evidence_window_discloses_observed_values_cap`
-- `crates/ripr/src/output/human.rs::tests::evidence_window_observed_values_pointer_names_json_cap_beyond_it`
-- `crates/ripr/src/output/human.rs::tests::digest_related_test_line_carries_the_total`
-- `crates/ripr/src/output/human.rs::tests::digest_missing_discriminator_discloses_one_of_n_window`
+- `crates/ripr/src/output/human/tests.rs::evidence_window_discloses_related_tests_cap`
+- `crates/ripr/src/output/human/tests.rs::evidence_window_discloses_observed_values_cap`
+- `crates/ripr/src/output/human/tests.rs::evidence_window_observed_values_pointer_names_json_cap_beyond_it`
+- `crates/ripr/src/output/human/tests.rs::digest_related_test_line_carries_the_total`
+- `crates/ripr/src/output/human/tests.rs::digest_missing_discriminator_discloses_one_of_n_window`
 - `crates/ripr/tests/cli_smoke/discarded_matches.rs::bounded_legend_capture_projection_is_exact_and_preserves_evidence`
-- `crates/ripr/src/output/human.rs::tests::hidden_block_lists_omitted_findings_by_file_line_and_class`
-- `crates/ripr/src/output/human.rs::tests::hidden_block_all_base_side_run_names_base_side_evidence`
-- `crates/ripr/src/output/human.rs::tests::hidden_block_unresolved_subject_run_names_the_unknown_not_base_side`
-- `crates/ripr/src/output/human.rs::tests::hidden_block_mixed_currentness_run_names_base_side_and_unresolved_counts`
-- `crates/ripr/src/output/human.rs::tests::hidden_block_list_discloses_remainder_beyond_its_window`
-- `crates/ripr/src/output/human.rs::tests::hidden_block_window_names_gap_findings_before_already_noticed_ones`
-- `crates/ripr/src/output/human.rs::tests::hidden_block_remainder_names_each_unlisted_class_by_position`
-- `crates/ripr/src/output/human.rs::tests::hidden_block_groups_same_owner_class_and_reason_into_one_row`
-- `crates/ripr/src/output/human.rs::tests::hidden_block_window_counts_grouped_rows_and_remainder_findings`
-- `crates/ripr/src/output/human.rs::tests::hidden_block_keeps_stub_route_findings_one_row_each`
-- `crates/ripr/src/output/human.rs::tests::hidden_block_keeps_owner_less_rows_apart_and_orders_mixed_rows`
-- `crates/ripr/src/output/human.rs::tests::hidden_block_window_ranks_a_group_by_its_best_member`
-- `crates/ripr/src/output/human/triage.rs::tests::check_adapter_alternates_follow_the_shared_priority_not_report_order`
-- `crates/ripr/src/output/human/triage.rs::tests::start_here_does_not_rank_an_unprintable_route_as_a_repair_route`
-- `crates/ripr/src/output/human/triage.rs::tests::start_here_orders_static_limited_findings_by_evidence_not_class`
-- `crates/ripr/src/output/human.rs::tests::hidden_identity_completeness_requires_unbounded_json`
-- `crates/ripr/src/output/human.rs::tests::hidden_identity_window_discloses_only_a_real_tail`
-- `crates/ripr/src/output/json/mod.rs::tests::check_findings_completeness_at_byte_boundary`
-- `crates/ripr/src/output/human.rs::tests::long_gap_id_is_capped_in_the_default_view_and_short_ids_are_whole`
-- `crates/ripr/src/output/github.rs::tests::render_caps_a_huge_canonical_gap_id_in_the_annotation`
+- `crates/ripr/src/output/human/tests.rs::hidden_block_lists_omitted_findings_by_file_line_and_class`
+- `crates/ripr/src/output/human/tests.rs::hidden_block_all_base_side_run_names_base_side_evidence`
+- `crates/ripr/src/output/human/tests.rs::hidden_block_unresolved_subject_run_names_the_unknown_not_base_side`
+- `crates/ripr/src/output/human/tests.rs::hidden_block_mixed_currentness_run_names_base_side_and_unresolved_counts`
+- `crates/ripr/src/output/human/tests.rs::hidden_block_list_discloses_remainder_beyond_its_window`
+- `crates/ripr/src/output/human/tests.rs::hidden_block_window_names_gap_findings_before_already_noticed_ones`
+- `crates/ripr/src/output/human/tests.rs::hidden_block_remainder_names_each_unlisted_class_by_position`
+- `crates/ripr/src/output/human/tests.rs::hidden_block_groups_same_owner_class_and_reason_into_one_row`
+- `crates/ripr/src/output/human/tests.rs::hidden_block_window_counts_grouped_rows_and_remainder_findings`
+- `crates/ripr/src/output/human/tests.rs::hidden_block_keeps_stub_route_findings_one_row_each`
+- `crates/ripr/src/output/human/tests.rs::hidden_block_keeps_owner_less_rows_apart_and_orders_mixed_rows`
+- `crates/ripr/src/output/human/tests.rs::hidden_block_window_ranks_a_group_by_its_best_member`
+- `crates/ripr/src/output/human/triage/tests.rs::check_adapter_alternates_follow_the_shared_priority_not_report_order`
+- `crates/ripr/src/output/human/triage/tests.rs::start_here_does_not_rank_an_unprintable_route_as_a_repair_route`
+- `crates/ripr/src/output/human/triage/tests.rs::start_here_orders_static_limited_findings_by_evidence_not_class`
+- `crates/ripr/src/output/human/tests.rs::hidden_identity_completeness_requires_unbounded_json`
+- `crates/ripr/src/output/human/tests.rs::hidden_identity_window_discloses_only_a_real_tail`
+- `crates/ripr/src/output/json/tests.rs::check_findings_completeness_at_byte_boundary`
+- `crates/ripr/src/output/human/tests.rs::long_gap_id_is_capped_in_the_default_view_and_short_ids_are_whole`
+- `crates/ripr/src/output/github/tests.rs::render_caps_a_huge_canonical_gap_id_in_the_annotation`
 - `cargo xtask goldens check`
 
 ## Implementation Mapping

@@ -417,7 +417,7 @@ read-only and without execution authority (ADR 0022):
 
 ## Test Mapping
 
-- `crates/ripr/src/mcp/repair.rs::tests` — session transaction route,
+- `crates/ripr/src/mcp/repair/tests.rs` — session transaction route,
   ineligibility, fail-closed states, root-bound identity, supersession,
   receipt status, durable-store negatives, vocabulary mapping, and
   `CommandSpec` projection experiments. #5199 gives every semantic fixture
@@ -438,7 +438,7 @@ read-only and without execution authority (ADR 0022):
   legacy normalization and field priority, incomplete/missing-status guards,
   and near-token refusal. They do not establish producer or retention
   authenticity for those compatibility inputs.
-- `crates/ripr/src/mcp/gaps.rs::tests` — the committed producer
+- `crates/ripr/src/mcp/gaps/tests.rs` — the committed producer
   repair-readiness evaluation and its fail-closed gates.
 - `crates/ripr/tests/mcp_stdio.rs`
   `mcp_readiness_never_exceeds_the_cli_repair_gate` and
@@ -447,11 +447,11 @@ read-only and without execution authority (ADR 0022):
   (#8717).
 - `crates/ripr/tests/mcp_stdio.rs`
   `mcp_prepare_repair_agrees_with_the_cli_on_inline_test_seams` and
-  `crates/ripr/src/mcp/gaps.rs::tests::inline_admission_lifts_only_the_matching_non_surface_fix_site`
+  `crates/ripr/src/mcp/gaps/tests.rs::inline_admission_lifts_only_the_matching_non_surface_fix_site`
   — one governed inline module is repair-ready with the module confinement
   stated, two candidate modules stay refused, and the lift needs the exact
   admitted file (#5516).
-- `crates/ripr/src/mcp/protocol.rs::tests` + `server_tests.rs` —
+- `crates/ripr/src/mcp/protocol/tests.rs` + `server_tests.rs` —
   descriptors, vocabulary, instructions, dispatch-edge rejections, and
   pre-refresh typed failures.
 - `crates/ripr/tests/mcp_sdk.rs`, `crates/ripr/tests/mcp_stdio.rs` —

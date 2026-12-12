@@ -273,20 +273,20 @@ and progress ends cancelled or superseded, never failed.
 
 ## Test Mapping
 
-- `crates/ripr/src/lsp/component_outcome.rs::tests::degraded_states_are_exactly_limited_and_failed`
+- `crates/ripr/src/lsp/component_outcome/tests.rs::degraded_states_are_exactly_limited_and_failed`
   — degradation vocabulary.
-- `crates/ripr/src/lsp/component_outcome.rs::tests::failed_outcome_bounds_and_redacts_message`
+- `crates/ripr/src/lsp/component_outcome/tests.rs::failed_outcome_bounds_and_redacts_message`
   — bounded, path-redacted messages.
-- `crates/ripr/src/lsp/component_outcome.rs::tests::status_payload_names_component_state_kind_and_recovery`
+- `crates/ripr/src/lsp/component_outcome/tests.rs::status_payload_names_component_state_kind_and_recovery`
   — typed status payload shape.
-- `crates/ripr/src/lsp/component_outcome.rs::tests::degradation_signature_is_none_without_degradation_and_stable_when_degraded`
+- `crates/ripr/src/lsp/component_outcome/tests.rs::degradation_signature_is_none_without_degradation_and_stable_when_degraded`
   — dedup signature stability.
-- `crates/ripr/src/lsp/component_outcome.rs::tests::degradation_log_message_names_component_and_recovery`
+- `crates/ripr/src/lsp/component_outcome/tests.rs::degradation_log_message_names_component_and_recovery`
   — concise warning text.
-- `crates/ripr/src/lsp/diagnostics.rs::tests::derive_run_status_marks_degraded_component_run_limited`
+- `crates/ripr/src/lsp/diagnostics/diagnostic_policy_tests.rs::derive_run_status_marks_degraded_component_run_limited`
   — single aggregation: degraded component yields `limited`, precedence
   preserved.
-- `crates/ripr/src/lsp/diagnostics.rs::tests::load_gap_ledger_records_types_every_failure_mode`
+- `crates/ripr/src/lsp/diagnostics/seam_diagnostic_tests.rs::load_gap_ledger_records_types_every_failure_mode`
   — one ledger interpretation feeding both the outcome and the projection.
 - `crates/ripr/src/lsp/tests.rs::lsp_production_sources_have_no_stderr_degradation_fallback`
   — guard: no `eprintln!` remains in LSP production sources.

@@ -326,21 +326,21 @@ body only stringifies the macro or compares an `assert_*` variable.
 
 ## Test Mapping
 
-- `crates/ripr/src/analysis/language/rust/oracles.rs::tests::macro_wrapped_assertion_limit_names_reachable_unobserved_assertion_macro`
-- `crates/ripr/src/analysis/language/rust/oracles.rs::tests::macro_wrapped_assertion_limit_ignores_known_assertion_macros`
-- `crates/ripr/src/analysis/language/rust/oracles.rs::tests::owner_scoped_assertion_scan_requires_an_owner_call_in_the_arguments`
-- `crates/ripr/src/analysis/language/rust/oracles.rs::tests::weakly_exposed_limit_needs_a_complete_direct_window_and_a_proximity_oracle`
+- `crates/ripr/src/analysis/language/rust/oracles/tests.rs::macro_wrapped_assertion_limit_names_reachable_unobserved_assertion_macro`
+- `crates/ripr/src/analysis/language/rust/oracles/tests.rs::macro_wrapped_assertion_limit_ignores_known_assertion_macros`
+- `crates/ripr/src/analysis/language/rust/oracles/tests.rs::owner_scoped_assertion_scan_requires_an_owner_call_in_the_arguments`
+- `crates/ripr/src/analysis/language/rust/oracles/tests.rs::weakly_exposed_limit_needs_a_complete_direct_window_and_a_proximity_oracle`
 - `crates/ripr/src/analysis/language/rust/proximity_reach_tests.rs::an_owner_call_inside_an_unread_assertion_macro_names_the_macro_limit`
 - `crates/ripr/src/analysis/language/rust/proximity_reach_tests.rs::an_unread_assertion_macro_without_the_owner_call_keeps_the_gap`
 - `crates/ripr/src/analysis/language/rust/proximity_reach_tests.rs::a_direct_test_with_a_recognized_oracle_keeps_the_gap`
 - `crates/ripr/src/analysis/language/rust/proximity_reach_tests.rs::an_owner_call_quoted_by_stringify_keeps_the_gap`
 - `crates/ripr/src/analysis/language/rust/proximity_reach_tests.rs::a_trait_default_method_owner_keeps_the_gap`
-- `crates/ripr-contract/src/domain/language.rs::tests::static_limit_kind_wire_strings_are_stable`
-- `crates/ripr-contract/src/domain/language.rs::tests::static_limit_kind_describe_is_present_and_distinct`
-- `crates/ripr/src/lsp/gap_artifacts.rs::tests::validation_accepts_rust_macro_wrapped_assertion_static_limit_kind`
+- `crates/ripr-contract/src/domain/language/tests.rs::static_limit_kind_wire_strings_are_stable`
+- `crates/ripr-contract/src/domain/language/tests.rs::static_limit_kind_describe_is_present_and_distinct`
+- `crates/ripr/src/lsp/gap_artifacts/tests.rs::validation_accepts_rust_macro_wrapped_assertion_static_limit_kind`
 - `fixtures/rust_macro_wrapped_assertion_limitation/expected/check.json`
 - `fixtures/rust_tolerance_assertion_macro_limitation/expected/check.json`
-- `crates/ripr/src/analysis/language/rust/oracles.rs::tests::a_tolerance_macro_gets_a_numeric_next_step_and_nothing_else_changes`
+- `crates/ripr/src/analysis/language/rust/oracles/tests.rs::a_tolerance_macro_gets_a_numeric_next_step_and_nothing_else_changes`
 - `fixtures/rust_tolerance_ne_assertion_macro_limitation/expected/check.json`
 - `crates/ripr/tests/rust_assertion_provider_macro_inventory.rs::provider_assertion_macro_inventory_matches_current_behavior`
 - `fixtures/evidence-promotion-honesty-corpus/corpus.json` case

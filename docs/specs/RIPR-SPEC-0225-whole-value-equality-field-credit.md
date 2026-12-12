@@ -343,7 +343,7 @@ rejected alternative. Any can be reversed later without touching the rest.
      non-record array element may exit during array construction (blocks,
      calls, macros and similar exit-capable shapes). Ordinary arithmetic on
      literals and paths does not demote (#8084,
-     `crates/ripr/src/analysis/classifier/evidence.rs::a_sibling_field_that_may_exit_keeps_return_value_weakly`);
+     `crates/ripr/src/analysis/classifier/evidence/tests.rs::a_sibling_field_that_may_exit_keeps_return_value_weakly`);
 
    - the owner's name is the name of no other indexed function, because the
      owner call is matched by name and a nested module's `super::rows` or a
@@ -651,7 +651,7 @@ The diff changes `retries: n + 2` to `retries: n + 1` in `build`; `Config` deriv
 - Decision 11: `a_field_read_is_foreign_only_on_a_value_the_test_built` and
   the #16551 rows of
   `a_field_overwritten_before_the_assertion_is_not_the_owner_field` in
-  `crates/ripr/src/analysis/classify/activation.rs`; fixtures
+  `crates/ripr/src/analysis/classify/activation/tests.rs`; fixtures
   `fixtures/rust_field_construction_long_field_name_loop_shadow`,
   `fixtures/rust_return_value_field_read_on_other_value` and the credited
   control `fixtures/rust_return_value_field_read_through_alias`, with their

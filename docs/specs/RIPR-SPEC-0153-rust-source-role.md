@@ -625,7 +625,7 @@ refusal controls also run in a plain child, so an ambient coverage wrapper canno
 satisfy their negative assertions. Production provider admission and #11545's remaining
 source/configuration and corpus scope are unchanged.
 
-`analysis/workspace/source_role.rs` unit tests pin the layout rules,
+`crates/ripr/src/analysis/workspace/source_role/tests.rs` unit tests pin the layout rules,
 Cargo-autodiscovery shapes, override priority, windows normalization,
 the seeding/evidence partition, and the cargo-fuzz harness test-evidence
 rule (`cargo_fuzz_harness_is_test_evidence_even_when_declared_as_a_bin`). `analysis/workspace/cargo_targets.rs`

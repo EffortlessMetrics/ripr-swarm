@@ -158,9 +158,9 @@ static path alone does not establish that another test is needed.
 
 - `crates/ripr/src/analysis/classifier.rs::tests::recommended_next_step_returns_guidance_by_class`
   — asserts `ExposureClass::NoStaticPath` yields `NO_STATIC_PATH_NEXT_STEP` (shared const)
-- `crates/ripr/src/output/human.rs::tests::render_emits_all_no_path_disclosure_when_all_findings_are_no_path`
+- `crates/ripr/src/output/human/tests.rs::render_emits_all_no_path_disclosure_when_all_findings_are_no_path`
   — asserts "A test may already exercise these changes through macros" appears in human output
-- `crates/ripr/src/output/human.rs::tests::render_emits_all_no_path_disclosure_for_infection_unknown_findings`
+- `crates/ripr/src/output/human/tests.rs::render_emits_all_no_path_disclosure_for_infection_unknown_findings`
   — asserts the Note fires for infection_unknown/static_unknown classes
 
 ## Implementation Mapping

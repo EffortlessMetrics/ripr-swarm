@@ -173,7 +173,7 @@ typed envelope on stdout (prose on stderr):
   parseable `agent_card_refusal` envelope on stdout under `--json`.
 - `crates/ripr/src/cli/commands/agent_card.rs` unit tests pin the envelope
   shape for all five kinds and the opposite-remedy pairs.
-- `crates/ripr/src/app/repair_card_handoff.rs`
+- `crates/ripr/src/app/repair_card_handoff/tests.rs`
   `agent_card_error_split_carries_kind_and_prose` pins the producer split:
   kinds stay attached to the verbatim prose through the `String` rendering.
 

@@ -116,7 +116,7 @@ needed 1041, so following the hint produced another partial run.
 
 ## Test Mapping
 
-- `crates/ripr/src/analysis/language/rust/mod.rs` tests:
+- `crates/ripr/src/analysis/language/rust/tests.rs` tests:
   `partial_widen_minimums_admit_the_next_file_and_one_less_does_not`,
   `partial_widen_names_the_whole_diff_only_when_its_limits_can_grant_it`,
   `partial_widen_counts_every_language_against_the_line_clamp`,

@@ -1604,7 +1604,7 @@ Integration: `crates/ripr/tests/owner_pin_execution.rs`
 `an_independently_established_positive_keeps_its_class`,
 `a_saturated_test_past_the_related_row_cap_still_withholds_the_gap`,
 `an_already_unknown_finding_names_the_budget_and_drops_call_derived_absence`), plus the unit test
-`gap_admission.rs::tests::a_related_test_line_at_the_call_budget_withholds_a_gap_and_names_an_unknown`.
+`crates/ripr/src/analysis/classify/gap_admission/tests.rs::a_related_test_line_at_the_call_budget_withholds_a_gap_and_names_an_unknown`.
 
 Repository seam selection (#12977):
 `crates/ripr/src/output/pilot/tests/panic_outcome.rs`
@@ -1695,8 +1695,8 @@ The never-polled future rule (#13702) is exercised by
 `rust_async_future_block_on_control`.
 
 Wire strings are pinned by
-`crates/ripr-contract/src/domain/language.rs::tests::static_limit_kind_wire_strings_are_stable`
-and `crates/ripr-contract/src/domain/probe.rs::tests::stop_reason_glosses_are_clean_prose`.
+`crates/ripr-contract/src/domain/language/tests.rs::static_limit_kind_wire_strings_are_stable`
+and `crates/ripr-contract/src/domain/probe/tests.rs::stop_reason_glosses_are_clean_prose`.
 
 ## Implementation Mapping
 

@@ -346,7 +346,7 @@ relation are out of scope.
 - `fixtures/predicate_pairing_newline_split_reassigned_binding`
 - `crates/ripr/tests/owner_pin_execution.rs::predicate_pairing_cannot_reuse_refused_boundary_equalities`
 - `crates/ripr/tests/helper_wrapper_reach.rs` (including `parameter_returning_helper_is_exposed_only_through_an_exact_forwarding_wrapper`)
-- `crates/ripr/src/analysis/classify/flow.rs::parameter_returning_tail_if_sinks_the_condition_only_when_whole_and_distinct`
+- `crates/ripr/src/analysis/classify/flow/tests.rs::parameter_returning_tail_if_sinks_the_condition_only_when_whole_and_distinct`
 - `fixtures/rust_wrapper_boolean_return_discarded`
 - `fixtures/rust_wrapper_user_macro_guard`
 - `fixtures/rust_wrapper_closure_shadowed_callee`

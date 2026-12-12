@@ -375,7 +375,7 @@ authority:
   pins blocked packet visibility;
 - `xtask::tests::actionable_gap_outcomes_fixture_corpus_matches_expected_states`
   pins receipt-backed outcome states.
-- `crates/ripr/src/output/swarm_ingest.rs::python_preview_closed_agent_result_fixture_matches_expected_json`
+- `crates/ripr/src/output/swarm_ingest/tests.rs::python_preview_closed_agent_result_fixture_matches_expected_json`
   pins the Python preview agent-result ingest envelope for a test-only repair
   with passing verify evidence and resolved receipt movement.
 

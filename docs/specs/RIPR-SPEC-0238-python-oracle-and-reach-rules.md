@@ -2944,7 +2944,7 @@ and the test is `tests/test_subject.py`, which imports each owner from
   `py-shapes-decorator-loop-bound-slack` (`cargo xtask verdict-corpus
   check --language python`): Decision 16's negatives, which must never
   read `exposed`.
-- Existing: `crates/ripr/src/analysis/language/python/doctest_eval.rs`
+- Existing: `crates/ripr/src/analysis/language/python/doctest_eval/tests.rs`
   `floor_division_and_modulo_follow_the_divisor_sign`,
   `slices_normalize_indexes_like_python`,
   `integer_overflow_and_bool_int_confusion_decide_nothing`,

@@ -408,11 +408,11 @@ Current supporting proof:
 - `crates/ripr/src/analysis/language/typescript.rs::tests::changed_rust_markdown_boundary_projects_ts_discriminated_cross_language_grip`
 - `crates/ripr/src/analysis/language/typescript.rs::tests::changed_rust_markdown_cross_language_without_strong_oracle_stays_limitation`
 - `crates/ripr/src/analysis/language/typescript.rs::tests::changed_rust_markdown_cross_language_without_resizable_stays_targetless`
-- `crates/ripr/src/output/typescript_preview_card.rs::tests::typescript_preview_card_projects_bun_cross_language_grip`
-- `crates/ripr/src/output/typescript_preview_card.rs::tests::typescript_preview_card_projects_bridge_unknown_without_binding_ref`
+- `crates/ripr/src/output/typescript_preview_card/tests.rs::typescript_preview_card_projects_bun_cross_language_grip`
+- `crates/ripr/src/output/typescript_preview_card/tests.rs::typescript_preview_card_projects_bridge_unknown_without_binding_ref`
 - `xtask/src/main.rs::tests::typescript_bun_ub_calibration_cases_are_checked`
 - `crates/ripr/src/lsp/tests.rs::gap_code_actions_suppress_repair_actions_for_cross_language_target_unresolved`
-- `crates/ripr/src/lsp/gap_artifacts.rs::tests::actionable_gaps_report_rejects_cross_language_target_unresolved_packet`
+- `crates/ripr/src/lsp/gap_artifacts/tests.rs::actionable_gaps_report_rejects_cross_language_target_unresolved_packet`
 
 Route-quality proof:
 

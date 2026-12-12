@@ -223,14 +223,14 @@ diagnostic only and does not claim user test debt from missing health counts.
 
 ## Test Mapping
 
-- `crates/ripr/src/output/evidence_health.rs::tests::evidence_health_counts_core_metrics`
+- `crates/ripr/src/output/evidence_health/tests.rs::evidence_health_counts_core_metrics`
   pins core JSON metric counting and evidence-quality audit fields.
-- `crates/ripr/src/output/evidence_health.rs::tests::evidence_health_markdown_names_calibration_and_limitations`
+- `crates/ripr/src/output/evidence_health/tests.rs::evidence_health_markdown_names_calibration_and_limitations`
   pins Markdown rendering, evidence-quality sections, and calibration
   availability rows.
-- `crates/ripr/src/cli/commands.rs::tests::evidence_health_parses_default_and_full_option_surface`
+- `crates/ripr/src/cli/commands/tests.rs::evidence_health_parses_default_and_full_option_surface`
   pins CLI defaults and optional inputs.
-- `crates/ripr/src/cli/commands.rs::tests::evidence_health_rejects_unknown_arguments`
+- `crates/ripr/src/cli/commands/tests.rs::evidence_health_rejects_unknown_arguments`
   pins argument validation.
 - `xtask::tests::evidence_health_timeout_writes_named_limitation_reports`
   pins the bounded xtask timeout fallback, stale-output cleanup, named

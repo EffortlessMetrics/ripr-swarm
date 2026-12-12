@@ -642,7 +642,7 @@ whole-test deletion with a surviving related test and shifted-coordinate control
 test-file and production-file deletions: uncertainty is explicit, the surviving
 recommendation and complete causal receipt remain, and the fourteen surviving-file
 controls above continue to require resolved attribution.
-`analysis/test_changes.rs::added_module_crate_test_is_a_test_edit` pins an added
+`crates/ripr/src/analysis/test_changes/tests.rs::added_module_crate_test_is_a_test_edit` pins an added
 module-level `#[crate::test]` wrapper-alias function as a test edit; the sibling
 controls refuse a missing alias, a `#[crate::tests]` lookalike, and a foreign
 import, while ordinary `#[test]` still credits without companions.

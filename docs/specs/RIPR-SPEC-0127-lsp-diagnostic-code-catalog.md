@@ -339,10 +339,10 @@ test-sufficiency claim.
   codes not resolving, closed recovery/actionability invariants, the named
   fixture families, instance-only stale join, typed unavailable recovery, and
   capability-invariant catalog state.
-- `diagnostics.rs::seam_diagnostic_tests::gap_record_diagnostic_fails_closed_for_unregistered_kind`
+- `crates/ripr/src/lsp/diagnostics/seam_diagnostic_tests.rs::gap_record_diagnostic_fails_closed_for_unregistered_kind`
   covers the emission site itself: a gap record whose kind is not a governed
   code produces no diagnostic, while a registered kind still emits one.
-- `diagnostics.rs::seam_diagnostic_tests::emitted_named_family_codes_keep_catalog_metadata`
+- `crates/ripr/src/lsp/diagnostics/seam_diagnostic_tests.rs::emitted_named_family_codes_keep_catalog_metadata`
   covers production constructors for pending, overflow, and unsupported
   markers: they keep their existing wire recovery ids and resolve to the
   catalog metadata for those families.

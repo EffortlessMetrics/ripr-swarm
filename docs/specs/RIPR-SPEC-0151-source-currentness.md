@@ -157,7 +157,7 @@ the location coordinate, which names a line that exists in the candidate.
 
 ## Test Mapping
 
-`crates/ripr/src/analysis/probes/diff.rs` `source_currentness_tests` pin
+`crates/ripr/src/analysis/probes/diff/source_currentness_tests.rs` tests pin
 the deleted-tail, moved-expression, added-seam, unresolved, and
 coordinate-stability shapes plus the content-addressed-id guard.
 `crates/ripr/src/analysis/language/perl/tests.rs`
@@ -188,16 +188,16 @@ context packet's `base_line` and its absence on a candidate-current finding.
 (`crates/ripr-contract/src/domain/probe/decision_helper_tests.rs`) pins the
 shared sentence with and without an old line,
 `hover_names_the_old_line_of_a_finding_on_removed_code`
-(`crates/ripr/src/lsp/hover.rs`) pins hover,
+(`crates/ripr/src/lsp/hover/top_limitation_parity_tests.rs`) pins hover,
 `hover_over_removed_lines_sharing_a_position_names_every_old_line`
-(`crates/ripr/src/lsp/backend.rs`) pins the hover handler over two
+(`crates/ripr/src/lsp/backend/delivery_selection_parity_tests.rs`) pins the hover handler over two
 overlapping removed findings,
 `explain_agent_stop_names_the_old_line_of_removed_code`
 (`crates/ripr/src/output/human/agent_tests.rs`) pins the agent `stop=` line,
 `evidence_core_carries_the_old_line_of_a_finding_on_removed_code`
-(`crates/ripr/src/mcp/gaps.rs`) pins the MCP gap document and
+(`crates/ripr/src/mcp/gaps/tests.rs`) pins the MCP gap document and
 `brief_gap_text_names_the_old_line_of_removed_code`
-(`crates/ripr/src/mcp/protocol.rs`) pins its brief text.
+(`crates/ripr/src/mcp/protocol/tests.rs`) pins its brief text.
 
 ## Non-Goals
 

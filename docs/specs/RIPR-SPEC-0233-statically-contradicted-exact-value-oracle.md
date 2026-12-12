@@ -219,7 +219,7 @@ Source: the issue #6026 crate — `discounted_total` with an
 - #7007 composition:
   `test_grip_evidence/tests.rs::wrongval_assert_beside_consistent_test_keeps_gap_open`
   (red on the pre-#7007 behavior) and
-  `output/outcome/mod.rs::contradicted_related_test_keeps_gap_open_and_names_the_contradiction`
+  `crates/ripr/src/output/outcome/tests.rs::contradicted_related_test_keeps_gap_open_and_names_the_contradiction`
   (red on the pre-#7007 receipt) pin the activation withholding and the
   receipt contract, with
   `::prose_that_mentions_contradiction_without_the_disclosure_does_not_block_closure`
@@ -228,7 +228,7 @@ Source: the issue #6026 crate — `discounted_total` with an
   `test_grip_evidence/tests.rs::contradiction_count_counts_a_test_beside_its_best_oracle`
   and `::wrongval_only_test_grants_no_activation_credit_on_value_insensitive_seam`
   (both red on the pre-review behavior), plus
-  `output/outcome/mod.rs::producer_contradiction_count_holds_the_gap_open_without_a_named_entry`
+  `crates/ripr/src/output/outcome/tests.rs::producer_contradiction_count_holds_the_gap_open_without_a_named_entry`
   and `::a_new_seam_with_a_contradicted_test_surfaces_in_the_weak_section`
   (red on the pre-review receipt), pin the completeness count, the
   value-insensitive activation bound, and the new-seam/cap-exempt

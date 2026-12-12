@@ -918,37 +918,37 @@ not the symlink spelling.
 - `output::doctor::tests::no_default_base_recommendation_names_explicit_base_bound_to_root`
 - `generated_review_workflow::doctor_packet_refresh_and_first_check_preserve_physical_root_identity`
 
-- `crates/ripr/src/analysis/diff/path.rs::tests::artifact_root_gitignore_entry_escapes_patterns_separately_from_paths`
+- `crates/ripr/src/analysis/diff/path/tests.rs::artifact_root_gitignore_entry_escapes_patterns_separately_from_paths`
   pins literal rule escaping and unchanged raw path spelling.
-- `crates/ripr/src/cli/commands/doctor.rs::tests::ripr_artifact_tracking_untrack_names_only_indexed_roots`
+- `crates/ripr/src/cli/commands/doctor_tests.rs::ripr_artifact_tracking_untrack_names_only_indexed_roots`
   pins the `~ ` advisory mark on the tracked-artifacts warning.
-- `crates/ripr/src/cli/commands/doctor.rs::tests::ripr_artifact_ignore_names_the_gitignore_entry`
+- `crates/ripr/src/cli/commands/doctor_tests.rs::ripr_artifact_ignore_names_the_gitignore_entry`
   pins the `~ ` advisory mark on the not-ignored artifact-root warning.
 - `crates/ripr/tests/chaos_interrupted_runs.rs::doctor_says_when_the_cache_cannot_be_written`
   pins the `~ ` advisory mark and successful exit for an unwritable cache.
-- `crates/ripr/src/cli/commands/doctor.rs::tests::ripr_artifact_ignore_advice_covers_only_the_literal_root`
+- `crates/ripr/src/cli/commands/doctor_tests.rs::ripr_artifact_ignore_advice_covers_only_the_literal_root`
   feeds the actual advice to Git and distinguishes descendants from siblings
   (Unix-only literal-star filesystem fixture).
-- `crates/ripr/src/analysis/pipeline.rs::tests::ripr_artifact_disclosure_escapes_gitignore_metacharacters`
+- `crates/ripr/src/analysis/pipeline/tests.rs::ripr_artifact_disclosure_escapes_gitignore_metacharacters`
   pins the second consumer's emitted literal rule.
-- `crates/ripr/src/cli/commands/doctor.rs::tests::probe_creatable_dir_reports_a_directory_that_denies_creation`
+- `crates/ripr/src/cli/commands/doctor_tests.rs::probe_creatable_dir_reports_a_directory_that_denies_creation`
   pins the directory-creation probe against a directory that denies it.
-- `crates/ripr/src/cli/commands/doctor.rs::tests::cache_unwritable_reason_reports_existing_sharded_dir_denying_subdirectories`
+- `crates/ripr/src/cli/commands/doctor_tests.rs::cache_unwritable_reason_reports_existing_sharded_dir_denying_subdirectories`
   pins the probe on an existing sharded entry directory.
-- `crates/ripr/src/cli/commands/doctor.rs::tests::cache_unwritable_reason_reports_key_dir_denying_subdirectories`
+- `crates/ripr/src/cli/commands/doctor_tests.rs::cache_unwritable_reason_reports_key_dir_denying_subdirectories`
   pins the deepened probe inside an existing per-key directory.
   These three use a real filesystem deny. On Windows, a host where the
   `icacls (AD)` deny is not enforced for the test process (hosted runners
   so far) fails them with a named `NOT_ESTABLISHED` reason and the token's
   backup/restore privilege state, instead of passing (#9688).
-- `crates/ripr/src/cli/commands/doctor.rs::tests::probe_creatable_dir_names_an_injected_creation_refusal`,
+- `crates/ripr/src/cli/commands/doctor_tests.rs::probe_creatable_dir_names_an_injected_creation_refusal`,
   `cache_unwritable_reason_routes_an_injected_sharded_dir_refusal` and
   `cache_unwritable_reason_routes_an_injected_key_dir_refusal` pin the same
   reason and routes with an injected `create_dir` refusal, so they run on
   every host, hosted Windows included, without an ACL.
-- `crates/ripr/src/cli/commands/doctor.rs::tests::probe_removal_failure_is_reported_not_left_silent`
+- `crates/ripr/src/cli/commands/doctor_tests.rs::probe_removal_failure_is_reported_not_left_silent`
   pins probe-cleanup failures being reported rather than ignored.
-- `crates/ripr/src/cli/commands/doctor.rs::tests::doctor_screen_skips_the_cache_probe_when_the_root_is_missing`
+- `crates/ripr/src/cli/commands/doctor_tests.rs::doctor_screen_skips_the_cache_probe_when_the_root_is_missing`
   pins that a missing workspace root is never cache-probed.
 - `crates/ripr/src/analysis/seam_cache/generation_transition_tests.rs::production_entry_dirs_match_every_production_cache_constructor`
   pins doctor's probe list to the production cache constructors,
@@ -962,19 +962,19 @@ not the symlink spelling.
 Current tests:
 
 - `crates/ripr/tests/cli_smoke.rs::config_validate_does_not_consume_root_flag_as_a_path`
-- `crates/ripr/src/output/suppressions.rs::audit_controls::rejects_duplicate_owner`
-- `crates/ripr/src/output/suppressions.rs::audit_controls::rejects_duplicate_expiry`
-- `crates/ripr/src/output/suppressions.rs::audit_controls::rejects_duplicate_header`
-- `crates/ripr/src/output/suppressions.rs::audit_controls::valid_policy_preserves_fields`
-- `crates/ripr/src/output/suppressions.rs::audit_controls::repeated_fields_in_distinct_entries_are_valid`
-- `crates/ripr/src/output/suppressions.rs::audit_controls::every_supported_field_rejects_identical_duplicate`
-- `crates/ripr/src/output/suppressions.rs::audit_controls::duplicate_error_names_both_lines_and_preserves_first_value`
-- `crates/ripr/src/output/suppressions.rs::audit_controls::blank_value_cannot_be_repaired_by_duplicate`
-- `crates/ripr/src/output/suppressions.rs::audit_controls::public_loaders_fail_closed_and_name_the_supplied_policy`
-- `crates/ripr/src/output/suppressions.rs::audit_controls::duplicate_empty_optional_values_are_not_silently_replaced`
-- `crates/ripr/src/output/suppressions.rs::audit_controls::supported_quoted_values_keep_delimiters_and_empty_metadata`
-- `crates/ripr/src/output/suppressions.rs::audit_controls::unsupported_literal_values_and_quoted_keys_still_fail`
-- `crates/ripr/src/output/suppressions.rs::audit_controls::repeated_malformed_assignment_preserves_the_original_location`
+- `crates/ripr/src/output/suppressions_audit_controls_tests.rs::rejects_duplicate_owner`
+- `crates/ripr/src/output/suppressions_audit_controls_tests.rs::rejects_duplicate_expiry`
+- `crates/ripr/src/output/suppressions_audit_controls_tests.rs::rejects_duplicate_header`
+- `crates/ripr/src/output/suppressions_audit_controls_tests.rs::valid_policy_preserves_fields`
+- `crates/ripr/src/output/suppressions_audit_controls_tests.rs::repeated_fields_in_distinct_entries_are_valid`
+- `crates/ripr/src/output/suppressions_audit_controls_tests.rs::every_supported_field_rejects_identical_duplicate`
+- `crates/ripr/src/output/suppressions_audit_controls_tests.rs::duplicate_error_names_both_lines_and_preserves_first_value`
+- `crates/ripr/src/output/suppressions_audit_controls_tests.rs::blank_value_cannot_be_repaired_by_duplicate`
+- `crates/ripr/src/output/suppressions_audit_controls_tests.rs::public_loaders_fail_closed_and_name_the_supplied_policy`
+- `crates/ripr/src/output/suppressions_audit_controls_tests.rs::duplicate_empty_optional_values_are_not_silently_replaced`
+- `crates/ripr/src/output/suppressions_audit_controls_tests.rs::supported_quoted_values_keep_delimiters_and_empty_metadata`
+- `crates/ripr/src/output/suppressions_audit_controls_tests.rs::unsupported_literal_values_and_quoted_keys_still_fail`
+- `crates/ripr/src/output/suppressions_audit_controls_tests.rs::repeated_malformed_assignment_preserves_the_original_location`
 - `crates/ripr/src/config.rs::tests::missing_config_uses_behavior_preserving_defaults`
 - `crates/ripr/src/config.rs::tests::config_load_parse_error_strips_windows_verbatim_prefix`
 - `crates/ripr/src/config.rs::tests::parse_error_hint_matches_discovery_after_the_broken_file_is_removed`
@@ -983,14 +983,14 @@ Current tests:
 - `crates/ripr/tests/cli_smoke/candidate_config_recovery.rs::malformed_candidate_config_names_recovery_without_changing_json_refusal`
 - `crates/ripr/tests/cli_smoke/candidate_config_recovery.rs::repaired_and_config_free_candidates_ignore_a_broken_worktree_config`
 - `crates/ripr/tests/cli_smoke.rs::doctor_verbose_malformed_config_omits_the_loader_recovery_line`
-- `crates/ripr/src/workspace_status.rs::tests::dangling_ripr_toml_symlink_is_present_not_built_in_defaults`
-- `crates/ripr/src/app/python_repair_binding.rs::tests::dangling_ripr_toml_symlink_is_subject_config_not_defaults`
-- `crates/ripr/src/app/python_repair_verification.rs::python_repair_verification_semantics::dangling_ripr_toml_symlink_is_subject_config_not_defaults`
-- `crates/ripr/src/output/first_pr/preflight.rs::tests::dangling_ripr_toml_symlink_is_present_not_built_in_defaults`
-- `crates/ripr/src/output/first_pr/preflight.rs::tests::unreadable_regular_ripr_toml_is_present_not_ok`
-- `crates/ripr/src/output/first_pr/preflight.rs::tests::fifo_ripr_toml_is_present_not_ok_and_does_not_block`
-- `crates/ripr/src/cli/commands_agent_support.rs::tests::dangling_ripr_toml_symlink_is_present_not_built_in_defaults`
-- `crates/ripr/src/cli/commands_agent_support.rs::tests::unreadable_ripr_toml_lookup_is_not_built_in_defaults`
+- `crates/ripr/src/workspace_status/tests.rs::dangling_ripr_toml_symlink_is_present_not_built_in_defaults`
+- `crates/ripr/src/app/python_repair_binding/tests.rs::dangling_ripr_toml_symlink_is_subject_config_not_defaults`
+- `crates/ripr/src/app/python_repair_verification/python_repair_verification_semantics_tests.rs::dangling_ripr_toml_symlink_is_subject_config_not_defaults`
+- `crates/ripr/src/output/first_pr/preflight/tests.rs::dangling_ripr_toml_symlink_is_present_not_built_in_defaults`
+- `crates/ripr/src/output/first_pr/preflight/tests.rs::unreadable_regular_ripr_toml_is_present_not_ok`
+- `crates/ripr/src/output/first_pr/preflight/tests.rs::fifo_ripr_toml_is_present_not_ok_and_does_not_block`
+- `crates/ripr/src/cli/commands_agent_support/tests.rs::dangling_ripr_toml_symlink_is_present_not_built_in_defaults`
+- `crates/ripr/src/cli/commands_agent_support/tests.rs::unreadable_ripr_toml_lookup_is_not_built_in_defaults`
 - `crates/ripr/src/config.rs::tests::config_file_sets_core_operational_defaults`
 - `crates/ripr/src/config.rs::tests::closer_config_is_skipped_when_the_analysis_root_is_the_workspace`
 - `crates/ripr/src/config.rs::tests::closer_config_is_skipped_when_the_workspace_has_no_ripr_toml`
@@ -1008,11 +1008,11 @@ Current tests:
 - `crates/ripr/src/config/tests.rs::config_link_without_a_repository_marker_is_bounded_by_its_own_directory`
 - `crates/ripr/tests/config_link_escape_refusal.rs::a_config_link_to_an_outside_file_is_refused_on_every_route`
 - `crates/ripr/tests/config_link_escape_refusal.rs::a_config_link_inside_the_repository_still_loads_on_every_route`
-- `crates/ripr/src/cli/commands/check.rs::closer_config_warning_tests::skipped_closer_config_warning_names_both_files_and_the_recovery_root`
-- `crates/ripr/src/cli/commands/check.rs::closer_config_warning_tests::skipped_closer_config_warning_names_built_in_defaults_when_the_workspace_has_no_file`
-- `crates/ripr/src/cli/commands/check.rs::closer_config_warning_tests::skipped_closer_config_warning_keeps_root_dot_when_the_invocation_path_has_an_apostrophe`
-- `crates/ripr/src/cli/commands/check.rs::closer_config_warning_tests::skipped_closer_config_warning_stays_quiet_at_the_analysis_root`
-- `crates/ripr/src/cli/commands/check.rs::closer_config_warning_tests::skipped_closer_config_warning_names_the_member_entry_when_it_is_a_symlink_to_a_different_file`
+- `crates/ripr/src/cli/commands/check_closer_config_warning_tests.rs::skipped_closer_config_warning_names_both_files_and_the_recovery_root`
+- `crates/ripr/src/cli/commands/check_closer_config_warning_tests.rs::skipped_closer_config_warning_names_built_in_defaults_when_the_workspace_has_no_file`
+- `crates/ripr/src/cli/commands/check_closer_config_warning_tests.rs::skipped_closer_config_warning_keeps_root_dot_when_the_invocation_path_has_an_apostrophe`
+- `crates/ripr/src/cli/commands/check_closer_config_warning_tests.rs::skipped_closer_config_warning_stays_quiet_at_the_analysis_root`
+- `crates/ripr/src/cli/commands/check_closer_config_warning_tests.rs::skipped_closer_config_warning_names_the_member_entry_when_it_is_a_symlink_to_a_different_file`
 - `crates/ripr/tests/cli_smoke.rs::check_from_a_member_crate_warns_when_it_skips_the_closer_ripr_toml`
 - `crates/ripr/src/config.rs::tests::explicit_cli_mode_wins_over_config_mode`
 - `crates/ripr/src/config.rs::tests::config_mode_applies_when_cli_mode_is_not_explicit`
@@ -1021,71 +1021,71 @@ Current tests:
 - `crates/ripr/src/config.rs::tests::config_rejects_unsafe_suppression_paths`
 - `crates/ripr/src/config.rs::tests::relative_config_paths_reject_nul_before_filesystem_use`
 - `crates/ripr/src/config.rs::tests::relative_config_paths_preserve_normalization_spaces_and_unicode`
-- `crates/ripr/src/cli/commands/config.rs::tests::validate_rejects_a_nul_path_in_valid_toml`
+- `crates/ripr/src/cli/commands/config_tests.rs::validate_rejects_a_nul_path_in_valid_toml`
 - `crates/ripr/src/config/perl_executable_tests.rs::perl_executable_rejects_an_empty_path`
 - `crates/ripr/src/config/perl_executable_tests.rs::perl_executable_rejects_nul_without_echoing_the_path`
 - `crates/ripr/src/config/perl_executable_tests.rs::perl_executable_preserves_valid_paths_and_the_opt_in_boundary`
-- `crates/ripr/src/cli/commands/config.rs::tests::validate_rejects_unusable_perl_executable_paths`
+- `crates/ripr/src/cli/commands/config_tests.rs::validate_rejects_unusable_perl_executable_paths`
 - `crates/ripr/src/config.rs::tests::oracle_policy_rewrites_configurable_oracle_strengths`
-- `crates/ripr/src/lsp/config.rs::tests::repo_config_sets_defaults_when_initialization_options_are_missing`
-- `crates/ripr/src/lsp/config.rs::tests::initialization_options_override_repo_config_defaults`
-- `crates/ripr/src/lsp/config.rs::tests::pulled_settings_override_initialization_options_for_returned_keys`
-- `crates/ripr/src/lsp/config.rs::tests::repository_reload_preserves_pulled_overrides`
+- `crates/ripr/src/lsp/config/tests.rs::repo_config_sets_defaults_when_initialization_options_are_missing`
+- `crates/ripr/src/lsp/config/tests.rs::initialization_options_override_repo_config_defaults`
+- `crates/ripr/src/lsp/config/tests.rs::pulled_settings_override_initialization_options_for_returned_keys`
+- `crates/ripr/src/lsp/config/tests.rs::repository_reload_preserves_pulled_overrides`
 - `crates/ripr/src/app/tests/rendering_contracts.rs::configured_finding_severity_applies_to_human_json_and_github`
-- `crates/ripr/src/lsp/diagnostics.rs::seam_diagnostic_tests::configured_seam_severity_can_disable_a_class`
+- `crates/ripr/src/lsp/diagnostics/seam_diagnostic_tests.rs::configured_seam_severity_can_disable_a_class`
 - `crates/ripr/tests/cli_smoke.rs::doctor_reports_missing_config_defaults`
 - `crates/ripr/tests/cli_smoke.rs::doctor_exit_codes_distinguish_findings_usage_and_clean`
-- `crates/ripr/src/cli/help_json.rs::tests::orchestrator_exit_contracts_match_the_implemented_mapping`
-- `crates/ripr/src/cli/commands/doctor.rs::tests::doctor_human_projection_fails_for_missing_root`
-- `crates/ripr/src/cli/commands/doctor.rs::tests::doctor_json_and_tool_failures_return_errors`
+- `crates/ripr/src/cli/help_json/tests.rs::orchestrator_exit_contracts_match_the_implemented_mapping`
+- `crates/ripr/src/cli/commands/doctor_tests.rs::doctor_human_projection_fails_for_missing_root`
+- `crates/ripr/src/cli/commands/doctor_tests.rs::doctor_json_and_tool_failures_return_errors`
 - `crates/ripr/tests/cli_smoke.rs::doctor_reports_loaded_config_path`
 - `crates/ripr/tests/cli_smoke.rs::doctor_reports_malformed_config_error`
-- `crates/ripr/src/output/doctor.rs::tests::old_workspace_compiler_is_advisory_for_analysis_and_fails_source_build`
-- `crates/ripr/src/output/doctor.rs::tests::source_build_compiler_overrides_precede_path_without_shell_splitting`
-- `crates/ripr/src/output/doctor.rs::tests::source_build_compiler_failure_never_borrows_a_healthy_fallback`
-- `crates/ripr/src/output/doctor.rs::tests::source_build_compiler_empty_override_is_an_error_before_fallback`
-- `crates/ripr/src/output/doctor.rs::tests::source_build_compiler_non_unicode_override_is_disclosed`
+- `crates/ripr/src/output/doctor/tests.rs::old_workspace_compiler_is_advisory_for_analysis_and_fails_source_build`
+- `crates/ripr/src/output/doctor/tests.rs::source_build_compiler_overrides_precede_path_without_shell_splitting`
+- `crates/ripr/src/output/doctor/tests.rs::source_build_compiler_failure_never_borrows_a_healthy_fallback`
+- `crates/ripr/src/output/doctor/tests.rs::source_build_compiler_empty_override_is_an_error_before_fallback`
+- `crates/ripr/src/output/doctor/tests.rs::source_build_compiler_non_unicode_override_is_disclosed`
 - `crates/ripr/tests/doctor_json_schema.rs::source_build_doctor_json_refuses_missing_explicit_compiler`
-- `crates/ripr/src/output/doctor.rs::tests::rust_root_with_missing_cargo_discloses_verification_limitation`
-- `crates/ripr/src/output/doctor.rs::tests::source_build_missing_toolchain_names_install_fix_and_keeps_other_failures`
-- `crates/ripr/src/output/doctor.rs::tests::doctor_wait_failure_stays_off_the_source_build_install_route`
-- `crates/ripr/src/output/doctor.rs::tests::nested_workspace_under_git_root_passes_cargo_toml`
-- `crates/ripr/src/output/doctor.rs::tests::nested_package_under_git_root_passes_cargo_toml`
-- `crates/ripr/src/output/doctor.rs::tests::cargo_toml_inside_target_does_not_pass`
-- `crates/ripr/src/output/doctor.rs::tests::cargo_toml_inside_venv_does_not_pass`
-- `crates/ripr/src/output/doctor.rs::tests::cargo_toml_inside_fixtures_does_not_pass`
-- `crates/ripr/src/output/doctor.rs::tests::cargo_toml_inside_ripr_dir_does_not_pass`
-- `crates/ripr/src/output/doctor.rs::tests::sibling_nested_workspaces_pass_naming_one`
-- `crates/ripr/src/output/doctor.rs::tests::ancestor_workspace_from_member_src_passes_cargo_toml`
-- `crates/ripr/src/output/doctor.rs::tests::ancestor_package_from_src_passes_cargo_toml`
-- `crates/ripr/src/output/doctor.rs::tests::cargo_toml_walk_does_not_cross_the_git_top_level`
-- `crates/ripr/src/output/doctor.rs::tests::nested_cargo_toml_walk_does_not_follow_directory_symlinks`
-- `crates/ripr/src/output/doctor.rs::tests::nested_cargo_toml_walk_under_the_cap_is_name_ordered`
+- `crates/ripr/src/output/doctor/tests.rs::rust_root_with_missing_cargo_discloses_verification_limitation`
+- `crates/ripr/src/output/doctor/tests.rs::source_build_missing_toolchain_names_install_fix_and_keeps_other_failures`
+- `crates/ripr/src/output/doctor/tests.rs::doctor_wait_failure_stays_off_the_source_build_install_route`
+- `crates/ripr/src/output/doctor/tests.rs::nested_workspace_under_git_root_passes_cargo_toml`
+- `crates/ripr/src/output/doctor/tests.rs::nested_package_under_git_root_passes_cargo_toml`
+- `crates/ripr/src/output/doctor/tests.rs::cargo_toml_inside_target_does_not_pass`
+- `crates/ripr/src/output/doctor/tests.rs::cargo_toml_inside_venv_does_not_pass`
+- `crates/ripr/src/output/doctor/tests.rs::cargo_toml_inside_fixtures_does_not_pass`
+- `crates/ripr/src/output/doctor/tests.rs::cargo_toml_inside_ripr_dir_does_not_pass`
+- `crates/ripr/src/output/doctor/tests.rs::sibling_nested_workspaces_pass_naming_one`
+- `crates/ripr/src/output/doctor/tests.rs::ancestor_workspace_from_member_src_passes_cargo_toml`
+- `crates/ripr/src/output/doctor/tests.rs::ancestor_package_from_src_passes_cargo_toml`
+- `crates/ripr/src/output/doctor/tests.rs::cargo_toml_walk_does_not_cross_the_git_top_level`
+- `crates/ripr/src/output/doctor/tests.rs::nested_cargo_toml_walk_does_not_follow_directory_symlinks`
+- `crates/ripr/src/output/doctor/tests.rs::nested_cargo_toml_walk_under_the_cap_is_name_ordered`
 - `crates/ripr/tests/cli_smoke.rs::doctor_git_root_with_nested_workspace_passes_cargo_toml`
-- `crates/ripr/src/output/doctor.rs::tests::polyglot_git_root_with_typescript_and_nested_workspace_keeps_cargo_toml_required`
-- `crates/ripr/src/output/doctor.rs::tests::nested_workspace_does_not_override_rust_disabled_in_languages`
-- `crates/ripr/src/cli/commands/doctor.rs::tests::detect_languages_stays_shallow_when_nested_rust_lives_under_typescript_root`
+- `crates/ripr/src/output/doctor/tests.rs::polyglot_git_root_with_typescript_and_nested_workspace_keeps_cargo_toml_required`
+- `crates/ripr/src/output/doctor/tests.rs::nested_workspace_does_not_override_rust_disabled_in_languages`
+- `crates/ripr/src/cli/commands/doctor_tests.rs::detect_languages_stays_shallow_when_nested_rust_lives_under_typescript_root`
 - `crates/ripr/tests/cli_smoke.rs::doctor_polyglot_git_root_with_typescript_passes_nested_cargo_toml`
-- `crates/ripr/src/output/doctor.rs::tests::doctor_cargo_probe_uses_selected_root`
-- `crates/ripr/src/output/doctor.rs::tests::a_missing_root_skips_root_bound_probes_instead_of_blaming_the_tools`
-- `crates/ripr/src/output/doctor.rs::tests::a_file_root_is_not_reported_as_missing`
-- `crates/ripr/src/output/doctor.rs::tests::a_directory_named_like_a_file_still_passes_root_directory`
-- `crates/ripr/src/output/doctor.rs::tests::doctor_root_path_classify_follows_symlinks_and_splits_file_from_missing`
-- `crates/ripr/src/output/doctor.rs::tests::an_unreadable_root_is_not_reported_as_missing`
-- `crates/ripr/src/output/doctor.rs::tests::a_symlink_into_an_unreadable_directory_is_not_reported_as_a_file`
-- `crates/ripr/src/output/doctor.rs::tests::doctor_root_path_recovery_guidance_does_not_borrow_sibling_wording`
-- `crates/ripr/src/cli/commands/doctor.rs::tests::doctor_core_report_fails_closed_for_file_root`
-- `crates/ripr/src/cli/commands/doctor.rs::tests::doctor_human_projection_fails_for_file_root`
+- `crates/ripr/src/output/doctor/tests.rs::doctor_cargo_probe_uses_selected_root`
+- `crates/ripr/src/output/doctor/tests.rs::a_missing_root_skips_root_bound_probes_instead_of_blaming_the_tools`
+- `crates/ripr/src/output/doctor/tests.rs::a_file_root_is_not_reported_as_missing`
+- `crates/ripr/src/output/doctor/tests.rs::a_directory_named_like_a_file_still_passes_root_directory`
+- `crates/ripr/src/output/doctor/tests.rs::doctor_root_path_classify_follows_symlinks_and_splits_file_from_missing`
+- `crates/ripr/src/output/doctor/tests.rs::an_unreadable_root_is_not_reported_as_missing`
+- `crates/ripr/src/output/doctor/tests.rs::a_symlink_into_an_unreadable_directory_is_not_reported_as_a_file`
+- `crates/ripr/src/output/doctor/tests.rs::doctor_root_path_recovery_guidance_does_not_borrow_sibling_wording`
+- `crates/ripr/src/cli/commands/doctor_tests.rs::doctor_core_report_fails_closed_for_file_root`
+- `crates/ripr/src/cli/commands/doctor_tests.rs::doctor_human_projection_fails_for_file_root`
 - `crates/ripr/tests/cli_smoke.rs::doctor_file_root_is_not_reported_as_missing`
-- `crates/ripr/src/cli/commands/doctor.rs::tests::source_build_profile_keeps_enabled_language_runtime_failure_advisory`
-- `crates/ripr/src/cli/commands/doctor.rs::tests::required_runtime_failure_gets_a_fix_line`
-- `crates/ripr/src/cli/commands/doctor.rs::tests::cargo_toml_failure_suppresses_check`
-- `crates/ripr/src/cli/commands/doctor.rs::tests::compact_discloses_ignored_perl_executable`
-- `crates/ripr/src/cli/commands/doctor.rs::tests::perl_path_exporter_refused_only_inside_root_without_opt_in`
+- `crates/ripr/src/cli/commands/doctor_tests.rs::source_build_profile_keeps_enabled_language_runtime_failure_advisory`
+- `crates/ripr/src/cli/commands/doctor_tests.rs::required_runtime_failure_gets_a_fix_line`
+- `crates/ripr/src/cli/commands/doctor_tests.rs::cargo_toml_failure_suppresses_check`
+- `crates/ripr/src/cli/commands/doctor_tests.rs::compact_discloses_ignored_perl_executable`
+- `crates/ripr/src/cli/commands/doctor_tests.rs::perl_path_exporter_refused_only_inside_root_without_opt_in`
   pins canonical-inside refusal, the opt-in boundary, and outside-root allowance (#5349).
-- `crates/ripr/src/cli/commands/doctor.rs::tests::perl_path_exporter_refused_follows_symlink_into_root`
+- `crates/ripr/src/cli/commands/doctor_tests.rs::perl_path_exporter_refused_follows_symlink_into_root`
   pins symlink-into-root refusal by canonicalization (#5349, Unix).
-- `crates/ripr/src/cli/commands/doctor.rs::tests::perl_exporter_lines_report_refused_hit_with_next_step`
+- `crates/ripr/src/cli/commands/doctor_tests.rs::perl_exporter_lines_report_refused_hit_with_next_step`
   pins the refused report wording and next step (#5349).
 - `crates/ripr/tests/cli_smoke.rs::doctor_refuses_repo_local_perl_exporter_on_relative_path`
   proves a checkout-local exporter on a relative PATH is not executed (no marker) (#5349).
@@ -1095,9 +1095,9 @@ Current tests:
   proves a relative PATH entry outside the root still probes (#5349).
 - `crates/ripr/tests/cli_smoke.rs::doctor_refuses_perl_exporter_symlinked_into_root`
   proves a PATH symlink into the root is refused and not executed (#5349, Unix).
-- `crates/ripr/src/cli/commands/doctor.rs::tests::compact_screen_discloses_refused_perl_exporter`
+- `crates/ripr/src/cli/commands/doctor_tests.rs::compact_screen_discloses_refused_perl_exporter`
   pins the refused exporter on the default (non-verbose) screen (#5349).
-- `crates/ripr/src/cli/commands/doctor.rs::tests::perl_path_exporter_refused_unresolvable_symlink_ancestor_into_root`
+- `crates/ripr/src/cli/commands/doctor_tests.rs::perl_path_exporter_refused_unresolvable_symlink_ancestor_into_root`
   pins fail-closed ancestor resolution for an unresolvable candidate (#5349, Unix).
 - `crates/ripr/tests/cli_smoke.rs::doctor_json_refuses_repo_local_perl_exporter`
   proves the `--json` refusal (state refused) and non-execution end to end (#5349).
@@ -1105,19 +1105,19 @@ Current tests:
   proves the default human screen surfaces the refusal without `--verbose` (#5349).
 - `crates/ripr/tests/cli_smoke.rs::doctor_refused_perl_exporter_takes_precedence_over_incompatible`
   proves a refusal is not masked by an incompatible hit (#5349).
-- `crates/ripr/src/cli/commands/doctor.rs::tests::compact_newline_root_stays_one_physical_line_per_entry`
-- `crates/ripr/src/cli/commands/doctor.rs::tests::verbose_invalid_config_keeps_parser_reasons_without_source`
+- `crates/ripr/src/cli/commands/doctor_tests.rs::compact_newline_root_stays_one_physical_line_per_entry`
+- `crates/ripr/src/cli/commands/doctor_tests.rs::verbose_invalid_config_keeps_parser_reasons_without_source`
 - `crates/ripr/src/config.rs::tests::config_error_display_keeps_misplaced_mode_hint_without_source`
 - `crates/ripr/src/config.rs::tests::config_error_display_keeps_unclosed_table_reason`
 - `crates/ripr/tests/cli_smoke.rs::doctor_newline_bearing_root_still_fits_one_screen`
-- `crates/ripr/src/cli/commands/doctor.rs::tests::source_build_compact_reports_enabled_runtime_as_advisory`
-- `crates/ripr/src/cli/commands/doctor.rs::tests::compact_hides_optional_non_primary_runtime`
-- `crates/ripr/src/cli/commands/doctor.rs::tests::path_command_in_ignores_a_repo_local_prove_cmd`
-- `crates/ripr/src/cli/commands/doctor.rs::tests::path_command_in_prefers_path_prove_over_repo_local_prove_cmd`
-- `crates/ripr/src/cli/commands/doctor.rs::tests::path_command_in_windows_prefers_pathext_over_extensionless`
-- `crates/ripr/src/cli/commands/doctor.rs::tests::is_cwd_path_entry_treats_empty_dot_and_backslash_dot_as_cwd`
-- `crates/ripr/src/cli/commands/doctor.rs::tests::path_command_in_unix_prove_cmd_is_not_a_prove_binary`
-- `crates/ripr/src/cli/commands/doctor.rs::tests::doctor_program_keeps_explicit_paths_and_skips_bare_names_off_path`
+- `crates/ripr/src/cli/commands/doctor_tests.rs::source_build_compact_reports_enabled_runtime_as_advisory`
+- `crates/ripr/src/cli/commands/doctor_tests.rs::compact_hides_optional_non_primary_runtime`
+- `crates/ripr/src/cli/commands/doctor_tests.rs::path_command_in_ignores_a_repo_local_prove_cmd`
+- `crates/ripr/src/cli/commands/doctor_tests.rs::path_command_in_prefers_path_prove_over_repo_local_prove_cmd`
+- `crates/ripr/src/cli/commands/doctor_tests.rs::path_command_in_windows_prefers_pathext_over_extensionless`
+- `crates/ripr/src/cli/commands/doctor_tests.rs::is_cwd_path_entry_treats_empty_dot_and_backslash_dot_as_cwd`
+- `crates/ripr/src/cli/commands/doctor_tests.rs::path_command_in_unix_prove_cmd_is_not_a_prove_binary`
+- `crates/ripr/src/cli/commands/doctor_tests.rs::doctor_program_keeps_explicit_paths_and_skips_bare_names_off_path`
 - `crates/ripr/tests/cli_smoke.rs::doctor_does_not_treat_a_repo_local_prove_cmd_as_path_prove`
 - `crates/ripr/tests/cli_smoke.rs::doctor_reports_a_real_path_prove_despite_a_repo_local_prove_cmd`
 - `crates/ripr/tests/cli_smoke.rs::doctor_discloses_missing_verification_tools_but_still_checks_manifest`

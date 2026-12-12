@@ -639,23 +639,23 @@ statement besides the comparison reads nothing
 
 ## Test Mapping
 
-Compound predicate boundary: `analysis/classify/activation.rs`
+Compound predicate boundary: `crates/ripr/src/analysis/classify/activation/tests.rs`
 `a_compound_predicate_reads_only_its_one_changed_comparison` and
 `crates/ripr/tests/compound_predicate_boundary.rs`.
 
-`analysis/classify/argument_fold.rs` `tests` (every fold and refusal above);
-`analysis/classify/argument_fold/parse_helper.rs` `tests` and `rust-verdict-corpus`
+`crates/ripr/src/analysis/classify/argument_fold/tests.rs` (every fold and refusal above);
+`crates/ripr/src/analysis/classify/argument_fold/parse_helper/tests.rs` and `rust-verdict-corpus`
 cases `parse-fold-pinned`, `parse-fold-loose` and `parse-fold-ambiguous` (the
 string-parse fold);
 `rust-verdict-corpus` cases `spec0158-modfold-const-operand`,
 `spec0158-modfold-helper-call`, `spec0158-modfold-helper-shadowed`,
 `spec0158-modfold-helper-computes`, `spec0158-modfold-const-shadowed` and
 `spec0158-modfold-helper-glob-import`;
-`analysis/classify/value_transfer.rs` `tests` (including
+`crates/ripr/src/analysis/classify/value_transfer/tests.rs` `tests` (including
 `literal_only_integer_expressions_fold_to_their_value` and
 `literal_folding_refuses_everything_that_is_not_plain_integer_arithmetic`);
 `crates/ripr/tests/literal_arithmetic_observation.rs`;
-`analysis/classify/activation.rs`
+`crates/ripr/src/analysis/classify/activation/tests.rs`
 `activation_evidence_resolves_computed_local_boundary_operands`,
 `exact_values_compare_plain_decimals_by_digits_only` and
 `an_integer_local_meets_only_an_integer_counterpart_cell`;

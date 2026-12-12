@@ -3716,7 +3716,7 @@ keys); do not take the next number.
   infection `no`. The adapter test `isolated_throw_message_after_a_nonzero_return`
   pairs this case with a zero input checking the message and a zero input
   checking only that an error is thrown.
-  The `guard_entry_guard.rs` unit tests (`reads_then_else_if_and_else_arms`,
+  The `crates/ripr/src/analysis/language/typescript/guard_entry_guard/tests.rs` unit tests (`reads_then_else_if_and_else_arms`,
   `comments_before_if_do_not_shift_the_condition_text`,
   `mock_module_loaders_and_call_result_chains_are_unreadable`,
   `indexed_and_parenthesized_receivers_are_not_readable`,

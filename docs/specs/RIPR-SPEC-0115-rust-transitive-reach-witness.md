@@ -293,61 +293,61 @@ requirements in this spec remain unchanged.
 
 ## Test Mapping
 
-- `crates/ripr/src/analysis/classify/transitive_reach.rs::tests::derive_applied_in_test_file_witnesses_its_proc_macro_function`,
+- `crates/ripr/src/analysis/classify/transitive_reach/tests.rs::derive_applied_in_test_file_witnesses_its_proc_macro_function`,
   `path_qualified_derive_is_matched_by_its_last_segment`, `unapplied_or_conditional_derive_gives_no_witness`,
   `derive_whose_function_does_not_reach_the_owner_gives_no_witness`, `a_call_witness_outranks_a_derive_witness`,
   `a_same_named_function_elsewhere_does_not_lend_the_derive_reach`,
   `proc_macro_derive_entries_skip_a_non_ascii_identifier`, `derive_witness_through_the_real_syntax_adapter`,
   `proc_macro_derive_entries_pair_each_derive_with_its_function`
   — derive entries (#6924): positive, path-qualified, negatives, and rank below call witnesses
-- `crates/ripr/src/analysis/extract/calls.rs::tests::attribute_arguments_are_not_calls_but_code_after_them_is`,
+- `crates/ripr/src/analysis/extract/calls/tests.rs::attribute_arguments_are_not_calls_but_code_after_them_is`,
   `parameter_attributes_that_run_their_arguments_stay_calls`, `an_unclosed_attribute_keeps_the_plain_call_reading`
   — attribute arguments are not call facts, except argument-running parameter attributes
-- `crates/ripr/src/analysis/extract/calls.rs::tests::local_function_alias_call_also_reads_as_call_to_the_aliased_function`,
+- `crates/ripr/src/analysis/extract/calls/tests.rs::local_function_alias_call_also_reads_as_call_to_the_aliased_function`,
   `alias_fact_text_is_the_aliased_path_call_not_the_whole_line`, `single_segment_alias_is_not_resolved`,
   `alias_bound_inside_a_macro_token_tree_is_not_resolved`, `ambiguous_or_non_function_aliases_are_not_resolved`
   — local function alias calls (#8999): positive, path-spelled fact text, and fail-closed negatives
-- `crates/ripr/src/analysis/extract/calls.rs::tests::non_ascii_call_name_is_read_whole`
+- `crates/ripr/src/analysis/extract/calls/tests.rs::non_ascii_call_name_is_read_whole`
   — a non-ASCII call name is read whole, not as its ASCII tail (#18124)
 - `fixtures/rust_non_ascii_owner_name_reach` — a test reaches a changed `prëis` through `price` (#18124)
-- `crates/ripr/src/analysis/classify/related_tests.rs::tests::given_free_fn_when_test_calls_it_through_a_local_alias_then_direct_owner_call`
+- `crates/ripr/src/analysis/classify/related_tests/tests.rs::given_free_fn_when_test_calls_it_through_a_local_alias_then_direct_owner_call`
   — the alias fact drives the real related-test relation for a free-function owner
-- `crates/ripr/src/analysis/classify/activation.rs::tests::value_facts_for_test_reads_alias_call_arguments_not_quoted_owner_text`
+- `crates/ripr/src/analysis/classify/activation/tests.rs::value_facts_for_test_reads_alias_call_arguments_not_quoted_owner_text`
   — alias calls read their own arguments, not a quoted target-looking substring
-- `crates/ripr/src/analysis/test_grip_evidence/reach_limit.rs::tests::transitive_summary_names_a_derive_entry_without_claiming_a_call`
+- `crates/ripr/src/analysis/test_grip_evidence/reach_limit/tests.rs::transitive_summary_names_a_derive_entry_without_claiming_a_call`
   — the grip summary does not say the test calls a derive entry
-- `crates/ripr/src/analysis/classify/transitive_reach.rs::tests::given_test_calls_outer_which_calls_owner_then_witness_is_captured`
+- `crates/ripr/src/analysis/classify/transitive_reach/tests.rs::given_test_calls_outer_which_calls_owner_then_witness_is_captured`
   — positive path returns `Some(witness)` naming the test and entry symbol
-- `crates/ripr/src/analysis/classify/transitive_reach.rs::tests::given_no_path_to_owner_then_witness_is_none`
+- `crates/ripr/src/analysis/classify/transitive_reach/tests.rs::given_no_path_to_owner_then_witness_is_none`
   — no path returns `None`
-- `crates/ripr/src/analysis/classify/transitive_reach.rs::tests::given_two_witnesses_then_first_by_file_line_is_selected`
+- `crates/ripr/src/analysis/classify/transitive_reach/tests.rs::given_two_witnesses_then_first_by_file_line_is_selected`
   — deterministic witness ordering
-- `crates/ripr/src/analysis/classify/transitive_reach.rs::tests::given_same_named_method_on_other_type_then_corroborated_witness_is_named`
+- `crates/ripr/src/analysis/classify/transitive_reach/tests.rs::given_same_named_method_on_other_type_then_corroborated_witness_is_named`
   — a test calling the reaching type's method outranks an unrelated same-named method call
-- `crates/ripr/src/analysis/classify/transitive_reach.rs::tests::given_type_named_away_from_the_call_then_the_test_is_not_corroborated`
+- `crates/ripr/src/analysis/classify/transitive_reach/tests.rs::given_type_named_away_from_the_call_then_the_test_is_not_corroborated`
   — naming the type away from the call does not corroborate
-- `crates/ripr/src/analysis/classify/transitive_reach.rs::tests::given_type_only_in_constructor_argument_then_the_receiver_is_not_that_type`
+- `crates/ripr/src/analysis/classify/transitive_reach/tests.rs::given_type_only_in_constructor_argument_then_the_receiver_is_not_that_type`
   — a type named only in a constructor argument is not the binding's type
-- `crates/ripr/src/analysis/classify/transitive_reach.rs::tests::given_cross_type_same_named_call_then_the_caller_still_reaches`
+- `crates/ripr/src/analysis/classify/transitive_reach/tests.rs::given_cross_type_same_named_call_then_the_caller_still_reaches`
   — a real same-named call on another type still counts as a path onward
-- `crates/ripr/src/analysis/classify/transitive_reach.rs::tests::witness_pointer_uses_may_language_and_no_coverage_claim`
+- `crates/ripr/src/analysis/classify/transitive_reach/tests.rs::witness_pointer_uses_may_language_and_no_coverage_claim`
   — message honesty (contains "may lead here"; excludes reaches/covers/tests/exercises)
-- `crates/ripr/src/analysis/classify/transitive_reach.rs::tests::given_path_at_depth_5_then_witness_is_captured`
+- `crates/ripr/src/analysis/classify/transitive_reach/tests.rs::given_path_at_depth_5_then_witness_is_captured`
   — depth-5 boundary still returns a witness
-- `crates/ripr/src/analysis/classify/transitive_reach.rs::tests::given_path_depth_6_then_the_walk_past_the_bound_names_a_witness`
+- `crates/ripr/src/analysis/classify/transitive_reach/tests.rs::given_path_depth_6_then_the_walk_past_the_bound_names_a_witness`
   — a depth-6 chain a test enters returns that test's witness from the walk past the bound
   (RIPR-SPEC-0114 example 5, #8047); a test entering no chain name returns `None`
-- `crates/ripr/src/analysis/classify/transitive_reach.rs::tests::given_macro_call_in_test_calls_then_witness_is_none`
+- `crates/ripr/src/analysis/classify/transitive_reach/tests.rs::given_macro_call_in_test_calls_then_witness_is_none`
   — macro entry skipped
-- `crates/ripr/src/analysis/classify/transitive_reach.rs::tests::given_callee_not_in_crate_then_witness_is_none`
+- `crates/ripr/src/analysis/classify/transitive_reach/tests.rs::given_callee_not_in_crate_then_witness_is_none`
   — external callee stops walk
 - `crates/ripr/src/output/human::tests::human_output_surfaces_transitive_reach_witness_as_where_to_look`
   — human renderer surfaces the witness under `Where to look`
 - `crates/ripr/src/output/human::tests::human_output_omits_where_to_look_without_witness`
   — no witness line -> no `Where to look` section (fail-closed)
-- `crates/ripr/src/analysis/language/rust/mod.rs::tests::witnessed_no_path_limitation_does_not_claim_no_tests_found`
+- `crates/ripr/src/analysis/language/rust/tests.rs::witnessed_no_path_limitation_does_not_claim_no_tests_found`
   — witnessed no-path limitations rewrite the generic no-tests infection summary
-- `crates/ripr/src/analysis/language/rust/mod.rs::tests::witnessed_no_path_limitation_preserves_other_infection_summaries`
+- `crates/ripr/src/analysis/language/rust/tests.rs::witnessed_no_path_limitation_preserves_other_infection_summaries`
   — non-generic infection summaries are not broadened or rewritten
 - `xtask/src/main.rs::tests::evidence_promotion_semantic_assertions_reject_no_tests_claim_with_witness`
   — the corpus assertion fails closed when a witnessed limitation still says no tests were found

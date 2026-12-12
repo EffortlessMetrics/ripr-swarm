@@ -276,38 +276,38 @@ and never the raw capability document or the client name.
 
 ## Test Mapping
 
-- `crates/ripr/src/lsp/client_features.rs::tests::minimal_standard_client_gets_only_protocol_defaults`
+- `crates/ripr/src/lsp/client_features/tests.rs::minimal_standard_client_gets_only_protocol_defaults`
   — minimal standard client selects only protocol defaults.
-- `crates/ripr/src/lsp/client_features.rs::tests::full_modern_standard_client_enables_every_standard_feature`
+- `crates/ripr/src/lsp/client_features/tests.rs::full_modern_standard_client_enables_every_standard_feature`
   — full modern standard client enables every advertised standard feature.
-- `crates/ripr/src/lsp/client_features.rs::tests::vscode_enhanced_client_parses_editor_block_and_ignores_unknown_keys`
+- `crates/ripr/src/lsp/client_features/tests.rs::vscode_enhanced_client_parses_editor_block_and_ignores_unknown_keys`
   — VS Code enhanced client surfaces the riprEditor block; unknown keys are
   not captured.
-- `crates/ripr/src/lsp/client_features.rs::tests::headless_agent_client_parses_agent_preferences`
+- `crates/ripr/src/lsp/client_features/tests.rs::headless_agent_client_parses_agent_preferences`
   — headless agent client surfaces protocol, profile, and delivery
   preferences.
-- `crates/ripr/src/lsp/client_features.rs::tests::malformed_or_unknown_experimental_fields_fail_closed_without_breaking_the_session`
+- `crates/ripr/src/lsp/client_features/tests.rs::malformed_or_unknown_experimental_fields_fail_closed_without_breaking_the_session`
   — malformed and unknown experimental fields fail closed; the standard
   session is unaffected.
-- `crates/ripr/src/lsp/client_features.rs::tests::absent_and_explicitly_false_capabilities_are_indistinguishable`
+- `crates/ripr/src/lsp/client_features/tests.rs::absent_and_explicitly_false_capabilities_are_indistinguishable`
   — absence never implies support.
-- `crates/ripr/src/lsp/client_features.rs::tests::equivalent_capability_maps_with_different_key_order_select_equal_profiles`
+- `crates/ripr/src/lsp/client_features/tests.rs::equivalent_capability_maps_with_different_key_order_select_equal_profiles`
   — JSON key order is not semantic.
-- `crates/ripr/src/lsp/client_features.rs::tests::session_capability_identity_changes_only_when_selected_behavior_changes`
+- `crates/ripr/src/lsp/client_features/tests.rs::session_capability_identity_changes_only_when_selected_behavior_changes`
   — client name, PID, and initialization options are not semantic; a
   captured capability change is.
-- `crates/ripr/src/lsp/client_features.rs::tests::guarded_test_edit_requires_explicit_opt_in`
+- `crates/ripr/src/lsp/client_features/tests.rs::guarded_test_edit_requires_explicit_opt_in`
   — guarded test edits require an explicit boolean opt-in.
-- `crates/ripr/src/lsp/client_features.rs::tests::status_projection_is_bounded_and_never_includes_client_identity`
+- `crates/ripr/src/lsp/client_features/tests.rs::status_projection_is_bounded_and_never_includes_client_identity`
   — the projection caps client-advertised lists and never leaks client
   identity.
-- `crates/ripr/src/lsp/client_features.rs::tests::status_projection_caps_every_projected_list`
+- `crates/ripr/src/lsp/client_features/tests.rs::status_projection_caps_every_projected_list`
   — every projected list is capped with a disclosed omission count; short
   lists project unchanged.
-- `crates/ripr/src/lsp/client_features.rs::tests::ripr_agent_entries_fail_closed_beyond_the_string_byte_bound`
+- `crates/ripr/src/lsp/client_features/tests.rs::ripr_agent_entries_fail_closed_beyond_the_string_byte_bound`
   — over-bound agent profile/delivery strings fail closed; at-bound strings
   are accepted.
-- `crates/ripr/src/lsp/client_features.rs::tests::position_encoding_selection_matches_the_documented_preference`
+- `crates/ripr/src/lsp/client_features/tests.rs::position_encoding_selection_matches_the_documented_preference`
   — encoding preference order.
 - `crates/ripr/src/lsp/tests.rs::initialize_discloses_bounded_client_feature_profile_in_workspace_status`
   — initialize stores the profile; workspace status discloses the bounded
@@ -319,17 +319,17 @@ and never the raw capability document or the client name.
 - `crates/ripr/src/lsp/tests.rs::initialize_surfaces_poisoned_client_features_store_as_a_session_failure`
   — a poisoned profile store surfaces a `session_state_inconsistent`
   blocking failure instead of a silently torn session.
-- `crates/ripr/src/lsp/client_features.rs::tests::watched_files_relative_pattern_support_is_parsed_and_fails_closed`
+- `crates/ripr/src/lsp/client_features/tests.rs::watched_files_relative_pattern_support_is_parsed_and_fails_closed`
   — `relativePatternSupport` is captured only when advertised.
-- `crates/ripr/src/lsp/backend.rs::workspace_input_tests::dynamic_watchers_anchor_diagnostics_inputs_at_the_root`
+- `crates/ripr/src/lsp/backend/workspace_input_tests.rs::dynamic_watchers_anchor_diagnostics_inputs_at_the_root`
   — diagnostics-input watchers are root-anchored `RelativePattern`s or
   absolute string globs, never bare relative strings.
-- `crates/ripr/src/lsp/backend.rs::workspace_input_tests::dynamic_watchers_skip_absolute_diagnostics_globs_for_metacharacter_roots`
+- `crates/ripr/src/lsp/backend/workspace_input_tests.rs::dynamic_watchers_skip_absolute_diagnostics_globs_for_metacharacter_roots`
   — a root with glob metacharacters registers no string glob.
 - `crates/ripr/src/lsp/tests.rs::watched_diagnostics_inputs_register_root_anchored_and_refresh_over_the_wire`
   — the separate diagnostics-input registration is root-anchored and its
   events refresh diagnostics over the wire.
-- `crates/ripr/src/lsp/watched_source_drift.rs::tests`
+- `crates/ripr/src/lsp/watched_source_drift/tests.rs`
   — a rewritten or deleted committed source drifts, while unchanged bytes,
   open documents and paths outside the root do not; a created source the
   analysis reads drifts, a created directory or build-output file does not
@@ -342,7 +342,7 @@ and never the raw capability document or the client name.
   — the real server refreshes on the watched-file event alone for a clean
   Rust, Python and TypeScript source and then serves the findings a fresh
   server serves.
-- `crates/ripr/src/lsp/watched_source_drift.rs::tests::declared_handwritten_and_excluded_script_paths_follow_configuration`
+- `crates/ripr/src/lsp/watched_source_drift/tests.rs::declared_handwritten_and_excluded_script_paths_follow_configuration`
   — a declared-handwritten script source in an excluded directory drifts
   and one matched by a configured exclusion glob does not; undeclared
   neighbors keep the built-in answer.
@@ -365,7 +365,7 @@ and never the raw capability document or the client name.
 - `crates/ripr/tests/lsp_lifecycle.rs::deleting_an_unopened_file_outside_the_editor_retracts_its_diagnostics`
   — the real server retracts a deleted file's diagnostics from the
   watched-file event alone.
-- `crates/ripr/src/lsp/backend.rs::watched_event_for_an_uncaptured_related_test_refreshes_from_the_committed_snapshot`
+- `crates/ripr/src/lsp/backend/list_actionable_items_tests.rs::watched_event_for_an_uncaptured_related_test_refreshes_from_the_committed_snapshot`
   — the related-test set that routes a watched-file event comes from the
   committed snapshot's findings: a listed test refreshes, an unlisted one does
   not.
@@ -394,7 +394,7 @@ and never the raw capability document or the client name.
 - `crates/ripr/tests/lsp_lifecycle/incremental_differential.rs::a_commit_on_the_current_branch_refreshes_through_the_ref_watch`
   — the real server, with base `HEAD`, refreshes on the loose-ref event of a
   commit alone and then serves the findings a fresh server serves.
-- `crates/ripr/src/lsp/capabilities.rs::tests::generic_pull_client_gets_document_pull_without_workspace_pull`
+- `crates/ripr/src/lsp/capabilities/tests.rs::generic_pull_client_gets_document_pull_without_workspace_pull`
   — a generic pull client is offered document pull only; the `riprEditor`
   client keeps workspace pull.
 - `crates/ripr/src/lsp/tests.rs::push_and_pull_delivery_yield_identical_code_action_availability`

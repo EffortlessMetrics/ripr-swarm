@@ -193,20 +193,20 @@ escape.
 
 ## Test Mapping
 
-- `crates/ripr/src/analysis/classify/infection.rs::tests::wildcard_discard_is_infection_unknown_even_with_related_tests`
-- `crates/ripr/src/analysis/classify/infection.rs::tests::typed_wildcard_discard_is_infection_unknown`
-- `crates/ripr/src/analysis/classify/infection.rs::tests::named_binding_is_not_a_discard_stays_yes`
-- `crates/ripr/src/analysis/classify/infection.rs::tests::return_value_read_into_tail_stays_exposed`
-- `crates/ripr/src/analysis/classify/flow.rs::tests::swallowed_ok_tail_yields_unknown_sink`
-- `crates/ripr/src/analysis/classify/flow.rs::tests::wildcard_discard_binding_yields_unknown_sink`
-- `crates/ripr/src/analysis/classify/flow.rs::tests::drop_wrapper_yields_unknown_sink`
-- `crates/ripr/src/analysis/classify/flow.rs::tests::returned_call_is_not_swallowed_stays_return_value`
-- `crates/ripr/src/analysis/classify/flow.rs::tests::chained_ok_map_is_not_swallowed`
-- `crates/ripr/src/analysis/classify/flow.rs::tests::println_macro_yields_unknown_sink`
-- `crates/ripr/src/analysis/classify/flow.rs::tests::eprintln_macro_yields_unknown_sink`
-- `crates/ripr/src/analysis/classify/flow.rs::tests::log_info_macro_stays_log_message_not_downgraded`
-- `crates/ripr/src/analysis/classify/flow.rs::tests::local_vec_push_yields_unknown_sink`
-- `crates/ripr/src/analysis/classify/flow.rs::tests::self_field_push_stays_state_write_not_downgraded`
+- `crates/ripr/src/analysis/classify/infection/tests.rs::wildcard_discard_is_infection_unknown_even_with_related_tests`
+- `crates/ripr/src/analysis/classify/infection/tests.rs::typed_wildcard_discard_is_infection_unknown`
+- `crates/ripr/src/analysis/classify/infection/tests.rs::named_binding_is_not_a_discard_stays_yes`
+- `crates/ripr/src/analysis/classify/infection/tests.rs::return_value_read_into_tail_stays_exposed`
+- `crates/ripr/src/analysis/classify/flow/tests.rs::swallowed_ok_tail_yields_unknown_sink`
+- `crates/ripr/src/analysis/classify/flow/tests.rs::wildcard_discard_binding_yields_unknown_sink`
+- `crates/ripr/src/analysis/classify/flow/tests.rs::drop_wrapper_yields_unknown_sink`
+- `crates/ripr/src/analysis/classify/flow/tests.rs::returned_call_is_not_swallowed_stays_return_value`
+- `crates/ripr/src/analysis/classify/flow/tests.rs::chained_ok_map_is_not_swallowed`
+- `crates/ripr/src/analysis/classify/flow/tests.rs::println_macro_yields_unknown_sink`
+- `crates/ripr/src/analysis/classify/flow/tests.rs::eprintln_macro_yields_unknown_sink`
+- `crates/ripr/src/analysis/classify/flow/tests.rs::log_info_macro_stays_log_message_not_downgraded`
+- `crates/ripr/src/analysis/classify/flow/tests.rs::local_vec_push_yields_unknown_sink`
+- `crates/ripr/src/analysis/classify/flow/tests.rs::self_field_push_stays_state_write_not_downgraded`
 - `fixtures/infect_wildcard_discard`
 - `fixtures/infect_value_returned`
 - `fixtures/propagate_swallowed_ok`
