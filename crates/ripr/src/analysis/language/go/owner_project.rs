@@ -85,8 +85,8 @@ fn recover<'s>(
         .map_err(SelectionError::Snapshot)
 }
 
+#[derive(Default)]
 struct Group<'s> {
-    prefix: Arc<str>,
     sources: Vec<(&'s str, &'s str)>,
     variants: Vec<&'s str>,
 }
@@ -103,7 +103,8 @@ pub(in super::super) fn inspect_snapshot(
     let recovered = recover(files, &selected, context)?;
     let Selected { roles, packages } = selected;
     let mut result = BTreeMap::new();
-    let mut groups = BTreeMap::new();
+    let mut prefixes = BTreeMap::new();
+    let mut groups = BTreeMap::<Arc<str>, Group>::new();
     let mut variants = Vec::new();
     let mut prefix_budget = MAX_SNAPSHOT_BYTES;
     for (path, mut role) in roles {
@@ -118,7 +119,7 @@ pub(in super::super) fn inspect_snapshot(
                 || role.limitation == Some(RoleLimit::InvalidSyntax))
         {
             let key = group_key(path, id.name);
-            let group = match groups.entry(key) {
+            let prefix = match prefixes.entry(key) {
                 std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
                 std::collections::btree_map::Entry::Vacant(entry) => {
                     // A single long module path can occur in many packages.
@@ -131,14 +132,17 @@ pub(in super::super) fn inspect_snapshot(
                     prefix_budget = prefix_budget
                         .checked_sub(prefix.len())
                         .ok_or(SelectionError::DiscoveryLimit)?;
-                    entry.insert(Group {
-                        prefix: Arc::from(prefix),
-                        sources: Vec::new(),
-                        variants: Vec::new(),
-                    })
+                    entry.insert(Arc::<str>::from(prefix))
                 }
             };
-            group.sources.push((path, source));
+            // A package in a module subdirectory and the root of another
+            // module can have the same import path. Count @file collisions
+            // across the rendered namespace, without merging package facts.
+            groups
+                .entry(prefix.clone())
+                .or_default()
+                .sources
+                .push((path, source));
         } else if role.role == GoFileRole::Production {
             role = FileRoleFact::unknown(RoleLimit::PackageUnknown);
         } else if matches!(
@@ -158,13 +162,14 @@ pub(in super::super) fn inspect_snapshot(
     for (path, source) in variants {
         check_cancelled()?;
         if let Ok(Some(header)) = parser::file_header(source, &cancelled)
-            && let Some(group) = groups.get_mut(&group_key(path, header.package))
+            && let Some(prefix) = prefixes.get(&group_key(path, header.package))
+            && let Some(group) = groups.get_mut(prefix)
         {
             group.variants.push(source);
         }
     }
-    for group in groups.into_values() {
-        project(group, &mut result)?;
+    for (prefix, group) in groups {
+        project(prefix, group, &mut result)?;
     }
     check_cancelled()?;
     Ok(Snapshot {
@@ -174,7 +179,11 @@ pub(in super::super) fn inspect_snapshot(
     })
 }
 
-fn project(group: Group<'_>, files: &mut BTreeMap<PathBuf, File>) -> Result<(), SelectionError> {
+fn project(
+    prefix: Arc<str>,
+    group: Group<'_>,
+    files: &mut BTreeMap<PathBuf, File>,
+) -> Result<(), SelectionError> {
     let mut names = BTreeMap::new();
     let mut selected = Vec::new();
     let mut incomplete = false;
@@ -185,7 +194,7 @@ fn project(group: Group<'_>, files: &mut BTreeMap<PathBuf, File>) -> Result<(), 
         .chain(group.variants.into_iter().map(|source| (None, source)))
     {
         check_cancelled()?;
-        let owners = owners::collect(source, group.prefix.clone(), cancelled);
+        let owners = owners::collect(source, prefix.clone(), cancelled);
         if let Ok(facts) = &owners {
             for row in &facts.rows {
                 names

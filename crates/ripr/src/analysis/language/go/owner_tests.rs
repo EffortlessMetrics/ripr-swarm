@@ -364,3 +364,27 @@ fn incomplete_variant_inventory_cannot_certify_unique_paths() -> Result<(), Stri
     );
     Ok(())
 }
+
+#[test]
+fn distinct_modules_can_share_one_portable_import_spelling() -> Result<(), String> {
+    let snapshot = scan(
+        &[
+            ("lib/a.go", "package p\nfunc F(){}\nfunc Unique(){}\n"),
+            ("other/go.mod", "module example.org/app/lib\n"),
+            ("other/a.go", "package p\nfunc F(){}\n"),
+        ],
+        None,
+    )?;
+    assert_eq!(
+        ids(&snapshot, "lib/a.go")?,
+        [
+            "go:example.org/app/lib::p::F@lib/a.go",
+            "go:example.org/app/lib::p::Unique"
+        ]
+    );
+    assert_eq!(
+        ids(&snapshot, "other/a.go")?,
+        ["go:example.org/app/lib::p::F@other/a.go"]
+    );
+    Ok(())
+}
