@@ -2316,8 +2316,13 @@ fn discriminator_hint(seam: &RepoSeam, inputs: &[String]) -> String {
 /// by spelling: a file's own type named `Formatter` is refused too, which
 /// withholds a stub and never offers a wrong one.
 fn is_formatter_parameter(ty: &str) -> bool {
-    strip_mut_reference(ty).is_some_and(|inner| {
-        let path = strip_generic_arguments(inner.trim());
+    // The type is read as written: `&mut` may be followed by a newline and a
+    // path may space its `::` (`std :: fmt :: Formatter`), so collapse
+    // whitespace before the reference and drop it inside the path.
+    let ty = ty.split_whitespace().collect::<Vec<_>>().join(" ");
+    strip_mut_reference(&ty).is_some_and(|inner| {
+        let inner: String = inner.split_whitespace().collect();
+        let path = strip_generic_arguments(&inner);
         matches!(
             path.strip_prefix("::").unwrap_or(path),
             "Formatter"

@@ -304,6 +304,23 @@ fn hand_written_step_respects_the_stub_refusal() {
             && !formatter.contains("exact result"),
         "{formatter}"
     );
+    // #19004 review: a formatter owner keeps the predicate's input-pair
+    // advice; an ordering change needs the values around its limit.
+    finding.probe.expression = "n > 16".to_string();
+    let ordering =
+        hand_written_test_step(&finding, TestStubRefusal::FormatterParameter.reason(), true);
+    assert!(
+        ordering.contains("`Display::fmt`")
+            && ordering.contains("just below, exactly on, and just above the changed limit"),
+        "{ordering}"
+    );
+    finding.probe.expression = "kind == Kind::Long".to_string();
+    let equality =
+        hand_written_test_step(&finding, TestStubRefusal::FormatterParameter.reason(), true);
+    assert!(
+        equality.contains("compared values are equal") && !equality.contains("just below"),
+        "{equality}"
+    );
     let async_step = hand_written_test_step(&finding, TestStubRefusal::OwnerAsync.reason(), true);
     assert!(async_step.contains("await it"), "{async_step}");
     let routed =
