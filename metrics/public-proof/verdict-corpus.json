@@ -1,60 +1,60 @@
 {
   "schema_version": "ripr_verdict_corpus_report.v1",
   "spec": "RIPR-SPEC-0219",
-  "cases_total": 878,
+  "cases_total": 881,
   "by_truth": {
-    "discriminated": 447,
+    "discriminated": 449,
     "not_discriminated": 300,
-    "partially_discriminated": 131
+    "partially_discriminated": 132
   },
   "by_outcome": {
     "abstained": 313,
-    "ideal": 565
+    "ideal": 568
   },
   "by_observed_verdict": {
-    "credited": 285,
-    "gap": 280,
+    "credited": 287,
+    "gap": 281,
     "limited": 299,
     "silent": 14
   },
   "false_verdict_rate": {
     "numerator": 0,
-    "denominator": 878,
+    "denominator": 881,
     "rate": "0.0000"
   },
   "false_actionable_rate": {
     "numerator": 0,
-    "denominator": 447,
+    "denominator": 449,
     "rate": "0.0000"
   },
   "false_exposed_rate": {
     "numerator": 0,
-    "denominator": 431,
+    "denominator": 432,
     "rate": "0.0000"
   },
   "false_silent_rate": {
     "numerator": 0,
-    "denominator": 431,
+    "denominator": 432,
     "rate": "0.0000"
   },
   "ideal_rate": {
-    "numerator": 565,
-    "denominator": 878,
-    "rate": "0.6435"
+    "numerator": 568,
+    "denominator": 881,
+    "rate": "0.6447"
   },
   "abstention_rate": {
     "numerator": 313,
-    "denominator": 878,
-    "rate": "0.3565"
+    "denominator": 881,
+    "rate": "0.3553"
   },
   "avoidable_abstention_rate": {
     "numerator": 273,
-    "denominator": 878,
-    "rate": "0.3109"
+    "denominator": 881,
+    "rate": "0.3099"
   },
   "contradiction_rate": {
     "numerator": 0,
-    "denominator": 1065,
+    "denominator": 1070,
     "rate": "0.0000"
   },
   "contradictions_by_code": {},
@@ -82,47 +82,47 @@
   },
   "by_origin": {
     "authored": {
-      "cases_total": 837,
+      "cases_total": 840,
       "by_observed_verdict": {
-        "credited": 282,
-        "gap": 272,
+        "credited": 284,
+        "gap": 273,
         "limited": 269,
         "silent": 14
       },
       "false_verdict_rate": {
         "numerator": 0,
-        "denominator": 837,
+        "denominator": 840,
         "rate": "0.0000"
       },
       "false_actionable_rate": {
         "numerator": 0,
-        "denominator": 425,
+        "denominator": 427,
         "rate": "0.0000"
       },
       "false_exposed_rate": {
         "numerator": 0,
-        "denominator": 412,
+        "denominator": 413,
         "rate": "0.0000"
       },
       "false_silent_rate": {
         "numerator": 0,
-        "denominator": 412,
+        "denominator": 413,
         "rate": "0.0000"
       },
       "ideal_rate": {
-        "numerator": 554,
-        "denominator": 837,
-        "rate": "0.6619"
+        "numerator": 557,
+        "denominator": 840,
+        "rate": "0.6631"
       },
       "abstention_rate": {
         "numerator": 283,
-        "denominator": 837,
-        "rate": "0.3381"
+        "denominator": 840,
+        "rate": "0.3369"
       },
       "avoidable_abstention_rate": {
         "numerator": 245,
-        "denominator": 837,
-        "rate": "0.2927"
+        "denominator": 840,
+        "rate": "0.2917"
       },
       "abstention_by_cause": {
         "credit_missed:infection_unknown": 19,
@@ -5032,6 +5032,28 @@
       "contradiction_counts": {}
     },
     {
+      "case_id": "index-with-formatted-failure-message",
+      "subject_id": "authored-projection-with-message",
+      "origin": "authored",
+      "anchor": "src/lib.rs:2",
+      "behavior_family": "return_value_arithmetic",
+      "test_shape": "assert_on_container_element",
+      "hard_case": false,
+      "truth": "discriminated",
+      "ideal_verdict": "credited",
+      "observed_verdict": "credited",
+      "followed_retarget": false,
+      "changed_since_labeling": true,
+      "observed_classifications": [
+        "exposed"
+      ],
+      "outcome": "ideal",
+      "contradictions": [],
+      "findings_scored": 1,
+      "findings_contradicted": 0,
+      "contradiction_counts": {}
+    },
+    {
       "case_id": "issue7117-f64-impl-import",
       "subject_id": "authored-7117-f64-impl-import",
       "origin": "authored",
@@ -9158,6 +9180,52 @@
       "outcome": "ideal",
       "contradictions": [],
       "findings_scored": 1,
+      "findings_contradicted": 0,
+      "contradiction_counts": {}
+    },
+    {
+      "case_id": "rstest-case-by-table-equality",
+      "subject_id": "authored-18002-rstest-case-table",
+      "origin": "authored",
+      "anchor": "src/lib.rs:4",
+      "behavior_family": "predicate_boundary",
+      "test_shape": "rstest_case_by_constant_table",
+      "hard_case": true,
+      "truth": "discriminated",
+      "ideal_verdict": "credited",
+      "observed_verdict": "credited",
+      "followed_retarget": false,
+      "changed_since_labeling": false,
+      "observed_classifications": [
+        "exposed",
+        "propagation_unknown"
+      ],
+      "outcome": "ideal",
+      "contradictions": [],
+      "findings_scored": 2,
+      "findings_contradicted": 0,
+      "contradiction_counts": {}
+    },
+    {
+      "case_id": "rstest-correlated-case-columns-less",
+      "subject_id": "authored-18002-rstest-case-table",
+      "origin": "authored",
+      "anchor": "src/lib.rs:8",
+      "behavior_family": "predicate_boundary",
+      "test_shape": "rstest_correlated_case_columns",
+      "hard_case": true,
+      "truth": "partially_discriminated",
+      "ideal_verdict": "gap",
+      "observed_verdict": "gap",
+      "followed_retarget": false,
+      "changed_since_labeling": false,
+      "observed_classifications": [
+        "propagation_unknown",
+        "weakly_exposed"
+      ],
+      "outcome": "ideal",
+      "contradictions": [],
+      "findings_scored": 2,
       "findings_contradicted": 0,
       "contradiction_counts": {}
     },
