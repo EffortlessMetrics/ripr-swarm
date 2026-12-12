@@ -1689,6 +1689,32 @@ impl CallInputs<'_> {
             })
     }
 
+    /// String indexing selects a UTF-16 code unit. An absent index can
+    /// fall through to the prototype, and an isolated surrogate cannot be
+    /// represented by a Rust string. Neither establishes a missed guard.
+    fn string_index(&self, text: &str) -> Option<Lit> {
+        let (name, index) = text.strip_suffix(']')?.split_once('[')?;
+        let name = name.trim();
+        let index = index.trim();
+        if !is_plain_identifier(name)
+            || !self.params.iter().any(|param| param == name)
+            || !index.bytes().all(|byte| byte.is_ascii_digit())
+            || (index.len() > 1 && index.starts_with('0'))
+        {
+            return None;
+        }
+        let position = index.parse::<usize>().ok()?;
+        let Lit::Str(value) = self.lookup(name)? else {
+            return None;
+        };
+        // A template literal normalizes source line endings.
+        if value.contains('\r') {
+            return None;
+        }
+        let unit = value.encode_utf16().nth(position)?;
+        Some(Lit::Str(char::from_u32(u32::from(unit))?.to_string()))
+    }
+
     /// #17978: `param.length` for a text literal argument, or for an array
     /// literal argument at an entry guard (before the body can grow or
     /// shrink the array). Text of other than ASCII characters, an array with
@@ -1769,8 +1795,11 @@ impl CallInputs<'_> {
             let kind = self.operand_shape(name, entry)?.typeof_name();
             return Some(Lit::Str(kind.to_string()));
         }
-        if let Some(length) = self.length_of(text, entry) {
-            return Some(length);
+        if let Some(value) = self
+            .length_of(text, entry)
+            .or_else(|| self.string_index(text))
+        {
+            return Some(value);
         }
         if let Some(scope) = entry {
             return match self.entry_value(scope, text)? {
