@@ -54,9 +54,9 @@ An LSP client can call the corresponding server command directly through
 **LSP command** `ripr.collectWorkspaceStatus`
 
 In the LSP response, read `run_status` and `analysis_status`. When
-`top_actionable_packet` is available, the VS Code status view summarizes
-its canonical gap ID, file and repair kind. The raw response also includes
-commands. A diagnostic can exist without a packet.
+`top_actionable_packet` is available, use its canonical gap ID and file
+to locate the full packet. Read the repair kind and commands from that
+packet before editing. A diagnostic can exist without a packet.
 
 If evidence is stale or incomplete, save the relevant files and run
 `ripr: Refresh Full Analysis` (`ripr.refreshDiagnostics` in VS Code,
