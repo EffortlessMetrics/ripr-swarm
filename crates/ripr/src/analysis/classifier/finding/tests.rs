@@ -1417,10 +1417,6 @@ fn owner_binding_scan_drops_a_name_the_body_rebinds() {
             "let amount = tax(100); other.amount += 1; assert_eq!(amount, 90);",
         ),
         (
-            "block tail is the owner call",
-            "let amount = { tax(100) }; assert_eq!(amount, 90);",
-        ),
-        (
             "quoted loop",
             "let amount = tax(100); let note = \"for amount in examples\"; assert_eq!(amount, 90);",
         ),
@@ -1435,6 +1431,12 @@ fn owner_binding_scan_drops_a_name_the_body_rebinds() {
     ] {
         assert_eq!(bound(body), vec!["amount".to_string()], "{label}: {body}");
     }
+    // #17998 deliberately fails closed on a block initializer: its value is
+    // not read as the owner's result, so the name is not bound.
+    assert_eq!(
+        bound("let amount = { tax(100) }; assert_eq!(amount, 90);"),
+        Vec::<String>::new()
+    );
     // A label never hides a real binding of the same word, or of a word
     // that merely contains the label.
     for (label, body) in [
