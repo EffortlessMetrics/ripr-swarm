@@ -2218,6 +2218,14 @@ impl ReExportIndex {
         let _ = self.class_barrel_locals.set(locals);
     }
 
+    /// Whether [`Self::rewrite_class_barrel_imports`] followed the test file's
+    /// import bound to `local` out of a barrel.
+    fn import_local_followed_barrel(&self, test: &TypeScriptTest, local: &str) -> bool {
+        self.class_barrel_locals.get().is_some_and(|locals| {
+            locals.contains(&(normalized_path(&test.file), local.to_string()))
+        })
+    }
+
     /// Whether the test reaches the owner's class through an import that
     /// [`Self::rewrite_class_barrel_imports`] followed out of a barrel.
     fn class_import_followed_barrel(
@@ -2253,8 +2261,9 @@ impl ReExportIndex {
     /// ambiguity-failing. `None` when no import changes. A mocked module on
     /// the chain or at its end, a mock the test cannot resolve, an ambiguous,
     /// cyclic or over-deep chain, a name that resolves to anything that is
-    /// not a class declaration the owners index knows, and namespace or
-    /// unresolved imports all leave the import as written.
+    /// not a class declaration the owners index knows (or a named exported
+    /// instance factory of one, #15924), and namespace or unresolved imports
+    /// all leave the import as written.
     pub(crate) fn with_class_barrel_imports(
         &self,
         test: &TypeScriptTest,
@@ -2297,8 +2306,7 @@ impl ReExportIndex {
                                 .then(|| "default".to_string())
                         } else {
                             classes
-                                .named
-                                .contains(&(target_module.clone(), target_name.clone()))
+                                .follows_named(&(target_module.clone(), target_name.clone()))
                                 .then_some(target_name)
                         }?;
                         Some((target_module, imported_as))
@@ -2423,13 +2431,21 @@ fn body_declares_class(body_text: &str, name: &str) -> bool {
 
 /// The classes the workspace's owners declare, keyed by declaring module:
 /// `(module, class_name)` for named exports and the modules whose default
-/// export is a class. Only these names are rewritten by
+/// export is a class. Only these names, and the named exported instance
+/// factories of those classes, are rewritten by
 /// [`ReExportIndex::with_class_barrel_imports`]; a barrel name that resolves
-/// to a function, constant or type is never touched.
+/// to any other function, constant or type is never touched.
 #[derive(Debug, Default)]
 pub(crate) struct ExportedClasses {
     named: HashSet<(String, String)>,
     default_modules: HashSet<String>,
+    /// `(module, factory_name)` for each named export that
+    /// `instance_factories` proved returns a fresh instance of an owner's
+    /// class (#15924). A test that imports the factory through a barrel
+    /// (`import { ok } from '../src'`) binds the very function the direct
+    /// import binds, so the factory-built receiver rules see it the same way.
+    /// Never consulted by [`ReExportIndex::prune_absent_class_imports`].
+    factories: HashSet<(String, String)>,
 }
 
 impl ExportedClasses {
@@ -2443,6 +2459,17 @@ impl ExportedClasses {
             if owner.class_default_export {
                 classes.default_modules.insert(module.clone());
             }
+            for entry in &owner.module_entries {
+                if entry.instance_factory
+                    && entry.instance_kind == TypeScriptInstanceKind::ExportedFactory
+                    && !entry.exported_as_default
+                    && entry.cross_module.is_none()
+                {
+                    classes
+                        .factories
+                        .insert((module.clone(), entry.name.clone()));
+                }
+            }
             classes.named.insert((module, class_name.to_string()));
         }
         classes
@@ -2450,6 +2477,12 @@ impl ExportedClasses {
 
     fn is_empty(&self) -> bool {
         self.named.is_empty() && self.default_modules.is_empty()
+    }
+
+    /// Whether `(module, name)` is a named export the barrel rewrite follows:
+    /// an owner's class or a named exported instance factory of one.
+    fn follows_named(&self, key: &(String, String)) -> bool {
+        self.named.contains(key) || self.factories.contains(key)
     }
 }
 
@@ -3375,6 +3408,15 @@ pub(crate) fn owner_call_relation(
     if test_mocks_owner_module(test, owner, alias_map, workspace_root) {
         return None;
     }
+    // A factory owner whose import the barrel rewrite followed (#18349)
+    // reaches the owner through the barrel, and discloses the hop as it did
+    // before the rewrite made the import direct.
+    let through_rewritten_barrel = test.imports_in_file.iter().any(|import| {
+        !import.namespace
+            && import.imported.as_deref() == Some(owner.name.as_str())
+            && reexport_index.import_local_followed_barrel(test, &import.local)
+            && import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root)
+    });
     // #4103 shape 4: a `vi.spyOn`/`jest.spyOn` on the owner name combined
     // with a value fabrication (`.mockReturnValue(...)` /
     // `.mockImplementation(...)`) replaces the owner implementation — the
@@ -3414,14 +3456,22 @@ pub(crate) fn owner_call_relation(
         // of the owner from the owner's module).
         && direct_owner_call_has_declaration_anchor(test, owner, alias_map, workspace_root)
     {
-        return Some(TypeScriptRelationKind::DirectOwnerCall);
+        return Some(if through_rewritten_barrel {
+            TypeScriptRelationKind::ReExportChainFollowed
+        } else {
+            TypeScriptRelationKind::DirectOwnerCall
+        });
     }
     // Non-namespace alias-rename: `import { OriginalName as local }` from the
     // owner file and `local(...)` in the test body.  Shadow guard: if `local`
     // is re-declared inside the test body the `cv(...)` call reaches the shadow,
     // not the owner — do NOT credit `ImportAliasOwnerCall` in that case.
     if !import_alias_owner_locals(test, owner, alias_map, workspace_root).is_empty() {
-        return Some(TypeScriptRelationKind::ImportAliasOwnerCall);
+        return Some(if through_rewritten_barrel {
+            TypeScriptRelationKind::ReExportChainFollowed
+        } else {
+            TypeScriptRelationKind::ImportAliasOwnerCall
+        });
     }
     // Named (or namespace) import of the owner from the owner's module with a
     // call through the import's local binding. The same identity guards as the
@@ -3456,7 +3506,7 @@ pub(crate) fn owner_call_relation(
                 && import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root)
                 && import_references_owner_call(import, test, owner)
         });
-        return Some(if through_namespace_reexport {
+        return Some(if through_namespace_reexport || through_rewritten_barrel {
             TypeScriptRelationKind::ReExportChainFollowed
         } else {
             TypeScriptRelationKind::ImportedOwnerCall
