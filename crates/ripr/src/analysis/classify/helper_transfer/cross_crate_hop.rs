@@ -38,7 +38,7 @@
 //! direct call hop; every later rule that decides whether a result is
 //! forwarded still reads the caller body.
 
-use super::{HelperHop, split_call_arguments_at_paren};
+use super::HelperHop;
 use crate::analysis::classify::{call_identity, related_tests};
 use crate::analysis::facts::{FunctionContainer, FunctionSummary, RustIndex};
 
@@ -121,7 +121,7 @@ pub(super) fn cross_crate_free_hop(
     {
         return None;
     }
-    let arguments = split_call_arguments_at_paren(&call.text, paren)?;
+    let arguments = super::call_arguments(caller, call, paren)?;
     Some(HelperHop {
         caller: caller.clone(),
         call_text: call.text.to_string(),

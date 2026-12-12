@@ -20,7 +20,7 @@
 //!   local declaration may rebind a bare first segment;
 //! - the resolved module path equals the callee's module path.
 
-use super::{HelperHop, split_call_arguments_at_paren};
+use super::HelperHop;
 use crate::analysis::classify::{call_identity, related_tests};
 use crate::analysis::facts::{FunctionContainer, FunctionSummary, RustIndex};
 use std::collections::BTreeSet;
@@ -65,7 +65,7 @@ pub(super) fn qualified_free_hop(
     if resolved != callee_module {
         return None;
     }
-    let arguments = split_call_arguments_at_paren(&call.text, paren)?;
+    let arguments = super::call_arguments(caller, call, paren)?;
     Some(HelperHop {
         caller: caller.clone(),
         call_text: call.text.to_string(),
