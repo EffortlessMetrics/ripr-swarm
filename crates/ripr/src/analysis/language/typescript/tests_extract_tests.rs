@@ -2254,6 +2254,13 @@ fn every_dynamic_load_callee_records_its_literal_specifier() {
     // module, so it records the fail-closed `*` entry (#13750); a literal
     // with import attributes keeps its specifier.
     for load in [
+        "module.require(name)",
+        "globalThis.require(name)",
+        "import.meta.require(name)",
+        "process.mainModule.require(name)",
+        "[...require(name)]",
+        "jest.requireActual(name)",
+        "vi.importActual(name)",
         "require(name)",
         "await import(`../src/${name}`)",
         "require('../src/' + name)",
@@ -2269,6 +2276,36 @@ fn every_dynamic_load_callee_records_its_literal_specifier() {
         specifiers_of("await import('../src/a', { with: { type: 'json' } })"),
         ["../src/a".to_string()]
     );
+    for call in [
+        "logger.require(message)",
+        "logger . require (message)",
+        "logger?.require(message)",
+    ] {
+        let source = format!("it('logs', () => {{ {call}; }});");
+        let tests = extract_tests(file, &source);
+        assert_eq!(tests.len(), 1, "{call}");
+        assert!(
+            tests[0].dynamic_load_specifiers_in_file.is_empty(),
+            "{call}"
+        );
+    }
+    for call in [
+        "const loader = module; loader.require(path);",
+        "const loader = { require }; loader.require(path);",
+        "const m = loader.require(path);",
+        "loader.require(path).default.extend();",
+    ] {
+        let source = format!("it('loads', () => {{ {call} }});");
+        let tests = extract_tests(file, &source);
+        assert_eq!(tests.len(), 1, "{call}");
+        assert!(
+            tests[0]
+                .dynamic_load_specifiers_in_file
+                .iter()
+                .any(|s| s == super::tests_extract::NON_LITERAL_LOAD),
+            "{call}"
+        );
+    }
     // Control: a callee outside the list records nothing.
     assert!(specifiers_of("jest.requireMock('../src/a')").is_empty());
 }

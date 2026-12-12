@@ -2148,13 +2148,11 @@ fn identity_helpers(statements: &[Statement<'_>], code: &str) -> Vec<String> {
         .collect()
 }
 
-/// Literal specifiers of dynamic `import(`, `require(`, `requireActual(` and
-/// `importActual(` calls anywhere in the file (#13750), with optional ASCII
-/// whitespace between the callee and `(`. Textual and whole-file, so it
-/// over-collects (comments, strings, the literal prefix of a concatenation)
-/// and never misses a literal load; non-literal arguments are not recorded.
+/// Dynamic module loads anywhere in the file, including hooks and setup.
+/// A load without a single literal argument records `NON_LITERAL_LOAD`.
 fn dynamic_load_specifiers(source: &str) -> Vec<String> {
     let mut specifiers: Vec<String> = Vec::new();
+    let mut may_alias_loader = None;
     for callee in ["import", "require", "requireActual", "importActual"] {
         for (at, _) in source.match_indices(callee) {
             if source[..at]
@@ -2188,12 +2186,73 @@ fn dynamic_load_specifiers(source: &str) -> Vec<String> {
                         .is_some_and(|tail| tail.starts_with([')', ',']))
                 })
                 .unwrap_or_else(|| NON_LITERAL_LOAD.to_string());
+            if callee == "require"
+                && specifier == NON_LITERAL_LOAD
+                && ordinary_require_statement(source, at, open)
+                && !*may_alias_loader.get_or_insert_with(|| may_alias_require(source))
+            {
+                continue;
+            }
             if !specifiers.contains(&specifier) {
                 specifiers.push(specifier);
             }
         }
     }
     specifiers
+}
+
+/// `logger.require(message);` uses a method unrelated to module loading
+/// (#18679). Recognize only a discarded direct call with one identifier.
+/// Keep literal loads, used results, opaque receivers and spread calls.
+fn ordinary_require_statement(source: &str, at: usize, open: usize) -> bool {
+    let Some(receiver) = source[..at].trim_end().strip_suffix('.') else {
+        return false;
+    };
+    let receiver = receiver.strip_suffix('?').unwrap_or(receiver).trim_end();
+    let name = receiver
+        .rsplit(|c| !is_javascript_identifier_char(c))
+        .next()
+        .unwrap_or_default();
+    if matches!(
+        name,
+        "" | "this" | "module" | "global" | "globalThis" | "window" | "self"
+    ) {
+        return false;
+    }
+    let head = receiver[..receiver.len() - name.len()].trim_end();
+    if !head.is_empty() && !head.ends_with([';', '{', '}']) {
+        return false;
+    }
+    let Some((argument, rest)) = source[open..].split_once(')') else {
+        return false;
+    };
+    let argument = argument.trim();
+    !argument.is_empty()
+        && argument.chars().all(is_javascript_identifier_char)
+        && (rest.trim_start().starts_with([';', '}']) || rest.trim().is_empty())
+}
+
+fn may_alias_require(source: &str) -> bool {
+    // `const loader = module;` and `const loader = { require };` can
+    // give an otherwise ordinary receiver a real loader. Scan only once.
+    source
+        .split(|c| !is_javascript_identifier_char(c))
+        .any(|name| {
+            matches!(
+                name,
+                "module"
+                    | "mainModule"
+                    | "createRequire"
+                    | "global"
+                    | "globalThis"
+                    | "window"
+                    | "self"
+            )
+        })
+        || source.match_indices("require").any(|(at, name)| {
+            !source[..at].trim_end().ends_with('.')
+                && !source[at + name.len()..].trim_start().starts_with(':')
+        })
 }
 
 /// The entry `dynamic_load_specifiers` records for a load whose argument is

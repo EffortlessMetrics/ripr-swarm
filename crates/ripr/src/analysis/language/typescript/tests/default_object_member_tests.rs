@@ -938,6 +938,10 @@ fn a_second_binding_the_resolver_cannot_place_withholds_beside_credited_controls
     // Controls: an unrelated package binding (default, namespace or a name
     // that is no sibling) and a literal load of another module stay credited.
     for (label, binding) in [
+        (
+            "unrelated-require-member",
+            "const logger = { require: console.log }; const message = 'ready'; logger.require(message);",
+        ),
         ("package-default", "import lodash from 'lodash';"),
         ("package-namespace", "import * as path from 'node:path';"),
         ("package-other-name", "import { assign } from 'lodash';"),
