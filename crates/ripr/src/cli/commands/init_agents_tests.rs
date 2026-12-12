@@ -48,6 +48,7 @@ fn block_fits_the_budget_and_names_the_stop_rules() {
         // once, and `unanalyzed=` never means force-adding ignored files.
         "`unconfirmed_gaps=` rows are gaps too (advisory)",
         "`unanalyzed=`: `git add -N` a file only if your change needs it",
+        "Never force-add ignored generated files.",
         "the change may be unintended",
         "exits 2 or 3",
         "ripr repair",
@@ -345,6 +346,7 @@ fn python_block_names_pytest_and_does_not_promise_guided_repair() {
         // once, and `unanalyzed=` never means force-adding ignored files.
         "`unconfirmed_gaps=` rows are gaps too (advisory)",
         "`unanalyzed=`: `git add -N` a file only if your change needs it",
+        "Never force-add ignored generated files.",
         "the change may be unintended",
         "after 3 exact-assert tests",
         "exits 2 or 3",
