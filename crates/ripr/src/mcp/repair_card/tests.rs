@@ -581,6 +581,12 @@ fn witness_bound_card_projects_the_shared_handoff_card() -> Result<(), String> {
     let guidance = document
         .get("finding_guidance")
         .ok_or_else(|| format!("a not-ready card must carry finding_guidance: {document}"))?;
+    // A not-ready card names no repair start: ripr_prepare_repair would refuse.
+    if document.get("repair_route").is_some() {
+        return Err(format!(
+            "a not-ready card must not name repair_route: {document}"
+        ));
+    }
     if guidance.pointer("/gap_route/tool").and_then(Value::as_str) != Some("ripr_get_gap") {
         return Err(format!("guidance must route to ripr_get_gap: {guidance}"));
     }
