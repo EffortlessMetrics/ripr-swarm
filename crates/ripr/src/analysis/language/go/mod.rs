@@ -4,13 +4,6 @@ mod binding_project;
 mod bindings;
 mod build_context;
 mod build_expression;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "The Go coordinate substrate precedes semantic probe producers (#6416)."
-    )
-)]
 mod coordinates;
 #[cfg_attr(
     not(test),

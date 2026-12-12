@@ -321,6 +321,17 @@ impl Index<'_> {
     }
 }
 
+// Pin the private adapter's on-demand entry points while public Go dispatch
+// remains dormant. These signatures never expose parser handles.
+type Project =
+    for<'s> fn(&Snapshot, &Path, &'s str, SourceCurrentness, &[Site]) -> Result<Index<'s>, Limit>;
+type Changed<'s> = for<'i> fn(&'i Index<'s>, &ChangedFile) -> Result<Vec<&'i Coordinate>, Limit>;
+type Containing<'s> =
+    for<'i> fn(&'i Index<'s>, &Key, Range<usize>) -> Result<Option<&'i Coordinate>, Limit>;
+const _: Project = index;
+const _: Changed<'_> = Index::changed;
+const _: Containing<'_> = Index::containing;
+
 #[cfg(test)]
 #[path = "coordinate_tests.rs"]
 mod tests;
