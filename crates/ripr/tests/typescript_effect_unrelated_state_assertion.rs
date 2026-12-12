@@ -331,31 +331,51 @@ fn an_arrow_helper_above_the_last_line_is_read_from_its_own_initializer() -> Res
 }
 
 #[test]
-fn a_method_the_test_replaces_keeps_the_side_channel_reading() -> Result<(), String> {
-    // #18766 queue look-ahead (cli_smoke typescript_effect_aliases): the test
-    // replaces `console.log` with code that writes the asserted `log`, so
-    // deleting `console.log('x')` is observed even though `console` is a
-    // builtin.
+fn a_method_the_test_file_replaces_keeps_the_side_channel_reading() -> Result<(), String> {
+    // #18766 queue look-ahead (cli_smoke typescript_effect_aliases) and
+    // ninth review: the test file replaces `console.log` with code that
+    // writes the asserted `log`, so deleting `console.log('x')` is observed
+    // even though `console` is a builtin. Each spelling below makes the real
+    // vitest test fail on the deletion.
     let old = "export const log: string[] = [];\nexport function process(n: number): number {\n  console.log('x');\n  return n * 2;\n}\n";
     let new = old.replace("  console.log('x');\n", "  ;\n");
-    let patched = |setup: &str| {
+    let file = |before: &str, setup: &str| {
         format!(
-            "import {{ vi }} from 'vitest';\nimport {{ log, process }} from '../src/m';\ntest('p', () => {{\n  {setup}\n  process(2);\n  expect(log).toEqual(['x']);\n}});"
+            "import {{ beforeEach, vi }} from 'vitest';\nimport {{ log, process }} from '../src/m';\n{before}\ntest('p', () => {{\n  {setup}\n  process(2);\n  expect(log).toEqual(['x']);\n}});"
         )
     };
-    for setup in [
-        "console.log = (v: string) => { log.push(v); };",
-        "vi.spyOn(console, 'log').mockImplementation((v: string) => { log.push(v); });",
+    let push = "(v: string) => { log.push(v); }";
+    for (before, setup) in [
+        ("", format!("console.log = {push};")),
+        ("", format!("console['log'] = {push};")),
+        ("", format!("globalThis.console.log = {push};")),
+        (
+            "",
+            format!("vi.spyOn(console, 'log').mockImplementation({push});"),
+        ),
+        (
+            "",
+            format!("vi.spyOn(console, \"log\").mockImplementation({push});"),
+        ),
+        ("", format!("vi.stubGlobal('console', {{ log: {push} }});")),
+        ("", format!("Object.assign(console, {{ log: {push} }});")),
+        (
+            "",
+            format!("Object.defineProperty(console, 'log', {{ value: {push} }});"),
+        ),
+        (
+            &format!("beforeEach(() => {{ console.log = {push}; }});") as &str,
+            String::new(),
+        ),
+        (
+            &format!("function capture() {{ console.log = {push}; }}"),
+            "capture();".to_string(),
+        ),
+        (&format!("console.log = {push};"), String::new()),
     ] {
-        assert_eq!(class(old, &new, &patched(setup))?, "exposed", "{setup}");
+        let test = file(before, &setup);
+        assert_eq!(class(old, &new, &test)?, "exposed", "{test}");
     }
-    // Control: replacing a different method does not observe the deletion.
-    let setup = "console.warn = (v: string) => { log.push(v); };";
-    assert_eq!(
-        class(old, &new, &patched(setup))?,
-        "weakly_exposed",
-        "{setup}"
-    );
     Ok(())
 }
 

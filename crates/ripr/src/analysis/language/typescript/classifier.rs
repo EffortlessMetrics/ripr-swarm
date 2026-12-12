@@ -1701,12 +1701,14 @@ fn ts_effect_observed_may_reach_changed_statement(
     };
     let source =
         workspace_root.and_then(|root| std::fs::read_to_string(root.join(&owner.file)).ok());
+    let test_source =
+        workspace_root.and_then(|root| std::fs::read_to_string(root.join(&test.file)).ok());
     effect_target::observed_may_reach_changed_statement(
         observed,
         binding,
         line_text,
         source.as_deref(),
-        &test.body_text,
+        test_source.as_deref(),
     )
 }
 
