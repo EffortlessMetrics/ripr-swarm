@@ -1159,19 +1159,25 @@ fn is_submodule_pointer(marker: &Path) -> bool {
 /// its runner configs apply. No Git process is needed without a possible
 /// enclosing index. Read failures and the depth bound leave ownership open.
 fn checkout_has_superproject(checkout: &Path) -> bool {
+    // The same depth as the runner-config parent walk. Its own name keeps this
+    // probe independent of where that walk's limit is defined.
+    const SUPERPROJECT_SEARCH_LIMIT: usize = 16;
     let mut ancestors = checkout.ancestors().skip(1);
-    let enclosing_index = ancestors.by_ref().take(ABOVE_ROOT_LIMIT).find_map(|dir| {
-        let marker = dir.join(".git");
-        match std::fs::symlink_metadata(&marker) {
-            Ok(metadata) if metadata.is_dir() => Some(
-                marker.join("index").try_exists().unwrap_or(true)
-                    || dir.join(".gitmodules").try_exists().unwrap_or(true),
-            ),
-            Ok(_) => Some(true),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-            Err(_) => Some(true),
-        }
-    });
+    let enclosing_index = ancestors
+        .by_ref()
+        .take(SUPERPROJECT_SEARCH_LIMIT)
+        .find_map(|dir| {
+            let marker = dir.join(".git");
+            match std::fs::symlink_metadata(&marker) {
+                Ok(metadata) if metadata.is_dir() => Some(
+                    marker.join("index").try_exists().unwrap_or(true)
+                        || dir.join(".gitmodules").try_exists().unwrap_or(true),
+                ),
+                Ok(_) => Some(true),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                Err(_) => Some(true),
+            }
+        });
     match enclosing_index {
         Some(false) => false,
         None if ancestors.next().is_none() => false,
