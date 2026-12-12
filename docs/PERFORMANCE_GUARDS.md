@@ -210,3 +210,79 @@ Limits:
 
 `cargo test -p ripr --test cli_smoke -- agent_loop_work_budget --nocapture`
 prints one `agent-loop-work-budget` line per step.
+
+## Local Cargo edit measurements
+
+Use the `repo-policy` example `cargo_edit_report` to compare two observed Linux
+builds under one experimental plan (#16837). Each accepted report contains the
+native Cargo command, rebuilt artifact identities, fresh counts and time or
+space deltas (right minus left). A matched inventory describes Cargo's emitted
+packages, targets, profiles, features and output paths. Recursive dependency
+equivalence, exact linker identity, compiler-self memory and hosted savings
+require separate evidence.
+
+Start with an isolated clean Git worktree, the pinned Rust toolchain, downloaded
+dependency sources and an absent or empty product target. Keep one writer on
+that worktree and target throughout the experiment. Put evidence and the
+reporter's final and intermediate outputs outside the worktree. Charge the
+following bootstrap separately. Run it in the reporter checkout, then change
+to the isolated measurement worktree before invoking the reporter.
+
+```bash
+evidence=$(mktemp -d)
+CARGO_BUILD_BUILD_DIR="$evidence/tool-build" CARGO_TARGET_DIR="$evidence/tool-target" \
+  cargo build --offline --locked -p repo-policy --example cargo_edit_report
+reporter="$evidence/tool-target/debug/examples/cargo_edit_report"
+```
+
+Declare the package, target, edits and command order before executing. For a
+short control on RIPR, select `ripr-contract --lib` and change the closure
+parameter from `entry` to `row` at the binary search in
+`crates/ripr-contract/src/path_unicode.rs`. Apply the edit only in the owned
+worktree between the warm and edited captures.
+
+```bash
+jq -n '["cargo","build","--offline","--locked","-j","1","--timings",
+        "--message-format=json","-p","ripr-contract","--lib"] as $argv
+       | ["cold","warm","edit"] | map([.,$argv])' > "$evidence/slots.json"
+"$reporter" init "$evidence/run" "$evidence/slots.json" > "$evidence/plan-pin"
+pin=$(jq -er .plan_sha256 "$evidence/plan-pin")
+"$reporter" record "$evidence/run" "$pin" cold > "$evidence/cold-pin"
+"$reporter" record "$evidence/run" "$pin" warm > "$evidence/warm-pin"
+# Apply the declared source edit here. Verify its Git diff against the intended patch.
+"$reporter" record "$evidence/run" "$pin" edit > "$evidence/edit-pin"
+jq -n --arg pin "$pin" --slurpfile warm "$evidence/warm-pin" \
+  --slurpfile edit "$evidence/edit-pin" \
+  '{schema:1, plan_sha256:$pin, left:$warm[0], right:$edit[0]}' > "$evidence/request.json"
+"$reporter" "$evidence/run" "$evidence/request.json"
+```
+
+Keep the request and its pinned head, tree, changed-input and receipt digests
+with the experiment record, independently of files subsequently offered for
+import. Verify the recorded sources against the declared experiment. Reusing
+these pins checks the same observations offline. Generating new pins from
+replacement input gives that input a new identity.
+
+The producer fixes one native job, disabled incremental compilation, default
+Cargo build directories and an offline lockfile. It accepts a library or named
+binary and an optional feature or profile selection. It also accepts the same
+fixed Cargo options with `run -p repo-policy -- check-agent-skills` or
+`preflight`, and `test -p PACKAGE --lib -- TEST_NAME --exact`. An exact
+test comparison requires one named passing test. It reports the effective
+tool environment in `plan.json` and rejects unsupported Cargo configuration.
+The first slot must be `cold`. A failed command retains its receipt and yields
+a nonzero exit. Optional CPU, memory, time diagnostics and byte measures appear
+as null when unavailable. If Cargo creates one new bounded timing HTML file, the recorder retains it
+as a human diagnostic and records its digest. A missing or ambiguous report
+leaves the optional digest unavailable.
+The producer's disk observation is the allocated size of the retained target
+after the command. Reporter wall time brackets the native process and stdout
+drain. All observations apply to the recorded Linux worker, cache and profile.
+
+For existing native captures, compare retained receipts with the same plan and
+pin format. The reader accepts a separately observed successful `cargo build`,
+`cargo run` or `cargo test` command and checks the native exit independently
+of Cargo's terminal JSON. A request for a different source, an incomplete
+capture or a different unit inventory yields `unavailable` and a nonzero exit.
+The protected workflow's two-phase dependency-seed report has its own producer
+and context. Its aggregate counters alone cannot supply this comparison.
