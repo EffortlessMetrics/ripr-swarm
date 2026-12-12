@@ -12604,6 +12604,9 @@ fn looks_like_builder_method(line: &str) -> bool {
     BuilderPattern::of(line).is_some()
 }
 
+mod unread_argument;
+pub(in crate::analysis) use unread_argument::definite_unread_argument_reason;
+
 #[cfg(test)]
 mod method_hop_rows;
 #[cfg(test)]

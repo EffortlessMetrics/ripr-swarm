@@ -1,7 +1,8 @@
 use super::super::rust_index::{FunctionSummary, TestSummary, extract_literals};
 use super::activation::{
-    boundary_constant_operand_name, comparison_operands, has_observed_boundary_equality,
-    is_computed_value_expression, list_or_unknown, owner_input_values, returned_comparison_view,
+    boundary_constant_operand_name, comparison_operands, definite_unread_argument_reason,
+    has_observed_boundary_equality, is_computed_value_expression, list_or_unknown,
+    owner_input_values, returned_comparison_view,
 };
 use super::owner_pin::short_circuit::ShortCircuitTail;
 use crate::analysis::extract::mask_comments_and_strings;
@@ -1396,6 +1397,28 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                     kind,
                     related_tests,
                     owner_has_other_callers,
+                )
+            } else if let Some(reason) = owner
+                .filter(|_| {
+                    !has_observed_boundary_equality(activation)
+                        && activation.missing_discriminators.is_empty()
+                        && unresolved_boundary.is_none()
+                })
+                .zip(returned_comparison_view(probe))
+                .and_then(|(owner, comparison)| {
+                    definite_unread_argument_reason(owner, &comparison.expression, related_tests)
+                })
+            {
+                // #18858: a returned boundary comparison differs from its
+                // baseline at the boundary value alone, and no input row
+                // settled the boundary either way. A direct owner call whose
+                // compared argument is one definite value ripr does not read
+                // (`over(*q)`, a row name rebound in the loop body) is not
+                // evidence that a test reaches the change.
+                StageEvidence::new(
+                    StageState::Unknown,
+                    Confidence::Low,
+                    unresolved_boundary_summary(&reason),
                 )
             } else {
                 StageEvidence::new(
