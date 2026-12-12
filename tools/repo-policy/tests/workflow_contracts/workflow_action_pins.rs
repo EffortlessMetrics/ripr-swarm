@@ -238,7 +238,7 @@ const PINS: &[Pin] = &[
         "v2",
         "d1527c8f67ef9af357290475d4af4b0fab8f12e0",
         None,
-        1,
+        2, // Docs gate and the H-only policy preflight (#17438), read-only.
     ),
     (
         "routed-rust.yml",
@@ -246,7 +246,7 @@ const PINS: &[Pin] = &[
         "v1",
         "683b588c487a69d01f6c6ddf40f036ff682cc2c8",
         Some("toolchain: 1.100.0"),
-        2, // Docs gate and qualification-only admission formatting.
+        3, // Docs gate, qualification-only admission formatting and the H-only policy preflight (#17438).
     ),
     (
         "rust-corpus.yml",
@@ -416,8 +416,8 @@ fn burn_down_pins_preserve_step_local_tool_selections() -> Result<(), String> {
         total += count;
     }
     assert_eq!(
-        total, 54,
-        "54 reviewed action steps retain their explicit selections"
+        total, 56,
+        "56 reviewed action steps retain their explicit selections"
     );
     Ok(())
 }
@@ -533,8 +533,8 @@ fn compiler_setups_use_the_build_pin_or_a_named_exception() -> Result<(), String
     }
     assert_eq!(
         totals,
-        [67, 1, 2],
-        "67 owned-build setups, one source MSRV, two intentional stable controls"
+        [68, 1, 2],
+        "68 owned-build setups, one source MSRV, two intentional stable controls"
     );
     Ok(())
 }
@@ -572,7 +572,7 @@ fn pin_contract_rejects_missing_wrong_or_neighboring_inputs() -> Result<(), Stri
         .split("\n      - ")
         .filter(|step| step.lines().any(|line| line.trim() == header))
         .collect::<Vec<_>>();
-    assert_eq!(steps.len(), 2);
+    assert_eq!(steps.len(), 3);
     for step in steps {
         for replacement in [
             step.replace("          toolchain: 1.100.0", ""),

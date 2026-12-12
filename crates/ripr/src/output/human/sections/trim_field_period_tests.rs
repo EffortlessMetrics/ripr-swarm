@@ -18,3 +18,15 @@ fn keeps_ellipsis_and_abbreviation_dots() {
     assert_eq!(trim_field_period("ends with two.."), "ends with two..");
     assert_eq!(trim_field_period("no period"), "no period");
 }
+
+#[test]
+fn keeps_a_dot_that_names_the_root_path() {
+    // #17783: the human Evidence list printed `typescript_package_root: `
+    // (trailing space) for a package at the repository root.
+    assert_eq!(
+        trim_field_period("typescript_package_root: ."),
+        "typescript_package_root: ."
+    );
+    assert_eq!(trim_field_period("root: src/."), "root: src/.");
+    assert_eq!(trim_field_period("ends a sentence."), "ends a sentence");
+}

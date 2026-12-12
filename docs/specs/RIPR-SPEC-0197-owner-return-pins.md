@@ -834,6 +834,26 @@ wrong credits.
      bare call (#7082): with the cfg off, `T::name` can reach a trait
      default the index never sees. A bare `name(..)` still never names the
      associated owner (shape 1 above).
+     A test beside the type in the owner's own file is the second
+     admitted placement (#17892), since the usual unit-test layout
+     (`mod tests { use super::*; }`) neither sits at the file's top level
+     nor imports `T` by crate name. The file must spell exactly one
+     `struct`, `enum` or `union T`, as a module-level item, and no
+     `trait`, `mod` or `type` alias of the name and no rename to it. The
+     test's module is the declaring module with no `use` binding `T`, or a
+     direct inline child of it that takes `T` through a `use super::*;`
+     glob or one plain `use super::T;` and no other `use` binding `T`. An
+     explicit item beats every glob and the prelude, and a second glob
+     that delivered another `T` would make the name ambiguous, which does
+     not compile. A module-level macro invocation or definition in the
+     test's module that mentions `T` refuses (it may emit a declaration
+     ripr does not read), as do a `use` binding `T` in the declaring
+     module, a `cfg`-conditional glob or import of `T` in the test's
+     module, a test `fn` nested in another `fn`, a deeper nesting, a
+     declaration in another
+     module reached through a re-export, a doctest and a generated
+     property test. The body rules above (no `use`, item of `T` or macro
+     mentioning `T` in the body) and the owner-side cfg rule stay.
 Replaced whole-body constant (#14852). A changed `return_value` tail with
 no text cue for a returned value (`false`, `!true`, `vec![]`, `'a'`) gets the
 owner's returned-value sink and a complete direct-return witness only when
@@ -2371,8 +2391,11 @@ supplies `min`, and a generic parameter named like the integer type.
 For any primitive-scalar owner under the same check, `vec![call][0]`
 compared by `assert_eq!` pins the call (trap-pile-first-element-control):
 a one-element vector indexed at zero holds the call's own value. The
-assertion's only nested macros are plain, unqualified `vec!` calls; a
-second element, another index, the repeat form `vec![call; n]`, anything
+two compared operands may contain only plain, unqualified `vec!` macros.
+A `format!` or `vec!` over literals used solely in the failure message does
+not select a projection or supply a value pin. An opaque diagnostic may exit
+during evaluation or formatting. The syntax gate still checks the message for
+shadowed macros and early exits (#7953). A second element, another index, the repeat form `vec![call; n]`, anything
 around the index, `assert_ne!` and `assert!` refuse. As with `format!`,
 admitting a nested `vec!` is an execution fact shared by every
 `assert_eq!` the syntax gate reads: the trap twin
@@ -2933,6 +2956,17 @@ value on its own line (the #14385 branch probe) is credited by the same per-call
 rule when the diff changes only that line. A chain without a final `else`, a
 branch holding a statement, or code after the chain is outside the subset.
 
+A paired replacement can change both the condition and exactly one value
+of a tail `if C { A } else { B }` on its own line or inside a single-line
+function with an unchanged signature and no other statements (#17440). The closed
+evaluator rebuilds the old owner from the actual removed line. The arm
+receives credit only if the pinned input selects the same exit in both
+owners, the returned values differ, and one equals the expected value.
+For example, moving a shipping threshold from 20 to 25 and the charge
+from 15 to 18 gives a pin at weight 30 credit for the charge. A call at
+weight 22 switches exits and cannot isolate the charge. The predicate
+keeps its independent boundary verdict.
+
 ### Manifest-rebound standard assertion roots (#10150)
 
 Owner-pin admission proves a `std::` or `core::` assertion root against the
@@ -3046,6 +3080,35 @@ function-item alias outside the macro whose statement discards the result
 (#16258). A call that a statement keeps in any other way, a block tail
 (`{ pick(0) }`), a named binding (`let v = pick(0);`), a `?` or a further
 method, stays free and keeps the parsed reading.
+
+### Owner-body standard macros the owner's crate rebinds (#6900)
+
+The owner-side return-path gate trusts a fixed set of non-returning standard
+macros in the owner body (`vec!`, `format!`, `write!`, `assert!` and the
+rest of the trusted list) by spelling, because those macros cannot return a
+value from the enclosing function. A crate may rebind one of those names:
+`macro_rules! vec { ($($t:tt)*) => { return 6 } }` makes `let _ = vec![0u8];`
+a second exit that returns the pinned value on every call, so
+`assert_eq!(owner(2), 6)` passes on both versions of a changed tail.
+
+The pin is refused when the owner body invokes a trusted macro name that has
+a binding site where the owner is compiled. The sites are the ones the
+assertion-side scan already reports for those names: a `macro_rules!` or
+`macro` definition, an import, a non-crate glob, a `#[macro_use]` that does
+not resolve to an indexed module, `#![no_implicit_prelude]`, an opaque macro
+argument and an unparsed file. Unlike the assertion side, a drop-in import
+is never verified here, so it always counts. A site counts for the owner when:
+
+- it is scoped to an inline module, function or block of the owner's file
+  whose lines overlap the owner's; or
+- it is unscoped and its file shares a crate root with the owner's file, or
+  either file has no established module context (fails closed).
+
+A rebinding confined to another function, or one in another crate of the
+workspace, leaves the gate as before: another crate's export reaches the
+owner only through an import or `#[macro_use]` in the owner's own crate,
+which is itself a site. The workspace scan is memoized per index and skips
+files whose stored binding candidates rule out every trusted name.
 
 ## Required Evidence
 
@@ -3310,10 +3373,14 @@ method, stays free and keeps the parsed reading.
   withheld bytes: a withheld sibling that would use lexical fallback in the full
   index, and composition spelled through attribute-head comments or non-ASCII
   gap whitespace after `[`, so crate-root macro routing does not stay path-local
-  when the full index refuses it (#6919). Limits: a
-  `[lib]`/`[[bin]]`/`[[test]]` `path` that moves a target is not read, so a
-  file at a default target path that some other target includes through
-  `#[path]` is still judged by its default root.
+  when the full index refuses it (#6919). When a literal out-of-line module
+  mount names a withheld root with crate-confined macro bindings, named scope
+  retains that exact file, including another package's `src/lib.rs`. Its execution contexts
+  govern its assertion bindings. A separate library with the same filename
+  retains its own context. Raw `r#path` mounts participate in the same lookup.
+  The admission scan also recognizes the leading `::`
+  spelling accepted by the module attribute parser. This scope rule does
+  not establish rustc acceptance of that spelling.
 - A manifest-established binary context is also a containment boundary for
   exported bindings and opaque macro arguments (#10191). A binary cannot be
   imported by another crate, so `fuzz_target!` in a separate fuzz binary does
@@ -4313,6 +4380,17 @@ owner would already make condition 2 fail. The reading only downgrades; a
 fold that fails, overflows the declared width or meets a float, an unsupported
 method or a `let` is not evaluable and changes nothing. It asks nothing of
 the oracle's strength and is not a runtime claim.
+
+#### Integer widths in range-shaped tails (#17067)
+
+A membership endpoint or match pattern fits the subject parameter’s declared
+width. A match arm’s result fits the declared return width. For a range sum or
+product the accumulator and the range elements share the return type. For a
+count, a named endpoint or a literal suffix determines the element type, and
+two unsuffixed literal endpoints default to `i32`. A cast of the count
+constrains the result alone. An out-of-range literal leaves the fold unread
+even under `#[allow(overflowing_literals)]`. Inclusive upper bounds are
+checked before conversion to a half-open interval.
 
 #### Through one forwarding wrapper (#15034)
 
