@@ -391,12 +391,15 @@ pub(crate) fn observed_call_arguments(
         ) {
             return None;
         }
-        let masked_body = ts_mask_literals_and_comments(&test.body_text);
+        // Match the original registration above, then read only calls the
+        // test can execute, including calls through transparent wrappers.
+        let body = test.reach_body_text.as_deref().unwrap_or(&test.body_text);
+        let masked_body = ts_mask_literals_and_comments(body);
         for name in &names {
             if !every_owner_reference_is_a_call(&masked_body, name, &receivers) {
                 return None;
             }
-            for arguments in owner_call_arguments(&test.body_text, name, &receivers) {
+            for arguments in owner_call_arguments(body, name, &receivers) {
                 let arguments = substitute_constant_arguments(
                     arguments,
                     test,

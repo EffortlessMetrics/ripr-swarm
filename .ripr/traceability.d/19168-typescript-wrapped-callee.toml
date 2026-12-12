@@ -4,7 +4,17 @@ tests = [
   "crates/ripr/tests/typescript_wrapped_callee.rs::direct_callee_wrappers_preserve_reach_and_observation",
   "crates/ripr/tests/typescript_wrapped_callee.rs::values_and_indirect_callees_do_not_become_direct_calls",
   "crates/ripr/tests/typescript_wrapped_callee.rs::direct_callee_wrappers_still_require_an_independent_observation",
+  "crates/ripr/tests/typescript_wrapped_callee.rs::wrapped_calls_preserve_registration_identity_for_rounding_checks",
 ]
 code = [
   "crates/ripr/src/analysis/language/typescript/tests_extract/wrapped_callee.rs::direct_call_source",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0248"
+tests = [
+  "crates/ripr/tests/typescript_wrapped_callee.rs::wrapped_calls_preserve_registration_identity_for_rounding_checks",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/rounding_mode_guard.rs::observed_call_arguments",
 ]

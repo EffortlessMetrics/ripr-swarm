@@ -959,6 +959,8 @@ result as `expect(f(1)).toBe(3)`. Binding, shadowing and independent
 observation checks still apply. This rule does not select a callee from
 a conditional, sequence, assignment or member access. Passing `f` as an
 argument or casting it without a call gives no direct call of `f`.
+File checks match the original registration. Rounding checks read arguments
+from the execution view after that match (RIPR-SPEC-0248 rule 2).
 
 Setup-derived receiver identity requires a known hook callable at the registration
 call. Parsed assignment, update, destructuring and loop targets affect subsequent

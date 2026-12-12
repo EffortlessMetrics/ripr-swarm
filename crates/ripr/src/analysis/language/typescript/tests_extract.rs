@@ -292,7 +292,7 @@ fn extract_tests_expanding_suite_factories(
         collect_tests_from_statements(
             &ret.program.body,
             file,
-            &SourceText::new(&test_source),
+            &SourceText::new(&test_source).with_original(source),
             &imports,
             &mut scope,
             &mut tests,
@@ -1380,6 +1380,14 @@ pub(crate) fn collect_tests_from_statements<'s, 'a>(
             Some(resolved),
         ) {
             if let Some(call) = statement_call(stmt) {
+                if let Some(original) = source.original {
+                    wrapped_callee::restore_registration(
+                        &mut test,
+                        original,
+                        call,
+                        referenced_callback_function(call, &functions, source),
+                    );
+                }
                 test.assertion_admission = scope.admission.admission_of(call, &test.assertions);
             }
             // Test callback parameters (`it.each` rows, Vitest fixtures)

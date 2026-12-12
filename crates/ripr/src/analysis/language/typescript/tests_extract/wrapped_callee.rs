@@ -1,10 +1,33 @@
 //! Direct calls through parentheses and erased TypeScript syntax (#19168).
 
-use super::runtime_expression;
-use oxc_ast::ast::{CallExpression, Comment, Declaration, Expression, Program};
+use super::{TypeScriptTest, runtime_expression};
+use oxc_ast::ast::{CallExpression, Comment, Declaration, Expression, Function, Program};
 use oxc_ast_visit::{Visit, walk};
 use oxc_span::GetSpan;
 use std::borrow::Cow;
+
+/// File guards locate each registration by matching its exact source.
+/// Retain projected calls only for reach and the already-read assertions.
+/// Other reach masks may have removed dead calls and must survive.
+pub(super) fn restore_registration(
+    test: &mut TypeScriptTest,
+    original: &str,
+    call: &CallExpression<'_>,
+    referenced: Option<&Function<'_>>,
+) {
+    let registration = call.span.source_text(original);
+    let body = match referenced {
+        Some(function) => Cow::Owned(format!(
+            "{registration}\n{}",
+            function.span.source_text(original)
+        )),
+        None => Cow::Borrowed(registration),
+    };
+    if test.body_text != body {
+        let projected = std::mem::replace(&mut test.body_text, body.into_owned());
+        test.reach_body_text.get_or_insert(projected);
+    }
+}
 
 /// The text readers of test bodies and assertion operands both look for
 /// `name(`. Only the parser can tell `(f as T)(x)` from `(g as T)(f)`.

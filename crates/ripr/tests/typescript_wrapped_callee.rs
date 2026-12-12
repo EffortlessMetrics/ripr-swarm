@@ -7,6 +7,10 @@ use ripr::domain::{LanguageId, OracleKind};
 use ripr::{CheckInput, ExposureClass, Finding, ProbeFamily};
 
 fn check(import: &str, body: &str) -> Result<Finding, String> {
+    check_change(import, body, "a + 1", "a + 2")
+}
+
+fn check_change(import: &str, body: &str, before: &str, after: &str) -> Result<Finding, String> {
     let scratch = tempfile::tempdir().map_err(|error| error.to_string())?;
     let root = scratch.path();
     let test = format!(
@@ -17,16 +21,14 @@ fn check(import: &str, body: &str) -> Result<Finding, String> {
     for dir in ["src", "test"] {
         std::fs::create_dir(root.join(dir)).map_err(|error| error.to_string())?;
     }
+    let source = format!("export function f(a: number): number {{\n  return {after};\n}}\n");
+    let patch = format!(
+        "diff --git a/src/f.ts b/src/f.ts\n--- a/src/f.ts\n+++ b/src/f.ts\n@@ -1,3 +1,3 @@\n export function f(a: number): number {{\n-  return {before};\n+  return {after};\n }}\n"
+    );
     for (path, contents) in [
-        (
-            "src/f.ts",
-            "export function f(a: number): number {\n  return a + 2;\n}\n",
-        ),
+        ("src/f.ts", source.as_str()),
         ("test/behavior.test.ts", test.as_str()),
-        (
-            "change.diff",
-            "diff --git a/src/f.ts b/src/f.ts\n--- a/src/f.ts\n+++ b/src/f.ts\n@@ -1,3 +1,3 @@\n export function f(a: number): number {\n-  return a + 1;\n+  return a + 2;\n }\n",
-        ),
+        ("change.diff", patch.as_str()),
     ] {
         std::fs::write(root.join(path), contents).map_err(|error| error.to_string())?;
     }
@@ -123,5 +125,32 @@ fn direct_callee_wrappers_still_require_an_independent_observation() -> Result<(
         assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{body}");
         assert_eq!(finding.related_tests.len(), 1, "{body}");
     }
+    Ok(())
+}
+
+#[test]
+fn wrapped_calls_preserve_registration_identity_for_rounding_checks() -> Result<(), String> {
+    for body in [
+        "const g = (n: number) => n; (g)(1); expect(f(4)).toBe(2);",
+        "expect((f as T)(4)).toBe(2);",
+        "const unused = () => (f as T)(3); expect(f(4)).toBe(2);",
+    ] {
+        let finding = check_change("f", body, "Math.round(a / 2)", "Math.floor(a / 2)")?;
+        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{body}");
+        assert!(
+            finding
+                .missing
+                .iter()
+                .any(|reason| reason.contains("rounding mode is not discriminated")),
+            "{body}"
+        );
+    }
+    let different = check_change(
+        "f",
+        "expect((f as T)(3)).toBe(1);",
+        "Math.round(a / 2)",
+        "Math.floor(a / 2)",
+    )?;
+    assert_eq!(different.class, ExposureClass::Exposed);
     Ok(())
 }
