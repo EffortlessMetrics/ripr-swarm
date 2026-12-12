@@ -6657,6 +6657,16 @@ fn static_limit_detection_covers_python_preview_limit_kinds() {
             .map(|limit| limit.kind),
         Some(StaticLimitKind::Metaprogramming)
     );
+    // A one-argument `type(x)` reads a class and creates none (#18824).
+    assert_eq!(
+        static_limit_for_change(
+            "    raise TypeError(f'text must be str, not {type(text).__name__}')",
+            &plain_owner,
+            &[]
+        )
+        .map(|limit| limit.kind),
+        None
+    );
     assert_eq!(
         static_limit_for_change("    return 1", &decorated_owner, &[]).map(|limit| limit.kind),
         Some(StaticLimitKind::DecoratorIndirection)

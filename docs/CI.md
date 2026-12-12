@@ -142,6 +142,10 @@ proof. The action has no qualification or cancellation authority: a withheld
 phase fails its job, preserving the required Result's refusal of incomplete
 proof. Work already running and diagnostic artifact retention are unchanged.
 
+The docs-only job uses the same check between the Markdown contract tests
+and the full precommit table. This costs at most one ref read per docs-only
+merge group.
+
 The checks precede gate setup, repository policy, Clippy, verdict corpora and
 PR evidence, each shard's build and tests, and shard 2's post-test Rust-only
 Clippy. Ordinary test failure still reaches that lint; an earlier guard's
@@ -152,6 +156,35 @@ reads and 60 raw runner-seconds of API wait; local validation is additional.
 Logs and step summaries report the decision, reason, call count and measured
 API seconds. This is a phase-boundary cost limit; savings require native
 measurement after deployment and are not implied by a passing fixture.
+
+Five of those checkpoints also read the groups ahead (#17438): repository
+policy, goldens and Clippy in the gates job, and the build and the tests in each
+shard. Under the ALLGREEN queue a group that contains a failed entry cannot
+land, yet it used to run for 20 to 40 more minutes: on December 10, 2026, 17
+runs behind an entry refused at admission at 17:46Z ran until 18:06Z to 18:15Z.
+The second step of `queue-group-current`, enabled with `predecessors: 'true'`,
+lists the first-parent commits between `merge_group.base_sha` and the group
+head, each of which is the head of one group ahead, and reads one page of the
+newest `merge_group` runs. It keeps the newest run of each of those commits,
+and for at most two of them that finished failed or cancelled it reads the
+commit's check runs. It withholds the next phase only
+when the one `Ripr Rust Small Result` check run of that exact commit, produced
+by that exact run, completed with `failure`. A failed or cancelled run whose
+required result is green, cancelled, absent, still running, duplicated or from
+another run does not count, because such a group can still land. A non-linear
+chain, missing history, a failed or partial read and malformed metadata report
+`unknown` and retain the existing proof. The step adds at most one GET per
+enabled checkpoint and up to two more when a candidate exists, each limited to
+eight seconds plus one second of termination grace, so a two-shard
+qualification adds up to 21 reads; the first group of a window and a run whose
+ref check already failed add none. It reads only, and like the ref check it
+fails its own job and cancels nothing. The stop rests on two facts about the
+queue. The ruleset groups ALLGREEN; if it moves to a strategy that lands a
+failed group behind a green one, remove the `predecessors` inputs first. And a
+failed `merge_group` run is re-queued, never re-run: "Re-run failed jobs"
+cannot pass the admission binding (#8858), but "Re-run all jobs" mints a new
+admission, and between the failure and that re-run the groups behind would
+already have stopped and failed their own results.
 
 The terminal Result now pins the initially admitted PR/head and native
 run/attempt. After the children finish, it rechecks the open, non-draft,
@@ -2611,7 +2644,10 @@ configure the workflow, so changing a mode never means editing the file:
 - `RIPR_SUMMARY_COMMENT` controls the one summary comment on the pull request
   conversation. `true` (the default) posts a short digest of the changed-behavior
   findings and updates that same comment on every push, so a reviewer sees the
-  result without opening the Actions run; `false` turns it off. A clean pull
+  result without opening the Actions run; `false` turns it off. Each row names
+  where the change is, the changed code with its function's short name, and
+  what the tests may miss: the missing check when RIPR has one, otherwise the
+  row's reason (#17807). A clean pull
   request gets no comment, and a comment left by an earlier push is updated to
   say the findings are gone. It is skipped for fork and Dependabot pull
   requests, whose token cannot write; those still get the job summary, check
@@ -2632,9 +2668,13 @@ configure the workflow, so changing a mode never means editing the file:
   trying; the job summary, annotations and artifacts do not depend on it.
   When the upload works, GitHub code scanning adds a `ripr` check and turns
   each diff finding on a changed line into a pull request review comment from
-  `github-advanced-security[bot]`, including findings ripr could not judge.
-  `RIPR_COMMENT_MODE` does not control those comments; `"false"` here is the
-  switch that stops them.
+  `github-advanced-security[bot]`. `RIPR_COMMENT_MODE` does not control those
+  comments; `"false"` here is the switch that stops them. Findings ripr could
+  not judge (`infection_unknown`, `propagation_unknown`, `static_unknown`) are
+  left out of the uploaded file, which records how many in its run property
+  `ripr_omitted_unjudged_findings`; they stay in `target/ripr/pr/check.json`
+  and the `ripr-reports` artifact (#17422). `ripr check --format sarif` run
+  directly, for example through the `ripr-check` action, still lists them.
 
 Pilot deadline (#11205). Set the optional `RIPR_PILOT_TIMEOUT_MS` repository
 variable (positive milliseconds) when `ripr pilot` stops at its deadline on a

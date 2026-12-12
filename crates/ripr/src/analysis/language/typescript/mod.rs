@@ -94,6 +94,7 @@ mod decorated_entries;
 mod deleted_lines;
 #[cfg(test)]
 mod deleted_lines_tests;
+mod destructured_result;
 mod discovery;
 mod dropped_operand_guard;
 mod dropped_term_guard;
@@ -108,6 +109,7 @@ mod fact_store;
 mod fast_check;
 #[cfg(test)]
 mod fast_check_tests;
+mod named_object_calls;
 mod push_argument_guard;
 mod tap;
 pub(crate) use fact_store::TypeScriptFileFactStore;
@@ -170,6 +172,7 @@ mod nested_owner_call;
 mod new_declaration_tests;
 mod nullish_chain_guard;
 mod object_rows;
+mod prototype_write_guard;
 pub(crate) use nested_owner_call::{NestedOwnerIdentity, nested_owner_call};
 mod oracle;
 mod overwritten_methods;
@@ -198,6 +201,7 @@ mod conditional_assertion_tests;
 mod loop_count_credit;
 mod loop_count_guard;
 mod loop_rows;
+mod module_siblings;
 mod parse;
 mod paths;
 mod probe_shape;
@@ -689,10 +693,20 @@ impl TypeScriptAdapter {
         // Phase 1: discover and index every accepted file in the workspace
         // so we can find related tests for any owner regardless of whether
         // the test file itself changed in this diff.
-        let workspace_scan = collect_workspace_typescript_files_with_handwritten(
+        let changed_sources: Vec<&Path> = changed_files
+            .iter()
+            .map(|changed| changed.path.as_path())
+            .filter(|path| {
+                TypeScriptAdapter.accepts_path(path)
+                    && !typescript_adapter_excludes_path(path, handwritten, excluded_file_patterns)
+            })
+            .collect();
+        let workspace_scan = visit_workspace_with_changed_paths(
             &options.root,
+            ts_workspace_file_limit(),
             handwritten,
             excluded_file_patterns,
+            &changed_sources,
         );
         let mut workspace_files = workspace_scan.files;
         if workspace_scan.truncated {
@@ -700,16 +714,9 @@ impl TypeScriptAdapter {
             // names, which would leave that change with no owner and no
             // finding at all. The diff is the authority for what changed, so
             // every accepted changed source joins the partial set.
-            for changed in changed_files {
-                if TypeScriptAdapter.accepts_path(&changed.path)
-                    && !typescript_adapter_excludes_path(
-                        &changed.path,
-                        handwritten,
-                        excluded_file_patterns,
-                    )
-                    && !workspace_files.contains(&changed.path)
-                {
-                    workspace_files.push(changed.path.clone());
+            for path in changed_sources {
+                if !workspace_files.iter().any(|file| file == path) {
+                    workspace_files.push(path.to_path_buf());
                 }
             }
             workspace_files.sort();
@@ -1296,6 +1303,13 @@ impl TypeScriptAdapter {
 
         // Phase 2: for each accepted changed file, classify each changed
         // line that falls inside an owner.
+        let named_object_sites = named_object_calls::collect(
+            &source_cache,
+            &changed_paths,
+            &reexport_index,
+            alias_map_ref,
+            &options.root,
+        );
         let mut findings: Vec<Finding> = Vec::new();
         // Enum-member findings carry no probe owner, but their id was minted
         // over an `Enum::Member` identity; collision ranking needs it (#10349).
@@ -1696,6 +1710,11 @@ impl TypeScriptAdapter {
                                 (changed.added_lines.as_slice(), changed.removed_lines.as_slice()),
                                 ([added], [removed]) if added.line == removed.new_side_line
                             );
+                            context.named_object_sites = named_object_calls::sites_for(
+                                &named_object_sites,
+                                owner,
+                                &all_tests,
+                            );
                             context
                                 .removed_throw_candidates
                                 .clone_from(&removed_throw_candidates);
@@ -1906,6 +1925,8 @@ impl TypeScriptAdapter {
                             alias_map_ref,
                             &cross_module_fan_in_limited,
                         );
+                        context.named_object_sites =
+                            named_object_calls::sites_for(&named_object_sites, owner, &all_tests);
                         context
                             .removed_throw_candidates
                             .clone_from(&removed_throw_candidates);
