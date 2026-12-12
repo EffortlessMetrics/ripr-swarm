@@ -53,13 +53,13 @@ pub(crate) use diff_intake_disclosure::{
 // A long-lived server keeps unchanged files' parse facts in memory across
 // refreshes; one-shot commands leave this off.
 pub(crate) use facts::enable_process_fact_memo;
-pub(crate) use pipeline::capture_disclosures;
 pub(crate) use pipeline::is_excluded_from_diff_and_workspace_index;
 pub(crate) use pipeline::is_rust_excluded_by_config_detail;
 pub(crate) use pipeline::{
     DIFF_CHANGED_PYTHON_LINE_LIMIT_ENV, DIFF_CHANGED_TYPESCRIPT_LINE_LIMIT_ENV,
     diff_changed_python_line_limit, diff_changed_typescript_line_limit,
 };
+pub(crate) use pipeline::{capture_disclosures, emit_disclosure};
 pub(crate) use pipeline::{names_parsed_file_limitation, unsupported_diff_outcomes};
 mod diff_intake_disclosure;
 /// Honest seam-count reports for repo-scope inventory progress (#8643).
@@ -241,6 +241,7 @@ pub(crate) use seam_inventory::{file_fact_cache_receipt, file_fact_store_failure
 pub(crate) use seams::{RepoSeam, RequiredDiscriminator, match_arm_seam_result};
 pub(crate) use syntax::fn_signature::{
     owner_call_shape_at_line, owner_fn_line_span, rust_source_parses_cleanly,
+    syntax_node_texts_near_line,
 };
 pub(crate) use syntax::governed_cfg_test_modules;
 pub(crate) use syntax::parse_clean_source_file;
