@@ -5716,9 +5716,10 @@ retained-count fallback and floor as check findings: older findings without
 matched-total metadata supply their known retained row count, which cannot
 establish how many rows an older producer discarded. `related_tests` remains
 the selected bounded window. Identical eight-row windows with totals 12 and
-13 therefore remain distinguishable. The analysis retains at most eight rows per
-finding, one per assertion (two rows can name the same test), so
-`--max-related-tests` above eight returns no more rows (#17744). `witness` is additive and is always present;
+13 therefore remain distinguishable. For a Rust finding the analysis retains at most
+eight rows, one per assertion (two rows can name the same test), so
+`--max-related-tests` above eight returns no more rows there; other
+languages are not held to that limit (#17744). `witness` is additive and is always present;
 its value is `null` when an exposed finding has no unresolved discriminator. It contains only
 producer-owned facts: `fix_site` and `oracle_location` are absent when the
 producer cannot identify them, and `suggested_assertion` is omitted until

@@ -1881,9 +1881,10 @@ Options:
   --max-related-tests N
                List at most N related tests. Defaults to
                `reports.max_related_tests` in ripr.toml, otherwise 5.
-               A finding keeps at most 8 rows, one per assertion, so a
-               larger N adds none and one test can fill two rows;
-               `related_tests_total` in the packet counts every match.
+               A Rust finding keeps at most 8 rows, one per assertion,
+               so a larger N adds none there and one test can fill two
+               rows; `related_tests_total` in the packet counts every
+               match.
   --root PATH  Workspace root. Defaults to the current directory, then
                walks up to the enclosing workspace or package, or the git
                top level; `--root .` pins this directory. A member-relative
