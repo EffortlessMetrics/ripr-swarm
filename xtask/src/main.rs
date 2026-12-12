@@ -4279,10 +4279,8 @@ fn parse_gh_pr_status_pull_request(text: &str) -> Result<GhPrStatusPullRequest, 
     let checks = item
         .get("statusCheckRollup")
         .and_then(Value::as_array)
-        .ok_or("PR statusCheckRollup is missing or malformed; check evidence is unknown")?
-        .iter()
-        .map(parse_pr_triage_check)
-        .collect::<Vec<_>>();
+        .ok_or("PR statusCheckRollup is missing or malformed; check evidence is unknown")?;
+    let checks = resolve_current_pr_checks(checks);
     let reviews = item
         .get("latestReviews")
         .and_then(Value::as_array)
@@ -4779,13 +4777,11 @@ fn parse_pr_triage_pull_requests(text: &str) -> Result<Vec<PrTriagePullRequest>,
             .collect::<Vec<_>>();
         labels.sort();
         labels.dedup();
-        let checks = item
-            .get("statusCheckRollup")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .map(parse_pr_triage_check)
-            .collect::<Vec<_>>();
+        let checks = resolve_current_pr_checks(
+            item.get("statusCheckRollup")
+                .and_then(Value::as_array)
+                .map_or(&[][..], Vec::as_slice),
+        );
         prs.push(PrTriagePullRequest {
             number,
             title,
@@ -4811,6 +4807,68 @@ fn parse_pr_triage_pull_requests(text: &str) -> Result<Vec<PrTriagePullRequest>,
     }
     prs.sort_by_key(|pr| pr.number);
     Ok(prs)
+}
+
+/// Resolves a `statusCheckRollup` to each check's current run (#16612).
+///
+/// `gh pr view` returns every run recorded for the head, so a superseded
+/// attempt of the same check stays in the rollup. GitHub evaluates the latest
+/// run per check, so only that run may feed failed/pending/unknown sets.
+///
+/// Entries are keyed by kind (`CheckRun` or `StatusContext`), workflow name
+/// and name/context. Within a key the run with the newest `startedAt` wins,
+/// ties broken by the newest `completedAt`; entries that tie exactly all stay.
+/// Conservative rule for missing data: an entry without a usable `startedAt`
+/// is never collapsed, so it neither supersedes a dated run nor is hidden by
+/// one; it stays visible and can still read as failed, pending or unknown.
+/// Input order is preserved.
+fn resolve_current_pr_checks(rollup: &[Value]) -> Vec<PrTriageCheck> {
+    fn stamp<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
+        value
+            .get(key)
+            .and_then(Value::as_str)
+            .filter(|text| !text.is_empty() && !text.starts_with("0001-01-01"))
+    }
+    let key_of = |value: &Value| -> Option<(bool, String, String)> {
+        let is_context = value.get("name").is_none() && value.get("context").is_some();
+        let name = value
+            .get("name")
+            .or_else(|| value.get("context"))
+            .and_then(Value::as_str)?;
+        if name.trim().is_empty() || stamp(value, "startedAt").is_none() {
+            return None;
+        }
+        let workflow = value
+            .get("workflowName")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        Some((is_context, workflow.to_string(), name.to_string()))
+    };
+    let rank = |value: &Value| {
+        (
+            stamp(value, "startedAt").unwrap_or_default().to_string(),
+            stamp(value, "completedAt").unwrap_or_default().to_string(),
+        )
+    };
+    let mut newest: std::collections::BTreeMap<(bool, String, String), (String, String)> =
+        std::collections::BTreeMap::new();
+    for value in rollup {
+        let Some(key) = key_of(value) else { continue };
+        let candidate = rank(value);
+        if newest.get(&key).is_none_or(|held| candidate > *held) {
+            newest.insert(key, candidate);
+        }
+    }
+    // Every entry that ties the newest rank stays: an exact tie cannot tell
+    // which run is current, so neither may hide the other's failure.
+    rollup
+        .iter()
+        .filter(|value| match key_of(value) {
+            Some(key) => newest.get(&key) == Some(&rank(value)),
+            None => true,
+        })
+        .map(parse_pr_triage_check)
+        .collect()
 }
 
 fn parse_pr_triage_check(value: &Value) -> PrTriageCheck {
