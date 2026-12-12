@@ -89,23 +89,34 @@ jobs:
           set -uo pipefail
           reports="$GITHUB_WORKSPACE/target/ripr/reports"
           score_status="$reports/typescript-stryker-score-status.tsv"
-          mkdir -p "$reports/stryker"; : > "$score_status"; : > "$RUNNER_TEMP/xtask-args"
+          mkdir -p "$reports/stryker" "$reports/stryker-replay"; : > "$score_status"; : > "$RUNNER_TEMP/xtask-args"
           for name in $(jq -r '.packages[].name' benchmarks/mutation_spot_check/corpus-typescript.json); do
             report="$RUNNER_TEMP/corpus/$name/reports/mutation/mutation.json"; score_rc=0
             row() { awk -F'\t' -v n="$name" '$1 == n {print $2}' "$reports/$1"; }
-            base=$(row typescript-baseline-status.tsv); ran=no
+            base=$(row typescript-baseline-status.tsv); ran=no; replay_limit=
             if [ "$base" = 0 ] && [ "$(row typescript-stryker-status.tsv)" = 0 ] && [ -f "$report" ]; then ran=yes; fi
             if [ "$ran" = no ]; then
               score_rc=1
             else
               cp "$report" "$reports/stryker/$name.json"
               cargo xtask mutation-spot-check --validate-stryker-report "$report" || score_rc=$?
+              if [ "$score_rc" -eq 0 ]; then
+                python3 benchmarks/mutation_spot_check/replay_stryker.py "$RUNNER_TEMP/corpus/$name" \
+                  "$report" "$reports/stryker-replay/$name.json" || score_rc=$?
+                case "$score_rc" in
+                  0) ;;
+                  10) replay_limit=instrument_disagrees ;;
+                  *) replay_limit=instrument_replay_failed ;;
+                esac
+              fi
             fi
             printf '%s\t%s\n' "$name" "$score_rc" >> "$score_status"
             if [[ $base =~ ^[1-9][0-9]*$ ]]; then
               printf -- '--limitation %s=instrument_baseline_failed ' "$name" >> "$RUNNER_TEMP/xtask-args"
             elif [ "$score_rc" -eq 0 ]; then
               printf -- '--repo %s=%s --stryker-report %s=%s ' "$name" "$RUNNER_TEMP/corpus/$name" "$name" "$report" >> "$RUNNER_TEMP/xtask-args"
+            elif [ -n "$replay_limit" ]; then
+              printf -- '--limitation %s=%s ' "$name" "$replay_limit" >> "$RUNNER_TEMP/xtask-args"
             elif [ "$ran" = yes ]; then
               printf -- '--limitation %s=invalid_stryker_report ' "$name" >> "$RUNNER_TEMP/xtask-args"
             else
@@ -133,6 +144,7 @@ jobs:
             target/ripr/reports/typescript-baseline-status.tsv
             target/ripr/reports/typescript-stryker-score-status.tsv
             target/ripr/reports/stryker/*.json
+            target/ripr/reports/stryker-replay/*.json
           if-no-files-found: error
 
       - name: Fail when the receipt is missing or a package failed
@@ -149,4 +161,4 @@ jobs:
           [ -z "$failed_baseline" ] || { echo "The unmutated tests failed for: $failed_baseline; the receipt names these limitations"; exit 1; }
           [ -f "$score_status" ] || { echo "no per-package Stryker score status was recorded"; exit 1; }
           unscored=$(awk -F'\t' '$2 != 0 {print $1 " (exit " $2 ")"}' "$score_status")
-          [ -z "$unscored" ] || { echo "Stryker report validation failed for: $unscored; the receipt names these limitations"; exit 1; }
+          [ -z "$unscored" ] || { echo "Stryker validation or survivor replay failed for: $unscored; the receipt names these limitations"; exit 1; }

@@ -158,6 +158,8 @@ const LIMITATION_REASONS: &[&str] = &[
     "missing_stryker_report",
     "invalid_stryker_report",
     "instrument_baseline_failed",
+    "instrument_disagrees",
+    "instrument_replay_failed",
 ];
 
 fn harness_owned_mutants_arg(arg: &str) -> bool {
@@ -3561,6 +3563,16 @@ mod tests {
             report["limitations"][0]["reason"],
             "instrument_baseline_failed"
         );
+
+        for reason in ["instrument_disagrees", "instrument_replay_failed"] {
+            let options =
+                parse_options(&strings(&["--limitation", &format!("hookable={reason}")]))?;
+            let mut report = build_report(&[], 5, TEST_ANALYZER);
+            apply_run_envelope(&mut report, &options);
+            assert_eq!(report["corpus"]["scored"], 0);
+            assert_eq!(report["limitations"][0]["name"], "hookable");
+            assert_eq!(report["limitations"][0]["reason"], reason);
+        }
 
         let options = parse_options(&strings(&[
             "--repo",

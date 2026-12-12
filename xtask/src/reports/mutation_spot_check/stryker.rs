@@ -109,8 +109,18 @@ pub(crate) fn parse_stryker_report(report: &Value) -> Result<(Vec<MutationSource
         });
     }
     sources.sort_by(|a, b| a.path.cmp(&b.path));
+    // Report the raw instrument counts before any scoring exclusions or caps.
+    let total: usize = sources.iter().map(|file| file.mutants.len()).sum();
+    let killed = sources
+        .iter()
+        .flat_map(|file| &file.mutants)
+        .filter(|mutant| mutant.outcome == "caught")
+        .count();
     let tool = json!({
         "name": "stryker",
+        "killed": killed,
+        "total": total,
+        "kill_rate": (total > 0).then(|| killed as f64 / total as f64),
         "report_schema_version": report.get("schemaVersion").and_then(Value::as_str),
         "version": report.pointer("/framework/version").and_then(Value::as_str),
     });
@@ -162,6 +172,9 @@ mod tests {
         assert_eq!(first.outcome, "caught");
         assert_eq!(sources[0].mutants[1].outcome, "missed");
         assert_eq!(tool["name"], "stryker");
+        assert_eq!(tool["killed"], 1);
+        assert_eq!(tool["total"], 2);
+        assert_eq!(tool["kill_rate"], 0.5);
         assert_eq!(tool["version"], "8.7.1");
         assert_eq!(tool["report_schema_version"], "1");
         Ok(())
