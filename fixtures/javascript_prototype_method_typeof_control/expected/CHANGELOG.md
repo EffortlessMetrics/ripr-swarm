@@ -36,3 +36,14 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — javascript_prototype_method_typeof_control (4)
+
+Reason:
+RIPR-SPEC-0122: name the selected preview verdict on the State line and retain its advisory scope (#17440).
+
+Command:
+`cargo xtask goldens bless javascript_prototype_method_typeof_control --reason "..."`
+
+Updated:
+- `expected/human.txt`

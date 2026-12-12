@@ -36,3 +36,14 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — javascript_prototype_method_exposed (4)
+
+Reason:
+RIPR-SPEC-0003: explain the missing test witness and preserve the match count (#18803, #17440). RIPR-SPEC-0122: name the selected preview verdict on the State line and retain its advisory scope (#17440).
+
+Command:
+`cargo xtask goldens bless javascript_prototype_method_exposed --reason "..."`
+
+Updated:
+- `expected/human.txt`

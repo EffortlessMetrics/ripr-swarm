@@ -56,3 +56,14 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human-full.txt`
+
+## Pending — typescript_boundary_operand_unicode_parameter (6)
+
+Reason:
+RIPR-SPEC-0122: name the selected preview verdict on the State line and retain its advisory scope (#17440).
+
+Command:
+`cargo xtask goldens bless typescript_boundary_operand_unicode_parameter --reason "..."`
+
+Updated:
+- `expected/human.txt`

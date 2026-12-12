@@ -38,3 +38,14 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — typescript_field_comparison_far_input (4)
+
+Reason:
+RIPR-SPEC-0122: name the selected preview verdict on the State line and retain its advisory scope (#17440).
+
+Command:
+`cargo xtask goldens bless typescript_field_comparison_far_input --reason "..."`
+
+Updated:
+- `expected/human.txt`

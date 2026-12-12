@@ -23,3 +23,14 @@ Command:
 
 Updated:
 - `expected/check.json`
+
+## Pending — typescript_type_asserted_export_alias (3)
+
+Reason:
+RIPR-SPEC-0122: name the selected preview verdict on the State line and retain its advisory scope (#17440).
+
+Command:
+`cargo xtask goldens bless typescript_type_asserted_export_alias --reason "..."`
+
+Updated:
+- `expected/human.txt`
