@@ -3027,6 +3027,11 @@ fn commonjs_jest_presets_follow_the_wrapper_receiver() -> Result<(), String> {
         ),
         (
             "jest.config.cjs",
+            "(eval)(\"this.preset = 'custom-project'\");",
+            Medium,
+        ),
+        (
+            "jest.config.cjs",
             "(0, eval)(\"this.preset = 'custom-project'\");",
             Strong,
         ),

@@ -525,10 +525,10 @@ pub(super) fn exported_config(text: &str, file_name: &str) -> RootScan {
             {
                 self.unread = true;
             }
-            // Direct eval runs its string with the caller's bindings and
+            // Direct eval, parenthesized or not, runs its string with the caller's bindings and
             // receiver, so it can write a preset this reader never sees.
             if !self.preset_roots.is_empty()
-                && matches!(&call.callee, Expression::Identifier(id) if id.name == "eval")
+                && matches!(call.callee.get_inner_expression(), Expression::Identifier(id) if id.name == "eval")
             {
                 self.unread = true;
             }
