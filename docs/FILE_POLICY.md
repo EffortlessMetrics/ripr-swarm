@@ -82,7 +82,7 @@ files such as `.ts`, `.js`, `.py`, and `.sh`:
 
 Today, retained programming surfaces are:
 
-- the ten literal Go source and test files in the #6373 receiver, threshold,
+- the twelve literal Go source and test files in the #6373 receiver, same-line predicate, threshold,
   example and subtest fixtures, which supply exact source spans and test identities
   for SPEC-0414;
 - VS Code extension TypeScript under `editors/vscode`, because that client

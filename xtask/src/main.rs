@@ -23138,6 +23138,8 @@ pub(crate) fn non_rust_programming_retention_reason(path: &str) -> Option<&'stat
             | "fixtures/go_example_empty_output/input/policy_test.go"
             | "fixtures/go_receiver_owner/input/policy.go"
             | "fixtures/go_receiver_owner/input/policy_test.go"
+            | "fixtures/go_same_line_predicates/input/policy.go"
+            | "fixtures/go_same_line_predicates/input/policy_test.go"
             | "fixtures/go_subtest_registration/input/policy.go"
             | "fixtures/go_subtest_registration/input/policy_test.go"
             | "fixtures/go_threshold_clamp/input/policy.go"
@@ -23146,7 +23148,7 @@ pub(crate) fn non_rust_programming_retention_reason(path: &str) -> Option<&'stat
             | "fixtures/go_threshold_discount/input/policy_test.go"
     ) {
         return Some(
-            "Literal Go subjects and matching tests for the RIPR-SPEC-0414 owner, relation, threshold, example and subtest fixtures (#6373).",
+            "Literal Go subjects and matching tests for the RIPR-SPEC-0414 owner, relation, same-line predicate, threshold, example and subtest fixtures (#6373).",
         );
     }
     if path == "tools/ci/test_queue_group_current.py" {

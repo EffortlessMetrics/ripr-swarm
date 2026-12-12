@@ -197,6 +197,62 @@ fn threshold(name: &str, owner: &str, old: &str, new: &str) -> Result {
 }
 
 #[test]
+fn same_line_predicates() -> Result {
+    let Subject {
+        source,
+        tests,
+        answers,
+    } = load("go_same_line_predicates", "âge > 18", "âge >= 18")?;
+    assert_eq!(answers["owner"], "Eligible");
+    assert!(source.contains("func Eligible(âge int) bool {"));
+    let base = source.replace("âge >= 18", "âge > 18");
+    assert_eq!(at(&base, &answers["base_upper"])?, "âge <= 65");
+    assert_eq!(answers["head_probe"], answers["lower"]["bytes"]);
+    let [left, right] = bounds(&answers["operator"])?;
+    assert_eq!(at(&source, &answers["operator"])?, ">=");
+    let mut same_line = 0;
+    let mut matched = Vec::new();
+    for (key, expression) in [("lower", "âge >= 18"), ("upper", "âge <= 65")] {
+        let row = &answers[key];
+        let [start, end] = bounds(&row["bytes"])?;
+        assert_eq!(at(&source, &row["bytes"])?, expression);
+        let prefix = &source[..start];
+        let line = prefix.bytes().filter(|&b| b == b'\n').count() + 1;
+        let column = prefix
+            .rsplit('\n')
+            .next()
+            .ok_or("missing line")?
+            .chars()
+            .count()
+            + 1;
+        assert_eq!(row["line"], line);
+        assert_eq!(
+            bounds(&row["columns"])?,
+            [column, column + expression.chars().count()]
+        );
+        if line == 4 {
+            same_line += 1;
+        }
+        if start <= left && right <= end {
+            matched.push(key);
+        }
+    }
+    assert_eq!(same_line, 2);
+    assert_eq!(matched, ["lower"]);
+    let cases = answers["tests"].as_array().ok_or("missing test cases")?;
+    assert_eq!(cases.len(), 2);
+    for (row, (name, condition, distinguishes)) in cases.iter().zip([
+        ("TestMinimum", "!Eligible(18)", true),
+        ("TestMaximum", "!Eligible(65) || Eligible(66)", false),
+    ]) {
+        assert_eq!(row["name"], name);
+        assert_eq!(at(&tests, &row["condition"])?, condition);
+        assert_eq!(row["distinguishes"], distinguishes);
+    }
+    Ok(())
+}
+
+#[test]
 fn threshold_discount() -> Result {
     threshold(
         "go_threshold_discount",
