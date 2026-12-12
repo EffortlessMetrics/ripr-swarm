@@ -61,6 +61,8 @@ fn value_matchers_do_not_invoke_inline_functions() -> Result<(), Box<dyn Error>>
         assert_eq!(finding.class, ExposureClass::NoStaticPath, "{assertion}");
         assert!(finding.related_tests.is_empty(), "{assertion}");
     }
+    let concise = check("it('x', () => expect(() => f(1)).toBe(3));")?;
+    assert_eq!(concise.class, ExposureClass::NoStaticPath);
     let named = check("function run() { expect(() => f(1)).toBe(3); } it('x', run);")?;
     assert_eq!(named.class, ExposureClass::NoStaticPath);
     Ok(())
@@ -68,6 +70,8 @@ fn value_matchers_do_not_invoke_inline_functions() -> Result<(), Box<dyn Error>>
 
 #[test]
 fn only_executed_calls_can_supply_an_observation() -> Result<(), Box<dyn Error>> {
+    let concise = check("it('x', () => expect(f(1)).toBe(3));")?;
+    assert_eq!(concise.class, ExposureClass::Exposed);
     for body in [
         "expect(f(1)).toBe(3);",
         "expect((() => f(1))()).toBe(3);",
@@ -96,6 +100,7 @@ fn throwing_and_unknown_matchers_keep_their_call_paths() -> Result<(), Box<dyn E
         "expect(() => f(1)).toThrow();",
         "expect(() => f(1)).not.toThrow();",
         "await expect(async () => f(1)).rejects.toBe(3);",
+        "await expect(async () => f(1)).resolves.not.toBe(4);",
         "expect(() => f(1)).toExecute();",
         "expect(() => f(1)).toEqual({ asymmetricMatch(g) { return g() === 3; } });",
         "const Function = class { static [Symbol.hasInstance](g) { return g() === 3; } }; expect(() => f(1)).toBeInstanceOf(Function);",

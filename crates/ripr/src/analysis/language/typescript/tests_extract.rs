@@ -3945,7 +3945,7 @@ fn unused_function_reach_body(
     }
     let mut ranges = Vec::new();
     collect_unused_function_ranges(statements, &code, start, &mut ranges);
-    bindings.mask_unused_callbacks(assertions, start, &mut ranges);
+    bindings.mask_unused_callbacks(assertions, start..start + body.len(), &mut ranges);
     if ranges.is_empty() {
         return None;
     }

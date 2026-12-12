@@ -40,7 +40,7 @@ impl TypeScriptAssertionBindings {
     pub(crate) fn mask_unused_callbacks(
         &self,
         assertions: &mut Vec<TypeScriptAssertion>,
-        offset: usize,
+        body: Range<usize>,
         ranges: &mut Vec<Range<usize>>,
     ) {
         let Some(ends) = &self.unused_callbacks else {
@@ -53,7 +53,13 @@ impl TypeScriptAssertionBindings {
             let Some(&end) = ends.get(&start) else {
                 return true;
             };
-            ranges.push((start as usize - offset)..(end as usize - offset));
+            // Expanded and referenced callbacks need not share a source
+            // range with their registration. Keep an out-of-body assertion.
+            let (start, end) = (start as usize, end as usize);
+            if start < body.start || end > body.end || start >= end {
+                return true;
+            }
+            ranges.push((start - body.start)..(end - body.start));
             false
         });
     }
