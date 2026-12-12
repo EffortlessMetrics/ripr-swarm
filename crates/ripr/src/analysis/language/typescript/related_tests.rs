@@ -7987,6 +7987,7 @@ struct RunResolverCache {
     /// configs are clean, `None` when one refuses. Keyed by the directory and
     /// whether it may be a symlink (the analysis root).
     config_directories: HashMap<(PathBuf, bool), Option<bool>>,
+    snapshot_superprojects: HashMap<PathBuf, bool>,
     /// Directory listings the alias resolver read, by absolute path
     /// (`None`: unreadable). One read per directory per run.
     directory_listings:
@@ -8238,6 +8239,18 @@ pub(crate) fn run_cached_config_directory(
     run_memoized(
         &(directory.to_path_buf(), allow_symlink),
         |cache| &mut cache.config_directories,
+        compute,
+    )
+}
+
+/// A linked checkout's enclosing Git index only needs one probe per run.
+pub(crate) fn run_cached_snapshot_superproject(
+    root: &Path,
+    compute: impl FnOnce() -> bool,
+) -> bool {
+    run_memoized(
+        &root.to_path_buf(),
+        |cache| &mut cache.snapshot_superprojects,
         compute,
     )
 }
