@@ -1163,6 +1163,11 @@ fn is_submodule_pointer(marker: &Path) -> bool {
 /// after becoming a submodule. The enclosing index and HEAD identify gitlinks.
 /// No Git process is needed without a possible enclosing repository.
 fn checkout_has_superproject(checkout: &Path) -> bool {
+    // A committed-history probe can start at "." or at a symlink. Inspect
+    // the physical checkout's parents, as the config walk does.
+    let Ok(checkout) = checkout.canonicalize() else {
+        return true;
+    };
     // The same depth as the runner-config parent walk. Its own name keeps this
     // probe independent of where that walk's limit is defined.
     const SUPERPROJECT_SEARCH_LIMIT: usize = 16;
@@ -1186,7 +1191,7 @@ fn checkout_has_superproject(checkout: &Path) -> bool {
     match enclosing_index {
         Some(false) => false,
         None if ancestors.next().is_none() => false,
-        known => crate::git::enclosing_gitlink(checkout, known.is_some()).unwrap_or(true),
+        known => crate::git::enclosing_gitlink(&checkout, known.is_some()).unwrap_or(true),
     }
 }
 

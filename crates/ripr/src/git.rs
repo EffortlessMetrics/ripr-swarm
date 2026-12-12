@@ -897,7 +897,6 @@ pub(crate) fn enclosing_gitlink(checkout: &Path, known_repository: bool) -> Opti
         "--no-renames",
         "--no-ext-diff",
         "--no-textconv",
-        "--ignore-submodules=none",
         "--relative",
         "-z",
         "--",
