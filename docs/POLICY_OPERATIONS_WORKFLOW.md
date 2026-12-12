@@ -34,8 +34,11 @@ Common inputs:
 - `target/ripr/reports/suppression-health.json`, from
   `ripr policy suppression-health`
 - `target/ripr/reports/recommendation-calibration.json`
-- `target/ripr/reports/mutation-calibration.json`, from
-  `ripr calibrate cargo-mutants`, when explicitly supplied
+- `target/ripr/reports/mutation-calibration.json`, when explicitly supplied;
+  write it with `ripr calibrate cargo-mutants --mutants-json <path>
+  --repo-exposure-json <path> --format json --out
+  target/ripr/reports/mutation-calibration.json` (the default output is
+  Markdown on stdout)
 
 Then run readiness:
 

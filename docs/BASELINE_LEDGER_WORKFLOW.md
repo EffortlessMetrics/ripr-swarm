@@ -294,9 +294,11 @@ disclosure (an older build) fails closed the same way. Seams dropped by the brie
 scoped seams, entries in non-Rust changed files, a scope missing the
 `cap_omitted_seams`/`omitted_by_policy` disclosure, and any malformed scope
 fail closed too. A gate decision whose review-comments source drops any seam by
-policy keeps every absent entry `not_evaluated`. The default configuration turns
-`strongly_gripped` seams off, so a fix PR whose new test makes the seam
-strongly gripped also leaves the entry `not_evaluated` today (#18050). A gate decision built from
+policy keeps every absent entry `not_evaluated`, with one exception: seams
+omitted because they are `strongly_gripped` (off by default) were evaluated and
+have a discriminating test, so they are disclosed apart as
+`strongly_gripped_omitted_seams` and do not count as dropped. That is the usual
+fix PR, where the added test makes the baselined seam strong (#18050). A gate decision built from
 `--gap-ledger` yields `not_evaluated` unless the ledger carries an
 `analysis_coverage` disclosure: `ripr reports gap-ledger --repo-exposure` over a
 complete `ripr check --format repo-exposure-json` run (no seam limit, no
