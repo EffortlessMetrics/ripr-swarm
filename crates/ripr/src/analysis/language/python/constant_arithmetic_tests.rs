@@ -4,6 +4,8 @@
 
 use super::owners_tests::{extract_owners, extract_tests};
 use super::*;
+use rustpython_parser::ast::Mod;
+use rustpython_parser::{Mode, parse};
 
 /// Classifies `line` of `old_source` changed to `new_line`, with the
 /// new-side source the diff path passes, against one test file.
@@ -561,4 +563,142 @@ fn a_literal_change_every_call_evaluates_alike_emits_no_probe() -> Result<(), St
         assert!(finding.is_some(), "{source}");
     }
     Ok(())
+}
+
+/// The names a file spells outside the bodies of the functions `select`
+/// picks, read the way the production paths read them (#17318). None when
+/// the file does not parse or does not lex.
+fn names_outside_source(source: &str, select: impl Fn(&str) -> bool) -> Option<Vec<String>> {
+    let Ok(Mod::Module(module)) = parse(source, Mode::Module, "<names-outside>") else {
+        return None;
+    };
+    super::constant_arithmetic::names_outside(source, &module.body, select)
+}
+
+/// The same read, with the refusal of a file that does not lex named.
+fn names_outside_read(source: &str, select: impl Fn(&str) -> bool) -> Result<Vec<String>, String> {
+    names_outside_source(source, select).ok_or_else(|| "the file should lex".to_string())
+}
+
+#[test]
+fn names_outside_a_test_file_keeps_the_code_that_runs_at_import() -> Result<(), String> {
+    let source = "\
+import os
+from sys import argv
+
+CONST = os.environ
+
+@decorator
+def test_one(value: int = 3) -> str:
+    helper = value + 1
+
+    def inner():
+        return helper
+
+    return f\"{inner()}\"
+
+def helper():
+    return 1
+
+class C:
+    def test_two(self):
+        return 2
+
+    def other(self):
+        return 3
+";
+    let names = names_outside_read(source, |name| name.starts_with("test"))?;
+    // The imports, the two selected bodies and the selected names are
+    // skipped; the decorators, the parameters, the annotations, the class
+    // body and the module code are read.
+    assert_eq!(
+        names,
+        vec![
+            "C",
+            "CONST",
+            "decorator",
+            "environ",
+            "helper",
+            "int",
+            "os",
+            "other",
+            "self",
+            "str",
+            "value",
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+fn names_outside_an_import_before_a_selected_body_is_still_skipped() -> Result<(), String> {
+    let source = "\
+import os
+
+def test_one():
+    return os.environ
+";
+    let names = names_outside_read(source, |name| name.starts_with("test"))?;
+    assert_eq!(names, Vec::<String>::new());
+    Ok(())
+}
+
+#[test]
+fn names_outside_an_owner_module_skips_every_function_body() -> Result<(), String> {
+    let source = "\
+import os
+
+def helper():
+    return 1
+
+X = os.environ
+";
+    let names = names_outside_read(source, |_| true)?;
+    assert_eq!(names, vec!["X", "environ", "os"]);
+    Ok(())
+}
+
+#[test]
+fn names_outside_reads_an_f_string_replacement_field() -> Result<(), String> {
+    let source = "X = f\"{os.environ}\"\n";
+    let names = names_outside_read(source, |_| true)?;
+    assert_eq!(names, vec!["X", "environ", "os"]);
+    Ok(())
+}
+
+#[test]
+fn names_outside_is_uncertain_when_an_f_string_quotes_its_field() {
+    let source = "X = f'\"{os.environ}\"'\n";
+    assert!(names_outside_source(source, |_| true).is_none());
+}
+
+/// A test file with `functions` selected test bodies, each one a skipped
+/// range and a definition range.
+fn generated_large_python_test_file(functions: usize) -> String {
+    let mut text = String::new();
+    for index in 0..functions {
+        text.push_str(&format!(
+            "def test_{index}():\n    assert {index} == {index}\n"
+        ));
+    }
+    text
+}
+
+#[test]
+fn names_outside_stays_linear_on_a_large_test_file() {
+    // The walk rescanned every skipped and definition range for every
+    // token, so the cost grew with the square of the number of selected
+    // functions (#17318). Compare 1,000 with 2,000 functions on the same
+    // runner instead of bounding seconds, so runner speed cancels out.
+    crate::testing::scale::Retry::Paired.assert_growth_within(
+        "constant arithmetic names outside",
+        1_000,
+        2_000,
+        3,
+        |functions| {
+            let source = generated_large_python_test_file(functions);
+            let names = names_outside_read(&source, |name| name.starts_with("test"));
+            assert_eq!(names, Ok(Vec::<String>::new()));
+        },
+    );
 }
