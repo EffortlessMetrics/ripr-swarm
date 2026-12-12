@@ -10,7 +10,19 @@ const OWNER: &str = "function merge(base: any, extra: any): any {\n  const out =
 const CHANGED_LINE: (usize, &str) = (4, "    out[key] = (out[key] ?? 0) + extra[key];");
 
 fn class_of(label: &str, owner_source: &str, test_source: &str) -> Result<ExposureClass, String> {
+    class_with_sibling(label, owner_source, test_source, None)
+}
+
+fn class_with_sibling(
+    label: &str,
+    owner_source: &str,
+    test_source: &str,
+    sibling: Option<&str>,
+) -> Result<ExposureClass, String> {
     let root = ts_unique_tempdir(label)?;
+    if let Some(source) = sibling {
+        ts_write_file(&root.join("src/utils.js"), source)?;
+    }
     ts_write_file(&root.join("src/utils.ts"), owner_source)?;
     ts_write_file(&root.join("tests/utils.test.ts"), test_source)?;
     let result = TypeScriptAdapter.analyze_diff(
@@ -520,6 +532,21 @@ fn a_second_binding_of_the_module_withholds_when_a_sibling_is_unsafe() -> Result
             "{label}"
         );
     }
+    // An ambiguous extensionless import could still load the unsafe
+    // sibling, even when the observed member is imported by its exact path.
+    let exact = header.replace("src/utils'", "src/utils.ts'");
+    let ambiguous = format!(
+        "{exact}import {{ extend }} from '../src/utils';\nit('merges', () => {{\n  extend();\n{CALL}\n}});\n"
+    );
+    assert_ne!(
+        class_with_sibling(
+            "ambiguous-second",
+            &unsafe_owner,
+            &ambiguous,
+            Some("export function extend() {}"),
+        )?,
+        ExposureClass::Exposed
+    );
     // Control: with a `this`-free sibling the second binding is harmless.
     let safe_owner = OWNER.replace(
         "export default { merge };",
