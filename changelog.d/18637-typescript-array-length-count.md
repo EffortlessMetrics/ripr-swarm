@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- `ripr check` no longer withdraws credit from a TypeScript or JavaScript test because it miscounted an array literal argument at a `param.length` guard: an array holding a generic call such as `new Map<string, number>()`, a regex literal such as `/,/`, a comment, a nested template or an escaped quote is not counted, and a template literal holding a raw carriage return is not read as text (#18637).
