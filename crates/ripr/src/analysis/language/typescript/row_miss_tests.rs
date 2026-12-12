@@ -295,6 +295,133 @@ fn support_of(finding: &Finding, test: &str) -> Option<String> {
         .map(|support| support.value.clone())
 }
 
+fn error_message_edit(new: &str, rows: &str) -> Result<Finding, String> {
+    error_message_edit_in_module(new, rows, "")
+}
+
+fn error_message_edit_in_module(new: &str, rows: &str, tail: &str) -> Result<Finding, String> {
+    let root = ts_unique_tempdir("message-row")?;
+    let source = format!("export function price() {{\n  {new}\n}}\n{tail}");
+    let test_source = format!(
+        "import {{ test, expect }} from 'vitest';\nimport {{ price }} from '../src/pricing';\n{rows}"
+    );
+    tests::ts_write_file(&root.join(OWNER_FILE), &source)?;
+    tests::ts_write_file(&root.join(TEST_FILE), &test_source)?;
+    let owners = extract_owners(Path::new(OWNER_FILE), &source);
+    let tests = extract_tests(Path::new(TEST_FILE), &test_source);
+    let finding = classify_change_with_alias_state(
+        Path::new(OWNER_FILE),
+        2,
+        new,
+        Some("throw new TypeError('before');"),
+        &owners,
+        &tests,
+        Some(&root),
+        &ReExportIndex::empty(),
+        None,
+        None,
+    );
+    let _ = std::fs::remove_dir_all(root);
+    finding.ok_or_else(|| "message edit produced no finding".to_string())
+}
+
+#[test]
+fn class_only_check_owns_the_changed_message_beside_other_rows() -> Result<(), String> {
+    let class = "test('class', () => { expect(() => price()).toThrow(TypeError); });";
+    let broad = "test('broad', () => { expect(() => price()).toThrow(); });";
+    let wrong = "test('value', () => { expect(price()).toBe(5); });";
+    for rows in [[class, broad, wrong], [wrong, broad, class]] {
+        let finding = error_message_edit("throw new TypeError('a == b');", &rows.join("\n"))?;
+        weakly(&finding);
+        assert_eq!(finding.probe.family, ProbeFamily::ErrorPath);
+        assert_eq!(
+            miss_of(&finding, "class")?,
+            Some(RelatedTestMiss::MissingExactAssertion)
+        );
+        assert_eq!(
+            support_of(&finding, "class").as_deref(),
+            Some("throws TypeError matching 'a == b'")
+        );
+        assert_eq!(
+            miss_of(&finding, "broad")?,
+            Some(RelatedTestMiss::WeakAssertion)
+        );
+        assert_eq!(
+            miss_of(&finding, "value")?,
+            Some(RelatedTestMiss::ObservationUnconfirmed)
+        );
+        assert_eq!(support_of(&finding, "broad"), None);
+        assert_eq!(support_of(&finding, "value"), None);
+    }
+    Ok(())
+}
+
+#[test]
+fn unresolved_or_additional_observers_cannot_claim_an_exact_message_omission() -> Result<(), String>
+{
+    for (new, body) in [
+        (
+            "throw new TypeError('after');",
+            "expect(() => price()).toThrow(RangeError);",
+        ),
+        (
+            "throw new TypeError('after');",
+            "expect(() => price()).toThrow(TypeError); checkMessage();",
+        ),
+        (
+            "throw new TypeError('after');",
+            "expect(5).toBe(5); expect(() => price()).toThrow(TypeError);",
+        ),
+        (
+            "throw new TypeError('after');",
+            "expect(() => price(helper())).toThrow(TypeError);",
+        ),
+        (
+            "throw new TypeError(message);",
+            "expect(() => price()).toThrow(TypeError);",
+        ),
+        (
+            "throw new TypeError('before' + ' extension');",
+            "expect(() => price()).toThrow(TypeError);",
+        ),
+        (
+            "throw new RangeError('before');",
+            "expect(() => price()).toThrow(TypeError);",
+        ),
+    ] {
+        let source = format!("test('check', () => {{ {body} }});");
+        let finding = error_message_edit(new, &source)?;
+        assert_ne!(
+            miss_of(&finding, "check")?,
+            Some(RelatedTestMiss::MissingExactAssertion),
+            "{body}"
+        );
+        assert_eq!(support_of(&finding, "check"), None, "{body}");
+    }
+    let shadow = error_message_edit_in_module(
+        "throw new TypeError('after');",
+        "test('shadow', () => { expect(() => price()).toThrow(TypeError); });",
+        "const TypeError = RangeError;\n",
+    )?;
+    assert_ne!(
+        miss_of(&shadow, "shadow")?,
+        Some(RelatedTestMiss::MissingExactAssertion),
+    );
+    assert_eq!(support_of(&shadow, "shadow"), None);
+    let finding = error_message_edit(
+        "throw new TypeError('after');",
+        "test('class', () => { expect(() => price()).toThrow(TypeError); });\ntest('text', () => { expect(() => price()).toThrow('after'); });",
+    )?;
+    assert_eq!(finding.class, ExposureClass::Exposed);
+    assert!(
+        finding
+            .related_tests
+            .iter()
+            .all(|row| row.miss.is_none() && row.miss_support.is_none())
+    );
+    Ok(())
+}
+
 /// A strong assertion whose own closed-body input misses the boundary the
 /// owner pins carries `missing_input` (#10040), the row-owned fact the
 /// hedged TypeScript wording stands behind.

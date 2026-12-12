@@ -5608,20 +5608,22 @@ fn is_test_framework_source(source: &str) -> bool {
 /// statement that only exports the owner under its own name
 /// (`module.exports = { price }`, `export { price }`) is not counted (#17977).
 pub(crate) fn owner_module_names_owner_once(owner: &TypeScriptOwner, root: &Path) -> bool {
-    // Read the analyzed snapshot (HEAD under a committed-history diff), the
-    // same text `owner.source_text` came from.
-    let Some(source) = crate::analysis::committed_source::read_source_bytes(root, &owner.file)
-        .ok()
-        .flatten()
-        .and_then(|bytes| String::from_utf8(bytes).ok())
-        .map(super::bounded_read::normalize_crlf)
-    else {
+    let Some(source) = owner_module_source(owner, root) else {
         return false;
     };
     // #17977: a file-level statement that only exports the owner under its
     // own name is the declaration's export, not a second use.
     let exported = super::owner_export_line::owner_export_line_mentions(&source, &owner.name);
     word_occurrences(&source, &owner.name) == 1 + exported
+}
+
+/// Read the analyzed snapshot (HEAD under a committed-history diff), the
+/// same text `owner.source_text` came from.
+pub(super) fn owner_module_source(owner: &TypeScriptOwner, root: &Path) -> Option<String> {
+    let bytes = crate::analysis::committed_source::read_source_bytes(root, &owner.file).ok()??;
+    String::from_utf8(bytes)
+        .ok()
+        .map(super::bounded_read::normalize_crlf)
 }
 
 /// Count of word-bounded occurrences of `name` in `text`.
@@ -5987,7 +5989,7 @@ fn closed_test_body_constants(
 
 /// The text inside a test callback's braces (`() => { ... }`, `async () =>
 /// { ... }`, `function () { ... }`), or `None` for any other shape.
-fn test_callback_block(body: &str) -> Option<&str> {
+pub(super) fn test_callback_block(body: &str) -> Option<&str> {
     let arrow = body.find("=>");
     let open = match arrow {
         Some(arrow) => {

@@ -53,6 +53,8 @@ fn inspect_source(
         new,
     );
     let facts = typescript_missing_discriminators(&shape, 2, new, None);
+    let root = tests::ts_unique_tempdir("row-discriminator")?;
+    tests::ts_write_file(&root.join(&owner.file), source)?;
     let context = TsRowMissContext {
         class: &ExposureClass::WeaklyExposed,
         static_limited: false,
@@ -60,7 +62,7 @@ fn inspect_source(
         line_text: new,
         owner,
         alias_map: None,
-        workspace_root: None,
+        workspace_root: Some(&root),
         credits: CreditFacts {
             mock_facts: &MockCallFacts::read(
                 new,
@@ -89,6 +91,7 @@ fn inspect_source(
         );
     }
     check(&context, &rows);
+    let _ = std::fs::remove_dir_all(root);
     Ok(())
 }
 

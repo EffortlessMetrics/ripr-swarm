@@ -168,7 +168,7 @@ unsupported state as unknown and fabricates no reason conforms.
 | `assertion_not_credited` | yes, split into `assertion_inert` and `assertion_admission_unproven` (#5446) | no (no typed refusal) | no (no typed refusal) | no |
 | `weak_assertion` | yes | yes (weak and smoke only) | yes (weak and smoke only) | no |
 | `missing_input` | yes | yes (predicate boundary, row-owned) | yes (row-owned `MissedBoundary` fact only, hedged "seen" wording, #10040) | no (#4061, perl-lsp-swarm#17237, #5562) |
-| `missing_exact_assertion` | yes | no (no row-owned fact) | no (no row-owned fact) | no |
+| `missing_exact_assertion` | yes | no (no row-owned fact) | yes (literal message edit with unchanged built-in class) | no |
 | `observation_unconfirmed` | yes | yes (strong assertion not credited by its own row) | yes | yes |
 
 Rust "yes" means the reason is emitted; it does not claim conformance with every
@@ -805,8 +805,17 @@ field retains its other-sink result. Dynamic operands and unresolved targets
 cannot claim exact coverage. Predicates keep their own boundary activation,
 and TypeScript produces no match-arm discriminator.
 
-This internal evidence leaves the verdict, public miss vocabulary and
-finding-wide missing discriminators unchanged.
+On a weakly exposed error-path finding, a direct `toThrow(TypeError)` check
+can pin the class across a change to the literal message alone (#5495).
+When the changed throw is the function's only statement and the callback
+contains only the class check, that row carries `missing_exact_assertion`
+with its own message discriminator. Other built-in subclasses follow the
+same rule. The adapter abstains if the owner's module mentions the class
+elsewhere, since another declaration could shadow the built-in constructor.
+A bare `toThrow()` keeps `weak_assertion`. Additional assertions,
+helper statements, a guarded throw, a dynamic message or an unresolved
+class keep the omission unproven. The verdict and finding-wide missing
+discriminators remain unchanged.
 
 ## Required Evidence
 

@@ -66,7 +66,7 @@ impl Case<'_> {
         )
     }
 
-    fn workspace(&self) -> Result<Workspace, String> {
+    fn workspace(&self, owner: &str, diff: &str) -> Result<Workspace, String> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let parent = std::env::temp_dir();
         fs::create_dir_all(&parent)
@@ -89,7 +89,7 @@ impl Case<'_> {
             self.old_throw, self.new_throw,
             "the seeded change must differ"
         );
-        write_file(root, "src/m.ts", &self.owner())?;
+        write_file(root, "src/m.ts", owner)?;
         write_file(
             root,
             "test/m.test.ts",
@@ -98,13 +98,12 @@ impl Case<'_> {
                 self.body
             ),
         )?;
-        write_file(root, "change.diff", &self.diff())?;
+        write_file(root, "change.diff", diff)?;
         Ok(workspace)
     }
 
-    /// The finding's class and the oracle kind its verdict was read from.
-    fn read(&self) -> Result<(String, String), String> {
-        let workspace = self.workspace()?;
+    fn report(&self, owner: &str, diff: &str) -> Result<Value, String> {
+        let workspace = self.workspace(owner, diff)?;
         let output = std::process::Command::new(env!("CARGO_BIN_EXE_ripr"))
             .current_dir(&workspace.0)
             .args(["check", "--quiet", "--format", "json", "--root"])
@@ -121,8 +120,12 @@ impl Case<'_> {
                 String::from_utf8_lossy(&output.stderr)
             ));
         }
-        let report: Value =
-            serde_json::from_slice(&output.stdout).map_err(|error| error.to_string())?;
+        serde_json::from_slice(&output.stdout).map_err(|error| error.to_string())
+    }
+
+    /// The finding's class and the oracle kind its verdict was read from.
+    fn read(&self) -> Result<(String, String), String> {
+        let report = self.report(&self.owner(), &self.diff())?;
         let findings = report["findings"]
             .as_array()
             .ok_or_else(|| format!("missing findings: {report}"))?;
@@ -188,6 +191,40 @@ fn weak() -> (String, String) {
 
 fn exact() -> (String, String) {
     ("exposed".to_string(), "exact_error_variant".to_string())
+}
+
+#[test]
+fn a_class_only_assertion_names_the_message_it_leaves_unpinned() -> Result<(), String> {
+    let case = Case {
+        old_throw: TYPE,
+        new_throw: r#"    throw new TypeError("a == b");"#,
+        asynchronous: false,
+        body: "expect(() => check(-1)).toThrow(TypeError);",
+    };
+    let owner = format!("{}\n{}\n}}\n", case.head(), case.new_throw);
+    let diff = format!(
+        "--- a/src/m.ts\n+++ b/src/m.ts\n@@ -1,3 +1,3 @@\n {}\n-{}\n+{}\n }}\n",
+        case.head(),
+        case.old_throw,
+        case.new_throw,
+    );
+    let report = case.report(&owner, &diff)?;
+    let finding = &report["findings"][0];
+    assert_eq!(finding["classification"], "weakly_exposed", "{report}");
+    assert_eq!(finding["probe"]["family"], "error_path");
+    let row = &finding["related_tests"][0];
+    assert_eq!(row["oracle_kind"], "exact_error_variant");
+    assert_eq!(row["oracle_strength"], "strong");
+    assert_eq!(row["miss"], "missing_exact_assertion", "{row}");
+    assert_eq!(
+        row["why"],
+        r#"no assertion pins `throws TypeError matching "a == b"`"#
+    );
+    // The guarded fixture has the same class-only check but this bounded
+    // rule cannot confirm that the particular call took the throw branch.
+    let guarded = case.report(&case.owner(), &case.diff())?;
+    assert!(guarded["findings"][0]["related_tests"][0]["miss"].is_null());
+    Ok(())
 }
 
 #[test]
