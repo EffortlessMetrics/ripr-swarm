@@ -141,9 +141,11 @@ fn parser_only_decoys_cannot_supply_aggregation_discrimination() -> Result<(), S
         .filter(|r| r["name"] == "module_note_orientation_sentence_accepts_optional_next_step")
         .collect();
     assert_eq!(decoys.len(), 2, "{with}");
+    // #17469: the parser-only decoys never call the owner and reach it only
+    // through unindexed std calls, so they keep their rows but supply no oracle.
     for row in decoys {
         assert_eq!(row["relation_reason"], "same_test_file", "{row}");
-        assert_eq!(row["miss"], "observation_unconfirmed", "{row}");
+        assert_eq!(row["miss"], "no_call_path", "{row}");
     }
     for caller in [
         "module_note_line_byte_boundary_excludes_line_terminators",
@@ -163,8 +165,10 @@ fn parser_only_decoys_cannot_supply_aggregation_discrimination() -> Result<(), S
             "missing retained control caller: {control}"
         );
     }
-    assert_eq!(with["classification"], "weakly_exposed", "{with}");
-    assert_eq!(with["ripr"]["discriminate"]["state"], "weak", "{with}");
+    // #17469: with the decoys supplying no oracle, the finding equals the
+    // control below; a credited decoy would lift it.
+    assert_eq!(with["classification"], "reachable_unrevealed", "{with}");
+    assert_eq!(with["ripr"]["discriminate"]["state"], "no", "{with}");
     // The control drops the two parser-only equalities. The retained callers'
     // own assertions stay refused (the `if`-branch aggregation assertion is not
     // admitted), so without the decoys nothing is admitted at all
@@ -372,9 +376,17 @@ fn free_and_inherent_trait_method_names_do_not_admit_decoys() -> Result<(), Stri
         let source = source.replace_checked("for _ in counter {}", "let _ = counter;").replace_checked("Cell::new(1)", "Cell::new(0)");
         let expression = if source.contains("self.sink.set(1)") { "self.sink.set(1)" } else { "counter.sink.set(1)" };
         let finding = finding(&source, &changed_effect(&source, expression), expression, "call_deletion")?;
-        assert_eq!(finding["classification"], "weakly_exposed", "{finding}");
-        assert_eq!(finding["ripr"]["discriminate"]["state"], "weak", "{finding}");
-        assert!(finding["related_tests"].as_array().ok_or("missing decoy rows")?.iter().any(|r| r["name"] == "implicit_observer" && r["miss"] == "observation_unconfirmed"), "{finding}");
+        // #17469: an inherent or free `next` is reachable from the decoy's
+        // implicit iteration only while some trait impl named `next` exists
+        // (here `Other`'s); without one the decoy supplies no oracle at all.
+        let (class, state, miss) = if source.contains("impl Iterator for Other") {
+            ("weakly_exposed", "weak", "observation_unconfirmed")
+        } else {
+            ("reachable_unrevealed", "no", "no_call_path")
+        };
+        assert_eq!(finding["classification"], class, "{finding}");
+        assert_eq!(finding["ripr"]["discriminate"]["state"], state, "{finding}");
+        assert!(finding["related_tests"].as_array().ok_or("missing decoy rows")?.iter().any(|r| r["name"] == "implicit_observer" && r["miss"] == miss), "{finding}");
     }
     }
     Ok(())
@@ -887,13 +899,24 @@ fn free_inherent_and_wrong_receiver_push_matrix_stays_weak() -> Result<(), Strin
     let wrong = iterator
         .replace_checked("for _ in counter {}", "let _=counter; for _ in [()] {}")
         .replace_checked("vec![1]", "vec![]");
-    for source in [inherent, free, wrong] {
-        for source in [
-            source.clone(),
-            format!(
-                "{source}\nstruct Other; impl Iterator for Other {{ type Item=(); fn next(&mut self)->Option<()> {{ None }} }}\n"
+    for (source, trait_next) in [(inherent, false), (free, false), (wrong, true)] {
+        for (source, trait_next) in [
+            (source.clone(), trait_next),
+            (
+                format!(
+                    "{source}\nstruct Other; impl Iterator for Other {{ type Item=(); fn next(&mut self)->Option<()> {{ None }} }}\n"
+                ),
+                true,
             ),
         ] {
+            // #17469: with no trait impl named `next`, the decoy's implicit
+            // iteration cannot run an inherent or free `next`, so it supplies
+            // no oracle; any trait `next` keeps the weak floor. Never exposed.
+            let (class, state) = if trait_next {
+                ("weakly_exposed", "weak")
+            } else {
+                ("reachable_unrevealed", "no")
+            };
             for family in ["side_effect", "call_deletion"] {
                 let expression = "output.borrow_mut().push(1)";
                 let row = finding(
@@ -902,8 +925,8 @@ fn free_inherent_and_wrong_receiver_push_matrix_stays_weak() -> Result<(), Strin
                     expression,
                     family,
                 )?;
-                assert_eq!(row["classification"], "weakly_exposed", "{row}");
-                assert_eq!(row["ripr"]["discriminate"]["state"], "weak", "{row}");
+                assert_eq!(row["classification"], class, "{row}");
+                assert_eq!(row["ripr"]["discriminate"]["state"], state, "{row}");
             }
         }
     }

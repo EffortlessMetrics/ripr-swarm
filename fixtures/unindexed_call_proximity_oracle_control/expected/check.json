@@ -1,0 +1,193 @@
+{
+  "schema_version": "0.2",
+  "tool": "ripr",
+  "mode": "fast",
+  "root": "fixtures/unindexed_call_proximity_oracle_control/input",
+  "summary": {"changed_rust_files":1,"probes":1,"findings":1,"exposed":0,"weakly_exposed":1,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":0,"changed_files_by_language":[{"language":"rust","files":1}]},
+  "analysis_outcome": {
+    "analysis_complete": true,
+    "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":null,"base_revision":null,"input_identity":"sha256:1451a32a18bd14c9f898ca0a4f82b8876d9e958d357a70433bc736d619d66211","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":2,"candidate_line_count":1,"probe_count":1,"finding_count":1},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
+  },
+  "findings": [
+    {
+      "id": "probe:src_lib.rs:return_value:b1d23f57",
+      "canonical_gap_id": "gap:rust:src/lib.rs:impl Size::eb:return_value:return_value:size_size+1_000_000",
+      "canonical_gap_group_size": 1,
+      "canonical_gap": {
+        "id": "gap:rust:src/lib.rs:impl Size::eb:return_value:return_value:size_size+1_000_000",
+        "language": "rust",
+        "file": "src/lib.rs",
+        "owner": "impl Size::eb",
+        "behavior_kind": "return_value",
+        "probe_kind": "return_value",
+        "normalized_discriminator": "size_size+1_000_000"
+
+      },
+      "classification": "weakly_exposed",
+      "severity": "warning",
+      "confidence": 0.92,
+      "probe": {
+        "id": "probe:src_lib.rs:return_value:b1d23f57",
+        "family": "return_value",
+        "delta": "value",
+        "file": "./src/lib.rs",
+        "line": 10,
+        "expression": "Size(size + 1_000_000)"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"medium","summary":"Related tests appear to reach eb: test_comparison"},
+        "infect": {"state":"yes","confidence":"medium","summary":"Reachable tests can plausibly activate this changed behavior"},
+        "propagate": {"state":"yes","confidence":"high","summary":"Complete propagation witness reaches returned value: Size(size + 1_000_000)"},
+        "observe": {"state":"yes","confidence":"medium","summary":"A related test observes a value or effect near the changed behavior"},
+        "discriminate": {"state":"weak","confidence":"high","summary":"Only relational oracle found; it may not discriminate the changed value exactly"}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"medium"},
+        {"stage":"infect","state":"yes","confidence":"medium"},
+        {"stage":"propagate","state":"yes","confidence":"high"},
+        {"stage":"observe","state":"yes","confidence":"medium"},
+        {"stage":"discriminate","state":"weak","confidence":"high"}
+      ],
+      "evidence_path": ["reach yes: Related tests appear to reach eb: test_comparison", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Complete propagation witness reaches returned value: Size(size + 1_000_000)", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator weak: Only relational oracle found; it may not discriminate the changed value exactly", "local flow reaches returned value: Size(size + 1_000_000) (line 10)", "related test src/lib.rs:23 test_comparison uses weak relational check oracle: assert!(Size::kb(1) < Size::eb(1));", "related test src/lib.rs:39 as_unit_conversions uses strong exact value oracle: assert_eq!(42.0, Size::kb(42).as_kb());", "related test src/lib.rs:28 test_default uses strong exact value oracle: assert_eq!(Size::default(), Size(0));", "related test src/lib.rs:33 test_sum uses strong exact value oracle: assert_eq!(sizes.iter().map(|size| size.0).sum::<u64>(), 3_000);", "source function argument value size = 1 at line 24", "source assertion argument value 0 at line 29", "source assertion argument value 0 at line 35", "source assertion argument value 3_000 at line 35", "source assertion argument value 42 at line 40", "source assertion argument value 42.0 at line 40"],
+      "flow_sinks": [
+        {"kind":"return_value","text":"Size(size + 1_000_000)","line":10}
+      ],
+      "evidence": ["A related test observes a value or effect near the changed behavior", "Complete propagation witness reaches returned value: Size(size + 1_000_000)", "Only relational oracle found; it may not discriminate the changed value exactly", "Reachable tests can plausibly activate this changed behavior", "Related tests appear to reach eb: test_comparison"],
+      "missing": ["No strong discriminator was detected"],
+      "assertion_texts": {
+        "24": "assert!(Size::kb(1) < Size::eb(1));",
+        "29": "assert_eq!(Size::default(), Size(0));",
+        "35": "assert_eq!(sizes.iter().map(|size| size.0).sum::<u64>(), 3_000);",
+        "40": "assert_eq!(42.0, Size::kb(42).as_kb());"
+      },
+      "activation": {
+        "observed_values": [
+          {
+            "line": 24,
+            "value": "size = 1",
+            "context": "function_argument"
+          },
+          {
+            "line": 29,
+            "value": "0",
+            "context": "assertion_argument"
+          },
+          {
+            "line": 35,
+            "value": "0",
+            "context": "assertion_argument"
+          },
+          {
+            "line": 35,
+            "value": "3_000",
+            "context": "assertion_argument"
+          },
+          {
+            "line": 40,
+            "value": "42",
+            "context": "assertion_argument"
+          },
+          {
+            "line": 40,
+            "value": "42.0",
+            "context": "assertion_argument"
+          }
+        ],
+        "missing_discriminators": [
+        ]
+      },
+      "observed_values": [
+        {
+          "line": 24,
+          "value": "size = 1",
+          "context": "function_argument"
+        },
+        {
+          "line": 29,
+          "value": "0",
+          "context": "assertion_argument"
+        },
+        {
+          "line": 35,
+          "value": "0",
+          "context": "assertion_argument"
+        },
+        {
+          "line": 35,
+          "value": "3_000",
+          "context": "assertion_argument"
+        },
+        {
+          "line": 40,
+          "value": "42",
+          "context": "assertion_argument"
+        },
+        {
+          "line": 40,
+          "value": "42.0",
+          "context": "assertion_argument"
+        }
+      ],
+      "missing_discriminators": [
+      ],
+      "related_tests_total": 4,
+      "related_tests": [
+        {
+          "name": "test_comparison",
+          "file": "src/lib.rs",
+          "line": 23,
+          "oracle_strength": "weak",
+          "oracle_kind": "relational_check",
+          "oracle": "assert!(Size::kb(1) < Size::eb(1));",
+          "relation_reason": "direct_owner_call",
+          "relation_confidence": "high",
+          "miss": "weak_assertion",
+          "why": "assertion too weak to tell the old behavior from the new"
+        },
+        {
+          "name": "as_unit_conversions",
+          "file": "src/lib.rs",
+          "line": 39,
+          "oracle_strength": "strong",
+          "oracle_kind": "exact_value",
+          "oracle": "assert_eq!(42.0, Size::kb(42).as_kb());",
+          "relation_reason": "same_test_file",
+          "relation_confidence": "medium",
+          "miss": "no_call_path",
+          "why": "no established call path to the changed code; linked by file location only"
+        },
+        {
+          "name": "test_default",
+          "file": "src/lib.rs",
+          "line": 28,
+          "oracle_strength": "strong",
+          "oracle_kind": "exact_value",
+          "oracle": "assert_eq!(Size::default(), Size(0));",
+          "relation_reason": "same_test_file",
+          "relation_confidence": "medium",
+          "miss": "no_call_path",
+          "why": "no established call path to the changed code; linked by file location only"
+        },
+        {
+          "name": "test_sum",
+          "file": "src/lib.rs",
+          "line": 33,
+          "oracle_strength": "strong",
+          "oracle_kind": "exact_value",
+          "oracle": "assert_eq!(sizes.iter().map(|size| size.0).sum::<u64>(), 3_000);",
+          "relation_reason": "same_test_file",
+          "relation_confidence": "medium",
+          "miss": "no_call_path",
+          "why": "no established call path to the changed code; linked by file location only"
+        }
+      ],
+      "stop_reasons": [],
+      "oracle_kind": "relational_check",
+      "oracle_strength": "weak",
+      "recommended_next_step": "Replace broad assertions with exact equality or a property that constrains the changed returned value.",
+      "suggested_next_action": "Replace broad assertions with exact equality or a property that constrains the changed returned value.",
+      "language": "rust",
+      "source_currentness": "candidate_current"
+    }
+  ]
+}
