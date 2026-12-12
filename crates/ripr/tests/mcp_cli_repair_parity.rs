@@ -1479,7 +1479,7 @@ fn six_step_agent_contract_holds_through_cli_and_mcp() -> Result<(), String> {
 fn six_step_agent_contract(reported: ReportedRun) -> Result<(), String> {
     use sha2::{Digest as _, Sha256};
     const TEST_FILE: &str = "tests/p.rs";
-    const NEW_TEST: &str = "discounted_total_boundary_discriminator";
+    const NEW_TEST: &str = "discounted_total_boundary_test";
     let weak = "#[test]\nfn below() { assert_eq!(discounted_total(50,100),50); }\n#[test]\nfn above() { assert_eq!(discounted_total(10000,100),9990); }\n";
     let fixture = Fixture::rust("six-step", Some(weak))?;
     let read = |path: &str| std::fs::read(fixture.0.join(path)).map_err(|e| format!("{path}: {e}"));
