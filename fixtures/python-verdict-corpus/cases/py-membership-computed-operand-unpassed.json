@@ -1,0 +1,44 @@
+{
+  "case_id": "py-membership-computed-operand-unpassed",
+  "subject_id": "authored-py-pytest-ordinal",
+  "diff": "cases/py-membership-computed-operand-unpassed.diff",
+  "anchor": {
+    "file": "ordinals/convert.py",
+    "line": 8
+  },
+  "edit_kind": "behavior_change",
+  "behavior_family": "predicate_boundary",
+  "test_shape": "pytest_exact_pin_assert",
+  "hard_case": null,
+  "truth": {
+    "state": "not_discriminated",
+    "method": "runtime_mutant_kill",
+    "test_command": "python -m pytest -q -p no:cacheprovider",
+    "toolchain": "Python 3.13.18, pytest 9.1.1, x86_64-linux",
+    "mutants": [
+      {
+        "replacement": "    if value % 100 in (11, 12, 13):",
+        "mutated_line": null,
+        "outcome": "tests_passed",
+        "failing_test": null,
+        "equivalence_review": "not equivalent: ordinal(13) returns \"13th\" instead of \"13rd\" (no assertion passes a value whose remainder modulo 100 is 13)"
+      }
+    ]
+  },
+  "expected": {
+    "ideal_verdict": "gap",
+    "acceptable_verdicts": [
+      "gap",
+      "limited"
+    ]
+  },
+  "reasoning": "RIPR-SPEC-0238 rule 34 (#18094): the edit adds 13 to `value % 100 in (11, 12)`; the tests pass 1, 22 and 11, none of which evaluates to 13 through `% 100`, so no input reaches the added member.",
+  "labeling_observation": {
+    "ripr_commit": "c9ecf753",
+    "full_checkout_verdict": "gap",
+    "full_checkout_classifications": [
+      "weakly_exposed"
+    ],
+    "excerpt_parity": "matched"
+  }
+}

@@ -2263,6 +2263,19 @@ mutant calibrates the rule; ripr reports only the static shape.
     `cfg["key"]`), and an owner source that does not parse. The membership
     rule does not govern `match` arm patterns. See RIPR-SPEC-0260 and #15691
     for match-arm evidence.
+    A computed left operand (`value % 100 in (11, 12, 13)`; #18094) engages
+    when it is arithmetic (`+ - * // %`, unary minus, a call) that names
+    exactly one owner parameter. Integer arithmetic of that parameter with
+    integer literals (`p % N`, `p // N`, `p + N`, `p - N`, `p * N`,
+    `abs(p)`, nested) is evaluated with Python semantics, floor division and
+    modulo included, so `-13 % 100` is `87`; a strong row hits an altered
+    member only when its literal integer input evaluates through the operand
+    to that member and the old and new membership results differ. Any other
+    expression of the parameter (`len(p)`, `p ** 2`, `p / 100`, a zero
+    divisor, a constant name) places no input, so every altered member reads
+    as missing and the change reads `weakly_exposed` naming the first one
+    (`value%100 == 13`). The parameter must be unrebound before the
+    comparison: a normalization or any other rebinding places no input.
 
 35. **A changed literal argument of a short-circuiting local closure needs a
     call that reads it** (#18096). The rule only withholds `exposed`; it never

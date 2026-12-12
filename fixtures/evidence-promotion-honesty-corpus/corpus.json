@@ -1063,6 +1063,20 @@
       ]
     },
     {
+      "id": "python_membership_computed_operand",
+      "language": "python",
+      "tier": "pure",
+      "source_fixture": "fixtures/python_membership_computed_operand",
+      "vector": "literal_collection_member_added_on_computed_operand_without_an_evaluating_row_does_not_promote",
+      "assertions": [
+        {"type": "must_not_report_clean"},
+        {"type": "expected_finding_count", "count": 1},
+        {"type": "must_not_promote"},
+        {"type": "expected_class", "class": "weakly_exposed"},
+        {"type": "expected_finding_owner", "owner": "python:ordinals/convert.py::ordinal"}
+      ]
+    },
+    {
       "id": "typescript_jest_only_literal_timeout_push_argument_length",
       "language": "typescript",
       "tier": "pure",
