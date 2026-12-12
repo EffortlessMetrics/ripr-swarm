@@ -1,0 +1,9 @@
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/tests/typescript_effect_unrelated_state_assertion.rs::a_mutation_of_the_module_array_behind_an_imported_alias_is_observed",
+  "crates/ripr/tests/typescript_effect_unrelated_state_assertion.rs::an_array_alias_does_not_credit_unrelated_writes_or_copies",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/effect_target.rs::array_alias",
+]
