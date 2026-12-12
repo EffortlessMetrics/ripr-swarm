@@ -1,0 +1,2 @@
+<!-- section: Internal / CI -->
+- The interrupted-run chaos tests now kill the built binary inside the atomic publish window, between a finished temporary file and its rename, using a debug-build-only pause hook (`RIPR_TEST_ATOMIC_PAUSE_AFTER_TEMP`) in `atomic_file`. They assert a stranded `.ripr-atomic-*.tmp` exists, that the previous artifact survives and that later runs match the cold reference byte for byte, and a deliberately non-atomic writer control shows the torn-write oracle can fail (#17994).
