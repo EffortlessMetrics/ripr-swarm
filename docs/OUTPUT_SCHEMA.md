@@ -13618,7 +13618,7 @@ JSON shape:
     }
   ],
   "warnings": [
-    "5 baseline entries are missing review metadata"
+    "5 baseline entries are missing review metadata; set owner and review_after (YYYY-MM-DD) under each entry's `review` object in the baseline file (docs/BASELINE_LEDGER_WORKFLOW.md#review-metadata)"
   ],
   "limits_note": "Read-only advisory RIPR Zero status over existing static RIPR artifacts; gate-decision remains the pass/fail authority."
 }

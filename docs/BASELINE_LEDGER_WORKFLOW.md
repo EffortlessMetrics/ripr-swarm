@@ -168,6 +168,29 @@ Commit that baseline in its own PR. Keep `RIPR_GATE_MODE=visible-only` on the
 first baseline PR unless the team has already validated `baseline-check` in a
 controlled trial run.
 
+### Review metadata
+
+`ripr baseline create` writes each entry's `review` object with `reviewed:
+false`, `owner: null` and `review_after: null`, and no command sets them: after
+the checklist above, edit the baseline JSON by hand (or with `jq`) before
+committing it. Per entry, set `review.owner` (a person or team) and
+`review.review_after` (a `YYYY-MM-DD` date by which the entry must be looked at
+again), and set `review.reviewed` and the top-level `reviewed` to `true` once a
+person has confirmed it. `ripr zero status` counts an entry as missing review
+metadata until `owner` and `review_after` are set (`reason` and `created_at` are
+written by `create`) and as stale once `review_after` has passed; `reviewed`
+alone does not clear the warning. For example:
+
+```bash
+jq '.reviewed = true
+    | .entries[].review |= (.reviewed = true | .owner = "team-testing" | .review_after = "2027-06-30")' \
+  .ripr/gate-baseline.json > .ripr/gate-baseline.json.new \
+  && mv .ripr/gate-baseline.json.new .ripr/gate-baseline.json
+```
+
+Review the resulting diff like any other change; `baseline-check` still reads
+the edited file.
+
 ## 3. Compare Baseline Debt
 
 Use `ripr baseline diff` to compare the checked-in baseline with current gate

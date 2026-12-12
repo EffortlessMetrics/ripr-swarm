@@ -687,7 +687,7 @@ const METADATA: &[CommandMetadata] = &[
         state_target: None,
         accepts_json_flag: JsonFlag::None,
         writes_json_artifacts: true,
-        example: "ripr gate evaluate --pr-guidance PATH",
+        example: "ripr gate evaluate --pr-guidance target/ripr/review/comments.json",
         next_routes: &["baseline create", "policy readiness", "zero status"],
         stop_states: &["no actionable gap"],
         exit: EXIT_GATE_EVALUATE,

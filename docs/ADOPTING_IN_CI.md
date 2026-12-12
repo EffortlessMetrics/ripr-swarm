@@ -157,6 +157,13 @@ repository](BASELINE_LEDGER_WORKFLOW.md#baselining-the-whole-repository)).
 Full steps and review checklist:
 [baseline ledger workflow](BASELINE_LEDGER_WORKFLOW.md).
 
+`create` writes each entry with `reviewed: false`, `owner: null` and
+`review_after: null`, and `ripr zero status` then warns that baseline entries
+are missing review metadata. No command sets these fields: edit
+`.ripr/gate-baseline.json` and fill `owner` and `review_after` (`YYYY-MM-DD`)
+under each entry's `review` object before committing. Steps and a `jq` example:
+[Review metadata](BASELINE_LEDGER_WORKFLOW.md#review-metadata).
+
 ## 4. Enable baseline-check
 
 After the baseline PR is merged, set both variables:
@@ -169,6 +176,47 @@ RIPR_GATE_BASELINE=.ripr/gate-baseline.json
 Findings already in the baseline stay visible and non-blocking; new
 policy-eligible gaps block. Repair a blocked finding with a focused test, or
 acknowledge it visibly as the baseline ledger workflow describes.
+
+## Reproduce the CI gate locally
+
+`ripr gate check` is the one-command local form of the workflow's gate: it runs
+`ripr review-comments` for `--base..--head`, then `ripr gate evaluate` over that
+guidance, so a failing CI gate can be approximated before pushing. It is an
+approximation: the workflow's `gate evaluate` also reads the repo-exposure report,
+PR labels JSON, SARIF policy, agent verify/receipt evidence and calibration
+files, which `gate check` does not take. Commit your
+change first; it reads committed history only. The workflow's settings map to
+flags:
+
+| Workflow setting | Local flag |
+| --- | --- |
+| `RIPR_GATE_MODE` | `--mode` (`visible-only`, `acknowledgeable`, `baseline-check`, `calibrated-gate`) |
+| `RIPR_GATE_BASELINE` | `--baseline PATH` |
+| the PR base branch | `--base origin/main` (the ref the pull request targets) |
+| a PR label such as `ripr-waive` | `--label ripr-waive` |
+
+Reproduce a `baseline-check` run:
+
+```bash
+ripr gate check --base origin/main --mode baseline-check --baseline .ripr/gate-baseline.json
+```
+
+It prints `Wrote ...` lines and exits like `gate evaluate`: 0 for
+pass/advisory/acknowledged, 3 for `blocked` (the message names the gap and a
+repair route), and 2 for `config_error` (for example a missing baseline). The
+decision is written to `target/ripr/reports/gate-decision.json` and `.md`, the
+same files the workflow uploads. `gate check` defaults to `--mode
+acknowledgeable` when `--mode` is omitted, which differs from the workflow, where
+an unset `RIPR_GATE_MODE` skips the gate step entirely. In `acknowledgeable` mode a blocked run
+passes once the pull request carries the waiver label:
+
+```bash
+ripr gate check --base origin/main --label ripr-waive
+```
+
+Locally you assert the label with `--label`; on GitHub you add the `ripr-waive`
+label to the pull request. The same run in `visible-only` records the decision
+without blocking, which is the input for step 3.
 
 ## Why a new gap stayed advisory
 
