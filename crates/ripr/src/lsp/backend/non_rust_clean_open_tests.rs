@@ -131,6 +131,13 @@ fn non_rust_clean_open_adopts_only_bytes_older_than_the_idle_analysis() -> Resul
     {
         return Err("an open during an in-flight refresh must keep its refresh".into());
     }
+    // A non-analyzed file type opened during that refresh needs none.
+    let in_flight_notes = open_clean(backend, &root.0, "IN_FLIGHT.md")?;
+    if backend.adopt_committed_snapshot_for_clean_open(&in_flight_notes)
+        != CleanOpenAdoption::Refused
+    {
+        return Err("a Markdown open during a refresh must not keep its own refresh".into());
+    }
     if !backend.refresh.scheduler.cancel(&active) {
         return Err("SETUP: the refresh must cancel".into());
     }

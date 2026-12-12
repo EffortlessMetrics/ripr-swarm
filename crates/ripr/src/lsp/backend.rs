@@ -4288,7 +4288,8 @@ impl Backend {
     /// Adopt the committed snapshot's analyzed identity for a clean open of a
     /// file the snapshot already analyzed (byte-for-byte for Rust; see below
     /// for other languages), so opening an unchanged file does not quarantine
-    /// it as never analyzed. Returns whether the document is now clean.
+    /// it as never analyzed. Returns whether the document is now clean, and
+    /// whether a running or queued refresh refused an analyzed non-Rust source.
     ///
     /// A non-Rust file has no producer-captured byte commitment: the Python
     /// and TypeScript adapters read persisted bytes, and a refresh records an
@@ -4320,15 +4321,25 @@ impl Backend {
                     analysis_started: snapshot.refresh.generated_at.checked_sub(duration)?,
                 }
             };
-            Some((basis, snapshot.input_identity_id()))
+            Some((
+                basis,
+                snapshot.input_identity_id(),
+                path_is_analyzed_non_rust_source(&relative),
+            ))
         });
-        let Some((basis, input_identity)) = committed else {
+        let Some((basis, input_identity, analyzed_non_rust)) = committed else {
             return CleanOpenAdoption::Refused;
         };
         if matches!(basis, CommittedOpenBasis::PersistedNonRust { .. })
             && self.refresh.scheduler.has_active_or_pending()
         {
-            return CleanOpenAdoption::RefusedDuringRefresh;
+            // Only an analyzed source needs the open's own refresh; other
+            // files (Markdown, TOML) open without one, as before #18070.
+            return if analyzed_non_rust {
+                CleanOpenAdoption::RefusedDuringRefresh
+            } else {
+                CleanOpenAdoption::Refused
+            };
         }
         let adopted =
             self.quarantine
