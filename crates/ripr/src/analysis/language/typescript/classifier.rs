@@ -1621,6 +1621,30 @@ const TS_TEST_DOUBLE_FACTORIES: &[&str] = &[
     ".stub(",
 ];
 
+/// #18059: `true` when a masked initializer is a literal that names no
+/// binding (`0`, `''`, `[]`, `{ n: 1 }`, `null`).
+fn ts_effect_literal_names_nothing(init: &str) -> bool {
+    !init.is_empty()
+        && init
+            .split(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$')))
+            .filter(|token| {
+                token.starts_with(|c: char| c.is_alphabetic() || matches!(c, '_' | '$'))
+            })
+            .all(|token| matches!(token, "true" | "false" | "null" | "undefined"))
+}
+
+/// #18059: `true` when the test body mentions `root` only in its declaration
+/// and in the asserted expression, so nothing else can write or alias it.
+fn ts_effect_local_untouched(body: &str, root: &str, observed: &str) -> bool {
+    let count = |text: &str| {
+        ts_mask_literals_and_comments(text)
+            .split(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$')))
+            .filter(|token| *token == root)
+            .count()
+    };
+    count(body) <= 1 + count(observed)
+}
+
 /// #18059: whether the state `observed` reads may be written by the changed
 /// statement. Only a plain state read whose binding and callees resolve to
 /// something unrelated answers `false`.
@@ -1643,7 +1667,7 @@ fn ts_effect_observed_may_reach_changed_statement(
         .nth(1)
         == Some("mock");
     let binding = if reads_call_record {
-        effect_target::ObservedRoot::Double
+        effect_target::ObservedRoot::Opaque
     } else if test
         .imports_in_file
         .iter()
@@ -1654,18 +1678,25 @@ fn ts_effect_observed_may_reach_changed_statement(
         match single_local_initializer(&test.body_text, &root) {
             Some(declaration) => {
                 let init = ts_mask_literals_and_comments(&declaration.initializer);
+                let init = init.trim();
                 if TS_TEST_DOUBLE_FACTORIES
                     .iter()
                     .any(|factory| init.contains(factory))
                 {
-                    effect_target::ObservedRoot::Double
-                } else if init.contains('(') || init.contains("new ") {
+                    effect_target::ObservedRoot::Opaque
+                } else if init.starts_with("new ") {
                     effect_target::ObservedRoot::Built
-                } else {
+                } else if ts_effect_literal_names_nothing(init)
+                    && ts_effect_local_untouched(&test.body_text, &root, observed)
+                {
                     effect_target::ObservedRoot::Plain
+                } else {
+                    // `const seen = log`, `const r = day(0)`, `out.push(..)`:
+                    // the local may hold or receive the state the change writes.
+                    effect_target::ObservedRoot::Opaque
                 }
             }
-            None => effect_target::ObservedRoot::Built,
+            None => effect_target::ObservedRoot::Opaque,
         }
     };
     let source =

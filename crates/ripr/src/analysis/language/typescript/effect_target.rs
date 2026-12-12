@@ -77,15 +77,19 @@ const KEYWORDS: &[&str] = &[
 /// How the test binds the root of the observed state.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ObservedRoot {
-    /// An import, or a local initialized from a literal: state the owner
-    /// reaches only by naming it (or by being handed it).
+    /// An import, or a local initialized from a literal that names nothing
+    /// and is never written or passed on again: state the owner reaches only
+    /// by naming it (or by being handed it).
     Plain,
-    /// A local built by a call or `new`: an instance whose whole state an
-    /// assertion on the bare name may read.
+    /// A local built by `new`: an instance whose whole state an assertion on
+    /// the bare name may read.
     Built,
-    /// A spy or mock: its call record is written by the call it wraps, which
-    /// no name path follows, so nothing here can rule the statement out.
-    Double,
+    /// A binding no name path follows: a spy or mock (its call record is
+    /// written by the call it wraps), a local built from another binding or
+    /// from a call that is not `new` (it may alias the owner's result or any
+    /// state that value reaches), or a local the test writes or hands on
+    /// after declaring it. Nothing here can rule the statement out.
+    Opaque,
 }
 
 fn ident_char(ch: char) -> bool {
@@ -695,7 +699,7 @@ pub(super) fn observed_may_reach_changed_statement(
     owner_file_source: Option<&str>,
     test_body: &str,
 ) -> bool {
-    if root_binding == ObservedRoot::Double {
+    if root_binding == ObservedRoot::Opaque {
         return true;
     }
     let Some(segments) = state_path_segments(observed) else {

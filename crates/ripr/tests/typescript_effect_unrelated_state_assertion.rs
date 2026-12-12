@@ -333,28 +333,51 @@ fn an_arrow_helper_above_the_last_line_is_read_from_its_own_initializer() -> Res
 #[test]
 fn a_method_the_test_replaces_keeps_the_side_channel_reading() -> Result<(), String> {
     // #18766 queue look-ahead (cli_smoke typescript_effect_aliases): the test
-    // replaces `console.log` with code that writes `captured`, so deleting
-    // `console.log('x')` is observed even though `console` is a builtin.
-    let old =
-        "export function process(n: number): number {\n  console.log('x');\n  return n * 2;\n}\n";
+    // replaces `console.log` with code that writes the asserted `log`, so
+    // deleting `console.log('x')` is observed even though `console` is a
+    // builtin.
+    let old = "export const log: string[] = [];\nexport function process(n: number): number {\n  console.log('x');\n  return n * 2;\n}\n";
     let new = old.replace("  console.log('x');\n", "  ;\n");
     let patched = |setup: &str| {
         format!(
-            "import {{ vi }} from 'vitest';\nimport {{ process }} from '../src/m';\ntest('p', () => {{\n  let captured = '';\n  {setup}\n  process(2);\n  expect(captured).toBe('x');\n}});"
+            "import {{ vi }} from 'vitest';\nimport {{ log, process }} from '../src/m';\ntest('p', () => {{\n  {setup}\n  process(2);\n  expect(log).toEqual(['x']);\n}});"
         )
     };
     for setup in [
-        "console.log = (v: string) => { captured = v; };",
-        "vi.spyOn(console, 'log').mockImplementation((v: string) => { captured = v; });",
+        "console.log = (v: string) => { log.push(v); };",
+        "vi.spyOn(console, 'log').mockImplementation((v: string) => { log.push(v); });",
     ] {
         assert_eq!(class(old, &new, &patched(setup))?, "exposed", "{setup}");
     }
     // Control: replacing a different method does not observe the deletion.
-    let setup = "console.warn = (v: string) => { captured = v; };";
+    let setup = "console.warn = (v: string) => { log.push(v); };";
     assert_eq!(
         class(old, &new, &patched(setup))?,
         "weakly_exposed",
         "{setup}"
     );
+    Ok(())
+}
+
+#[test]
+fn a_test_local_that_may_hold_the_state_keeps_the_side_channel_reading() -> Result<(), String> {
+    // #18766 queue look-ahead (typescript_effect_owner_result_alias): a local
+    // copied from other state, built from a call, or written after its
+    // declaration may hold exactly what the changed statement writes.
+    let old = "export const log: string[] = [];\nexport function process(n: number): string[] {\n  log.push('x');\n  return log;\n}\n";
+    let new = old.replace("  log.push('x');\n", "  ;\n");
+    for body in [
+        "  process(2);\n  const seen = log;\n  expect(seen).toEqual(['x']);",
+        "  const r = process(2);\n  expect(r[0]).toBe('x');",
+        "  const out: string[] = [];\n  process(2);\n  out.push(log[0]);\n  expect(out).toEqual(['x']);",
+        "  let captured = '';\n  process(2);\n  captured = log[0];\n  expect(captured).toBe('x');",
+    ] {
+        let test =
+            format!("import {{ log, process }} from '../src/m';\ntest('p', () => {{\n{body}\n}});");
+        assert_eq!(class(old, &new, &test)?, "exposed", "{body}");
+    }
+    // Control: a literal local nothing else touches cannot see the deletion.
+    let test = "import { process } from '../src/m';\ntest('p', () => {\n  const seen = 0;\n  process(2);\n  expect(seen).toBe(0);\n});";
+    assert_eq!(class(old, &new, test)?, "weakly_exposed");
     Ok(())
 }
