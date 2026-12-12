@@ -57,6 +57,14 @@ jobs:
         with:
           toolchain: 1.100.0
 
+      # Build the one-shot macOS harness without debug symbols or incremental
+      # state. Cargo applies these CLI options only to the outer xtask build.
+      # Both walk and scoreboard use the same local binary and dev assertions.
+      - name: Configure the macOS first-run harness build
+        if: runner.os == 'macOS'
+        shell: bash
+        run: echo 'CARGO_ALIAS_XTASK=run --locked --config profile.dev.debug=0 --config profile.dev.incremental=false -p xtask --' >> "$GITHUB_ENV"
+
       - name: Walk the first-run path against the published ripr
         run: cargo xtask first-run --install-published
 
