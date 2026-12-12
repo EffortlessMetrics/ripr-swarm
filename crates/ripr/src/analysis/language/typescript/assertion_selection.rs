@@ -120,10 +120,10 @@ impl TypeScriptRowProjectionMove {
 /// target choice is then unchanged.
 pub(crate) fn row_projection_move(
     assertions: &[TypeScriptAssertion],
-    probe_family: &ProbeFamily,
+    selection: TypeScriptAssertionSelection<'_>,
 ) -> Option<TypeScriptRowProjectionMove> {
     let strength_only = strongest_assertion(assertions)?;
-    match select_family_relevant_assertion(assertions, Some(probe_family)) {
+    match selection {
         TypeScriptAssertionSelection::Selected(selected) => (selected.oracle_strength.rank()
             != strength_only.oracle_strength.rank())
         .then_some(TypeScriptRowProjectionMove::OtherBehaviorAssertionPassedOver),

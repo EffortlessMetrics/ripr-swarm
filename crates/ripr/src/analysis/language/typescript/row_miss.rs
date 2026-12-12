@@ -9,7 +9,8 @@
 //! - the owner-path disposition of the row (#5523);
 //! - the row's assertion admission state (#5524);
 //! - the row's family-relevant assertion (#5525);
-//! - the row's predicate-boundary activation (#5527).
+//! - the row's predicate-boundary activation (#5527);
+//! - the selected assertion's typed sink and discriminator coverage (#5528, #5529).
 //!
 //! Every fact is the row's own. A finding-wide boolean is never stamped on a
 //! row, and one test's assertion, boundary input or observed expression never
@@ -18,7 +19,8 @@
 //!
 //! `weak_assertion` is limited to weak and smoke oracles; a medium oracle keeps no miss.
 //!
-//! Shipped tokens: `weak_assertion`, `missing_input` and `observation_unconfirmed`.
+//! Shipped tokens: `weak_assertion`, `missing_input`, `assertion_not_observing`
+//! and `observation_unconfirmed`.
 //!
 //! Deliberately not emitted:
 //!
@@ -39,8 +41,8 @@
 //!   `NoAssertionLike` is not strong enough to claim absence.
 //! - `assertion_not_credited`: reserved for a typed established refusal
 //!   (#5446), which TypeScript does not produce;
-//! - `missing_exact_assertion`: the TypeScript model carries no row-owned
-//!   changed-observable or exact-discriminator fact.
+//! - `missing_exact_assertion`: the coverage handoff is internal (#5529).
+//!   A separate mapping change must establish its public precedence.
 //!
 //! Bun bridge findings are built in `bun_bridge.rs`, never reach this module,
 //! and keep `miss: None`.
@@ -60,34 +62,34 @@ pub(crate) struct TsRowMissContext<'a> {
     pub(crate) alias_map: Option<&'a TsAliasMap>,
     pub(crate) workspace_root: Option<&'a Path>,
     pub(crate) credits: CreditFacts<'a>,
-    /// The finding's changed-boundary fact. A `missing_input` row carries it
-    /// as its `miss_support` only because that row's own activation proved its
-    /// input misses the boundary (RIPR-SPEC-0224, #5564).
-    pub(crate) boundary_fact: Option<&'a MissingDiscriminatorFact>,
+    /// Only a row's own activation or coverage can attach this fact.
+    pub(crate) discriminator: Option<&'a MissingDiscriminatorFact>,
+    pub(crate) error_facts: &'a ErrorChangeFacts,
 }
 
-/// Assign the typed miss of every row. `rows` maps one-to-one onto
-/// `candidates` and `activations`.
-pub(crate) fn assign_row_misses(
+/// The public rows were projected from these records in this order.
+/// Credited pins can strengthen a projected oracle but cannot reorder rows.
+pub(super) fn assign_row_misses(
     context: &TsRowMissContext<'_>,
-    candidates: &[TypeScriptRelatedCandidate<'_>],
-    activations: &[TypeScriptPredicateActivation],
+    evidence: &[row_evidence::RowEvidence<'_>],
     rows: &mut [RelatedTest],
 ) {
-    // Class gate (#5424): only a concrete gap class may carry a row miss.
-    // `exposed`, `static_unknown`, `no_static_path` and a static-limited
-    // finding keep every row at `None`.
     if !matches!(context.class, ExposureClass::WeaklyExposed) || context.static_limited {
         return;
     }
-    for ((row, candidate), activation) in rows.iter_mut().zip(candidates).zip(activations) {
-        row.miss = ts_row_miss(context, candidate, row, *activation);
-        row.miss_support = match row.miss {
-            Some(RelatedTestMiss::MissingInput) => {
-                context.boundary_fact.map(RelatedTestMissSupport::from_fact)
-            }
+    debug_assert_eq!(rows.len(), evidence.len());
+    for (row, evidence) in rows.iter_mut().zip(evidence) {
+        let observed = evidence.observation(context);
+        row.miss = ts_row_miss(evidence, row, observed.sink);
+        let support = match (row.miss, observed.coverage) {
+            (Some(RelatedTestMiss::MissingInput), _) => context.discriminator,
+            (
+                Some(RelatedTestMiss::MissingExactAssertion),
+                row_discriminator::Coverage::ObservesSurfaceButNotExact(fact),
+            ) => Some(fact),
             _ => None,
         };
+        row.miss_support = support.map(RelatedTestMissSupport::from_fact);
     }
 }
 
@@ -97,17 +99,15 @@ fn is_strong(strength: &OracleStrength) -> bool {
 
 /// One row's miss from its own evidence, or `None` when that evidence is
 /// below the honesty threshold.
-pub(crate) fn ts_row_miss(
-    context: &TsRowMissContext<'_>,
-    candidate: &TypeScriptRelatedCandidate<'_>,
+fn ts_row_miss(
+    evidence: &row_evidence::RowEvidence<'_>,
     row: &RelatedTest,
-    activation: TypeScriptPredicateActivation,
+    observation: TypeScriptChangedSinkObservation,
 ) -> Option<RelatedTestMiss> {
     use TypeScriptOwnerPathDisposition as Disp;
+    let candidate = &evidence.candidate;
     let test = candidate.test;
-    let family = &context.probe_shape.family;
     let admission = test.assertion_admission;
-    let selection = select_family_relevant_assertion(&test.assertions, Some(family));
     match candidate.owner_path() {
         // 1. Relation path. `no_call_path` is withheld for every state: a
         // single-file reading cannot prove a call path absent. `HeuristicOnly`
@@ -133,7 +133,7 @@ pub(crate) fn ts_row_miss(
         // The path is established (a module entry's path is real but
         // indirect). Judge admission, then the family-relevant assertion.
         Disp::TrustedOwnerPath | Disp::ModuleEntryPath => {
-            established_path_miss(context, candidate, row, activation, admission, selection)
+            established_path_miss(evidence, row, observation)
         }
     }
 }
@@ -144,13 +144,14 @@ fn admitted_assertion_row(admission: TypeScriptAssertionAdmission, test: &TypeSc
 }
 
 fn established_path_miss(
-    context: &TsRowMissContext<'_>,
-    candidate: &TypeScriptRelatedCandidate<'_>,
+    evidence: &row_evidence::RowEvidence<'_>,
     row: &RelatedTest,
-    activation: TypeScriptPredicateActivation,
-    admission: TypeScriptAssertionAdmission,
-    selection: TypeScriptAssertionSelection<'_>,
+    observation: TypeScriptChangedSinkObservation,
 ) -> Option<RelatedTestMiss> {
+    let candidate = &evidence.candidate;
+    let activation = evidence.activation;
+    let admission = candidate.test.assertion_admission;
+    let selection = evidence.selection;
     // 2. Assertion admission. Absence is never claimed (see the module docs),
     // so an unresolved or merely unobserved test keeps no reason.
     if admission != TypeScriptAssertionAdmission::Recognized {
@@ -211,18 +212,6 @@ fn established_path_miss(
     // Row-local changed-sink observation (#5528): the family-relevant assertion
     // only; aggregate classification still OR-reduces the same per-candidate
     // states through `ts_changed_value_is_observed`.
-    let observation = ts_row_changed_sink_observation(
-        TsChangedSinkObservationInput {
-            probe_shape: context.probe_shape,
-            line_text: context.line_text,
-            owner: context.owner,
-            alias_map: context.alias_map,
-            workspace_root: context.workspace_root,
-            credits: context.credits,
-        },
-        candidate,
-        assertion,
-    );
     match observation {
         TypeScriptChangedSinkObservation::ConfirmedChangedSink
         | TypeScriptChangedSinkObservation::NotApplicable => None,
