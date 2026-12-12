@@ -54,11 +54,15 @@ mod admission_tests;
 mod annotation_only;
 #[cfg(test)]
 mod annotation_only_tests;
+mod assert_strict_equality;
+#[cfg(test)]
+mod assert_strict_equality_tests;
 #[cfg(test)]
 mod assertion_library_tests;
 mod assertion_selection;
 #[cfg(test)]
 mod assertion_selection_tests;
+mod boundary_arm_guard;
 mod boundary_input;
 #[cfg(test)]
 mod boundary_input_tests;
@@ -93,9 +97,11 @@ mod deleted_lines_tests;
 mod discovery;
 mod dropped_operand_guard;
 mod dropped_term_guard;
+mod effect_owner_result;
 mod enum_member_guard;
 mod error_payload_guard;
 mod export_equals;
+mod export_value_alias;
 mod extraction_cache;
 mod fact_prefetch;
 mod fact_store;
@@ -132,6 +138,7 @@ mod infection_shape_tests;
 mod inline_new_receiver;
 mod instance_class_guard;
 mod instance_factories;
+mod join_separator;
 mod jsx_render;
 #[cfg(test)]
 mod line_index_tests;
@@ -163,12 +170,16 @@ mod object_rows;
 pub(crate) use nested_owner_call::{NestedOwnerIdentity, nested_owner_call};
 mod oracle;
 mod overwritten_methods;
+mod owner_export_line;
 #[cfg(test)]
 mod owner_path_tests;
 mod owners;
 mod package;
 #[cfg(test)]
 mod predicate_activation_tests;
+mod prototype_methods;
+#[cfg(test)]
+mod prototype_methods_tests;
 #[cfg(test)]
 mod reexport_boundary_witness_tests;
 mod value_hiding_guard;
@@ -209,6 +220,7 @@ mod setup_file_mocks;
 mod shadow_index;
 mod spread_override_guard;
 mod static_limit;
+mod static_require_binding;
 mod switch_return_witness;
 mod table_loop_rows;
 mod table_rows;
@@ -261,10 +273,12 @@ pub(crate) use admission::{
     RegistrationNames, TypeScriptAdmissionContext, TypeScriptAssertionAdmission,
 };
 pub(crate) use annotation_only::*;
+pub(crate) use assert_strict_equality::strict_equality_truthiness_assertion;
 pub(crate) use assertion_selection::{
     TypeScriptAssertionSelection, row_projection_move, select_family_relevant_assertion,
 };
 pub(crate) use boolean_pin_guard::*;
+pub(crate) use boundary_arm_guard::*;
 pub(crate) use boundary_input::*;
 pub(crate) use boundary_selection::{
     typescript_changed_boundary_is_equality_negation, typescript_changed_boundary_text,
@@ -2393,7 +2407,7 @@ fn conditional_gap_summary(
 ) -> Result<Option<AnalysisLimitation>, String> {
     let recovery = || {
         AnalysisRecovery::new(
-            AnalysisRecoveryKind::InspectFailure,
+            AnalysisRecoveryKind::VerifySeparately,
             CONDITIONAL_ASSERTION_CREDIT_RECOVERY,
         )
     };
