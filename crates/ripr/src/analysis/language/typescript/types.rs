@@ -52,13 +52,9 @@ pub(crate) struct TypeScriptOwner {
     /// export. Constructor matching uses it to credit
     /// `new <default-import local>(...)` (#4104-B, review #4138).
     pub(crate) class_default_export: bool,
-    /// `true` when the module's `export default { name }` (or `{ name: name
-    /// }`) object holds this top-level function under its own name, so a
-    /// default import `utils` calls it as `utils.name(...)`. Set only for a
-    /// literal made of plain same-name entries (no spread, computed key,
-    /// method, getter or duplicate), which keeps the member from being
-    /// replaced inside the object. RIPR-SPEC-0243 rule 5.
-    pub(crate) default_object_member: bool,
+    /// Statically bound property names through which a default import can call this owner
+    /// (RIPR-SPEC-0243 rule 5). Empty when the export object or binding is unresolved.
+    pub(crate) default_object_keys: Vec<String>,
     /// Other members of the same default object whose declaration could
     /// replace this owner before the test calls it (uses `this`, `require`,
     /// `exports`, a relative import, ...). A test that calls any of them as
@@ -890,6 +886,9 @@ pub(crate) enum TypeScriptRelationKind {
     /// Direct call through the manifest source of an unread package build.
     /// The runtime bundle may be stale, so this never lends oracle credit.
     PackageBuildSource,
+    /// The test calls a known exported key, but other uses of the object leave
+    /// the runtime member unverified. Its assertions supply no oracle evidence.
+    UnresolvedDefaultObjectCall,
     SameFileProximity,
     DescribeName,
     TestName,
@@ -909,7 +908,9 @@ impl TypeScriptRelationKind {
             // Below every relation that calls the owner itself.
             Self::ModuleEntryCall | Self::DecoratedMethodCall => 3,
             Self::SameFileProximity => 3,
-            Self::ModuleValueUse | Self::PackageBuildSource => 2,
+            Self::ModuleValueUse | Self::PackageBuildSource | Self::UnresolvedDefaultObjectCall => {
+                2
+            }
             Self::DescribeName => 2,
             Self::TestName => 1,
         }
@@ -947,6 +948,7 @@ impl TypeScriptRelationKind {
             Self::DecoratedMethodCall => "decorated_method_call",
             Self::ModuleValueUse => "module_value_use",
             Self::PackageBuildSource => "package_build_source",
+            Self::UnresolvedDefaultObjectCall => "unresolved_default_object_call",
             Self::SameFileProximity => "same_file_proximity",
             Self::DescribeName => "describe_name",
             Self::TestName => "test_name",
