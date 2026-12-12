@@ -648,6 +648,19 @@ must have no guard or attribute, every earlier arm must be `None` or another
 alignment written the same way, and the formatter parameter must not be `mut`
 or rebound before the match. Any other arm keeps the plain spec.
 
+A stub owner that takes a `&mut fmt::Formatter` parameter and is not the `fmt`
+method of a trait impl refuses as `formatter_parameter` (#18827): a test cannot
+build a `Formatter`, so the stub would hold a `todo!()` nobody can fill in. The
+reason names the way out, which is to call the owner from a small type's
+`Display::fmt` in the test and assert on the formatted string, and the
+hand-written test step of `ripr check` says the same. The parameter is matched
+by spelling (`Formatter`, `fmt::Formatter`, or the path through `std`, `core`
+or `alloc`), so a file's own type of that name is refused too and an aliased
+import is not. A trait impl's `fmt` method is left as it was: a `std::fmt`
+trait's `fmt` that the formatted-string rule recognises keeps that stub
+(#15802), and any other trait impl method named `fmt` keeps its direct-call
+stub, which is a remaining limit.
+
 A method stub placed in an inline test module builds its receiver from a
 constructor instead of a labelled `todo!()` when one is established
 (#8361, #14825). A constructor is an associated function of an inherent impl
