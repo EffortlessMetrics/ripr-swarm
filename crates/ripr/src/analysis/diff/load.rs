@@ -3231,7 +3231,13 @@ fn warn_if_git_operation_in_progress(root: &Path, git_timeout: Option<Duration>)
 ///
 /// `git rev-parse --git-path` is intentional instead of `root/.git/<marker>`:
 /// linked worktrees may use a `.git` file and Git can place operation state in
-/// a worktree-specific git directory.
+/// a worktree-specific git directory. `rebase-merge/` and `rebase-apply/` are
+/// directories and `MERGE_HEAD` is a file under both ref backends, but under
+/// reftable `CHERRY_PICK_HEAD` and `REVERT_HEAD` live inside the ref table
+/// (#18030, #16653). In a reftable repository those two are therefore also
+/// probed as exact root refs with `show-ref --exists`. A ref probe that cannot answer
+/// reads as "not in progress", like the marker probe, so this advisory fails
+/// open. The marker files are read under both backends.
 ///
 /// `rebase-apply` is shared by `git am` and the apply-backend rebase; Git
 /// itself tells them apart by the `applying` file inside it (see
@@ -3252,6 +3258,8 @@ fn git_operation_in_progress(root: &Path, git_timeout: Option<Duration>) -> Opti
             "CHERRY_PICK_HEAD",
             "--git-path",
             "REVERT_HEAD",
+            "--git-path",
+            "reftable",
         ],
         git_timeout,
     )
@@ -3260,30 +3268,53 @@ fn git_operation_in_progress(root: &Path, git_timeout: Option<Duration>) -> Opti
         return None;
     }
 
-    let markers = [
-        GitOperation::RebaseMerge,
-        GitOperation::RebaseApply,
-        GitOperation::Merge,
-        GitOperation::CherryPick,
-        GitOperation::Revert,
+    let operations = [
+        (GitOperation::RebaseMerge, None),
+        (GitOperation::RebaseApply, None),
+        // `MERGE_HEAD` stays a file under reftable too, so its file probe
+        // suffices under both backends.
+        (GitOperation::Merge, None),
+        (GitOperation::CherryPick, Some("CHERRY_PICK_HEAD")),
+        (GitOperation::Revert, Some("REVERT_HEAD")),
     ];
-    String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .zip(markers)
-        .find_map(|(path, operation)| {
-            let path = path.trim();
-            if path.is_empty() {
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let paths: Vec<&str> = stdout.lines().map(str::trim).collect();
+    // The last row is the reftable stack directory (as in the edit cage's
+    // marker probe). Only a reftable repository pays for the ref probes, so
+    // the common files-backend run spawns no extra Git process.
+    let reftable = paths
+        .get(operations.len())
+        .is_some_and(|path| !path.is_empty() && root.join(path).is_dir());
+    paths
+        .iter()
+        .zip(operations)
+        .find_map(|(path, (operation, pseudoref))| {
+            let as_file = !path.is_empty() && root.join(path).exists();
+            let as_ref = || {
+                reftable
+                    && pseudoref.is_some_and(|name| pseudoref_resolves(root, name, git_timeout))
+            };
+            if !(as_file || as_ref()) {
                 return None;
             }
-            let marker = root.join(path);
-            if !marker.exists() {
-                return None;
-            }
-            if operation == GitOperation::RebaseApply && marker.join("applying").exists() {
+            if operation == GitOperation::RebaseApply && root.join(path).join("applying").exists() {
                 return Some(GitOperation::Am);
             }
             Some(operation)
         })
+}
+
+/// Whether the root ref `name` itself exists, read through Git's ref
+/// machinery so the files and reftable backends answer alike.
+///
+/// `git show-ref --exists` reads exactly the named ref. `rev-parse` would
+/// fall back to `refs/heads/<name>` and `refs/tags/<name>`, so an ordinary
+/// branch named `REVERT_HEAD` would fake a revert in progress (#18030).
+/// `--exists` needs Git 2.43, older than the 2.45 that reftable needs, and
+/// this probe only runs when a reftable stack exists.
+fn pseudoref_resolves(root: &Path, name: &str, git_timeout: Option<Duration>) -> bool {
+    crate::git::run_git_output_with_deadline(root, &["show-ref", "--exists", name], git_timeout)
+        .is_ok_and(|output| output.status.success())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
