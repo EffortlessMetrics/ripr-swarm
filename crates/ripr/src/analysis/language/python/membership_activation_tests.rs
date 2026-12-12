@@ -121,6 +121,44 @@ fn changed_rows_share_the_module_parse_but_keep_individual_edits() -> Result<(),
     Ok(())
 }
 
+/// A cached parse error must neither trigger repeated work nor mask a
+/// comparison at the same coordinates in the next file (#19109).
+#[test]
+fn membership_parse_failures_stay_with_their_file() -> Result<(), String> {
+    use super::membership_activation::{SITE_PARSES, python_membership_member_gap};
+
+    let valid = "def to_bool(val):\n    return val in (\n        11,\n        12,\n    )\n";
+    let invalid = valid.replace("val):", "val)");
+    let owners = extract_owners(Path::new(OWNER_FILE), valid);
+    let owner = owners
+        .iter()
+        .find(|owner| owner.name == "to_bool")
+        .ok_or_else(|| "missing to_bool".to_string())?;
+    let mut memo = related_tests::RelatedCandidateMemo::default();
+    SITE_PARSES.with(|count| count.set(0));
+    for (line, new, old) in [
+        (3, "        11,", "        21,"),
+        (4, "        12,", "        22,"),
+    ] {
+        let focus = assertion_selection::PythonAssertionFocus::for_change(
+            crate::domain::ProbeFamily::Predicate,
+            new,
+            Some(old),
+        );
+        for (path, source, expected) in [
+            ("src/broken.py", invalid.as_str(), false),
+            (OWNER_FILE, valid, true),
+        ] {
+            let sites = memo.membership_sites(Path::new(path));
+            let gap =
+                python_membership_member_gap(&sites, owner, source, line, new, old, &[], &focus);
+            assert_eq!(gap.is_some(), expected, "{path}:{line}");
+        }
+    }
+    assert_eq!(SITE_PARSES.with(std::cell::Cell::get), 2);
+    Ok(())
+}
+
 #[test]
 fn deleted_members_share_one_parse_per_revision() -> Result<(), String> {
     use super::membership_activation::{
