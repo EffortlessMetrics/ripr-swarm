@@ -3839,6 +3839,14 @@ keys); do not take the next number.
   positives and negatives, and the honesty-corpus fixture
   `typescript_guard_skipped_beside_test_constants` refuses promotion
   independently.
+- #17972, #17777. A standalone `'use strict'` or `"use strict"` on the
+  first nonblank line of the test file leaves the set of observed inputs
+  unchanged. Without a semicolon, the next line of code must start with
+  `const ` or `import ` so it cannot continue the string expression.
+  Check the original file before removing imports or test bodies. Other
+  expressions and calls outside the tests keep the existing restrictions.
+  The CommonJS JSON.parse fixtures pair a valid input that skips the
+  changed catch arm with an invalid input that exercises it.
 - #17977: the #8569 reader, the rounding-mode reader and the boundary-input
   miss read CommonJS spellings like their ES-module twins. In the test file, an
   unindented one-line `const name = require('<literal>')` or

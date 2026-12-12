@@ -20,6 +20,30 @@
 
 use super::*;
 
+/// A leading strict directive does not feed an input to the owner (#17972).
+/// Check the original file, before removing test bodies or imports could
+/// turn a later expression into an apparent directive. Without a semicolon,
+/// require a following declaration that cannot continue the string expression.
+pub(super) fn after_strict_directive(source: &str) -> &str {
+    let Some((first, rest)) = source.trim_start().split_once('\n') else {
+        return source;
+    };
+    let line = first.trim_end();
+    let terminated = line.strip_suffix(';');
+    if !matches!(
+        terminated.unwrap_or(line).trim_end(),
+        "'use strict'" | "\"use strict\""
+    ) {
+        return source;
+    }
+    let next = rest.trim_start();
+    if terminated.is_some() || next.starts_with("const ") || next.starts_with("import ") {
+        rest
+    } else {
+        source
+    }
+}
+
 /// `true` when `line` is one whole file-level `const` binding of
 /// `require('<literal>')` and each name it binds is in `imports` with that
 /// module path.
