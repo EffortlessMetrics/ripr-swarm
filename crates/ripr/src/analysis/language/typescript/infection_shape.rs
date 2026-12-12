@@ -78,6 +78,18 @@ pub(crate) fn ts_unmodeled_infection(
             behavior_neutral: false,
         });
     }
+    if !predicate_seam
+        && let Some((operand, before)) = floor_multiplier(&old_code)
+        && let Some((same, after)) = floor_multiplier(&new_code)
+        && operand == same
+        && before != after
+    {
+        return Some(UnmodeledInfection {
+            shape: "floor_multiplier",
+            reason: "the multiplier in `Math.floor` changed, but rounding can leave the result unchanged for a tested input",
+            behavior_neutral: false,
+        });
+    }
     None
 }
 
@@ -434,6 +446,19 @@ fn literal_return_changed(old: &str, new: &str) -> bool {
         (Some(o), Some(n)) => is_literal(o) && is_literal(n) && o.trim() != n.trim(),
         _ => false,
     }
+}
+
+/// Only a returned `Math.floor(name * decimal)` (#11034). A bare arithmetic
+/// edit such as `amount - 10` still follows the ordinary assertion rules.
+fn floor_multiplier(code: &str) -> Option<(&str, &str)> {
+    let (callee, args) = code.strip_prefix("return ")?.trim_start().split_once('(')?;
+    let (operand, factor) = args.strip_suffix(')')?.split_once('*')?;
+    let (operand, factor) = (operand.trim(), factor.trim());
+    (callee.trim_end() == "Math.floor"
+        && is_identifier(operand)
+        && factor.bytes().all(|c| c.is_ascii_digit() || c == b'.')
+        && factor.parse::<f64>().is_ok_and(f64::is_finite))
+    .then_some((operand, factor))
 }
 
 /// A function or method declaration head, not a call such as `f(a = 1)` or
