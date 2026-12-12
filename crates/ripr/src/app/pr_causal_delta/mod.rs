@@ -331,8 +331,12 @@ pub(super) fn compare_snapshots(
             continue;
         };
 
+        // Keyed by the head id: head-side readers look a delta up by the id
+        // of the gap they are rendering, which for a moved or renamed item is
+        // not the base id (#19196). `base_canonical_gap_id` keeps the base
+        // identity.
         let mut delta = compare_fixture_delta(
-            base_item.gap_id.clone(),
+            head_item.gap_id.clone(),
             base.available,
             head.available,
             Some(base_item.state.clone()),
@@ -457,6 +461,11 @@ fn delta_value(
     });
     if let Some(object) = value.as_object_mut() {
         object.insert("match_kind".to_string(), json!(match_kind));
+        if let (Some(base), Some(head)) = (base, head)
+            && base.gap_id != head.gap_id
+        {
+            object.insert("base_canonical_gap_id".to_string(), json!(base.gap_id));
+        }
         object.insert("base_location".to_string(), location_value(base));
         object.insert("head_location".to_string(), location_value(head));
         object.insert(

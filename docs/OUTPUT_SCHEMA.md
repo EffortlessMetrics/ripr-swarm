@@ -22255,7 +22255,9 @@ The top-level contract is:
 
 Each `deltas[]` entry is the serialized `CanonicalDelta` from
 `ripr::domain`, with base/head locations, seam ids, and a `match_kind` of
-`exact`, `rename_or_move`, `head_only`, `base_only`, or `ambiguous`. The typed
+`exact`, `rename_or_move`, `head_only`, `base_only`, or `ambiguous`. A
+`rename_or_move` entry is keyed by the head revision's `canonical_gap_id` and
+carries the base revision's id as `base_canonical_gap_id`. The typed
 attribution vocabulary is closed. Only canonical owner, behavior identity,
 discriminator identity, evidence state, and oracle state establish a match;
 line proximity never establishes causality. Missing or ambiguous snapshots
