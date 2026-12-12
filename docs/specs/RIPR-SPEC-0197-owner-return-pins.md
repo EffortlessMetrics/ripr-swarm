@@ -1667,7 +1667,10 @@ on its own.
 
 A `cfg` gate may compile the changed owner out for a twin the related tests
 run instead (#15104). Before any direct-return witness completes for a
-changed whole-body constant tail, the classifier asks
+changed whole-body constant tail, a bare-name tail, or a sibling whole-body
+direct-return tail (a `format!` or `concat!` tail, a whole-body `Ok(..)`
+tail the current path completes, an admitted `Result::map` rewrite or a
+scalar early return, #15198), the classifier asks
 `diff::owner_may_be_swapped`, the new-side half of the shared base-owner gate
 decision: a `cfg`/`cfg_attr` on the function, an enclosing item or the file,
 a same-path same-name twin, or a gated or changed module declaration on the
@@ -1713,7 +1716,9 @@ two values apart (`{:.0}`, a lossy `Display`) is not settled here, as
 integer division is not for an arithmetic tail. Without this witness
 `assert_eq!(label(4), "w12")` on `fn label(x: u32) -> String { format!("w{}", x * 3) }`
 read as a false `weakly_exposed` gap, because the current-path witness
-refuses any macro in the path.
+refuses any macro in the path. Like a constant tail, a format tail completes
+only when `owner_may_be_swapped` answers no; a `cfg` twin the related tests
+may run instead leaves propagation `unknown` (#15198).
 
 ### Unchanged closures in a returned tail (#6578)
 

@@ -370,7 +370,9 @@ pub(in crate::analysis) fn classify_probe_with_candidate_index_and_origins_with_
     let bare_name_tail =
         owner_fn.is_some_and(|owner| super::classify::returns_bare_name_tail(probe, owner));
     context.owner_may_be_swapped = owner_fn.is_some_and(|owner| {
-        (super::classify::changes_constant_owner_tail(probe, owner) || bare_name_tail)
+        (super::classify::changes_constant_owner_tail(probe, owner)
+            || bare_name_tail
+            || super::classify::changes_sibling_direct_return_tail_probe(probe, owner, index))
             && find_file_facts(index, &owner.file).is_none_or(|facts| {
                 crate::analysis::diff::owner_may_be_swapped(
                     facts.source.as_ref(),

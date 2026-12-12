@@ -661,3 +661,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — decimal_field_observer_non_member_access (56)
+
+Reason:
+RIPR-SPEC-0197: sibling whole-body direct-return tails ask the shared owner_may_be_swapped gate; propagation reads unknown (cfg_gated_owner) where the gate fails closed (#15198)
+
+Command:
+`cargo xtask goldens bless decimal_field_observer_non_member_access --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

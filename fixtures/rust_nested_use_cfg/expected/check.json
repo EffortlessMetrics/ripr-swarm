@@ -299,22 +299,22 @@
       "ripr": {
         "reach": {"state":"yes","confidence":"medium","summary":"Related tests appear to reach thr: at, high, low"},
         "infect": {"state":"unknown","confidence":"low","summary":"Changed boundary input is unresolved: call identity does not resolve to the owner, so ripr cannot establish the boundary inputs; activation/infection is unknown"},
-        "propagate": {"state":"yes","confidence":"high","summary":"Complete propagation witness reaches returned value: x > 101"},
+        "propagate": {"state":"unknown","confidence":"low","summary":"Propagation unknown: a `cfg` gate may compile `thr` out for a twin the related tests run instead (cfg_gated_owner)"},
         "observe": {"state":"yes","confidence":"medium","summary":"A related test observes a value or effect near the changed behavior"},
         "discriminate": {"state":"weak","confidence":"high","summary":"Only relational oracle found; it may not discriminate the changed value exactly"}
        },
       "evidence_stages": [
         {"stage":"reach","state":"yes","confidence":"medium"},
         {"stage":"infect","state":"unknown","confidence":"low"},
-        {"stage":"propagate","state":"yes","confidence":"high"},
+        {"stage":"propagate","state":"unknown","confidence":"low"},
         {"stage":"observe","state":"yes","confidence":"medium"},
         {"stage":"discriminate","state":"weak","confidence":"high"}
       ],
-      "evidence_path": ["reach yes: Related tests appear to reach thr: at, high, low", "infection unknown: Changed boundary input is unresolved: call identity does not resolve to the owner, so ripr cannot establish the boundary inputs; activation/infection is unknown", "propagation yes: Complete propagation witness reaches returned value: x > 101", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator weak: Only relational oracle found; it may not discriminate the changed value exactly", "local flow reaches returned value: x > 101 (line 2)", "related test tests/api.rs:12 at uses weak relational check oracle: assert!(!thr::thr(101));", "related test tests/api.rs:7 high uses weak relational check oracle: assert!(thr::internal::thr(500));", "related test tests/api.rs:2 low uses weak relational check oracle: assert!(!thr::internal::thr(50));", "source function argument value x = 50 at line 3", "source function argument value x = 500 at line 8", "source function argument value x = 101 at line 13"],
+      "evidence_path": ["reach yes: Related tests appear to reach thr: at, high, low", "infection unknown: Changed boundary input is unresolved: call identity does not resolve to the owner, so ripr cannot establish the boundary inputs; activation/infection is unknown", "propagation unknown: Propagation unknown: a `cfg` gate may compile `thr` out for a twin the related tests run instead (cfg_gated_owner)", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator weak: Only relational oracle found; it may not discriminate the changed value exactly", "local flow reaches returned value: x > 101 (line 2)", "related test tests/api.rs:12 at uses weak relational check oracle: assert!(!thr::thr(101));", "related test tests/api.rs:7 high uses weak relational check oracle: assert!(thr::internal::thr(500));", "related test tests/api.rs:2 low uses weak relational check oracle: assert!(!thr::internal::thr(50));", "source function argument value x = 50 at line 3", "source function argument value x = 500 at line 8", "source function argument value x = 101 at line 13"],
       "flow_sinks": [
         {"kind":"return_value","text":"x > 101","line":2}
       ],
-      "evidence": ["A related test observes a value or effect near the changed behavior", "Changed boundary input is unresolved: call identity does not resolve to the owner, so ripr cannot establish the boundary inputs; activation/infection is unknown", "Complete propagation witness reaches returned value: x > 101", "Only relational oracle found; it may not discriminate the changed value exactly", "Related tests appear to reach thr: at, high, low"],
+      "evidence": ["A related test observes a value or effect near the changed behavior", "Changed boundary input is unresolved: call identity does not resolve to the owner, so ripr cannot establish the boundary inputs; activation/infection is unknown", "Only relational oracle found; it may not discriminate the changed value exactly", "Propagation unknown: a `cfg` gate may compile `thr` out for a twin the related tests run instead (cfg_gated_owner)", "Related tests appear to reach thr: at, high, low"],
       "missing": ["Changed boundary input is unresolved: call identity does not resolve to the owner, so ripr cannot establish the boundary inputs; activation/infection is unknown", "No strong discriminator was detected"],
       "assertion_texts": {
         "3": "assert!(!thr::internal::thr(50));",

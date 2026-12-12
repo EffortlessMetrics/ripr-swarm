@@ -1,0 +1,17 @@
+# Sibling whole-body direct-return tail witnesses ask owner_may_be_swapped (#15198).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/tail_witness_cfg_twin.rs::format_tail_plain_control_keeps_credit",
+  "crates/ripr/tests/tail_witness_cfg_twin.rs::format_tail_cfg_twin_is_not_credited",
+  "crates/ripr/tests/tail_witness_cfg_twin.rs::concat_tail_plain_control_keeps_credit",
+  "crates/ripr/tests/tail_witness_cfg_twin.rs::concat_tail_cfg_twin_is_not_credited",
+  "crates/ripr/tests/tail_witness_cfg_twin.rs::ok_tail_plain_control_keeps_credit",
+  "crates/ripr/tests/tail_witness_cfg_twin.rs::ok_tail_cfg_twin_is_not_credited",
+  "crates/ripr/tests/tail_witness_cfg_twin.rs::early_return_plain_control_keeps_credit",
+  "crates/ripr/tests/tail_witness_cfg_twin.rs::early_return_cfg_twin_is_not_credited",
+]
+code = [
+  "crates/ripr/src/analysis/classify/propagation_witness.rs",
+  "crates/ripr/src/analysis/classifier.rs",
+]

@@ -999,7 +999,9 @@ impl ClassifiedProbeEvidence {
         // #15104: the changed whole-body constant tail is the owner's return,
         // but a `cfg` gate may compile this owner out for a twin the tests
         // run instead (the shared owner's gate decision). No direct-return
-        // edge on it completes, whichever witness proposed one.
+        // edge on it completes, whichever witness proposed one. #15198: the
+        // same gate covers sibling whole-body direct-return tails (`format!`,
+        // `concat!`, `Ok(..)`, admitted `Result::map`, scalar early returns).
         // #13037: the bare-name tail sink reads only the new-side owner too,
         // so its direct return does not complete when the diff removes more
         // of the owner than the tail line; an old owner that held more (a

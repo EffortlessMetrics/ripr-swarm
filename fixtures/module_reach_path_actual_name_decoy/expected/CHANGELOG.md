@@ -257,3 +257,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — module_reach_path_actual_name_decoy (21)
+
+Reason:
+RIPR-SPEC-0197: sibling whole-body direct-return tails ask the shared owner_may_be_swapped gate; propagation reads unknown (cfg_gated_owner) where the gate fails closed (#15198)
+
+Command:
+`cargo xtask goldens bless module_reach_path_actual_name_decoy --reason "..."`
+
+Updated:
+- `expected/check.json`

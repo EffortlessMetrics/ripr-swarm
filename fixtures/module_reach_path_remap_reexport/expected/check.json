@@ -77,7 +77,7 @@
       "id": "probe:src_inner.rs:return_value:438cae72",
       "classification": "no_static_path",
       "severity": "warning",
-      "confidence": 0.48,
+      "confidence": 0.35,
       "probe": {
         "id": "probe:src_inner.rs:return_value:438cae72",
         "family": "return_value",
@@ -89,22 +89,22 @@
       "ripr": {
         "reach": {"state":"no","confidence":"medium","summary":"No static test path found for the changed owner"},
         "infect": {"state":"unknown","confidence":"low","summary":"No reachable tests were found, so infection cannot be established"},
-        "propagate": {"state":"yes","confidence":"high","summary":"Complete propagation witness reaches returned value: 10 <= qty"},
+        "propagate": {"state":"unknown","confidence":"low","summary":"Propagation unknown: a `cfg` gate may compile `is_bulk` out for a twin the related tests run instead (cfg_gated_owner)"},
         "observe": {"state":"no","confidence":"medium","summary":"No reachable test oracle found"},
         "discriminate": {"state":"no","confidence":"medium","summary":"No assertion can discriminate the changed behavior without a reachable test"}
        },
       "evidence_stages": [
         {"stage":"reach","state":"no","confidence":"medium"},
         {"stage":"infect","state":"unknown","confidence":"low"},
-        {"stage":"propagate","state":"yes","confidence":"high"},
+        {"stage":"propagate","state":"unknown","confidence":"low"},
         {"stage":"observe","state":"no","confidence":"medium"},
         {"stage":"discriminate","state":"no","confidence":"medium"}
       ],
-      "evidence_path": ["reach no: No static test path found for the changed owner", "infection unknown: No reachable tests were found, so infection cannot be established", "propagation yes: Complete propagation witness reaches returned value: 10 <= qty", "observation no: No reachable test oracle found", "discriminator no: No assertion can discriminate the changed behavior without a reachable test", "local flow reaches returned value: 10 <= qty (line 2)"],
+      "evidence_path": ["reach no: No static test path found for the changed owner", "infection unknown: No reachable tests were found, so infection cannot be established", "propagation unknown: Propagation unknown: a `cfg` gate may compile `is_bulk` out for a twin the related tests run instead (cfg_gated_owner)", "observation no: No reachable test oracle found", "discriminator no: No assertion can discriminate the changed behavior without a reachable test", "local flow reaches returned value: 10 <= qty (line 2)"],
       "flow_sinks": [
         {"kind":"return_value","text":"10 <= qty","line":2}
       ],
-      "evidence": ["Complete propagation witness reaches returned value: 10 <= qty", "No assertion can discriminate the changed behavior without a reachable test", "No reachable test oracle found", "No reachable tests were found, so infection cannot be established", "No static test path found for the changed owner", "ripr saw a test reaching public API that may call toward this change through a transitive path it does not fully trace (pub to pub(crate) helper chains, macros, or generics). This is not a coverage assessment -- ripr cannot confirm or deny that the change is observed.", "For example, the test `discount_boundary` (tests/api.rs:4) calls `order_discount`, an entry point that may lead here. Inspect it to judge whether this change is observed.", "limitation_last_established_edge: test `discount_boundary` (tests/api.rs:4) -> entry `order_discount`", "limitation_first_unresolved_edge: entry `order_discount` -> owner `is_bulk` through a transitive Rust helper path", "limitation_analyzer_route: analysis/rust-public-api-transitive-reach", "limitation_non_claim: named limitation only; ripr cannot confirm or deny that this path observes the change", "limitation_helper_boundary: private helper `is_bulk` behind public entry point `order_discount`; candidate path only"],
+      "evidence": ["No assertion can discriminate the changed behavior without a reachable test", "No reachable test oracle found", "No reachable tests were found, so infection cannot be established", "No static test path found for the changed owner", "Propagation unknown: a `cfg` gate may compile `is_bulk` out for a twin the related tests run instead (cfg_gated_owner)", "ripr saw a test reaching public API that may call toward this change through a transitive path it does not fully trace (pub to pub(crate) helper chains, macros, or generics). This is not a coverage assessment -- ripr cannot confirm or deny that the change is observed.", "For example, the test `discount_boundary` (tests/api.rs:4) calls `order_discount`, an entry point that may lead here. Inspect it to judge whether this change is observed.", "limitation_last_established_edge: test `discount_boundary` (tests/api.rs:4) -> entry `order_discount`", "limitation_first_unresolved_edge: entry `order_discount` -> owner `is_bulk` through a transitive Rust helper path", "limitation_analyzer_route: analysis/rust-public-api-transitive-reach", "limitation_non_claim: named limitation only; ripr cannot confirm or deny that this path observes the change", "limitation_helper_boundary: private helper `is_bulk` behind public entry point `order_discount`; candidate path only"],
       "missing": ["No relevant oracle was detected", "No static test path reaches the changed owner", "No strong discriminator was detected"],
       "assertion_texts": {
       },
