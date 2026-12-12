@@ -3,7 +3,9 @@ use super::propagation_witness::{
     PropagationWitnessV1, complete_direct_witness, is_direct_collection_state_write,
     normalize_semantic_text, valid_owner_bound_partial_witness,
 };
-use super::text::{exact_error_variant, question_mark_error_variant, spells_result_err};
+use super::text::{
+    changed_error_variant, exact_error_variant, question_mark_error_variant, spells_result_err,
+};
 use crate::domain::*;
 
 mod deferred_body;
@@ -680,26 +682,10 @@ fn return_value_reading(
 /// #15274: whether `returned` is one `if`/`else` (no `else if`) whose
 /// then-arm or else-arm block holds only `arm` as its value.
 pub(in crate::analysis) fn inline_tail_if_has_arm(returned: &str, arm: &str) -> bool {
-    use crate::analysis::syntax::parse_clean_source_file;
     use ra_ap_syntax::{AstNode, ast};
 
-    let returned = returned.trim();
     let arm = arm.trim();
-    if !returned.starts_with("if ") || returned.contains('\n') || arm.is_empty() {
-        return false;
-    }
-    let Some(parse) = parse_clean_source_file(&format!("fn __ripr_tail() {{ {returned}\n}}"))
-    else {
-        return false;
-    };
-    let Some(ast::Expr::IfExpr(if_expr)) = parse
-        .tree()
-        .syntax()
-        .descendants()
-        .filter_map(ast::Fn::cast)
-        .next()
-        .and_then(|function| function.body()?.tail_expr())
-    else {
+    let Some((if_expr, _)) = inline_tail_if(returned) else {
         return false;
     };
     let Some(ast::ElseBranch::Block(else_block)) = if_expr.else_branch() else {
@@ -721,6 +707,57 @@ pub(in crate::analysis) fn inline_tail_if_has_arm(returned: &str, arm: &str) -> 
     .into_iter()
     .flatten()
     .any(|value| value.trim() == arm)
+}
+
+/// Parse one standalone tail `if` or a whole single-line function whose body
+/// contains only that tail. The offset accounts for the synthetic wrapper.
+fn inline_tail_if(line: &str) -> Option<(ra_ap_syntax::ast::IfExpr, usize)> {
+    use crate::analysis::syntax::parse_clean_source_file;
+    use ra_ap_syntax::{AstNode, ast};
+
+    let line = line.trim();
+    if line.contains('\n') || !line.contains("else") {
+        return None;
+    }
+    let (parse, offset) = if line.starts_with("if ") {
+        const WRAPPER: &str = "fn __ripr_tail() { ";
+        (
+            parse_clean_source_file(&format!("{WRAPPER}{line}\n}}"))?,
+            WRAPPER.len(),
+        )
+    } else if line.contains("fn ") && line.contains("if ") {
+        (parse_clean_source_file(line)?, 0)
+    } else {
+        return None;
+    };
+    let root = parse.tree();
+    let mut items = root.syntax().children();
+    let function = items.next().and_then(ast::Fn::cast)?;
+    if items.next().is_some() {
+        return None;
+    }
+    let list = function.body()?.stmt_list()?;
+    if list.statements().next().is_some() {
+        return None;
+    }
+    let ast::Expr::IfExpr(expr) = list.tail_expr()? else {
+        return None;
+    };
+    Some((expr, offset))
+}
+
+/// A synthetic old line can be replaced with the actual old line only when
+/// their entire difference is inside the condition. This preserves both
+/// old arm values and the surrounding function signature.
+pub(super) fn inline_tail_if_condition_context(line: &str) -> Option<(&str, &str)> {
+    use ra_ap_syntax::AstNode;
+    let line = line.trim();
+    let (expr, offset) = inline_tail_if(line)?;
+    let range = expr.condition()?.syntax().text_range();
+    Some((
+        line.get(..usize::from(range.start()).checked_sub(offset)?)?,
+        line.get(usize::from(range.end()).checked_sub(offset)?..)?,
+    ))
 }
 
 /// Whether a comparison tail orders its operands (`<`, `<=`, `>`, `>=`). An
@@ -2477,6 +2514,28 @@ fn error_path_sink_text(probe: &Probe, owner_fn: Option<&FunctionSummary>) -> St
         return format!("Result::Err({variant})");
     }
     result_error_text(&probe.expression)
+}
+
+/// The error variant a changed line makes its owner return, for repo-mode
+/// seams (#6915): [`changed_error_variant`] gated the way diff mode gates its
+/// error-path sink. A `<expr>.ok_or(Type::Variant)?` line (no `Err(..)`
+/// construction) returns `Type::Variant` only when the owner's declared
+/// `Result<_, E>` names that variant's enum; otherwise `?` converts the error
+/// through `From` and the owner returns another value, so the identity is
+/// opaque (`None`, fail-closed). An `Err(Type::Variant)` construction keeps
+/// its identity unchanged.
+pub(in crate::analysis) fn owner_returned_error_variant(
+    expression: &str,
+    owner: &FunctionSummary,
+) -> Option<String> {
+    let variant = changed_error_variant(expression)?;
+    if exact_error_variant(expression).is_none()
+        && question_mark_error_variant(expression).is_some()
+        && !owner_error_type_names_variant_enum(Some(owner), &variant)
+    {
+        return None;
+    }
+    Some(variant)
 }
 
 /// Whether the owner's declared return type is `Result<_, E>` with `E` the

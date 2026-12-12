@@ -1,0 +1,36 @@
+{
+  "schema_version": "0.8",
+  "kind": "ripr",
+  "scope": "diff",
+  "basis": "finding_exposure",
+  "label": "ripr",
+  "message": "refused: base_unresolvable",
+  "status": "warn",
+  "color": "lightgrey",
+  "analysis_complete": null,
+  "analysis_outcome": null,
+  "counts": {
+    "unsuppressed_exposure_gaps": 0,
+    "unsuppressed_test_efficiency_findings": 0,
+    "intentional_test_efficiency_findings": 0,
+    "suppressed_exposure_gaps": 0,
+    "suppressed_test_efficiency_findings": 0,
+    "unknowns": 0,
+    "unknowns_test_efficiency": 0,
+    "analyzed_findings": 0,
+    "analyzed_seams": 0,
+    "analyzed_gap_records": 0,
+    "analyzed_tests": 0
+  },
+  "reason_counts": {},
+  "policy": {
+    "include_unknowns": false,
+    "fail_on_nonzero": false,
+    "test_intent_path": ".ripr/test_intent.toml",
+    "suppressions_path": ".ripr/suppressions.toml"
+  },
+  "warnings": [
+    "run refused: the base `no-such-rev` does not resolve to a commit (the analysis did not run). Check the spelling of `no-such-rev` (`git branch --list` shows this repository's local branches). No git remote is configured: if it lives on a remote, add that remote (for example `git remote add <name> <url>`), then fetch it; the fetched branch is named `<name>/no-such-rev`, not a local `no-such-rev`, or choose another ref this repository has (`git branch --all` lists its branches).; repair route: analysis/base-resolution"
+  ],
+  "preview_skipped": []
+}
