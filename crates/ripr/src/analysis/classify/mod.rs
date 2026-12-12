@@ -35,6 +35,8 @@ pub(in crate::analysis) use flow::inline_tail_if_has_arm;
 mod framework_oracle;
 mod gap_admission;
 mod gated_doctest;
+mod generic_dispatch;
+pub(in crate::analysis) use generic_dispatch::GenericDispatchReach;
 mod helper_transfer;
 mod hop_polling;
 mod implicit_effect;
@@ -59,6 +61,7 @@ mod mask_pin;
 mod match_transfer;
 mod nested_record_read;
 mod operand_pin;
+mod other_receiver_method;
 mod out_parameter;
 mod owner_baseline;
 mod owner_pin;
@@ -108,7 +111,7 @@ pub(in crate::analysis) use arm_selection::{
     match_arm_selection_witness_schema_version, unresolved_parameter_field_selector,
 };
 pub(in crate::analysis) use binding_return_flow::{
-    BindingReturnFlow, evaluate_binding_return_flow, same_file_binding_helpers,
+    BindingReturnFlow, TupleFlowContext, evaluate_binding_return_flow, same_file_binding_helpers,
 };
 pub(in crate::analysis) use boundary_pairing::{
     WrapperEntryPairing, assertion_is_discriminating, has_same_test_boundary_oracle_pairing,
@@ -156,8 +159,9 @@ pub(in crate::analysis) use field_reach::{
     FieldTable, mentions_in, owner_name_mentions, test_can_name_field,
 };
 pub(in crate::analysis) use flow::{
-    local_flow_sinks, predicate_branch_side_effect_only_in_body, predicate_line_arms_all_agree,
-    propagation_evidence_with_witness, returns_bare_name_tail, same_line_arm_result_in,
+    local_flow_sinks, owner_returned_error_variant, predicate_branch_side_effect_only_in_body,
+    predicate_line_arms_all_agree, propagation_evidence_with_witness, returns_bare_name_tail,
+    same_line_arm_result_in,
 };
 pub(in crate::analysis) use framework_oracle::{
     insta_field_snapshot_limitation, withhold_framework_oracle_gap,
@@ -235,10 +239,10 @@ pub(in crate::analysis) use propagation_witness::{
     PropagationWitnessV1, assertion_compares_hand_built_field,
     assertion_observes_collection_argument, assertion_observes_direct_collection_for_probe,
     assertion_pins_pushed_collection_count, assigned_field_path, concat_literal_tail,
-    concat_tail_witness, current_path_witness_with_operators, direct_collection_mutation_receiver,
-    field_assignment_target, owner_may_exit_before_line, retain_returned_ledger,
-    returned_ledger_witness, sole_pushed_buffer_at, test_count_pins_pushed_collection,
-    test_counts_pushed_collection_argument,
+    concat_tail_witness, current_path_witness_with_operators, direct_collection_call_reaches_read,
+    direct_collection_mutation_receiver, field_assignment_target, owner_may_exit_before_line,
+    retain_returned_ledger, returned_ledger_witness, sole_pushed_buffer_at,
+    test_count_pins_pushed_collection, test_counts_pushed_collection_argument,
 };
 pub(in crate::analysis) use propagation_witness::{
     changes_constant_owner_tail, constant_tail_change_witness, constant_tail_witness,

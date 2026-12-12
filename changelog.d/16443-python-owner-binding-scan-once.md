@@ -1,4 +1,4 @@
 <!-- section: Changed -->
-- `ripr check` scans a Python function body once per name when it looks for
-  rebindings of a compared value, instead of once per changed line, so many
-  changed lines inside one large function cost less (#16443).
+- The Python rebinding-scan cache keys on a function's text through its last
+  line, so other code after the function no longer forces a rescan or a copy
+  of the whole module (#16443).

@@ -1,0 +1,19 @@
+# A quoted literal inside a concatenation names no TypeScript boundary (#17365).
+[[extend]]
+id = "RIPR-SPEC-0027"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/boundary_label_tests.rs::quoted_literal_in_concatenation_names_no_boundary",
+  "crates/ripr/src/analysis/language/typescript/boundary_label_tests.rs::keyword_named_property_before_minus_is_subtraction",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/probe_shape.rs",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/src/analysis/language/python/boundary_operand_sign_tests.rs::matmul_and_cut_string_operands_name_no_boundary",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/discriminators.rs",
+]

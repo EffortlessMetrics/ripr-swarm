@@ -30,6 +30,7 @@ pub(crate) use binding_predicate::{
 };
 pub(crate) use binding_return::{
     ChangedBindingReturnFlow, ReturnFlowKind, resolve_changed_binding_return,
+    tuple_literal_elements,
 };
 pub(crate) use classify::parser_expression_for_probe;
 pub(crate) use diff::probes_for_file_with_relations;

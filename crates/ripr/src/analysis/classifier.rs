@@ -13,8 +13,8 @@ use self::owner::resolve_owner_function;
 use super::classify::{
     DependencyEdgeContext, HelperChain, NO_REACHABLE_TEST_DISCRIMINATE_SUMMARY,
     NO_REACHABLE_TEST_OBSERVE_SUMMARY, ProbeContext, RelatedTestCandidateIndex,
-    TransitiveReachIndex, ambiguous_helper_entry_called_by_tests, associated_const_binding,
-    confidence_score, evaluate_binding_return_flow, evaluate_const_flow,
+    TransitiveReachIndex, TupleFlowContext, ambiguous_helper_entry_called_by_tests,
+    associated_const_binding, confidence_score, evaluate_binding_return_flow, evaluate_const_flow,
     find_related_tests_with_candidate_index, is_assertion_shaped_owner, relation_establishes_reach,
     same_file_binding_helpers, same_file_const_readers, shares_module_scope,
 };
@@ -146,6 +146,26 @@ pub(in crate::analysis) fn classify_probe_with_candidate_index_and_origins_with_
         dependency_edges,
         candidate_index,
     );
+    // #16041: an owner no relation reaches may still run under a test that
+    // calls a generic entry with a typed argument, through the trait method
+    // the entry's body calls on it. Those tests reach the owner; nothing
+    // here establishes propagation (see `generic_dispatch_only_reach`).
+    let mut generic_dispatch_only_reach = false;
+    if let Some(owner) = owner_fn
+        && !related_tests
+            .iter()
+            .any(|(_, reason)| reason.establishes_reach(true))
+    {
+        let positions = candidate_index
+            .generic_dispatch(index, workspace_complete)
+            .tests_reaching(owner);
+        for &position in positions {
+            let test = index.test_at(position);
+            related_tests.retain(|(existing, _)| !std::ptr::eq(*existing, test));
+            related_tests.push((test, RelationReason::HelperOwnerCall));
+            generic_dispatch_only_reach = true;
+        }
+    }
     // #9871: a changed constant has no owner function, so the finder had no
     // name to search for and a test calling the function that reads the
     // constant read as "no static test path". Relate the tests that call a
@@ -287,6 +307,10 @@ pub(in crate::analysis) fn classify_probe_with_candidate_index_and_origins_with_
             &|name| facts.functions.iter().filter(|f| f.name == name).count(),
             &import_sources,
             &index.package_names,
+            changed_file.map(|changed_file| TupleFlowContext {
+                file_source: &facts.source,
+                changed_file,
+            }),
         );
     }
     // RIPR-SPEC-0133: detect assertion-shaped owners (oracles) here, where the
@@ -311,6 +335,7 @@ pub(in crate::analysis) fn classify_probe_with_candidate_index_and_origins_with_
     .with_owner_caller_names(candidate_index.owner_caller_names())
     .with_diff_touched(candidate_index.diff_touched());
     context.propagation_origin = propagation_origin;
+    context.generic_dispatch_only_reach = generic_dispatch_only_reach;
     context.const_readers = const_readers;
     context.const_flow = const_flow;
     context.binding_return_flow = binding_return_flow;
