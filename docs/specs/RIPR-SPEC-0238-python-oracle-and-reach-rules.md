@@ -1114,7 +1114,11 @@ module-qualified call or a result local that is an asserted operand
 Balanced parentheses also preserve a synchronous result, as in
 `result = (f(..))`; tuple construction and boolean fallbacks do not, #14803 and #14846); `changed_sink_token` from the changed-line token
 delta; `direct` through the channel a changed write reaches (rule 17);
-else `orthogonal`. A free-function owner's identity, delta-token and
+else `orthogonal`. When the token delta is empty and the changed line is
+control flow, the delta falls back to the line's tokens without the plain name
+a function or method owner's line assigns (`code = 200 if ok else 503`): that
+name is the owner's local, which no test reads, so `response.code` in an
+assertion is another object's field (#17644). A free-function owner's identity, delta-token and
 effect-channel credit need module identity. An empty owner or changed-sink token
 set does not itself establish observation. All owners, including `<module>` and
 one-letter free functions, require an assertion that satisfies a credit branch
@@ -1504,6 +1508,18 @@ mutant calibrates the rule; ripr reports only the static shape.
     run without the old line (repo mode). `py-bands-spread-band` pins the
     `**` spread abstention: a dict constant is mutable and its keys are
     not read.
+    A bare `approx(<expected>)` (one non-spread argument) is read the same
+    way with pytest's default band, `rel=1e-6` and `abs=1e-12` (#17641):
+    an edit it absorbs is `weakly_exposed` and an edit it rejects is
+    `exposed`. Where the edit is outside the read shape, the bare form
+    abstains (`unsupported_syntax`) only when the changed line nudges a
+    numeric literal by a margin that band could absorb: a literal whose
+    relative or absolute change is at most `1e-3`, or an added or removed
+    literal of magnitude at most `1e-3` (`+ 1e-9`, `+ 0` to `+ 1e-9`,
+    `3.14159265` to `3.14159266`).
+    Any other edit keeps rule 12's exact-value reading, so example 7
+    (`+ 1` to `+ 2`) stays `exposed`. `python_approx_default_band_absorbs`
+    pins the false exposed this replaces.
 22. **A `caplog.text` membership check on a changed log call is
     evaluated where it is decidable, else abstains.** When the changed
     line is a logging call (`<receiver>.debug`, `.info`, `.warning`,
@@ -1681,6 +1697,20 @@ mutant calibrates the rule; ripr reports only the static shape.
     (`def skip(...)`, `skip = ...`, at any block depth) is not counted, nor
     is a module-level `pytest.skip` called through a root the file rebinds
     or patches through an attribute (`pytest.skip = ...`).
+    A skip, skipif or xfail mark reached through a name controls the same
+    tests as its inline spelling (#17963): a module-level name bound exactly
+    once, by a plain single-target assignment, to a recognized mark
+    (`requires_backend = pytest.mark.skipif(not HAS_BACKEND, reason="...")`,
+    `slow = unittest.skip("slow")`) and used as `@requires_backend` on a
+    top-level test, on a top-level test class or on a method of one, or
+    listed in the module `pytestmark`; and a `pytestmark` bound in the body
+    of a top-level class to a recognized mark or such a name, which controls
+    that class's tests at the class site. A name the module may bind twice, a
+    name bound to anything else, and a mark whose literal condition never
+    triggers control nothing. Not read: a mark imported from another module
+    or a conftest, a `pytest.param(..., marks=...)` row mark, a subclass of a
+    marked class, a module-level `pytest.skip` inside `try`/`except`, and a
+    project decorator that replaces the test function.
     A pytest mark (skip, empty or refused parametrize) on a test that also
     carries a decorator other than a pytest mark or unittest decorator is not
     counted: that wrapper may return a fresh callable without the mark, which
@@ -2196,6 +2226,24 @@ mutant calibrates the rule; ripr reports only the static shape.
     `cfg["key"]`), and an owner source that does not parse. The membership
     rule does not govern `match` arm patterns. See RIPR-SPEC-0260 and #15691
     for match-arm evidence.
+
+35. **A changed literal argument of a short-circuiting local closure needs a
+    call that reads it** (#18096). The rule only withholds `exposed`; it never
+    credits. It engages on a one-token edit that changes one scalar literal
+    passed as the sole argument of `name(<literal>)`, where the owner holds
+    one top-level `def name(p)` whose body is a single `return <guard> or ...`
+    (or `and`), the guard is `Z`, `not Z`, `Z is None` or `Z is not None`, `Z`
+    is an owner parameter that is never rebound (no assignment, loop target,
+    `with`/`except` alias, walrus, `global` or `nonlocal`), and `p` does not
+    appear in the guard. Every strong related call must bind `Z` (by argument
+    or default) to a literal that settles the connective: a true guard for
+    `or`, a false one for `and`. The closure then returns before it reads its
+    argument, so old and new calls give those calls one result, and the change
+    reads `weakly_exposed` naming the unsettled guard (`not (user is None)`).
+    A call that binds `Z` to a name or object, a call no row reads, a guard
+    over the closure's own argument, a longer closure body, a module-level
+    callee, or an owner that rebinds `Z` keeps the existing verdict, so a test
+    whose `user` object tells the two arguments apart still reads `exposed`.
 
 ### Verdict ladder
 
@@ -3015,8 +3063,11 @@ and the test is `tests/test_subject.py`, which imports each owner from
   (`a_method_called_on_a_fresh_plain_instance_is_read`,
   `a_method_whose_instance_may_differ_keeps_abstaining`), a replaced cache
   decorator or class dunder
-  (`a_replaced_cache_decorator_or_class_dunder_keeps_abstaining`) and the
-  async owner (`an_async_owner_keeps_abstaining`).
+  (`a_replaced_cache_decorator_or_class_dunder_keeps_abstaining`), the
+  async owner (`an_async_owner_keeps_abstaining`) and the bare `approx`
+  default band (`a_bare_approx_is_read_with_pytests_default_band`,
+  `an_unread_bare_approx_abstains_only_on_a_sub_tolerance_literal_nudge`,
+  `numeric_literals_skip_identifiers_and_read_exponents`; #17641).
 
 ## Numeric factor reorders
 
@@ -3084,6 +3135,8 @@ strong assertions is retained.
   (rule 16), and the strong owner calls rule 20 reads.
 - `crates/ripr/src/analysis/language/python/term_activation.rs`: the
   changed call term and the guarded-return callee (rule 20).
+- `crates/ripr/src/analysis/language/python/closure_argument.rs`: the
+  short-circuiting local closure and its settled guard (rule 35).
 - `crates/ripr/src/analysis/language/python/effect_alignment.rs`: effect
   channels (rule 17), including the called-parameter form and the
   argument-rewrite gate, and self-computed expected values (rule 18).

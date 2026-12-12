@@ -81,18 +81,27 @@ profile fields.
 - `workspace.codeLens.refreshSupport` (RIPR-SPEC-0138);
 - `workspace/didChangeWatchedFiles` dynamic registration (required for automatic `ripr.toml`/`Cargo.toml` reload; clients without it must use `ripr: Refresh Full Analysis` after config edits — #2629);
 - `workspace/didChangeWatchedFiles` `relativePatternSupport` (#4896): the
-  root gap ledger and `.git/HEAD` watchers, plus `.git/reftable/tables.list`
-  in a primary reftable checkout, register as a
+  root gap ledger and `.git/HEAD` watchers register as a
   `RelativePattern` anchored at the effective root when supported, otherwise
   as absolute string globs (skipped when the root path contains glob
-  metacharacters), and are re-registered on every root transition. If the
-  initial Git format probe is inconclusive, each ordinary analysis attempt
-  can retry it. The primary stack has its own registration ID. If the client
-  rejects that registration, the ordinary watchers stay installed and the next
-  analysis attempts the missing registration again. Root transitions release
-  the registrations the client accepted. A stack
+  metacharacters), and are re-registered on every root transition. The Git
+  ref stores are located through `git rev-parse --absolute-git-dir
+  --git-common-dir` and registered under their own ID, each anchored at its
+  own directory, because a linked worktree's common directory and the
+  repository of a subdirectory root lie outside the root (#18077): in a
+  reftable repository the common `reftable/tables.list` plus a linked
+  worktree's own stack (#16660); otherwise the worktree's `HEAD` (except the
+  root `.git/HEAD` the ordinary registration already watches), the common
+  `packed-refs`, and every path below the common `refs/`. A commit on the
+  current branch, a checkout in a linked worktree, and a fetch or rebase that
+  moves the base each write one of these. If the Git location probe is
+  inconclusive, each ordinary analysis attempt can retry it. If the client
+  rejects the ref registration, the ordinary watchers stay installed and the
+  next analysis attempts the missing registration again. Root transitions
+  release the registrations the client accepted. A ref-store
   event refreshes when the active HEAD name or commit or the effective analysis
-  base changes, or when that identity cannot be read. Other diagnostic inputs
+  base changes, or when that identity cannot be read; a fetch of an unrelated
+  ref or a `git pack-refs` does not refresh. Other diagnostic inputs
   in the same notification retain their own refresh rules. The same
   registration carries a create and change watcher for analyzed source files and a
   delete watcher for every path under the root (#14099): an event for a file that is not open and no longer holds
@@ -367,6 +376,24 @@ and never the raw capability document or the client name.
 - `crates/ripr/src/lsp/tests.rs::workspace_folder_transitions_root_switch_reanchors_diagnostics_input_watchers`
   — a root switch unregisters the old-root watchers and registers the new
   root.
+- `crates/ripr/src/lsp/backend/git_ref_watch_tests.rs`
+  — the Git ref watch (#18077): a commit with base `HEAD` refreshes through
+  the loose ref and `packed-refs` while `git pack-refs` and the index do not;
+  a linked worktree watches its own `HEAD` and the common refs outside the
+  root; a subdirectory root watches the repository's ref stores; a symlinked
+  root is not read as a linked worktree; a root Git refuses has nothing to
+  watch (an empty answer is kept until the next root transition, so a later
+  `git init` needs a root change or restart); an inconclusive probe is
+  retried by the next analysis; a real reftable linked worktree watches its
+  own and the common stack, and only a switch in the linked worktree
+  refreshes (#18031; required on hosted Linux, skipped where Git cannot
+  create reftable repositories).
+- `crates/ripr/src/lsp/tests/git_ref_registration_tests.rs::a_files_checkout_registers_its_loose_and_packed_refs`
+  — a files-format checkout registers `packed-refs` and `refs/**` anchored at
+  the Git directory, without repeating the root `.git/HEAD`.
+- `crates/ripr/tests/lsp_lifecycle/incremental_differential.rs::a_commit_on_the_current_branch_refreshes_through_the_ref_watch`
+  — the real server, with base `HEAD`, refreshes on the loose-ref event of a
+  commit alone and then serves the findings a fresh server serves.
 - `crates/ripr/src/lsp/capabilities/tests.rs::generic_pull_client_gets_document_pull_without_workspace_pull`
   — a generic pull client is offered document pull only; the `riprEditor`
   client keeps workspace pull.

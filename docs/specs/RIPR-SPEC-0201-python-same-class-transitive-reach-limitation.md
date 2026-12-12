@@ -63,6 +63,17 @@ After the Python classifier returns `ExposureClass::NoStaticPath` with empty
    - constructs it (`Class(` / alias / `module.Class(`), or
    - calls a class method that itself BFS-reaches the owner.
 
+   The class names are the import-provenanced ones above plus those the
+   direct-reach rule accepts, such as a submodule receiver (`from pkg import
+   parser`, then `parser.Parser(`). A construction in a setup hook the test's
+   framework runs counts as one in the test body: an attribute that the hook
+   binds once to a construction of the class (`self.parser = Parser()` in a
+   unittest `setUp`, the receivers of #9417) and that the test body does not
+   rebind, whether or not the test then uses the attribute; a call of a
+   class method on that attribute path is an entry call too (#18160). As in
+   the body, the witness names the smallest entry name. pytest never runs
+   `setUp` on a plain class, so it constructs nothing there.
+
 Nested functions, lambdas, `@staticmethod` bodies, `getattr`, `super()`, and
 non-receiver attributes are not edges. A same-named class imported from another
 module does not fire. A cross-module function façade that never constructs the
@@ -123,6 +134,12 @@ read as written below.
 4. `table._get_padding_width(` in the test: related test; this limitation does not attach.
 5. `requests.post(...)` without constructing `PreparedRequest`: silent `no_static_path` (#4568).
 6. six-hop `self.` chain: silent `no_static_path`.
+6a. `self.parser = Parser()` in a unittest `setUp` (or `from pkg import
+    parser`, then `parser.Parser()`) and `self.parser.parse(...)` in the test,
+    with `parse` → `_do_parse` → `_parse` via `self.`: `no_static_path` +
+    `python_transitive_reach_unresolved` (jmespath, #18160). The same hook on
+    a plain pytest class, a same-named class from another module, or an
+    attribute the test body rebinds stays silent.
 7. A non-dunder helper that only a same-class dunder reaches through `self.`
    (`Cache.getsizeof` via `Cache.__setitem__`, `LFUCache.__touch` via
    `LFUCache.__getitem__`; #13776) and a test that references the class through

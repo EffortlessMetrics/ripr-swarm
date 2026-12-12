@@ -23,8 +23,7 @@ Support-tier impact:
 
 - See: [docs/status/SUPPORT_TIERS.md](../status/SUPPORT_TIERS.md).
 
-- None. This contract makes the capability-only `riprAgent` surface
-  discoverable and versioned. It does not promote lifecycle, evidence, or
+- None. This contract versions discovery and the bounded `riprAgent` request surface. It does not promote lifecycle, evidence, or
   repair usefulness beyond the existing advisory boundary.
 
 ## Problem
@@ -259,8 +258,9 @@ strings are not protocol authority.
 
 ## Acceptance Examples
 
-- A generic client reads `supported_requests: []` and does not probe
-  `ripr/getRepairPacket`; the capability-only claim remains honest.
+- A generic client reads `ripr/listActionableItems` in `supported_requests`.
+  It can request that list with the advertised actionable profile. It skips
+  `ripr/getRepairPacket`, which appears only in the reserved vocabulary.
 - A future request with protocol `1.0` is rejected as
   `unsupported_protocol_version` before any workspace work is assigned.
 - A future success envelope keeps `snapshot_id`, `input_identity`,
@@ -370,6 +370,6 @@ is not proof of this slice.
 ## Claim boundary
 
 This slice establishes the versioned machine contract and compatibility rules
-for a capability-only headless-agent surface. It does not prove lifecycle
+for the experimental headless-agent surface. It does not prove lifecycle
 behavior, transport performance, complete evidence retrieval, or repair
 usefulness.

@@ -323,6 +323,27 @@ matcher does not take, indexes nothing for
 that arm, because rustc would match a different arm. A row group is the same:
 `edge(10,)` does not fit `($v:expr)`.
 
+A one-row matcher is the table row without the repetition (#18064), heck's
+`($t:ident : $s1:expr => $s2:expr)` invoked as `t!(test1: "CamelCase" =>
+"camel-case");`: `$name:fragment` variables with exactly one literal `,`, `;`,
+`:` or `=>` between each pair and at least one that is not a comma (a
+comma-only matcher is the plain arm above). It is read with the table row's
+rules, an `expr` directly followed by `:` is refused, and its last `expr` takes
+the rest of the invocation, which must be exactly that one row with no
+top-level `;` or `,` left in it. Its transcriber is the
+plain body, substituted once, and it keeps the arrow-row refusals: the
+expansion must be exactly one assertion-only `#[test] fn` that declares no
+scope word. A leading, trailing or doubled separator, a group, any other
+literal token, or an invocation that does not split exactly indexes nothing
+for the whole generator rather than trying a later arm.
+
+Every generated test is also refused when a non-test `fn` of the file (other
+than a file-root item) could shadow a name its expansion calls (#9967). An
+`impl` or `trait` member shadows only a path call of its name
+(`Probe::gate(..)`), because a bare-name call never resolves to one, and a
+method-call name (`$s1.shout()`) is not a call of a free `fn` at all
+(#18064).
+
 Each metavariable is replaced by its argument's source text and `$crate` by
 `crate`; an `expr` or `literal` argument of more than one element (`-1`) is
 wrapped in parentheses. Substitution is textual and ignores hygiene, so a
