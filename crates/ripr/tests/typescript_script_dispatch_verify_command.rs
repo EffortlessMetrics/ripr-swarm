@@ -180,6 +180,9 @@ fn quoted_runner_pattern_accepts_the_file_but_a_trailing_pipeline_does_not() -> 
     for (script, count) in [
         ("node scripts/runner.cjs -t 'a|b'", 1),
         ("node scripts/runner.cjs -t 'a|b'|cat", 0),
+        ("NODE_ENV=test sh -c 'node --test'", 0),
+        ("env NODE_ENV=test sh -c 'node --test'", 0),
+        ("env NODE_ENV=test node scripts/runner.cjs -t 'a|b'", 1),
     ] {
         let subject = Subject::create(script, UVU_TEST_JS)?;
         assert_eq!(

@@ -1278,6 +1278,10 @@ fn test_script_that_chains_or_dispatches_cannot_forward_a_file() {
         "uvu tests \"unfinished|pattern",
         "uvu -t 'a|b' # trailing file would be commented out",
         "sh -c 'uvu && report'",
+        "NODE_ENV=test sh -c 'node --test'",
+        "env NODE_ENV=test sh -c 'node --test'",
+        "/usr/bin/env -S 'sh -c uvu'",
+        "CI=1 cross-env NODE_ENV=test pnpm run test:unit",
         "/bin/bash -e -c 'uvu && report'",
     ] {
         assert!(test_script_cannot_forward_file(script), "{script}");
@@ -1289,6 +1293,8 @@ fn test_script_that_chains_or_dispatches_cannot_forward_a_file() {
         "c8 uvu tests",
         "",
         "jest -t 'a|b'",
+        "CI=1 NODE_ENV='test mode' node runner.cjs -t 'a|b'",
+        "env NODE_ENV=test node runner.cjs",
         r#"uvu -t "a;b&&c""#,
         r"uvu -t a\|b",
     ] {

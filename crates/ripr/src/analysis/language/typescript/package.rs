@@ -398,11 +398,35 @@ fn test_script_cannot_forward_file(script: &str) -> bool {
         return true;
     };
     let mut tokens = words.iter().map(|(word, _)| word.as_str());
-    let Some(first) = tokens.next() else {
-        return false;
+    // Shell assignments and env wrappers precede the executable. In
+    // particular, appending a file to VAR=x sh -c 'runner' sets $0.
+    let mut wrapped = false;
+    let first = loop {
+        let Some(word) = tokens.next() else {
+            return wrapped;
+        };
+        if word.split_once('=').is_some_and(|(name, _)| {
+            !name.is_empty()
+                && name.bytes().enumerate().all(|(i, b)| {
+                    b == b'_' || b.is_ascii_alphabetic() || i > 0 && b.is_ascii_digit()
+                })
+        }) {
+            wrapped = true;
+            continue;
+        }
+        let command = word.rsplit(['/', '\\']).next().unwrap_or(word);
+        if matches!(command, "env" | "cross-env") {
+            wrapped = true;
+            continue;
+        }
+        if wrapped && word.starts_with('-') {
+            // env options can consume or reinterpret subsequent arguments.
+            return true;
+        }
+        break command;
     };
     let second = tokens.next().unwrap_or("");
-    match first.rsplit(['/', '\\']).next().unwrap_or(first) {
+    match first {
         // A file appended after an inline shell program is its positional
         // parameter, not an argument to the last runner inside that program.
         "sh" | "bash" | "dash" | "zsh" | "ksh" => std::iter::once(second)
