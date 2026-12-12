@@ -44,8 +44,12 @@ attributions remain visible but non-blocking. Missing, ambiguous, or low
 coverage comparison evidence is disclosed and fails closed rather than being
 treated as a complete causal comparison.
 
-Only `--pr-guidance`, `--mode`, `--out`, and `--out-md` are required for the
-smallest local run. Other inputs refine the decision when available:
+The smallest local run needs only `--pr-guidance` (or `--gap-ledger`):
+`--mode` defaults to `visible-only`, `--out` to
+`target/ripr/reports/gate-decision.json` under `--root`, and `--out-md` to
+`--out` with a `.md` extension. Pass `--mode calibrated-gate` (with
+`--baseline`) to evaluate this policy. Other inputs refine the decision when
+available:
 
 | Input | Effect |
 | --- | --- |
