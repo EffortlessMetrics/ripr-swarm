@@ -6827,7 +6827,8 @@ fn ts_observed_local_owner_call_arguments(
     if ts_test_local_is_mutated(test, ident) {
         return None;
     }
-    let assertion_uses = assertion_observed_use_offsets(test, assertion, ident, &scan)?;
+    let assertion_uses =
+        assertion_observed_use_offsets(test, assertion, ident, &scan, init.observer)?;
     let declaration_scope = innermost_scope_containing(&scan.scopes, init.name_start);
     if !assertion_uses
         .iter()
@@ -6880,24 +6881,27 @@ fn is_ident_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_' || b == b'$'
 }
 
-/// The test-body byte offsets where the assertion's observed expression
-/// reads the bare identifier: the whole-word occurrences on the assertion's
-/// own line (`assertion.line` is the 1-based file line recorded at the
-/// assertion call site; `test.line` is the 1-based file line where
-/// `body_text` begins). Comment / string occurrences, member accesses
-/// (`result.value`), and the declarations' own name tokens never count as
-/// reads. `None` when the line cannot be placed in the body or the observed
-/// name does not occur on it (for example a matcher argument wrapped onto a
-/// following line) — the one-hop credit then stays unavailable, which is the
-/// fail-closed direction.
+/// A sole direct `expect` has a parsed read offset. Bind it to this
+/// assertion's line even if its argument wraps onto the next line.
+/// Other shapes keep the conservative same-line lexical check.
 fn assertion_observed_use_offsets(
     test: &TypeScriptTest,
     assertion: &TypeScriptAssertion,
     ident: &str,
     scan: &BodyLexicalScan,
+    observer: Option<(usize, usize)>,
 ) -> Option<Vec<usize>> {
     let line_index = assertion.line.checked_sub(test.line)?;
     let body = test.body_text.as_str();
+    if let Some((call, arg)) = observer
+        && test.assertions.len() == 1
+        && assertion.observed_start.is_some()
+        && body.get(call..arg)?.contains('\n')
+        && body.get(arg..arg.checked_add(ident.len())?) == Some(ident)
+        && body.get(..call)?.bytes().filter(|&b| b == b'\n').count() == line_index
+    {
+        return Some(vec![arg]);
+    }
     let mut line_start = 0usize;
     let mut line_text: Option<&str> = None;
     for (idx, line) in body.split('\n').enumerate() {
@@ -6938,6 +6942,7 @@ fn assertion_observed_use_offsets(
 /// when the name is not declared exactly once through a single `=`.
 struct SingleLocalInitializer {
     initializer: String,
+    observer: Option<(usize, usize)>,
     /// Byte offset of the declared name token — the position whose enclosing
     /// brace scope decides lexical visibility (#4213 thread
     /// PRRT_kwDOSiSx0c6mUkkO).
@@ -6991,10 +6996,11 @@ fn single_local_initializer(test: &TypeScriptTest, ident: &str) -> Option<Single
             continue;
         }
         let rhs_start = cursor + 1;
-        let rhs_end = super::local_initializer::initializer_end(test, abs)?;
-        let initializer = body.get(rhs_start..rhs_end)?.to_string();
+        let parsed = super::local_initializer::initializer(test, abs)?;
+        let initializer = body.get(rhs_start..parsed.end)?.to_string();
         declarations.push(SingleLocalInitializer {
             initializer,
+            observer: parsed.observer,
             name_start: abs,
         });
     }

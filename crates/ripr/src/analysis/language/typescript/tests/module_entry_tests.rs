@@ -864,6 +864,67 @@ fn initializer_continued_on_the_next_line_is_not_the_owner_call() -> Result<(), 
     Ok(())
 }
 
+/// The assertion starts on the line of `expect`, which can precede
+/// the identifier that actually reads the result.
+#[test]
+fn an_expect_argument_on_its_own_line_reads_the_same_local() -> Result<(), String> {
+    for (label, body) in [
+        ("plain", "const r = pick(2); expect(\n    r\n  ).toBe(0);"),
+        ("paren", "const r = pick((2)); expect(\n    r\n  ).toBe(0);"),
+        (
+            "split",
+            "const r = pick(\n  2,\n); expect(\n    r\n  ).toBe(0);",
+        ),
+        (
+            "comments",
+            "const r = pick(2); expect( /* ) */\n    r,\n  ).toBe(0);",
+        ),
+        (
+            "nested",
+            "{ const r = pick(2); expect(\n    r\n  ).toBe(0); }",
+        ),
+    ] {
+        let finding = pick_finding(label, body)?;
+        assert_eq!(finding.class, ExposureClass::Exposed, "{label}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_wrapped_observer_still_needs_the_same_live_result() -> Result<(), String> {
+    for (label, body) in [
+        (
+            "replacement",
+            "let r = pick(2); [r] = [0]; expect(\n    r\n  ).toBe(0);",
+        ),
+        (
+            "shadow",
+            "const r = pick(2); { const [r] = [0]; expect(\n    r\n  ).toBe(0); }",
+        ),
+        (
+            "other",
+            "const r = pick(2); const z = 0; expect(\n    z\n  ).toBe(0);",
+        ),
+        ("nearby", "const r = pick(1); expect(\n    r\n  ).toBe(0);"),
+        (
+            "weak",
+            "const r = pick(2); expect(\n    r\n  ).toBeDefined();",
+        ),
+        (
+            "product",
+            "const r = pick(2); expect(\n    r * 0\n  ).toBe(0);",
+        ),
+        (
+            "key",
+            "const r = pick(2); const o = {r: 0}; expect(\n    o.r\n  ).toBe(0);",
+        ),
+    ] {
+        let finding = pick_finding(label, body)?;
+        assert_ne!(finding.class, ExposureClass::Exposed, "{label}");
+    }
+    Ok(())
+}
+
 /// A matching call in the initializer cannot witness a boundary after
 /// the test has replaced the binding, even when the same value is asserted.
 #[test]
