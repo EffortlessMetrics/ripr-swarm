@@ -1104,6 +1104,42 @@ reason = "Untouched native Kani exports, exact source data and an authored porta
 covered_by = ["cargo test -p ripr --test kani_report_cli"]
 
 [[allow]]
+glob = "crates/ripr/tests/fixtures/vitest_for_boundary/package.json"
+kind = "fixture_input"
+owner = "analysis-fixtures"
+surface = "fixtures"
+classification = "fixture"
+reason = "Pins Vitest 4.1.11 and the module type for the inline table boundary fixture (#10760)."
+covered_by = ["cargo test -p ripr --test mcp_stdio vitest_for_projects_the_boundary_through_check_and_mcp", "cargo xtask check-file-policy"]
+
+[[allow]]
+glob = "crates/ripr/tests/fixtures/vitest_for_boundary/ripr.toml"
+kind = "fixture_input"
+owner = "analysis-fixtures"
+surface = "fixtures"
+classification = "fixture"
+reason = "Selects the TypeScript adapter when the boundary fixture runs in its isolated workspace (#10760)."
+covered_by = ["cargo test -p ripr --test mcp_stdio vitest_for_projects_the_boundary_through_check_and_mcp", "cargo xtask check-file-policy"]
+
+[[allow]]
+glob = "crates/ripr/tests/fixtures/vitest_for_boundary/src/tier.ts"
+kind = "fixture_input"
+owner = "analysis-fixtures"
+surface = "fixtures"
+classification = "fixture"
+reason = "The fixture changes the tier boundary so the analyzer can check which Vitest row distinguishes it (#10760)."
+covered_by = ["cargo test -p ripr --test mcp_stdio vitest_for_projects_the_boundary_through_check_and_mcp", "cargo xtask check-file-policy"]
+
+[[allow]]
+glob = "crates/ripr/tests/fixtures/vitest_for_boundary/tests/tier.test.ts"
+kind = "fixture_input"
+owner = "analysis-fixtures"
+surface = "fixtures"
+classification = "fixture"
+reason = "Provides the Vitest table rows whose input, expected value and source location are checked through the CLI and MCP (#10760)."
+covered_by = ["cargo test -p ripr --test mcp_stdio vitest_for_projects_the_boundary_through_check_and_mcp", "cargo xtask check-file-policy"]
+
+[[allow]]
 glob = "crates/ripr/tests/fixtures/dependent-test-host.check.json"
 kind = "json_fixture"
 owner = "analysis-fixtures"
