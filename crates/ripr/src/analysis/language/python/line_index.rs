@@ -5,7 +5,9 @@
 //! kept per analyzer thread and handed out behind an `Rc`, so a walk never
 //! holds the cache borrowed while it runs.
 
-use std::cell::RefCell;
+mod guards;
+
+use std::cell::{OnceCell, RefCell};
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -16,6 +18,7 @@ pub(super) struct LineIndex {
     ranges: Vec<Range<usize>>,
     indents: Vec<usize>,
     triple: Vec<(bool, bool)>,
+    guards: OnceCell<Vec<guards::Links>>,
 }
 
 thread_local! {
@@ -60,6 +63,7 @@ impl LineIndex {
             ranges,
             indents,
             triple,
+            guards: OnceCell::new(),
         }
     }
 

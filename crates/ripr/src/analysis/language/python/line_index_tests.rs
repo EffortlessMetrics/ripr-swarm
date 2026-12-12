@@ -38,3 +38,36 @@ fn line_index_is_built_once_per_source_text() {
     assert_eq!(line_index(first).line(1), Some("    return x"));
     assert_eq!(builds() - start, 3);
 }
+
+#[test]
+fn ancestor_links_skip_siblings_and_keep_unreadable_headers() {
+    let source = "def f(x):\n    if x:\n        return 1\n    # gap\n    elif y:\n        return 2\n    else:\n        if '''text\n    else:\n        ''':\n            return 3\n    return 4\n";
+    let lines = line_index(source);
+    assert_eq!(lines.enclosing_line(10), Some(7));
+    assert_eq!(lines.enclosing_line(7), Some(6));
+    assert_eq!(lines.previous_sibling(6), Some(4));
+    assert_eq!(lines.previous_sibling(4), Some(1));
+    assert_eq!(lines.preceding_exit(11), None);
+}
+
+#[test]
+fn exit_links_preserve_body_depth_and_stop_at_the_block_boundary() {
+    let source = "def f(x):\n    if x:\n        return 1\n    if y:\n        if z:\n            return 2\n    if w:\n        raise Error\n    pass\n    return 3\n";
+    let lines = line_index(source);
+    assert_eq!(lines.preceding_exit(9), Some(6));
+    assert_eq!(lines.preceding_exit(6), Some(1));
+    assert_eq!(lines.preceding_exit(7), None);
+    assert_eq!(lines.preceding_exit(1), None);
+}
+
+#[test]
+fn non_exiting_sibling_guards_need_only_one_parent_per_body() {
+    let source = format!("def f(x):\n{}", "    if x:\n        x += 1\n".repeat(600));
+    let lines = line_index(&source);
+    for i in (1..lines.len()).step_by(2) {
+        assert_eq!(lines.enclosing_line(i), Some(0));
+        assert_eq!(lines.enclosing_line(i + 1), Some(i));
+        assert_eq!(lines.preceding_exit(i), None);
+        assert_eq!(lines.preceding_exit(i + 1), None);
+    }
+}
