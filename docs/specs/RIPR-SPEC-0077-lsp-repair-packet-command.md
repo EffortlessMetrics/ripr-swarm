@@ -130,6 +130,24 @@ redirect still requires one final `shell_arg` token under the selected root's
 `target/ripr/`; active operators, append/stderr/joined/multiple redirects, extra
 tail arguments and escaping paths refuse.
 
+### Portable-root binding decision (#17999)
+
+The binder reads the same unquoted top-level tokens as the payload check and
+decides each `--root` spelling fail-closed:
+
+| Spelling | Decision |
+| --- | --- |
+| `--root .`, `--root ./` (also quoted) | bound to the selected workspace root |
+| the selected workspace root itself | kept as written (idempotent re-bind) |
+| `--root ./sub`, `--root sub`, another absolute root inside the workspace | withheld |
+| a root outside the workspace, `../x`, or `--root` with no value | not payload-safe: left unbound here and refused at gap-artifact ingestion |
+| `--root=<path>` (any path, including `.`) | withheld; never rewritten |
+| no `--root` | unchanged; producer commands without it (test runners, `ripr outcome`) are workspace-relative, so the binder does not insert one |
+
+A withheld route is not shown: a pasted command with another root would
+analyze a different directory than the one the editor display names. `--root`
+text inside a quoted argument is data and does not decide anything.
+
 Exactly the ledger producer's operational `python_preview` and
 `python_repair_card_unavailable` markers join the existing closed analyzer-kind
 set. Recognition preserves actionability gates: a genuine repair card can retain
