@@ -5138,9 +5138,29 @@ fn first_successful_pr_fixture_corpus_matches_expected_outputs() -> Result<(), S
         if cfg!(not(feature = "lang-typescript")) && case_id.starts_with("typescript-") {
             continue;
         }
+        let ledger = corpus
+            .join(&case_id)
+            .join("inputs/reports/gap-decision-ledger.json");
+        let before = checked_in_stamp(&ledger)?;
         assert_first_successful_pr_case(&corpus, &case_id)?;
+        // #19398: the gap ledger tests embed a corpus ledger, so a touched
+        // checkout makes the next library test build start over.
+        assert_eq!(
+            checked_in_stamp(&ledger)?,
+            before,
+            "{case_id}: the corpus run must leave the checked-in ledger untouched"
+        );
     }
     Ok(())
+}
+
+#[cfg(not(windows))]
+fn checked_in_stamp(path: &Path) -> Result<(SystemTime, Vec<u8>), String> {
+    let modified = fs::metadata(path)
+        .and_then(|metadata| metadata.modified())
+        .map_err(|err| format!("stat {}: {err}", path.display()))?;
+    let bytes = fs::read(path).map_err(|err| format!("read {}: {err}", path.display()))?;
+    Ok((modified, bytes))
 }
 
 fn ledger_with_repairable_gap() -> Value {
@@ -5728,22 +5748,38 @@ fn read_packet(path: &Path) -> Result<Value, String> {
 
 #[cfg(not(windows))]
 fn assert_first_successful_pr_case(corpus: &Path, case_id: &str) -> Result<(), String> {
-    let case = corpus.join(case_id);
+    let copy = write_temp_root(&env::temp_dir(), &format!("first-pr-corpus-{case_id}"))?;
+    let result = assert_first_successful_pr_case_copy(&corpus.join(case_id), &copy, case_id);
+    cleanup(&copy)?;
+    result
+}
+
+/// Renders one corpus case from a private copy (#19398). The checked-in
+/// ledger stands for evidence generated just now, but a checkout writes
+/// files in no fixed order, so a test file can look newer than the ledger
+/// and trip the stale-evidence guard. Refreshing the copy's ledger models
+/// fresh evidence without touching the checkout: the gap ledger tests embed
+/// one of these ledgers with `include_str!`, and a newer timestamp on it
+/// makes Cargo rebuild the whole library test executable.
+#[cfg(not(windows))]
+fn assert_first_successful_pr_case_copy(
+    fixture: &Path,
+    case: &Path,
+    case_id: &str,
+) -> Result<(), String> {
+    copy_fixture_tree(fixture, case)?;
     let options = FirstPrOptions {
         root: format!("fixtures/first_successful_pr/{case_id}"),
         gap_ledger: "inputs/reports/gap-decision-ledger.json".to_string(),
         ..FirstPrOptions::default()
     };
-    // The checked-in ledger stands for evidence generated just now. A
-    // checkout writes files in no fixed order, so without this a test file
-    // can look newer than the ledger and trip the stale-evidence guard.
     let ledger = case.join(&options.gap_ledger);
     fs::File::options()
         .write(true)
         .open(&ledger)
-        .and_then(|file| file.set_modified(std::time::SystemTime::now()))
+        .and_then(|file| file.set_modified(SystemTime::now()))
         .map_err(|err| format!("refresh ledger mtime {}: {err}", ledger.display()))?;
-    let mut actual_json = render_start_here_packet(&case, &options);
+    let mut actual_json = render_start_here_packet(case, &options);
     if case_id == "typescript-preview-gap" {
         // This historical, portable ledger does not record its producer
         // root. It must be limited as-is. Bind a separate in-memory test
@@ -5755,10 +5791,10 @@ fn assert_first_successful_pr_case(corpus: &Path, case_id: &str) -> Result<(), S
         );
         let mut bound_ledger = read_packet(&ledger)?;
         bound_ledger["input_root"] = json!(case.canonicalize().map_err(|e| e.to_string())?);
-        let selection = select_from_gap_ledger(&bound_ledger, &case, &options);
+        let selection = select_from_gap_ledger(&bound_ledger, case, &options);
         let warnings = selection.warning().into_iter().collect();
         actual_json =
-            render_start_here_packet_with_selection(&case, &options, selection, warnings, None);
+            render_start_here_packet_with_selection(case, &options, selection, warnings, None);
     }
     // The new context names the physical selected fixture root, which
     // can differ from the renderer CWD used by historical output paths.
@@ -5766,7 +5802,7 @@ fn assert_first_successful_pr_case(corpus: &Path, case_id: &str) -> Result<(), S
     // identity and the existing projection remain unchanged.
     if let Some(context) = actual_json.pointer_mut("/selected/command_context") {
         let text = serde_json::to_string(context).map_err(|error| error.to_string())?;
-        *context = serde_json::from_str(&project_root_text(&text, &case))
+        *context = serde_json::from_str(&project_root_text(&text, case))
             .map_err(|error| error.to_string())?;
     }
     let actual_md = render_start_here_markdown(&actual_json);
@@ -5799,6 +5835,24 @@ fn assert_first_successful_pr_case(corpus: &Path, case_id: &str) -> Result<(), S
         expected_md.replace("\r\n", "\n"),
         "start-here Markdown drift in {case_id}"
     );
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn copy_fixture_tree(from: &Path, to: &Path) -> Result<(), String> {
+    fs::create_dir_all(to).map_err(|err| format!("mkdir {}: {err}", to.display()))?;
+    let entries = fs::read_dir(from).map_err(|err| format!("read {}: {err}", from.display()))?;
+    for entry in entries {
+        let entry = entry.map_err(|err| format!("read {}: {err}", from.display()))?;
+        let source = entry.path();
+        let target = to.join(entry.file_name());
+        if source.is_dir() {
+            copy_fixture_tree(&source, &target)?;
+        } else {
+            fs::copy(&source, &target)
+                .map_err(|err| format!("copy {}: {err}", source.display()))?;
+        }
+    }
     Ok(())
 }
 
