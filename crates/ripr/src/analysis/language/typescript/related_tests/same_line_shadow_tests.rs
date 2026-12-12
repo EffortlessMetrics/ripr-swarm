@@ -39,3 +39,24 @@ fn same_line_declaration_in_another_block_or_name_does_not_shadow() -> Result<()
     }
     Ok(())
 }
+
+#[test]
+fn generic_function_declaration_shadows_its_name() -> Result<(), String> {
+    // #18870: a type-parameter list right after the name still declares it.
+    let shadows = [
+        "() => {\n  function clamp<T extends number>(value: T, max: T): number {\n    return value;\n  }\n  assert.strictEqual(clamp(5, 3), 3);\n}",
+        "() => { function clamp<T>(v: T): T { return v; } expect(clamp(5)).toBe(5); }",
+        "() => {\n  function clamp<T, U>(v: T, u: U): T {\n    return v;\n  }\n  expect(clamp(5, 1)).toBe(5);\n}",
+    ];
+    for body in shadows {
+        if !local_identifier_declared_in_test_body(body, "clamp") {
+            return Err(format!("expected a shadow of clamp in: {body}"));
+        }
+    }
+    // A generic declaration of another name sharing the prefix does not.
+    let clear = "() => {\n  function clampAll<T>(v: T): T {\n    return v;\n  }\n  expect(clamp(5, 3)).toBe(3);\n}";
+    if local_identifier_declared_in_test_body(clear, "clamp") {
+        return Err(format!("unexpected shadow of clamp in: {clear}"));
+    }
+    Ok(())
+}

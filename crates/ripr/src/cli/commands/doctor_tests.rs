@@ -933,9 +933,17 @@ fn compact_discloses_ignored_perl_executable() {
     let compact = render_screen(&report, &environment, false, true);
     assert_fits_one_screen(&compact);
     let text = compact.join("\n");
+    let disclosure = "- ignoring [perl].executable `sh` from ripr.toml (not run)";
+    let recovery = "  set RIPR_ALLOW_REPO_PERL_EXECUTABLE=1 to trust it";
     assert!(
-        text.contains("ignoring [perl].executable `sh` from ripr.toml (not run)"),
-        "compact doctor must keep the opt-in refusal visible:\n{text}"
+        compact
+            .windows(2)
+            .any(|window| window[0] == disclosure && window[1] == recovery),
+        "the recovery route must belong to the configured-executable refusal:\n{text}"
+    );
+    assert!(
+        disclosure.len() <= 80 && recovery.len() <= 80,
+        "the shortest configured-executable refusal must not wrap on an 80-column terminal:\n{disclosure}\n{recovery}"
     );
     assert!(
         !text.contains("- Perl preview:"),

@@ -95,7 +95,8 @@ Options:
                     30000; when the default passes, the same run continues for up to
                     240000 more (270000 ms total from start, plus up to about 5 s of
                     cancel grace before the partial summary is written). An explicit value
-                    is a hard limit with no extension.
+                    is a hard limit with no extension. Milliseconds, unlike
+                    `ripr check --timeout SECS`; 0 is refused.
   --format FORMAT   human (default) or json. `--format json` writes the same
                     pilot-summary.json document to stdout and suppresses the
                     human terminal; packet files are still written.
@@ -605,9 +606,14 @@ Options:
                            origin/main, origin/master, main, and master.
   --head REV               Head revision for git diff. Defaults to HEAD.
   --mode MODE              instant, draft, fast, deep, or ready. Defaults to draft.
-  --format FORMAT          human, text, md, markdown, or json. Defaults to human.
+  --format FORMAT          human or json. Defaults to human. text, md and
+                           markdown are accepted aliases for the same plain-text
+                           human report; none of them renders Markdown.
   --json                   Shortcut for --format json.
   --no-unchanged-tests     Limit the index to changed Rust files.
+
+ripr diff reads committed history only (the base...head range); uncommitted
+edits are not analyzed. For a working tree with edits, use `ripr check`.
 
 The diff report emits changed files, changed seams, static evidence for those
 seams, the diff runtime status, an explicit full-repo-limited context
