@@ -21,6 +21,7 @@ use super::discriminators::{
 use super::dunder_truthiness;
 use super::exception_variant::exception_variant_credits;
 use super::guard_activation;
+use super::handler_entry;
 use super::imported_call_operator::imported_call_credits;
 use super::message_pin;
 use super::module_value::{ModuleConstantEvidence, ModuleEdit, module_constant_evidence};
@@ -1651,6 +1652,17 @@ fn classify_change_for_owner_inner<'a>(
                         line,
                         line_text,
                         old_line_text,
+                        &related_candidates,
+                        &focus,
+                    )
+                })
+                .or_else(|| {
+                    // #17965: an `except` handler or `try ... else` clause
+                    // that provably no observed input enters.
+                    handler_entry::python_unentered_try_clause_gap(
+                        owner,
+                        source,
+                        statement_line,
                         &related_candidates,
                         &focus,
                     )

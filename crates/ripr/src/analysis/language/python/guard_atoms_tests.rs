@@ -560,8 +560,9 @@ fn unreadable_guard_shapes_keep_the_credit() -> Result<(), String> {
         classify(call, OLD_NIL, &test_of("label(3)", "None"))?,
         ExposureClass::Exposed
     );
-    // An `except` arm cannot be evaluated against literal inputs (known limit).
-    let handler = "def label(x):\n    try:\n        return int(x)\n    except ValueError:\n        return -1\n";
+    // An `except` arm whose `try` body the entry reader cannot evaluate
+    // against literal inputs (known limit; a bare `int(x)` is read, #17965).
+    let handler = "def label(x):\n    try:\n        return int(x.strip())\n    except ValueError:\n        return -1\n";
     assert_eq!(
         classify(handler, "        return 0", &test_of("label('7')", "7"))?,
         ExposureClass::Exposed

@@ -65,6 +65,14 @@ bind:
   call that misses every exit, a non-terminating or nested-only `return`
   body, a chained `elif`/`else`, and unreadable guards keep the existing
   verdict.
+- Enclosing exits (#17965): the same early-exit reading applies one level
+  out at a time. An `if X:` exit that precedes the header of a block holding
+  the changed line (an `if`, a loop, a `try` clause, a nested `def`) leaves
+  the owner before that header runs, so a call that satisfies `X` never
+  reaches the line (`if n >= 90: return "A"` above `if n >= 50: return "C"`
+  under `grade(95)`). The walk stops at a less-indented line that is not a
+  block header, and it never reads an exit nested in another block, so a
+  `raise` inside a `try` body is not an exit for the code after that `try`.
 - Else arm (#9184): a changed line inside the `else:` of an `if`/`elif`
   chain runs only for inputs that fail every chain condition. When every
   strong related call provably satisfies at least one condition of that chain
@@ -172,6 +180,36 @@ unpack, a non-literal input or any unreadable structure keeps the existing
 verdict. A derived observation (`Owner.make().method()` where the edited
 constructor argument only reaches the assertion through `method`) is not
 covered and still reads `exposed` (#9429, third shape).
+
+## Unentered `except` handlers and `try ... else` clauses (#17965)
+
+The same all-rows-excluded rule covers a changed line inside an `except`
+handler or the `else` clause of a `try` statement, in `handler_entry.rs`. A
+handler runs only when the `try` body raises and the `else` clause only when
+it runs to its end, so a row is excluded from a handler when the body
+provably completes or returns, and from the `else` clause when the body
+provably raises or returns.
+
+The body is read only when every statement is a one-line `return`, a
+single-name assignment, a bare expression or `pass`, and the only expressions
+that can raise are, on an owner parameter the owner has not rebound:
+
+- `int(p)` and `float(p)` with the builtin intact. A short unsigned digit run
+  (number, string or `True`/`False`) completes; `None` raises; for `int` a
+  string of ASCII letters and digits holding a letter raises. Signs,
+  whitespace, exponents, prefixes, escapes and long inputs are not decided.
+- `TABLE[p]` on one module-level dict literal of scalar keys that nothing in
+  the file stores to or passes on and no related test mentions or rebinds. A
+  held key completes and a key equal to none raises.
+
+Everything else fails open and keeps the existing verdict: any other call,
+attribute or operator in the body, a nested block, a `try` under a loop,
+`with`, `match` or nested `def`, a row without a literal binding, or an
+outcome the list above does not decide. "Entry not shown" is not a gap: on
+the schema package all 123 `exposed` real mutants inside a handler or
+`try ... else` were caught by the suite, so only a proof that no observed
+input enters withholds credit. `for ... else`, a `return` after a loop and
+unreadable `if` guards are not covered and still read `exposed`.
 
 ## Literal match alternative edits (#15691)
 
@@ -361,6 +399,20 @@ text is display only and never feeds a decision:
   wildcard and literal arms, the controls that reach them, the fail-open
   patterns, and the `.get` default with its table-mutation fail-opens.
 
+- `analysis::language::python::enclosing_exit_tests` (#17965) covers an arm
+  behind an exit every input takes, the entering-input controls, an exit two
+  levels out, an exit before a loop or `try`, and the exits that do not
+  always leave. Fixtures `python_exit_above_guard_weakly_exposed` and
+  `python_exit_above_guard_entered_control` pin the pair end to end.
+
+- `analysis::language::python::handler_entry_tests` (#17965) covers the
+  unentered handler and `else` clause, the entering-input controls, the
+  conversion spellings that stay undecided, the table-mutation and rebinding
+  fail-opens, and every `try` body outside the closed vocabulary. Fixtures
+  `python_try_handler_unentered_weakly_exposed` and
+  `python_try_handler_entered_control` and their honesty corpus rows pin the
+  pair end to end.
+
 - `analysis::language::python::guard_atoms_tests` covers each understood guard
   form, its positive control, and the fail-open shapes.
 
@@ -372,6 +424,8 @@ text is display only and never feeds a decision:
 - `crates/ripr/src/analysis/language/python/arm_activation.rs` owns the
   `match` arm and `.get` default exclusion, chained after the guard rule in
   `classify.rs`.
+- `crates/ripr/src/analysis/language/python/handler_entry.rs` owns the
+  `except` handler and `try ... else` entry reading, chained last.
 - `crates/ripr/src/analysis/language/python/guard_activation.rs` owns the
   guard reading, row exclusion, and fail-open shapes.
 - `crates/ripr/src/analysis/language/python/boundary.rs::strong_owner_call_rows_with_gaps`
