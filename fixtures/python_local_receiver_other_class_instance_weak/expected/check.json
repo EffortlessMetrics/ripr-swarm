@@ -60,7 +60,7 @@
       "flow_sinks": [
         {"kind":"unknown","text":"pre = \"0\"","line":11}
       ],
-      "evidence": ["owner: Version.bump_pre", "owner_kind: method", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_ver.py", "suggested_test_name: test_bump_pre_empty_token", "suggested_test_node_id: tests/test_ver.py::test_bump_pre_empty_token", "suggested_verify_command: python -m pytest tests/test_ver.py::test_bump_pre_empty_token", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak pytest relation", "test_framework: pytest (test_bump_pre_empty_token)", "test_verify_command: python -m pytest tests/test_ver.py::test_bump_pre_empty_token (test_bump_pre_empty_token)", "related_test_relation: syntactic_call (test_bump_pre_empty_token)", "test_oracle: exact_value strong (test_bump_pre_empty_token)"],
+      "evidence": ["owner: Version.bump_pre", "owner_kind: method", "test_framework: pytest (test_bump_pre_empty_token)", "test_verify_command: python -m pytest tests/test_ver.py::test_bump_pre_empty_token (test_bump_pre_empty_token)", "related_test_relation: syntactic_call (test_bump_pre_empty_token)", "test_oracle: exact_value strong (test_bump_pre_empty_token)"],
       "missing": ["A strong Python oracle reaches `bump_pre`, but its assertion does not observe the changed owner's output; static evidence cannot confirm the changed behavior is discriminated. Add an assertion on the changed owner's output."],
       "assertion_texts": {
       },
@@ -87,13 +87,6 @@
           "why": "ripr could not confirm that this assertion observes the changed behavior"
         }
       ],
-      "repair_placement": {
-        "suggested_test_file": "tests/test_ver.py",
-        "suggested_test_name": "test_bump_pre_empty_token",
-        "suggested_test_node_id": "tests/test_ver.py::test_bump_pre_empty_token",
-        "verify_command": "python -m pytest tests/test_ver.py::test_bump_pre_empty_token",
-        "verify_command_confidence": "high"
-       },
       "stop_reasons": [],
       "oracle_kind": "exact_value",
       "oracle_strength": "strong",

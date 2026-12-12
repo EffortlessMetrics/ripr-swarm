@@ -49,12 +49,6 @@ Evidence
 
 Weakness
   - A strong Python oracle reaches `bump_pre`, but its assertion does not observe the changed owner's output; static evidence cannot confirm the changed behavior is discriminated. Add an assertion on the changed owner's output
-
-Repair placement
-  suggested file: tests/test_ver.py
-  suggested test: test_bump_pre_empty_token
-  pytest node: tests/test_ver.py::test_bump_pre_empty_token
-  verify (Bash): (cd -P -- <cwd>/fixtures/python_local_receiver_other_class_instance_weak/input && python -m pytest tests/test_ver.py::test_bump_pre_empty_token) (high)
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/python_local_receiver_other_class_instance_weak/input --diff <cwd>/fixtures/python_local_receiver_other_class_instance_weak/diff.patch --mode fast probe:src_ver.py:python_preview:29cea518

@@ -25,10 +25,6 @@ Start here:
     changed owner's output; static evidence cannot confirm the changed behavior is discriminated.
     Add an assertion on the changed owner's output
   Related test: tests/test_ver.py:9 test_bump_pre_empty_token (ripr could not confirm that this assertion observes the changed behavior)
-  Suggested test file: tests/test_ver.py
-  Suggested test: test_bump_pre_empty_token
-  Test node: tests/test_ver.py::test_bump_pre_empty_token
-  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_local_receiver_other_class_instance_weak/input && python -m pytest tests/test_ver.py::test_bump_pre_empty_token) (high)
   Evidence: reach yes · infection yes · propagation weak · observation weak · assertion weak
     Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 1 related Python test(s) found for owner `bump_pre`
