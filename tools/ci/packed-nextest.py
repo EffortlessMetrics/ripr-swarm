@@ -1,0 +1,232 @@
+"""Produce and consume a same-checkout, same-attempt Nextest build."""
+import argparse
+import hashlib
+import json
+import os
+import re
+from pathlib import Path
+import sys
+import shutil
+import stat
+import subprocess
+import tempfile
+
+ROOT = Path("target/nextest/ci/prepared")
+GRAPH = ROOT / "cargo.json"
+BINS = ROOT / "binaries.json"
+MANIFEST = ROOT / "producer.json"
+CONTEXT = Path("target/nextest/ci/run-context.txt")
+
+
+def require(value, message):
+    if not value:
+        raise ValueError(message)
+
+
+def digest(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def output(*args):
+    return subprocess.check_output(args, text=True).strip()
+
+
+def checkout_id():
+    checkout = output("git", "rev-parse", "--verify", "HEAD")
+    if os.environ.get("GITHUB_EVENT_NAME") == "merge_group":
+        event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())
+        expected = event["merge_group"]["head_sha"]
+        require(checkout == expected == os.environ["GITHUB_SHA"], "checkout differs from the merge group")
+    return checkout
+
+
+def subject():
+    keys = {"CARGO_HOME", "CARGO_ENCODED_RUSTFLAGS", "CARGO_BUILD_TARGET", "CARGO_BUILD_RUSTFLAGS",
+            "RUSTFLAGS", "RUSTUP_TOOLCHAIN", "RUSTC", "RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER"}
+    settings = {k: v for k, v in os.environ.items()
+                if k in keys or k.startswith(("CARGO_PROFILE_", "CARGO_TARGET_"))}
+    cargo_home = Path(os.environ.get("CARGO_HOME", Path.home() / ".cargo"))
+    search = [cargo_home, *(p / ".cargo" for p in (Path.cwd(), *Path.cwd().parents))]
+    configs = {str(f): digest(f) for directory in search for f in
+               (directory / "config", directory / "config.toml") if f.exists()}
+    return dict(build_settings=settings, cargo_configs=configs, event=os.environ.get("GITHUB_EVENT_NAME", ""),
+                repository=os.environ["GITHUB_REPOSITORY"], run=os.environ["GITHUB_RUN_ID"],
+                attempt=os.environ["GITHUB_RUN_ATTEMPT"], checkout=checkout_id(),
+                workspace=str(Path.cwd()), library_path=os.environ.get("LD_LIBRARY_PATH", ""), rustc=output("rustc", "-vV"))
+
+
+def products(bins):
+    build = bins["rust-build-meta"]
+    target = Path(build["target-directory"]).resolve(strict=True)
+
+    def inside(path):
+        resolved = path.resolve(strict=True)
+        require(resolved.is_relative_to(target), f"product outside target: {path}")
+        return path
+
+    tests = bins["rust-binaries"]
+    require(tests, "empty native test inventory")
+    paths = {inside(Path(row["binary-path"])) for row in tests.values()}
+    for group in build["non-test-binaries"].values():
+        for row in group:
+            paths.add(inside(target / row["path"]))
+    # Bind directory membership as well as contents; changed/new native
+    # dependencies in declared search paths invalidate the prepared product.
+    for subdir in [*build["build-script-out-dirs"].values(), *build["linked-paths"]]:
+        directory = inside(target / subdir)
+        require(directory.is_dir() and not directory.is_symlink(), f"unsupported product directory: {directory}")
+        for current, dirs, files in os.walk(directory, onerror=fail):
+            for name in dirs:
+                require(not (Path(current) / name).is_symlink(), "unsupported linked product directory")
+            for name in files:
+                paths.add(inside(Path(current) / name))
+    return paths
+
+
+def dynamic_libraries(bins):
+    build = bins["rust-build-meta"]
+    executables = {Path(row["binary-path"]) for row in bins["rust-binaries"].values()}
+    for group in build["non-test-binaries"].values():
+        executables.update(Path(build["target-directory"]) / row["path"] for row in group if row["kind"] == "bin-exe")
+    paths = set()
+    for executable in sorted(executables):
+        libs = subprocess.run(["ldd", str(executable)], text=True, capture_output=True)
+        require(libs.returncode == 0, f"unresolved native linkage for {executable}")
+        for line in libs.stdout.splitlines():
+            line = line.strip()
+            if line.startswith("linux-vdso."):
+                continue
+            match = re.fullmatch(r"(?:.+ => )?(/.+) \(0x[0-9a-fA-F]+\)", line)
+            require(match, f"unsupported native dependency of {executable}: {line}")
+            paths.add(Path(match.group(1)))
+    return sorted(str(p) for p in paths)
+
+
+def fail(error):
+    raise error
+
+
+def snapshot(libraries):
+    # The graph and executable inventory belong to this exact Nextest build.
+    # Source fixtures remain in the clean checkout. All tests execute again.
+    subprocess.run(["git", "diff", "--quiet", "HEAD", "--"], check=True)
+    require(not output("git", "ls-files", "--others", "--exclude-standard"), "untracked workspace inputs")
+    nx = shutil.which("cargo-nextest")
+    require(nx, "missing Nextest")
+    graph = json.loads(GRAPH.read_bytes())
+    bins = json.loads(BINS.read_bytes())
+    require(graph["workspace_root"] == str(Path.cwd()), "foreign Cargo workspace")
+    require(graph["target_directory"] == bins["rust-build-meta"]["target-directory"], "foreign target directory")
+    product_paths = products(bins)
+    supervisor = Path("target/debug/xtask").resolve(strict=True)
+    require(supervisor in {p.resolve(strict=True) for p in product_paths},
+            "native listing supervisor is outside the prepared product inventory")
+    files = product_paths | set(map(Path, libraries)) | {
+        GRAPH, BINS, Path(nx), Path("Cargo.lock"), Path(".config/nextest.toml")
+    }
+    identities = {}
+    for path in sorted(files):
+        metadata = path.stat()
+        require(stat.S_ISREG(metadata.st_mode), f"unsupported product file: {path}")
+        identities[str(path)] = {"sha256": digest(path), "mode": stat.S_IMODE(metadata.st_mode),
+                                 "resolved": str(path.resolve(strict=True))}
+    return {"subject": subject(), "files": identities}
+
+
+def produce():
+    checkout_id()
+    require(output("cargo-nextest", "nextest", "--version").split()[:2] == ["cargo-nextest", "0.9.149"],
+            "unexpected Nextest producer version")
+    ROOT.mkdir(parents=True, exist_ok=False)
+    cargo = shutil.which("cargo")
+    require(cargo, "missing Cargo")
+    # Capture exactly the graph Nextest received, including its feature and
+    # platform choices. Preserve Cargo's exit status and native JSON stream.
+    with tempfile.TemporaryDirectory() as directory:
+        shim = Path(directory) / "cargo"
+        shim.write_text("""#!/usr/bin/env bash
+set -euo pipefail
+case " $* " in
+  *' metadata '*) (set -o noclobber; "$RIPR_REAL_CARGO" "$@" > "$RIPR_CAPTURE/metadata"); cat "$RIPR_CAPTURE/metadata" ;;
+  *' test '*) (set -o noclobber; "$RIPR_REAL_CARGO" "$@" > "$RIPR_CAPTURE/artifacts"); cat "$RIPR_CAPTURE/artifacts" ;;
+  *) exec "$RIPR_REAL_CARGO" "$@" ;;
+esac
+""")
+        shim.chmod(0o755)
+        env = dict(os.environ, CARGO=str(shim), PATH=directory+os.pathsep+os.environ["PATH"],
+                   RIPR_REAL_CARGO=cargo, RIPR_CAPTURE=directory)
+        with BINS.open("x") as stream:
+            subprocess.run(["cargo-nextest", "nextest", "list", "--workspace", "--locked", "--profile", "ci",
+                            "--list-type", "binaries-only", "--message-format", "json"], env=env, stdout=stream, check=True)
+        shutil.copyfile(Path(directory)/"metadata", GRAPH)
+        units = []
+        with (Path(directory)/"artifacts").open() as messages:
+            for line in messages:
+                msg = json.loads(line)
+                if msg["reason"] == "compiler-artifact":
+                    units.append({k:msg[k] for k in ("package_id", "target", "features", "profile", "fresh")})
+        # Feed the original compiler messages to main's dependency-seed and
+        # guide-help capture; preserving only target names would lose filenames.
+        with (Path(directory) / "artifacts").open("rb") as captured:
+            shutil.copyfileobj(captured, sys.stdout.buffer)
+        require(units and all(type(row["fresh"]) is bool for row in units), "missing Cargo compiler artifact evidence")
+        (ROOT/"compiler-artifacts.json").write_text(json.dumps(units, separators=(",", ":")))
+    libraries = dynamic_libraries(json.loads(BINS.read_bytes()))
+    manifest = snapshot(libraries)
+    manifest["native_libraries"] = libraries
+    manifest["compiler_artifacts_sha256"] = digest(ROOT/"compiler-artifacts.json")
+    MANIFEST.write_text(json.dumps(manifest, sort_keys=True, separators=(",", ":")))
+    with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+        print(f"producer={digest(MANIFEST)}", file=out)
+
+
+def read(partition, operation):
+    require(digest(MANIFEST) == os.environ["PACKED_PRODUCER"], "unexpected packed producer")
+    original = json.loads(MANIFEST.read_bytes())
+    require(original.pop("compiler_artifacts_sha256") == digest(ROOT/"compiler-artifacts.json"), "compiler evidence changed")
+    libraries = original.pop("native_libraries")
+    require(snapshot(libraries) == original, "prepared product, metadata, tool or source changed")
+    config = Path(f"target/nextest/ci/packed-partition-{partition}.toml")
+    tmp = Path(os.environ["RIPR_PACKED_PARTITION_TMP"])
+    require(tmp.is_dir() and tmp.parent == Path(os.environ["RUNNER_TEMP"])
+            and tmp.name.startswith(f"ripr-partition-{partition}."), "foreign partition temporary directory")
+    expected = "[env]\n" + "".join(
+        f"{key} = {{value = {json.dumps(str(tmp))}, relative = false, force = true}}\n"
+        for key in ("TMPDIR", "TMP", "TEMP"))
+    require(config.read_bytes() == expected.encode(), "changed partition configuration")
+    # Match the required native verifier's canonical, list-only supervisor configuration.
+    tool_config = Path(os.environ["RIPR_PACKED_LIST_CONFIG"])
+    require(digest(tool_config) == "7c3b5a93a9e8fc9b830282bf7c6458f4bd443aa8a6a4d56a4023c2daa1b4fabe",
+            "changed Nextest listing supervisor configuration")
+    verb = "run" if operation == "run" else "list"
+    args = ["cargo-nextest", "nextest", "--tool-config-file", "ripr-ci:" + os.environ["RIPR_PACKED_LIST_CONFIG"], verb, "--cargo-metadata", str(GRAPH),
+            "--binaries-metadata", str(BINS), "--profile", "ci"]
+    if operation != "all":
+        args += ["--partition", f"hash:{partition}/2"]
+    else:
+        require(partition == "1", "whole inventory belongs to partition one")
+    args += ["--config", str(config)]
+    if verb == "list":
+        args += ["--color", "never", "--message-format", "oneline"]
+    phase = {"run": "run", "list": "partition", "all": "full"}[operation]
+    receipt = CONTEXT.parent / f"native-argv-{phase}.bin"
+    receipt.write_bytes(b"".join(os.fsencode(a) + b"\0" for a in args))
+    os.execvp(args[0], args)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    modes = parser.add_subparsers(dest="mode", required=True)
+    modes.add_parser("check-source")
+    modes.add_parser("produce")
+    reader = modes.add_parser("read")
+    reader.add_argument("partition", choices=["1", "2"])
+    reader.add_argument("operation", choices=["list", "all", "run"])
+    args = parser.parse_args()
+    if args.mode == "check-source":
+        print(checkout_id())
+    elif args.mode == "produce":
+        produce()
+    else:
+        read(args.partition, args.operation)

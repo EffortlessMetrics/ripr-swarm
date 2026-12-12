@@ -6704,6 +6704,8 @@ fn non_rust_programming_policy_requires_retention_rule() {
     assert!(non_rust_programming_retention_reason(".ci/contabo-product.sh").is_some());
     assert!(non_rust_programming_retention_reason(".ci/contabo-result.sh").is_some());
     assert!(non_rust_programming_retention_reason(".ci/arbitrary.sh").is_none());
+    assert!(non_rust_programming_retention_reason("tools/ci/run-packed-partitions.sh").is_some());
+    assert!(non_rust_programming_retention_reason("tools/ci/other-partitions.sh").is_none());
     assert!(non_rust_programming_retention_reason("tools/activate-rust.sh").is_some());
     assert!(non_rust_programming_retention_reason("tools/test-activate-rust.sh").is_some());
     assert!(non_rust_programming_retention_reason("tools/arbitrary.sh").is_none());
@@ -54532,16 +54534,15 @@ fn nextest_ci_hang_windows(config: &str) -> Result<(u64, Vec<(String, u64)>), St
     Ok((profile_window, overrides))
 }
 
-/// The `timeout-minutes` of the first step whose `- name:` contains
-/// `name_fragment` in a workflow, in seconds.
-fn workflow_step_timeout_seconds(workflow: &str, name_fragment: &str) -> Result<u64, String> {
+/// Read the timeout in seconds from the named workflow step.
+fn workflow_step_timeout_seconds(workflow: &str, name: &str) -> Result<u64, String> {
     let mut in_step = false;
     for line in workflow.lines() {
         if line.starts_with("      - ") {
             if in_step {
                 break;
             }
-            in_step = line.contains(name_fragment);
+            in_step = line.strip_prefix("      - name: ") == Some(name);
             continue;
         }
         if in_step && let Some(value) = line.trim().strip_prefix("timeout-minutes: ") {
@@ -54553,13 +54554,15 @@ fn workflow_step_timeout_seconds(workflow: &str, name_fragment: &str) -> Result<
         }
     }
     Err(format!(
-        "rust-test-shards.yml has no step named like {name_fragment:?} with a timeout-minutes"
+        "rust-test-shards.yml has no step named {name:?} with a timeout-minutes"
     ))
 }
 
 fn check_nextest_hang_window_budget(config: &str, shard_workflow: &str) -> Result<(), String> {
     let (window, overrides) = nextest_ci_hang_windows(config)?;
-    let cap = workflow_step_timeout_seconds(shard_workflow, "Required Rust tests")?;
+    let first = workflow_step_timeout_seconds(shard_workflow, "Execute first native partition")?;
+    let second = workflow_step_timeout_seconds(shard_workflow, "Execute second native partition")?;
+    let cap = first.min(second);
 
     if window <= NEXTEST_CI_SLOWEST_LEGITIMATE_TEST_SECONDS {
         return Err(format!(
@@ -54629,8 +54632,35 @@ fn nextest_hang_window_fits_the_shard_step_budget() -> Result<(), String> {
     check_nextest_hang_window_budget(&config, &shard_workflow)
 }
 
-const SAMPLE_SHARD_WORKFLOW_40M: &str =
-    "      - name: Required Rust tests\n        timeout-minutes: 40\n";
+const SAMPLE_SHARD_WORKFLOW_40M: &str = concat!(
+    "      - name: Execute first native partition\n        timeout-minutes: 40\n",
+    "      - name: Execute second native partition\n        timeout-minutes: 40\n",
+);
+
+#[test]
+fn nextest_hang_window_requires_a_sufficient_timeout_for_each_partition() -> Result<(), String> {
+    let config = include_str!("../../.config/nextest.toml");
+    check_nextest_hang_window_budget(config, SAMPLE_SHARD_WORKFLOW_40M)?;
+    for step in [
+        "Execute first native partition",
+        "Execute second native partition",
+    ] {
+        let header = format!("      - name: {step}\n");
+        let bounded = format!("{header}        timeout-minutes: 40\n");
+        for replacement in [
+            header.clone(),
+            format!("{header}        timeout-minutes: 1\n"),
+        ] {
+            let changed = SAMPLE_SHARD_WORKFLOW_40M.replace(&bounded, &replacement);
+            assert_ne!(changed, SAMPLE_SHARD_WORKFLOW_40M);
+            assert!(
+                check_nextest_hang_window_budget(config, &changed).is_err(),
+                "{step}: {changed}"
+            );
+        }
+    }
+    Ok(())
+}
 
 #[test]
 fn nextest_ci_hang_windows_reads_dotted_key_override() -> Result<(), String> {

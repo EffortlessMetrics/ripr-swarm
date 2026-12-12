@@ -14,9 +14,9 @@ name: Rust Test Shards
 # than assumed: every shard must have exited zero with a fresh JUnit report naming
 # a test, and the two partition lists must be pairwise disjoint and equal the
 # full workspace list. A missing or cancelled shard is a failure, never a pass.
-# Two workers each retain a private build and source tree. This removes two
-# complete workspace builds without introducing an archive producer dependency;
-# whole-route elapsed time and runner occupancy remain separately measured (#8194).
+# A single worker prepares native products once and executes the two hash partitions
+# in sequence. Each partition retains its own actual commands, inventory and JUnit.
+
 on:
   workflow_call:
     inputs:
@@ -30,7 +30,9 @@ permissions:
 
 jobs:
   rust-test-shard:
-    name: Rust tests shard ${{ matrix.shard }} of 2
+    outputs:
+      producer: ${{ steps.dependency-build.outputs.producer }}
+    name: Rust tests packed workspace
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -45,17 +47,6 @@ jobs:
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
       RIPR_GUIDE_PREPARED_HELP: "1"
-    strategy:
-      # Queue runs stop the sibling shard as soon as one shard fails. A failed
-      # shard already makes the group's Result red, and the hosted stop job in
-      # routed-rust.yml can cancel the gates only once this whole workflow has
-      # failed. Without fail-fast that waited a median 8.3 and up to 24.6
-      # minutes after the first failed test step (33 merge-group runs on
-      # 2026-12-07/08), holding every queue entry behind the doomed one.
-      # PR and manual runs keep both shards for complete diagnostics.
-      fail-fast: ${{ github.event_name == 'merge_group' }}
-      matrix:
-        shard: [1, 2]
     steps:
       - name: Isolate hosted Rust toolchain
         # The cache action hashes the home path. Keep it stable across images.
@@ -71,10 +62,13 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Bind the test build to the checked-out group
+        run: python3 -I tools/ci/packed-nextest.py check-source
+
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
           toolchain: 1.100.0
-          components: llvm-tools-preview
+          components: llvm-tools-preview, clippy
         id: rust_toolchain
 
       - name: Verify hosted Rust toolchain
@@ -89,12 +83,12 @@ jobs:
 
       # Separate dependency cache from the gates job; the action defaults exclude
       # workspace test binaries. Existing default-branch entries are best-effort
-      # reads; a miss still builds all tests. Only shard 1 of an already-selected
+      # reads; a miss still builds all tests. Only the single producer of an already-selected
       # manual main qualification may save; no ordinary push or extra warmer.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: ripr-swarm-rust-shards-${{ runner.os }}
-          save-if: ${{ github.ref == 'refs/heads/main' && matrix.shard == 1 }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       # A landed, qualified predecessor may supply registry dependency units.
       # The helper preserves any target populated by the ordinary cache and
@@ -164,7 +158,7 @@ jobs:
           time_tool=/usr/bin/time
           mkdir -p "$metrics" || echo "::warning::build metrics directory unavailable"
           checkout_sha="$(git rev-parse HEAD)" || checkout_sha=unavailable
-          printf 'repository=%s\ncheckout_sha=%s\nrun_id=%s\nrun_attempt=%s\nshard=%s/2\nsample_period_seconds=5\nsample_units=MiB\nsample_columns=utc used_mb available_mb swap_used_mb\nrss_scope=largest_command_or_waited_descendant_process_not_aggregate\n' "$GITHUB_REPOSITORY" "$checkout_sha" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "${{ matrix.shard }}" > "$metrics/context.txt" || echo "::warning::build metrics identity unavailable"
+          printf 'repository=%s\ncheckout_sha=%s\nrun_id=%s\nrun_attempt=%s\npacking=same-runner-v1\nsample_period_seconds=5\nsample_units=MiB\nsample_columns=utc used_mb available_mb swap_used_mb\nrss_scope=largest_command_or_waited_descendant_process_not_aggregate\n' "$GITHUB_REPOSITORY" "$checkout_sha" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > "$metrics/context.txt" || echo "::warning::build metrics identity unavailable"
           ( while true; do free -m | awk -v timestamp="$(date -u +%FT%TZ)" '/^Mem:/{used=$3; available=$7} /^Swap:/{if (used ~ /^[0-9]+$/ && available ~ /^[0-9]+$/ && $3 ~ /^[0-9]+$/) print timestamp, used, available, $3}'; sleep 5; done ) > "$metrics/system-memory.tsv" &
           sampler=$!
           finish() {
@@ -202,7 +196,7 @@ jobs:
             return "$native_exit"
           }
           build_phase without-xtask cargo test --no-run --locked --workspace --exclude xtask --message-format=json-render-diagnostics
-          build_phase workspace cargo test --no-run --locked --workspace --message-format=json-render-diagnostics
+          build_phase workspace python3 -I tools/ci/packed-nextest.py produce
 
       # Optional same-job help artifact; package/portable proof keeps normal Cargo.
       - name: Prepare the existing CLI for guide help
@@ -215,13 +209,13 @@ jobs:
       # artifact: readers require the complete native G to pass and then land.
       - name: Freeze registry dependency seed
         id: dependency-snapshot
-        if: github.event_name == 'merge_group' && matrix.shard == 1 && github.run_attempt == 1
+        if: github.event_name == 'merge_group' && github.run_attempt == 1
         continue-on-error: true
         timeout-minutes: 2
         env:
           GH_TOKEN: ${{ github.token }}
           CARGO_BUILD_JOBS: "3"
-          RIPR_SEED_SHARD: ${{ matrix.shard }}
+          RIPR_SEED_SHARD: "1"
           CAPTURE_WITHOUT_XTASK: ${{ steps.dependency-build.outputs.capture_without_xtask }}
           CAPTURE_WORKSPACE: ${{ steps.dependency-build.outputs.capture_workspace }}
         run: >-
@@ -256,7 +250,6 @@ jobs:
       # additional compilation there; the attempt suffix isolates reruns.
       - name: Retain the xtask binary for the verify job
         id: xtask-artifact
-        if: matrix.shard == 1
         run: |
           staging="$(mktemp -d "$RUNNER_TEMP/ripr-xtask-upload.XXXXXX")"
           stripped="$staging/xtask-stripped"
@@ -269,7 +262,6 @@ jobs:
           printf 'path=%s\n' "$staging/payload" >> "$GITHUB_OUTPUT"
 
       - name: Upload the xtask binary
-        if: matrix.shard == 1
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ inputs.artifact-name }}-xtask-${{ github.run_attempt }}
@@ -281,20 +273,10 @@ jobs:
         id: queue-test-current
         uses: ./.github/actions/queue-group-current
 
-      - name: Required Rust tests (shard ${{ matrix.shard }} of 2)
-        id: rust-test-shard
-        timeout-minutes: 40
+      - name: Prepare packed partition receipts
+        id: packed-partitions
         run: |
-          set -o pipefail
-          mkdir -p target/nextest/ci
-          rm -rf -- target/nextest/ci/discovery
-          rm -f target/nextest/ci/junit.xml target/nextest/ci/run-context.txt target/nextest/ci/shard-*.status target/nextest/ci/list-*.txt
-          checkout_sha="$(git rev-parse HEAD)"
-          # The four authenticated inputs include this exact literal configuration.
-          # It activates listing supervision only for these native calls.
-          tool_config="$(mktemp "$RUNNER_TEMP/ripr-nextest-list.XXXXXX")"
-          trap 'rm -f "$tool_config"' EXIT
-          cat > "$tool_config" <<'NEXTEST_LIST_CONFIG'
+          cat > "$RUNNER_TEMP/ripr-packed-list-config.toml" <<'NEXTEST_LIST_CONFIG'
           [scripts.wrapper."@tool:ripr-ci:list-deadline"]
           command = { command-line = ["target/debug/xtask", "native-libtest", "nextest-list", "--"], relative-to = "workspace-root" }
           target-runner = "within-wrapper"
@@ -304,86 +286,67 @@ jobs:
           filter = 'all()'
           list-wrapper = "@tool:ripr-ci:list-deadline"
           NEXTEST_LIST_CONFIG
-          cp -- "$tool_config" target/nextest/ci/nextest-list-tool-config.toml
-          rm -f target/nextest/ci/native-argv-*.bin
-          {
-            printf 'repository=%s\ncheckout_sha=%s\nrun_id=%s\nrun_attempt=%s\n' "$GITHUB_REPOSITORY" "$checkout_sha" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
-            printf 'profile=ci\nshard=%s/2\ncommand=cargo nextest run --workspace --profile ci --partition hash:%s/2\n' "${{ matrix.shard }}" "${{ matrix.shard }}"
-            printf 'command_semantics=normalized-test-selection\nnative_list_supervision=native-list-v1\n'
-            cargo nextest --version
-            rustc --version
-            cargo --version
-            printf 'input_blobs (Cargo.lock, nextest.toml, rust-gates.yml, rust-test-shards.yml):\n'
-            git hash-object Cargo.lock .config/nextest.toml .github/workflows/rust-gates.yml .github/workflows/rust-test-shards.yml
-          } > target/nextest/ci/run-context.txt
-          # The partition lists let `verify` prove the shards are a disjoint cover.
-          # Listing reuses the build step's binaries; shard 1 also lists the whole
-          # workspace. The lists are taken before the run, from the same binaries
-          # the run executes: taken after it, shard 4 spent 4.3 to 6.1 minutes here
-          # on every run (4 to 16 seconds on the other shards), with the cause
-          # hidden by the discarded stderr (#12915).
-          printf '%s\0' cargo nextest --tool-config-file "ripr-ci:$tool_config" list --workspace --profile ci --partition hash:${{ matrix.shard }}/2 --color never --message-format oneline > target/nextest/ci/native-argv-partition.bin
-          cargo nextest --tool-config-file "ripr-ci:$tool_config" list --workspace --profile ci --partition hash:${{ matrix.shard }}/2 --color never --message-format oneline | sort > target/nextest/ci/list-${{ matrix.shard }}.txt
-          if [ "${{ matrix.shard }}" = 1 ]; then
-            printf '%s\0' cargo nextest --tool-config-file "ripr-ci:$tool_config" list --workspace --profile ci --color never --message-format oneline > target/nextest/ci/native-argv-full.bin
-            cargo nextest --tool-config-file "ripr-ci:$tool_config" list --workspace --profile ci --color never --message-format oneline | sort > target/nextest/ci/list-all.txt
-          fi
-          printf '%s\0' cargo nextest --tool-config-file "ripr-ci:$tool_config" run --workspace --profile ci --partition hash:${{ matrix.shard }}/2 > target/nextest/ci/native-argv-run.bin
-          set +e
-          cargo nextest --tool-config-file "ripr-ci:$tool_config" run --workspace --profile ci --partition hash:${{ matrix.shard }}/2
-          test_exit=$?
-          set -e
-          printf 'nextest_exit=%s\n' "$test_exit" >> target/nextest/ci/run-context.txt
-          printf '%s\n' "$test_exit" > target/nextest/ci/shard-${{ matrix.shard }}.status
-          if [ "$test_exit" -eq 0 ] && ! grep -Eq '<testsuites [^>]*tests="[1-9][0-9]*"' target/nextest/ci/junit.xml; then
-            echo "::error::nextest shard ${{ matrix.shard }} succeeded without a fresh JUnit report naming at least one test"
-            exit 1
-          fi
-          exit "$test_exit"
+          bash tools/ci/run-packed-partitions.sh prepare
 
-      # A failed or aborted shard keeps its context and status but must not inherit
-      # a stale XML; `verify` treats a missing status file as a failed shard.
-      - name: Upload shard results
-        if: ${{ !cancelled() }}
+      - name: Execute first native partition
+        id: partition-one
+        env:
+          PACKED_EVIDENCE: ${{ steps.packed-partitions.outputs.path }}
+          PACKED_PRODUCER: ${{ steps.dependency-build.outputs.producer }}
+        timeout-minutes: 40
+        run: bash tools/ci/run-packed-partitions.sh 1
+
+      - name: Check native queue group before second partition
+        id: queue-second-current
+        if: ${{ !cancelled() && steps.packed-partitions.outcome == 'success' && (github.event_name != 'merge_group' || steps.partition-one.outcome == 'success') }}
+        uses: ./.github/actions/queue-group-current
+
+      - name: Execute second native partition
+        id: partition-two
+        if: ${{ !cancelled() && steps.queue-second-current.outcome == 'success' }}
+        env:
+          PACKED_EVIDENCE: ${{ steps.packed-partitions.outputs.path }}
+          PACKED_PRODUCER: ${{ steps.dependency-build.outputs.producer }}
+        timeout-minutes: 40
+        run: bash tools/ci/run-packed-partitions.sh 2
+
+      - name: Retain failed test build metrics
+        if: ${{ failure() && !cancelled() && steps.dependency-build.outcome == 'failure' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ${{ inputs.artifact-name }}-nextest-shard-${{ matrix.shard }}-${{ github.run_attempt }}
-          path: |
-            target/nextest/ci/junit.xml
-            target/nextest/ci/run-context.txt
-            target/nextest/ci/build-metrics/
-            target/nextest/ci/shard-${{ matrix.shard }}.status
-            target/nextest/ci/list-*.txt
-            target/nextest/ci/native-argv-*.bin
-            target/nextest/ci/nextest-list-tool-config.toml
-            target/nextest/ci/discovery/
-            target/ripr/reports/discarded-matcher-cli-5713/
-            target/nextest/ci/python-symlink-source-admission-cli-${{ github.run_id }}-${{ github.run_attempt }}.txt
-            target/ripr/reports/repair-card-usability.json
-            target/ripr/reports/repair-card-usability.md
-            target/ripr/reports/blind-journey-execute.json
-            target/ripr/reports/blind-journey-execute.md
+          name: ${{ inputs.artifact-name }}-failed-build-metrics-${{ github.run_attempt }}
+          path: target/nextest/ci/build-metrics/
           if-no-files-found: warn
           retention-days: 5
 
-      # #17207: the Perl adapter is behind the non-default `lang-perl` feature,
-      # which no required test command enables, so its library tests went
-      # unexecuted until a full-feature Coverage run found four digest controls
-      # failing. Shard 1 runs every library test whose path names `perl` (the
-      # adapter module plus the Perl output, config, doctor and check controls,
-      # about 310 tests) after its results are uploaded, because shard 1
-      # finishes well before the gates job. The whole library is not run here:
-      # its process-sensitive tests belong to nextest in the shards above. The
-      # feature build is separate from the shard's own; a failure still fails
-      # this job and the caller's result.
+      - name: Upload partition 1 results
+        if: ${{ !cancelled() && steps.packed-partitions.outputs.path != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ inputs.artifact-name }}-nextest-shard-1-${{ github.run_attempt }}
+          path: ${{ steps.packed-partitions.outputs.path }}/shard-1/
+          if-no-files-found: error
+          retention-days: 5
+
+      - name: Upload partition 2 results
+        if: ${{ !cancelled() && steps.packed-partitions.outputs.path != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ inputs.artifact-name }}-nextest-shard-2-${{ github.run_attempt }}
+          path: ${{ steps.packed-partitions.outputs.path }}/shard-2/
+          if-no-files-found: error
+          retention-days: 5
+
+      # The non-default Perl adapter has its own library-test obligation (#17207).
+      # Run it after both default-feature partitions have retained their results.
       - name: Check native queue group before Perl library tests
         id: queue-perl-current
-        if: ${{ matrix.shard == 1 && !cancelled() && steps.queue-build-current.outcome != 'failure' && steps.queue-test-current.outcome != 'failure' }}
+        if: ${{ !cancelled() && steps.queue-build-current.outcome != 'failure' && steps.queue-test-current.outcome != 'failure' && steps.queue-second-current.outcome != 'failure' }}
         uses: ./.github/actions/queue-group-current
 
       - name: Perl adapter library tests (lang-perl)
         id: perl-lib-tests
-        if: ${{ matrix.shard == 1 && !cancelled() && steps.queue-build-current.outcome != 'failure' && steps.queue-test-current.outcome != 'failure' && steps.queue-perl-current.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.queue-build-current.outcome != 'failure' && steps.queue-test-current.outcome != 'failure' && steps.queue-second-current.outcome != 'failure' && steps.queue-perl-current.outcome == 'success' }}
         timeout-minutes: 20
         run: cargo test -p ripr --lib --locked --features lang-perl -- perl
 
@@ -396,17 +359,17 @@ jobs:
       # cannot be re-enabled by a later unavailable currentness read (#16731).
       - name: Check native queue group before Rust-only Clippy
         id: queue-clippy-current
-        if: ${{ matrix.shard == 2 && !cancelled() && steps.queue-build-current.outcome != 'failure' && steps.queue-test-current.outcome != 'failure' }}
+        if: ${{ !cancelled() && steps.queue-build-current.outcome != 'failure' && steps.queue-test-current.outcome != 'failure' && steps.queue-second-current.outcome != 'failure' }}
         uses: ./.github/actions/queue-group-current
 
       - name: Strict Rust-only ripr library Clippy
         id: rust-only-clippy
-        if: ${{ matrix.shard == 2 && !cancelled() && steps.queue-build-current.outcome != 'failure' && steps.queue-test-current.outcome != 'failure' && steps.queue-clippy-current.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.queue-build-current.outcome != 'failure' && steps.queue-test-current.outcome != 'failure' && steps.queue-second-current.outcome != 'failure' && steps.queue-clippy-current.outcome == 'success' }}
         timeout-minutes: 15
         run: cargo clippy -p ripr --lib --locked --no-default-features --features lang-rust -- -D warnings
 
       - name: Upload dependency seed candidate
-        if: success() && github.event_name == 'merge_group' && matrix.shard == 1 && github.run_attempt == 1 && steps.dependency-snapshot.outcome == 'success' && steps.dependency-snapshot.outputs.directory != ''
+        if: success() && github.event_name == 'merge_group' && github.run_attempt == 1 && steps.dependency-snapshot.outcome == 'success' && steps.dependency-snapshot.outputs.directory != ''
         continue-on-error: true
         timeout-minutes: 1
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -433,17 +396,11 @@ jobs:
         with:
           persist-credentials: false
 
-      # No toolchain or cache here: the verifier is the xtask binary shard 1 built
-      # from this same checkout, so this job never compiles anything.
-      # A partial "re-run failed jobs" uploads fresh artifacts only for the
-      # re-run shards (#10605), so the download cannot be limited to the
-      # current attempt: every attempt's shard artifacts come down, and
-      # `verify-test-shards` reads each shard's latest attempt at or below the
-      # verifying one (its run-context check binds the choice to this run,
-      # checkout, and partition).
+      # The verifier uses an attempt-bound xtask from this checkout. Download
+      # exactly the two current-attempt result archives from the single producer.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          pattern: ${{ inputs.artifact-name }}-nextest-shard-*
+          pattern: ${{ inputs.artifact-name }}-nextest-shard-[12]-${{ github.run_attempt }}
           path: shards
 
       # Executable download is by a selected same-run artifact ID, in fresh
@@ -459,12 +416,12 @@ jobs:
       # partition lists must be a disjoint cover of the workspace list. It
       # writes the combined junit.xml and run-context.txt the unpartitioned step
       # retains, so consumers of `<artifact>-nextest-<attempt>` read the same
-      # files; a partial re-run is disclosed as `verified_attempts` in the
-      # combined context.
+      # files and the accepted attempt.
       - name: Check the shards are a complete, disjoint, green cover
         env:
           GH_TOKEN: ${{ github.token }}
           ARTIFACT_PREFIX: ${{ inputs.artifact-name }}
+          PACKED_PRODUCER: ${{ needs.rust-test-shard.outputs.producer }}
         run: |
           python3 tools/ci/shard-verifier-artifact.py launch \
             --repository "$GITHUB_REPOSITORY" --run-id "$GITHUB_RUN_ID" \
@@ -472,7 +429,7 @@ jobs:
             --prefix "$ARTIFACT_PREFIX" --runner-temp "$RUNNER_TEMP" \
             --provenance target/nextest/ci/verifier-artifact.json \
             -- verify-test-shards \
-            --require-native-list-supervision \
+            --packed --producer-id "$PACKED_PRODUCER" --require-native-list-supervision \
             --dir shards \
             --artifact "$ARTIFACT_PREFIX" \
             --attempt "$GITHUB_RUN_ATTEMPT" \

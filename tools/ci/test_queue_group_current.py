@@ -26,7 +26,7 @@ BOUNDARIES = {
     ),
     ".github/workflows/rust-test-shards.yml": (
         "Build the test binaries one memory-heavy crate at a time",
-        "Required Rust tests (shard ${{ matrix.shard }} of 2)",
+        "Prepare packed partition receipts",
     ),
 }
 SHARDS = ".github/workflows/rust-test-shards.yml"
@@ -363,6 +363,8 @@ class QueueGroupCurrent(unittest.TestCase):
             ("Check native queue group before test build", "queue-build-current"),
             ("Check native queue group before required tests", "queue-test-current"),
             ("Check native queue group before Rust-only Clippy", "queue-clippy-current"),
+            ("Check native queue group before second partition", "queue-second-current"),
+            ("Check native queue group before Perl library tests", "queue-perl-current"),
         ):
             step = named_step(SHARDS, name)
             self.assertIn("\n        id: " + identifier + "\n", step)
@@ -457,7 +459,7 @@ class QueueGroupCurrent(unittest.TestCase):
                     self.assertTrue(f.marker.exists(), "ordinary failed proof must still reach retained lint")
 
     def test_post_test_clippy_withholds_fresh_or_previously_proven_obsolete_work(self):
-        for failed_guard in (None, "queue-build-current", "queue-test-current"):
+        for failed_guard in (None, "queue-build-current", "queue-test-current", "queue-second-current"):
             with self.subTest(failed_guard=failed_guard):
                 f = Fixture()
                 f.respond([], status="503 Error" if failed_guard else "200 OK")
@@ -470,14 +472,16 @@ class QueueGroupCurrent(unittest.TestCase):
                 if failed_guard:
                     self.assertFalse(f.calls.exists(), "later unknown must not re-enable previously obsolete work")
 
-    def test_post_test_clippy_remains_shard_two_only_and_respects_cancellation(self):
-        for shard, cancelled in ((1, False), (2, True)):
-            with self.subTest(shard=shard, cancelled=cancelled):
-                f = Fixture()
-                f.respond([f.row()])
-                self.run_post_test_clippy(f, {"queue-build-current": "success", "queue-test-current": "success"}, shard, cancelled)
-                self.assertFalse(f.marker.exists())
-                self.assertFalse(f.calls.exists())
+    def test_packed_clippy_runs_once_and_respects_cancellation(self):
+        workflow = (ROOT / SHARDS).read_text()
+        job = workflow.split("  rust-test-shard:\n", 1)[1].split("  rust-test-shards-verify:\n", 1)[0]
+        self.assertNotIn("\n    strategy:", job)
+        self.assertEqual(job.count("      - name: " + CLIPPY + "\n"), 1)
+        f = Fixture()
+        f.respond([f.row()])
+        self.run_post_test_clippy(f, {"queue-build-current": "success", "queue-test-current": "success"}, cancelled=True)
+        self.assertFalse(f.marker.exists())
+        self.assertFalse(f.calls.exists())
 
     def test_native_context_is_bound_inside_the_composite(self):
         text = ACTION.read_text()

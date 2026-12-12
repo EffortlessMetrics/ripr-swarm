@@ -66,6 +66,7 @@ struct Options {
     out: PathBuf,
     all_features: bool,
     require_native_list_supervision: bool,
+    producer_id: Option<String>,
 }
 
 pub(crate) fn run(args: &[String]) -> Result<(), String> {
@@ -107,10 +108,18 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
     let mut values: BTreeMap<&str, String> = BTreeMap::new();
     let mut all_features = false;
     let mut require_native_list_supervision = false;
+    let mut packed = false;
     let mut iter = args.iter();
     while let Some(flag) = iter.next() {
         if flag == "--all-features" {
             all_features = true;
+            continue;
+        }
+        if flag == "--packed" {
+            if packed {
+                return Err("duplicate --packed".into());
+            }
+            packed = true;
             continue;
         }
         if flag == "--require-native-list-supervision" {
@@ -126,12 +135,15 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
             "--run-id" => "run-id",
             "--shards" => "shards",
             "--out" => "out",
+            "--producer-id" => "producer_id",
             other => return Err(format!("verify-test-shards: unknown argument `{other}`")),
         };
         let value = iter
             .next()
             .ok_or_else(|| format!("verify-test-shards: {flag} needs a value"))?;
-        values.insert(name, value.clone());
+        if values.insert(name, value.clone()).is_some() {
+            return Err(format!("duplicate {flag}"));
+        }
     }
     let take = |name: &str| {
         values
@@ -144,6 +156,20 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
         .map_err(|err| format!("verify-test-shards: --shards must be a number: {err}"))?;
     if shards == 0 {
         return Err("verify-test-shards: --shards must be at least 1".to_string());
+    }
+    let producer_id = values.get("producer_id").cloned();
+    if packed != producer_id.is_some()
+        || packed && !require_native_list_supervision
+        || producer_id.as_deref().is_some_and(|id| {
+            id.len() != 64
+                || !id
+                    .bytes()
+                    .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+        })
+    {
+        return Err(
+            "packed mode requires native supervision and the exact producer SHA-256".into(),
+        );
     }
     if require_native_list_supervision && (all_features || shards != 2) {
         return Err("native listing supervision requires the default two-shard caller".to_string());
@@ -165,6 +191,7 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
         out: PathBuf::from(take("out")?),
         all_features,
         require_native_list_supervision,
+        producer_id,
     })
 }
 
@@ -222,6 +249,16 @@ fn verify(options: &Options, expected_blobs: Result<Vec<String>, String>) -> Out
                 problems.push(format!("{tag}: doctest status is `{}`", status.trim()));
             }
         }
+        if shard == 1
+            && let Some(pin) = &options.producer_id
+        {
+            check_retained_producer(&dir, pin, options, &mut problems);
+        }
+        if options.producer_id.is_some() && shard_attempt.to_string() != options.attempt {
+            problems.push(format!(
+                "{tag}: packed readers require current-attempt evidence"
+            ));
+        }
         used_attempts.insert(shard_attempt);
         let list = read_named(
             &dir,
@@ -266,7 +303,13 @@ fn verify(options: &Options, expected_blobs: Result<Vec<String>, String>) -> Out
         {
             check_context(&context, options, shard, shard_attempt, &tag, &mut problems);
             match native_list_mode(&context, options) {
-                Ok(true) => check_native_list_evidence(&dir, shard, &tag, &mut problems),
+                Ok(true) => check_native_list_evidence(
+                    &dir,
+                    shard,
+                    &tag,
+                    options.producer_id.is_some(),
+                    &mut problems,
+                ),
                 Ok(false) => {}
                 Err(error) => problems.push(format!("{tag}: {error}")),
             }
@@ -795,6 +838,11 @@ fn check_context(
             ));
         }
     }
+    if let Some(expected) = &options.producer_id
+        && values.get("producer_sha256").copied() != Some(expected.as_str())
+    {
+        problems.push(format!("{tag}: missing or foreign producer_sha256"));
+    }
     let command = if options.all_features {
         format!(
             "cargo nextest run --workspace --all-features --profile ci --partition hash:{shard}/{}",
@@ -861,7 +909,53 @@ fn native_list_mode(context: &str, options: &Options) -> Result<bool, String> {
     }
 }
 
-fn native_argv(text: &str, phase: &str, shard: u32) -> Result<(Vec<String>, String), String> {
+fn check_retained_producer(
+    dir: &Path,
+    expected: &str,
+    options: &Options,
+    problems: &mut Vec<String>,
+) {
+    use sha2::{Digest, Sha256};
+    // These two files are retained once by the producing job. Their hashes bind
+    // the compiler output inventory to the digest independently supplied by Actions.
+    const MAX_BYTES: usize = 32 * 1024 * 1024;
+    let tag = "packed producer";
+    let Some(manifest) = read_named(dir, "producer.json", MAX_BYTES, tag, problems) else {
+        return;
+    };
+    if format!("{:x}", Sha256::digest(manifest.as_bytes())) != expected {
+        problems.push("packed producer: retained manifest digest differs".into());
+        return;
+    }
+    let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&manifest) else {
+        problems.push("packed producer: invalid manifest".into());
+        return;
+    };
+    for (key, value) in [
+        ("repository", &options.repository),
+        ("run", &options.run_id),
+        ("attempt", &options.attempt),
+        ("checkout", &options.sha),
+    ] {
+        if parsed["subject"][key].as_str() != Some(value.as_str()) {
+            problems.push(format!("packed producer: foreign {key}"));
+        }
+    }
+    let Some(units) = read_named(dir, "compiler-artifacts.json", MAX_BYTES, tag, problems) else {
+        return;
+    };
+    let digest = format!("{:x}", Sha256::digest(units.as_bytes()));
+    if parsed["compiler_artifacts_sha256"].as_str() != Some(digest.as_str()) {
+        problems.push("packed producer: compiler artifact digest differs".into());
+    }
+}
+
+fn native_argv(
+    text: &str,
+    phase: &str,
+    shard: u32,
+    packed: bool,
+) -> Result<(Vec<String>, String), String> {
     if text.len() > NATIVE_ARGV_BYTES || !text.ends_with('\0') {
         return Err("native argv is oversized or lacks its terminal NUL".to_string());
     }
@@ -873,17 +967,34 @@ fn native_argv(text: &str, phase: &str, shard: u32) -> Result<(Vec<String>, Stri
         .filter(|value| value.starts_with('/'))
         .ok_or("native argv has no absolute scoped tool configuration")?;
     let mut expected = vec![
-        "cargo".to_string(),
+        (if packed { "cargo-nextest" } else { "cargo" }).to_string(),
         "nextest".to_string(),
         "--tool-config-file".to_string(),
         format!("ripr-ci:{config}"),
         if phase == "run" { "run" } else { "list" }.to_string(),
-        "--workspace".to_string(),
-        "--profile".to_string(),
-        "ci".to_string(),
     ];
+    if packed {
+        expected.extend(
+            [
+                "--cargo-metadata",
+                "target/nextest/ci/prepared/cargo.json",
+                "--binaries-metadata",
+                "target/nextest/ci/prepared/binaries.json",
+            ]
+            .map(str::to_string),
+        );
+    } else {
+        expected.push("--workspace".to_string());
+    }
+    expected.extend(["--profile", "ci"].map(str::to_string));
     if phase != "full" {
         expected.extend(["--partition".to_string(), format!("hash:{shard}/2")]);
+    }
+    if packed {
+        expected.extend([
+            "--config".to_string(),
+            format!("target/nextest/ci/packed-partition-{shard}.toml"),
+        ]);
     }
     if phase != "run" {
         expected.extend(["--color", "never", "--message-format", "oneline"].map(str::to_string));
@@ -897,7 +1008,13 @@ fn native_argv(text: &str, phase: &str, shard: u32) -> Result<(Vec<String>, Stri
     Ok((actual, config))
 }
 
-fn check_native_list_evidence(dir: &Path, shard: u32, tag: &str, problems: &mut Vec<String>) {
+fn check_native_list_evidence(
+    dir: &Path,
+    shard: u32,
+    tag: &str,
+    packed: bool,
+    problems: &mut Vec<String>,
+) {
     if let Some(config) = read_named(
         dir,
         "nextest-list-tool-config.toml",
@@ -919,7 +1036,7 @@ fn check_native_list_evidence(dir: &Path, shard: u32, tag: &str, problems: &mut 
         let Some(text) = read_named(dir, &name, NATIVE_ARGV_BYTES, tag, problems) else {
             continue;
         };
-        match native_argv(&text, phase, shard) {
+        match native_argv(&text, phase, shard, packed) {
             Ok((_, path)) => {
                 if config_path
                     .as_ref()
@@ -1177,6 +1294,7 @@ mod tests {
             out: dir.join("out"),
             all_features: false,
             require_native_list_supervision: false,
+            producer_id: None,
         }
     }
 
