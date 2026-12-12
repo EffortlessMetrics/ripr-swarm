@@ -300,6 +300,11 @@ existing rules and limits.
   `module` (`const { exports: cfg } = module`) is the exported config; any
   other use of `module` that could carry the export elsewhere (a rest copy,
   an alias of `module`, a call argument) withholds credit too.
+  CommonJS top-level `this` also names the initial exports object. An
+  arrow inherits that receiver. Ordinary functions, class methods and
+  initializers bind their own `this`. Computed class keys use the enclosing
+  receiver. A preset write or a call receiving the CommonJS receiver
+  follows the same rule as `exports` (#19018).
   A spread on the root config object
   (`...require("./jest.base")`, `...baseConfig`) and a root key built from a
   variable (`[name]: ...`) refuse too, since the unread base may carry a
@@ -308,6 +313,10 @@ existing rules and limits.
   (`transform: { ...preset }`) are not root keys and keep the credit. A
   regex literal, a `function` keyword, a block arrow body, or a string or
   comment the scan cannot close refuses, since the root could hide behind it.
+  A CommonJS Jest config containing only function declarations and empty
+  statements leaves the initial export untouched. After export checks it
+  needs no root scan. Any call, assignment or export at the top level keeps
+  the root scan, including a function exported as a config factory.
 - Export admission (#9940) reads default exports, local default re-exports,
   TypeScript `export =`, and CommonJS `module.exports` / `exports.default`
   assignments (including literal bracket keys). It accepts a plain
