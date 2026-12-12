@@ -42,10 +42,22 @@
 //! elements inside a display an `in` comparison owns whose old side cannot be
 //! paired withholds credit the same way.
 //!
+//! A subject that is a local bound once, before the comparison, to a read of
+//! the process environment (`os.environ.get(...)`, `os.getenv(...)`,
+//! `os.environ[...]`) is set by tests through `monkeypatch.setenv` or
+//! `mock.patch.dict(os.environ, ...)`, which this rule does not read as
+//! inputs: it withholds credit and names the first altered member (#17643).
+//!
+//! A subject that is a plain attribute of an owner parameter other than
+//! `self`/`cls` (`response.status_code in (200, 500)`) takes its value from
+//! the object a test builds, which this rule does not read: it withholds
+//! credit and names the first altered member (#17686).
+//!
 //! Not engaged, so the existing verdict stands: a whole-collection
 //! replacement with nothing else changed, a non-literal or computed display,
-//! a subject that is not a parameter or one of the transforms above (an
-//! alias, `self.attr`, `cfg["key"]`), a source that does not parse, and a
+//! a subject that is not a parameter, a parameter attribute, an
+//! environment-read local or one of the transforms above (an alias,
+//! `self.attr`, `p.a.b`, `cfg["key"]`), a source that does not parse, and a
 //! `match` arm.
 
 use super::PythonOwner;
@@ -104,6 +116,9 @@ enum Transform {
     Upper,
     Strip,
     Str,
+    /// `p.attr`: an attribute of the parameter. No call input is placed on
+    /// it; the value comes from whatever object the test builds (#17686).
+    Attribute,
 }
 
 /// One `<subject> in|not in <literal display>` comparison in a parsed source.
@@ -306,7 +321,15 @@ fn member_gap(
         .iter()
         .any(|parameter| parameter.name == subject)
     {
-        return None;
+        // #17643: a local read once from the process environment takes the
+        // value a test sets with `monkeypatch.setenv` or
+        // `mock.patch.dict(os.environ, ...)`. Those settings are not read as
+        // inputs here, so no test input is placed on the altered members.
+        if !environment_subject(owner, owner_source, new.lines.0 - 1, subject) {
+            return None;
+        }
+        let altered = altered_members(&old.members, &new.members)?;
+        return Some(environment_gap(new, altered.first()));
     }
     let unreadable = old
         .members
@@ -326,6 +349,11 @@ fn member_gap(
         ));
     }
     let altered = altered_members(&old.members, &new.members)?;
+    if new.transform == Transform::Attribute {
+        // #17686: the attribute's value comes from the object a test builds
+        // (`Response(500)`), which is not read as an input here.
+        return Some(attribute_gap(new, altered.first()));
+    }
     let rebinding = subject_rebinding(owner, owner_source, new.lines.0 - 1, subject)?;
     let constants = unrebound_constants(owner, related_candidates);
     let (rows, gaps) =
@@ -391,6 +419,96 @@ fn forced_gap(site: &Site, first: Option<&Member>, why: &str) -> PythonBoundaryE
             "The edit changes the members of a literal `{subject} {operator}` collection, and {why}{}",
             first
                 .map(|member| format!(". Add a test case that passes {}", member.text))
+                .unwrap_or_default()
+        ),
+    }
+}
+
+/// Whether `subject` is a local the owner binds exactly once, before the
+/// comparison on line index `compare_index` and outside a loop, to a read of
+/// the process environment: `os.environ.get(...)`, `os.getenv(...)` or
+/// `os.environ[...]`, optionally followed by a method chain.
+fn environment_subject(
+    owner: &PythonOwner,
+    owner_source: &str,
+    compare_index: usize,
+    subject: &str,
+) -> bool {
+    let bindings = owner_binding_lines(owner_source, owner, subject);
+    let [(index, line)] = bindings.as_slice() else {
+        return false;
+    };
+    if *index >= compare_index {
+        return false;
+    }
+    let Some(rest) = line.strip_prefix(subject) else {
+        return false;
+    };
+    let rest = rest.trim_start();
+    // An annotated binding (`value: str = os.environ.get(...)`) binds the
+    // same value; skip the annotation up to its `=`.
+    match rest.strip_prefix(':') {
+        Some(annotated) => annotated
+            .find('=')
+            .is_some_and(|at| environment_read(&annotated[at..])),
+        None => environment_read(rest),
+    }
+}
+
+/// Whether `rest` (starting at the binding's `=`) assigns a read of the
+/// process environment.
+fn environment_read(rest: &str) -> bool {
+    let Some(value) = rest.strip_prefix('=') else {
+        return false;
+    };
+    let value = value.trim_start();
+    !value.starts_with('=')
+        && ["os.environ.get(", "os.getenv(", "os.environ["]
+            .iter()
+            .any(|read| value.starts_with(read))
+}
+
+/// A gap that withholds `exposed` for a subject read from the environment,
+/// naming `first` as the discriminator when one is readable.
+fn environment_gap(site: &Site, first: Option<&Member>) -> PythonBoundaryEvidence {
+    let subject = subject_text(site);
+    let operator = if site.negated { "not in" } else { "in" };
+    PythonBoundaryEvidence {
+        activation: BoundaryActivation::Missing,
+        observed_calls: Default::default(),
+        discriminator: first.map(|member| format!("{subject} == {}", member.text)),
+        observed_values: Vec::new(),
+        reason: format!(
+            "The edit changes the members of a literal `{subject} {operator}` collection whose subject `{}` is read from the environment, and the environment values tests set are not read as inputs, so no test input is placed on the altered members{}",
+            site.parameter,
+            first
+                .map(|member| format!(
+                    ". Add a test case whose environment makes `{subject}` equal {}",
+                    member.text
+                ))
+                .unwrap_or_default()
+        ),
+    }
+}
+
+/// A gap that withholds `exposed` for a parameter-attribute subject, naming
+/// `first` as the discriminator when one is readable.
+fn attribute_gap(site: &Site, first: Option<&Member>) -> PythonBoundaryEvidence {
+    let subject = subject_text(site);
+    let operator = if site.negated { "not in" } else { "in" };
+    PythonBoundaryEvidence {
+        activation: BoundaryActivation::Missing,
+        observed_calls: Default::default(),
+        discriminator: first.map(|member| format!("{subject} == {}", member.text)),
+        observed_values: Vec::new(),
+        reason: format!(
+            "The edit changes the members of a literal `{subject} {operator}` collection whose subject is an attribute of `{}`, and the objects tests pass are not read as inputs, so no test input is placed on the altered members{}",
+            site.parameter,
+            first
+                .map(|member| format!(
+                    ". Add a test case whose `{}` has `{subject}` equal to {}",
+                    site.parameter, member.text
+                ))
                 .unwrap_or_default()
         ),
     }
@@ -541,6 +659,12 @@ fn site(text: &SourceText<'_>, compare: &ast::ExprCompare) -> Option<Site> {
 fn subject(expr: &Expr) -> Option<(String, Transform)> {
     match expr {
         Expr::Name(name) => Some((name.id.to_string(), Transform::Identity)),
+        Expr::Attribute(attribute) => match attribute.value.as_ref() {
+            Expr::Name(name) if !matches!(name.id.as_str(), "self" | "cls") => {
+                Some((name.id.to_string(), Transform::Attribute))
+            }
+            _ => None,
+        },
         Expr::Call(call) if call.keywords.is_empty() => {
             match (call.func.as_ref(), call.args.as_slice()) {
                 (Expr::Attribute(attribute), []) => {
@@ -823,6 +947,7 @@ fn leaves_unchanged(transform: Transform, content: &str) -> bool {
     }
     match transform {
         Transform::Identity | Transform::Str => true,
+        Transform::Attribute => false,
         Transform::Lower => content.to_ascii_lowercase() == content,
         Transform::Upper => content.to_ascii_uppercase() == content,
         Transform::Strip => {

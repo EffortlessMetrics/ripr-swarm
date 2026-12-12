@@ -1,0 +1,9 @@
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/membership_activation_tests.rs::a_parameter_attribute_subject_withholds_credit",
+  "crates/ripr/src/analysis/language/python/membership_activation_tests.rs::a_self_or_nested_attribute_subject_keeps_the_existing_verdict",
+]
+fixtures = [
+  "fixtures/python_parameter_attribute_membership_no_credit",
+]

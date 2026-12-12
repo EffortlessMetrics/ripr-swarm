@@ -507,3 +507,144 @@ fn a_walrus_or_while_body_rebinding_withholds_credit_even_when_a_row_passes_the_
     );
     Ok(())
 }
+
+/// #17643: the python-dotenv shape, a subject read once from the environment.
+const ENV_OWNER: &str = "import os\n\n\ndef disabled():\n    value = os.environ.get(\"PKG_DISABLED\", \"\")\n    return value.casefold() in {\"1\", \"true\"}\n";
+const ENV_OLD: &str = "    return value.casefold() in {\"1\", \"true\", \"y\"}";
+
+fn env_tests(flag_values: &str) -> String {
+    format!(
+        "import os\nfrom src.conv import disabled\n\n\n@pytest.mark.parametrize(\"flag\", [{flag_values}])\ndef test_disabled(flag, monkeypatch):\n    monkeypatch.setenv(\"PKG_DISABLED\", flag)\n    assert disabled() is True\n"
+    )
+}
+
+#[test]
+fn an_environment_read_subject_withholds_credit() -> Result<(), String> {
+    let finding = finding_at(ENV_OWNER, 6, ENV_OLD, &env_tests("\"1\", \"true\""))?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
+    assert_eq!(
+        discriminators(&finding),
+        vec!["value.casefold() == \"y\"".to_string()]
+    );
+    // `os.getenv` and a subscript read engage the same way.
+    for read in [
+        "os.getenv(\"PKG_DISABLED\", \"\")",
+        "os.environ[\"PKG_DISABLED\"]",
+    ] {
+        let owner = ENV_OWNER.replace("os.environ.get(\"PKG_DISABLED\", \"\")", read);
+        assert_eq!(
+            class_at(&owner, 6, ENV_OLD, &env_tests("\"1\", \"true\""))?,
+            ExposureClass::WeaklyExposed,
+            "{read}"
+        );
+    }
+    // An annotated binding reads the same value (CodeRabbit on #17702).
+    let annotated = ENV_OWNER.replace("    value = os.environ", "    value: str = os.environ");
+    assert_eq!(
+        class_at(&annotated, 6, ENV_OLD, &env_tests("\"1\", \"true\""))?,
+        ExposureClass::WeaklyExposed
+    );
+    // Environment settings are not read as inputs, so even a case that sets
+    // the removed member is not credited: the rule abstains rather than
+    // claim the edit is observed.
+    assert_eq!(
+        class_at(ENV_OWNER, 6, ENV_OLD, &env_tests("\"1\", \"y\""))?,
+        ExposureClass::WeaklyExposed
+    );
+    Ok(())
+}
+
+#[test]
+fn a_local_from_another_source_keeps_the_existing_verdict() -> Result<(), String> {
+    // Not an environment read: the rule does not engage, so the verdict is
+    // whatever the other rules give (today `exposed` through the owner name).
+    let other = ENV_OWNER.replace(
+        "os.environ.get(\"PKG_DISABLED\", \"\")",
+        "load_flag(\"PKG_DISABLED\")",
+    );
+    let finding = finding_at(&other, 6, ENV_OLD, &env_tests("\"1\", \"true\""))?;
+    assert!(
+        discriminators(&finding)
+            .iter()
+            .all(|value| !value.starts_with("value.casefold()")),
+        "{:?}",
+        discriminators(&finding)
+    );
+    // An environment read bound twice is not one environment value.
+    let rebound = ENV_OWNER.replace(
+        "    value = os.environ.get(\"PKG_DISABLED\", \"\")\n",
+        "    value = os.environ.get(\"PKG_DISABLED\", \"\")\n    value = value or \"0\"\n",
+    );
+    let rebound_finding = finding_at(&rebound, 7, ENV_OLD, &env_tests("\"1\", \"true\""))?;
+    assert!(
+        discriminators(&rebound_finding)
+            .iter()
+            .all(|value| !value.starts_with("value.casefold()"))
+    );
+    Ok(())
+}
+
+/// #17686: a membership subject that is an attribute of a parameter.
+const ATTR_OWNER: &str =
+    "def cacheable(response):\n    return response.status_code in (200, 500)\n";
+const ATTR_OLD: &str = "    return response.status_code in (200, 500, 404)";
+
+fn attr_tests(status: &str) -> String {
+    format!(
+        "from src.conv import cacheable\n\n\nclass Response:\n    def __init__(self, status):\n        self.status_code = status\n\n\ndef test_cacheable():\n    assert cacheable(Response({status})) is True\n"
+    )
+}
+
+#[test]
+fn a_parameter_attribute_subject_withholds_credit() -> Result<(), String> {
+    let finding = finding_at(ATTR_OWNER, 2, ATTR_OLD, &attr_tests("200"))?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
+    assert_eq!(
+        discriminators(&finding),
+        vec!["response.status_code == 404".to_string()]
+    );
+    // The object a test builds is not read as an input, so even a case that
+    // builds the removed member is not credited: the rule abstains.
+    assert_eq!(
+        class_at(ATTR_OWNER, 2, ATTR_OLD, &attr_tests("404"))?,
+        ExposureClass::WeaklyExposed
+    );
+    // `not in` engages the same way.
+    let negated = ATTR_OWNER.replace(" in (200, 500)", " not in (200, 500)");
+    assert_eq!(
+        class_at(
+            &negated,
+            2,
+            &ATTR_OLD.replace(" in (", " not in ("),
+            &attr_tests("200").replace("is True", "is False")
+        )?,
+        ExposureClass::WeaklyExposed
+    );
+    Ok(())
+}
+
+#[test]
+fn a_self_or_nested_attribute_subject_keeps_the_existing_verdict() -> Result<(), String> {
+    // `self.attr` and `p.a.b` do not engage: no attribute discriminator.
+    for (owner, old) in [
+        (
+            "class View:\n    def cacheable(self):\n        return self.status_code in (200, 500)\n",
+            "        return self.status_code in (200, 500, 404)",
+        ),
+        (
+            "def cacheable(response):\n    return response.meta.status_code in (200, 500)\n",
+            "    return response.meta.status_code in (200, 500, 404)",
+        ),
+    ] {
+        let line = owner.lines().count();
+        let finding = finding_at(owner, line, old, &attr_tests("200"))?;
+        assert!(
+            discriminators(&finding)
+                .iter()
+                .all(|value| !value.contains("status_code ==")),
+            "{owner}: {:?}",
+            discriminators(&finding)
+        );
+    }
+    Ok(())
+}

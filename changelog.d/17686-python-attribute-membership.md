@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Python: removing a value from a literal membership set whose subject is an attribute of a parameter (`response.status_code in (200, 500)`) no longer reads `exposed` when no test input is placed on the removed value. The object a test builds is not read as an input, so the finding names the removed value (`response.status_code == 500`) as the missing check instead (#17686).
