@@ -901,57 +901,55 @@ fn linux_stat_group_is_quiescent(stat: impl AsRef<[u8]>, group: u32) -> std::io:
     Ok(matches!(field(0)?, "Z" | "X") && threads <= 1)
 }
 
-/// Rounds of the descendant discovery below. Each round stops what it finds,
-/// so a round finds only processes forked before their parent was stopped;
-/// the bound keeps a hostile fork chain from holding termination open.
+/// Rounds of the descendant discovery below. Each round stops one more
+/// level of the tree, plus any process a parent forked before it was
+/// stopped; the bound keeps a hostile fork chain from holding termination
+/// open.
 #[cfg(unix)]
 const DESCENDANT_SWEEP_ROUNDS: usize = 16;
 
-/// Every process in `links` (`(pid, parent pid)` pairs) whose parent chain
-/// reaches `root`, excluding `root` itself. A link that names itself or a
-/// cycle that does not pass through `root` adds nothing.
-#[cfg(unix)]
-fn descendants_of(root: u32, links: &[(u32, u32)]) -> std::collections::BTreeSet<u32> {
-    let mut tree = std::collections::BTreeSet::from([root]);
-    loop {
-        let before = tree.len();
-        for (pid, parent) in links {
-            if tree.contains(parent) {
-                tree.insert(*pid);
-            }
-        }
-        if tree.len() == before {
-            break;
-        }
-    }
-    tree.remove(&root);
-    tree
-}
-
 /// The processes one sweep round may signal, or `None` when the snapshot
-/// cannot be trusted. A snapshot that places this process, or PID 0 or 1,
-/// under `root` contradicts the fact that `root` is this process's own
-/// child (a recycled PID or a misread listing), so the round refuses to
-/// signal anything rather than stop its own ancestors.
+/// cannot be trusted.
+///
+/// A round targets only a process whose parent in `links` (`(pid, parent
+/// pid)` pairs) is `root` or a process an earlier round already stopped.
+/// Such a parent was stopped before the snapshot was taken, so it cannot
+/// have reaped the child since, and the child's PID still names the same
+/// process when the signal is sent. A deeper descendant, whose parent was
+/// still running at the snapshot, waits for the round after that parent is
+/// stopped.
+///
+/// A snapshot that places this process (`owner`), or PID 0 or 1, under the
+/// tree contradicts the fact that `root` is this process's own child (a
+/// recycled PID or a misread listing), so the round yields nothing rather
+/// than stop its own ancestors.
 #[cfg(unix)]
 fn sweep_targets(
     root: u32,
     owner: u32,
+    stopped: &std::collections::BTreeSet<u32>,
     links: &[(u32, u32)],
 ) -> Option<std::collections::BTreeSet<u32>> {
-    let found = descendants_of(root, links);
+    let found: std::collections::BTreeSet<u32> = links
+        .iter()
+        .filter(|(pid, parent)| {
+            *pid != root && (*parent == root || stopped.contains(parent)) && !stopped.contains(pid)
+        })
+        .map(|(pid, _)| *pid)
+        .collect();
     let untrusted = [0, 1, owner].iter().any(|pid| found.contains(pid));
     (!untrusted).then_some(found)
 }
 
 /// Best-effort Unix descendant termination for an ungrouped owner (#19412,
-/// #19417): stop `root`, repeatedly stop every process whose parent chain
-/// reaches it until no new one appears, then terminate the stopped
-/// descendants. `root` itself is left stopped for the caller's own kill and
-/// reap. `parent_links` supplies one process-table snapshot per round; an
-/// empty or partial snapshot and refused signals are skipped, a snapshot
-/// that [`sweep_targets`] refuses ends discovery, and the caller's direct
-/// kill still runs.
+/// #19417): stop `root`, then level by level stop every process whose
+/// parent is already stopped until a round finds no new one, then terminate
+/// the stopped descendants. `root` itself is left stopped for the caller's
+/// own kill and reap. `parent_links` supplies one process-table snapshot per
+/// round; an empty or partial snapshot and refused signals are skipped, a
+/// snapshot that [`sweep_targets`] refuses ends discovery, and the caller's
+/// direct kill still runs. A tree deeper than [`DESCENDANT_SWEEP_ROUNDS`]
+/// keeps its deepest levels.
 #[cfg(unix)]
 fn stop_and_kill_descendants(root: u32, mut parent_links: impl FnMut() -> Vec<(u32, u32)>) {
     use rustix::process::{Pid, Signal, kill_process};
@@ -963,18 +961,15 @@ fn stop_and_kill_descendants(root: u32, mut parent_links: impl FnMut() -> Vec<(u
     signal(root, Signal::STOP);
     let mut stopped = std::collections::BTreeSet::new();
     for _ in 0..DESCENDANT_SWEEP_ROUNDS {
-        let mut found_new = false;
-        let Some(found) = sweep_targets(root, std::process::id(), &parent_links()) else {
+        let Some(found) = sweep_targets(root, std::process::id(), &stopped, &parent_links()) else {
             break;
         };
-        for pid in found {
-            if stopped.insert(pid) {
-                signal(pid, Signal::STOP);
-                found_new = true;
-            }
-        }
-        if !found_new {
+        if found.is_empty() {
             break;
+        }
+        for pid in found {
+            signal(pid, Signal::STOP);
+            stopped.insert(pid);
         }
     }
     for pid in stopped {

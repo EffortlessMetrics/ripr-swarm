@@ -1281,47 +1281,127 @@ fn ps_listing_rows_parse_to_parent_links_and_skip_malformed_rows() {
 
 #[cfg(unix)]
 #[test]
-fn descendants_follow_the_parent_chain_and_exclude_everything_else() {
-    // 10 -> 11 -> 12 is the tree; 20 -> 21 is a sibling tree; 30 and 31 form
-    // a cycle away from the root; 40 names itself; 1 is the root's own parent.
+fn sweep_rounds_target_only_children_of_already_stopped_parents() {
+    use std::collections::BTreeSet;
+    // 10 -> 11 -> 12 -> 13 is the tree; 20 -> 21 is a sibling tree; 30 and
+    // 31 form a cycle away from the root; 40 names itself; 1 is the root's
+    // own parent and 5 is this owner.
     let links = [
+        (13, 12),
         (12, 11),
         (11, 10),
-        (10, 1),
+        (10, 5),
+        (5, 1),
         (21, 20),
         (20, 1),
         (30, 31),
         (31, 30),
         (40, 40),
     ];
+    // Round one: only the root's direct child. 12's parent was still running
+    // when this snapshot was taken, so 12 could be reaped and its PID
+    // recycled before a signal arrived; it must wait.
+    let mut stopped = BTreeSet::new();
     assert_eq!(
-        descendants_of(10, &links),
-        std::collections::BTreeSet::from([11, 12])
+        sweep_targets(10, 5, &stopped, &links),
+        Some(BTreeSet::from([11]))
     );
-    assert!(descendants_of(12, &links).is_empty());
-    assert!(descendants_of(10, &[]).is_empty());
+    stopped.insert(11);
+    assert_eq!(
+        sweep_targets(10, 5, &stopped, &links),
+        Some(BTreeSet::from([12]))
+    );
+    stopped.insert(12);
+    assert_eq!(
+        sweep_targets(10, 5, &stopped, &links),
+        Some(BTreeSet::from([13]))
+    );
+    stopped.insert(13);
+    assert_eq!(
+        sweep_targets(10, 5, &stopped, &links),
+        Some(BTreeSet::new())
+    );
+    assert_eq!(
+        sweep_targets(13, 5, &BTreeSet::new(), &links),
+        Some(BTreeSet::new())
+    );
+    assert_eq!(
+        sweep_targets(10, 5, &BTreeSet::new(), &[]),
+        Some(BTreeSet::new())
+    );
+    // A row naming the root as its own child is not a target.
+    assert_eq!(
+        sweep_targets(10, 5, &BTreeSet::new(), &[(10, 10), (11, 10)]),
+        Some(BTreeSet::from([11]))
+    );
 }
 
 #[cfg(unix)]
 #[test]
 fn sweep_refuses_a_snapshot_that_places_its_own_owner_under_the_root() {
-    // Reversed columns turn "descendants of the child" into "ancestors of
-    // the child": this process, its launcher and init. Such a snapshot must
+    use std::collections::BTreeSet;
+    // Reversed columns turn "children of the child" into "parent of the
+    // child": this process, then its launcher and init. Such a snapshot must
     // yield no signal targets at all, not a filtered subset.
     let owner = 500;
-    let reversed = [(500, 600), (400, 500), (1, 400), (0, 1)];
-    assert_eq!(sweep_targets(600, owner, &reversed), None);
-    assert_eq!(sweep_targets(600, owner, &[(1, 600)]), None);
-    assert_eq!(sweep_targets(600, owner, &[(0, 600)]), None);
-    let ordinary = [(600, 500), (601, 600), (602, 601), (500, 400), (400, 1)];
+    let none = BTreeSet::new();
+    let reversed = [(500, 600), (601, 600), (400, 500), (1, 400), (0, 1)];
+    assert_eq!(sweep_targets(600, owner, &none, &reversed), None);
+    assert_eq!(sweep_targets(600, owner, &none, &[(1, 600)]), None);
+    assert_eq!(sweep_targets(600, owner, &none, &[(0, 600)]), None);
+    // The same refusal applies below a stopped level.
     assert_eq!(
-        sweep_targets(600, owner, &ordinary),
-        Some(std::collections::BTreeSet::from([601, 602]))
+        sweep_targets(600, owner, &BTreeSet::from([601]), &[(601, 600), (1, 601)]),
+        None
     );
+    let ordinary = [(600, 500), (601, 600), (500, 400), (400, 1)];
     assert_eq!(
-        sweep_targets(600, owner, &[]),
-        Some(std::collections::BTreeSet::new())
+        sweep_targets(600, owner, &none, &ordinary),
+        Some(BTreeSet::from([601]))
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn ps_route_sweep_reaches_a_grandchild_level_by_level() -> Result<(), String> {
+    // sh -> sh -> sleep: the `sleep` is two levels below the owned primary,
+    // so it is found only in the round after its parent was stopped.
+    use std::io::BufRead as _;
+    let mut command = Command::new("sh");
+    command
+        .args(["-c", "sh -c 'sleep 60 & echo $!; wait' & wait"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let mut owned = OwnedProcess::spawn(command).map_err(|error| error.to_string())?;
+    let stdout = owned
+        .stdout_pipe()
+        .take()
+        .ok_or_else(|| "wrapper stdout was not captured".to_string())?;
+    let mut line = String::new();
+    std::io::BufReader::new(stdout)
+        .read_line(&mut line)
+        .map_err(|error| format!("read the grandchild PID: {error}"))?;
+    let grandchild = line
+        .trim()
+        .parse::<u32>()
+        .map_err(|error| format!("invalid grandchild PID `{}`: {error}", line.trim()))?;
+    let mut rounds = 0_usize;
+    stop_and_kill_descendants(owned.id(), || {
+        rounds += 1;
+        ps_parent_links()
+    });
+    let terminated = owned.terminate_tree();
+    let stopped = descendant_stops_running(grandchild);
+    end_descendant(grandchild);
+    terminated?;
+    assert!(
+        stopped?,
+        "grandchild {grandchild} kept running after the ps-route sweep"
+    );
+    // One round per level, then the round that finds nothing new.
+    assert!(rounds >= 3, "two levels were swept in {rounds} rounds");
+    Ok(())
 }
 
 /// A wrapper-style child: `sh` starts a `sleep` that would outlive a kill of
