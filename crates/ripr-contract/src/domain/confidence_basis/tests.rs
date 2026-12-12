@@ -155,3 +155,69 @@ fn heuristic_only_related_test_caps_as_heuristic_not_no_related_test() {
         "{line}"
     );
 }
+
+#[test]
+fn caps_serialize_as_their_wire_codes_with_their_summaries() {
+    let expected = [
+        (
+            ConfidenceCap::PreviewStagesNotModeled,
+            "preview_stages_not_modeled",
+        ),
+        (
+            ConfidenceCap::SyntaxFirstNoTypeResolution,
+            "syntax_first_no_type_resolution",
+        ),
+        (ConfidenceCap::NoRelatedTest, "no_related_test"),
+        (
+            ConfidenceCap::HeuristicRelatedTestOnly,
+            "heuristic_related_test_only",
+        ),
+        (ConfidenceCap::OracleBelowStrong, "oracle_below_strong"),
+        (
+            ConfidenceCap::BoundaryInputNotMatched,
+            "boundary_input_not_matched",
+        ),
+        (
+            ConfidenceCap::ObservationNotConfirmed,
+            "observation_not_confirmed",
+        ),
+        (
+            ConfidenceCap::DiscriminatorNotEstablished,
+            "discriminator_not_established",
+        ),
+        (
+            ConfidenceCap::InfectionNotEstablished,
+            "infection_not_established",
+        ),
+        (
+            ConfidenceCap::PropagationNotEstablished,
+            "propagation_not_established",
+        ),
+    ];
+    for (cap, code) in expected {
+        assert_eq!(cap.as_str(), code, "{cap:?}");
+    }
+    let caps = [
+        ConfidenceCap::NoRelatedTest,
+        ConfidenceCap::OracleBelowStrong,
+    ];
+    let entries = basis_entries(&caps, Some(LanguageId::Python));
+    let read: Vec<(&str, String)> = entries
+        .iter()
+        .map(|entry| (entry.code, entry.summary.clone()))
+        .collect();
+    assert_eq!(
+        read,
+        vec![
+            (
+                "no_related_test",
+                ConfidenceCap::NoRelatedTest.summary(Some(LanguageId::Python))
+            ),
+            (
+                "oracle_below_strong",
+                ConfidenceCap::OracleBelowStrong.summary(Some(LanguageId::Python))
+            ),
+        ]
+    );
+    assert!(basis_entries(&[], None).is_empty());
+}

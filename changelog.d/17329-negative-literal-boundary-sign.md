@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Python and TypeScript: a comparison against a negative literal keeps its sign in the missing boundary check, so `n < -1` now asks for `n == -1` instead of the wrong `n == 1` on the repair card, the pilot recommendation and the agent packet. A comparison whose unquoted operand is computed (`n < b - 1`, `2 * n < 10`, `len(items) > 3`, `arr[i] < 3`) now names no boundary instead of a truncated one such as `n == b` (#17329).

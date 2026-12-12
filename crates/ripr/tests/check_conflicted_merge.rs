@@ -38,9 +38,8 @@ const LIB: &str = "pub fn is_adult(age: u32) -> bool {\n    age >= 18\n}\n\n\
 assert!(is_adult(30));\n    }\n}\n";
 
 /// A Cargo crate whose `main` and `feat` branches both edit the one body line,
-/// merged so that `src/lib.rs` is left unmerged with the unchanged signature
-/// line before and the unchanged closing brace after the conflict region.
-fn conflicted_merge(label: &str) -> Result<Scratch, String> {
+/// left on `main` before any merge.
+fn diverged(label: &str) -> Result<Scratch, String> {
     static SEQUENCE: AtomicU64 = AtomicU64::new(0);
     let root = std::env::temp_dir().join(format!(
         "ripr-conflicted-merge-{label}-{}-{}",
@@ -71,6 +70,15 @@ fn conflicted_merge(label: &str) -> Result<Scratch, String> {
     std::fs::write(root.join("src/lib.rs"), LIB.replace(">= 18", ">= 21"))
         .map_err(|error| error.to_string())?;
     git_ok(&root, &["commit", "-q", "-am", "main"])?;
+    Ok(scratch)
+}
+
+/// [`diverged`], merged so that `src/lib.rs` is left unmerged with the
+/// unchanged signature line before and the unchanged closing brace after the
+/// conflict region.
+fn conflicted_merge(label: &str) -> Result<Scratch, String> {
+    let scratch = diverged(label)?;
+    let root = scratch.0.clone();
     if git(&root, &["merge", "feat"])?.success() {
         return Err("fixture: the merge was expected to conflict".to_string());
     }
@@ -140,5 +148,82 @@ fn doctor_names_the_in_progress_merge_and_its_next_step() -> Result<(), String> 
     let clean = ripr(&scratch.0, &["doctor"])?;
     let clean_text = String::from_utf8_lossy(&clean.stdout);
     assert!(!clean_text.contains("mid-merge"), "{clean_text}");
+    Ok(())
+}
+
+/// `git am` keeps its state in `rebase-apply`, the directory an apply-backend
+/// rebase also uses. Doctor and the check-time warning must name the `am` and
+/// its own commands: Git refuses `git rebase --continue` during an `am`.
+#[test]
+fn doctor_names_an_interrupted_git_am_not_a_rebase() -> Result<(), String> {
+    let scratch = diverged("am")?;
+    let root = &scratch.0;
+    let patches = root.join("target").join("patches");
+    let patches_arg = patches.to_string_lossy().to_string();
+    git_ok(
+        root,
+        &["format-patch", "-q", "-1", "feat", "-o", &patches_arg],
+    )?;
+    let patch = std::fs::read_dir(&patches)
+        .map_err(|error| error.to_string())?
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .find(|path| path.extension().is_some_and(|ext| ext == "patch"))
+        .ok_or("fixture: format-patch wrote no patch")?;
+    let patch_arg = patch.to_string_lossy().to_string();
+    if git(root, &["am", "-q", &patch_arg])?.success() {
+        return Err("fixture: git am was expected to stop on the conflicting patch".to_string());
+    }
+
+    let output = ripr(root, &["doctor"])?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    for needle in ["mid-am", "git am --continue", "git am --abort"] {
+        assert!(text.contains(needle), "doctor must say {needle:?}: {text}");
+    }
+    assert!(
+        !text.contains("git rebase --continue"),
+        "an am is not a rebase: {text}"
+    );
+    let check = ripr(root, &["check", "--base", "HEAD", "--format", "json"])?;
+    let stderr = String::from_utf8_lossy(&check.stderr);
+    assert!(
+        stderr.contains("mid-am") && !stderr.contains("mid-rebase"),
+        "{stderr}"
+    );
+
+    // Negative control: once the am is aborted, nothing is in progress.
+    git_ok(root, &["am", "--abort"])?;
+    let clean = ripr(root, &["doctor"])?;
+    let clean_text = String::from_utf8_lossy(&clean.stdout);
+    assert!(!clean_text.contains("mid-am"), "{clean_text}");
+    Ok(())
+}
+
+/// A conflicted `git revert` leaves `REVERT_HEAD`; doctor names the revert and
+/// its commands, and the check-time warning discloses it.
+#[test]
+fn doctor_names_an_interrupted_revert() -> Result<(), String> {
+    let scratch = diverged("revert")?;
+    let root = &scratch.0;
+    std::fs::write(root.join("src/lib.rs"), LIB.replace(">= 18", ">= 25"))
+        .map_err(|error| error.to_string())?;
+    git_ok(root, &["commit", "-q", "-am", "later"])?;
+    if git(root, &["revert", "--no-edit", "HEAD~1"])?.success() {
+        return Err("fixture: the revert was expected to conflict".to_string());
+    }
+
+    let output = ripr(root, &["doctor"])?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    for needle in ["mid-revert", "git revert --continue", "git revert --abort"] {
+        assert!(text.contains(needle), "doctor must say {needle:?}: {text}");
+    }
+    let check = ripr(root, &["check", "--base", "HEAD", "--format", "json"])?;
+    let stderr = String::from_utf8_lossy(&check.stderr);
+    assert!(stderr.contains("mid-revert"), "{stderr}");
+
+    git_ok(root, &["revert", "--abort"])?;
+    let clean = ripr(root, &["doctor"])?;
+    let clean_text = String::from_utf8_lossy(&clean.stdout);
+    assert!(!clean_text.contains("mid-revert"), "{clean_text}");
     Ok(())
 }

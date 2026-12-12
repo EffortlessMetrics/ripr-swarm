@@ -37,6 +37,25 @@ nameable, but subject to narrowing, moving, or removal in a minor release
 with a changelog note. New public items land as unendorsed; promotion to
 endorsed-stable needs an explicit maintainer decision recorded here.
 
+Adding a field to an endorsed struct is an extension, not a break. These
+structs are not `#[non_exhaustive]`, so the promise depends on how a consumer
+uses them:
+
+- Build `CheckInput` from its default with struct update syntax
+  (`CheckInput { root, ..CheckInput::default() }`). A literal that names every
+  field stops compiling when a minor release adds one, and is outside the
+  promise.
+- `CheckOutput`, `Finding`, `Probe`, `RiprEvidence` and the other result types
+  are produced by `ripr`. Reading their public fields is covered. Building one
+  with a struct literal, or destructuring one without `..`, is not:
+  `CheckOutput` has private fields since 0.11 and cannot be built outside the
+  crate at all.
+
+The `ripr-contract` crate is outside this policy. It is an implementation
+package that each `ripr` release requires at one exact version (ADR 0027);
+its own paths carry no promise in any release. The contract types an
+integration needs are covered at their `ripr::` crate-root paths.
+
 `provider_contract` is excluded from the generic additive rule below.
 It is versioned separately by its `ripr_*_v1` schema versions, and
 unknown fields fail closed (proven by the unknown-field rejection

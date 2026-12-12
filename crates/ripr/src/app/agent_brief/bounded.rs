@@ -112,6 +112,14 @@ impl<'a> BoundedAgentBrief<'a> {
         })
     }
 
+    /// Whether any observed seam matched the working set. Until one does the
+    /// candidates are repo-actionable fallback picks drawn only from what the
+    /// scoped inventory evaluated, so a caller wanting the repo-wide fallback
+    /// must select over the complete inventory instead (#17504).
+    pub(crate) fn matched_scope(&self) -> bool {
+        self.matched_scope
+    }
+
     /// Seams classified and handed to this consumer so far, whether retained,
     /// omitted by policy or ignored as fallback. A run stopped by its budget
     /// reports this as work done, never as a completed inventory.
@@ -481,6 +489,12 @@ impl<'a> BoundedAgentBrief<'a> {
                 .omission_counts
                 .iter()
                 .filter(|item| item.kind.is_static_limited())
+                .map(|item| item.count)
+                .sum(),
+            omitted_strongly_gripped: self
+                .omission_counts
+                .iter()
+                .filter(|item| item.kind.is_strongly_gripped())
                 .map(|item| item.count)
                 .sum(),
         })

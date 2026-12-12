@@ -1,0 +1,25 @@
+# Pins tuple-element binding-to-return evaluation (#17430) under RIPR-SPEC-0357 and RIPR-SPEC-0096.
+[[extend]]
+id = "RIPR-SPEC-0357"
+tests = [
+  "crates/ripr/tests/tuple_element_binding_return.rs::an_exact_tuple_pin_that_differs_at_the_changed_element_is_exposed",
+  "crates/ripr/tests/tuple_element_binding_return.rs::an_input_at_which_both_versions_agree_is_not_a_discriminator",
+  "crates/ripr/tests/tuple_element_binding_return.rs::shapes_the_tuple_reading_does_not_decide_stay_unexposed",
+  "crates/ripr/src/analysis/probes/binding_return/tests.rs::a_binding_that_is_one_tuple_tail_element_is_a_tuple_element_flow",
+  "crates/ripr/src/analysis/probes/binding_return/tests.rs::a_tuple_tail_that_transforms_or_repeats_the_binding_is_not_a_flow",
+]
+code = [
+  "crates/ripr/src/analysis/probes/binding_return.rs",
+  "crates/ripr/src/analysis/classify/binding_return_flow.rs",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0096"
+tests = [
+  "crates/ripr/src/analysis/classify/const_flow/tests.rs::the_extended_grammar_reads_bit_operations_bytes_casts_indexes_and_tuples",
+  "crates/ripr/src/analysis/classify/const_flow/tests.rs::the_extended_grammar_refuses_what_it_cannot_model",
+  "crates/ripr/src/analysis/classify/const_flow/tests.rs::the_base_grammar_is_unchanged_by_the_extension",
+]
+code = [
+  "crates/ripr/src/analysis/classify/const_flow/expr.rs",
+]
