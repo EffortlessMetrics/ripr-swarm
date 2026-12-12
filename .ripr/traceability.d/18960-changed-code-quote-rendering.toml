@@ -1,0 +1,11 @@
+[[extend]]
+id = "RIPR-SPEC-0008"
+tests = [
+  "crates/ripr/src/output/sarif/tests.rs::alert_messages_keep_a_changed_backtick_inside_one_code_span",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0012"
+tests = [
+  "crates/ripr/src/output/ci_summary/annotations/tests.rs::a_displaced_multi_line_gap_expression_is_quoted_on_one_line",
+]
