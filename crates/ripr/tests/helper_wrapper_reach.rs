@@ -2780,21 +2780,27 @@ fn forwarder_method_that_drops_or_transforms_the_result_is_not_credited() -> Res
     Ok(())
 }
 
+const FIN_ITEM: &str = "pub struct Fin;\nimpl Fin {\n    pub fn grow(&mut self, wanted: usize) -> Result<bool, Overflow> {\n        Ok(wanted > 1)\n    }\n}";
+
+/// #18017: a method name another type shares is not identity, but a receiver
+/// the test built as the forwarder's own type still reaches it.
 #[test]
-fn forwarder_method_name_shared_with_another_type_relates_only_a_typed_receiver()
--> Result<(), String> {
-    // #19010: the receiver is declared as `Pool`, so `Fin::grow` is not a rival.
-    // The class may be weakly_exposed but never `exposed` for a shared name.
-    let other = "pub struct Fin;\nimpl Fin {\n    pub fn grow(&mut self, wanted: usize) -> Result<bool, Overflow> {\n        Ok(wanted > 1)\n    }\n}";
-    let finding = forwarder_finding(other, FORWARDING_METHOD, GROW_TESTS)?;
+fn forwarder_method_name_shared_with_another_type_relates_by_receiver_type() -> Result<(), String> {
+    let finding = forwarder_finding(FIN_ITEM, FORWARDING_METHOD, GROW_TESTS)?;
     assert_eq!(
         relation_of(&finding, "grow_pins_the_boundary"),
         Some("helper_owner_call"),
         "{finding}"
     );
-    assert_ne!(finding["classification"], "exposed", "{finding}");
-    // An unresolved receiver keeps the shared name a refusal.
-    let unresolved = forwarder_source(other, FORWARDING_METHOD, GROW_TESTS).replace(
+    assert_eq!(finding["ripr"]["reach"]["state"], "yes", "{finding}");
+    Ok(())
+}
+
+/// #19010: an unresolved receiver keeps a shared method name a refusal.
+#[test]
+fn forwarder_method_name_shared_with_another_type_unresolved_receiver_is_not_related()
+-> Result<(), String> {
+    let unresolved = forwarder_source(FIN_ITEM, FORWARDING_METHOD, GROW_TESTS).replace(
         "let mut pool = Pool { spilled: false };",
         "let mut pool = build_pool();",
     );
@@ -2804,6 +2810,22 @@ fn forwarder_method_name_shared_with_another_type_relates_only_a_typed_receiver(
         Some("helper_owner_call"),
         "{finding}"
     );
+    assert_ne!(finding["ripr"]["reach"]["state"], "yes", "{finding}");
+    assert_ne!(finding["classification"], "exposed", "{finding}");
+    Ok(())
+}
+
+#[test]
+fn forwarder_method_name_shared_with_another_type_is_not_related_through_that_type()
+-> Result<(), String> {
+    let tests = "        let mut fin = Fin;\n        assert_eq!(fin.grow(3), Ok(true));\n        assert_eq!(fin.grow(4), Ok(true));";
+    let finding = forwarder_finding(FIN_ITEM, FORWARDING_METHOD, tests)?;
+    assert_ne!(
+        relation_of(&finding, "grow_pins_the_boundary"),
+        Some("helper_owner_call"),
+        "{finding}"
+    );
+    assert_ne!(finding["ripr"]["reach"]["state"], "yes", "{finding}");
     assert_ne!(finding["classification"], "exposed", "{finding}");
     Ok(())
 }
