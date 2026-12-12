@@ -44,6 +44,21 @@ use oxc_ast::ast::{
 use oxc_ast_visit::{Visit, walk};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+/// The stable local factory and how its product can consume a callback (#18334).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+pub(crate) struct CallbackFactory {
+    pub(crate) name: String,
+    pub(crate) result: CallbackProductKind,
+}
+
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
+pub(crate) enum CallbackProductKind {
+    Callback,
+    MatcherObject,
+}
+
 /// Maximum call edges followed from an exported entry to the owner. Matches
 /// the Rust helper-owner graph bound (`HELPER_OWNER_CALL_GRAPH_MAX_HOPS`).
 pub(crate) const MODULE_ENTRY_MAX_HOPS: usize = 3;
@@ -106,6 +121,11 @@ pub(crate) struct TypeScriptModuleEntry {
     /// modeled, so such reach is never more than unknown.
     #[serde(default)]
     pub(crate) closure: bool,
+    /// The local factory in `export const entry = factory(owner)` (#18334).
+    /// A test can pass the product on without ever calling it by name.
+    // A null field records a checked non-product. Missing metadata is stale.
+    #[serde(deserialize_with = "serde::Deserialize::deserialize")]
+    pub(crate) callback_factory: Option<CallbackFactory>,
     /// `true` when the entry is the module's CommonJS whole export
     /// (`module.exports = other`, `export = other`, #16369): a test binds it
     /// with `const other = require(...)`, so its stand-in is a CommonJS whole
@@ -191,6 +211,10 @@ struct ModuleNode<'s> {
     /// Factory whose returned function this node's value is (`const p = f()`).
     /// Borrowed from an AST atom — no per-node allocation (#10087).
     factory: Option<&'s str>,
+    /// Sole bare argument of a call that initializes a constant.
+    callback_argument: Option<&'s str>,
+    /// Form of the callback-bearing value returned by this factory.
+    callback_result: Option<CallbackProductKind>,
     /// Function texts the declaration returns directly, when it is a factory.
     returned_texts: Vec<CallText<'s>>,
     /// Names the declaration's code references (#13592): every identifier
@@ -537,9 +561,23 @@ pub(crate) fn module_entries_and_outbound<'a>(
             // export already reaches by calls, and each export is visited
             // once, so no entry here duplicates another.
             let owner_entries = entries.entry(reached.to_string()).or_default();
+            let callback_factory = nodes.get(local.as_str()).and_then(|node| {
+                let factory = node.factory?;
+                if node.callback_argument != Some(reached)
+                    || reassigned.contains(factory)
+                    || reassigned.contains(local.as_str())
+                {
+                    return None;
+                }
+                Some(CallbackFactory {
+                    name: factory.to_owned(),
+                    result: nodes.get(factory)?.callback_result?,
+                })
+            });
             owner_entries.extend(exported.iter().map(|entry| TypeScriptModuleEntry {
                 hops: u8::try_from(hops).unwrap_or(u8::MAX),
                 closure: true,
+                callback_factory: callback_factory.clone(),
                 ..entry.clone()
             }));
         }
@@ -765,6 +803,7 @@ fn export_entry(exported: &str) -> TypeScriptModuleEntry {
         hops: 0,
         cross_module: None,
         closure: false,
+        callback_factory: None,
         commonjs_whole: false,
     }
 }
@@ -797,6 +836,11 @@ fn collect_function_as<'a>(
     let returned = returned_functions(&body.statements);
     let dormant = returned_generators(&body.statements);
     add_function_node(name, func.span, &returned, &dormant, source, nodes);
+    if !func.r#async
+        && let Some(node) = nodes.get_mut(name)
+    {
+        node.callback_result = callback_result(&func.params, single_return(&body.statements));
+    }
     add_function_references(name, &func.params, body, &returned, &dormant, nodes);
     // A named function expression binds its own name inside its body
     // (`const label = function helper() { return helper.name; }`): a
@@ -832,7 +876,96 @@ fn collect_arrow_as<'a>(
         )
     };
     add_function_node(name, arrow.span, &returned, &dormant, source, nodes);
+    if !arrow.r#async
+        && let Some(node) = nodes.get_mut(name)
+    {
+        let result = if arrow.expression {
+            arrow_expression_body(arrow)
+        } else {
+            single_return(&arrow.body.statements)
+        };
+        node.callback_result = callback_result(&arrow.params, result);
+    }
     add_function_references(name, &arrow.params, &arrow.body, &returned, &dormant, nodes);
+}
+
+fn single_return<'a>(statements: &'a [Statement<'a>]) -> Option<&'a Expression<'a>> {
+    let [Statement::ReturnStatement(ret)] = statements else {
+        return None;
+    };
+    ret.argument.as_ref()
+}
+
+fn sole_parameter<'a>(params: &'a FormalParameters<'a>) -> Option<&'a str> {
+    let [param] = params.items.as_slice() else {
+        return None;
+    };
+    if params.rest.is_some() || param.initializer.is_some() {
+        return None;
+    }
+    binding_identifier_name(&param.pattern)
+}
+
+/// An array method can invoke a returned callback, but an object retaining
+/// that callback needs a pattern consumer. Ignore a factory that discarded it.
+fn callback_result<'a>(
+    params: &'a FormalParameters<'a>,
+    result: Option<&'a Expression<'a>>,
+) -> Option<CallbackProductKind> {
+    let param = sole_parameter(params)?;
+    let result = unwrap_type_wrappers(result?);
+    if matches!(result, Expression::Identifier(id) if id.name == param) {
+        return Some(CallbackProductKind::Callback);
+    }
+    if !matches!(result, Expression::ObjectExpression(_)) {
+        return None;
+    }
+    struct Invocation<'p> {
+        parameter: &'p str,
+        called: bool,
+        rebound: bool,
+    }
+    impl<'a> Visit<'a> for Invocation<'_> {
+        fn visit_call_expression(&mut self, call: &oxc_ast::ast::CallExpression<'a>) {
+            self.called |=
+                matches!(&call.callee, Expression::Identifier(id) if id.name == self.parameter);
+            walk::walk_call_expression(self, call);
+        }
+
+        fn visit_binding_identifier(&mut self, id: &BindingIdentifier<'a>) {
+            self.rebound |= id.name == self.parameter;
+        }
+
+        // A matcher may replace the captured callback before invoking it.
+        // Only writes to the binding count, not writes to a same-named field.
+        fn visit_simple_assignment_target(&mut self, target: &SimpleAssignmentTarget<'a>) {
+            self.rebound |= match target {
+                SimpleAssignmentTarget::AssignmentTargetIdentifier(id) => id.name == self.parameter,
+                _ => matches!(
+                    target.get_expression().map(Expression::get_inner_expression),
+                    Some(Expression::Identifier(id)) if id.name == self.parameter
+                ),
+            };
+            walk::walk_simple_assignment_target(self, target);
+        }
+
+        fn visit_assignment_target_property_identifier(
+            &mut self,
+            target: &AssignmentTargetPropertyIdentifier<'a>,
+        ) {
+            self.rebound |= target.binding.name == self.parameter;
+            walk::walk_assignment_target_property_identifier(self, target);
+        }
+
+        fn visit_ts_type(&mut self, _it: &TSType<'a>) {}
+    }
+    let mut invocation = Invocation {
+        parameter: param,
+        called: false,
+        rebound: false,
+    };
+    invocation.visit_expression(result);
+    (invocation.called && !invocation.rebound).then_some(CallbackProductKind::MatcherObject)
 }
 
 /// A function node: its own calls exclude the functions it returns, which
@@ -952,7 +1085,14 @@ fn collect_variables<'a>(
                     add_value(values);
                     continue;
                 }
-                nodes.entry(name).or_default().factory = Some(callee.name.as_str());
+                let node = nodes.entry(name).or_default();
+                node.factory = Some(callee.name.as_str());
+                if is_const
+                    && !call.optional
+                    && let [Argument::Identifier(id)] = call.arguments.as_slice()
+                {
+                    node.callback_argument = Some(id.name.as_str());
+                }
                 // The callee and every argument (callbacks included) are
                 // closure references of the built value (#13592).
                 let mut references = References::default();
@@ -960,7 +1100,6 @@ fn collect_variables<'a>(
                 let References {
                     referenced, bound, ..
                 } = references;
-                let node = nodes.entry(name).or_default();
                 push_unbound(&mut node.references, referenced, &bound);
                 names.push(name);
             }

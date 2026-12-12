@@ -200,6 +200,7 @@ fn class_entries_for(
                 hops: 0,
                 cross_module: None,
                 closure: false,
+                callback_factory: None,
                 commonjs_whole: false,
             })
             .collect();
@@ -354,7 +355,7 @@ fn has_method_shorthand(code: &str, body_start: usize) -> bool {
     })
 }
 
-fn matching_open_paren(code: &str, close: usize) -> Option<usize> {
+pub(super) fn matching_open_paren(code: &str, close: usize) -> Option<usize> {
     let mut depth = 0usize;
     for (index, ch) in code[..=close].char_indices().rev() {
         match ch {
@@ -598,7 +599,7 @@ pub(super) fn callback_runs_synchronously(head: &str) -> bool {
 
 /// `callee` without a trailing explicit type argument list (`map<string>`),
 /// which is erased at runtime. An arrow (`=>`) or a comparison is left as is.
-fn before_type_arguments(callee: &str) -> &str {
+pub(super) fn before_type_arguments(callee: &str) -> &str {
     if !callee.ends_with('>') {
         return callee;
     }
