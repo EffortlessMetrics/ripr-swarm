@@ -234,6 +234,9 @@ struct CallText<'s> {
 #[derive(Default)]
 struct ModuleValues<'s> {
     names: BTreeSet<&'s str>,
+    /// A computed numeric const is immutable even when passed to other code.
+    /// Its unshadowed references support only closure reach (#11137).
+    arithmetic: BTreeSet<&'s str>,
     /// Parsed offset of each binding identifier.
     decl_starts: BTreeMap<&'s str, usize>,
     /// Values an immediately invoked function builds (#15928).
@@ -299,6 +302,7 @@ pub(crate) fn module_entries_and_outbound<'a>(
     );
     let ModuleValues {
         names: mut values,
+        mut arithmetic,
         decl_starts,
         built,
         classes,
@@ -323,6 +327,12 @@ pub(crate) fn module_entries_and_outbound<'a>(
     values.retain(|name| {
         !nodes.contains_key(name) && !exported_values.contains(name) && mentioned.contains(name)
     });
+    // As for other value bindings, exported names and ambiguous code stay
+    // outside the graph. The stricter read-only scan below still determines
+    // whether a value deserves a call edge.
+    // An export list or `export default y` records the local name in the
+    // export map without marking its declaration as exported.
+    arithmetic.retain(|name| values.contains(name) && !exports.contains_key(*name));
     // The whole-module mask is built only when a value or class needs it.
     let mut method_nodes_of_classes = Vec::new();
     if !values.is_empty() || !classes.is_empty() {
@@ -332,6 +342,7 @@ pub(crate) fn module_entries_and_outbound<'a>(
         // text scan cannot see, so the module follows none of them.
         if runs_dynamic_or_escaped_code(&masked_source) {
             values.clear();
+            arithmetic.clear();
         }
         values.retain(|name| {
             never_mutated_in_module(
@@ -487,7 +498,7 @@ pub(crate) fn module_entries_and_outbound<'a>(
                 .copied()
                 .filter(|target| {
                     target != name
-                        && nodes.contains_key(target)
+                        && (nodes.contains_key(target) || arithmetic.contains(target))
                         && !reassigned.contains(target)
                         && !calls.is_some_and(|calls| calls.contains(target))
                 })
@@ -996,6 +1007,15 @@ fn collect_variables<'a>(
         let add_value = |values: &mut ModuleValues<'a>| {
             values.names.insert(name);
             values.decl_starts.insert(name, start);
+            // Unlike addition, these operators cannot concatenate strings.
+            // The result, if evaluation completes, is a number or bigint.
+            if is_const
+                && let Expression::BinaryExpression(binary) = unwrap_type_wrappers(init)
+                && binary.operator.is_arithmetic()
+                && binary.operator != oxc_ast::ast::BinaryOperator::Addition
+            {
+                values.arithmetic.insert(name);
+            }
         };
         match unwrap_type_wrappers(init) {
             Expression::ArrowFunctionExpression(arrow) => {
