@@ -79,7 +79,7 @@ const IF_CALLING_BRANCH: (&str, &str) = (
 /// #17066 review: branches whose value can panic when the mutant selects
 /// them. A masked assertion still goes red on such a mutant, so these keep
 /// their strong grip. Each pairs the owner with its changed condition.
-const PANICKING_BRANCHES: [(&str, &str); 4] = [
+const PANICKING_BRANCHES: [(&str, &str); 7] = [
     (
         "pub fn over(i: usize) -> bool {\n    if i < 10 { T[i] } else { false }\n}\nconst T: [bool; 10] = [true; 10];\n",
         "i < 10",
@@ -94,6 +94,19 @@ const PANICKING_BRANCHES: [(&str, &str); 4] = [
     ),
     (
         "pub fn over(qty: u32) -> bool {\n    if qty > 10 { qty - 11 > 0 } else { false }\n}\n",
+        "qty > 10",
+    ),
+    // #17276: an operator on a user type can be overloaded to panic.
+    (
+        "pub fn over(qty: u32) -> bool {\n    if qty > 10 { PROBE == PROBE } else { false }\n}\npub struct Loud;\npub const PROBE: Loud = Loud;\nimpl PartialEq for Loud {\n    fn eq(&self, _: &Self) -> bool {\n        panic!(\"loud\")\n    }\n}\n",
+        "qty > 10",
+    ),
+    (
+        "pub fn over(qty: u32) -> bool {\n    if qty > 10 { !PROBE } else { false }\n}\npub struct Loud;\npub const PROBE: Loud = Loud;\nimpl std::ops::Not for Loud {\n    type Output = bool;\n    fn not(self) -> bool {\n        panic!(\"loud\")\n    }\n}\n",
+        "qty > 10",
+    ),
+    (
+        "pub fn over(qty: u32) -> bool {\n    if qty > 10 { PROBE % 2 } else { false }\n}\npub struct Loud;\npub const PROBE: Loud = Loud;\nimpl std::ops::Rem<u32> for Loud {\n    type Output = bool;\n    fn rem(self, _: u32) -> bool {\n        panic!(\"loud\")\n    }\n}\n",
         "qty > 10",
     ),
 ];
@@ -140,16 +153,57 @@ const HELPERS: &str = "    fn ignore(v: bool) -> bool {
     }
 ";
 
+/// #17276: `pass` reaches the test through a glob from another file, while
+/// this file declares only an unused ignoring decoy of that name.
+const GLOB_FORWARDING: Layout = Layout {
+    lib_tail: "pub mod forwarding;\n",
+    helpers: "    use crate::forwarding::*;\n    mod decoy {\n        pub fn pass(_: bool) -> bool {\n            true\n        }\n    }\n",
+    files: &[(
+        "src/forwarding.rs",
+        "pub fn pass(v: bool) -> bool {\n    v\n}\n",
+    )],
+};
+
+/// The same decoy with no glob import: `pass` names the file's only helper.
+const LOCAL_ONLY: Layout = Layout {
+    lib_tail: "",
+    helpers: "    fn pass(_: bool) -> bool {\n        true\n    }\n",
+    files: &[],
+};
+
+/// The default test module: [`HELPERS`] beside `use super::*;`.
+const DEFAULT_LAYOUT: Layout = Layout {
+    lib_tail: "",
+    helpers: HELPERS,
+    files: &[],
+};
+
+struct Layout {
+    /// Items after the owner in `src/lib.rs`.
+    lib_tail: &'static str,
+    /// The test module's items besides `use super::*;` and the test.
+    helpers: &'static str,
+    /// Other files of the crate, by path.
+    files: &'static [(&'static str, &'static str)],
+}
+
 fn subject(owner: (&str, &str), body: &str) -> Result<Scratch, String> {
+    subject_in(owner, &DEFAULT_LAYOUT, body)
+}
+
+fn subject_in(owner: (&str, &str), layout: &Layout, body: &str) -> Result<Scratch, String> {
     let scratch = Scratch::create()?;
     let manifest =
         "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\npublish = false\n";
     let lib = format!(
-        "{}\n#[cfg(test)]\nmod tests {{\n    use super::*;\n\n{HELPERS}\n    #[test]\n    fn t() {{\n        {body}\n    }}\n}}\n",
-        owner.0
+        "{}{}\n#[cfg(test)]\nmod tests {{\n    use super::*;\n\n{}\n    #[test]\n    fn t() {{\n        {body}\n    }}\n}}\n",
+        owner.0, layout.lib_tail, layout.helpers
     );
     std::fs::write(scratch.0.join("Cargo.toml"), manifest).map_err(|error| error.to_string())?;
     std::fs::write(scratch.0.join("src/lib.rs"), lib).map_err(|error| error.to_string())?;
+    for (path, text) in layout.files {
+        std::fs::write(scratch.0.join(path), text).map_err(|error| error.to_string())?;
+    }
     let diff = format!(
         "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -2,1 +2,1 @@\n{}",
         owner.1
@@ -160,7 +214,15 @@ fn subject(owner: (&str, &str), body: &str) -> Result<Scratch, String> {
 
 /// The diff-scope predicate finding's (classification, discriminate summary).
 fn predicate_finding(owner: (&str, &str), body: &str) -> Result<(String, String), String> {
-    let scratch = subject(owner, body)?;
+    predicate_finding_in(owner, &DEFAULT_LAYOUT, body)
+}
+
+fn predicate_finding_in(
+    owner: (&str, &str),
+    layout: &Layout,
+    body: &str,
+) -> Result<(String, String), String> {
+    let scratch = subject_in(owner, layout, body)?;
     let report = check_workspace(CheckInput {
         root: scratch.0.clone(),
         diff_file: Some(scratch.0.join("change.diff")),
@@ -240,6 +302,8 @@ fn a_helper_that_never_reads_its_argument_masks_the_owner_value_in_diff_scope() 
         "assert_eq!(unread(over(10)), true);",
         "assert_eq!(unread::<bool>(over(10)), true);",
         "assert_eq!(dropped(over(10)), true);",
+        // #17276: `r#ignore` is the identifier `ignore`.
+        "assert_eq!(r#ignore(over(10)), true);",
         // The two-argument control already reads masked (#14206).
         "assert_eq!(first(true, over(10)), true);",
     ] {
@@ -265,6 +329,15 @@ fn a_helper_that_reads_its_argument_or_cannot_be_resolved_keeps_the_forwarding_r
             "let ignore = |v: bool| v; assert_eq!(ignore(over(10)), true);",
             "exposed",
         ),
+        // #17276: a deferred `let`, or a raw-spelled local, shadows too.
+        (
+            "let ignore; ignore = |v: bool| v; assert_eq!(ignore(over(10)), true);",
+            "exposed",
+        ),
+        (
+            "let r#ignore = |v: bool| v; assert_eq!(r#ignore(over(10)), true);",
+            "exposed",
+        ),
         // A path-qualified call is not read through the file's helper.
         ("assert_eq!(self::ignore(over(10)), true);", "exposed"),
         ("assert_eq!(over(10), true);", "exposed"),
@@ -272,6 +345,20 @@ fn a_helper_that_reads_its_argument_or_cannot_be_resolved_keeps_the_forwarding_r
         let (found, summary) = predicate_finding(TAIL, body)?;
         assert_eq!(found, class, "{body}: {summary}");
     }
+    Ok(())
+}
+
+/// #17276: a glob import can bring the called helper from another file, so
+/// the file's ignoring decoy of that name is not read; without the glob it
+/// is.
+#[test]
+fn a_glob_imported_helper_keeps_the_forwarding_reading() -> Result<(), String> {
+    let body = "assert_eq!(pass(over(10)), true);";
+    let (class, summary) = predicate_finding_in(TAIL, &GLOB_FORWARDING, body)?;
+    assert_eq!(class, "exposed", "glob: {summary}");
+    let (class, summary) = predicate_finding_in(TAIL, &LOCAL_ONLY, body)?;
+    assert_eq!(class, "weakly_exposed", "local: {summary}");
+    assert!(summary.contains(MASKED_SUMMARY), "local: {summary}");
     Ok(())
 }
 

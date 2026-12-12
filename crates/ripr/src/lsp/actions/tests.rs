@@ -788,6 +788,60 @@ fn python_snapshot() -> AnalysisSnapshot {
     }
 }
 
+/// Capability matrix for the related-test navigation route owner
+/// (RIPR-SPEC-0129): client command, server showDocument, unbindable
+/// showDocument, and neither capability.
+#[test]
+fn navigation_route_capability_matrix() -> Result<(), String> {
+    let target = || serde_json::json!({"uri": "file:///src/lib.rs", "line": 3});
+    let mut client_command = ClientFeatureProfile::unsupported();
+    client_command.ripr_editor = Some(crate::lsp::client_features::RiprEditorClientCapabilities {
+        version: "test".to_string(),
+        commands: vec![OPEN_RELATED_TEST_COMMAND.to_string()],
+        guarded_test_edit: false,
+    });
+    let route = related_test_navigation_route(target(), None, &client_command);
+    assert_eq!(
+        route.map(|(command, name, _)| (command, name)),
+        Some((OPEN_RELATED_TEST_COMMAND, "open_related_test"))
+    );
+
+    // showDocument without a bindable snapshot identity has no route.
+    let mut show_document = ClientFeatureProfile::unsupported();
+    show_document.show_document = true;
+    assert!(related_test_navigation_route(target(), None, &show_document).is_none());
+    assert!(
+        related_test_navigation_route(target(), None, &ClientFeatureProfile::unsupported())
+            .is_none()
+    );
+
+    // The unbindable showDocument case keeps a visible inert action for a
+    // disabled-capable client, and the compatible omission otherwise.
+    let diagnostic = Diagnostic::default();
+    assert!(
+        open_related_test_action(target(), &diagnostic, None, &show_document).is_none(),
+        "no disabled support keeps the omission"
+    );
+    let mut show_document_disabled = show_document.clone();
+    show_document_disabled.code_action_disabled = true;
+    let action = open_related_test_action(target(), &diagnostic, None, &show_document_disabled)
+        .ok_or_else(|| "unbindable showDocument still offers guidance".to_string())?;
+    let CodeActionOrCommand::CodeAction(action) = action else {
+        return Err("expected a code action".to_string());
+    };
+    assert!(action.command.is_none(), "inert action executes nothing");
+    assert!(action.disabled.is_some(), "inert action names its reason");
+    assert!(
+        action
+            .data
+            .as_ref()
+            .and_then(|data| data.get("disabled_reason"))
+            .and_then(serde_json::Value::as_str)
+            == Some("stale_snapshot")
+    );
+    Ok(())
+}
+
 fn action_titles(actions: &[CodeActionOrCommand]) -> Vec<&str> {
     actions
         .iter()

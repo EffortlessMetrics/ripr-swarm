@@ -708,6 +708,7 @@ fn owner_from_function(
         route_returns_body,
         route_dispatch_ambiguous: false,
         route_dict_annotation: false,
+        route_app_aliases: Vec::new(),
     }
 }
 
@@ -846,6 +847,7 @@ fn owner_from_class(
         route_returns_body: false,
         route_dispatch_ambiguous: false,
         route_dict_annotation: false,
+        route_app_aliases: Vec::new(),
     }
 }
 
@@ -895,6 +897,7 @@ pub(super) fn module_owner(
         route_returns_body: false,
         route_dispatch_ambiguous: false,
         route_dict_annotation: false,
+        route_app_aliases: Vec::new(),
     }
 }
 
@@ -1078,6 +1081,7 @@ pub(super) fn collect_tests_from_statements(
                 let generated_inputs = super::hypothesis::given_parameter_names(
                     &function.args,
                     &function.decorator_list,
+                    &definition_imports,
                 );
                 let parametrize_scope = ParametrizeScope {
                     imports: &definition_imports,
@@ -1216,6 +1220,7 @@ pub(super) fn collect_tests_from_statements(
                     parametrize,
                     generated_inputs,
                     framework,
+                    doctest_example: false,
                     assertions,
                     assertion_admission,
                     bare_sibling_modules: Vec::new(),
@@ -1236,6 +1241,7 @@ pub(super) fn collect_tests_from_statements(
                 let generated_inputs = super::hypothesis::given_parameter_names(
                     &function.args,
                     &function.decorator_list,
+                    &definition_imports,
                 );
                 let parametrize_scope = ParametrizeScope {
                     imports: &definition_imports,
@@ -1365,6 +1371,7 @@ pub(super) fn collect_tests_from_statements(
                     parametrize,
                     generated_inputs,
                     framework,
+                    doctest_example: false,
                     assertions,
                     assertion_admission,
                     bare_sibling_modules: Vec::new(),
@@ -1816,9 +1823,10 @@ fn has_unresolved_base(statements: &[Stmt], class: &ast::StmtClassDef) -> bool {
     walk(statements, class, 0)
 }
 
-/// A class that names a unittest case base directly: `TestCase` or the
+/// A class that names a unittest case base directly: `TestCase`, the
 /// standard library's `IsolatedAsyncioTestCase` (async `test*` methods run on
-/// an event loop), bare or through a module (`unittest.`, `django.test.`).
+/// an event loop) or one of Django's test case classes, bare or through a
+/// module (`unittest.`, `django.test.`).
 fn is_unittest_class(class: &ast::StmtClassDef) -> bool {
     class.bases.iter().any(|base| {
         expr_full_name(base).is_some_and(|name| {
@@ -1843,9 +1851,19 @@ fn names_isolated_async_case(class: &ast::StmtClassDef) -> bool {
     })
 }
 
-/// The standard unittest case bases a collected class names directly; neither
-/// defines a `test*` member of its own.
-const UNITTEST_CASE_BASES: [&str; 2] = ["TestCase", "IsolatedAsyncioTestCase"];
+/// The unittest case bases a collected class names directly; none defines a
+/// `test*` member of its own. Besides the standard library's two, Django's
+/// test case classes are `unittest.TestCase` subclasses that both Django's
+/// runner and plain unittest collect (#17441); `SimpleTestCase` is the
+/// standard base for Django tests that need no database.
+const UNITTEST_CASE_BASES: [&str; 6] = [
+    "TestCase",
+    "IsolatedAsyncioTestCase",
+    "SimpleTestCase",
+    "TransactionTestCase",
+    "LiveServerTestCase",
+    "StaticLiveServerTestCase",
+];
 
 /// Which same-scope classes pytest or unittest collects (#4562).
 ///

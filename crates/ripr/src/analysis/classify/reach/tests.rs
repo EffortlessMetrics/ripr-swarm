@@ -89,6 +89,34 @@ fn test_module_caller_and_ambiguous_caller_name_are_not_links() -> Result<(), St
     Ok(())
 }
 
+fn tally<'a>(names: impl Iterator<Item = &'a str>) -> HashMap<&'a str, usize> {
+    let mut counts: HashMap<&'a str, usize> = HashMap::new();
+    for name in names {
+        *counts.entry(name).or_insert(0) += 1;
+    }
+    counts
+}
+
+#[test]
+fn one_identifier_walk_keeps_named_and_free_occurrences_in_order() {
+    let source = "fn café() { café(); m::café(); x.café(); T::café(); } // café in prose";
+    IDENTIFIER_WALKS.with(|walks| walks.set(0));
+    let packed = scan_source_namings(source);
+    assert_eq!(IDENTIFIER_WALKS.with(|walks| walks.get()), 1);
+    assert_eq!(
+        packed.iter().collect::<Vec<_>>(),
+        [
+            ("T", 1, 1),
+            ("café", 5, 2),
+            ("fn", 1, 1),
+            ("in", 1, 0),
+            ("m", 1, 1),
+            ("prose", 1, 0),
+            ("x", 1, 1),
+        ]
+    );
+}
+
 #[test]
 fn given_free_and_method_names_when_packed_then_every_name_keeps_both_counts() {
     let source =
@@ -182,6 +210,69 @@ fn given_only_proximity_relations_when_building_reach_evidence_then_reach_is_no(
         "name-token tests must not appear in reach look-text: {}",
         evidence.summary
     );
+}
+
+/// #8387 (serde_json `d8bbd39`): a name-token test the diff itself adds is
+/// named first, ahead of same-file neighbours; untouched name-token tests
+/// stay unnamed and the reach state and confidence do not move.
+#[test]
+fn given_a_diff_added_name_token_test_when_building_reach_evidence_then_it_is_named_first() {
+    let owner = function("as_f32");
+    let doc = TestSummary {
+        file: PathBuf::from("src/number.rs"),
+        start_line: 176,
+        end_line: 180,
+        ..test("src/number.rs - from_f64 (line 176)")
+    };
+    let added = TestSummary {
+        file: PathBuf::from("tests/test.rs"),
+        start_line: 2178,
+        end_line: 2191,
+        ..test("test_partialeq_f32_out_of_range")
+    };
+    let other_token = TestSummary {
+        file: PathBuf::from("tests/lexical/num.rs"),
+        start_line: 72,
+        end_line: 80,
+        ..test("float_test")
+    };
+    let related = vec![
+        (&doc, RelationReason::SameTestFile),
+        (&added, RelationReason::WeakTokenSubstring),
+        (&other_token, RelationReason::WeakTokenSubstring),
+    ];
+    let files = [crate::analysis::diff::ChangedFile {
+        path: PathBuf::from("tests/test.rs"),
+        added_lines: vec![crate::analysis::diff::ChangedLine {
+            line: 2180,
+            text: String::new(),
+            new_side_line: 2180,
+        }],
+        removed_lines: Vec::new(),
+    }];
+    let touched = crate::analysis::classify::DiffTouchedTests::from_changed_files(
+        &files,
+        [&doc, &added, &other_token],
+    );
+
+    let plain = reach_evidence(&related, Some(&owner), || false);
+    let with_diff = reach_evidence_with_diff(&related, Some(&owner), Some(&touched), || false);
+
+    assert_eq!(
+        plain.summary,
+        "No test is seen calling as_f32; tests share only its file or a name token: src/number.rs - from_f64 (line 176)"
+    );
+    assert_eq!(
+        with_diff.summary,
+        "No test is seen calling as_f32; tests share only its file or a name token: test_partialeq_f32_out_of_range, src/number.rs - from_f64 (line 176)"
+    );
+    assert!(
+        !with_diff.summary.contains("float_test"),
+        "{}",
+        with_diff.summary
+    );
+    assert_eq!(with_diff.state, plain.state);
+    assert_eq!(with_diff.confidence, plain.confidence);
 }
 
 /// #8387: when every related row is a name-token match, reach still
@@ -738,11 +829,21 @@ fn trait_identity_follows_the_path_and_the_files_foreign_imports() {
         );
         assert!(!names.may_reach_unseen(owner), "{}", owner.id.0);
     }
+    for owner in [&nested, &parent, &local_bare, &imported_std, &lookalike] {
+        assert_eq!(
+            names.runs_through_language_dispatch(owner),
+            owner_runs_through_language_dispatch(owner, &index),
+            "{}",
+            owner.id.0
+        );
+    }
     // The operator `+` runs `add` without spelling it.
     assert!(owner_may_be_reached_unseen(&imported_std, &index));
     assert!(names.may_reach_unseen(&imported_std));
+    assert!(names.runs_through_language_dispatch(&imported_std));
     assert!(owner_may_be_reached_unseen(&lookalike, &index));
     assert!(names.may_reach_unseen(&lookalike));
+    assert!(names.runs_through_language_dispatch(&lookalike));
 }
 
 /// #10061: a trait declared in a sibling workspace crate is the workspace's
@@ -985,6 +1086,31 @@ fn out_of_root_member_identity_follows_its_traits_and_manifest()
     assert_ne!(renamed, declared, "the member manifest moves the identity");
     let _ = std::fs::remove_dir_all(&base);
     Ok(())
+}
+
+#[test]
+fn reach_imported_names_matches_the_filtered_foreign_and_workspace_scans() {
+    let source = "use workspace::Add;
+use dep::Sub;
+use dep::Unrelated;
+use crate::Local;
+                  mod inner { use workspace::inner::Mul; }
+";
+    let crates = BTreeSet::from(["workspace".to_string()]);
+    let traits = HashSet::from(["Add".to_string(), "Sub".to_string(), "Mul".to_string()]);
+    let (foreign, workspace) = reach_imported_names(source, &crates, &traits);
+    let filtered_foreign: Vec<String> = foreign_imported_names(source)
+        .into_iter()
+        .filter(|name| traits.contains(name))
+        .collect();
+    assert_eq!(foreign, filtered_foreign);
+    assert_eq!(workspace, workspace_imported_names(source, &crates));
+    assert!(foreign.iter().any(|name| name == "Add"));
+    assert!(foreign.iter().any(|name| name == "Sub"));
+    assert!(!foreign.iter().any(|name| name == "Unrelated"));
+    assert!(!foreign.iter().any(|name| name == "Local"));
+    assert!(workspace.iter().any(|name| name == "Add"));
+    assert!(!workspace.iter().any(|name| name == "Sub"));
 }
 
 /// #9169 review: the `use` scan reads items, not text. A word ending in

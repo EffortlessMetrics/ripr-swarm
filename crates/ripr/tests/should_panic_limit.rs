@@ -229,3 +229,71 @@ fn keeps_gap(lib: &str, diff: &str, line: usize, label: &str) -> Result<(), Stri
     assert_eq!(finding.static_limit_kind, None, "{label} line {line}");
     Ok(())
 }
+
+/// The panic message on line 3 changed (#17462).
+const MESSAGE_DIFF: &str = "diff --git a/src/lib.rs b/src/lib.rs
+index 1111111..2222222 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -2,3 +2,3 @@
+     if index >= 100 {
+-        panic!(\"row index too large\");
++        panic!(\"index past the end\");
+     }
+";
+
+#[test]
+fn an_expected_message_the_change_removes_reads_as_static_unknown() -> Result<(), String> {
+    let finding = finding_on(
+        &source("#[should_panic(expected = \"too large\")]", "row(100);"),
+        MESSAGE_DIFF,
+        3,
+    )?;
+    assert_eq!(finding.class, ExposureClass::StaticUnknown, "{finding:?}");
+    assert_eq!(
+        finding.static_limit_kind.map(|kind| kind.as_str()),
+        Some("rust_panic_outcome_unresolved")
+    );
+    let step = finding.recommended_next_step.unwrap_or_default();
+    assert!(
+        step.contains("`rejects_index_one_hundred`")
+            && step.contains("panic message that this change removes"),
+        "{step}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_message_edit_the_test_does_not_expect_keeps_the_gap() -> Result<(), String> {
+    // The expected text was in neither message.
+    keeps_gap(
+        &source(
+            "#[should_panic(expected = \"grid needs columns\")]",
+            "row(100);",
+        ),
+        MESSAGE_DIFF,
+        3,
+        "unrelated expected text",
+    )?;
+    // An ignored test never runs by default.
+    keeps_gap(
+        &source(
+            "#[ignore]\n    #[should_panic(expected = \"too large\")]",
+            "row(100);",
+        ),
+        MESSAGE_DIFF,
+        3,
+        "ignored",
+    )?;
+    // The test carries an assertion, which other rules judge.
+    keeps_gap(
+        &source(
+            "#[should_panic(expected = \"too large\")]",
+            "assert_eq!(1 + 1, 2);\n        row(100);",
+        ),
+        MESSAGE_DIFF,
+        3,
+        "with an assertion",
+    )?;
+    Ok(())
+}

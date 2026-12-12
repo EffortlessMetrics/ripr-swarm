@@ -788,6 +788,25 @@ impl Reader<'_> {
                 || (clear(&self.test.file) && context.edges.iter().all(|edge| clear(&edge.parent))))
     }
 
+    /// #17276: whether the test body may bind `name` to a local: a binding
+    /// pattern of that name anywhere in it (`let ignore;`, `|ignore| ..`,
+    /// `Some(ignore) =>`), or a body that does not parse.
+    fn body_may_bind(&self, name: &str) -> bool {
+        let Some(parse) = parse_body(&self.test.body) else {
+            return true;
+        };
+        parse
+            .tree()
+            .syntax()
+            .descendants()
+            .filter_map(ast::IdentPat::cast)
+            .any(|pattern| {
+                pattern
+                    .name()
+                    .is_some_and(|bound| bound.text().trim_start_matches("r#") == name)
+            })
+    }
+
     fn replace_path_is_unshadowed(&self, absolute: bool) -> bool {
         self.repo_sources_clear(absolute, |source| std_path_is_unshadowed(source, absolute))
     }
@@ -1144,7 +1163,10 @@ impl Reader<'_> {
         // #17066: a helper with only the owner's value to answer from can
         // still ignore it (`fn ignore(v: bool) -> bool { let _ = v; true }`).
         // Only a bare call the test cannot have rebound to a local reads
-        // the file's helper; the owner value it receives is masked.
+        // the file's helper; the owner value it receives is masked. #17276:
+        // `r#ignore` names `ignore`, and any binding in the body (a deferred
+        // `let ignore;`, a closure or `match` parameter) is such a local.
+        let bare = name.trim_start_matches("r#");
         if let [part] = parts.as_slice()
             && *part != Sink::Absent
             && callee.qualifier().is_none()
@@ -1152,8 +1174,9 @@ impl Reader<'_> {
                 .test
                 .let_bindings
                 .iter()
-                .any(|binding| binding.name.trim_start_matches("r#") == name)
-            && (self.helper_ignores_argument)(&name)
+                .any(|binding| binding.name.trim_start_matches("r#") == bare)
+            && !self.body_may_bind(bare)
+            && (self.helper_ignores_argument)(bare)
         {
             return Sink::Masked;
         }
@@ -1561,7 +1584,8 @@ impl Reader<'_> {
 ///
 /// Fail-closed toward today's forwarding reading: a file that does not
 /// parse cleanly, a second item of that name anywhere in the file (another
-/// module's helper, a nested `fn`), a `use` that binds the name, a method, a
+/// module's helper, a nested `fn`), a `use` that binds the name, a glob
+/// `use` other than `use super::*;` in an inline module, a method, a
 /// destructuring or `ref`
 /// parameter, or any other mention of the name (a macro token, a field or
 /// path segment spelled the same) answers `false`. A helper that reads its
@@ -1605,6 +1629,19 @@ pub(in crate::analysis) fn helper_ignores_its_argument(source: &str, name: &str)
     {
         return false;
     }
+    // #17276: a glob import may bring a forwarding `name` from another file
+    // while the declared helper sits unused in some other module. Only
+    // `use super::*` inside an inline module is admitted: it reads an
+    // enclosing module of this same file, whose own imports are checked
+    // here too.
+    if tree
+        .syntax()
+        .descendants()
+        .filter_map(ast::UseTree::cast)
+        .any(|leaf| leaf.star_token().is_some() && !same_file_super_glob(&leaf))
+    {
+        return false;
+    }
     if helper
         .syntax()
         .parent()
@@ -1636,6 +1673,29 @@ pub(in crate::analysis) fn helper_ignores_its_argument(source: &str, name: &str)
         }
         _ => false,
     }
+}
+
+/// Whether `glob` is exactly `use super::*;` written inside an inline
+/// `mod name { .. }` of the parsed file, so `super` is a module of that file.
+fn same_file_super_glob(glob: &ast::UseTree) -> bool {
+    let plain_super = glob.path().is_some_and(|path| {
+        path.qualifier().is_none()
+            && path
+                .segment()
+                .is_some_and(|segment| segment.super_token().is_some())
+    });
+    let whole_use = glob
+        .syntax()
+        .parent()
+        .is_some_and(|parent| ast::Use::can_cast(parent.kind()));
+    plain_super
+        && whole_use
+        && glob
+            .syntax()
+            .ancestors()
+            .filter_map(ast::Module::cast)
+            .next()
+            .is_some_and(|module| module.item_list().is_some())
 }
 
 /// Whether `body` mentions `name` anywhere but a discarding statement. A

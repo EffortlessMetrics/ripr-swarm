@@ -1,0 +1,8 @@
+# A ripr.toml without a `languages.enabled` list keeps project detection, so a
+# file that only tunes severities does not switch off detected Python or
+# TypeScript analysis (RIPR-SPEC-0026 Language Router).
+[[extend]]
+id = "RIPR-SPEC-0026"
+tests = [
+  "crates/ripr/tests/check_not_analyzed_note_pointer.rs::a_config_without_a_language_list_keeps_detected_python",
+]

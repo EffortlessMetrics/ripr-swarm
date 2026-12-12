@@ -39,14 +39,14 @@ Static exposure
 
 Evidence
   - reach yes: 1 related Python test(s) found for owner `discounted`
-  - infection unknown: Static limit `unresolved_pytest_fixture` prevents a safe Python infection claim
-  - propagation unknown: Static limit `unresolved_pytest_fixture` prevents a safe Python propagation claim
+  - infection unknown: Analysis limit (a pytest fixture ripr cannot read) prevents a safe Python infection claim
+  - propagation unknown: Analysis limit (a pytest fixture ripr cannot read) prevents a safe Python propagation claim
   - observation yes: Strongest extracted Python oracle kind: `exact_value` (rank 5)
-  - discriminator unknown: Static limit `unresolved_pytest_fixture` prevents a safe Python discriminator claim
+  - discriminator unknown: Analysis limit (a pytest fixture ripr cannot read) prevents a safe Python discriminator claim
   - related test tests/test_cart.py:16 test_discounted uses strong exact value oracle: assert await cart.discounted() == 190
 
 Weakness
-  - Static limit `unresolved_pytest_fixture`: a related pytest test uses a fixture, and static analysis cannot tell whether it supplies an input that exercises the change or the value the test expects
+  - Analysis limit (a pytest fixture ripr cannot read): a related pytest test uses a fixture, and static analysis cannot tell whether it supplies an input that exercises the change or the value the test expects
 
 Stop reasons:
   - ripr could not model this change well enough to classify it (static_probe_unknown)

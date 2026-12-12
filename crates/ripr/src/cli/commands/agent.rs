@@ -24,8 +24,8 @@ use crate::cli::commands_agent_support::{
     validate_agent_verify_snapshot_path,
 };
 use crate::cli::commands_context::{
-    config_load_refusal, ensure_command_root, load_root_input_and_config, refuse_json_envelope,
-    refuse_json_envelope_checked,
+    config_load_refusal, ensure_command_root, ensure_command_root_noted,
+    load_root_input_and_config, refuse_json_envelope, refuse_json_envelope_checked,
 };
 use crate::config::{RiprConfig, load_for_root};
 use crate::core_error::CoreError;
@@ -426,7 +426,7 @@ struct AgentStartWritten {
 }
 
 fn write_agent_start(options: AgentStartOptions) -> Result<AgentStartWritten, CoreError> {
-    ensure_command_root(&options.root, "agent start")?;
+    ensure_command_root_noted(&options.root, "agent start")?;
     ensure_agent_start_out_contained(&options.root, &options.out_dir)?;
     let (input, config) = load_root_input_and_config(&options.root)?;
     let report = complete_agent_seam_inventory(&input.root, &config, "agent start")?;
@@ -587,14 +587,51 @@ fn render_agent_brief(options: &AgentBriefOptions) -> Result<String, CoreError> 
         .map_err(|err| config_load_refusal(&options.root, err))?;
 
     let working_set = resolve_agent_brief_working_set(&input.root, &options.working_set)?;
-    let (classified, _) = analysis::inventory_classified_seams_at_with_config(&input.root, &config)
+    let policy = AgentBriefPolicy::from_config(&config);
+    // #17504: a diff, base or file working set is answered from the
+    // diff-scoped inventory, the route review-comments uses (#12940). The
+    // complete inventory classified every seam in the repository (36 of 41 s
+    // on tokio) and was cut at the repo seam limit before scoping, so a
+    // changed file past the cut read as unmatched. It stays the route for an
+    // explicit seam id and for the repo-wide fallback when nothing in scope
+    // is visible.
+    let scoped = if working_set.seam_id.is_none() && !working_set.files.is_empty() {
+        let mut builder =
+            app::agent_brief::BoundedAgentBrief::new(&working_set, options.max_seams, policy)
+                .map_err(CoreError::from)?;
+        let changed_owner_names = working_set
+            .changed_owners
+            .iter()
+            .map(|owner| owner.owner.clone())
+            .collect::<Vec<_>>();
+        let inventory = analysis::inventory_diff_scoped_streamed_seams_at_with_config(
+            &input.root,
+            &config,
+            &working_set.files,
+            &changed_owner_names,
+            &mut builder,
+        )
         .map_err(CoreError::from)?;
-    let mut selection = select_agent_brief_seams(
-        &classified,
-        &working_set,
-        options.max_seams,
-        AgentBriefPolicy::from_config(&config),
-    );
+        builder
+            .matched_scope()
+            .then_some((builder, inventory.unevaluated_seams))
+    } else {
+        None
+    };
+    let complete;
+    let mut selection = match &scoped {
+        Some((builder, unevaluated)) => {
+            let mut selection = builder.selection().map_err(CoreError::from)?;
+            note_unevaluated_agent_brief_seams(&mut selection, *unevaluated);
+            selection
+        }
+        None => {
+            complete = analysis::inventory_classified_seams_at_with_config(&input.root, &config)
+                .map_err(CoreError::from)?
+                .0;
+            select_agent_brief_seams(&complete, &working_set, options.max_seams, policy)
+        }
+    };
     route_preview_only_empty_brief(&input.root, &config, &working_set, &mut selection);
     add_agent_brief_provenance_warning(&input.root, &mut selection);
     crate::app::agent_brief::attach_agent_brief_arm_results(&input.root, &mut selection);
@@ -606,6 +643,32 @@ fn render_agent_brief(options: &AgentBriefOptions) -> Result<String, CoreError> 
     render(&input.root, &input.mode, &config, &working_set, &selection).map_err(CoreError::from)
 }
 
+/// A scoped brief whose changed lines and changed owners already filled the
+/// cap leaves the other scoped seams unevaluated (#12940), so the cap count
+/// covers only evaluated seams: it is a floor, and the brief says how many
+/// were skipped instead of implying they were looked at.
+fn note_unevaluated_agent_brief_seams(selection: &mut AgentBriefSelection<'_>, unevaluated: usize) {
+    if unevaluated == 0 {
+        return;
+    }
+    for warning in &mut selection.warnings {
+        if warning.ends_with("omitted by the brief cap") {
+            *warning = format!("at least {warning}");
+        }
+    }
+    let (noun, verb) = if unevaluated == 1 {
+        ("seam", "was")
+    } else {
+        ("seams", "were")
+    };
+    selection.warnings.push(format!(
+        "{unevaluated} scoped {noun} outside changed lines and changed owner functions {verb} \
+         not evaluated: seams on changed lines and in changed owners already filled all {} \
+         brief slots",
+        selection.returned
+    ));
+}
+
 /// #13791: an empty brief over a scope whose changed code is TypeScript or
 /// Python preview only says so in one line and names the route that works,
 /// instead of "under the current config", which implies a config change
@@ -613,7 +676,7 @@ fn render_agent_brief(options: &AgentBriefOptions) -> Result<String, CoreError> 
 /// empty-scope warning is replaced; a brief that shows seams, or a scope
 /// with Rust or other changed code, keeps its wording. The #13571 sibling
 /// branch below covers the opposite case — Python code whose adapter is
-/// not enabled at all — where a config change is exactly the fix.
+/// disabled in config — where enabling it requires a Python-capable build.
 ///
 /// The route's `check` replays the brief's own input: a saved patch through
 /// `--diff` (resolved by the brief's diff path owner), a base through
@@ -647,7 +710,7 @@ fn route_preview_only_empty_brief(
     // #13571: when the preview predicate stays empty because Python is not
     // enabled at all (a flat-layout repo with no marker and no `ripr.toml`),
     // the generic "under the current config" line is misleading in the
-    // other direction: a config change is exactly what would help, and
+    // other direction: Python needs to be enabled in a capable binary, and
     // `ripr check` analyzed none of the change. Name that enable step
     // before the `check` route, mirroring `agent_status`'s
     // disabled-language wording; never claim no config change adds a seam.
@@ -696,8 +759,12 @@ fn route_preview_only_empty_brief(
             app::task_first::preview_seam_route(root, input, &languages)
         );
     } else {
+        let build_step = crate::domain::LanguageId::Python
+            .unavailable_adapter_notice()
+            .map(|notice| format!("{notice} Then "))
+            .unwrap_or_default();
         *warning = format!(
-            "No seams matched the requested scope (source: {}): the changed code is Python, but Python is not enabled in ripr.toml [languages], so ripr did not analyze it; add \"python\" to `[languages] enabled` in ripr.toml, then run `{}` {}.",
+            "No seams matched the requested scope (source: {}): the changed code is Python, but Python is not enabled in ripr.toml [languages], so ripr did not analyze it; {build_step}add \"python\" to `[languages] enabled` in ripr.toml, then run `{}` {}.",
             working_set.source.as_str(),
             app::task_first::preview_check_command(root, input),
             app::task_first::preview_check_findings(input)
@@ -1173,9 +1240,9 @@ fn run_agent_verify(options: AgentVerifyOptions) -> Result<(), AgentVerifyError>
 
 /// Deliberate named refusals from `render_agent_verify`; exit mapping reads
 /// this type, not message prefixes (#12102). The no-movement refusal is
-/// classified from the producer's typed `AgentVerifyMovementError` (#14021),
-/// so a reworded rendering can no longer flip its class; drift and gap-binding
-/// stay prose-keyed (#12102) until their producers carry types too.
+/// classified from the producer's typed `AgentVerifyMovementError`, input drift
+/// from `ComparablePairError` and gap-binding from `GapClosureError` (#14021),
+/// so a reworded rendering can no longer flip any refusal class.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum AgentVerifyRefusalKind {
     InputDrift,
@@ -1229,14 +1296,18 @@ impl From<AgentVerifyError> for String {
 const AGENT_VERIFY_INPUT_DRIFT_ERROR: &str =
     "agent verify artifacts are incomparable: analysis input identities differ";
 
-pub(super) fn classify_incomparable_pair_error(error: String) -> AgentVerifyError {
-    if error == "analysis input identities differ" {
-        AgentVerifyError::Refusal {
+pub(super) fn classify_incomparable_pair_error(
+    error: crate::agent::artifact::ComparablePairError,
+) -> AgentVerifyError {
+    use crate::agent::artifact::ComparablePairError;
+    match error {
+        ComparablePairError::InputDrift => AgentVerifyError::Refusal {
             kind: AgentVerifyRefusalKind::InputDrift,
             message: AGENT_VERIFY_INPUT_DRIFT_ERROR.to_string(),
-        }
-    } else {
-        AgentVerifyError::Operational(format!("agent verify artifacts are incomparable: {error}"))
+        },
+        ComparablePairError::Other(reason) => AgentVerifyError::Operational(format!(
+            "agent verify artifacts are incomparable: {reason}"
+        )),
     }
 }
 
@@ -1259,14 +1330,16 @@ pub(super) fn classify_verify_movement_error(
     }
 }
 
-pub(super) fn classify_gap_binding_error(error: String) -> AgentVerifyError {
-    if error.starts_with(crate::agent::artifact::GAP_BINDING_REFUSAL_PREFIX) {
-        AgentVerifyError::Refusal {
+pub(super) fn classify_gap_binding_error(
+    error: crate::agent::artifact::GapClosureError,
+) -> AgentVerifyError {
+    use crate::agent::artifact::GapClosureError;
+    match error {
+        GapClosureError::Binding(message) => AgentVerifyError::Refusal {
             kind: AgentVerifyRefusalKind::GapBinding,
-            message: error,
-        }
-    } else {
-        AgentVerifyError::Operational(error)
+            message,
+        },
+        GapClosureError::Operational(message) => AgentVerifyError::Operational(message),
     }
 }
 
@@ -1414,7 +1487,7 @@ fn run_agent_receipt_for_attempt(
         &mut crate::app::repair_attempt::FocusedEvaluationCustody,
     )>,
 ) -> Result<(), crate::app::repair_attempt::ReceiptBindingError> {
-    ensure_command_root(&options.root, "agent receipt")?;
+    ensure_command_root_noted(&options.root, "agent receipt")?;
 
     let verify_path = validate_agent_receipt_verify_path(&options.root, &options.verify_json)?;
     // Keep the bytes as written: the receipt's provenance hashes the file,
@@ -1626,7 +1699,7 @@ fn resolve_agent_receipt_out_path(root: &Path, out: &Path) -> Result<PathBuf, St
 /// Shared with the task-first `ripr status` façade (#6305): both spellings
 /// build and render the same status services.
 pub(in crate::cli) fn run_agent_status(options: AgentStatusOptions) -> Result<(), String> {
-    ensure_command_root(&options.root, "agent status")?;
+    ensure_command_root_noted(&options.root, "agent status")?;
 
     // The report inspects the fixed `target/ripr/workflow` and
     // `target/ripr/reports` artifact paths under `--root`, and its second
@@ -1739,7 +1812,7 @@ fn run_agent_attempt_status(options: &AgentStatusOptions, attempt: &str) -> Resu
 }
 
 fn run_agent_review_summary(options: AgentReviewSummaryOptions) -> Result<(), String> {
-    ensure_command_root(&options.root, "agent review-summary")?;
+    ensure_command_root_noted(&options.root, "agent review-summary")?;
 
     let report =
         app::agent_review_summary::build_agent_review_summary_report(&options.root, &options.root);
@@ -1844,7 +1917,7 @@ fn run_agent_repair_with_identity_ctx(
     // Keep the repository-wide lock until after the shared projections have
     // been resolved, not merely until the attempt manifest is committed.
     let _workflow_lock = if options.phase == AgentRepairPhase::After {
-        if let Err(error) = ensure_command_root(&options.root, "agent repair --phase after") {
+        if let Err(error) = ensure_command_root_noted(&options.root, "agent repair --phase after") {
             return (Err(CommandError::Failure(error)), false);
         }
         match crate::cli::lock_repair_workflow(&options.root) {
@@ -2748,7 +2821,7 @@ fn run_agent_repair_phase(
             let seam_id = seam_id.ok_or_else(|| {
                 "agent repair --phase before lost its parsed seam identity".to_string()
             })?;
-            ensure_command_root(&root, "agent repair --phase before")?;
+            ensure_command_root_noted(&root, "agent repair --phase before")?;
             let identity = identity.ok_or_else(|| {
                 "repair before requires its identity from the locked CLI publication driver"
                     .to_string()
@@ -3041,7 +3114,7 @@ fn run_agent_repair_phase(
             Ok(())
         }
         AgentRepairPhase::After => {
-            ensure_command_root(&root, "agent repair --phase after")?;
+            ensure_command_root_noted(&root, "agent repair --phase after")?;
             // Internal artifact paths are passed to consumers that resolve
             // relative paths against the root. Anchor the root once so a
             // caller's relative spelling is not applied a second time.
@@ -4566,8 +4639,7 @@ fn run_agent_repair_phase(
                     );
                 }
 
-                let restart = open_attempt_restart(&status_report, attempt.attempt_id.as_str())
-                    .map(str::to_owned);
+                let restart = open_attempt_end(&status_report, attempt.attempt_id.as_str(), &root);
                 Ok((status_rendered, restart))
             };
             let (status_rendered, restart) = match after_tail(&mut *refusal) {
@@ -4633,7 +4705,13 @@ fn run_agent_repair_phase(
             summary_lines.extend(repair_after_summary_lines(
                 &receipt_path,
                 reported_run.as_ref(),
-                restart.as_deref(),
+                restart.as_ref(),
+            ));
+            // #17731: repeat the packet's test command under the next step.
+            summary_lines.extend(super::agent_finish_verify_command::finish_line(
+                &root,
+                &receipt_path,
+                reported_run.is_some(),
             ));
             // The movement summary goes to stdout when stdout is the human
             // channel, and to stderr as narration beside the `--json`
@@ -4653,7 +4731,7 @@ fn run_agent_repair_phase(
             Ok(())
         }
         AgentRepairPhase::Verify => {
-            ensure_command_root(&root, "agent repair --phase verify")?;
+            ensure_command_root_noted(&root, "agent repair --phase verify")?;
             let attempt_id = attempt_id.as_deref().ok_or_else(|| {
                 "agent repair --phase verify lost its parsed attempt identity".to_string()
             })?;
@@ -4815,17 +4893,48 @@ fn publish_agent_snapshot(
     })
 }
 
-/// Use the same admitted restart as status, scoped to the attempt that just finished.
-fn open_attempt_restart<'a>(
-    report: &'a app::agent_status::AgentStatusReport,
+/// An attempt that just finished with its gap still open (#17339): the
+/// attempt is terminal, so the next step is either the restart status admits
+/// or, when the shared repair gate withholds it, the by-hand route.
+#[derive(Debug)]
+pub(super) struct OpenAttemptEnd {
+    /// The admitted restart; `None` when the repair gate withholds a start.
+    restart: Option<String>,
+    /// The shell-quoted root the by-hand recheck names.
+    root_arg: String,
+    /// The shell-quoted recorded diff base of a gap-bound attempt, which the
+    /// by-hand recheck names when known instead of a placeholder.
+    base_arg: Option<String>,
+}
+
+/// Read status's disposition for the attempt that just finished: `Some` only
+/// when status reads its gap as open, with the same admitted restart status
+/// prints (or none when the gate withholds it). An open attempt with neither
+/// a restart nor a gate-withheld start is not read as withheld.
+fn open_attempt_end(
+    report: &app::agent_status::AgentStatusReport,
     attempt_id: &str,
-) -> Option<&'a str> {
-    report
+    root: &Path,
+) -> Option<OpenAttemptEnd> {
+    let attempt = report
         .repair_attempts
         .iter()
-        .find(|attempt| attempt.attempt_id == attempt_id && attempt.disposition == "gap_open")?
-        .command
-        .as_deref()
+        .find(|attempt| attempt.attempt_id == attempt_id && attempt.disposition == "gap_open")?;
+    let restart = if attempt.start_withheld {
+        None
+    } else {
+        Some(attempt.command.clone()?)
+    };
+    Some(OpenAttemptEnd {
+        restart,
+        root_arg: crate::agent::loop_commands::shell_arg(&crate::agent::loop_commands::bound_root(
+            &root.to_string_lossy(),
+        )),
+        base_arg: attempt
+            .gap_base
+            .as_deref()
+            .map(crate::agent::loop_commands::shell_arg),
+    })
 }
 
 /// Narration for the repair after phase: the receipt's summary, or a line
@@ -4834,10 +4943,10 @@ fn open_attempt_restart<'a>(
 fn repair_after_summary_lines(
     receipt_path: &Path,
     reported_run: Option<&crate::output::agent_receipt::ReportedTestRun>,
-    restart: Option<&str>,
+    ended: Option<&OpenAttemptEnd>,
 ) -> Vec<String> {
     match std::fs::read_to_string(receipt_path) {
-        Ok(receipt) => repair_receipt_summary_lines(&receipt, reported_run, restart),
+        Ok(receipt) => repair_receipt_summary_lines(&receipt, reported_run, ended),
         Err(error) => vec![format!(
             "could not read {} to summarize the result: {error}",
             crate::output::path::human_path(receipt_path)
@@ -5484,7 +5593,7 @@ fn run_gap_bound_before_phase(
         GAP_BOUND_BEFORE_SNAPSHOT_FILE, GapStartLookup, gap_bound_start_command, lookup_gap_start,
     };
 
-    ensure_command_root(root, "agent repair --phase before")?;
+    ensure_command_root_noted(root, "agent repair --phase before")?;
     if !quiet {
         eprintln!(
             "{}",
@@ -5842,7 +5951,12 @@ fn recovered_focused_after_output(
     summary.extend(repair_after_summary_lines(
         &receipt_path,
         reported_run.as_ref(),
-        open_attempt_restart(&status, manifest.repair_attempt_id.as_str()),
+        open_attempt_end(&status, manifest.repair_attempt_id.as_str(), root).as_ref(),
+    ));
+    summary.extend(super::agent_finish_verify_command::finish_line(
+        root,
+        &receipt_path,
+        reported_run.is_some(),
     ));
     let document = if json {
         let envelope = serde_json::json!({"schema_version": REPAIR_AFTER_RESULT_SCHEMA_VERSION,
@@ -6003,7 +6117,7 @@ fn short_head(head: &str) -> &str {
 fn repair_receipt_summary_lines(
     receipt: &str,
     reported_run: Option<&crate::output::agent_receipt::ReportedTestRun>,
-    restart: Option<&str>,
+    ended: Option<&OpenAttemptEnd>,
 ) -> Vec<String> {
     let Ok(value) = serde_json::from_str::<serde_json::Value>(receipt) else {
         return Vec::new();
@@ -6056,7 +6170,9 @@ fn repair_receipt_summary_lines(
     // `advisory` receipt recommends including it in review, and any other
     // status states that it is not review evidence and how to recover. A
     // receipt without a status is not vouched for, so nothing is forwarded.
-    if let Some(restart) = restart
+    // The attempt is terminal, so the receipt's own `rerun agent verify`
+    // (the advanced verify flow's step) cannot run from here (#17339).
+    if let Some(ended) = ended
         && text("/status") == Some(crate::output::agent_receipt::AGENT_RECEIPT_STATUS_ADVISORY)
         && text("/provenance/movement") == Some("unchanged")
         && let Some(target) = text("/test_changed")
@@ -6065,12 +6181,28 @@ fn repair_receipt_summary_lines(
             lines.push(crate::terminal_text::single_line(note));
         }
         let target = crate::terminal_text::single_line(target);
-        lines.push(format!(
-            "next: this attempt has ended. If `{target}` has uncommitted changes, stash only that file so it matches HEAD (use --include-untracked for a new file). Start a new attempt for the same gap with the command below. Restore any stashed edit, add a focused test that asserts the changed behavior, then run the new attempt's printed command."
-        ));
-        lines.push(format!("restart: {restart}"));
-        if let Some(variant) = crate::output::markdown::powershell_text_variant(restart) {
-            lines.push(format!("restart (PowerShell): {variant}"));
+        match ended.restart.as_deref() {
+            Some(restart) => {
+                lines.push(format!(
+                    "next: this attempt has ended. If `{target}` has uncommitted changes, stash only that file so it matches HEAD (use --include-untracked for a new file). Start a new attempt for the same gap with the command below. Restore any stashed edit, add a focused test that asserts the changed behavior, then run the new attempt's printed command."
+                ));
+                lines.push(format!("restart: {restart}"));
+                if let Some(variant) = crate::output::markdown::powershell_text_variant(restart) {
+                    lines.push(format!("restart (PowerShell): {variant}"));
+                }
+            }
+            // The shared repair gate withholds a new attempt, so neither a
+            // restart nor another `ripr continue` is offered; the gap stays
+            // open and the remaining work is by hand.
+            None => lines.push(format!(
+                "next: this attempt has ended with the gap still open, and ripr offers no new repair attempt for it, so `ripr continue` has nothing left to run. By hand, make the test you added in `{target}` assert the exact value the changed code produces now at the changed input, then rerun `ripr check --root {} --base {}` to re-read the gap; `ripr status --root {}` says why no new attempt is offered.",
+                ended.root_arg,
+                ended
+                    .base_arg
+                    .as_deref()
+                    .unwrap_or("<commit before your source change>"),
+                ended.root_arg
+            )),
         }
     } else if text("/status").is_some()
         && let Some(action) = text("/summary/next_action/recommended_action")

@@ -20,7 +20,8 @@ pub enum OutputFormat {
     /// consumers: repeated prose templates in `evidence_path`/`evidence`/
     /// `missing`/`assertion_texts` become legend codes, and same-value alias
     /// fields are emitted once. The full strings are recoverable from the
-    /// document-head `evidence_legend`; nothing is silently dropped. See
+    /// document-head `evidence_legend`; no finding or verdict is dropped,
+    /// and the one omitted member, `finding_routes`, is documented. See
     /// `docs/OUTPUT_SCHEMA.md` "json-terse".
     JsonTerse,
     /// Unbounded `json` check findings with the producer `artifact` identity
@@ -99,7 +100,7 @@ pub enum OutputFormat {
     /// Agent-ready seam packets per RIPR-SPEC-0005 - one
     /// `write_targeted_test` packet per headline-eligible classified
     /// seam, plus conservative `inspect_static_limitation` packets for
-    /// opaque seams. Schema 0.3 in `docs/OUTPUT_SCHEMA.md` section "Agent
+    /// opaque seams. Schema 0.5 in `docs/OUTPUT_SCHEMA.md` section "Agent
     /// Seam Packets". Strongly-gripped, intentional, and suppressed
     /// seams emit no packet.
     AgentSeamPacketsJson,
@@ -127,9 +128,8 @@ struct OutputFormatSpec {
     /// test-efficiency report exists (#5263 review), so it discloses too.
     is_full_repo_analysis: bool,
     /// `true` only when warm reruns of the format's walk can hit a
-    /// seam-facts cache: the classified and compact-classified inventory
-    /// paths (`seam_inventory.rs` `RepoSeamFactCache::at` /
-    /// `::at_compact_classified`). The raw `repo-seams-*` walks rebuild the
+    /// seam-facts cache: the classified inventory path (`seam_inventory.rs`
+    /// `RepoSeamFactCache::at`). The raw `repo-seams-*` walks rebuild the
     /// corpus index on every invocation and read no cache, so their
     /// disclosure must not promise cache-backed warm reruns (#4945 review).
     is_seam_fact_cache_backed: bool,
@@ -507,10 +507,8 @@ impl OutputFormat {
             return None;
         }
         let warm_rerun_clause = if self.is_seam_fact_cache_backed() {
-            let compact = matches!(self, OutputFormat::RepoExposureSummaryJson);
             if crate::analysis::seam_cache::RepoSeamFactCache::seam_facts_cache_has_stored_entries(
                 workspace_root,
-                compact,
             ) {
                 "warm reruns can reuse the seam-facts cache when an entry matches this workspace state, and are much faster."
             } else {

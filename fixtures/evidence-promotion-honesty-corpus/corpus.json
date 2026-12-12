@@ -1034,6 +1034,35 @@
       ]
     },
     {
+      "id": "typescript_effect_owner_result_local_alias",
+      "language": "typescript",
+      "tier": "pure",
+      "source_fixture": "fixtures/typescript_effect_owner_result_local_alias",
+      "vector": "owner_result_local_is_not_effect_side_channel",
+      "probe_family": "side_effect",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "weakly_exposed"
+        },
+        {
+          "type": "expected_oracle",
+          "kind": "exact_value",
+          "strength": "strong"
+        }
+      ]
+    },
+    {
       "id": "typescript_jest_only_literal_timeout_push_argument_length",
       "language": "typescript",
       "tier": "pure",
@@ -9225,8 +9254,8 @@
           "assertion_shape": "expect(result).toBe(expected)",
           "authority_boundary": "preview_advisory_only",
           "repair_kind": "AddBoundaryAssertion",
-          "verify_command": "npx --no-install jest tests/discount.test.ts",
-          "receipt_command": "ripr receipt write --gap gap:typescript:typescript_preview:2396aec1 --verify-command 'npx --no-install jest tests/discount.test.ts' --status not_run --out target/ripr/receipts/gap-typescript-typescript_preview-2396aec1.json",
+          "verify_command": "npx --no-install jest --coverage=false tests/discount.test.ts",
+          "receipt_command": "ripr receipt write --gap gap:typescript:typescript_preview:2396aec1 --verify-command 'npx --no-install jest --coverage=false tests/discount.test.ts' --status not_run --out target/ripr/receipts/gap-typescript-typescript_preview-2396aec1.json",
           "allowed_edit_surface": [
             "tests/discount.test.ts"
           ],
@@ -18652,7 +18681,7 @@
       "language": "rust",
       "tier": "pure",
       "source_fixture": "fixtures/atomic_ordering_swap_strong_object_oracle",
-      "vector": "atomic_ordering_only_call_edit_cannot_borrow_a_strong_whole_object_oracle",
+      "vector": "atomic_ordering_only_call_or_returned_operation_edit_cannot_borrow_a_strong_value_oracle",
       "probe_family": "static_unknown",
       "assertions": [
         {
@@ -18660,7 +18689,7 @@
         },
         {
           "type": "expected_finding_count",
-          "count": 1
+          "count": 2
         },
         {
           "type": "must_not_promote"
@@ -21332,6 +21361,30 @@
       ]
     },
     {
+      "id": "rust_multi_line_err_payload_sibling_pin",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/rust_multi_line_err_payload_sibling_pin",
+      "vector": "a_payload_edit_on_a_multi_line_err_payload_line_is_not_confirmed_by_a_sibling_variant_pin",
+      "probe_family": "error_path",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "reachable_unrevealed"
+        }
+      ]
+    },
+    {
       "id": "rust_nested_use_cfg",
       "language": "rust",
       "tier": "pure",
@@ -23169,6 +23222,30 @@
       ]
     },
     {
+      "id": "rust_method_doctest_local_type",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/rust_method_doctest_local_type",
+      "vector": "a_doc_example_declaring_its_own_same_named_type_never_runs_the_library_inherent_method",
+      "probe_family": "return_value",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "no_static_path"
+        }
+      ]
+    },
+    {
       "id": "rust_operator_fn_shadows_constructor",
       "language": "rust",
       "tier": "pure",
@@ -23299,6 +23376,69 @@
         {
           "type": "expected_class",
           "class": "weakly_exposed"
+        }
+      ]
+    },
+    {
+      "id": "typescript_one_line_function_boundary_unreached",
+      "language": "typescript",
+      "tier": "pure",
+      "source_fixture": "fixtures/typescript_one_line_function_boundary_unreached",
+      "vector": "a_one_line_function_returned_comparison_is_not_witnessed_off_its_boundary",
+      "probe_family": "predicate"
+    },
+    {
+      "id": "typescript_type_asserted_export_alias",
+      "language": "typescript",
+      "tier": "pure",
+      "source_fixture": "fixtures/typescript_type_asserted_export_alias",
+      "vector": "a_type_asserted_const_export_alias_reaches_its_owner_without_promotion",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_claim_no_tests_found"
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "weakly_exposed"
+        }
+      ]
+    },
+    {
+      "id": "typescript_one_line_function_boundary_reached",
+      "language": "typescript",
+      "tier": "pure",
+      "source_fixture": "fixtures/typescript_one_line_function_boundary_reached",
+      "vector": "a_one_line_function_returned_comparison_is_witnessed_at_its_boundary",
+      "probe_family": "predicate",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "exposed"
+        },
+        {
+          "type": "expected_oracle",
+          "kind": "exact_value",
+          "strength": "strong"
         }
       ]
     },
@@ -24609,7 +24749,55 @@
       "language": "rust",
       "tier": "pure",
       "source_fixture": "fixtures/rust_return_value_inline_tail_if_arm_repeated_value",
-      "vector": "an_inline_arm_value_repeated_on_its_line_fails_closed",
+      "vector": "an_inline_arm_value_repeated_on_its_line_is_placed_by_its_column",
+      "probe_family": "return_value",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "exposed"
+        }
+      ]
+    },
+    {
+      "id": "rust_return_value_inline_tail_if_arm_repeated_value_other_arm",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/rust_return_value_inline_tail_if_arm_repeated_value_other_arm",
+      "vector": "a_test_on_the_unchanged_arm_of_a_repeated_inline_value_is_not_credited",
+      "probe_family": "return_value",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "weakly_exposed"
+        }
+      ]
+    },
+    {
+      "id": "rust_owner_return_pin_shadowed_vec_macro",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/rust_owner_return_pin_shadowed_vec_macro",
+      "vector": "a_crate_shadow_of_a_trusted_owner_body_macro_leaves_the_return_pin_unconfirmed",
       "probe_family": "return_value",
       "assertions": [
         {
@@ -25974,6 +26162,87 @@
           "type": "expected_class",
           "class": "exposed"
         }
+      ]
+    },
+    {
+      "id": "rust_err_variant_field_whole_equality_promotes",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/rust_err_variant_field_whole_equality",
+      "vector": "exact_equality_on_a_wrapped_variant_literal_pins_the_changed_field",
+      "probe_family": "field_construction",
+      "assertions": [
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "must_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "exposed"
+        }
+      ]
+    },
+    {
+      "id": "rust_err_variant_field_whole_equality_other_variant",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/rust_err_variant_field_whole_equality_other_variant",
+      "vector": "another_variant_sharing_the_field_name_must_not_promote_whole_equality",
+      "probe_family": "field_construction",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "maximum_class",
+          "class": "weakly_exposed"
+        },
+        {
+          "type": "expected_class",
+          "class": "weakly_exposed"
+        }
+      ]
+    },
+    {
+      "id": "rust_return_value_shared_name_beside_discarded_owner_value_stays_weak",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/return_value_discarded_shared_field_name",
+      "vector": "shared_identifier_token_beside_a_discarded_owner_return",
+      "control": "must_stay_weakly_exposed",
+      "probe_family": "return_value",
+      "assertions": [
+        {"type": "must_not_report_clean"},
+        {"type": "expected_finding_count", "count": 1},
+        {"type": "must_not_promote"},
+        {"type": "expected_class", "class": "weakly_exposed"}
+      ]
+    },
+    {
+      "id": "rust_return_value_shared_name_carrying_owner_value_promotes",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/return_value_bound_shared_field_name_control",
+      "vector": "shared_identifier_token_bound_to_the_owner_return",
+      "probe_family": "return_value",
+      "assertions": [
+        {"type": "must_not_report_clean"},
+        {"type": "expected_finding_count", "count": 1},
+        {"type": "must_promote"},
+        {"type": "expected_class", "class": "exposed"}
       ]
     }
   ]

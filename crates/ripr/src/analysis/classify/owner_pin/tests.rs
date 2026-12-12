@@ -7208,6 +7208,10 @@ fn a_return_guard_that_spares_the_expected_value_is_an_analyzer_limit() {
         "if weight(4) > 12 { return; }",
         "if weight(4) <= 11 { return; }",
         "if weight(4) < -1 { return; }",
+        // #7044: returns only at the expected value, so every wrong value
+        // reaches the assertion.
+        "if weight(4) == 12 { return; }",
+        "if 12 == weight(4) { return }",
     ] {
         let found = refusal(&format!("{guard}\n{pin}"));
         assert_eq!(
@@ -7226,7 +7230,6 @@ fn a_return_guard_that_spares_the_expected_value_is_an_analyzer_limit() {
         // The guard fires at the expected value: left to the guarded-return
         // refusal.
         "if weight(4) < 1000 { return; }",
-        "if weight(4) == 12 { return; }",
         "if weight(4) >= 12 { return; }",
         // The guard returns for every wrong value: a certain gap.
         "if weight(4) != 12 { return }",
@@ -7258,6 +7261,41 @@ fn a_return_guard_that_spares_the_expected_value_is_an_analyzer_limit() {
         assert!(
             !found.is_some_and(|refusal| refusal.is_analyzer_limit()),
             "{guard}"
+        );
+    }
+    // #7044: the `== e` guard's disclosure does not claim it spares `e`.
+    let described = |guard: &str| {
+        refusal(&format!("{guard}\n{pin}"))
+            .map(|refusal| refusal.describe())
+            .unwrap_or_default()
+    };
+    let taken = described("if weight(4) == 12 { return; }");
+    assert!(
+        taken.contains("returns only at the value the assertion expects")
+            && !taken.contains("spares"),
+        "{taken}"
+    );
+    assert!(described("if weight(4) > 1000 { return; }").contains("spares the value"));
+    // Negative and underscored literals read the same; `assert_ne!` and a
+    // non-literal expected value stay out of the rule.
+    let negative = refusal("if weight(4) == -3 { return; }\nassert_eq!(weight(4), -3);");
+    assert!(negative.is_some_and(|refusal| refusal.value_guard_subject() == Some("weight(4)")));
+    let underscored = refusal("if weight(4) == 1_2 { return; }\nassert_eq!(weight(4), 12);");
+    assert!(underscored.is_some_and(|refusal| refusal.value_guard_subject() == Some("weight(4)")));
+    for (guard, pin) in [
+        (
+            "if weight(4) == 12 { return; }",
+            "assert_ne!(weight(4), 12);",
+        ),
+        (
+            "if weight(4) == 12 { return; }",
+            "assert_eq!(weight(4), TWELVE);",
+        ),
+    ] {
+        let found = refusal(&format!("{guard}\n{pin}"));
+        assert!(
+            found.is_none_or(|refusal| refusal.value_guard_subject().is_none()),
+            "{guard} {pin}"
         );
     }
     // The guard reads the call the assertion compares, against a literal.
@@ -12944,6 +12982,7 @@ fn test_crate_bindings_of_the_root_are_read_from_that_crate_only() {
 
 mod claims_direction;
 mod claims_import_scope;
+mod conditional_uses;
 mod expect_test_pins;
 mod helper_pins;
 mod path_value_pin;
@@ -14129,6 +14168,8 @@ fn an_integer_projection_that_keeps_the_value_pins() {
     // result below a `.min` bound (above a `.max` bound) is the call's own
     // value, and `* 1` / `+ 0` keep every value.
     for body in [
+        "assert_eq!(crate::weight(4).min(100), 12, \"{}\", format!(\"detail\"));",
+        "assert_eq!(12, crate::weight(4) * 1, \"{:?}\", vec![0]);",
         "assert_eq!(crate::weight(4).min(100), 12);",
         "assert_eq!(12, crate::weight(4).min(1_000));",
         "assert_eq!(crate::weight(4)\n            .min(100), 12);",
@@ -14219,6 +14260,7 @@ fn a_one_element_vec_indexed_at_zero_pins_the_owner() {
         "assert_eq!(vec![crate::weight(4),][0], 12);",
         "assert_eq!(vec![\n            crate::weight(4),\n        ][0], 12);",
         "assert_eq!(vec![crate::weight(4)][0], 12, \"first\");",
+        "assert_eq!(vec![crate::weight(4)][0], 12, \"{}\", format!(\"detail\"));",
         // A `;` inside a string argument is not the repeat separator.
         "assert_eq!(vec![crate::weight(\"a;b\".len() as u32)][0], 9);",
         // A `vec!` in the expected value or message leaves the bare call.
@@ -14229,6 +14271,13 @@ fn a_one_element_vec_indexed_at_zero_pins_the_owner() {
         assert_eq!(path_admitted(&lib, "x * 3", None), [body], "{body}");
     }
     for body in [
+        // A failure-only owner call cannot supply either compared operand.
+        "assert_eq!(vec![12][0], 12, \"{}\", format!(\"{}\", crate::weight(4)));",
+        // Formatting an opaque diagnostic can run arbitrary user code.
+        "assert_eq!(vec![crate::weight(4)][0], 12, \"{}\", format!(\"{}\", diagnostic()));",
+        "assert_eq!(vec![crate::weight(4)][0], 12, \"{}\", format!(\"{detail}\"));",
+        // A failing comparison can leave the test through its message.
+        "assert_eq!(vec![crate::weight(4)][0], 12, \"{}\", { return; 0 });",
         // Another element, index, repeat form or projection.
         "assert_eq!(vec![crate::weight(4), 1][0], 12);",
         "assert_eq!(vec![1, crate::weight(4)][1], 12);",
@@ -14539,6 +14588,13 @@ fn a_standard_crate_glob_does_not_rebind_the_standard_assertion_macros() -> Resu
         "#[cfg(all(not(feature = \"std\"), not(test)))]\nextern crate core as std;\n",
         "extern crate std as core;\n",
         "extern crate core as alloc;\n",
+        // A no_std crate's `std` feature gate (indexmap's `src/lib.rs`):
+        // `#[macro_use]` on a standard crate imports only the standard
+        // macros the prelude already supplies.
+        "#[cfg(feature = \"std\")]\n#[macro_use]\nextern crate std;\n",
+        "#[macro_use]\nextern crate core;\n",
+        "#[macro_use(assert_eq)]\nextern crate std;\n",
+        "#[macro_use]\nextern crate core as std;\n",
     ] {
         assert_eq!(refusal_beside(sibling), None, "{sibling}");
     }
@@ -14576,8 +14632,11 @@ fn a_standard_crate_glob_does_not_rebind_the_standard_assertion_macros() -> Resu
         "extern crate other as std;\n",
         // `alloc` has no manifest proof, so its alias stays foreign too.
         "extern crate alloc as std;\n",
-        // `#[macro_use]` keeps its own refusal whatever the alias names.
-        "#[macro_use]\nextern crate core as std;\n",
+        // `#[macro_use]` on any crate but `std` or `core` keeps its own
+        // refusal whatever the alias names; `alloc` has no manifest proof.
+        "#[macro_use]\nextern crate other as std;\n",
+        "#[macro_use]\nextern crate alloc;\n",
+        "#[macro_use]\nextern crate stdx;\n",
     ] {
         assert!(rebound(refusal_beside(sibling)), "{sibling}");
     }
@@ -14592,6 +14651,11 @@ fn a_standard_crate_glob_does_not_rebind_the_standard_assertion_macros() -> Resu
     assert!(rebound(refusal_under(
         &renamed,
         "extern crate core as std;\n"
+    )));
+    // ... and its `#[macro_use]` imports that package's macros.
+    assert!(rebound(refusal_under(
+        &renamed,
+        "#[macro_use]\nextern crate core;\n"
     )));
     let aliased_elsewhere = index(&[
         (LIB, &format!("extern crate other as std;\n{WEIGHT_LIB}")),
@@ -15672,6 +15736,38 @@ fn memoized_file_renames_to_matches_the_direct_scan() {
     }
 }
 
+/// The rename memo copies each text it keeps, so its copied bytes stay under
+/// a fixed budget however many distinct large files a run asks about
+/// (#18035): with only the 2,048-entry cap, 200 distinct 64 KiB texts would
+/// keep about 12.5 MiB.
+#[test]
+fn rename_memo_copied_bytes_stay_under_the_budget() {
+    let body = "x".repeat(64 * 1024);
+    for n in 0..200 {
+        let source = format!("use a::B as Widget{n};\n// {body}");
+        assert!(file_renames_to(&source, &format!("Widget{n}")));
+        let resident = RENAME_MEMO_RESIDENT_PROBE.with(std::cell::Cell::get);
+        assert!(
+            resident <= RENAME_MEMO_MAX_RESIDENT_BYTES,
+            "memo held {resident} bytes after {n} texts"
+        );
+    }
+    // A text larger than the budget is answered without being kept.
+    let huge = format!(
+        "use a::B as Huge;\n// {}",
+        "y".repeat(RENAME_MEMO_MAX_RESIDENT_BYTES)
+    );
+    assert!(file_renames_to(&huge, "Huge"));
+    assert!(file_renames_to(&huge, "Huge"));
+    // The second lookup's entry probe sees the memo after the first: the
+    // oversized text must not have been stored.
+    let resident = RENAME_MEMO_RESIDENT_PROBE.with(std::cell::Cell::get);
+    assert!(
+        resident <= RENAME_MEMO_MAX_RESIDENT_BYTES,
+        "memo held {resident} bytes"
+    );
+}
+
 /// Two long files of equal length that differ only at a byte the memo key does
 /// not sample must still get their own rename answers: the key may collide,
 /// the stored text decides.
@@ -16019,6 +16115,71 @@ fn the_include_pair_stays_unbounded_in_owner_code() {
         "let n = include_bytes!(\"n\"); n.len()"
     ));
     assert!(assertion_context_macros().contains(&"include_str"));
+}
+
+/// A macro an integration test file defines or expands stays in that test
+/// crate: no crate can depend on a test, bench or example target. indexmap's
+/// `tests/quick.rs` wraps its tests in `quickcheck_limit! { .. assert .. }`,
+/// which withheld every `assert!` in the library's unit tests. The same
+/// wrapper in a library module, or in a file the manifest stops discovering
+/// (`autotests = false`), still refuses.
+#[test]
+fn an_integration_test_macro_argument_does_not_rebind_library_unit_test_assertions()
+-> Result<(), String> {
+    // A foreign wrapper, as `quickcheck_limit!` forwards to
+    // `quickcheck::quickcheck!`: ripr cannot read its expansion.
+    let wrapper = "other::wrap! {\n    #[test]\n    fn q() { assert!(demo::f() == 1); }\n}\n";
+    let refusal = |label: &str, manifest_extra: &str, wrapper_path: &str, lib_extra: &str| {
+        let lib = format!(
+            "{lib_extra}pub fn f() -> u32 {{\n    1\n}}\n#[cfg(test)]\nmod unit {{\n    #[test]\n    fn t() {{\n        assert!(super::f() == 1);\n    }}\n}}\n"
+        );
+        let manifest = format!(
+            "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n{manifest_extra}"
+        );
+        let files = [
+            ("Cargo.toml", manifest.as_str()),
+            ("src/lib.rs", lib.as_str()),
+            (wrapper_path, wrapper),
+        ];
+        let root = crate::analysis::facts::drop_in::temp_workspace(
+            &format!("owner-pin-test-target-wrapper-{label}"),
+            &files,
+        )?;
+        let mut index = index(&files[1..]);
+        index.member_crates = crate::analysis::facts::member_crates::MemberCrates::new(&root);
+        crate::analysis::facts::compose_fixture_source_roles(&mut index, &root);
+        let test = index
+            .tests()
+            .iter()
+            .find(|test| test.file == Path::new("src/lib.rs") && test.name == "t")
+            .ok_or("the library unit test must be indexed")?;
+        let assertion = test
+            .assertions
+            .first()
+            .ok_or("the unit test assertion must be indexed")?;
+        Ok::<_, String>(OwnerPinSyntax::default().refusal(test, assertion, &index))
+    };
+    let rebound = |refusal: &Option<AssertionRefusal>| {
+        matches!(
+            refusal,
+            Some(AssertionRefusal::Syntax(
+                AssertionContextRefusal::MacroBinding(_)
+            ))
+        )
+    };
+    // An automatically discovered integration test, bench or example.
+    for path in ["tests/quick.rs", "benches/quick.rs", "examples/quick.rs"] {
+        let label = path.replace('/', "-");
+        let result = refusal(&label, "", path, "")?;
+        assert!(!rebound(&result), "{path}: {result:?}");
+    }
+    // Controls: the wrapper inside the library, and a test file Cargo does
+    // not discover as a target, may each reach the unit test.
+    let in_library = refusal("in-library", "", "src/quick.rs", "mod quick;\n")?;
+    assert!(rebound(&in_library), "{in_library:?}");
+    let undiscovered = refusal("undiscovered", "autotests = false\n", "tests/quick.rs", "")?;
+    assert!(rebound(&undiscovered), "{undiscovered:?}");
+    Ok(())
 }
 
 /// #15274: a changed `Err(Type::Variant ..)` arm of the owner's tail

@@ -8151,6 +8151,39 @@ fn local_context_detection_flags_machine_and_session_artifacts() {
 }
 
 #[test]
+fn local_context_detection_allows_only_the_codex_project_config_path() {
+    let config = concat!(".", "codex/config.toml");
+    let findings = local_context_line_findings(&format!("writes `{config}` for Codex"));
+    assert!(
+        !findings
+            .iter()
+            .any(|(pattern, _)| pattern == concat!(".", "codex")),
+        "the product config path is not Codex memory: {findings:?}"
+    );
+
+    for other in [
+        concat!(".", "codex/memories/notes"),
+        concat!(".", "codex/sessions"),
+    ] {
+        let line = format!("see `{other}`");
+        let findings = local_context_line_findings(&line);
+        assert!(
+            findings
+                .iter()
+                .any(|(pattern, _)| pattern == concat!(".", "codex")),
+            "{other} must still be flagged: {findings:?}"
+        );
+    }
+    let mixed = format!("{config} and {}", concat!(".", "codex/memories"));
+    assert!(
+        local_context_line_findings(&mixed)
+            .iter()
+            .any(|(pattern, _)| pattern == concat!(".", "codex")),
+        "a memory path beside the config path must still be flagged"
+    );
+}
+
+#[test]
 fn local_context_detection_flags_codex_memory_and_chat_artifacts() {
     let memory_path = format!(
         "{}{}",
@@ -8351,6 +8384,26 @@ fn workflow_trigger_keys(workflow: &str) -> Option<Vec<&str>> {
             .filter_map(|line| line.split_once(':').map(|(key, _)| key))
             .collect(),
     )
+}
+
+#[test]
+fn first_run_install_covers_cargo_install_on_the_shipped_platform_matrix() -> Result<(), String> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let workflow = std::fs::read_to_string(root.join(".github/workflows/first-run-install.yml"))
+        .map_err(|error| format!("failed to read first-run-install.yml: {error}"))?;
+    for needle in [
+        "os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, macos-15-intel, windows-latest]",
+        "runs-on: ${{ matrix.os }}",
+        "cargo xtask first-run --install-published",
+        "name: first-run-install-${{ matrix.os }}",
+    ] {
+        if !workflow.contains(needle) {
+            return Err(format!(
+                "first-run-install.yml must keep the Cargo-install first-run matrix cell `{needle}`"
+            ));
+        }
+    }
+    Ok(())
 }
 
 #[test]
@@ -57318,4 +57371,110 @@ jobs:
     assert!(ci_enforced_xtask_invocations(&active).contains(&invocation("publish-crates-io")));
     let conditional = workflow.replace("if: false", "if: github.run_attempt == '1'");
     assert!(ci_enforced_xtask_invocations(&conditional).contains(&invocation("publish-crates-io")));
+}
+
+fn gh_pr_status_rollup_action(
+    rollup: serde_json::Value,
+) -> Result<(String, crate::GhPrStatusReadiness), String> {
+    let fixture = serde_json::json!({
+        "number": 7, "title": "t", "isDraft": false, "mergeStateStatus": "CLEAN",
+        "headRefName": "h", "baseRefName": "main", "reviewDecision": "",
+        "statusCheckRollup": rollup
+    });
+    let pr = parse_gh_pr_status_pull_request(&fixture.to_string())?;
+    let contexts = vec!["rust".to_string()];
+    let readiness = gh_pr_status_readiness(&pr, &contexts, true, Vec::new());
+    Ok((readiness.safe_next_action.to_string(), readiness))
+}
+
+#[test]
+fn gh_pr_status_superseded_failure_does_not_read_as_failure() -> Result<(), String> {
+    let (action, readiness) = gh_pr_status_rollup_action(serde_json::json!([
+        {"__typename":"CheckRun","name":"rust","workflowName":"CI","status":"COMPLETED","conclusion":"FAILURE",
+         "startedAt":"2026-11-29T05:00:00Z","completedAt":"2026-11-29T05:51:14Z"},
+        {"__typename":"CheckRun","name":"rust","workflowName":"CI","status":"COMPLETED","conclusion":"SUCCESS",
+         "startedAt":"2026-11-29T06:00:00Z","completedAt":"2026-11-29T07:05:29Z"}
+    ]))?;
+    assert!(
+        readiness.failed_checks.is_empty(),
+        "{:?}",
+        readiness.failed_checks
+    );
+    assert_eq!(action, "inspect final merge gates");
+    // Order in the rollup must not matter.
+    let (reversed, _) = gh_pr_status_rollup_action(serde_json::json!([
+        {"name":"rust","status":"COMPLETED","conclusion":"SUCCESS","startedAt":"2026-11-29T06:00:00Z"},
+        {"name":"rust","status":"COMPLETED","conclusion":"FAILURE","startedAt":"2026-11-29T05:00:00Z"}
+    ]))?;
+    assert_eq!(reversed, "inspect final merge gates");
+    Ok(())
+}
+
+#[test]
+fn gh_pr_status_current_failure_after_earlier_success_still_fails() -> Result<(), String> {
+    let (action, readiness) = gh_pr_status_rollup_action(serde_json::json!([
+        {"name":"rust","status":"COMPLETED","conclusion":"SUCCESS","startedAt":"2026-11-29T05:00:00Z"},
+        {"name":"rust","status":"COMPLETED","conclusion":"FAILURE","startedAt":"2026-11-29T06:00:00Z"}
+    ]))?;
+    assert_eq!(readiness.failed_checks.len(), 1);
+    assert_eq!(action, "inspect failure");
+    Ok(())
+}
+
+#[test]
+fn gh_pr_status_superseded_in_progress_does_not_read_pending() -> Result<(), String> {
+    let (action, readiness) = gh_pr_status_rollup_action(serde_json::json!([
+        {"name":"rust","status":"IN_PROGRESS","conclusion":"","startedAt":"2026-11-29T05:00:00Z",
+         "completedAt":"0001-01-01T00:00:00Z"},
+        {"name":"rust","status":"COMPLETED","conclusion":"SUCCESS","startedAt":"2026-11-29T06:00:00Z"}
+    ]))?;
+    assert!(
+        readiness.pending_checks.is_empty(),
+        "{:?}",
+        readiness.pending_checks
+    );
+    assert_eq!(action, "inspect final merge gates");
+    Ok(())
+}
+
+#[test]
+fn gh_pr_status_distinct_check_names_and_undated_runs_are_not_collapsed() -> Result<(), String> {
+    let (action, readiness) = gh_pr_status_rollup_action(serde_json::json!([
+        {"name":"rust","status":"COMPLETED","conclusion":"SUCCESS","startedAt":"2026-11-29T06:00:00Z"},
+        {"name":"docs","status":"COMPLETED","conclusion":"FAILURE","startedAt":"2026-11-29T05:00:00Z"}
+    ]))?;
+    assert_eq!(readiness.failed_checks.len(), 1);
+    assert_eq!(action, "inspect failure");
+    // An undated failure neither wins over nor is hidden by a dated success.
+    let (undated, _) = gh_pr_status_rollup_action(serde_json::json!([
+        {"name":"rust","status":"COMPLETED","conclusion":"FAILURE"},
+        {"name":"rust","status":"COMPLETED","conclusion":"SUCCESS","startedAt":"2026-11-29T06:00:00Z"}
+    ]))?;
+    assert_eq!(undated, "inspect failure");
+    // The same name in another workflow is another check.
+    let (workflows, _) = gh_pr_status_rollup_action(serde_json::json!([
+        {"name":"test","workflowName":"Lint","status":"COMPLETED","conclusion":"FAILURE","startedAt":"2026-11-29T05:00:00Z"},
+        {"name":"test","workflowName":"CI","status":"COMPLETED","conclusion":"SUCCESS","startedAt":"2026-11-29T06:00:00Z"}
+    ]))?;
+    assert_eq!(workflows, "inspect failure");
+    // An exact tie cannot say which run is current, so the failure stays.
+    let (tie, _) = gh_pr_status_rollup_action(serde_json::json!([
+        {"name":"rust","status":"COMPLETED","conclusion":"FAILURE","startedAt":"2026-11-29T06:00:00Z","completedAt":"2026-11-29T06:10:00Z"},
+        {"name":"rust","status":"COMPLETED","conclusion":"SUCCESS","startedAt":"2026-11-29T06:00:00Z","completedAt":"2026-11-29T06:10:00Z"}
+    ]))?;
+    assert_eq!(tie, "inspect failure");
+    Ok(())
+}
+
+#[test]
+fn pr_triage_report_reads_only_current_check_run() -> Result<(), String> {
+    let text = serde_json::json!([{"number":42,"title":"t","body":"","isDraft":false,
+        "mergeStateStatus":"CLEAN","statusCheckRollup":[
+        {"__typename":"StatusContext","context":"ci","state":"FAILURE","startedAt":"2026-11-29T05:00:00Z"},
+        {"__typename":"StatusContext","context":"ci","state":"SUCCESS","startedAt":"2026-11-29T06:00:00Z"}]}])
+    .to_string();
+    let prs = parse_pr_triage_pull_requests(&text)?;
+    assert_eq!(prs[0].checks.len(), 1);
+    assert!(!crate::pr_check_failed(&prs[0].checks[0]));
+    Ok(())
 }

@@ -283,3 +283,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_module_test_reader_replacement (24)
+
+Reason:
+RIPR-SPEC-0028: formatting-only re-bless; human text names a static limitation in plain words instead of its wire token
+
+Command:
+`cargo xtask goldens bless python_module_test_reader_replacement --reason "..."`
+
+Updated:
+- `expected/human.txt`
+- `expected/human-full.txt`
