@@ -321,7 +321,7 @@ fn parse_pilot_timeout_ms(value: &str) -> Result<Option<u64>, String> {
 
 /// The pilot step's argv. An explicit deadline is a hard limit with no
 /// automatic extension, exactly as `ripr pilot --timeout-ms` (#11205).
-fn pilot_argv(timeout_ms: Option<u64>) -> Vec<String> {
+fn pilot_argv(base_ref: &str, timeout_ms: Option<u64>) -> Vec<String> {
     let mut argv = args(&[
         "pilot",
         "--root",
@@ -333,6 +333,13 @@ fn pilot_argv(timeout_ms: Option<u64>) -> Vec<String> {
         "--max-seams",
         "5",
     ]);
+    // #17423: on a pull request, pilot's current change uses the same base
+    // as check, review-comments and first-pr; without it pilot detected the
+    // default branch, so a PR into another branch got a different change.
+    if !base_ref.is_empty() {
+        argv.push("--base".to_string());
+        argv.push(format!("origin/{base_ref}"));
+    }
     if let Some(ms) = timeout_ms {
         argv.push("--timeout-ms".to_string());
         argv.push(ms.to_string());
@@ -613,7 +620,7 @@ impl PacketRun {
             Role::Advisory,
             true,
             |run| {
-                let argv = pilot_argv(run.settings.pilot_timeout_ms);
+                let argv = pilot_argv(&run.settings.base_ref, run.settings.pilot_timeout_ms);
                 run.ripr(&argv)
             },
         );

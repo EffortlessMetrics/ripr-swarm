@@ -216,6 +216,12 @@ the input root separately from the selected root, and offers a fresh
 selected-workspace check to inspect. If that fresh check still has no repairable
 row, the limitation remains; a fresh check alone does not establish whole-corpus
 currentness. A known distinct producer root instead reports `wrong_root`.
+A check output that records a relative root such as `.` (a `ripr check`
+run without `--root`) cannot be bound to the selected root, so first-pr
+reports `check_output_relative_root`. When the selected head is the live
+`HEAD`, it prints one command that writes a fresh `ripr check --json` with an
+absolute root into its output directory and reruns first-pr on it. That
+command never writes to the supplied file.
 
 A JavaScript-flavoured TypeScript root can be the selected root. First-pr
 accepts a root that no-config detection selects: a TypeScript project marker
