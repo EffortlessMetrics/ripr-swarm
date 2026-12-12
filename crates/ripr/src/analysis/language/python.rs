@@ -374,6 +374,7 @@ mod package_aliases;
 mod param_fixtures;
 mod parametrize;
 mod parse_budget;
+mod plain_case_bases;
 mod positional_only_marker;
 mod probe_shape;
 mod property_read;
@@ -1810,6 +1811,13 @@ impl PythonAdapter {
                 }
             }
         }
+        // Before every reader of the test list: a class that no runner
+        // collects contributes no test (#17880).
+        plain_case_bases::drop_tests_of_plain_case_base_classes(
+            &mut all_tests,
+            &workspace_read.sources,
+            &options.root,
+        );
         fixtures::attach_fixture_defs(&mut all_tests, &fixture_defs_by_file);
         helper_assertions::apply_helper_assertions(&mut all_tests, &helper_modules_by_file);
         // `from . import X` where the test package's `__init__.py` binds `X`

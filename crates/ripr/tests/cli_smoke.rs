@@ -41,6 +41,8 @@ mod baseline_path_values;
 mod binary_alias_authority;
 #[path = "../src/build_commit_record.rs"]
 mod build_commit_record;
+#[path = "cli_smoke/build_source_identity.rs"]
+mod build_source_identity;
 #[cfg(feature = "lang-rust")]
 #[path = "cli_smoke/candidate_config_recovery.rs"]
 mod candidate_config_recovery;
@@ -50,6 +52,9 @@ mod check_artifact_stdin;
 #[cfg(all(unix, feature = "lang-rust"))]
 #[path = "cli_smoke/check_budget_refusals.rs"]
 mod check_budget_refusals;
+#[cfg(feature = "lang-rust")]
+#[path = "cli_smoke/check_output_paths.rs"]
+mod check_output_paths;
 #[cfg(feature = "lang-rust")]
 #[path = "cli_smoke/check_work_budget.rs"]
 mod check_work_budget;
@@ -1953,7 +1958,7 @@ fn expected_version_line() -> String {
     let Some(head) = git_stdout(&["rev-parse", "--verify", "HEAD"]) else {
         return format!("ripr {version}\n");
     };
-    let Some(status) = git_stdout(&[
+    let mut inputs = vec![
         "--no-optional-locks",
         "status",
         "--porcelain",
@@ -1962,10 +1967,15 @@ fn expected_version_line() -> String {
         "src",
         "Cargo.toml",
         "build.rs",
+        "vendor",
         ":(top)Cargo.toml",
         ":(top)Cargo.lock",
         ":(top).cargo",
-    ]) else {
+    ];
+    if crate_dir.join("../ripr-contract/Cargo.toml").is_file() {
+        inputs.extend(["../ripr-contract/src", "../ripr-contract/Cargo.toml"]);
+    }
+    let Some(status) = git_stdout(&inputs) else {
         return format!("ripr {version}\n");
     };
     let suffix = if status.is_empty() { "" } else { "-dirty" };
@@ -37931,9 +37941,13 @@ fn repo_config_perl_executable_runs_only_with_user_opt_in() -> Result<(), Box<dy
         !marker.exists(),
         "ripr doctor ran repository code without opt-in\nstdout:\n{stdout}"
     );
+    let configured_refusal = concat!(
+        "ignoring [perl].executable `sh` from ripr.toml (not run)\n",
+        "  set RIPR_ALLOW_REPO_PERL_EXECUTABLE=1 to trust it"
+    );
     assert!(
-        stdout.contains("ignoring [perl].executable `sh` from ripr.toml (not run)"),
-        "doctor must say the executable was not run: {stdout}"
+        stdout.contains(configured_refusal),
+        "doctor must bind the opt-in route to the configured-executable refusal: {stdout}"
     );
 
     let trusted = run_command_with_env(bin, &root, &["check", "--base", "HEAD"], &[(opt_in, "1")])?;

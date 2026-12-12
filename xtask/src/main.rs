@@ -14883,7 +14883,10 @@ fn check_workspace_shape() -> Result<(), String> {
             ));
         }
     }
-    for file in tracked_files()? {
+    let tracked = tracked_files()?;
+    // #17737: a source file no module tree reaches never compiles.
+    violations.extend(policy::unreached_sources::violations(&tracked)?);
+    for file in tracked {
         if !file.ends_with("Cargo.toml") {
             continue;
         }
@@ -14945,6 +14948,9 @@ fn check_architecture() -> Result<(), String> {
 
     // #15193: ratchet against new inline test modules in the published crates.
     violations.extend(policy::inline_test_modules::violations(&files)?);
+
+    // #17707: lib test module files carry their RIPR_LIB_TEST_AREAS gate.
+    violations.extend(policy::lib_test_areas::violations(&files)?);
 
     // RIPR-SPEC-0087 §8 (issue #2028): repair-packet authority coupling guard.
     for file in &files {
@@ -19194,7 +19200,7 @@ fn check_supply_chain() -> Result<(), String> {
         "- advisories, licenses, bans, and source registries are checked by `cargo-deny`.\n",
     );
     body.push_str(
-        "- duplicate dependency findings are warnings in `deny.toml` during baseline setup.\n\n",
+        "- a crate at two versions fails `bans` unless it is in the `deny.toml` skip baseline.\n\n",
     );
     body.push_str("Output:\n\n```text\n");
     if stdout.is_empty() && stderr.is_empty() {
