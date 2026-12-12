@@ -29,9 +29,9 @@
 //! there can swap the instance's class or state. The method is read by the
 //! function rules (`-> bool`, or one `return` of a comparison, `not`, bool
 //! literal, `and`/`or` of those, or a known-bool builtin); a string predicate
-//! (`startswith`, `isdigit`, ..) on an operand rooted at `self` is not read in
-//! a method, because `__init__` or a later write may set the attribute to any
-//! type.
+//! (`startswith`, `isdigit`, ..) is read only on a `str` or `bytes` literal,
+//! because a parameter holds whatever the assertion passes and `__init__` or a
+//! later write may set an attribute to any type.
 //!
 //! Rewrites from outside the class body refuse, in the owner module, in the
 //! whole test file and in every package `__init__.py` above the owner file: an
@@ -43,8 +43,7 @@
 //! (`mod.Cls(..)`) is not resolved and stays smoke.
 //!
 //! Residual, not established: a custom `__eq__` returning a non-bool in a
-//! compared operand, a `-> bool` annotation that lies, a custom string-like
-//! `startswith` on a module global read by a function or method, and rewrites made
+//! compared operand, a `-> bool` annotation that lies, and rewrites made
 //! from a module other than the owner module, the test file and the owner's
 //! package `__init__.py` files, or through an expression that only evaluates
 //! to the class (`[P][0].at = ..`, `type(p).at = ..`).

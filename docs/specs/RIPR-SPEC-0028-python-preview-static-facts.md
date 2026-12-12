@@ -380,10 +380,9 @@ mock expectations, and custom `assert_*` helpers.
     `__init__.py` above the owner file. A call of a known-bool builtin
     (`isinstance`, `callable`, `hasattr`, `issubclass`)
     counts as a `bool` operand; so does a string predicate (`startswith`,
-    `endswith`, `isdigit`, ..) on a plain operand in a function, but not on an
-    operand rooted at `self` in a method. Residual, not established: a custom
-    `__eq__` returning a non-bool, a lying `-> bool` annotation, a custom
-    string-like predicate on a module global read by a function or method, and
+    `endswith`, `isdigit`, ..) on a `str` or `bytes` literal, but not on a name
+    or attribute, whose type nothing establishes. Residual, not established: a
+    custom `__eq__` returning a non-bool, a lying `-> bool` annotation, and
     rewrites from a module other than those three. The patch veto is narrowed
     only to a closed allow-list (#10391): a test file keeps the credit when
     every occurrence of a name containing `patch`, `mock`, `Mock`, `setattr`,

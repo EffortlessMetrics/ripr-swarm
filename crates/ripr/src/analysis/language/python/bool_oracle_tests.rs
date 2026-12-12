@@ -126,6 +126,26 @@ fn given_an_owner_that_may_not_return_a_bool_then_the_assertion_stays_smoke() {
 }
 
 #[test]
+fn given_a_string_predicate_on_an_untyped_operand_then_the_assertion_stays_smoke() {
+    // `assert is_adult(18)` on `age.startswith(..)` raises AttributeError before
+    // and after any change to the return, so it pins nothing (#18687).
+    for owner_source in [
+        "def is_adult(age):\n    return age.startswith(\"/x\")\n",
+        "def is_adult(age):\n    return age.isdigit()\n",
+        "PREFIX = Custom()\n\n\ndef is_adult(age):\n    return PREFIX.startswith(age)\n",
+        "def is_adult(age):\n    return (5).isdigit()\n",
+    ] {
+        let strengths = credited_strengths(owner_source, ADULT_TEST);
+        assert_eq!(strengths, vec![OracleStrength::Smoke; 2], "{owner_source}");
+    }
+    let literal = "def is_adult(age):\n    return \"18\".startswith(\"1\") and b\"1\".isdigit()\n";
+    assert_eq!(
+        credited_strengths(literal, ADULT_TEST),
+        vec![OracleStrength::Strong; 2]
+    );
+}
+
+#[test]
 fn given_a_bool_annotation_then_the_owner_is_a_bool_owner() {
     let strengths = credited_strengths(
         "def is_adult(age) -> bool:\n    return check(age)\n",

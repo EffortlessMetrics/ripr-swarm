@@ -1335,10 +1335,11 @@ mutant calibrates the rule; ripr reports only the static shape.
     anywhere in the owner module, the whole test file or a package
     `__init__.py` above the owner file. A
     known-bool builtin is a `bool` operand, and so is a string-predicate call
-    on a plain operand except one rooted at `self` in a method. Residual, not
+    on a `str` or `bytes` literal. A string predicate on a name or attribute
+    is not read: a parameter holds whatever the assertion passes, so
+    `suffix.startswith("/")` asserted with `123` raises. Residual, not
     established: a custom `__eq__` returning a non-bool, a lying `-> bool`
-    annotation, a custom string-like predicate on a module global read by a
-    function or method, rewrites from a module other than those three, and
+    annotation, rewrites from a module other than those three, and
     writes through an expression that only evaluates to the class
     (`[X][0].at = ..`, `type(x).at = ..`).
     Native Python repo analysis uses this same bare-call

@@ -149,6 +149,17 @@ fn given_a_string_predicate_on_self_in_a_method_then_the_assert_stays_smoke() {
         let strengths = credited_strengths(&owner, &tests_in(&["assert P(\"\").is_dir()"]));
         assert_eq!(strengths, vec![OracleStrength::Smoke], "{owner}");
     }
+    // A parameter holds whatever the assertion passes: `p.is_dir(123)` raises
+    // AttributeError whatever the return reads, so it is no exact pin.
+    let owner = "class P():\n    def __init__(self, at):\n        self.at = at\n\n    def is_dir(self, suffix):\n        return suffix.startswith(\"/x\")\n";
+    for body in [
+        &["assert P(\"\").is_dir(123)"][..],
+        &["p = P(\"\")", "assert p.is_dir(123)"][..],
+        &["assert P(\"\").is_dir(\"/x\")"][..],
+    ] {
+        let strengths = credited_strengths(owner, &tests_in(body));
+        assert_eq!(strengths, vec![OracleStrength::Smoke], "{body:?}");
+    }
 }
 
 #[test]

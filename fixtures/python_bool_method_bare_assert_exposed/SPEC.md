@@ -5,8 +5,8 @@ Spec: RIPR-SPEC-0238
 
 ## Given
 
-A class method annotated `-> bool` (a string predicate on `self.at` is not read as `bool`
-inside a method, so the annotation is the proof), changed from
+A class method annotated `-> bool` (a string predicate on `self.at` is not read as `bool`,
+so the annotation is the proof), changed from
 `not self.at or self.at.endswith("/")` to `self.at.endswith("/")`. The only test is
 `assert P("").is_dir()`: the receiver is an inline constructor of the owning class with a
 literal argument, so the bare assert reads as `P("").is_dir() == True`.
