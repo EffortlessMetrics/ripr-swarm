@@ -111,7 +111,10 @@ An enabled preview adapter skips changed files under its excluded directories
 `coverage/`, `out/`, `.next/`, `.cache/`, `.direnv/`, `__generated__/`, plus `docs/` and tool configuration scripts such as
 `jest.config.ts`, `vitest.config.*` and `.eslintrc.cjs` for diff and repo
 analysis (the workspace walk still reads them; #15947); for
-Python: the `PYTHON_EXCLUDED_DIRS` set plus `vendor/`) and generated names
+Python: the `PYTHON_EXCLUDED_DIRS` set plus `vendor/`, and for diff analysis only
+a Sphinx `conf.py` under `docs/` or `doc/`, files under `typing_tests/` and the
+repository-root `setup.py`/`noxfile.py` build scripts, #17404; a nested
+`setup.py` may be a package module and stays a finding subject) and generated names
 (`*.generated.*`, generated Python such as `*_pb2.py`). Those files are not
 counted in `file_count` and are never presented as analyzed. They are still
 changed files in scope, so the diff pipeline records one typed limitation per
