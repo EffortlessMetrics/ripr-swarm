@@ -23,6 +23,8 @@ mod tests;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+#[cfg(all(test, feature = "lang-typescript"))]
+pub(in crate::analysis) use adapters::preview_parity_tests::project_split_boundary;
 pub(crate) use adapters::{
     AdapterInput, repo_adapter_input, retain_classified_seams, retain_finding_projection,
 };
