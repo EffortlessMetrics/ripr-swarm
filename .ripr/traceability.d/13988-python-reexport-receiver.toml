@@ -1,0 +1,20 @@
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/src/analysis/language/python/python_tests.rs::reexport_package_receiver_spelling_is_withheld_when_the_package_is_shadowed",
+  "crates/ripr/src/analysis/language/python/reexport_tests.rs::shadowed_package_requires_a_rival_definition_to_drop_the_bare_name",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/related_tests.rs",
+]
+fixtures = [
+  "fixtures/python_reexport_receiver_control",
+  "fixtures/python_reexport_receiver_shadow",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/python_reexport_receiver_control",
+  "fixtures/python_reexport_receiver_shadow",
+]
