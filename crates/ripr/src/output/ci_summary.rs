@@ -2305,12 +2305,14 @@ impl Summary {
 
     /// The uploaded diff SARIF is what puts ripr comments on the pull
     /// request when `RIPR_COMMENT_MODE` is `off`: GitHub code scanning turns
-    /// each result on a changed line into a review comment, notes included
-    /// (#17422). Say so on both pages, where a reader looks for why they are
-    /// there and how to stop them.
+    /// each uploaded result on a changed line into a review comment (#17422;
+    /// `ci-packet` leaves unjudged and, since #18963, `exposed` findings out
+    /// of the uploaded file). Say so
+    /// on both pages, where a reader looks for why they are there and how to
+    /// stop them.
     fn code_scanning_note(&mut self, upload_sarif: bool) {
         if upload_sarif && self.is_file("target/ripr/reports/ripr-findings.sarif") {
-            self.line("- Code scanning shows each uploaded diff finding on a changed line as a review comment from `github-advanced-security[bot]`, including findings ripr could not judge. `RIPR_COMMENT_MODE` does not control them; set `RIPR_UPLOAD_SARIF` to `\"false\"` in the workflow to stop them.");
+            self.line("- Code scanning shows each uploaded diff finding on a changed line as a review comment from `github-advanced-security[bot]`; findings ripr could not judge, and findings that tests appear to notice, are left out of the upload and stay in the `ripr-reports` artifact. `RIPR_COMMENT_MODE` does not control these comments; set `RIPR_UPLOAD_SARIF` to `\"false\"` in the workflow to stop them.");
         }
     }
 

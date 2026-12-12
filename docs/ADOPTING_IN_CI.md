@@ -131,7 +131,10 @@ controls ripr's own PR review comments; it does not change gate behavior. The
 workflow also uploads SARIF (`RIPR_UPLOAD_SARIF: "true"` in the file), and
 GitHub code scanning then shows each diff finding on a changed line as a review
 comment from `github-advanced-security[bot]` whatever `RIPR_COMMENT_MODE` says.
-Set `RIPR_UPLOAD_SARIF` to `"false"` in the workflow to stop those.
+Findings ripr could not judge, and findings that tests appear to notice, are
+left out of that upload and stay in the `ripr-reports` artifact, so each
+comment names a gap. Set `RIPR_UPLOAD_SARIF` to `"false"` in the workflow
+to stop those comments.
 
 ## 3. Create a baseline
 
