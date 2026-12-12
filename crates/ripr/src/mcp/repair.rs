@@ -1407,6 +1407,18 @@ fn held_target_next(file: &str) -> Value {
     })
 }
 
+/// A prepare response as served: the shared stale marker (#18296) is added
+/// first and the bound is checked on the marked bytes, so the marker can never
+/// carry a near-cap document over the response cap unchecked. Each route
+/// returns this; only the returned copy is marked.
+fn stale_marked_within_bound(
+    mut document: Value,
+    session: &WorkspaceSession,
+) -> Result<Value, AttemptFailure> {
+    super::workspace::mark_stale_after_failure(&mut document, session);
+    bounded_document(document, RECOVERY_REPAIR_TOO_LARGE)
+}
+
 impl WorkspaceSession {
     /// The live session transaction for one canonical item of one committed
     /// snapshot, if prepare created one.
@@ -1603,7 +1615,7 @@ impl WorkspaceSession {
                 ],
                 "claim_boundary": "Repair-packet evaluation for one canonical item. This negative document authorizes nothing and creates nothing.",
             });
-            return bounded_document(document, RECOVERY_REPAIR_TOO_LARGE);
+            return stale_marked_within_bound(document, self);
         }
 
         // A live durable attempt for this seam wins over a session one: the
@@ -1670,14 +1682,14 @@ impl WorkspaceSession {
                 },
                 "claim_boundary": "Disclosure of an existing durable attempt for one canonical item. This document authorizes nothing and creates nothing.",
             });
-            return bounded_document(document, RECOVERY_REPAIR_TOO_LARGE);
+            return stale_marked_within_bound(document, self);
         }
 
         // Ready: replay the identical transaction when one exists for this
         // snapshot, item, and root; otherwise create it once.
         let attempt_id = session_attempt_id(&snapshot_id, &item.canonical_id, root_identity)?;
         if let Some(transaction) = self.repairs.get(&attempt_id) {
-            return bounded_document(transaction.packet.clone(), RECOVERY_REPAIR_TOO_LARGE);
+            return stale_marked_within_bound(transaction.packet.clone(), self);
         }
         let Some(fix_site) = readiness.fix_site.clone() else {
             // `ready` implies a fix site; keep the fail-closed shape instead
@@ -1763,7 +1775,12 @@ impl WorkspaceSession {
             },
             "claim_boundary": "One bounded repair transaction for one canonical item of one committed snapshot. RIPR prepared evidence only: it does not edit source, does not launch a process, and does not execute verification or mutation commands. The external client's approval and sandbox policy remains authoritative for every command.",
         });
-        let packet = bounded_document(packet, RECOVERY_REPAIR_TOO_LARGE)?;
+        // #18296: the response (marked when the snapshot is retained after a
+        // failed refresh) is bounded BEFORE the transaction is committed, so a
+        // packet the marker pushes over the cap returns `result_too_large` and
+        // creates nothing. The stored packet stays unmarked for replay; it is
+        // never larger than the marked response just bounded.
+        let response = stale_marked_within_bound(packet.clone(), self)?;
         let transaction = RepairTransaction {
             packet: packet.clone(),
             ..transaction
@@ -1797,7 +1814,7 @@ impl WorkspaceSession {
         #[cfg(test)]
         injected_prepare_panic::fire(root_identity, "after_eviction");
         self.repairs.insert(attempt_id, transaction);
-        Ok(packet)
+        Ok(response)
     }
 
     /// Records one superseded transaction's tombstone, keeping the map bounded

@@ -976,6 +976,7 @@ impl WorkspaceSession {
         if !mcp_detail_routes.is_empty() {
             document["mcp_detail_routes"] = Value::Array(mcp_detail_routes);
         }
+        super::workspace::mark_stale_after_failure(&mut document, self);
         bounded_document(document, RECOVERY_REPAIR_TOO_LARGE)
     }
 }
