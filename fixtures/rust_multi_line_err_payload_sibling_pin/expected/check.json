@@ -1,0 +1,114 @@
+{
+  "schema_version": "0.2",
+  "tool": "ripr",
+  "mode": "fast",
+  "root": "fixtures/rust_multi_line_err_payload_sibling_pin/input",
+  "summary": {"changed_rust_files":1,"probes":1,"findings":1,"exposed":0,"weakly_exposed":0,"reachable_unrevealed":1,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":0,"changed_files_by_language":[{"language":"rust","files":1}]},
+  "analysis_outcome": {
+    "analysis_complete": true,
+    "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":null,"base_revision":null,"input_identity":"sha256:04c5fe7fc9d2f6e3b5c267ea1ecc4be17c721b1c9f56540e8cf33f221f0fef8b","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":2,"candidate_line_count":1,"probe_count":1,"finding_count":1},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
+  },
+  "findings": [
+    {
+      "id": "probe:src_lib.rs:error_path:42f56271",
+      "canonical_gap_id": "gap:rust:src/lib.rs:pay:error_variant:error_path:payerror_code_8",
+      "canonical_gap_group_size": 1,
+      "canonical_gap": {
+        "id": "gap:rust:src/lib.rs:pay:error_variant:error_path:payerror_code_8",
+        "language": "rust",
+        "file": "src/lib.rs",
+        "owner": "pay",
+        "behavior_kind": "error_variant",
+        "probe_kind": "error_path",
+        "normalized_discriminator": "payerror_code_8"
+
+      },
+      "classification": "reachable_unrevealed",
+      "severity": "warning",
+      "confidence": 0.79,
+      "probe": {
+        "id": "probe:src_lib.rs:error_path:42f56271",
+        "family": "error_path",
+        "delta": "value",
+        "file": "./src/lib.rs",
+        "line": 15,
+        "expression": "PayError::Code(8)"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"medium","summary":"Related tests appear to reach pay: zero_is_other"},
+        "infect": {"state":"yes","confidence":"medium","summary":"Reachable tests can plausibly activate this changed behavior"},
+        "propagate": {"state":"yes","confidence":"high","summary":"Complete propagation witness reaches error variant: PayError::Code(8)"},
+        "observe": {"state":"no","confidence":"medium","summary":"Related tests were found, but no assertion appears to observe the changed value, error, field, or effect"},
+        "discriminate": {"state":"no","confidence":"medium","summary":"Related tests contain assertions, but none is established as observing the changed behavior"}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"medium"},
+        {"stage":"infect","state":"yes","confidence":"medium"},
+        {"stage":"propagate","state":"yes","confidence":"high"},
+        {"stage":"observe","state":"no","confidence":"medium"},
+        {"stage":"discriminate","state":"no","confidence":"medium"}
+      ],
+      "evidence_path": ["reach yes: Related tests appear to reach pay: zero_is_other", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Complete propagation witness reaches error variant: PayError::Code(8)", "observation no: Related tests were found, but no assertion appears to observe the changed value, error, field, or effect", "discriminator no: Related tests contain assertions, but none is established as observing the changed behavior", "local flow reaches error variant: PayError::Code(8) (line 15)", "related test tests/pay.rs:4 zero_is_other uses no oracle: assert!(matches!(pay(0), Err(PayError::Other)));", "source enum variant value PayError::Other at line 5", "source function argument value amount = 0 at line 5"],
+      "flow_sinks": [
+        {"kind":"error_variant","text":"PayError::Code(8)","line":15}
+      ],
+      "evidence": ["Complete propagation witness reaches error variant: PayError::Code(8)", "Reachable tests can plausibly activate this changed behavior", "Related tests appear to reach pay: zero_is_other", "Related tests contain assertions, but none is established as observing the changed behavior", "Related tests were found, but no assertion appears to observe the changed value, error, field, or effect"],
+      "missing": ["No detected assertion observes the changed value, error, field, or effect", "No exact error variant discriminator was detected", "No relevant oracle was detected"],
+      "assertion_texts": {
+        "5": "assert!(matches!(pay(0), Err(PayError::Other)));"
+      },
+      "activation": {
+        "observed_values": [
+          {
+            "line": 5,
+            "value": "PayError::Other",
+            "context": "enum_variant"
+          },
+          {
+            "line": 5,
+            "value": "amount = 0",
+            "context": "function_argument"
+          }
+        ],
+        "missing_discriminators": [
+        ]
+      },
+      "observed_values": [
+        {
+          "line": 5,
+          "value": "PayError::Other",
+          "context": "enum_variant"
+        },
+        {
+          "line": 5,
+          "value": "amount = 0",
+          "context": "function_argument"
+        }
+      ],
+      "missing_discriminators": [
+      ],
+      "related_tests_total": 1,
+      "related_tests": [
+        {
+          "name": "zero_is_other",
+          "file": "tests/pay.rs",
+          "line": 4,
+          "oracle_strength": "none",
+          "oracle_kind": "unknown",
+          "oracle": "assert!(matches!(pay(0), Err(PayError::Other)));",
+          "relation_reason": "direct_owner_call",
+          "relation_confidence": "high",
+          "miss": "assertion_not_observing",
+          "why": "asserts, but not on the changed value"
+        }
+      ],
+      "stop_reasons": [],
+      "oracle_kind": "unknown",
+      "oracle_strength": "none",
+      "recommended_next_step": "Add a meaningful assertion that observes the changed value, branch, error, field, event, or side effect.",
+      "suggested_next_action": "Add a meaningful assertion that observes the changed value, branch, error, field, event, or side effect.",
+      "language": "rust",
+      "source_currentness": "candidate_current"
+    }
+  ]
+}

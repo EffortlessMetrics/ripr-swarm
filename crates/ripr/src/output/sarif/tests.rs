@@ -1378,6 +1378,53 @@ weakly_exposed = "note"
     Ok(())
 }
 
+/// #17756: a reached-class finding whose reach is not established is a
+/// `note` result, the level the human report prints, not a configured
+/// `warning`. Reach `yes` keeps `warning` (above), a configured `off` still
+/// drops the result, and the JSON contract's configured severity is not
+/// this renderer's concern.
+#[test]
+fn sarif_lowers_an_unconfirmed_reach_warning_to_note_like_the_human_report() -> Result<(), String> {
+    for class in [
+        ExposureClass::WeaklyExposed,
+        ExposureClass::ReachableUnrevealed,
+    ] {
+        for reach in [
+            stage(StageState::Weak, "tests share only a name token"),
+            stage(StageState::Unknown, "reach not established"),
+            stage(
+                StageState::Yes,
+                &format!(
+                    "{}: observes_callee_outcome",
+                    crate::domain::CALLEE_ONLY_REACH_PREFIX
+                ),
+            ),
+        ] {
+            let mut output = sample_output();
+            let finding = output.findings.first_mut().ok_or("missing finding")?;
+            finding.class = class.clone();
+            finding.ripr.reach = reach;
+            let rendered = render_findings_sarif(&output, &RiprConfig::default(), &[]);
+            let sarif = parse_json(&rendered)?;
+            let result = first_result(&sarif)?;
+            assert_eq!(result["level"], "note", "{class:?}");
+            assert_eq!(result["properties"]["severity"], "note", "{class:?}");
+
+            let mut off = RiprConfig::default();
+            off.severity.findings.weakly_exposed = crate::config::ConfigSeverity::Off;
+            off.severity.findings.reachable_unrevealed = crate::config::ConfigSeverity::Off;
+            let rendered = render_findings_sarif(&output, &off, &[]);
+            let sarif = parse_json(&rendered)?;
+            assert_eq!(
+                sarif["runs"][0]["results"].as_array().map(Vec::len),
+                Some(0),
+                "{class:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
 /// #10717: `properties.confidence` is the contract's two-decimal value, not
 /// the `f32` widened to `f64` (`0.4000000059604645`).
 #[test]

@@ -28,7 +28,7 @@ fn limited_journey_names_the_edge_and_does_not_prescribe_tests_to_close_it() {
     finding.recommended_next_step = Some("add a direct test for parse_unit".to_string());
     let step = reconcile_next_step(&finding);
     assert!(
-        step.contains("Tests cannot close this static-analysis limitation"),
+        step.contains("Tests through the public API cannot close this static-analysis limitation"),
         "{step}"
     );
     assert!(
@@ -85,11 +85,12 @@ fn limited_journey_absent_next_step_stays_absent_with_a_typed_edge() {
     let human = human_render_with_config(&output, &config);
     let json = json_render_with_config(&output, &config, None);
     assert!(
-        !human.contains("Tests cannot close this static-analysis limitation"),
+        !human
+            .contains("Tests through the public API cannot close this static-analysis limitation"),
         "{human}"
     );
     assert!(
-        !json.contains("Tests cannot close this static-analysis limitation"),
+        !json.contains("Tests through the public API cannot close this static-analysis limitation"),
         "{json}"
     );
     assert!(json.contains("\"recommended_next_step\": \"\""), "{json}");
