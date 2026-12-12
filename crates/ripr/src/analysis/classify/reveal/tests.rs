@@ -196,15 +196,21 @@ fn direct_collection_count_read_confirms_only_call_deletion() {
     let confirms = |count_reads: bool, assertion_text: &str| {
         let test = test_with_body_assertions(
             "send_records_one_event",
-            "fn send_records_one_event() {\n    let mut events = Vec::new();\n    send(&mut events, 7);\n}",
-            vec![oracle(
-                assertion_text,
-                OracleKind::ExactValue,
-                OracleStrength::Strong,
-            )],
+            &format!(
+                "fn send_records_one_event() {{\n    let mut events = Vec::new();\n    send(&mut events, 7);\n    {assertion_text}\n}}"
+            ),
+            vec![OracleFact {
+                line: 4,
+                ..oracle(
+                    assertion_text,
+                    OracleKind::ExactValue,
+                    OracleStrength::Strong,
+                )
+            }],
         );
         collection_observer_confirms(
             "events.push(0 + id)",
+            &|_, _, _| true,
             count_reads,
             &test,
             &test.assertions[0],
@@ -219,6 +225,64 @@ fn direct_collection_count_read_confirms_only_call_deletion() {
     assert!(!confirms(true, "assert_eq!(other.len(), 1);"));
     assert!(!confirms(false, "assert_eq!(other, vec![7]);"));
 }
+/// The mutation is observable only while the read still names the passed vector.
+#[test]
+fn direct_collection_read_tracks_replacements_in_source_order() {
+    for (setup, trailing, preserved) in [
+        ("let v = vec![11];", "", false),
+        ("v = vec![11];", "", false),
+        ("let (v, _) = (vec![11], ());", "", false),
+        ("(v, _) = (vec![11], ());", "", false),
+        ("[v] = [vec![11]];", "", false),
+        ("let mut v = vec![11]; unrelated(&mut v);", "", false),
+        ("let mut v = Vec::new(); add(&mut v, 11);", "", true),
+        (
+            "let mut v = vec![11]; unrelated::add(&mut v, 11);",
+            "",
+            false,
+        ),
+        ("let mut v = vec![11]; other.add(&mut v, 11);", "", false),
+        ("let mut v = vec![11]; add(11, &mut v);", "", false),
+        ("{ let v = vec![11]; drop(v); }", "", true),
+        ("let label = \"let v = vec![11]\";", "", true),
+        ("let mut out = [0; 2]; out[v.len()] = 1;", "", true),
+        ("", "let v = vec![11];", true),
+        ("let f = || {", "}; f();", true),
+        ("let v = vec![11]; let f = || {", "}; f();", false),
+        ("let f = |v: Vec<u32>| {", "}; f(vec![11]);", false),
+        ("while let Some(v) = inputs.next() {", "}", false),
+        ("for v in [vec![11]] {", "}", false),
+        ("if let Some(v) = Some(vec![11]) {", "}", false),
+    ] {
+        let check = "assert_eq!(v, vec![11]);";
+        let body = format!(
+            "fn observes() {{\n    let mut v = Vec::new();\n    add(&mut v, 11);\n    {setup} {check} {trailing}\n}}"
+        );
+        let fact = OracleFact {
+            line: 4,
+            ..oracle(check, OracleKind::ExactValue, OracleStrength::Strong)
+        };
+        let test = test_with_body_assertions("observes", &body, vec![fact]);
+        assert_eq!(
+            collection_observer_confirms(
+                "v.push(x)",
+                &|test, fact, receiver| {
+                    use ra_ap_syntax::AstNode;
+                    super::super::propagation_witness::collection_argument::collection_binding_reaches_read(
+                        test, fact, receiver, |call, position| {
+                            position == 0 && call.expr().is_some_and(|expr| expr.syntax().text() == "add")
+                        })
+                },
+                false,
+                &test,
+                &test.assertions[0]
+            ),
+            preserved,
+            "{setup} / {trailing}"
+        );
+    }
+}
+
 /// #7976, RIPR-SPEC-0228 rule 3 for argument-free reads: a call on the
 /// binding between the owner call and the read may rewrite the field,
 /// and a `#[should_panic]` test passes when the values differ.
@@ -387,6 +451,7 @@ fn keyed_field_read_refuses_should_panic_tests() {
         sibling_exclusion_admitted: &|_, _| true,
         proximity_may_reach_owner: &|_| false,
         assertion_pins_other_function: &|_, _| false,
+        assertion_reads_other_receiver_method: &|_, _| false,
         closed_constant_call: &|_, _, _| false,
         owner_parameters: &[],
         owner_value_helper_ignores_argument: &|_, _| false,
@@ -2146,6 +2211,7 @@ fn discriminate_with_owner_pin(
             sibling_exclusion_admitted: &|_, _| true,
             proximity_may_reach_owner: &|_| false,
             assertion_pins_other_function: &|_, _| false,
+            assertion_reads_other_receiver_method: &|_, _| false,
             closed_constant_call: &|_, _, _| false,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
@@ -2252,6 +2318,7 @@ fn a_payload_change_needs_the_whole_value_owner_pin() -> Result<(), String> {
                 sibling_exclusion_admitted: &|_, _| true,
                 proximity_may_reach_owner: &|_| false,
                 assertion_pins_other_function: &|_, _| false,
+                assertion_reads_other_receiver_method: &|_, _| false,
                 closed_constant_call: &|_, _, _| false,
                 owner_parameters: &[],
                 owner_value_helper_ignores_argument: &|_, _| false,
@@ -2441,6 +2508,7 @@ fn effect_target_rooted_at_an_owner_local_needs_more_than_the_local_name() -> Re
                 sibling_exclusion_admitted: &|_, _| true,
                 proximity_may_reach_owner: &|_| false,
                 assertion_pins_other_function: &|_, _| false,
+                assertion_reads_other_receiver_method: &|_, _| false,
                 closed_constant_call: &|_, _, _| false,
                 owner_parameters: &[],
                 owner_value_helper_ignores_argument: &|_, _| false,
@@ -2561,6 +2629,7 @@ fn a_clone_field_owner_pin_is_credited_only_through_reveals_gates() -> Result<()
                 sibling_exclusion_admitted: &|_, _| true,
                 proximity_may_reach_owner: &|_| false,
                 assertion_pins_other_function: &|_, _| false,
+                assertion_reads_other_receiver_method: &|_, _| false,
                 closed_constant_call: &|_, _, _| false,
                 owner_parameters: &[],
                 owner_value_helper_ignores_argument: &|_, _| false,
@@ -2586,6 +2655,7 @@ fn a_clone_field_owner_pin_is_credited_only_through_reveals_gates() -> Result<()
             None,
             &|_| false,
             &|_, _| false,
+            &|_, _, _| true,
         )
         .owner_pin_credited
     };
@@ -2998,6 +3068,7 @@ fn examined_misses_never_push_a_second_oracle_row_out_of_the_window() {
             sibling_exclusion_admitted: &|_, _| true,
             proximity_may_reach_owner: &|_| false,
             assertion_pins_other_function: &|_, _| false,
+            assertion_reads_other_receiver_method: &|_, _| false,
             closed_constant_call: &|_, _, _| false,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
@@ -3100,6 +3171,7 @@ fn a_matched_test_ranks_ahead_of_an_examined_miss_and_keeps_its_window_slot() {
             sibling_exclusion_admitted: &|_, _| true,
             proximity_may_reach_owner: &|_| false,
             assertion_pins_other_function: &|_, _| false,
+            assertion_reads_other_receiver_method: &|_, _| false,
             closed_constant_call: &|_, _, _| false,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
@@ -4522,6 +4594,7 @@ fn reveal_with_assigned_field_read(
             sibling_exclusion_admitted: &|_, _| true,
             proximity_may_reach_owner: &|_| false,
             assertion_pins_other_function: &|_, _| false,
+            assertion_reads_other_receiver_method: &|_, _| false,
             closed_constant_call: &|_, _, _| false,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
@@ -5023,6 +5096,7 @@ fn foreign_same_name_import_defeats_owner_confirmation() {
             sibling_exclusion_admitted: &|_, _| true,
             proximity_may_reach_owner: &|_| false,
             assertion_pins_other_function: &|_, _| false,
+            assertion_reads_other_receiver_method: &|_, _| false,
             closed_constant_call: &|_, _, _| false,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
@@ -5104,6 +5178,7 @@ fn no_import_or_own_crate_import_keeps_owner_confirmation() {
             sibling_exclusion_admitted: &|_, _| true,
             proximity_may_reach_owner: &|_| false,
             assertion_pins_other_function: &|_, _| false,
+            assertion_reads_other_receiver_method: &|_, _| false,
             closed_constant_call: &|_, _, _| false,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
@@ -5154,6 +5229,7 @@ fn no_import_or_own_crate_import_keeps_owner_confirmation() {
             sibling_exclusion_admitted: &|_, _| true,
             proximity_may_reach_owner: &|_| false,
             assertion_pins_other_function: &|_, _| false,
+            assertion_reads_other_receiver_method: &|_, _| false,
             closed_constant_call: &|_, _, _| false,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
@@ -5225,6 +5301,7 @@ fn aliased_foreign_import_does_not_defeat_owner_confirmation() {
             sibling_exclusion_admitted: &|_, _| true,
             proximity_may_reach_owner: &|_| false,
             assertion_pins_other_function: &|_, _| false,
+            assertion_reads_other_receiver_method: &|_, _| false,
             closed_constant_call: &|_, _, _| false,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
@@ -5298,6 +5375,7 @@ fn nested_module_foreign_import_defeats_owner_confirmation() {
             sibling_exclusion_admitted: &|_, _| true,
             proximity_may_reach_owner: &|_| false,
             assertion_pins_other_function: &|_, _| false,
+            assertion_reads_other_receiver_method: &|_, _| false,
             closed_constant_call: &|_, _, _| false,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
@@ -5551,6 +5629,7 @@ fn cross_package_same_name_defeat_blocks_owner_confirmation() {
             sibling_exclusion_admitted: &|_, _| true,
             proximity_may_reach_owner: &|_| false,
             assertion_pins_other_function: &|_, _| false,
+            assertion_reads_other_receiver_method: &|_, _| false,
             closed_constant_call: &|_, _, _| false,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
@@ -5606,6 +5685,7 @@ fn cross_package_same_name_defeat_blocks_owner_confirmation() {
             sibling_exclusion_admitted: &|_, _| true,
             proximity_may_reach_owner: &|_| false,
             assertion_pins_other_function: &|_, _| false,
+            assertion_reads_other_receiver_method: &|_, _| false,
             closed_constant_call: &|_, _, _| false,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
@@ -6092,6 +6172,7 @@ fn refused_implicit_kind_preserves_independent_token_confirmation() {
                     // The observer sibling may reach the owner (#9167).
                     proximity_may_reach_owner: &|_| true,
                     assertion_pins_other_function: &|_, _| false,
+                    assertion_reads_other_receiver_method: &|_, _| false,
                     closed_constant_call: &|_, _, _| false,
                     owner_parameters: &[],
                     owner_value_helper_ignores_argument: &|_, _| false,
@@ -6182,6 +6263,7 @@ fn sibling_effect_kind_cannot_confirm_beside_owner_caller() {
                 sibling_exclusion_admitted: &|_, _| true,
                 proximity_may_reach_owner: &|_| true,
                 assertion_pins_other_function: &|_, _| false,
+                assertion_reads_other_receiver_method: &|_, _| false,
                 closed_constant_call: &|_, _, _| false,
                 owner_parameters: &[],
                 owner_value_helper_ignores_argument: &|_, _| false,
@@ -6275,6 +6357,7 @@ fn a_refused_effect_carrier_withholds_only_the_whole_object_observer() {
                 sibling_exclusion_admitted: &|_, _| true,
                 proximity_may_reach_owner: &|_| false,
                 assertion_pins_other_function: &|_, _| false,
+                assertion_reads_other_receiver_method: &|_, _| false,
                 closed_constant_call: &|_, _, _| false,
                 owner_parameters: &[],
                 owner_value_helper_ignores_argument: &|_, _| false,
@@ -6616,6 +6699,7 @@ fn match_arm_proximity_test_cannot_confirm_beside_reaching_test() {
             sibling_exclusion_admitted: &|_, _| true,
             proximity_may_reach_owner: &|test| test.name == "from_str_fortnight",
             assertion_pins_other_function: &|_, _| false,
+            assertion_reads_other_receiver_method: &|_, _| false,
             closed_constant_call: &|_, _, _| false,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
@@ -6732,6 +6816,7 @@ fn error_variant_proximity_test_cannot_confirm_beside_reaching_test() {
                 sibling_exclusion_admitted: &|_, _| true,
                 proximity_may_reach_owner: &|test| test.name == "a_large_refund_hits_the_limit",
                 assertion_pins_other_function: &|_, _| false,
+                assertion_reads_other_receiver_method: &|_, _| false,
                 closed_constant_call: &|_, _, _| false,
                 owner_parameters: &[],
                 owner_value_helper_ignores_argument: &|_, _| false,
@@ -6791,6 +6876,7 @@ fn error_variant_proximity_test_cannot_confirm_beside_reaching_test() {
             sibling_exclusion_admitted: &|_, _| true,
             proximity_may_reach_owner: &|_| false,
             assertion_pins_other_function: &|_, _| false,
+            assertion_reads_other_receiver_method: &|_, _| false,
             closed_constant_call: &|_, _, _| false,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
@@ -7371,6 +7457,7 @@ fn error_path_parser_context_cannot_replace_emitted_probe_variant() {
             sibling_exclusion_admitted: &|_, _| true,
             proximity_may_reach_owner: &|_| false,
             assertion_pins_other_function: &|_, _| false,
+            assertion_reads_other_receiver_method: &|_, _| false,
             closed_constant_call: &|_, _, _| false,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
@@ -7929,6 +8016,7 @@ fn tax_reveal_with_operand(
             sibling_exclusion_admitted: &|_, _| true,
             proximity_may_reach_owner: &|_| false,
             assertion_pins_other_function: &|_, _| false,
+            assertion_reads_other_receiver_method: &|_, _| false,
             closed_constant_call: &|_, _, _| false,
             owner_parameters,
             owner_value_helper_ignores_argument: &|_, _| false,

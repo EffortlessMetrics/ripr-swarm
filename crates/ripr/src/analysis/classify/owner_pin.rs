@@ -41,6 +41,7 @@
 //! read its `fn` text, and an out-of-workspace trait in scope that also
 //! names the method is not detected.
 
+mod beside_owner_type;
 mod call_term_fold;
 mod offset_core;
 pub(in crate::analysis) use offset_core::offset_core_is_primitive_integer;
@@ -50,6 +51,7 @@ pub(in crate::analysis::classify) mod deref_receiver;
 pub(super) mod dyn_box;
 mod exit_record_types;
 mod expected_binding;
+mod fallback_receiver;
 mod fallible_check;
 mod fixture_receiver;
 mod helper_arguments;
@@ -59,6 +61,7 @@ pub(super) mod returned_closure;
 mod scalar_exits;
 mod shared_macro_scan;
 pub(super) mod short_circuit;
+mod tuple_receiver;
 mod unseen_member;
 pub(in crate::analysis) use fallible_check::{FallibleCheckReceipt, fallible_check_receipt};
 use shared_macro_scan::ScanPart;
@@ -184,6 +187,10 @@ pub(in crate::analysis) struct OwnerReturnPin {
     /// #13005: set only while [`Self::literal_check_withholds`] asks whether
     /// the current-owner literal check is the one gate refusing an assertion.
     skip_current_literal_check: Cell<bool>,
+    /// #18602: the changed line is the payload line of a multi-line
+    /// `Err(\n    E::V(..),\n)` construction, so the gate was read against
+    /// that enclosing construction and the line's own text holds no `Err(`.
+    err_payload_line: bool,
 }
 
 /// The tuple-struct owner's text, changed line and old text, and whether
@@ -780,6 +787,12 @@ impl WithheldMacroBindings {
         self.any_name
     }
 
+    /// Files whose withheld assertion bindings still depend on a particular
+    /// crate root. A literal mount can give one of these files more roots.
+    pub(in crate::analysis) fn confined_roots(&self) -> impl Iterator<Item = &PathBuf> {
+        self.by_root.keys()
+    }
+
     /// A withheld unparsable file disables crate-root routing the way
     /// `used_lexical_fallback` does in the full index (#6919).
     pub(in crate::analysis) fn disable_crate_root_routing(&mut self) {
@@ -980,7 +993,28 @@ impl OwnerPinSyntax {
         if let Some(known) = self.path_memo.borrow().nesting.get(&key) {
             return known.clone();
         }
-        let nesting = indexed_item_nesting(index, file, name, line, false);
+        let mut nesting = indexed_item_nesting(index, file, name, line, false);
+        // #17464: a gate every default `cargo test` build satisfies (the
+        // `cfg(not(feature = "x"))` twin when nothing may enable `x`)
+        // compiles the function in, so no complementary item replaces it.
+        if let Some(found) = nesting.as_mut().filter(|found| found.cfg_gated)
+            && index.files().get(file).is_some_and(|facts| {
+                index
+                    .member_crates
+                    .features_possibly_enabled(file)
+                    .is_some_and(|enabled| {
+                        crate::analysis::diff::function_gates_provably(
+                            &facts.source,
+                            name,
+                            line,
+                            &enabled,
+                            true,
+                        )
+                    })
+            })
+        {
+            found.cfg_gated = false;
+        }
         self.path_memo
             .borrow_mut()
             .nesting
@@ -2562,9 +2596,10 @@ impl OwnerPinSyntax {
         match refusal {
             AssertionRefusal::Syntax(AssertionContextRefusal::GuardedReturn(condition)) => {
                 match value_guard_subject(&condition, &assertion.text) {
-                    Some(subject) => AssertionRefusal::ValueGuard {
+                    Some((subject, fires_at_expected)) => AssertionRefusal::ValueGuard {
                         condition,
                         subject: subject.to_string(),
+                        fires_at_expected,
                     },
                     None => {
                         AssertionRefusal::Syntax(AssertionContextRefusal::GuardedReturn(condition))
@@ -3588,6 +3623,12 @@ fn unindexed_inert_fragment(index: &RustIndex, fragment: &Path) -> Option<String
     if !target.starts_with(&canonical_root) {
         return None;
     }
+    // A FIFO named by `include!` would block `open` forever (#18168); an
+    // oversized fragment is refused before it is buffered.
+    let metadata = std::fs::metadata(&target).ok()?;
+    if !metadata.is_file() || metadata.len() > UNINDEXED_MEMBER_SOURCE_BYTES as u64 {
+        return None;
+    }
     let bytes = std::fs::read(&target).ok()?;
     if bytes.len() > UNINDEXED_MEMBER_SOURCE_BYTES {
         return None;
@@ -4193,8 +4234,15 @@ pub(in crate::analysis) enum AssertionRefusal {
     /// whose condition compares `subject` (the call the assertion compares)
     /// with a literal and does not hold for the value the assertion
     /// expects: the assertion runs for that value, and whether it runs for
-    /// another depends on a value ripr does not evaluate.
-    ValueGuard { condition: String, subject: String },
+    /// another depends on a value ripr does not evaluate. With
+    /// `fires_at_expected`, the condition is `subject == e` instead (#7044):
+    /// it returns only at the expected value, so every wrong value reaches
+    /// the assertion, which ripr still does not evaluate.
+    ValueGuard {
+        condition: String,
+        subject: String,
+        fires_at_expected: bool,
+    },
     /// A sole expected-panic matches assertion can invert its check, but
     /// another panic in its owner, arguments or destructor is unresolved.
     ExpectedPanicUnresolved,
@@ -4400,8 +4448,19 @@ impl AssertionRefusal {
                     "the test's source changed while ripr was reading it".into()
                 }
             },
-            Self::ValueGuard { condition, subject } => format!(
+            Self::ValueGuard {
+                condition,
+                subject,
+                fires_at_expected: false,
+            } => format!(
                 "an earlier `if {condition} {{ return; }}` spares the value the assertion expects, so whether the assertion runs depends on the value of `{subject}`, which ripr does not evaluate"
+            ),
+            Self::ValueGuard {
+                condition,
+                subject,
+                fires_at_expected: true,
+            } => format!(
+                "an earlier `if {condition} {{ return; }}` returns only at the value the assertion expects, so whether the assertion runs depends on the value of `{subject}`, which ripr does not evaluate"
             ),
             Self::ExpectedPanicUnresolved => "the expected-panic matches check has an unresolved panic source or expected diagnostic, which ripr cannot establish".into(),
             Self::MacroBinding {
@@ -5186,7 +5245,7 @@ fn own_scope_manifests_defeat_names(
         return true;
     };
     let read = |directory: &str| {
-        std::fs::read_to_string(workspace.join(directory).join("Cargo.toml")).ok()
+        crate::bounded_input::read_metadata_toml(workspace.join(directory).join("Cargo.toml")).ok()
     };
     let renames = |text: &str| {
         text.match_indices("package").any(|(at, _)| {
@@ -5332,6 +5391,12 @@ enum ReceiverType {
 enum ReturnPathGate {
     /// The changed expression is the owner's only exit.
     Any,
+    /// #17345: the owner's whole body is one `.unwrap_or(..)` /
+    /// `.unwrap_or_default()` tail whose receiver holds the change. The
+    /// changed payload is returned only on the `Some` path, so each pinned
+    /// call must show it took that path: a literal pin that differs from the
+    /// fallback's value for the call's literal arguments.
+    FallbackReceiver(fallback_receiver::FallbackValue),
     /// #13037 Defect A: the changed exit (`return <lit>;` or the tail) is a
     /// whole decimal scalar literal and every other exit builds a different
     /// whole decimal scalar literal, so the changed exit is the owner's only
@@ -5768,19 +5833,38 @@ impl OwnerReturnPin {
         matches!(self.path, ReturnPathGate::WholeValueField(_))
     }
 
-    /// #14387: whether a guard-return pin's rebuilt old line is the diff's own
-    /// old text for the owner's only changed line (`sole_change`). Every
-    /// other gate does not read it and answers `true`.
-    pub(in crate::analysis) fn closed_guard_old_line_matches(
-        &self,
+    /// #14387: bind a guard-return pin to the diff's real old owner. The
+    /// ordinary case accepts the rebuilt old line; #17440 also rebuilds a
+    /// one-line tail `if` when its condition changed beside the arm. Every
+    /// other gate passes through unchanged.
+    pub(in crate::analysis) fn with_closed_guard_old_owner(
+        mut self,
         sole_change: Option<&str>,
-    ) -> bool {
-        match &self.path {
-            ReturnPathGate::ClosedGuardReturn { old_line, .. } => {
-                sole_change.is_some_and(|old| old.trim() == old_line.trim())
-            }
-            _ => true,
+        owner: &FunctionSummary,
+        probe_line: usize,
+    ) -> Option<Self> {
+        let ReturnPathGate::ClosedGuardReturn { change, old_line } = &mut self.path else {
+            return Some(self);
+        };
+        let old = sole_change?;
+        if old.trim() == old_line.trim() {
+            return Some(self);
         }
+        // #17440 item 12: a one-line tail `if` can change its condition and
+        // one arm in the same replaced line. The arm pin must compare the
+        // real owners, not the synthetic owner made by swapping only the arm
+        // back. Keep the broader changed-guard refusal for multi-line guards
+        // and other owner shapes.
+        let old = old.trim();
+        if super::flow::inline_tail_if_condition_context(old)?
+            != super::flow::inline_tail_if_condition_context(old_line)?
+        {
+            return None;
+        }
+        let changed_line = probe_line.checked_sub(owner.start_line)?;
+        *change =
+            super::owner_value::ClosedChange::read(&owner.body, &self.name, changed_line, old)?;
+        Some(self)
     }
 
     /// #15274 (#17301 review 7491260436): whether an error-variant pin
@@ -5805,7 +5889,10 @@ impl OwnerReturnPin {
         if removes_unpaired {
             return false;
         }
-        sole_change.is_none_or(|(old, new)| edit_inside_one_err_payload(old, new))
+        sole_change.is_none_or(|(old, new)| {
+            edit_inside_one_err_payload(old, new)
+                || self.err_payload_line && payload_line_edit_stays_inside(old, new)
+        })
     }
 
     /// #16968: whether this is a guard-return / tail-branch pin
@@ -5837,6 +5924,11 @@ impl OwnerReturnPin {
         owner: &FunctionSummary,
         index: &RustIndex,
     ) -> Option<Self> {
+        // #6900: a crate's own binding of a trusted macro name the owner
+        // invokes may hide a `return`, so no return path is established.
+        if owner_trusted_macro_may_be_rebound(owner, index) {
+            return None;
+        }
         if matches!(probe.family, ProbeFamily::FieldConstruction) {
             // A `clone` owner is #6692's alone: which `Clone` impl a call
             // runs is that path's question, not one this one asks.
@@ -5867,9 +5959,31 @@ impl OwnerReturnPin {
         }
         let name = owner.name.as_str();
         let changed_line = probe.location.line.checked_sub(owner.start_line)?;
+        // #18602: a change confined to the payload line of a multi-line
+        // `Err(\n    E::V(..),\n)` reads its return path through the
+        // enclosing construction, as the one-line spelling does.
+        let enclosing_err = matches!(
+            probe.family,
+            ProbeFamily::ErrorPath | ProbeFamily::ReturnValue
+        )
+        .then(|| {
+            super::text::changed_error_variant(&probe.expression)
+                .is_none()
+                .then(|| {
+                    super::text::enclosing_err_construction(
+                        &owner.body,
+                        owner.start_line,
+                        probe.location.line,
+                        &probe.expression,
+                    )
+                })
+                .flatten()
+        })
+        .flatten();
+        let gate_expression = enclosing_err.as_deref().unwrap_or(&probe.expression);
         let path = match return_path_gate_from(
             &owner.body,
-            &probe.expression,
+            gate_expression,
             probe.before.as_deref(),
             changed_line,
         ) {
@@ -5931,8 +6045,25 @@ impl OwnerReturnPin {
                         // #14387: a changed early `return` inside a guard of
                         // an owner the closed subset reads in both versions.
                         .or_else(|| {
+                            // Function facts start at the `fn` token. A compact
+                            // owner's diff and its arm column include visibility
+                            // and indentation, so match both on the physical line.
+                            let definition = if changed_line == 0
+                                && owner.start_line == owner.end_line
+                                && owner.body.contains("else")
+                            {
+                                index
+                                    .files()
+                                    .get(&owner.file)?
+                                    .data()
+                                    .source
+                                    .lines()
+                                    .nth(owner.start_line.checked_sub(1)?)?
+                            } else {
+                                owner.body.as_str()
+                            };
                             closed_guard_return(
-                                &owner.body,
+                                definition,
                                 name,
                                 changed_line,
                                 &probe.expression,
@@ -5953,10 +6084,12 @@ impl OwnerReturnPin {
         // (RIPR-SPEC-0197 early error-variant pins, rule 3). An associated
         // function call (`Err(String::from(..))`) keeps the `Err` head gate.
         let path = match path {
-            ReturnPathGate::Head("Err") => match payload_variant_construction(&probe.expression)
-                .filter(|(qualifier, variant)| {
-                    workspace_enum_declares_variant(qualifier, variant, index)
-                }) {
+            ReturnPathGate::Head("Err") => match payload_variant_construction(
+                &super::text::one_line_call_text(gate_expression),
+            )
+            .filter(|(qualifier, variant)| {
+                workspace_enum_declares_variant(qualifier, variant, index)
+            }) {
                 Some((qualifier, variant)) => ReturnPathGate::ErrVariant {
                     qualifier,
                     variant,
@@ -6080,6 +6213,7 @@ impl OwnerReturnPin {
             closed_owner,
             guard_operands,
             skip_current_literal_check: Cell::new(false),
+            err_payload_line: enclosing_err.is_some(),
         })
     }
 
@@ -6195,6 +6329,7 @@ impl OwnerReturnPin {
             closed_owner: None,
             guard_operands: None,
             skip_current_literal_check: Cell::new(false),
+            err_payload_line: false,
             awaited: declares_async(owner, index),
             poll_helpers: if declares_async(owner, index) {
                 super::poll_helper::verified_helpers(index)
@@ -6332,6 +6467,7 @@ impl OwnerReturnPin {
             closed_owner: None,
             guard_operands: None,
             skip_current_literal_check: Cell::new(false),
+            err_payload_line: false,
             awaited: declares_async(owner, index),
             poll_helpers: if declares_async(owner, index) {
                 super::poll_helper::verified_helpers(index)
@@ -6438,6 +6574,7 @@ impl OwnerReturnPin {
             closed_owner: None,
             guard_operands: None,
             skip_current_literal_check: Cell::new(false),
+            err_payload_line: false,
             awaited: declares_async(owner, index),
             poll_helpers: if declares_async(owner, index) {
                 super::poll_helper::verified_helpers(index)
@@ -6835,10 +6972,9 @@ impl OwnerReturnPin {
         };
         // A nested `format!` is read only as a rendered scalar pin, and a
         // nested `vec!` only as a single-element index.
-        let renders =
-            !claims_eq && !is_guard && is_assert_eq_over(&assertion.text, spelling, "format");
-        let indexes =
-            !claims_eq && !is_guard && is_assert_eq_over(&assertion.text, spelling, "vec");
+        let projection = equality_projection_text(&assertion.text, spelling);
+        let renders = !claims_eq && !is_guard && is_assert_eq_over(projection, spelling, "format");
+        let indexes = !claims_eq && !is_guard && is_assert_eq_over(projection, spelling, "vec");
         let reads_assert_eq = renders
             || indexes
             || (!claims_eq
@@ -6846,9 +6982,9 @@ impl OwnerReturnPin {
                 // #8637: the `debug_` spelling takes the same `std`/`core`
                 // root, under the same root proof (#7857).
                 && if spelling == "assert_eq" || spelling == "debug_assert_eq" {
-                    is_plain_or_std_macro(&assertion.text, spelling)
+                    is_plain_or_std_macro(projection, spelling)
                 } else {
-                    is_plain_macro(&assertion.text, spelling)
+                    is_plain_macro(projection, spelling)
                 });
         let equality = if reads_assert_eq || claims_eq {
             None
@@ -7138,7 +7274,7 @@ impl OwnerReturnPin {
                 rendered,
             ) {
                 (_, _, Some(pin)) if renders || indexes => pin,
-                // A `vec!` elsewhere (the expected value, the message) leaves
+                // A `vec!` in the expected value leaves
                 // the direct readings below.
                 _ if renders => return false,
                 (Some(call), None, _) => (call, operands[1], Some(operands[0])),
@@ -7521,6 +7657,20 @@ impl OwnerReturnPin {
                     .map(str::to_string)
                     .or_else(|| owner_call_in(&assertion.text, &self.name, false))
                     .is_some_and(|call| closed.pin_discriminates(&self.name, &call, expected)))
+        {
+            return false;
+        }
+        // #17345: a fallback-tail pin holds only on a literal call whose pin
+        // shows it took the `Some` path.
+        if let ReturnPathGate::FallbackReceiver(fallback) = &self.path
+            && !(helper.is_none()
+                && substituted.is_none()
+                && !unwrapped
+                && matches!(self.call, PinCall::Bare)
+                && call_text
+                    .map(str::to_string)
+                    .or_else(|| owner_call_in(&assertion.text, &self.name, false))
+                    .is_some_and(|call| fallback.pin_avoids_fallback(&self.name, &call, expected)))
         {
             return false;
         }
@@ -8037,6 +8187,10 @@ impl OwnerReturnPin {
         index: &RustIndex,
         syntax: &OwnerPinSyntax,
     ) -> bool {
+        // #17892: a test beside the type's declaration in the owner's file.
+        if self.associated_type_beside_owner(type_name, test, test_source, index, syntax) {
+            return true;
+        }
         // Only file-level imports reach a test at the file's top level.
         if syntax
             .item_nesting(index, &test.file, &test.name, test.start_line)
@@ -9081,6 +9235,7 @@ impl ReturnPathGate {
     fn admits(&self, expected: &str) -> bool {
         match self {
             Self::Any
+            | Self::FallbackReceiver(_)
             | Self::ReturnedClosure { .. }
             | Self::ShortCircuit(_)
             | Self::FixtureReceiver(_) => true,
@@ -10163,6 +10318,16 @@ fn return_path_gate_from(
         Some((body, before_body)) => changed_part_evaluates_conditionally(body, Some(before_body)),
         None => changed_part_evaluates_conditionally(expression, before),
     };
+    // #17345: an `.unwrap_or(..)` tail whose receiver holds the change is
+    // credited per call, where the pin must avoid the fallback's value.
+    if conditional
+        && early_exits == 0
+        && thread_pair.is_none()
+        && let Some(Some(tail_call)) = changed_part_reading(expression, before)
+        && let Some(fallback) = fallback_receiver::fallback_value(body, &tail_call)
+    {
+        return Some(ReturnPathGate::FallbackReceiver(fallback));
+    }
     if conditional {
         // RIPR-SPEC-0197 rule 3: a pure `&&`/`||` chain is the one
         // conditional tail a pin may observe, and only on a pinned call
@@ -10448,6 +10613,12 @@ fn err_variant_gate(
     changed: &str,
     spans_changed_line: &dyn Fn(usize, usize) -> bool,
 ) -> Option<ReturnPathGate> {
+    // #18602: rustfmt spells a long exit over several lines
+    // (`Err(\n    E::V(8),\n)`); every exit and the changed value are read
+    // in their one-line form, so the trailing comma does not hide a variant.
+    let one_line = super::text::one_line_call_text;
+    let changed = one_line(changed);
+    let changed = changed.as_str();
     constructor_call_span(changed, "Err")?;
     let (qualifier, variant) = error_variant_key(changed)?;
     if inner.contains('?')
@@ -10475,7 +10646,7 @@ fn err_variant_gate(
     for offset in whole_word_offsets(inner, "return") {
         let value_start = offset + "return".len();
         let value_end = value_start + inner[value_start..].find(';')?;
-        let value = collapse_whitespace(&inner_text[value_start..value_end]);
+        let value = one_line(&inner_text[value_start..value_end]);
         let value = value.trim();
         if other_exit(value) {
             continue;
@@ -10486,7 +10657,7 @@ fn err_variant_gate(
         changed_returns += 1;
     }
     let (after_semicolon, after_brace) = top_level_tail_starts(inner);
-    let tail = collapse_whitespace(&inner_text[after_semicolon.max(after_brace)..]);
+    let tail = one_line(&inner_text[after_semicolon.max(after_brace)..]);
     // #15274: the changed `Err(Type::Variant ..)` is one arm of the owner's
     // tail `if C1 { A } else if C2 { B } .. else { Z }`, and no `return`
     // builds it. Every other arm must then be an exit that cannot build the
@@ -10494,7 +10665,7 @@ fn err_variant_gate(
     // the owner's only source of it whichever conditions hold.
     let tail_arm = || {
         let arms = tail_if_chain_arms(inner)?;
-        let arm = |(start, end): (usize, usize)| collapse_whitespace(&inner_text[start..end]);
+        let arm = |(start, end): (usize, usize)| one_line(&inner_text[start..end]);
         let mut changed_arms = 0usize;
         for span in arms {
             let value = arm(span);
@@ -10670,6 +10841,112 @@ fn is_bounded_macro(name: &str) -> bool {
         && !matches!(name, "include_bytes" | "include_str")
 }
 
+/// #6900: whether a trusted non-returning macro the owner body invokes
+/// (`vec!`, `format!`, ..) may be rebound where the owner is compiled.
+/// [`has_unbounded_macro`] trusts those names by spelling alone, so a
+/// crate's own `macro_rules! vec` that expands to `return` would hide a
+/// second source of the pinned value. A binding site counts when it is
+/// scoped around the owner in the owner's file, or unscoped in a file that
+/// shares a crate root with the owner's file; a file with no established
+/// module context shares every crate (fails closed).
+fn owner_trusted_macro_may_be_rebound(owner: &FunctionSummary, index: &RustIndex) -> bool {
+    let masked = mask_comments_and_strings(&owner.body);
+    let names: BTreeSet<&str> = macro_invocations(&masked)
+        .into_iter()
+        .map(|(name, _)| name)
+        .filter(|name| is_bounded_macro(name))
+        .collect();
+    if names.is_empty() {
+        return false;
+    }
+    let owner_roots = OnceCell::new();
+    let mut relevant = owner_macro_binding_sites(index)
+        .iter()
+        .filter(|site| names.contains(site.name.as_str()));
+    relevant.any(|site| match site.site.scope {
+        Some((first, last)) => {
+            site.file == owner.file && first <= owner.end_line && owner.start_line <= last
+        }
+        None => {
+            let owner_roots = owner_roots.get_or_init(|| {
+                index
+                    .execution_context(&owner.file)
+                    .map(|context| context.roots)
+            });
+            match (owner_roots, &site.roots) {
+                (Some(owner_roots), Some(roots)) => !roots.is_disjoint(owner_roots),
+                _ => true,
+            }
+        }
+    })
+}
+
+/// One workspace binding site of a trusted non-returning macro name, with
+/// the crate roots of its file's module context (`None` when the context is
+/// not established), resolved once per index.
+pub(super) struct OwnerMacroBindingSite {
+    file: PathBuf,
+    name: String,
+    site: MacroBindingSite,
+    roots: Option<BTreeSet<PathBuf>>,
+}
+
+/// Every workspace binding site of a trusted non-returning macro name, with
+/// its file and name. Memoized per index. Module declarations resolve
+/// through the composition's approved parents, so a `#[macro_use] mod m;`
+/// adds no unseen binding; an unresolved one stays ambiguous for every name.
+fn owner_macro_binding_sites(index: &RustIndex) -> &[OwnerMacroBindingSite] {
+    index
+        .call_identity_memos
+        .owner_macro_binding_sites
+        .get_or_init(|| {
+            let resolved: BTreeSet<(PathBuf, usize, String)> = index
+                .execution_module_parents
+                .as_ref()
+                .into_iter()
+                .flat_map(|parents| parents.values())
+                .flatten()
+                .map(|edge| (edge.parent.clone(), edge.line, edge.declaration.clone()))
+                .collect();
+            let files: Vec<(&PathBuf, crate::analysis::rust_index::FileFactsView<'_>)> =
+                index.files().iter().collect();
+            map_scans(&files, |(file, facts)| {
+                if facts.macro_candidates.as_deref().is_some_and(|candidates| {
+                    !NON_RETURNING_MACROS
+                        .iter()
+                        .any(|name| candidates.may_bind(name))
+                }) {
+                    return Vec::new();
+                }
+                let module_resolved = |line: usize, declaration: &str| {
+                    module_declaration_resolved(&resolved, index, file, line, declaration)
+                };
+                trusted_macro_binding_sites(
+                    &facts.source,
+                    index.macro_scope_crates(),
+                    NON_RETURNING_MACROS,
+                    &module_resolved,
+                    &|_| false,
+                )
+                .into_iter()
+                .map(|(name, site)| OwnerMacroBindingSite {
+                    file: (*file).clone(),
+                    name,
+                    roots: site
+                        .scope
+                        .is_none()
+                        .then(|| index.execution_context(file).map(|context| context.roots))
+                        .flatten(),
+                    site,
+                })
+                .collect::<Vec<_>>()
+            })
+            .into_iter()
+            .flatten()
+            .collect()
+        })
+}
+
 fn has_unbounded_macro(masked: &str) -> bool {
     macro_invocations(masked)
         .into_iter()
@@ -10769,12 +11046,19 @@ pub(in crate::analysis) fn spawn_join_body(text: &str) -> Option<String> {
 /// rebind it, so each refuses. Without a paired old text, or when the tail
 /// does not parse as one expression, the whole tail is read as before.
 pub(super) fn changed_part_evaluates_conditionally(changed: &str, before: Option<&str>) -> bool {
+    !matches!(changed_part_reading(changed, before), Some(None))
+}
+
+/// [`changed_part_evaluates_conditionally`]'s reading: `Some(None)` when
+/// the changed part runs on every input, `Some(Some(call))` when it does
+/// except that the whole tail is one `.unwrap_or(..)` /
+/// `.unwrap_or_default()` call reached from its receiver (#17345; see
+/// [`fallback_receiver`]), and `None` otherwise.
+fn changed_part_reading(changed: &str, before: Option<&str>) -> Option<Option<SyntaxNode>> {
     if !evaluates_conditionally(&mask_comments_and_strings(changed)) {
-        return false;
+        return Some(None);
     }
-    let Some(span) = super::changed_span::ChangedSpan::of(changed, before) else {
-        return true;
-    };
+    let span = super::changed_span::ChangedSpan::of(changed, before)?;
     // What the change removed may itself have been a closure, block, macro
     // or branch that gave the same value (`(|| 51)()` → `51`), so it must
     // be as plain as what replaced it. The removed text may start inside a
@@ -10787,7 +11071,7 @@ pub(super) fn changed_part_evaluates_conditionally(changed: &str, before: Option
             &["return", "break", "async", "unsafe", "const", "static"],
         )
     {
-        return true;
+        return None;
     }
     if evaluates_conditionally(&mask_comments_and_strings(
         &span.covering.text().to_string(),
@@ -10797,12 +11081,23 @@ pub(super) fn changed_part_evaluates_conditionally(changed: &str, before: Option
             || ast::Item::can_cast(node.kind())
             || is_short_circuit_or_assignment(&node)
     }) {
-        return true;
+        return None;
     }
-    !span
-        .enclosing()
-        .iter()
-        .all(|(ancestor, _)| evaluates_every_operand(ancestor))
+    let mut fallback = None;
+    for (ancestor, child) in span.enclosing() {
+        if evaluates_every_operand(&ancestor) {
+            continue;
+        }
+        if fallback.is_none()
+            && ancestor == span.tail
+            && fallback_receiver::receiver_passes_through_fallback(&ancestor, &child)
+        {
+            fallback = Some(ancestor);
+            continue;
+        }
+        return None;
+    }
+    Some(fallback)
 }
 
 /// Whether `text` holds one of `keywords` as a whole word.
@@ -13341,6 +13636,85 @@ fn std_rooted_macro_path(text: &str, macro_name: &str) -> Option<String> {
         .then(|| format!("{root}{macro_name}"))
 }
 
+/// The outer macro path and both compared operands for projection selection.
+/// The syntax gate still checks the full invocation, including exits or
+/// shadowed macros in a failure message (#7953).
+fn equality_projection_text<'a>(text: &'a str, spelling: &str) -> &'a str {
+    if !matches!(spelling, "assert_eq" | "debug_assert_eq") || text.matches('!').nth(1).is_none() {
+        return text;
+    }
+    let Some((path, args)) = text.split_once('!') else {
+        return text;
+    };
+    if path.trim().rsplit("::").next() != Some(spelling) || !args.trim_start().starts_with('(') {
+        return text;
+    }
+    let open = text.len() - args.trim_start().len();
+    let Some(close) = super::reveal::matching_parenthesis(text, open) else {
+        return text;
+    };
+    if !matches!(text[close + 1..].trim(), "" | ";") {
+        return text;
+    }
+    let Some(arguments) = split_top_level_arguments(&text[open + 1..close]) else {
+        return text;
+    };
+    let [_, right, message @ ..] = arguments.as_slice() else {
+        return text;
+    };
+    // A diagnostic can itself terminate the process, including through a
+    // custom Display or Debug implementation. Ignore its macro spelling only
+    // when its evaluation and formatting use independently literal values.
+    if !literal_projection_message(message) {
+        return text;
+    }
+    let end = right.as_ptr() as usize - text.as_ptr() as usize + right.len();
+    &text[..end]
+}
+
+fn literal_projection_message(message: &[&str]) -> bool {
+    fn template(text: &str) -> bool {
+        is_string_literal(text)
+            && !text
+                .replace("{{", "")
+                .replace("}}", "")
+                .replace("{}", "")
+                .replace("{:?}", "")
+                .contains(['{', '}'])
+    }
+    fn literal(text: &str) -> bool {
+        (text.as_bytes().first().is_some_and(u8::is_ascii_digit) && is_numeric_literal(text))
+            || is_string_literal(text)
+            || matches!(text, "true" | "false")
+    }
+    let Some((format, values)) = message.split_first() else {
+        return false;
+    };
+    template(format)
+        && values
+            .iter()
+            .filter(|value| !value.is_empty())
+            .all(|value| {
+                if literal(value) {
+                    return true;
+                }
+                if let Some(inner) = value
+                    .strip_prefix("format!")
+                    .and_then(|rest| group_inner(rest.trim(), '(', ')'))
+                    && let Some(args) = split_top_level_arguments(inner)
+                    && let Some((format, rest)) = args.split_first()
+                {
+                    return template(format)
+                        && rest.iter().all(|arg| arg.is_empty() || literal(arg));
+                }
+                value
+                    .strip_prefix("vec!")
+                    .and_then(|rest| group_inner(rest.trim(), '[', ']'))
+                    .and_then(split_top_level_arguments)
+                    .is_some_and(|args| args.iter().all(|arg| arg.is_empty() || literal(arg)))
+            })
+}
+
 /// `spelling` (`assert_eq` or `debug_assert_eq`) whose only nested macros are `expansion` (`format!`, which
 /// [`helper_arguments::rendered_template_call`] reads, or `vec!`, which
 /// [`single_element_index`] reads).
@@ -13432,12 +13806,24 @@ fn word_after_as(rest: &str) -> &str {
     &rest[..rest.len() - body.len() + len]
 }
 
+/// Bytes of copied source text the rename memo may hold (#18035).
+const RENAME_MEMO_MAX_RESIDENT_BYTES: usize = 8 * 1024 * 1024;
+
+#[cfg(test)]
+thread_local! {
+    /// The rename memo's resident source bytes as this thread's last lookup
+    /// saw them on entry.
+    static RENAME_MEMO_RESIDENT_PROBE: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+}
+
 /// Every word that follows an `as` inside a renaming item of `source`,
 /// computed once per distinct source text. A pilot asks `file_renames_to`
 /// for each (seam, test, type) triple; masking and scanning the whole test
 /// file each time dominated ripgrep's evidence stage. Content-keyed and verified against the stored text, so a
-/// changed file can never read a stale answer; bounded so a long-lived
-/// process cannot grow without limit. `None` if the lock is poisoned.
+/// changed file can never read a stale answer; bounded (2,048 entries and
+/// [`RENAME_MEMO_MAX_RESIDENT_BYTES`] of copied text) so a long-lived process
+/// cannot grow without limit. `None` if the lock is poisoned.
 fn renamed_names_memoized(source: &str) -> Option<Arc<BTreeSet<String>>> {
     // The full text is kept beside its answer and compared on a hit, so a
     // key collision can only miss, never hand one file another's renames
@@ -13446,12 +13832,24 @@ fn renamed_names_memoized(source: &str) -> Option<Arc<BTreeSet<String>>> {
     // whole file each time (SipHash over every byte) was a third of ripgrep's
     // evidence stage. Files that share a key sit side by side in one bucket.
     type Entry = (Arc<str>, Arc<BTreeSet<String>>);
-    static MEMO: std::sync::Mutex<BTreeMap<u64, Vec<Entry>>> =
-        std::sync::Mutex::new(BTreeMap::new());
+    // Buckets by key, plus the bytes of source text they hold.
+    static MEMO: std::sync::Mutex<(BTreeMap<u64, Vec<Entry>>, usize)> =
+        std::sync::Mutex::new((BTreeMap::new(), 0));
     const MAX_ENTRIES: usize = 2048;
+    // Each entry keeps a full copy of its text. An entry cap alone let the
+    // memo hold about 53 MB of copies at the peak of ripr-swarm's own check
+    // (#18035); bound the copied bytes too.
+    const MAX_RESIDENT_BYTES: usize = RENAME_MEMO_MAX_RESIDENT_BYTES;
     let key = source_sample_key(source);
+    #[cfg(test)]
+    RENAME_MEMO_RESIDENT_PROBE.with(|probe| {
+        if let Ok(memo) = MEMO.lock() {
+            probe.set(memo.1);
+        }
+    });
     if let Ok(memo) = MEMO.lock()
         && let Some((_, found)) = memo
+            .0
             .get(&key)
             .and_then(|bucket| bucket.iter().find(|(text, _)| &**text == source))
     {
@@ -13472,13 +13870,22 @@ fn renamed_names_memoized(source: &str) -> Option<Arc<BTreeSet<String>>> {
         .map(str::to_string)
         .collect();
     let renamed = Arc::new(renamed);
-    let mut memo = MEMO.lock().ok()?;
-    if memo.values().map(Vec::len).sum::<usize>() >= MAX_ENTRIES {
-        memo.clear();
+    // A text larger than the whole budget is answered but not kept.
+    if source.len() > MAX_RESIDENT_BYTES {
+        return Some(renamed);
     }
-    let bucket = memo.entry(key).or_default();
+    let mut memo = MEMO.lock().ok()?;
+    let (buckets, resident_bytes) = &mut *memo;
+    if buckets.values().map(Vec::len).sum::<usize>() >= MAX_ENTRIES
+        || *resident_bytes + source.len() > MAX_RESIDENT_BYTES
+    {
+        buckets.clear();
+        *resident_bytes = 0;
+    }
+    let bucket = buckets.entry(key).or_default();
     if !bucket.iter().any(|(text, _)| &**text == source) {
         bucket.push((Arc::from(source), Arc::clone(&renamed)));
+        *resident_bytes += source.len();
     }
     Some(renamed)
 }
@@ -14392,6 +14799,7 @@ fn other_definition_competes(
                 !method
                     && !associated
                     && !settled_per_test.is_some_and(|identity| identity.settles(index, function))
+                    && !compiled_out_by_features(index, function)
             }
             _ if associated => true,
             _ => {
@@ -14441,6 +14849,28 @@ fn other_definition_competes(
                     None => false,
                     Some(body) => definition.has_self == method && !is_self_forward(body, name),
                 }
+            })
+    })
+}
+
+/// #17464: whether a `cfg` on `function` (or an item enclosing it) is
+/// provably off in a default `cargo test`, because no manifest in the tree
+/// may enable the feature it requires: the `cfg(feature = "x")` twin of a
+/// `cfg(not(feature = "x"))` owner. It is then no definition a call could
+/// reach. Unread features or source answer false (it still competes).
+fn compiled_out_by_features(index: &RustIndex, function: &FunctionSummary) -> bool {
+    index.files().get(&function.file).is_some_and(|facts| {
+        index
+            .member_crates
+            .features_possibly_enabled(&function.file)
+            .is_some_and(|enabled| {
+                crate::analysis::diff::function_gates_provably(
+                    &facts.source,
+                    &function.name,
+                    function.start_line,
+                    &enabled,
+                    false,
+                )
             })
     })
 }
@@ -14903,6 +15333,17 @@ fn test_receiver_type(
     syntax: &OwnerPinSyntax,
 ) -> Option<ReceiverType> {
     let Some(bindings) = receiver_let_bindings(test, receiver) else {
+        // #17397: `let (s, _r) = bounded(1);` binds `s` by a tuple pattern.
+        if let Some(typed) = tuple_receiver::tuple_receiver_type(
+            test,
+            receiver,
+            test_source,
+            index,
+            imports_foreign,
+            owner,
+        ) {
+            return Some(typed);
+        }
         let annotation = parameter_annotation(test, receiver)?;
         return named_or_slice(
             &annotation,
@@ -15509,10 +15950,12 @@ pub(in crate::analysis) fn direct_call_name(subject: &str) -> Option<&str> {
 /// `assert_eq!(subject, e)` (either order, `e` an integer literal) and
 /// `condition` is `subject <op> k` or `k <op> subject` (one comparison,
 /// `k` an integer literal) that does not hold at `e`, so an
-/// `if condition { return; }` before it spares the expected value. `None`
-/// when the guard fires at `e` (left to the guarded-return refusal) or
-/// either shape is anything else.
-fn value_guard_subject<'a>(condition: &str, assertion: &'a str) -> Option<&'a str> {
+/// `if condition { return; }` before it spares the expected value, with
+/// `false`. #7044: a guard `subject == e` fires at `e` alone, so every wrong
+/// value reaches the assertion; it is returned with `true` (fires at the
+/// expected value). `None` when any other guard fires at `e` (left to the
+/// guarded-return refusal) or either shape is anything else.
+fn value_guard_subject<'a>(condition: &str, assertion: &'a str) -> Option<(&'a str, bool)> {
     let integer = |text: &str| -> Option<i128> {
         let text = text.trim();
         let digits = text.strip_prefix('-').unwrap_or(text);
@@ -15612,6 +16055,13 @@ fn value_guard_subject<'a>(condition: &str, assertion: &'a str) -> Option<&'a st
     ];
     let below = expected >= 1 || (expected < 0 && !minima.contains(&expected));
     let above = !maxima.contains(&expected);
+    // #7044: `== e` returns only when the owner yields the expected value;
+    // every wrong value runs the assertion. Unlike the other guards that
+    // hold at `e` (`< 1000` at 18, trap-steps-early-return), it returns
+    // for no wrong value, so a missed check is not established.
+    if operator == "==" && bound == expected {
+        return Some((subject, true));
+    }
     let spares_wrong = match operator {
         // Fires only at `k`: every other wrong value runs the assertion.
         "==" => bound != expected,
@@ -15623,7 +16073,7 @@ fn value_guard_subject<'a>(condition: &str, assertion: &'a str) -> Option<&'a st
         "<=" => expected > bound && (expected.checked_sub(1)? > bound || above),
         _ => false,
     };
-    spares_wrong.then_some(subject)
+    spares_wrong.then_some((subject, false))
 }
 
 /// cell-0094: whether `owner` declares a primitive scalar return type that
@@ -18455,12 +18905,15 @@ fn same_file_root_enum_variant_import(
 }
 
 fn is_conditional_variant_attr(attr: ast::Attr) -> bool {
-    attr.path().is_some_and(|path| {
-        matches!(
-            path.syntax().text().to_string().as_str(),
-            "cfg" | "cfg_attr" | "r#cfg" | "r#cfg_attr"
-        )
-    })
+    // `#[cfg(..)]` and `#[cfg_attr(..)]` parse as their own meta kinds with
+    // no path child, so the name comes from `simple_name` (#17892 review).
+    matches!(attr.simple_name().as_deref(), Some("cfg" | "cfg_attr"))
+        || attr.path().is_some_and(|path| {
+            matches!(
+                path.syntax().text().to_string().as_str(),
+                "cfg" | "cfg_attr" | "r#cfg" | "r#cfg_attr"
+            )
+        })
 }
 
 fn enum_variant_name_is_rebound(masked: &str, name: &str) -> bool {
@@ -20142,6 +20595,31 @@ struct HelperCallProbe {
 /// matching `)`. Brackets are matched with string bodies masked; a line with
 /// a raw string, char literal or comment answers `false` (fail closed). An
 /// identical line answers `true` (nothing changed there).
+/// #18602: an edit to the payload line of a multi-line `Err(..)` stays inside
+/// that construction's parentheses when both versions of the line keep their
+/// own brackets balanced: neither closes the enclosing `Err(` early or opens
+/// one that a later line closes. Comments and quotes refuse, as in
+/// [`edit_inside_one_err_payload`].
+fn payload_line_edit_stays_inside(old: &str, new: &str) -> bool {
+    [old, new].iter().all(|line| {
+        if line.contains(['\'', '#', '"']) || line.contains("//") || line.contains("/*") {
+            return false;
+        }
+        let mut depth = 0usize;
+        for byte in line.bytes() {
+            match byte {
+                b'(' | b'[' | b'{' => depth += 1,
+                b')' | b']' | b'}' => match depth.checked_sub(1) {
+                    Some(next) => depth = next,
+                    None => return false,
+                },
+                _ => {}
+            }
+        }
+        depth == 0
+    })
+}
+
 fn edit_inside_one_err_payload(old: &str, new: &str) -> bool {
     let (old, new) = (old.trim(), new.trim());
     if old == new {
