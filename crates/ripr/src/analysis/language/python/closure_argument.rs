@@ -123,6 +123,57 @@ pub(super) fn python_inactive_closure_argument_evidence(
     })
 }
 
+/// A sole literal argument edit in a comprehension element skipped on
+/// both sides has no runtime effect (#19111). The iterable and filters
+/// themselves still run, as do sibling expressions on the same line.
+pub(super) fn skipped_comprehension_argument(old: &str, new: &str) -> bool {
+    if !new.trim_start().starts_with("return ") || !new.contains("for") {
+        return false;
+    }
+    let Some(call) = changed_closure_call(old, new) else {
+        return false;
+    };
+    let Ok(offset) = TextSize::try_from(call.column) else {
+        return false;
+    };
+    [old, new].iter().all(|line| {
+        let Ok(Mod::Module(module)) =
+            super::source_facts::parse_module_result(std::path::Path::new("<return>"), line.trim())
+        else {
+            return false;
+        };
+        let [Stmt::Return(_)] = module.body.as_slice() else {
+            return false;
+        };
+        let element = |expr: &Expr| {
+            matches!(expr, Expr::Call(inner)
+                if matches!(inner.func.as_ref(), Expr::Name(name)
+                    if name.range().start() == offset && name.id.as_str() == call.callee))
+        };
+        let mut skipped = false;
+        visit_exprs_in_statements(&module.body, &mut |expr| {
+            let generators = match expr {
+                Expr::ListComp(comp) if element(&comp.elt) => &comp.generators,
+                Expr::SetComp(comp) if element(&comp.elt) => &comp.generators,
+                Expr::DictComp(comp) if element(&comp.key) || element(&comp.value) => {
+                    &comp.generators
+                }
+                _ => return,
+            };
+            skipped |= generators.iter().any(|generator| {
+                !generator.is_async
+                    && (matches!(&generator.iter, Expr::List(items) if items.elts.is_empty())
+                        || matches!(&generator.iter, Expr::Tuple(items) if items.elts.is_empty())
+                        || generator.ifs.iter().any(|filter| {
+                            matches!(filter, Expr::Constant(literal)
+                            if matches!(literal.value, ast::Constant::Bool(false)))
+                        }))
+            });
+        });
+        skipped
+    })
+}
+
 /// The one literal argument both lines pass to a `name(...)` call, as spelled.
 fn changed_closure_call(old_line: &str, new_line: &str) -> Option<ChangedClosureCall> {
     let indent = |line: &str| line.len() - line.trim_start().len();

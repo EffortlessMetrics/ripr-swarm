@@ -62,6 +62,17 @@ fn classify(
     from: &str,
     to: &str,
 ) -> Result<String, String> {
+    classify_if_any(label, source, tests, from, to)?
+        .ok_or_else(|| format!("expected one finding for {label}"))
+}
+
+fn classify_if_any(
+    label: &str,
+    source: &str,
+    tests: &str,
+    from: &str,
+    to: &str,
+) -> Result<Option<String>, String> {
     let counter = COUNTER.fetch_add(1, Ordering::Relaxed);
     let dir = std::env::temp_dir().join(format!(
         "ripr-18096-{label}-{}-{counter}",
@@ -107,12 +118,15 @@ fn classify(
     let findings = value["findings"]
         .as_array()
         .ok_or_else(|| format!("no findings array:\n{text}"))?;
+    if findings.is_empty() {
+        return Ok(None);
+    }
     let [finding] = findings.as_slice() else {
         return Err(format!("expected one finding:\n{text}"));
     };
     finding["classification"]
         .as_str()
-        .map(str::to_string)
+        .map(|class| Some(class.to_string()))
         .ok_or_else(|| format!("no classification:\n{text}"))
 }
 
@@ -174,6 +188,50 @@ fn rebound_guard_variable_is_not_read_from_the_default() -> Result<(), String> {
         "permitted(\"note\")",
     )?;
     assert_ne!(class, "weakly_exposed");
+    Ok(())
+}
+
+/// An unreachable element contributes no behavior. A call in the iterable,
+/// filter or fallback still runs and must keep its finding.
+#[test]
+fn skipped_comprehension_element_is_not_an_observed_edit() -> Result<(), String> {
+    let tests =
+        "from shop.timeline import lookup\n\ndef test_lookup():\n    assert lookup() == 'before'\n";
+    for (label, expression, skipped) in [
+        (
+            "false",
+            "[f('before') for f in (str,) if False] or 'before'",
+            true,
+        ),
+        ("empty", "{f('before') for f in ()} or 'before'", true),
+        ("dict", "{0: f('before') for f in []} or 'before'", true),
+        (
+            "key",
+            "{f('before'): 0 for f in (str,) if False} or 'before'",
+            true,
+        ),
+        ("live", "[f('before') for f in (str,) if True][0]", false),
+        (
+            "iterable",
+            "[item for item in f('before') if False] or seen[0]",
+            false,
+        ),
+        (
+            "filter",
+            "[item for item in (str,) if f('before') if False] or seen[0]",
+            false,
+        ),
+        ("sibling", "[item for item in ()] or f('before')", false),
+    ] {
+        let prefix = if skipped {
+            "def lookup(flag=None):\n    def f(x):\n        return flag is None or x\n"
+        } else {
+            "def lookup():\n    seen = []\n    def f(x):\n        seen.append(x)\n        return x\n"
+        };
+        let source = format!("{prefix}    return {expression}\n");
+        let result = classify_if_any(label, &source, tests, "f('before')", "f('change')")?;
+        assert_eq!(result.is_none(), skipped, "{label}");
+    }
     Ok(())
 }
 

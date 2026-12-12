@@ -2249,6 +2249,13 @@ mutant calibrates the rule; ripr reports only the static shape.
     inside its scope prevents this downgrade. A comprehension's first
     iterable and a lambda's defaults run in the surrounding scope.
 
+    A single-line `return` edit that only changes a scalar argument of
+    `name(<literal>)` in the element of a list or set comprehension, or the
+    key or value of a dict comprehension, emits no finding when neither
+    version can evaluate the call. The proof requires a literal `if False`
+    filter or a literal empty tuple or list iterable. It does not suppress
+    changes in the iterable, a filter or a sibling expression.
+
 ### Verdict ladder
 
 No finding is produced for docstring, comment or blank changes, header-only
