@@ -2248,8 +2248,8 @@ fn candidate_call_rows(
                         }));
                     }
                     _ => rows.push(CallRow {
-                        expansion: None,
                         file: candidate.test.file.clone(),
+                        expansion: None,
                         line,
                         text,
                         bindings,
