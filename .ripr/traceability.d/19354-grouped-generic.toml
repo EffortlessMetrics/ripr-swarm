@@ -1,0 +1,9 @@
+[[extend]]
+id = "RIPR-SPEC-0027"
+code = [
+  "crates/ripr/src/analysis/language/typescript/local_initializer.rs",
+  "crates/ripr/src/analysis/language/typescript/related_tests.rs",
+]
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/module_entry_tests.rs::grouped_generic_local_preserves_only_the_direct_boundary",
+]

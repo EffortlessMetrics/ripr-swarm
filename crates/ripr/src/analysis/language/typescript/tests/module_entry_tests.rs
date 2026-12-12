@@ -586,10 +586,14 @@ const PICK: &str = "export function pick<T>(x: number): number {\n  return x > 2
 const PICK_LINE: (usize, &str) = (2, "  return x >= 2 ? 1 : 0;");
 
 fn pick_finding(label: &str, body: &str) -> Result<Finding, String> {
+    pick_finding_in(label, "tests/pick.test.ts", body)
+}
+
+fn pick_finding_in(label: &str, file: &str, body: &str) -> Result<Finding, String> {
     let root = ts_unique_tempdir(label)?;
     ts_write_file(&root.join("src/pick.ts"), PICK)?;
     ts_write_file(
-        &root.join("tests/pick.test.ts"),
+        &root.join(file),
         &format!(
             "import {{ it, expect }} from 'vitest';\nimport {{ pick }} from '../src/pick';\n\nit('picks', () => {{\n  {body}\n}});\n"
         ),
@@ -1061,5 +1065,90 @@ fn grouping_the_local_call_or_its_callee_preserves_the_observed_boundary() -> Re
         }
     }
     assert!(wrong.is_empty(), "{wrong:?}");
+    Ok(())
+}
+
+// #19354. Grouping the whole call leaves both its type and value arguments
+// intact. Grouping a longer expression does not identify the observed value.
+#[test]
+fn grouped_generic_local_preserves_only_the_direct_boundary() -> Result<(), String> {
+    for (label, call) in [
+        ("whole", "(pick<number>(\n 2,\n ))"),
+        ("nested", "((pick<Array<number>>(\n ((2)),\n )))"),
+        ("spaced", "(pick < () => number > (\n /* input */ 2,\n ))"),
+        ("inline", "(pick<number>(2))"),
+    ] {
+        let body = format!("const r = {call};\n  expect(r).toBe(0);");
+        let finding = pick_finding(label, &body)?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::Exposed,
+            "{label}: {:?}",
+            finding.evidence
+        );
+        assert!(
+            finding.related_tests.iter().any(|test| {
+                test.relation_reason == Some(crate::domain::RelationReason::DirectOwnerCall)
+            }),
+            "{label}"
+        );
+        assert!(
+            finding.activation.missing_discriminators.is_empty(),
+            "{label}"
+        );
+    }
+    for (label, call) in [
+        (
+            "false-end",
+            r#"(pick<">(">(
+            2
+        ))"#,
+        ),
+        ("type-cr", "(pick<\rnumber>(\n 2\n ))"),
+        ("name-separator", "(pick\u{2028}<number>(\n 2\n ))"),
+        ("type-split", "(pick<\n number\n >(\n 2\n ))"),
+        ("name-split", "(pick\n <number>(\n 2\n ))"),
+        ("open-split", "(pick<number>\n (\n 2\n ))"),
+        ("opaque", "(pick<number>(\n Number(2)\n ))"),
+        ("spread", "(pick<number>(\n ...[2]\n ))"),
+        ("comma", "(pick<number>(\n (9, 2)\n ))"),
+        ("optional", "(pick?.<number>(\n 2\n ))"),
+        ("derived", "(pick<number>(\n 2\n ) * 0)"),
+        ("continued", "(pick<number>(\n 2\n ))\n * 0"),
+        ("substitute", "((pick, () => 0)<number>(\n 2\n ))"),
+    ] {
+        let body = format!("const r = {call};\n  expect(r).toBe(0);");
+        assert_multi_line_starts_no_repair(label, &body)?;
+    }
+    for (label, body) in [
+        (
+            "off-boundary",
+            "const r = (pick<number>(\n 1\n )); expect(r).toBe(0);",
+        ),
+        (
+            "shadow",
+            "const pick = () => 0; const r = (pick<number>(\n 2\n )); expect(r).toBe(0);",
+        ),
+        (
+            "overwritten",
+            "let r = (pick<number>(\n 2\n )); [r] = [0]; expect(r).toBe(0);",
+        ),
+    ] {
+        assert_ne!(
+            pick_finding(label, body)?.class,
+            ExposureClass::Exposed,
+            "{label}"
+        );
+    }
+    // JavaScript parses the same angle brackets as two comparisons.
+    let comparison = pick_finding_in(
+        "js-comparison",
+        "tests/pick.test.js",
+        "const number = 1; const r = (pick<number>(\n 2\n )); expect(r).toBe(false);",
+    )?;
+    assert_ne!(comparison.class, ExposureClass::Exposed);
+    assert!(!comparison.related_tests.iter().any(|test| {
+        test.relation_reason == Some(crate::domain::RelationReason::DirectOwnerCall)
+    }));
     Ok(())
 }
