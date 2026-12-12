@@ -171,6 +171,8 @@ fn run_result(
         ("PROOF_PHASE", "qualification"),
         // The H-only policy preflight (#17438) is skipped in every qualification.
         ("ADMISSION_POLICY_RESULT", "skipped"),
+        // So is the H-only Focused Tests evidence check (#17709).
+        ("ADMISSION_FOCUSED_RESULT", "skipped"),
         ("TRUSTED_ADMISSION_GENERATION", ""),
         ("REQUEST_BASE_REF", "main"),
         ("ADMISSION_HEAD", PR_HEAD),
@@ -856,6 +858,30 @@ fn h_only_policy_preflight_cannot_run_in_a_qualification() -> Result<(), String>
 }
 
 #[test]
+fn h_only_focused_tests_evidence_cannot_run_in_a_qualification() -> Result<(), String> {
+    // #17709: the Focused Tests evidence job belongs to H admission. A
+    // qualification that reports it as anything but skipped is refused.
+    let source = workflow()?;
+    for event in ["pull_request", "merge_group"] {
+        for outcome in ["success", "failure", "cancelled", ""] {
+            let (success, report) = run_result(
+                &source,
+                event,
+                "pr",
+                "success",
+                "admitted",
+                &[("ADMISSION_FOCUSED_RESULT", outcome)],
+            )?;
+            assert!(
+                !success,
+                "{event}: qualification accepted focused evidence {outcome:?}: {report}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn native_h_admission_keeps_the_real_terminal_currentness_guard() -> Result<(), String> {
     let source = workflow()?;
     let mut bindings = vec![
@@ -868,6 +894,7 @@ fn native_h_admission_keeps_the_real_terminal_currentness_guard() -> Result<(), 
         ("VSCODE_E2E_RESULT", "skipped"),
         ("GITHUB_PR_EVIDENCE", ""),
         ("ADMISSION_POLICY_RESULT", "success"),
+        ("ADMISSION_FOCUSED_RESULT", "success"),
     ];
     let result = |source: &str, bindings: &[(&str, &str)]| {
         run_result(
@@ -913,6 +940,11 @@ fn native_h_admission_keeps_the_real_terminal_currentness_guard() -> Result<(), 
         ("ADMISSION_POLICY_RESULT", "cancelled"),
         ("ADMISSION_POLICY_RESULT", "skipped"),
         ("ADMISSION_POLICY_RESULT", ""),
+        ("ADMISSION_FOCUSED_RESULT", "failure"),
+        ("ADMISSION_FOCUSED_RESULT", "cancelled"),
+        ("ADMISSION_FOCUSED_RESULT", "skipped"),
+        ("ADMISSION_FOCUSED_RESULT", ""),
+        ("DOCS_ONLY", "true"),
     ] {
         bindings.push((name, value));
         let (success, report) = result(&source, &bindings)?;

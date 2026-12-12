@@ -6,6 +6,7 @@ protected check publication is involved (#12437, #8198).
 """
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 import re
@@ -91,6 +92,7 @@ class WorkflowFixture(unittest.TestCase):
                       ADMISSION_HISTORY_SYNC='not_requested', ADMISSION_HEAD=HEAD,
                       HISTORY_SYNC_LIVE_RESULT='skipped',
                       ADMISSION_POLICY_RESULT='skipped',
+                      ADMISSION_FOCUSED_RESULT='skipped',
                       WORKFLOW_REF='refs/pull/42/merge')
         receipt = f'rustfmt-v1:EffortlessMetrics/ripr-swarm:{HEAD}:100:1:1.100.0'
         values['EXPECTED_FORMATTING_RECEIPT'] = receipt
@@ -279,7 +281,8 @@ class NativeAdmissionTests(WorkflowFixture):
                       GITHUB_RESULT='skipped', GITHUB_TESTS_RESULT='skipped',
                       DOCS_GATE_RESULT='skipped', VSCODE_SELECT_RESULT='skipped',
                       VSCODE_E2E_RESULT='skipped', VSCODE_CHECK_RESULT='skipped',
-                      GITHUB_PR_EVIDENCE='', ADMISSION_POLICY_RESULT='success')
+                      GITHUB_PR_EVIDENCE='', ADMISSION_POLICY_RESULT='success',
+                      ADMISSION_FOCUSED_RESULT='success')
         values.update(overrides)
         return self.results(**values)
 
@@ -395,7 +398,8 @@ class NativeAdmissionTests(WorkflowFixture):
                                                     EVENT_NAME='pull_request',
                                                     LABEL_NAME='merge-ready', DOCS_ONLY=docs,
                                                     SELECT_RESULT='skipped', SELECTED=''))
-            observation = self.admitted(DOCS_ONLY=docs)
+            focused = 'skipped' if docs == 'true' else 'success'
+            observation = self.admitted(DOCS_ONLY=docs, ADMISSION_FOCUSED_RESULT=focused)
             self.assert_result(observation, True, 'current H admitted')
             self.assertIn('- qualification route: `github-hosted`', observation[1])
             self.assertNotIn('- execution:', observation[1])
@@ -445,6 +449,38 @@ class NativeAdmissionTests(WorkflowFixture):
                                    'outside an H admission request')
                 self.assert_result(self.results(EVENT_NAME='merge_group',
                                                 ADMISSION_POLICY_RESULT=value), False,
+                                   'outside an H admission request')
+
+    def test_h_focused_tests_evidence_is_required_on_rust_h_and_absent_elsewhere(self) -> None:
+        # #17709: a non-docs H admission needs the Focused Tests evidence job
+        # to pass; a docs-only H admission and every qualification need it
+        # skipped, so any other row is refused, not ignored.
+        self.assert_result(self.admitted(), True, 'pass')
+        for value in ('failure', 'skipped', 'cancelled', ''):
+            with self.subTest(phase='admission', value=value):
+                self.assert_result(self.admitted(ADMISSION_FOCUSED_RESULT=value), False,
+                                   'Focused Tests evidence')
+        self.assert_result(self.admitted(DOCS_ONLY='true', ADMISSION_FOCUSED_RESULT='skipped'),
+                           True, 'pass')
+        for value in ('success', 'failure', 'cancelled', ''):
+            with self.subTest(phase='docs-only admission', value=value):
+                self.assert_result(self.admitted(DOCS_ONLY='true', ADMISSION_FOCUSED_RESULT=value),
+                                   False, 'Focused Tests evidence')
+        h = dict(PROOF_PHASE='admission', EVENT_NAME='pull_request', LABEL_NAME='merge-ready')
+        self.assertTrue(self.allocated('admission-focused-tests', **h))
+        for name, value in (('DOCS_ONLY', 'true'), ('DOCS_ONLY', ''),
+                            ('PROOF_PHASE', 'qualification'), ('EVENT_NAME', 'merge_group'),
+                            ('LABEL_NAME', 'other'), ('ADMISSION_STATUS', 'refused'),
+                            ('ADMISSION_RESULT', 'failure'), ('CANCELLED', 'true')):
+            with self.subTest(allocation=name, value=value):
+                self.assertFalse(self.allocated('admission-focused-tests', **{**h, name: value}))
+        self.assert_result(self.results(), True, 'pass')
+        for value in ('success', 'failure', 'cancelled', ''):
+            with self.subTest(phase='qualification', value=value):
+                self.assert_result(self.results(ADMISSION_FOCUSED_RESULT=value), False,
+                                   'outside an H admission request')
+                self.assert_result(self.results(EVENT_NAME='merge_group',
+                                                ADMISSION_FOCUSED_RESULT=value), False,
                                    'outside an H admission request')
 
     def test_h_cannot_claim_allocated_or_borrowed_product_evidence(self) -> None:
@@ -679,6 +715,131 @@ cargo() {
         self.assertNotIn('formatter_call=', console)
         rc, _, _ = self.observed(self.consumer, RECEIPT_OVERRIDE='not-a-receipt')
         self.assertNotEqual(rc, 0)
+
+
+class FocusedEvidenceTests(unittest.TestCase):
+    """#17709: execute the H Focused Tests evidence step against a real Git
+    preview and a stub `gh` whose `--jq` expression runs through real jq."""
+
+    STEP = 'Require a green Focused Tests run on the admitted head'
+    REPO = 'EffortlessMetrics/ripr-swarm'
+    BRANCH = 'claude/fix'
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.script = step_block(WORKFLOW.read_text(encoding='utf-8'), cls.STEP)
+        for tool in ('bash', 'git', 'jq'):
+            if shutil.which(tool) is None:
+                raise RuntimeError(f'{tool} is required for executed focused-evidence controls')
+
+    def run_step(self, changed: list[str], runs: list[dict], **overrides: str) -> tuple[int, str]:
+        with tempfile.TemporaryDirectory(prefix='ripr-focused-') as directory:
+            root = Path(directory)
+            work, stub = root / 'work', root / 'bin'
+            work.mkdir()
+            stub.mkdir()
+            env = {'PATH': f'{stub}:{os.environ.get("PATH", "")}', 'HOME': directory,
+                   'LANG': 'C.UTF-8', 'GIT_CONFIG_NOSYSTEM': '1',
+                   'GIT_AUTHOR_NAME': 'f', 'GIT_AUTHOR_EMAIL': 'f@example.invalid',
+                   'GIT_COMMITTER_NAME': 'f', 'GIT_COMMITTER_EMAIL': 'f@example.invalid'}
+
+            def git(*args: str) -> str:
+                return subprocess.run(['git', *args], cwd=work, env=env, text=True,
+                                      capture_output=True, check=True).stdout.strip()
+
+            git('init', '-q', '-b', 'main')
+            (work / 'README.md').write_text('base\n')
+            # A product source that pins a repository file, as ripr's tests do.
+            pin = work / 'crates/ripr/tests/pin.rs'
+            pin.parent.mkdir(parents=True)
+            pin.write_text('const A: &str = include_str!("../../../.github/actions/ripr-check/action.yml");\n')
+            git('add', '-A')
+            git('commit', '-qm', 'base')
+            base = git('rev-parse', 'HEAD')
+            git('checkout', '-qb', 'pr')
+            for path in changed:
+                target = work / path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text('changed\n')
+            git('add', '-A')
+            git('commit', '-qm', 'pr', '--allow-empty')
+            head = git('rev-parse', 'HEAD')
+            git('checkout', '-q', '--detach', base)
+            git('merge', '-q', '--no-ff', '-m', 'preview', head)
+            preview = git('rev-parse', 'HEAD')
+            runs_file = root / 'runs.json'
+            rows = [{'head_sha': head, 'event': 'workflow_dispatch', 'conclusion': 'success',
+                     'head_branch': self.BRANCH, 'head_repository': {'full_name': self.REPO},
+                     **run} for run in runs]
+            runs_file.write_text(json.dumps({'workflow_runs': rows}))
+            gh = stub / 'gh'
+            gh.write_text('#!/usr/bin/env bash\nset -eu\n[ "$1" = api ] && [ "$3" = --jq ] '
+                          '|| { echo "unexpected gh call: $*" >&2; exit 9; }\n'
+                          'printf "%s\\n" "$2" >> "$GH_CALLS"\n'
+                          'jq -r "$4" "$MOCK_RUNS"\n')
+            gh.chmod(0o755)
+            env.update(GITHUB_SHA=preview, ADMITTED_HEAD=head, REPO=self.REPO,
+                       HEAD_REF=self.BRANCH, HEAD_REPO=self.REPO, GH_TOKEN='x',
+                       MOCK_RUNS=str(runs_file), GH_CALLS=str(root / 'calls'))
+            env.update({k: v.replace('{head}', head) for k, v in overrides.items()})
+            done = subprocess.run(['bash', '--noprofile', '--norc', '-e', '-c', self.script],
+                                  cwd=work, env=env, text=True, capture_output=True,
+                                  timeout=20, check=False)
+            calls = (root / 'calls').read_text() if (root / 'calls').exists() else ''
+            if done.returncode == 0 and 'no package needs' not in done.stdout:
+                self.assertIn(f'head_sha={head}', calls)
+                self.assertIn('status=success', calls)
+            return done.returncode, done.stdout + done.stderr
+
+    def title(self, packages: str, test_filter: str = 'all()', branch: str = BRANCH) -> dict:
+        return {'display_title': f'Focused tests {branch} [{packages}] {test_filter}'}
+
+    def test_admission_requires_green_all_run_covering_changed_packages(self) -> None:
+        rust = ['crates/ripr/src/lib.rs']
+        rc, out = self.run_step(rust, [self.title('ripr')])
+        self.assertEqual(rc, 0, out)
+        self.assertIn('focused evidence: Focused tests', out)
+        rc, out = self.run_step(rust, [self.title('xtask ripr repo-policy')])
+        self.assertEqual(rc, 0, out)
+        rc, out = self.run_step(['.github/workflows/x.yml', 'tools/ci/x.py', 'policy/x.txt'],
+                                [self.title('xtask repo-policy')])
+        self.assertEqual(rc, 0, out)
+        rc, out = self.run_step(['.github/actions/ripr-check/action.yml'],
+                                [self.title('ripr xtask repo-policy')])
+        self.assertEqual(rc, 0, out)
+        rc, out = self.run_step(['changelog.d/1-x.md'], [])
+        self.assertEqual(rc, 0, out)
+        self.assertIn('no package needs focused evidence', out)
+        refusals = {
+            'no run': (rust, [], {}),
+            'narrow filter': (rust, [self.title('ripr', 'test(/lsp::/)')], {}),
+            'filter suffix': (rust, [self.title('ripr', 'all() - test(x)')], {}),
+            'other package': (rust, [self.title('xtask')], {}),
+            'package prefix': (rust, [self.title('ripr-contract')], {}),
+            'contract needs ripr': (['crates/ripr-contract/src/lib.rs'],
+                                    [self.title('ripr-contract')], {}),
+            'manifest needs all': (['Cargo.lock'], [self.title('ripr xtask repo-policy')], {}),
+            'workflow needs repo-policy': (['.github/workflows/x.yml'], [self.title('ripr xtask')], {}),
+            'fixtures need ripr': (['fixtures/x/input.rs'], [self.title('xtask repo-policy')], {}),
+            'action pinned by ripr': (['.github/actions/ripr-check/action.yml'],
+                                      [self.title('xtask repo-policy')], {}),
+            'docs need xtask': (['docs/X.md'], [self.title('ripr')], {}),
+            'failed run': (rust, [{**self.title('ripr'), 'conclusion': 'failure'}], {}),
+            'other head': (rust, [{**self.title('ripr'), 'head_sha': 'b' * 40}], {}),
+            'other event': (rust, [{**self.title('ripr'), 'event': 'push'}], {}),
+            'other branch': (rust, [{**self.title('ripr'), 'head_branch': 'main'}], {}),
+            'other branch title': (rust, [self.title('ripr', branch='main')], {}),
+            'fork repository': (rust, [{**self.title('ripr'),
+                                        'head_repository': {'full_name': 'x/ripr-swarm'}}], {}),
+            'fork head': (rust, [self.title('ripr')], {'HEAD_REPO': 'x/ripr-swarm'}),
+            'admitted head not in preview': (rust, [self.title('ripr')], {'ADMITTED_HEAD': 'c' * 40}),
+            'malformed admitted head': (rust, [self.title('ripr')], {'ADMITTED_HEAD': ''}),
+        }
+        for name, (changed, runs, overrides) in refusals.items():
+            with self.subTest(refusal=name):
+                rc, out = self.run_step(changed, runs, **overrides)
+                self.assertNotEqual(rc, 0, out)
+                self.assertIn('::error::', out)
 
 
 class DocsGateBaseTests(unittest.TestCase):

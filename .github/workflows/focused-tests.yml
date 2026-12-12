@@ -14,9 +14,11 @@ run-name: ${{ format('Focused tests {0} [{1}] {2}', github.ref_name, inputs.pack
 #   gh api -X POST repos/EffortlessMetrics/ripr-swarm/actions/workflows/focused-tests.yml/dispatches \
 #     -f ref=<branch> -f 'inputs[packages]=ripr' -f 'inputs[filter]=test(/lsp::/)'
 #
-# It is manual development evidence only. It is not qualification, it is not a
-# required check, it never saves a cache, and nothing reads its result as merge
-# authority; `Ripr Rust Small Result` in the merge queue stays the proof of record.
+# It is not qualification and it never saves a cache. Merge-ready H admission
+# (routed-rust.yml) requires a green run of it with filter `all()` covering the
+# changed packages on the exact admitted head (#17709); that is an admission
+# precondition, not merge authority. `Ripr Rust Small Result` in the merge queue
+# stays the proof of record.
 on:
   workflow_dispatch:
     inputs:
@@ -33,6 +35,8 @@ on:
 
 permissions:
   contents: read
+  # Read-only: the landed dependency seed is an Actions artifact.
+  actions: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.packages }}-${{ inputs.filter }}
@@ -42,7 +46,7 @@ jobs:
   focused-tests:
     name: Focused tests
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
     # Same job-level profile as the required shards, so a focused pass here
     # runs the tests the way the queue will. CARGO_BUILD_JOBS is step-local, as
     # in the shards: the cache action hashes CARGO_* variables into its key.
@@ -98,6 +102,21 @@ jobs:
           shared-key: ripr-swarm-rust-shards-${{ runner.os }}
           save-if: false
 
+      # The same landed registry dependency seed the required shards restore
+      # (#17709). The first all() runs over ripr, xtask and repo-policy spent
+      # 21 of their 50 minutes compiling 275 crates cold. The helper validates
+      # the seed and falls back to a cold build on any miss or mismatch.
+      - name: Restore landed dependency seed
+        id: dependency-seed
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CARGO_BUILD_JOBS: "3"
+        run: >-
+          python3 -I tools/ci/dependency-seed.py restore
+          --receipt "$RUNNER_TEMP/ripr-deps-read.json"
+
       - name: Prepare locked owner-return fixture dependencies
         env:
           CARGO_BUILD_JOBS: "3"
@@ -123,8 +142,10 @@ jobs:
       # Inputs reach the shell only as environment values. Package names are
       # checked against the Cargo name grammar and passed as separate arguments;
       # the filter is one quoted argument that nextest parses itself.
+      # all() over ripr, xtask and repo-policy is about 36,000 tests; the first
+      # such run had not finished after 21 minutes of build and 29 of tests.
       - name: Run the selected tests
-        timeout-minutes: 50
+        timeout-minutes: 75
         env:
           CARGO_BUILD_JOBS: "3"
           RUSTUP_AUTO_INSTALL: "0"
