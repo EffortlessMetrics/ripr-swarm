@@ -123,11 +123,11 @@ pub(in crate::analysis::language::python) fn evidence(
             })();
             match evaluated {
                 Some((true, length)) => {
-                    evidence.observed_calls.insert((
-                        candidate.test.file.clone(),
+                    evidence.observed_calls.record(
+                        &candidate.test.file,
                         assertion.line,
-                        Some(assertion.text.trim().to_string()),
-                    ));
+                        Some(&assertion.text),
+                    );
                     evidence.observed_values.push(ValueFact {
                         file: Some(candidate.test.file.clone()),
                         line: assertion.line,

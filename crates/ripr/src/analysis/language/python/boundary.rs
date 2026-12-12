@@ -159,16 +159,41 @@ pub(super) enum BoundaryActivation {
     UnplacedSplat,
 }
 
+/// Only unique call sites are witnesses. Keep ambiguous observations out of
+/// the iterator so a consumer matching by file and line cannot credit one.
+/// The headline still distinguishes ambiguity from a reader without locations.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct ObservedCalls {
+    located: std::collections::BTreeSet<(std::path::PathBuf, usize, String)>,
+    ambiguous: bool,
+}
+
+impl ObservedCalls {
+    fn record(&mut self, file: &std::path::Path, line: usize, statement: Option<&str>) {
+        if let Some(statement) = statement {
+            self.located
+                .insert((file.to_owned(), line, statement.trim().to_owned()));
+        } else {
+            self.ambiguous = true;
+        }
+    }
+
+    pub(super) fn iter(&self) -> impl Iterator<Item = &(std::path::PathBuf, usize, String)> {
+        self.located.iter()
+    }
+
+    fn has_locations(&self) -> bool {
+        self.ambiguous || !self.located.is_empty()
+    }
+}
+
 /// Boundary activation evidence for one changed relational predicate.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct PythonBoundaryEvidence {
     pub(super) activation: BoundaryActivation,
     /// Literal owner calls at the edited boundary. Keys retain the source statement
     /// so a separate observation in the same test cannot inherit activation.
-    /// None records an ambiguous source line, distinct from an adapter that
-    /// supplies no locations at all.
-    pub(super) observed_calls:
-        std::collections::BTreeSet<(std::path::PathBuf, usize, Option<String>)>,
+    pub(super) observed_calls: ObservedCalls,
     /// The equality discriminator that pins the changed boundary
     /// (`qty == item.on_hand`), named only when both operands are simple
     /// names or literals.
@@ -191,9 +216,6 @@ impl PythonBoundaryEvidence {
         use super::truthiness_swap::strip_trailing_comment;
 
         self.observed_calls.iter().any(|(file, line, statement)| {
-            let Some(statement) = statement else {
-                return false;
-            };
             if *file != test.file || *line < test.line || *line > assertion.line {
                 return false;
             }
@@ -235,7 +257,7 @@ impl PythonBoundaryEvidence {
         // call still needs an explicit abstention. Preserve the original
         // behavior for readers that supply no statement location.
         let singleton = rows.len() == 1;
-        if singleton && self.observed_calls.is_empty() {
+        if singleton && !self.observed_calls.has_locations() {
             return Vec::new();
         }
         let mut observers = Vec::new();
@@ -550,7 +572,7 @@ pub(super) fn python_boundary_evidence(
         });
     };
 
-    let mut observed_calls = std::collections::BTreeSet::new();
+    let mut observed_calls = ObservedCalls::default();
     let mut call_counts = BTreeMap::new();
     for row in &rows {
         // Each source call contributes one row or one run of parametrized
@@ -562,12 +584,10 @@ pub(super) fn python_boundary_evidence(
     }
     let mut record_observed = |row: &CallRow| {
         let statement = (call_counts.get(&(&row.file, row.line)) == Some(&1)).then(|| {
-            let statement = row
-                .expansion
-                .map_or(row.text.as_str(), |case| &row.text[..case.statement_len]);
-            statement.trim().to_string()
+            row.expansion
+                .map_or(row.text.as_str(), |case| &row.text[..case.statement_len])
         });
-        observed_calls.insert((row.file.clone(), row.line, statement));
+        observed_calls.record(&row.file, row.line, statement);
     };
     let mut observed_new = false;
     let mut observed_old = false;
