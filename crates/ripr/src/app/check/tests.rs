@@ -888,3 +888,48 @@ fn default_executable_derives_from_producer_name() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// #18828: the verbose language line says why each language is in the run.
+#[test]
+fn verbose_language_line_names_default_detected_configured_and_perl_facts() {
+    use super::language_line::{analyzing_line, language_reasons};
+    use crate::domain::LanguageId::{Perl, Python, Rust, TypeScript};
+
+    // No `[languages] enabled` list: Rust is the default, TypeScript was
+    // detected from project markers.
+    let line = |languages: &[crate::domain::LanguageId],
+                configured: &[crate::domain::LanguageId],
+                explicit: bool| {
+        analyzing_line(&language_reasons(languages, configured, explicit))
+    };
+    assert_eq!(
+        line(&[Rust, TypeScript], &[Rust, TypeScript], false),
+        "analyzing 2 language(s): rust (default), typescript (detected)"
+    );
+    assert_eq!(
+        line(&[Rust, Python], &[Rust, Python], false),
+        "analyzing 2 language(s): rust (default), python (detected)"
+    );
+    assert_eq!(
+        line(&[Rust], &[Rust], false),
+        "analyzing 1 language(s): rust (default)"
+    );
+    // An explicit list names ripr.toml for every entry, Rust included.
+    assert_eq!(
+        line(&[Rust, Python], &[Rust, Python], true),
+        "analyzing 2 language(s): rust (set in ripr.toml), python (set in ripr.toml)"
+    );
+    assert_eq!(
+        line(&[TypeScript], &[TypeScript], true),
+        "analyzing 1 language(s): typescript (set in ripr.toml)"
+    );
+    // Perl appended for a facts packet is named as such, in either mode.
+    assert_eq!(
+        line(&[Rust, Perl], &[Rust], false),
+        "analyzing 2 language(s): rust (default), perl (Perl facts)"
+    );
+    assert_eq!(
+        line(&[Rust, Perl], &[Rust, Perl], true),
+        "analyzing 2 language(s): rust (set in ripr.toml), perl (set in ripr.toml)"
+    );
+}
