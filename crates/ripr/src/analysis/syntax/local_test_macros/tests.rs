@@ -917,6 +917,110 @@ fn row_and_expansion_size_are_bounded() {
     );
 }
 
+/// heck's generator (#18064): one row whose variables are separated by `:`
+/// and `=>` instead of commas.
+const HECK_CASE: &str = "macro_rules! t {\n    ($t:ident : $s1:expr => $s2:expr) => {\n        #[test]\n        fn $t() {\n            assert_eq!($s1.to_kebab_case(), $s2)\n        }\n    };\n}\n";
+
+#[test]
+fn a_one_row_matcher_with_colon_and_arrow_separators_expands() {
+    let source = format!(
+        "{HECK_CASE}t!(test1: \"CamelCase\" => \"camel-case\");\nt!(test2: \"a b\" => \"a-b\");\n"
+    );
+    let expanded = expand_local_test_macros(&source);
+    assert_eq!(expanded.len(), 2, "{expanded:?}");
+    assert!(
+        expanded[0].text.contains(
+            "fn test1() {\n            assert_eq!(\"CamelCase\".to_kebab_case(), \"camel-case\")"
+        ),
+        "{}",
+        expanded[0].text
+    );
+    assert_eq!((expanded[0].start_line, expanded[0].end_line), (9, 9));
+    assert!(expanded[1].text.contains("fn test2()"));
+
+    // `;` between variables, and a multi-element last `expr` that runs to
+    // the end of the invocation.
+    let semicolon = "macro_rules! c {\n    ($n:ident; $v:expr) => { #[test] fn $n() { assert!(f($v)); } };\n}\nc!(one; 1 + 1);\n";
+    let expanded = expand_local_test_macros(semicolon);
+    assert_eq!(expanded.len(), 1, "{expanded:?}");
+    assert!(expanded[0].text.contains("assert!(f((1 + 1)));"));
+}
+
+#[test]
+fn one_row_separator_matchers_ripr_cannot_split_exactly_refuse() {
+    let generator = |matcher: &str| {
+        format!(
+            "macro_rules! t {{\n    ({matcher}) => {{ #[test] fn $t() {{ assert_eq!(f($a), $b); }} }};\n}}\n"
+        )
+    };
+    for (matcher, invocation) in [
+        // rustc rejects an `expr` followed by `:`.
+        ("$t:ident => $a:expr : $b:expr", "t!(x => 1 : 2);"),
+        // A literal token that is not a separator.
+        ("$t:ident : $a:expr + $b:expr", "t!(x: 1 + 2);"),
+        // A leading or trailing separator, or two in a row.
+        ("$t:ident : $a:expr => $b:expr ;", "t!(x: 1 => 2;);"),
+        ("$t:ident : : $a:expr => $b:expr", "t!(x: : 1 => 2);"),
+        // A group is the table form's, not a one-row matcher's.
+        ("$t:ident : ($a:expr, $b:expr)", "t!(x: (1, 2));"),
+        // The invocation does not fit: wrong separator, leftover, a second row.
+        ("$t:ident : $a:expr => $b:expr", "t!(x, 1 => 2);"),
+        ("$t:ident : $a:expr => $b:literal", "t!(x: 1 => 2 3);"),
+        (
+            "$t:ident : $a:expr => $b:literal",
+            "t!(x: 1 => 2 y: 3 => 4);",
+        ),
+        // The last `expr` ends at a top-level `;` or `,` that rustc then
+        // cannot match.
+        ("$t:ident : $a:expr => $b:expr", "t!(x: 1 => 2; extra);"),
+        ("$t:ident : $a:expr => $b:expr", "t!(x: 1 => 2, 3);"),
+        // A `::` is one token to rustc and never the `:` separator.
+        ("$t:ident : $a:expr => $b:expr", "t!(x:: 1 => 2);"),
+    ] {
+        let source = format!("{}{invocation}\n", generator(matcher));
+        assert!(
+            expand_local_test_macros(&source).is_empty(),
+            "{matcher} / {invocation}"
+        );
+    }
+
+    // The arrow-row refusals: the body must be one assertion-only test that
+    // declares no scope (#9967).
+    for body in [
+        "#[test] fn $t() { let v = $a; assert_eq!(f(v), $b); }",
+        "#[test] fn $t() { assert_eq!(f($a), $b); } fn f(_: i32) -> i32 { 0 }",
+        "#[test] #[ignore] fn $t() { assert_eq!(f($a), $b); }",
+        "#[test] fn $t() { helper($a); assert_eq!(f($a), $b); }",
+    ] {
+        let source = format!(
+            "macro_rules! t {{\n    ($t:ident : $a:expr => $b:expr) => {{ {body} }};\n}}\nt!(x: 1 => 2);\n"
+        );
+        assert!(expand_local_test_macros(&source).is_empty(), "{body}");
+    }
+    // A bound argument that brings a scope word is refused too.
+    let scoped = format!("{HECK_CASE}t!(test1: {{ use other::f; \"a\" }} => \"a\");\n");
+    assert!(expand_local_test_macros(&scoped).is_empty());
+}
+
+#[test]
+fn a_comma_only_matcher_keeps_the_plain_arm_route() {
+    // Comma-separated arms still select by count and fall through on a
+    // mismatch; the one-row route never claims them.
+    let source = "macro_rules! case {\n    ($name:ident, $v:literal) => { #[test] fn $name() { let x = lit($v); assert!(x); } };\n}\ncase!(one, 1);\n";
+    let expanded = expand_local_test_macros(source);
+    assert_eq!(expanded.len(), 1, "{expanded:?}");
+    assert!(expanded[0].text.contains("let x = lit(1);"));
+}
+
+#[test]
+fn an_earlier_comma_arm_that_does_not_fit_falls_through_to_a_one_row_arm() {
+    let source = "macro_rules! t {\n    ($t:ident, $a:expr) => { #[test] fn $t() { assert!(f($a)); } };\n    ($t:ident : $a:expr => $b:expr) => { #[test] fn $t() { assert_eq!(f($a), $b); } };\n}\nt!(one, 1);\nt!(two: 2 => 3);\n";
+    let expanded = expand_local_test_macros(source);
+    assert_eq!(expanded.len(), 2, "{expanded:?}");
+    assert!(expanded[0].text.contains("assert!(f(1));"));
+    assert!(expanded[1].text.contains("assert_eq!(f(2), 3);"));
+}
+
 #[test]
 fn string_content_is_not_read_as_scope_in_an_arrow_row() {
     // #18979

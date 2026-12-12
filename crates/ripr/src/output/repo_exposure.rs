@@ -1529,7 +1529,7 @@ pub(crate) fn render_summary_refusal_json(
 ) -> String {
     // The empty-inventory summary supplies every aggregate, breakdown and
     // limit field at zero, so the refused document keeps the normal shape.
-    let mut value = repo_exposure_summary_json_value(&[], root, base, mode);
+    let mut value = repo_exposure_summary_json_value(&[], None, root, base, mode);
     if let Some(object) = value.as_object_mut() {
         object.insert("run_status".to_string(), json!("refused"));
         object.insert(
@@ -1565,6 +1565,7 @@ pub(crate) fn render_repo_exposure_summary_json(
 ) -> String {
     render_repo_exposure_summary_json_with_owner_opt_outs(
         classified,
+        None,
         root,
         base,
         mode,
@@ -1578,12 +1579,13 @@ pub(crate) fn render_repo_exposure_summary_json(
 /// were withheld.
 pub(crate) fn render_repo_exposure_summary_json_with_owner_opt_outs(
     classified: &[ClassifiedSeam],
+    limit_info: Option<&SeamLimitInfo>,
     root: &Path,
     base: Option<&str>,
     mode: &str,
     owner_opt_outs: RepoOwnerOptOuts,
 ) -> String {
-    let mut value = repo_exposure_summary_json_value(classified, root, base, mode);
+    let mut value = repo_exposure_summary_json_value(classified, limit_info, root, base, mode);
     if let (Some(disclosure), Some(object)) = (
         repo_owner_opt_outs_json(&owner_opt_outs),
         value.as_object_mut(),
@@ -1601,6 +1603,7 @@ pub(crate) fn render_repo_exposure_summary_json_with_owner_opt_outs(
 
 fn repo_exposure_summary_json_value(
     classified: &[ClassifiedSeam],
+    limit_info: Option<&SeamLimitInfo>,
     root: &Path,
     base: Option<&str>,
     mode: &str,
@@ -1690,6 +1693,27 @@ fn repo_exposure_summary_json_value(
         })
         .collect::<Vec<_>>();
 
+    let mut limits = json!({
+        "top_files_limit": MAX_TOP_FILES_SUMMARY_JSON,
+        "top_files_total": top_files_total,
+        "top_files_truncated": top_files_total > MAX_TOP_FILES_SUMMARY_JSON,
+    });
+    // #18294: a seam-capped inventory counts only the analyzed seams, so the
+    // cap travels with the counts (the badge resolves the same cap to its
+    // `limited` state) instead of a partial count reading as a full scan.
+    if let (Some(info), Some(object)) = (limit_info, limits.as_object_mut()) {
+        object.insert(
+            "seam_limit".to_string(),
+            json!({
+                "analyzed": info.analyzed,
+                "total": info.total,
+                "limit_source": info.source.as_str(),
+                "complete": false,
+                "repair_route": repo_exposure_inventory_repair_route(&info.source),
+            }),
+        );
+    }
+
     json!({
         "schema_version": REPO_EXPOSURE_SUMMARY_SCHEMA_VERSION,
         "format": "repo-exposure-summary-json",
@@ -1718,11 +1742,7 @@ fn repo_exposure_summary_json_value(
             "seam_kind": actionable_seam_kind_counts,
             "grip_class": grip_class_counts,
         },
-        "limits": {
-            "top_files_limit": MAX_TOP_FILES_SUMMARY_JSON,
-            "top_files_total": top_files_total,
-            "top_files_truncated": top_files_total > MAX_TOP_FILES_SUMMARY_JSON,
-        },
+        "limits": limits,
         "top_files": top_files_json,
     })
 }

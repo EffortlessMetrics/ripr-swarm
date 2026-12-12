@@ -1236,9 +1236,9 @@ fn run_agent_verify(options: AgentVerifyOptions) -> Result<(), AgentVerifyError>
 
 /// Deliberate named refusals from `render_agent_verify`; exit mapping reads
 /// this type, not message prefixes (#12102). The no-movement refusal is
-/// classified from the producer's typed `AgentVerifyMovementError` (#14021),
-/// so a reworded rendering can no longer flip its class; drift and gap-binding
-/// stay prose-keyed (#12102) until their producers carry types too.
+/// classified from the producer's typed `AgentVerifyMovementError`, input drift
+/// from `ComparablePairError` and gap-binding from `GapClosureError` (#14021),
+/// so a reworded rendering can no longer flip any refusal class.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum AgentVerifyRefusalKind {
     InputDrift,
@@ -1292,14 +1292,18 @@ impl From<AgentVerifyError> for String {
 const AGENT_VERIFY_INPUT_DRIFT_ERROR: &str =
     "agent verify artifacts are incomparable: analysis input identities differ";
 
-pub(super) fn classify_incomparable_pair_error(error: String) -> AgentVerifyError {
-    if error == "analysis input identities differ" {
-        AgentVerifyError::Refusal {
+pub(super) fn classify_incomparable_pair_error(
+    error: crate::agent::artifact::ComparablePairError,
+) -> AgentVerifyError {
+    use crate::agent::artifact::ComparablePairError;
+    match error {
+        ComparablePairError::InputDrift => AgentVerifyError::Refusal {
             kind: AgentVerifyRefusalKind::InputDrift,
             message: AGENT_VERIFY_INPUT_DRIFT_ERROR.to_string(),
-        }
-    } else {
-        AgentVerifyError::Operational(format!("agent verify artifacts are incomparable: {error}"))
+        },
+        ComparablePairError::Other(reason) => AgentVerifyError::Operational(format!(
+            "agent verify artifacts are incomparable: {reason}"
+        )),
     }
 }
 
@@ -1322,14 +1326,16 @@ pub(super) fn classify_verify_movement_error(
     }
 }
 
-pub(super) fn classify_gap_binding_error(error: String) -> AgentVerifyError {
-    if error.starts_with(crate::agent::artifact::GAP_BINDING_REFUSAL_PREFIX) {
-        AgentVerifyError::Refusal {
+pub(super) fn classify_gap_binding_error(
+    error: crate::agent::artifact::GapClosureError,
+) -> AgentVerifyError {
+    use crate::agent::artifact::GapClosureError;
+    match error {
+        GapClosureError::Binding(message) => AgentVerifyError::Refusal {
             kind: AgentVerifyRefusalKind::GapBinding,
-            message: error,
-        }
-    } else {
-        AgentVerifyError::Operational(error)
+            message,
+        },
+        GapClosureError::Operational(message) => AgentVerifyError::Operational(message),
     }
 }
 
@@ -4698,6 +4704,12 @@ fn run_agent_repair_phase(
                 reported_run.as_ref(),
                 restart.as_deref(),
             ));
+            // #17731: repeat the packet's test command under the next step.
+            summary_lines.extend(super::agent_finish_verify_command::finish_line(
+                &root,
+                &receipt_path,
+                reported_run.is_some(),
+            ));
             // The movement summary goes to stdout when stdout is the human
             // channel, and to stderr as narration beside the `--json`
             // document; never both, so a terminal shows it once.
@@ -5906,6 +5918,11 @@ fn recovered_focused_after_output(
         &receipt_path,
         reported_run.as_ref(),
         open_attempt_restart(&status, manifest.repair_attempt_id.as_str()),
+    ));
+    summary.extend(super::agent_finish_verify_command::finish_line(
+        root,
+        &receipt_path,
+        reported_run.is_some(),
     ));
     let document = if json {
         let envelope = serde_json::json!({"schema_version": REPAIR_AFTER_RESULT_SCHEMA_VERSION,
