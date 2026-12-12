@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 fn test_with_body(file: &str, body: &str, imports: Vec<TypeScriptImport>) -> TypeScriptTest {
     TypeScriptTest {
+        effect_execution: Default::default(),
         name: file.to_string(),
         local_name: file.to_string(),
         describe_names: Vec::new(),

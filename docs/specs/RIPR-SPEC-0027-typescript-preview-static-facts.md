@@ -1006,3 +1006,24 @@ TypeScript adapter contributes:
 - `language_adapter_typescript_bun_ub_stable_byte_oracle_facts`
 - `language_adapter_typescript_bun_ub_bridge_hints`
 - `language_adapter_typescript_bun_ub_cross_language_grip_states`
+
+
+## Effect registration provenance
+
+Enhanced registrations imported from `@effect/vitest` retain their test names
+and callback source. Aliased and namespace imports, bounded literal factories,
+and nested layer tester bindings use the registration scope's identity fences.
+Skipped registrations are inactive. Property generation, expected-failure
+inversion, and unproved layer setup never donate assertion credit.
+
+Registration does not establish that an Effect program executes. Until an
+execution model supplies that evidence, enhanced callbacks retain zero extracted
+assertions and a named `typescript_effect_execution_unresolved` limitation.
+An independent ordinary exact assertion can still establish exposure.
+
+The limitation reads stable Effect 3.22.4+/3.x or 4.2.1+/4.x declarations and
+compatible adapter/test-runner metadata at analysis time. Package aliases,
+TypeScript path remaps, and Vite/Vitest aliases withhold package identity.
+Source-fact cache reuse cannot hide a changed manifest or runner configuration.
+Human output retains the named limitation and its recommendation; unresolved
+execution does not request a replacement assertion.

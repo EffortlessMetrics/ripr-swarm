@@ -1060,6 +1060,7 @@ fn render_finding_block(
         }
     }
 
+    let typescript_card = typescript_preview_card(finding);
     let stop_reasons = finding.effective_stop_reasons();
     if !stop_reasons.is_empty() {
         out.push_str("\nStop reasons:\n");
@@ -1070,11 +1071,14 @@ fn render_finding_block(
                 reason.describe(),
                 reason.as_str()
             ));
-            // A gap-evidence stop always rides a named static limitation, whose
-            // `Next:` line is specific; the generic stop-reason line would
-            // compete with it.
+            // Named limitations have their own guidance. The TypeScript card
+            // also carries limits projected from producer evidence without a
+            // StaticLimitKind; do not compete with that guidance either.
             if *reason == crate::domain::StopReason::GapEvidenceUnresolved
-                && finding.static_limit_kind.is_some()
+                && (finding.static_limit_kind.is_some()
+                    || typescript_card
+                        .as_ref()
+                        .is_some_and(|card| !card.static_limits.is_empty()))
             {
                 continue;
             }
@@ -1154,8 +1158,8 @@ fn render_finding_block(
         push_next_step(&mut out);
         next_step_pushed = true;
         push_python_repair_card(&mut out, &card, finding, root, plain_repair_card_wording);
-    } else if let Some(card) = typescript_preview_card(finding) {
-        push_typescript_preview_card(&mut out, &card);
+    } else if let Some(card) = &typescript_card {
+        push_typescript_preview_card(&mut out, card);
         // §PR8 (RIPR-SPEC-0088): surface the full work-packet field-note when
         // actionable, or the named limitation when blocked. Emitted after the
         // preview card so it reads as a separate operator-facing section.
