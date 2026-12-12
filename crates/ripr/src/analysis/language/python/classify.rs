@@ -1440,6 +1440,19 @@ fn classify_change_for_owner_inner<'a>(
             && !connective_swap_only
             && matches!(family, ProbeFamily::Predicate))
         .then(|| {
+            if no_behavior.sole_line_replacement
+                && let Some((old, source)) = old_line_text.zip(owner_source)
+                && let Some(read) = super::boundary::splat_length::evidence(
+                    line,
+                    line_text,
+                    old,
+                    owner,
+                    source,
+                    &related_candidates,
+                )
+            {
+                return Some(read);
+            }
             python_boundary_evidence(
                 line_text,
                 old_line_text,
@@ -1895,7 +1908,16 @@ fn classify_change_for_owner_inner<'a>(
     let static_limit = if imported_literal_gap {
         None
     } else {
-        static_limit
+        static_limit.or_else(|| {
+            boundary
+                .as_ref()
+                .filter(|read| read.activation == BoundaryActivation::UnplacedSplat)
+                .map(|read| PythonStaticLimit {
+                    kind: StaticLimitKind::UnsupportedSyntax,
+                    evidence: format!("static_limit unsupported_syntax: {}", read.reason),
+                    missing: read.reason.clone(),
+                })
+        })
     };
     // An existing exact-list assertion cannot justify prescribing the same
     // assertion again when this bounded path cannot prove unequal values.
@@ -3196,8 +3218,15 @@ fn classify_change_for_owner_inner<'a>(
             .iter()
             .find(|helper| std::ptr::eq(helper.candidate.test, test))
         {
+            // Name the functions between the caller the test calls and the
+            // owner, so the reach reads as the real call chain (#17855).
+            let through = if helper.via.is_empty() {
+                String::new()
+            } else {
+                format!(" through {}", helper.via.join(" -> "))
+            };
             evidence.push(format!(
-                "{}: {} calls {} ({})",
+                "{}: {} calls {}{through} ({})",
                 if helper.candidate.relation == PythonRelationKind::RouteHelperCall {
                     "route_helper_call"
                 } else if helper.cross_module {
