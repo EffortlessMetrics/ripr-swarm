@@ -159,6 +159,20 @@ pub(crate) fn detect_python_project(root: &Path) -> bool {
             .any(|marker| dir_contains_python_source(&root.join(marker), true))
 }
 
+/// [`detect_python_project`] with every filesystem entry charged to `step`
+/// (entry budget plus cancellation), so a caller that already bounds its
+/// walk is not exposed to an unbounded preflight walk first (#16387). The
+/// project-marker check itself reads no directory entries and stays free.
+fn detect_python_project_bounded(root: &Path, step: &mut impl FnMut() -> bool) -> bool {
+    PYTHON_PROJECT_MARKERS
+        .iter()
+        .any(|marker| root.join(marker).is_file())
+        || dir_contains_python_source_bounded(root, false, step)
+        || PYTHON_SOURCE_DIR_MARKERS
+            .iter()
+            .any(|marker| dir_contains_python_source_bounded(&root.join(marker), true, step))
+}
+
 /// Project-marker files that make a nested directory a Python package root.
 /// Narrower than [`PYTHON_PROJECT_MARKERS`]: `requirements.txt`, `tox.ini` and
 /// `noxfile.py` appear in docs and tooling directories that are not packages.
@@ -172,12 +186,22 @@ const NESTED_PYTHON_PACKAGE_MAX_REPORTED: usize = 8;
 /// build directories are skipped, and a package root is not descended into.
 /// Empty when `root` itself is already a Python project, so the hint never
 /// competes with root detection. Presence-only: no file content is read.
+#[cfg(test)]
 pub(super) fn nested_python_package_roots(root: &Path) -> Vec<std::path::PathBuf> {
-    if detect_python_project(root) {
+    nested_python_package_roots_bounded(root, &mut || {
+        crate::analysis::cancellation::checkpoint().is_ok()
+    })
+}
+
+pub(super) fn nested_python_package_roots_bounded(
+    root: &Path,
+    step: &mut impl FnMut() -> bool,
+) -> Vec<std::path::PathBuf> {
+    if detect_python_project_bounded(root, step) {
         return Vec::new();
     }
     let mut found = Vec::new();
-    collect_nested_python_roots(root, Path::new(""), 1, &mut found);
+    collect_nested_python_roots(root, Path::new(""), 1, &mut found, step);
     found.sort();
     found.truncate(NESTED_PYTHON_PACKAGE_MAX_REPORTED);
     found
@@ -188,11 +212,15 @@ fn collect_nested_python_roots(
     relative: &Path,
     depth: usize,
     found: &mut Vec<std::path::PathBuf>,
+    step: &mut impl FnMut() -> bool,
 ) {
     let Ok(entries) = std::fs::read_dir(base.join(relative)) else {
         return;
     };
     for entry in entries.flatten() {
+        if !step() {
+            return;
+        }
         let Ok(file_type) = entry.file_type() else {
             continue;
         };
@@ -200,7 +228,11 @@ fn collect_nested_python_roots(
         let Some(name) = name.to_str() else {
             continue;
         };
-        if !file_type.is_dir() || name.starts_with('.') || is_python_excluded_dir_everywhere(name) {
+        if !file_type.is_dir()
+            || name.starts_with('.')
+            || is_python_excluded_dir_everywhere(name)
+            || super::language_detection::is_skipped_walk_dir_name(name)
+        {
             continue;
         }
         let child = relative.join(name);
@@ -210,7 +242,7 @@ fn collect_nested_python_roots(
         {
             found.push(child);
         } else if depth < NESTED_PYTHON_PACKAGE_MAX_DEPTH {
-            collect_nested_python_roots(base, &child, depth + 1, found);
+            collect_nested_python_roots(base, &child, depth + 1, found, step);
         }
     }
 }
@@ -274,10 +306,21 @@ pub(crate) fn root_contains_detectable_python(root: &Path) -> bool {
 }
 
 fn dir_contains_python_source(dir: &Path, recursive: bool) -> bool {
+    dir_contains_python_source_bounded(dir, recursive, &mut || true)
+}
+
+fn dir_contains_python_source_bounded(
+    dir: &Path,
+    recursive: bool,
+    step: &mut impl FnMut() -> bool,
+) -> bool {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return false;
     };
     for entry in entries.flatten() {
+        if !step() {
+            return false;
+        }
         let path = entry.path();
         let name = path
             .file_name()
@@ -290,7 +333,7 @@ fn dir_contains_python_source(dir: &Path, recursive: bool) -> bool {
             if is_python_excluded_dir_everywhere(name) {
                 continue;
             }
-            if dir_contains_python_source(&path, true) {
+            if dir_contains_python_source_bounded(&path, true, step) {
                 return true;
             }
         } else if file_type.is_file() && is_detectable_python_source_path(&path, name) {

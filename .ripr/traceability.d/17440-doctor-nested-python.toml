@@ -1,4 +1,8 @@
 [[extend]]
 id = "RIPR-SPEC-0007"
-tests = ["crates/ripr/tests/cli_smoke.rs::doctor_lists_nested_python_without_enabling_or_probing_it"]
+tests = [
+  "crates/ripr/tests/cli_smoke.rs::doctor_lists_nested_python_without_enabling_or_probing_it",
+  "crates/ripr/src/config/language_detection/nested_python_tests.rs::doctor_inventory_shares_the_root_budget_without_changing_scope",
+  "crates/ripr/src/config/language_detection/nested_python_tests.rs::doctor_inventory_honors_cancellation_after_root_detection",
+]
 code = ["crates/ripr/src/cli/commands/doctor.rs", "crates/ripr/src/config/language_detection.rs"]

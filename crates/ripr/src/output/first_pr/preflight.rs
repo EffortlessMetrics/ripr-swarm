@@ -1,14 +1,20 @@
 use crate::agent::loop_commands::shell_arg;
-use crate::config::CONFIG_FILE_NAME;
+use crate::config::{
+    CONFIG_FILE_NAME, TYPESCRIPT_PROJECT_MARKERS, detect_python_project, detect_typescript_project,
+};
+use crate::domain::LanguageId;
 use crate::output::path::human_path;
 use serde_json::{Value, json};
 use std::path::Path;
 
-use super::options::FirstPrOptions;
-use super::{
-    PreviewProject, base_fetch_refspec, command_problem, git_args, missing_base_command,
-    preview_project, resolve_path, run_git,
+use super::git_support::{
+    base_fetch_refspec, command_problem, diff_range_command, doctor_command, fetch_base_command,
+    fetch_base_deep_command, git_args, git_diff_range_valid, git_rev_exists,
+    git_worktree_available_with_ceiling, missing_base_command, run_git, unshallow_command,
+    verify_ref_command,
 };
+use super::options::FirstPrOptions;
+use super::{Selection, resolve_path};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct FirstPrPreflight {
@@ -487,6 +493,13 @@ fn preflight_diff_check(root: &Path, options: &FirstPrOptions, checks: &mut Vec<
     }
 }
 
+/// The project check's id, label and message, for tests (#17787).
+#[cfg(test)]
+pub(crate) fn preflight_project_check_text(root: &Path) -> (&'static str, &'static str, String) {
+    let check = preflight_project_check(root);
+    (check.id, check.label, check.message)
+}
+
 fn preflight_project_check(root: &Path) -> PreflightCheck {
     let manifest = root.join("Cargo.toml");
     if manifest.is_file() {
@@ -503,6 +516,19 @@ fn preflight_project_check(root: &Path) -> PreflightCheck {
                 "Python project",
                 "Python project markers were found; first-pr can consume Python preview gap-ledger records.",
             ),
+            // #17787: a `package.json` beside JavaScript source only is a
+            // JavaScript project; the check id keeps the adapter name.
+            PreviewProject::TypeScript
+                if crate::config::language_detection::detect_languages_with_outcome(root)
+                    .languages
+                    .contains(&crate::domain::LanguageId::JavaScript) =>
+            {
+                (
+                    "typescript_project",
+                    "JavaScript project",
+                    "JavaScript project markers were found; first-pr can consume JavaScript preview gap-ledger records.",
+                )
+            }
             PreviewProject::TypeScript => (
                 "typescript_project",
                 "TypeScript project",
@@ -610,6 +636,307 @@ fn preflight_output_check(root: &Path, options: &FirstPrOptions) -> PreflightChe
             recovery_guidance: None,
         }
     }
+}
+
+/// The preview-language project a first-pr root without `Cargo.toml` holds.
+/// Root admission, the packet's project row and the check-output ledger
+/// route all read this one decision, so they cannot disagree (#15573).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PreviewProject {
+    /// Python project markers or source at the root.
+    Python,
+    /// TypeScript or JavaScript project markers at the root.
+    TypeScript,
+    /// The `ripr.toml` resolved for the root enables Python and Python source sits
+    /// below the root (a nested `py/pyproject.toml` monorepo layout).
+    ConfiguredPython,
+    /// The `ripr.toml` resolved for the root enables TypeScript and TypeScript or
+    /// JavaScript source sits below the root.
+    ConfiguredTypeScript,
+}
+
+pub(super) fn preview_project(root: &Path) -> Option<PreviewProject> {
+    if root.join("Cargo.toml").is_file() {
+        return None;
+    }
+    if detect_python_project(root) {
+        return Some(PreviewProject::Python);
+    }
+    if detect_typescript_project(root) {
+        return Some(PreviewProject::TypeScript);
+    }
+    configured_nested_preview_project(root)
+}
+
+/// A nested project counts only when the configuration `ripr check` resolves
+/// for this root explicitly enables its language: the root's own `ripr.toml`
+/// or one inherited from an ancestor inside the repository. `ripr check`
+/// analyzes the nested project on exactly that evidence, so first-pr admits
+/// the root on the same evidence. Marker presence below the root is not
+/// enough on its own: a tooling-only `tools/pyproject.toml` is not a project
+/// `ripr check` reads, and source of that language must sit below the root.
+fn configured_nested_preview_project(root: &Path) -> Option<PreviewProject> {
+    let config = crate::config::load_for_root(root).ok()?;
+    if !crate::config::languages_enabled_is_explicit(&config) {
+        return None;
+    }
+    let enabled = |language: LanguageId| {
+        language.is_available() && config.languages.enabled.contains(&language)
+    };
+    let python = enabled(LanguageId::Python);
+    let typescript = enabled(LanguageId::TypeScript) || enabled(LanguageId::JavaScript);
+    if !python && !typescript {
+        return None;
+    }
+    let files = crate::analysis::workspace_preview_language_files(root);
+    if python
+        && files
+            .iter()
+            .any(|(language, _)| *language == LanguageId::Python)
+    {
+        return Some(PreviewProject::ConfiguredPython);
+    }
+    if typescript
+        && files.iter().any(|(language, _)| {
+            matches!(language, LanguageId::TypeScript | LanguageId::JavaScript)
+        })
+    {
+        return Some(PreviewProject::ConfiguredTypeScript);
+    }
+    None
+}
+
+pub(super) fn root_preflight_recovery(root: &Path, options: &FirstPrOptions) -> Option<Selection> {
+    if !root.is_dir() {
+        return Some(Selection::blocked(
+            "wrong_root",
+            format!(
+                "The first-pr root `{}` is not a directory. Pass an existing Rust/Cargo workspace with `--root` before assigning repair work.",
+                options.root
+            ),
+            Some(doctor_command(&options.command_root())),
+        ));
+    }
+    if !root.join("Cargo.toml").is_file() {
+        if preview_project(root).is_some() {
+            return None;
+        }
+        // `doctor` detects TypeScript or JavaScript from a `package.json` or
+        // shallow source files, but the no-config rule above enables the
+        // adapter from a supported project marker, detectable source, or a
+        // `package.json` beside JavaScript or TypeScript source at the root or
+        // in `src`/`test`/`tests` (`package.json` alone is deliberately not a
+        // marker). The root is the right one in that case, so name the
+        // missing marker instead of calling it a wrong root and looping back
+        // to `doctor` (#10713). A root `doctor` also detects as Python keeps
+        // `wrong_root` (its `package.json` is likely tooling), and Rust below
+        // the root still means a wrong root.
+        let doctor_outcome = crate::config::language_detection::detect_languages_with_outcome(root);
+        let doctor_languages = &doctor_outcome.languages;
+        let doctor_javascript = doctor_languages.contains(&LanguageId::JavaScript);
+        if LanguageId::TypeScript.is_available()
+            && (doctor_javascript || doctor_languages.contains(&LanguageId::TypeScript))
+            && !doctor_languages.contains(&LanguageId::Python)
+            && !doctor_languages.contains(&LanguageId::Rust)
+            && !crate::analysis::workspace_has_rust_source(root)
+        {
+            let (kind, marker) = if doctor_javascript {
+                ("JavaScript", "jsconfig.json")
+            } else {
+                ("TypeScript", "tsconfig.json")
+            };
+            let project_markers = TYPESCRIPT_PROJECT_MARKERS.join("` or `");
+            return Some(Selection::blocked_with_reason(
+                "blocked_artifact",
+                "typescript_project_marker_missing",
+                format!(
+                    "The first-pr root `{}` looks like a {kind} project, but first-pr needs a `{project_markers}` at the root, or a `package.json` with JavaScript or TypeScript files at the root or under `src/`, `test/` or `tests/`; a `package.json` alone is not enough. This root is not necessarily wrong: add a `{marker}` (an empty `{{}}` is enough) and rerun `ripr first-pr`.",
+                    options.root
+                ),
+                None,
+            ));
+        }
+        // A Go or Java repository is the right root; sending it to `--root`
+        // and doctor loops. Name the languages ripr cannot analyze instead.
+        // Rust or preview source below the root (a nested crate) means the
+        // root really is wrong, so that case keeps `wrong_root`.
+        let analyzable_below = crate::analysis::workspace_has_rust_source(root)
+            || !crate::analysis::workspace_preview_language_files(root).is_empty();
+        let unanalyzed = crate::analysis::workspace_unanalyzed_source_languages(root);
+        if !analyzable_below && !unanalyzed.is_empty() {
+            let found = unanalyzed
+                .iter()
+                .map(|(language, count)| format!("{language} ({count} file(s))"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Some(Selection::no_action(
+                "no_action",
+                format!(
+                    "The first-pr root `{}` has {found} source and no Rust, Python or TypeScript project. ripr does not analyze these languages, so there is no gap to assign; review their changes with their own tests.",
+                    options.root
+                ),
+                0,
+            ));
+        }
+        // #15573: Python packages below a root whose `ripr.toml` does not
+        // enable Python are named, instead of reporting that no markers
+        // exist. The hint names the two routes `ripr check` itself accepts.
+        let nested = crate::config::language_detection::nested_python_packages_unclaimed(root);
+        if !nested.is_empty() {
+            let names = nested
+                .iter()
+                .map(|package| format!("`{}`", package.display()))
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Some(Selection::blocked(
+                "wrong_root",
+                format!(
+                    "The first-pr root `{}` has no Cargo.toml and no Python or TypeScript project markers at the root, but Python packages were found below it: {names}. Pass the package with the changes as `--root`, or enable Python for this root with `[languages] enabled = [\"python\"]` in its ripr.toml, then rerun `ripr check` and `ripr first-pr`.",
+                    options.root
+                ),
+                Some(doctor_command(&options.command_root())),
+            ));
+        }
+        // A partial detection walk cannot prove markers absent (#16387):
+        // disclose the incomplete scan instead of asserting none were found.
+        let marker_claim = if doctor_outcome.partial {
+            "and no Python or TypeScript project markers were found in the scanned portion (language detection stopped at its entry budget)"
+        } else {
+            "and no Python or TypeScript project markers were found"
+        };
+        return Some(Selection::blocked(
+            "wrong_root",
+            format!(
+                "The first-pr root `{}` is not a Rust/Cargo workspace because Cargo.toml is missing, {marker_claim}. Pass the repository root with `--root` before assigning repair work.",
+                options.root
+            ),
+            Some(doctor_command(&options.command_root())),
+        ));
+    }
+    None
+}
+
+pub(super) fn git_preflight_recovery(root: &Path, options: &FirstPrOptions) -> Option<Selection> {
+    match git_worktree_available_with_ceiling(root, options.git_ceiling.as_deref()) {
+        Ok(true) => {}
+        Ok(false) => {
+            return Some(Selection::blocked(
+                "blocked_artifact",
+                format!(
+                    "The first-pr root `{}` is not a git worktree. Run setup checks before assigning repair work.",
+                    options.root
+                ),
+                Some(doctor_command(&options.command_root())),
+            ));
+        }
+        Err(message) => {
+            return Some(Selection::blocked(
+                "blocked_artifact",
+                format!(
+                    "The first-pr git preflight could not run for root `{}`: {message}. Run setup checks before assigning repair work.",
+                    options.root
+                ),
+                Some(doctor_command(&options.command_root())),
+            ));
+        }
+    }
+
+    match git_rev_exists(root, &options.base) {
+        Ok(true) => {}
+        Ok(false) => {
+            // A shallow clone (actions/checkout's default `fetch-depth: 1`)
+            // is a likely cause in CI: the base branch is usually not
+            // fetched. A mistyped `--base` lands here too, so the wording
+            // stays conditional. The command fetches the base branch with
+            // full history; a bare `fetch --unshallow` would not create
+            // `origin/<base>` in a single-branch clone.
+            if crate::analysis::is_shallow_repository(root, None) {
+                return Some(Selection::blocked(
+                    "blocked_artifact",
+                    format!(
+                        "The first-pr base `{}` does not resolve to a commit. This is a shallow clone, which usually means the base branch was not fetched (in GitHub Actions, set `fetch-depth: 0` on actions/checkout); if you passed `--base`, also check its spelling. Fix the base before assigning repair work.",
+                        options.base
+                    ),
+                    Some(fetch_base_deep_command(options)),
+                ));
+            }
+            return Some(Selection::blocked(
+                "blocked_artifact",
+                format!(
+                    "The first-pr base `{}` does not resolve to a commit. Fetch the base ref or pass a valid `--base` before assigning repair work.",
+                    options.base
+                ),
+                Some(fetch_base_command(options)),
+            ));
+        }
+        Err(message) => {
+            return Some(Selection::blocked(
+                "blocked_artifact",
+                format!(
+                    "The first-pr base `{}` could not be checked: {message}. Run setup checks before assigning repair work.",
+                    options.base
+                ),
+                Some(doctor_command(&options.command_root())),
+            ));
+        }
+    }
+
+    match git_rev_exists(root, &options.head) {
+        Ok(true) => {}
+        Ok(false) => {
+            return Some(Selection::blocked(
+                "blocked_artifact",
+                format!(
+                    "The first-pr head `{}` does not resolve to a commit. Pass a valid `--head` before assigning repair work.",
+                    options.head
+                ),
+                Some(verify_ref_command(options, &options.head)),
+            ));
+        }
+        Err(message) => {
+            return Some(Selection::blocked(
+                "blocked_artifact",
+                format!(
+                    "The first-pr head `{}` could not be checked: {message}. Run setup checks before assigning repair work.",
+                    options.head
+                ),
+                Some(doctor_command(&options.command_root())),
+            ));
+        }
+    }
+
+    if let Err(message) = git_diff_range_valid(root, &options.base, &options.head) {
+        // #4538: a range with no merge base names its cause (shallow clone or
+        // unrelated histories) like `ripr check` does, and a shallow clone's
+        // next command is the unshallow repair, not the same failing diff.
+        if message.contains("no merge base") {
+            let (diagnosis, shallow) =
+                crate::analysis::no_merge_base_diagnosis(root, &options.base, &options.head, None);
+            let command = if shallow {
+                unshallow_command(options)
+            } else {
+                diff_range_command(options)
+            };
+            return Some(Selection::blocked(
+                "blocked_artifact",
+                format!(
+                    "The first-pr diff range `{}...{}` has no merge base: {diagnosis}",
+                    options.base, options.head
+                ),
+                Some(command),
+            ));
+        }
+        return Some(Selection::blocked(
+            "blocked_artifact",
+            format!(
+                "The first-pr diff range `{}...{}` could not be checked: {message}. Refresh the base/head inputs before assigning repair work.",
+                options.base, options.head
+            ),
+            Some(diff_range_command(options)),
+        ));
+    }
+
+    None
 }
 
 // Every test below is unix-only (symlink/FIFO semantics), so on Windows the

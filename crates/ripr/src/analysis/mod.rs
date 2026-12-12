@@ -35,6 +35,7 @@ pub(crate) use input_facts::{
 };
 pub(crate) mod language;
 pub(crate) mod language_outcome;
+mod linguist_attributes;
 pub(crate) mod new_test_target;
 pub(crate) mod owner_opt_out;
 pub(crate) mod path_glob;
@@ -47,7 +48,7 @@ pub(crate) use facts::cfg_predicates::{attribute_is_plain_test_gate, outer_attri
 // #16977: the MCP empty-scope hint names a deletion-only diff through the
 // same wording owner as the stderr disclosure.
 pub(crate) use diff_intake_disclosure::{
-    deletion_only_scope_sentence, deletion_only_scope_sentence_for,
+    deleted_files_scope_fact, deletion_only_scope_sentence, deletion_only_scope_sentence_for,
 };
 // A long-lived server keeps unchanged files' parse facts in memory across
 // refreshes; one-shot commands leave this off.
@@ -204,6 +205,8 @@ pub(crate) use seam_inventory::file_fact_store_failure_rows;
 #[cfg(test)]
 pub(crate) use seam_inventory::hold_seam_limit_mutators;
 #[cfg(test)]
+pub(crate) use seam_inventory::inventory_compact_classified_seams_at_with_config;
+#[cfg(test)]
 #[cfg(test)]
 pub(crate) use seam_inventory::inventory_seams_from_index;
 pub(crate) use seam_inventory::{
@@ -213,11 +216,10 @@ pub(crate) use seam_inventory::{
     REPO_EXPOSURE_SEAM_LIMIT_ENV, ScopedClassifiedSeamInventory, ScopedEvidenceConsumer,
     SeamLimitInfo, SeamLimitSource, SecondStageScope, TargetedTestInventoryError,
     announce_seam_facts_cache_misses, apply_pilot_seam_budget,
-    classify_seams_in_file_with_shared_index, classify_seams_in_files_at_with_config,
+    classify_seams_in_file_with_shared_index_where, classify_seams_in_files_at_with_config,
     diff_only_rust_files, evaluate_diff_scoped_classified_seams_from_prepared,
     inventory_changed_test_classified_seams_at_with_config_node,
     inventory_classified_seams_at_with_config, inventory_classified_seams_report_at_with_config,
-    inventory_compact_classified_seams_at_with_config,
     inventory_diff_scoped_bound_seams_at_with_config,
     inventory_diff_scoped_classified_seams_at_with_config,
     inventory_diff_scoped_seam_at_with_config, inventory_diff_scoped_streamed_seams_at_with_config,
@@ -227,7 +229,8 @@ pub(crate) use seam_inventory::{
     inventory_seams_at_with_config, inventory_stub_choices, locate_seam_file_at_with_config,
     prepare_diff_scoped_classified_workspace, probe_family_for_seam_kind, repair_widens_cut,
     repo_exposure_seam_limit, scoped_file_seams, seam_kind_for_probe_family,
-    workspace_cache_key_and_production_files_at_with_config, workspace_cache_key_at_with_config,
+    with_shared_complete_preparation, workspace_cache_key_and_production_files_at_with_config,
+    workspace_cache_key_at_with_config,
 };
 pub(crate) use seam_inventory::{PILOT_PACKET_BUDGET_ENV, pilot_packet_budget};
 #[cfg(test)]
@@ -276,11 +279,22 @@ pub(crate) fn workspace_preview_language_files(
 /// Source files in languages no ripr adapter reads, counted per language
 /// name in stable name order; see `workspace::discover_unanalyzed_source_files`.
 pub(crate) fn workspace_unanalyzed_source_languages(root: &Path) -> Vec<(&'static str, usize)> {
+    workspace_unanalyzed_source_languages_bounded(root, usize::MAX).0
+}
+
+/// Bounded form of [`workspace_unanalyzed_source_languages`]: the second
+/// value reports whether the walk stopped at `max_entries`, so a caller
+/// (doctor) can disclose lower-bound counts (#16387).
+pub(crate) fn workspace_unanalyzed_source_languages_bounded(
+    root: &Path,
+    max_entries: usize,
+) -> (Vec<(&'static str, usize)>, bool) {
     let mut counts = std::collections::BTreeMap::<&'static str, usize>::new();
-    for (language, _) in workspace::discover_unanalyzed_source_files(root) {
+    let (files, partial) = workspace::discover_unanalyzed_source_files_bounded(root, max_entries);
+    for (language, _) in files {
         *counts.entry(language).or_default() += 1;
     }
-    counts.into_iter().collect()
+    (counts.into_iter().collect(), partial)
 }
 
 /// Whether the root holds any regular source file ripr reads, routes to a

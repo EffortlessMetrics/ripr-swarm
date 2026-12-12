@@ -321,6 +321,7 @@ mod import_adds_binding;
 mod import_identity;
 mod imported_call_operator;
 mod known_equality_helpers;
+mod later_raise;
 mod loop_walk;
 mod match_alternatives;
 mod math_infinity;
@@ -345,6 +346,7 @@ use classify::{
     classify_change_with_source,
 };
 mod call_variant;
+mod closure_argument;
 mod connective_swap;
 mod constant_arithmetic;
 mod default_equal_keyword;
@@ -2674,6 +2676,8 @@ mod source_facts_tests;
 
 #[cfg(test)]
 mod call_variant_tests;
+#[cfg(test)]
+mod closure_argument_tests;
 #[cfg(test)]
 mod connective_swap_tests;
 #[cfg(test)]

@@ -230,6 +230,7 @@ fn empty_environment() -> DoctorEnvironment {
                 cache_dir: "target/ripr/cache".to_string(),
                 relocated_by_env: false,
                 size_bytes: 0,
+                size_partial: false,
                 size_display: "0 B".to_string(),
                 artifact_ignore: output::doctor::DoctorArtifactIgnore::Ignored,
                 artifact_tracking: output::doctor::DoctorArtifactTracking::Untracked,
@@ -239,6 +240,8 @@ fn empty_environment() -> DoctorEnvironment {
             segments: Vec::new(),
         },
         preview_enablement: None,
+        unanalyzed_partial: false,
+        cache_partial: false,
     }
 }
 
@@ -751,6 +754,7 @@ fn cargo_toml_failure_suppresses_check() {
 fn perl_preview_with_exporter_on_path(on_path: bool) -> output::doctor::DoctorPerlPreview {
     output::doctor::DoctorPerlPreview {
         pm_files: 1,
+        counts_partial: false,
         pl_files: 0,
         t_files: 0,
         adapter_compiled: true,
@@ -834,6 +838,7 @@ fn compact_discloses_ignored_perl_executable() {
     let mut environment = empty_environment();
     environment.facts.perl_preview = Some(output::doctor::DoctorPerlPreview {
         pm_files: 1,
+        counts_partial: false,
         pl_files: 0,
         t_files: 0,
         adapter_compiled: false,
@@ -879,6 +884,7 @@ fn compact_perl_executable_disclosure_cannot_forge_lines() {
     let mut environment = empty_environment();
     environment.facts.perl_preview = Some(output::doctor::DoctorPerlPreview {
         pm_files: 1,
+        counts_partial: false,
         pl_files: 0,
         t_files: 0,
         adapter_compiled: false,
@@ -1180,6 +1186,7 @@ fn compact_ordinary_path_with_enablement_tip_fits_one_screen() {
     environment.facts.unanalyzed_source_languages = vec![unanalyzed_entry("Go", 3)];
     environment.facts.perl_preview = Some(output::doctor::DoctorPerlPreview {
         pm_files: 1,
+        counts_partial: false,
         pl_files: 0,
         t_files: 0,
         adapter_compiled: false,
@@ -3470,6 +3477,64 @@ fn perl_walks_do_not_follow_directory_symlink_loops() -> Result<(), String> {
     Ok(())
 }
 
+#[test]
+fn cache_size_stops_at_entry_budget_and_marks_partial() -> Result<(), String> {
+    let root = unique_command_test_dir("cache-size-budget");
+    std::fs::create_dir_all(root.join("sub")).map_err(|err| format!("mkdir: {err}"))?;
+    for index in 0..6 {
+        std::fs::write(root.join(format!("f{index}.bin")), "x")
+            .map_err(|err| format!("write: {err}"))?;
+    }
+    let (complete, complete_partial) = dir_size_bytes_bounded(&root, 100);
+    assert_eq!(complete, 6);
+    assert!(!complete_partial);
+    let (capped, capped_partial) = dir_size_bytes_bounded(&root, 3);
+    assert!(capped_partial);
+    assert!(capped <= 3);
+    std::fs::remove_dir_all(&root).map_err(|err| format!("remove root: {err}"))?;
+    Ok(())
+}
+
+#[test]
+fn unanalyzed_scan_stops_at_entry_budget_and_marks_partial() -> Result<(), String> {
+    let root = unique_command_test_dir("unanalyzed-budget");
+    std::fs::create_dir_all(&root).map_err(|err| format!("mkdir: {err}"))?;
+    for index in 0..6 {
+        std::fs::write(root.join(format!("M{index}.go")), "package main\n")
+            .map_err(|err| format!("write: {err}"))?;
+    }
+    let (complete, complete_partial) =
+        crate::analysis::workspace_unanalyzed_source_languages_bounded(&root, 100);
+    assert!(!complete_partial, "{complete:?}");
+    assert!(
+        complete.iter().map(|(_, n)| n).sum::<usize>() == 6,
+        "{complete:?}"
+    );
+    let (_, capped_partial) =
+        crate::analysis::workspace_unanalyzed_source_languages_bounded(&root, 3);
+    assert!(capped_partial);
+    std::fs::remove_dir_all(&root).map_err(|err| format!("remove root: {err}"))?;
+    Ok(())
+}
+
+#[test]
+fn perl_file_count_stops_at_entry_budget_and_marks_partial() -> Result<(), String> {
+    let root = unique_command_test_dir("perl-budget");
+    std::fs::create_dir_all(&root).map_err(|err| format!("mkdir: {err}"))?;
+    for index in 0..6 {
+        std::fs::write(root.join(format!("M{index}.pm")), "1;\n")
+            .map_err(|err| format!("write: {err}"))?;
+    }
+    let complete = count_perl_files_with_budget(&root, 100);
+    assert_eq!(complete.pm, 6);
+    assert!(!complete.partial);
+    let capped = count_perl_files_with_budget(&root, 3);
+    assert!(capped.partial);
+    assert!(capped.pm <= 3);
+    std::fs::remove_dir_all(&root).map_err(|err| format!("remove root: {err}"))?;
+    Ok(())
+}
+
 fn joined_path(dirs: &[&str]) -> Result<std::ffi::OsString, String> {
     std::env::join_paths(dirs.iter().copied().map(Path::new))
         .map_err(|err| format!("join PATH: {err}"))
@@ -3671,6 +3736,7 @@ fn compact_screen_discloses_refused_perl_exporter() {
     let mut environment = empty_environment();
     environment.facts.perl_preview = Some(output::doctor::DoctorPerlPreview {
         pm_files: 1,
+        counts_partial: false,
         pl_files: 0,
         t_files: 0,
         adapter_compiled: false,
@@ -4561,7 +4627,15 @@ fn doctor_rejects_positional_arguments_by_naming_the_condition() {
 /// The report must not run against a path named after a flag.
 #[test]
 fn doctor_reports_a_missing_root_value_when_a_known_flag_follows() {
-    for flag in ["--json", "--timings", "--profile", "--root", "--help", "-h"] {
+    for flag in [
+        "--json",
+        "--timings",
+        "--quiet",
+        "--profile",
+        "--root",
+        "--help",
+        "-h",
+    ] {
         assert_eq!(
             doctor(&args(&["--root", flag])),
             Err(CommandError::Failure(
@@ -4830,14 +4904,15 @@ fn doctor_json_and_tool_failures_return_errors() -> Result<(), String> {
         .map_err(|err| format!("write invalid config: {err}"))?;
     // #5102: the JSON report was rendered, so failed checks are a
     // Decision (3), not could-not-complete (2).
+    let mut progress = ProgressRun::new(None, AnalysisProgressScope::Repo);
     assert_eq!(
         doctor_json(
             &dir,
             output::doctor::DoctorProfile::Analysis,
-            &detect_languages(&dir),
+            &DoctorLanguageScan::new(&dir),
             std::time::Instant::now(),
-            std::time::Duration::ZERO,
             false,
+            &mut progress,
         ),
         Err(CommandError::Decision("doctor found issues".to_string()))
     );
@@ -5625,6 +5700,139 @@ fn refused_output_location_replaces_the_cache_lines_with_a_failure() {
     assert!(
         text.contains("- Cache check skipped: the default output location is refused"),
         "{text}"
+    );
+}
+
+/// #16387: `--quiet` is accepted alongside `--json` and alone, matching `pilot`.
+/// Acceptance means the flag parses and doctor runs; a findings decision
+/// (exit 3) on the scratch root is a completed run, not a refusal (#17168
+/// review: do not depend on the checkout's own health).
+#[test]
+fn doctor_quiet_flag_is_accepted_with_and_without_json() -> Result<(), String> {
+    let dir = unique_command_test_dir("doctor-quiet-flag");
+    std::fs::create_dir_all(&dir).map_err(|err| format!("create temp dir: {err}"))?;
+    let root_arg = dir.to_string_lossy().into_owned();
+    let accepted = |result: Result<(), CommandError>| match result {
+        Ok(()) => Ok(()),
+        Err(error) if error.message() == "doctor found issues" => Ok(()),
+        Err(error) => Err(error.message().to_string()),
+    };
+    let human = accepted(doctor(&args(&["--quiet", "--root", &root_arg])));
+    let json = accepted(doctor(&args(&["--json", "--quiet", "--root", &root_arg])));
+    let _ = std::fs::remove_dir_all(&dir);
+    human?;
+    json
+}
+
+/// #16387: when language detection hits its entry budget, both the human
+/// screen and the JSON report disclose "language detection partial" as an
+/// advisory without failing the report.
+#[test]
+fn doctor_partial_language_detection_discloses_in_human_and_json() -> Result<(), String> {
+    let complete = LanguageDetectionOutcome {
+        languages: vec![LanguageId::Rust],
+        partial: false,
+        entries_visited: 12,
+        entry_budget: 25_000,
+    };
+    assert!(language_detection_partial_advisory(&complete).is_none());
+
+    let partial = LanguageDetectionOutcome {
+        languages: vec![LanguageId::Rust],
+        partial: true,
+        entries_visited: 25_000,
+        entry_budget: 25_000,
+    };
+    let advisory = language_detection_partial_advisory(&partial)
+        .ok_or("partial outcome must emit an advisory")?;
+    assert!(
+        advisory.contains("language detection partial"),
+        "advisory must name partial disclosure: {advisory}"
+    );
+
+    let mut report = passing_report();
+    report.add_advisory_check(LANGUAGE_DETECTION_PARTIAL_CHECK, advisory);
+    assert_eq!(report.status, output::doctor::DoctorStatus::Pass);
+
+    let human = render_screen(&report, &empty_environment(), false, true).join("\n");
+    assert!(
+        human.contains("~ language detection partial:"),
+        "human screen must render partial disclosure advisory: {human}"
+    );
+
+    let json = report.render_json_stable()?;
+    assert!(
+        json.contains("language detection partial"),
+        "JSON report must carry partial disclosure advisory: {json}"
+    );
+    Ok(())
+}
+
+/// #17168 review: a capped unanalyzed-source walk makes its counts lower
+/// bounds. Both human screens must say so, distinctly from the
+/// language-marker advisory, and a complete walk adds no such line.
+#[test]
+fn human_screens_disclose_a_partial_unanalyzed_source_scan() -> Result<(), String> {
+    let mut environment = empty_environment();
+    environment.unanalyzed_partial = true;
+    let advisories = bounded_scan_advisories(&environment);
+    let (name, advisory) = advisories
+        .iter()
+        .find(|(name, _)| *name == UNANALYZED_SCAN_PARTIAL_CHECK)
+        .ok_or("a partial unanalyzed scan must emit its advisory")?;
+    let mut report = passing_report();
+    report.add_advisory_check(name, advisory.clone());
+    for verbose in [false, true] {
+        let human = render_screen(&report, &environment, verbose, true).join("\n");
+        assert!(
+            human.contains("~ unanalyzed-source scan partial:"),
+            "verbose={verbose}: the counts must be marked as lower bounds: {human}"
+        );
+        assert!(
+            !human.contains("language detection partial"),
+            "verbose={verbose}: the two partial scans stay distinct: {human}"
+        );
+    }
+
+    let complete = empty_environment();
+    assert!(bounded_scan_advisories(&complete).is_empty());
+    let human = render_screen(&passing_report(), &complete, false, true).join("\n");
+    assert!(!human.contains("unanalyzed-source scan partial"), "{human}");
+    Ok(())
+}
+
+/// #16387: a cancelled token interrupts `doctor` promptly with `Interrupted`
+/// (exit code 130) instead of running through the rest of the workspace walk.
+#[test]
+fn doctor_aborts_promptly_when_cancellation_token_is_cancelled() -> Result<(), String> {
+    use crate::analysis::cancellation::{AnalysisAbortKind, AnalysisCancellationToken, with_token};
+
+    let token = AnalysisCancellationToken::new();
+    token.cancel(AnalysisAbortKind::Cancelled);
+    let result = with_token(&token, || doctor(&args(&["--quiet", "--root", "."])));
+    match result {
+        Err(CommandError::Interrupted(message)) => {
+            assert!(
+                message.contains("doctor interrupted"),
+                "unexpected message: {message}"
+            );
+            Ok(())
+        }
+        other => Err(format!("expected CommandError::Interrupted, got {other:?}")),
+    }
+}
+
+/// #16387: `doctor` progress suppression follows the shared `pilot` policy:
+/// `--quiet` silences progress, and non-quiet human runs wire the stderr sink.
+#[test]
+fn doctor_progress_sink_honors_quiet_flag() {
+    assert!(
+        doctor_progress_sink(true, false).is_none(),
+        "--quiet must suppress human progress sink"
+    );
+    assert!(
+        doctor_progress_sink(true, true).is_none(),
+        "--quiet must suppress json progress sink"
     );
 }
 
