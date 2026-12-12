@@ -74,6 +74,12 @@ pub(crate) fn oracle_for_ava_assertion(method: &str) -> (OracleKind, OracleStren
         "regex" | "notRegex" | "like" | "notLike" => {
             (OracleKind::RelationalCheck, OracleStrength::Weak)
         }
+        // AVA `t.snapshot(value)` compares with a stored snapshot (#17566).
+        // The stored entry is not read, so like an unresolved
+        // `toMatchSnapshot()` it is `snapshot` / medium and never strong.
+        // Only a test registered through AVA's own `test` import reads it
+        // (see `ava_assertion_from_expression`).
+        "snapshot" => (OracleKind::Snapshot, OracleStrength::Medium),
         _ => (OracleKind::Unknown, OracleStrength::Unknown),
     }
 }
@@ -1738,6 +1744,12 @@ pub(crate) fn ava_assertion_from_expression(
         // Fail closed: only an explicitly recognized AVA assertion counts.
         return None;
     }
+    // `t.snapshot` is AVA's own: tape and uvu contexts have no such method,
+    // and `node:test` spells it `t.assert.snapshot`.
+    let is_snapshot = method == "snapshot";
+    if is_snapshot && (!ava_runner || call.arguments.is_empty()) {
+        return None;
+    }
 
     // AVA arg order is (actual, expected[, message]). Observed = actual (arg 0);
     // expected value = arg 1 when it is a concrete literal.
@@ -1745,7 +1757,9 @@ pub(crate) fn ava_assertion_from_expression(
         .arguments
         .first()
         .and_then(|arg| source_text_for_argument(arg, source));
-    let expected_arg = call.arguments.get(1);
+    // `t.snapshot(value, message)`: the second argument is a label, not an
+    // expected value.
+    let expected_arg = call.arguments.get(1).filter(|_| !is_snapshot);
     // An all-literal array is a literal expectation only for `deepEqual`:
     // `is` / `strictEqual` / `equal` compare by reference or loosely, so a
     // fresh array literal is never the value a call returns and stays a
@@ -2646,6 +2660,19 @@ fn assert_call_assertion(
     ) {
         (Some(literal), _) => (Some(js_double_quoted(&literal)), false),
         (None, Some(literal)) => (Some(literal.to_string()), false),
+        // #17780: an all-literal array or nested literal object is a fixed
+        // expected value for a deep comparison, as it is for `toEqual`. A
+        // reference comparison (`strictEqual`, loose `equal`) never holds
+        // against a fresh literal, so it keeps the dynamic reading.
+        (None, None)
+            if matches!(method, "deepEqual" | "deepStrictEqual")
+                && expected_arg.is_some_and(is_literal_container_argument) =>
+        {
+            (
+                expected_arg.and_then(|arg| source_text_for_argument(arg, source)),
+                false,
+            )
+        }
         (None, None) => expected_argument_metadata(expected_arg, source),
     };
     let oracle_confidence =
@@ -3387,8 +3414,9 @@ pub(crate) fn mock_call_count_assertions(test: &TypeScriptTest) -> Vec<bool> {
     .unwrap_or(fallback)
 }
 
-/// `<path>.mock.callCount()`, `<path>.mock.calls.length` or a sinon-style
-/// `<path>.callCount` / `.callCount()` / `.getCalls().length` on a plain
+/// `<path>.mock.callCount()`, `<path>.mock.calls.length` or a sinon/jasmine-style
+/// `<path>.callCount` / `.callCount()` / `.getCalls().length` / `.args.length` /
+/// `.calls.count()` on a plain
 /// identifier path (no optional chaining, indexing or alias). Used only
 /// when the parse worker refuses, so a worker failure cannot restore the
 /// exact argument credit this demotion exists to withhold.
@@ -3400,6 +3428,12 @@ fn is_mock_call_count_expression(text: &str) -> bool {
         .or_else(|| text.strip_suffix(".callCount()"))
         .or_else(|| text.strip_suffix(".callCount"))
         .or_else(|| text.strip_suffix(".getCalls().length"))
+        .or_else(|| {
+            text.strip_suffix(".args.length").filter(|receiver| {
+                !is_single_call_record(receiver.rsplit('.').next().unwrap_or(receiver))
+            })
+        })
+        .or_else(|| text.strip_suffix(".calls.count()"))
     else {
         return false;
     };
@@ -3609,6 +3643,21 @@ fn mock_count_suffix(path: &[MockCountPart]) -> bool {
         || matches!(path, [.., Property(count)] if count == "callCount")
         || matches!(path, [.., Property(count), Call] if count == "callCount")
         || matches!(path, [.., Property(calls), Call, Property(length)] if calls == "getCalls" && length == "length")
+        // Sinon `spy.args.length` and Jasmine `spy.calls.count()` (#13766).
+        || matches!(path, [.., Property(receiver), Property(args), Property(length)]
+            if args == "args" && length == "length" && !is_single_call_record(receiver))
+        || matches!(path, [.., Property(calls), Property(count), Call] if calls == "calls" && count == "count")
+}
+
+/// Sinon's one-call records (`spy.firstCall.args.length`): their `args.length`
+/// is one call's arity, which discriminates an added or dropped argument, not
+/// a call count (#13766). A `getCall(n)` / `mostRecent()` receiver ends in a
+/// call, so the `args.length` rule above never matches it.
+fn is_single_call_record(receiver: &str) -> bool {
+    matches!(
+        receiver,
+        "firstCall" | "secondCall" | "thirdCall" | "lastCall"
+    )
 }
 
 /// Retain a bounded suffix, rather than refusing long receiver paths and
