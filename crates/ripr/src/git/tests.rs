@@ -59,6 +59,8 @@ fn work_tree_root_timeout_omits_inapplicable_deadline_guidance() {
     let projected = work_tree_root_probe_error(shared.clone());
     assert!(projected.starts_with("git_invocation_timeout:"));
     assert!(projected.contains("exceeded the 5000ms deadline (process terminated)"));
+    // Callers append `; cannot verify …`, so no sentence stop may precede it.
+    assert!(projected.ends_with("(process terminated)"), "{projected}");
     for ineffective in ["--git-timeout", "RIPR_GIT_TIMEOUT", "gitTimeoutMs"] {
         assert!(shared.to_string().contains(ineffective));
         assert!(!projected.contains(ineffective), "{projected}");

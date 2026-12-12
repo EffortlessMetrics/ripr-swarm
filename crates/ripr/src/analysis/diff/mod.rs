@@ -17,9 +17,11 @@ pub(crate) use copy_section::expand_copy_destinations;
 pub(crate) use source::{reconstruct_old_lines_with_origins, reconstruct_old_source};
 pub mod records;
 
+#[cfg(test)]
 pub(crate) use load::bare_repository_message;
 pub(crate) use load::editor_root_remedies;
 pub(crate) use load::load_ci_packet_diff_bytes;
+pub(crate) use load::no_work_tree_message;
 #[cfg(test)]
 pub(crate) use load::not_a_work_tree_message;
 pub(crate) use load::{

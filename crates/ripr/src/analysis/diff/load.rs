@@ -1155,6 +1155,54 @@ pub(crate) fn bare_repository_message(root: &Path) -> String {
     )
 }
 
+/// Git says "must be run in a work tree" both for a bare repository and for
+/// a non-bare one whose `core.worktree` names a directory it cannot use
+/// (#17408). Only the first is fixed by checking out a work tree; the second
+/// is a broken setting, so name it. Anything Git does not confirm (a failed
+/// probe, no `core.worktree`) keeps the bare-repository message.
+pub(crate) fn no_work_tree_message(root: &Path, deadline: Option<Duration>) -> String {
+    let probe = |args: &[&str]| {
+        crate::git::run_git_output_with_deadline(root, args, deadline)
+            .ok()
+            .filter(|output| output.status.success())
+            .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
+    };
+    if probe(&["rev-parse", "--is-bare-repository"]).as_deref() == Some("false")
+        && let Some(worktree) =
+            probe(&["config", "--get", "core.worktree"]).filter(|worktree| !worktree.is_empty())
+    {
+        return broken_core_worktree_message(root, &worktree);
+    }
+    bare_repository_message(root)
+}
+
+/// The most characters of a repository-supplied `core.worktree` value the
+/// message quotes; a longer value is cut with `...`.
+const MAX_QUOTED_CORE_WORKTREE_CHARS: usize = 200;
+
+/// The refusal for a non-bare repository whose `core.worktree` setting
+/// points at a missing or unusable directory (#17408). The value is
+/// repository configuration, so it is quoted on one line and bounded.
+pub(crate) fn broken_core_worktree_message(root: &Path, worktree: &str) -> String {
+    let mut quoted: String = worktree
+        .chars()
+        .take(MAX_QUOTED_CORE_WORKTREE_CHARS)
+        .collect();
+    if worktree.chars().count() > MAX_QUOTED_CORE_WORKTREE_CHARS {
+        quoted.push_str("...");
+    }
+    let root_text = root.to_string_lossy();
+    format!(
+        "This repository's `core.worktree` setting points at `{}`, which Git cannot use as \
+         a work tree, so there is no source to read (the analysis did not run). Fix that \
+         path, or remove the setting with `git -C '{}' config --unset core.worktree`, then \
+         re-run. Root: `{}`",
+        crate::terminal_text::single_line(&quoted),
+        crate::terminal_text::single_line(&root_text.replace('\'', "'\\''")),
+        root.display(),
+    )
+}
+
 fn message_for_git_root_probe(probe: GitRootProbe, root: &Path) -> Option<String> {
     match probe {
         GitRootProbe::GitNotFoundOnPath => {

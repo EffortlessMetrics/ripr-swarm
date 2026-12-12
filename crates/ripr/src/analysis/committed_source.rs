@@ -856,10 +856,12 @@ fn git_bytes(root: &Path, args: &[&str], deadline: Option<Duration>) -> Result<V
         let detail = stderr.lines().next().unwrap_or("unknown git error").trim();
         // A bare repository resolves a base and then has no work tree to
         // read status from. That state has its own next action (check out a
-        // work tree), not a probe failure to print raw (#14104).
+        // work tree), not a probe failure to print raw (#14104). A non-bare
+        // repository with a broken `core.worktree` says the same; it gets its
+        // own repair (#17408).
         if output.status.code() == Some(128) && stderr.contains("must be run in a work tree") {
             return Err(CoreError::repository_root_unusable(
-                crate::analysis::bare_repository_message(root),
+                crate::analysis::no_work_tree_message(root, deadline),
             ));
         }
         // Exit 128 is Git's generic fatal. Only a diagnostic that says the
