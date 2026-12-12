@@ -336,6 +336,19 @@ one changed raise only (#12952); the general class-only table row stays weak.
    `str(exc.value)`, an f-string message, an exception class change and a
    matches-neither pattern under any other raised class fail open and keep
    the existing verdict.
+   Argument evaluated first (#18850): when the changed line is a predicate
+   and EVERY strong `exact_error_variant` assertion of the strong related
+   tests carries such a literal pattern that matches none of the owner's
+   raise messages, while its body passes another call's result as an
+   argument of a call (`Config(retries=int("x"))`), the argument is
+   evaluated before the owner and can raise the expected error itself. The
+   assertion is then not established to observe the owner and the finding is
+   `weakly_exposed`. This reading applies only when every `raise` of the
+   owner is `raise Exc("literal")` of a builtin class under the `str()`
+   conditions above, with no cause, and the owner holds no `try` or `with`
+   block; an f-string or computed message, a pattern with regex syntax, the
+   callable form, a comparison joined after the body and a body with only
+   literal arguments keep the existing verdict.
    The two-step form reads the same way: when the changed line is a plain
    `name = "..."` assignment (one name, one string literal on each side, the
    same name) and the owner function mentions `name` as a whole identifier

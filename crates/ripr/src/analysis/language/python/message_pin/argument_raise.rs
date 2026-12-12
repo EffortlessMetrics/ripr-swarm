@@ -1,0 +1,218 @@
+//! Exception assertions whose expected message no raise of the owner
+//! carries, under a call that evaluates another call first (#18850).
+//!
+//! `with pytest.raises(ValueError, match="invalid literal"): Config(int("x"))`
+//! passes because `int("x")` raises before `Config.__init__` runs, so a
+//! changed guard in the owner never executes and the test passes before and
+//! after the edit. The exception class alone cannot tell the two sources
+//! apart, but the message pattern can: when it matches none of the owner's
+//! raise messages, the owner is not the established source.
+//!
+//! The gate only withholds, and only when static evidence reads everything
+//! it needs: every strong error-variant assertion carries a literal pattern;
+//! every `raise` of the owner is `raise Builtin("literal")` whose `str()` is
+//! that literal, outside any `try` / `with`; the pattern matches none of
+//! them; and the assertion's body passes a call result as an argument of
+//! another call. Any other shape keeps the existing verdict.
+
+use super::{
+    MessagePinGap, builtin_str_is_message, is_strong_error_variant, literal_message_pattern,
+    pattern_is_literal, pattern_matches, related_tests_may_rebind,
+};
+use crate::analysis::language::python::admission::nested_blocks;
+use crate::analysis::language::python::assertion_selection::PythonAssertionFocus;
+use crate::analysis::language::python::module_constants::{visit_exprs_in_statements, walk_expr};
+use crate::analysis::language::python::related_tests::PythonRelatedCandidate;
+use crate::analysis::language::python::source_facts::parse_module_result;
+use crate::analysis::language::python::source_utils::{SourceText, line_for_range_start};
+use crate::analysis::language::python::{PythonAssertion, PythonOwner, expr_full_name};
+use rustpython_parser::ast::{self, Expr, Mod, Stmt};
+use std::path::Path;
+
+/// Evidence that every strong error-variant assertion expects a message no
+/// raise of `owner` carries while its body evaluates an argument call that
+/// can raise first. `None` when any part is unreadable or any assertion's
+/// pattern matches one of the owner's messages.
+pub(in crate::analysis::language::python) fn python_argument_raise_gap(
+    owner: &PythonOwner,
+    owner_source: Option<&str>,
+    line: usize,
+    related_candidates: &[PythonRelatedCandidate<'_>],
+    focus: &PythonAssertionFocus,
+) -> Option<MessagePinGap> {
+    let OwnerRaises { raises, guarded } = owner_literal_raises(owner, owner_source, line)?;
+    let mut patterns: Vec<String> = Vec::new();
+    for candidate in related_candidates
+        .iter()
+        .filter(|candidate| candidate.relation.uses_oracle())
+    {
+        for assertion in &candidate.test.assertions {
+            if !is_strong_error_variant(assertion) || !focus.admits(assertion) {
+                continue;
+            }
+            let pattern = literal_message_pattern(&assertion.text)?;
+            if !pattern_is_literal(&pattern)
+                || raises
+                    .iter()
+                    .any(|(_, message)| pattern_matches(&pattern, message))
+                || !body_passes_a_call_result(assertion)?
+            {
+                return None;
+            }
+            if !patterns.contains(&pattern) {
+                patterns.push(pattern);
+            }
+        }
+    }
+    if patterns.is_empty()
+        || raises.iter().any(|(exception, _)| {
+            !builtin_str_is_message(owner, owner_source, exception)
+                || related_tests_may_rebind(related_candidates, exception)
+        })
+    {
+        return None;
+    }
+    let names = patterns
+        .iter()
+        .map(|pattern| format!("`{pattern}`"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    // Only the raise the changed guard controls is named. Another guard's
+    // message would point the repair at a branch the edit never touched.
+    let discriminator = match guarded {
+        Some(message) => format!("message {message:?}"),
+        None => format!("an error `{}` raises itself", owner.name),
+    };
+    Some(MessagePinGap {
+        action: "Pass literal arguments, and match a message this function raises.",
+        discriminator,
+        reason: format!(
+            "every strong related error assertion expects a literal message pattern ({names}) that none of the messages `{}` raises matches, and its body passes another call's result as an argument, which is evaluated first and can raise the expected error itself, so the assertion is not established to observe this function",
+            owner.name
+        ),
+    })
+}
+
+/// What [`owner_literal_raises`] read from the owner.
+struct OwnerRaises {
+    /// The `(exception, message)` of every `raise`.
+    raises: Vec<(String, String)>,
+    /// The message of the one raise the changed guard controls, if any.
+    guarded: Option<String>,
+}
+
+/// The `(exception, message)` of every `raise` in the owner when each is
+/// `raise Exc("literal")` with no cause, and the owner holds no `try` /
+/// `with` that could reshape a message. `None` for any other raise, an owner
+/// without a raise, or an owner that cannot be found. The second value is
+/// the message of the raise the changed guard controls: the one `raise`
+/// that is a statement of the body of the `if` / `elif` whose header starts
+/// on one-based `line`, when there is exactly one.
+fn owner_literal_raises(
+    owner: &PythonOwner,
+    owner_source: Option<&str>,
+    line: usize,
+) -> Option<OwnerRaises> {
+    let source = owner_source?;
+    let Ok(Mod::Module(module)) = parse_module_result(Path::new("<module>"), source) else {
+        return None;
+    };
+    let text = SourceText::new(source);
+    let is_owner = |function: &ast::StmtFunctionDef| {
+        function.name.as_str() == owner.name
+            && line_for_range_start(&text, function.range) == owner.start_line
+    };
+    let function = module.body.iter().find_map(|stmt| match stmt {
+        Stmt::FunctionDef(function) if is_owner(function) => Some(function),
+        Stmt::ClassDef(class) => class.body.iter().find_map(|inner| match inner {
+            Stmt::FunctionDef(function) if is_owner(function) => Some(function),
+            _ => None,
+        }),
+        _ => None,
+    })?;
+    let mut raises = Vec::new();
+    let mut guarded: Option<String> = None;
+    let mut pending = vec![function.body.as_slice()];
+    while let Some(block) = pending.pop() {
+        for stmt in block {
+            if let Stmt::If(guard) = stmt
+                && line_for_range_start(&text, guard.range) == line
+            {
+                let mut under = guard.body.iter().filter_map(|inner| match inner {
+                    Stmt::Raise(raise) => literal_raise(raise),
+                    _ => None,
+                });
+                guarded = match (under.next(), under.next()) {
+                    (Some((_, message)), None) => Some(message),
+                    _ => None,
+                };
+            }
+            match stmt {
+                Stmt::Raise(raise) => raises.push(literal_raise(raise)?),
+                Stmt::Try(_) | Stmt::TryStar(_) | Stmt::With(_) | Stmt::AsyncWith(_) => {
+                    return None;
+                }
+                Stmt::FunctionDef(_) | Stmt::AsyncFunctionDef(_) | Stmt::ClassDef(_) => {}
+                _ => pending.extend(nested_blocks(stmt)),
+            }
+        }
+    }
+    (!raises.is_empty()).then_some(OwnerRaises { raises, guarded })
+}
+
+/// The exception name and message of `raise Exc("literal")`.
+fn literal_raise(raise: &ast::StmtRaise) -> Option<(String, String)> {
+    if raise.cause.is_some() {
+        return None;
+    }
+    let Expr::Call(call) = raise.exc.as_deref()? else {
+        return None;
+    };
+    let ([Expr::Constant(constant)], []) = (call.args.as_slice(), call.keywords.as_slice()) else {
+        return None;
+    };
+    let ast::Constant::Str(message) = &constant.value else {
+        return None;
+    };
+    Some((expr_full_name(&call.func)?, message.clone()))
+}
+
+/// Whether the exception body of `assertion` holds a call one of whose
+/// arguments is, or contains, another call. `None` when the body cannot be
+/// read: no body, a comparison joined after it, or text that does not parse.
+fn body_passes_a_call_result(assertion: &PythonAssertion) -> Option<bool> {
+    let rest = assertion
+        .gate_text
+        .strip_prefix(assertion.text.as_str())?
+        .strip_prefix('\n')?;
+    if rest
+        .lines()
+        .any(|line| line.trim_start().starts_with("assert "))
+    {
+        return None;
+    }
+    // The body keeps its own relative indentation; one more level under a
+    // header makes it a parseable suite whatever its base indent.
+    let suite: String = rest.lines().map(|line| format!(" {line}\n")).collect();
+    let Ok(Mod::Module(module)) =
+        parse_module_result(Path::new("<exception-body>"), &format!("if 1:\n{suite}"))
+    else {
+        return None;
+    };
+    let mut found = false;
+    visit_exprs_in_statements(&module.body, &mut |expr| {
+        let Expr::Call(call) = expr else {
+            return;
+        };
+        let arguments = call
+            .args
+            .iter()
+            .chain(call.keywords.iter().map(|keyword| &keyword.value));
+        for argument in arguments {
+            walk_expr(argument, &mut |inner| {
+                found |= matches!(inner, Expr::Call(_));
+            });
+        }
+    });
+    Some(found)
+}
