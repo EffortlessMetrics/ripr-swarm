@@ -1875,6 +1875,7 @@ impl ReExportIndex {
             && self.star_edges.is_empty()
             && self.import_forwards.is_empty()
             && self.commonjs_forwards.is_empty()
+            && self.namespace_exports.is_empty()
         {
             return;
         }
@@ -1931,11 +1932,38 @@ impl ReExportIndex {
             };
             let barrel = self.canonical_module(&module);
             for (local, member) in test.namespace_member_calls_in_file() {
-                if *local != import.local || member == "default" || replaced(member) {
+                if *local != import.local {
+                    continue;
+                }
+                // A dotted member is a call through `export * as ns` links
+                // (`z.core.util.fn()`, #18086): every link but the last must
+                // resolve to a namespace re-export, the last is the export.
+                let segments: Vec<&str> = member.split('.').collect();
+                let Some((last, links)) = segments.split_last() else {
+                    continue;
+                };
+                if segments
+                    .iter()
+                    .any(|segment| *segment == "default" || segment.is_empty() || replaced(segment))
+                {
+                    continue;
+                }
+                let mut from = module.clone();
+                let mut broken = false;
+                for link in links {
+                    match self.resolve_namespace_export(&from, link, 0, &mut Vec::new(), &mocked) {
+                        Some(next) => from = next,
+                        None => {
+                            broken = true;
+                            break;
+                        }
+                    }
+                }
+                if broken {
                     continue;
                 }
                 let ExportResolution::Found(target_module, target_name) =
-                    self.resolve_export(&module, member, 0, &mut Vec::new(), &mocked)
+                    self.resolve_export(&from, last, 0, &mut Vec::new(), &mocked)
                 else {
                     continue;
                 };
@@ -2343,6 +2371,47 @@ pub(crate) fn barrel_namespace_receivers(
         }
     }
     receivers
+}
+
+/// `(local, path)` for each call the test makes through `export * as ns`
+/// links of an ES namespace import of a barrel (`z.core.util.fn()`, #18086)
+/// whose chain resolves to `owner`'s own export: `path` is the dotted
+/// `core.util.fn`. The final segment must be spelled like the owner.
+pub(crate) fn barrel_namespace_chain_calls(
+    test: &TypeScriptTest,
+    owner: &TypeScriptOwner,
+) -> Vec<(String, String)> {
+    if test.barrel_namespace_members_in_file.is_empty() {
+        return Vec::new();
+    }
+    let owner_module = normalized_module_path(&owner.file);
+    test.barrel_namespace_members_in_file
+        .iter()
+        .filter(|member| {
+            member
+                .member
+                .rsplit_once('.')
+                .is_some_and(|(_, last)| last == owner.name)
+                && lands_on_owner(&member.module, &member.name, &owner_module, owner)
+        })
+        .map(|member| (member.local.clone(), member.member.clone()))
+        .collect()
+}
+
+/// Whether `body` calls `local.<path>(` with plain `.` links and a call
+/// boundary before `local` (not a comment or string); optional-chain and
+/// non-null spellings between links stay unrelated (fail closed).
+fn contains_namespace_chain_call(body: &str, local: &str, path: &str) -> bool {
+    if !is_safe_javascript_identifier(local) || !path.split('.').all(is_safe_javascript_identifier)
+    {
+        return false;
+    }
+    let needle = format!("{local}.{path}(");
+    body.match_indices(needle.as_str()).any(|(idx, _)| {
+        has_member_call_boundary(body, idx)
+            && !line_prefix_looks_like_comment_or_string(body, idx)
+            && !inside_block_comment(body, idx)
+    })
 }
 
 /// Whether the test body replaces or spies on a member of the `require()`
@@ -3400,7 +3469,7 @@ pub(crate) fn owner_call_relation(
                 })
         })
     };
-    if (contains_call_name(&test.body_text, &owner.name) || observes_generic_call())
+    if (contains_test_call_name(test, &owner.name) || observes_generic_call())
         && !owner_name_shadowed_by_unrelated_import(test, owner, alias_map, workspace_root)
         // Shadow guard (#4102): a test body that declares its own
         // `function <owner>(...)` / `const <owner> = ...` (or a destructured
@@ -3495,6 +3564,17 @@ pub(crate) fn owner_call_relation(
             && !local_identifier_declared_in_test_body(&test.body_text, local)
             && !enclosing_scope_shadows(test, local)
     }) {
+        return Some(TypeScriptRelationKind::ReExportChainFollowed);
+    }
+    // A call through `export * as ns` links, `z.core.util.owner(...)` (#18086).
+    if barrel_namespace_chain_calls(test, owner)
+        .iter()
+        .any(|(local, path)| {
+            contains_namespace_chain_call(&test.body_text, local, path)
+                && !local_identifier_declared_in_test_body(&test.body_text, local)
+                && !enclosing_scope_shadows(test, local)
+        })
+    {
         return Some(TypeScriptRelationKind::ReExportChainFollowed);
     }
     // CommonJS barrel reached through a `require()` namespace (#15284).
@@ -6925,8 +7005,130 @@ pub(crate) fn contains_call_name(body_text: &str, call_name: &str) -> bool {
 
 /// Call or JSX render of a bare identifier from the test's own file.
 fn contains_call_or_jsx_name(test: &TypeScriptTest, name: &str) -> bool {
-    contains_call_name(&test.body_text, name)
+    contains_test_call_name(test, name)
         || super::jsx_render::contains_jsx_element_name(&test.file, &test.body_text, name)
+}
+
+/// A bare call of `name` in the test body, including a call with explicit
+/// type arguments (`create<State>()(...)`, #6655) in a TypeScript test file.
+pub(crate) fn contains_test_call_name(test: &TypeScriptTest, name: &str) -> bool {
+    contains_call_name(&test.body_text, name)
+        || (is_typescript_syntax_file(&test.file)
+            && contains_generic_call_name(&test.body_text, name))
+}
+
+/// `.ts` / `.tsx` / `.mts` / `.cts`: files TypeScript parses, where
+/// `name<T>(x)` is a generic call. In a JavaScript file the same text is two
+/// comparisons, so it never counts as a call there.
+fn is_typescript_syntax_file(file: &Path) -> bool {
+    matches!(
+        file.extension().and_then(|ext| ext.to_str()),
+        Some("ts" | "tsx" | "mts" | "cts")
+    )
+}
+
+/// Longest type-argument list followed for a generic call (bytes).
+const MAX_GENERIC_TYPE_ARGUMENTS_LEN: usize = 512;
+
+/// `name<...>(` with the same call boundary, comment and string guards as
+/// [`contains_call_name`]. The type-argument list is located by bracket
+/// balance and then confirmed by the TypeScript parser as the type arguments
+/// of a call whose callee is the bare identifier `name`, the same standard
+/// `generic_owner_argument_list` applies to an observed expression. A list
+/// the scan cannot balance within the bound is no call (fail-closed). A
+/// list spread over several lines is no call either: the local-binding
+/// reader reads one initializer line, so its arguments would stay unread
+/// and a pinned boundary would read as a missing one (#18650 review).
+pub(crate) fn contains_generic_call_name(body_text: &str, name: &str) -> bool {
+    if name.is_empty() {
+        return false;
+    }
+    body_text.match_indices(name).any(|(idx, _)| {
+        let after = &body_text[idx + name.len()..];
+        let Some(open) = after.find(|ch: char| !ch.is_whitespace()) else {
+            return false;
+        };
+        if !after[open..].starts_with('<')
+            || !has_call_boundary(body_text, idx)
+            || line_prefix_looks_like_comment_or_string(body_text, idx)
+            || inside_block_comment(body_text, idx)
+        {
+            return false;
+        }
+        let Some(close) = type_argument_list_end(&after[open..]) else {
+            return false;
+        };
+        let end = idx + name.len() + open + close;
+        // The whole call, name through the argument list's `)`, must sit on
+        // one line: the local-binding reader reads one initializer line, so
+        // a break before `(` or inside the arguments would relate a call
+        // whose arguments stay unread (#18650 review).
+        let rest = &body_text[end..];
+        let gap = rest.len() - rest.trim_start_matches([' ', '\t']).len();
+        if body_text[idx..end].contains('\n')
+            || !rest[gap..].starts_with('(')
+            || !argument_list_closes_on_line(&rest[gap..])
+        {
+            return false;
+        }
+        let candidate = format!("{}()", &body_text[idx..end]);
+        let allocator = oxc_allocator::Allocator::default();
+        let Ok(Expression::CallExpression(call)) =
+            oxc_parser::Parser::new(&allocator, &candidate, oxc_span::SourceType::ts())
+                .parse_expression()
+        else {
+            return false;
+        };
+        call.type_arguments.is_some()
+            && matches!(&call.callee, Expression::Identifier(id) if id.name == name)
+    })
+}
+
+/// Whether the argument list opening `text` closes before the line ends.
+fn argument_list_closes_on_line(text: &str) -> bool {
+    let mut depth = 0usize;
+    for ch in text.chars() {
+        match ch {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => {
+                let Some(next) = depth.checked_sub(1) else {
+                    return false;
+                };
+                depth = next;
+                if depth == 0 {
+                    return true;
+                }
+            }
+            '\n' => return false,
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Byte length of the leading `<...>` list in `text` (through its closing
+/// `>`), by bracket balance. `=>` inside a function type does not close it.
+fn type_argument_list_end(text: &str) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut previous = '\0';
+    for (offset, ch) in text.char_indices() {
+        if offset > MAX_GENERIC_TYPE_ARGUMENTS_LEN {
+            return None;
+        }
+        match ch {
+            '<' | '(' | '[' | '{' => depth += 1,
+            '>' if previous == '=' => {}
+            '>' | ')' | ']' | '}' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return (ch == '>').then_some(offset + 1);
+                }
+            }
+            _ => {}
+        }
+        previous = ch;
+    }
+    None
 }
 
 fn has_call_boundary(body_text: &str, idx: usize) -> bool {
