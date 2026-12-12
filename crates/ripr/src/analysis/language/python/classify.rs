@@ -397,6 +397,17 @@ fn classify_change_full<'a>(
         return None;
     }
     let owner = owner_for_changed_line(file, line, owners)?;
+    // A comprehension with a literal false filter or empty iterable
+    // never evaluates its element, regardless of which callable it binds.
+    if no_behavior.sole_line_replacement
+        && !no_behavior.new_line_in_multiline_string
+        && !no_behavior.brackets.new_in
+        && !no_behavior.brackets.old_in
+        && let Some(old) = old_line_text
+        && super::closure_argument::skipped_comprehension_argument(old, line_text)
+    {
+        return None;
+    }
     // Equivalent-literal guard (#17255): `x = 0` before `return x * 2`
     // changed to `return x * 3` returns `0` both ways on every call, so the
     // edit has no behavior delta and no test could notice it.
@@ -1549,6 +1560,7 @@ fn classify_change_for_owner_inner<'a>(
                 .or_else(|| {
                     owner_source.and_then(|source| {
                         super::closure_argument::python_inactive_closure_argument_evidence(
+                            line,
                             old,
                             line_text,
                             owner,

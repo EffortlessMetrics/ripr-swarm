@@ -865,7 +865,7 @@ fn return_line_is_value_expression(line: &str) -> bool {
     ident_len == 0 || !rest[ident_len..].trim_start().starts_with('(')
 }
 
-fn offset_of_line_code(source: &str, line: usize) -> Option<TextSize> {
+pub(super) fn offset_of_line_code(source: &str, line: usize) -> Option<TextSize> {
     if line == 0 {
         return None;
     }

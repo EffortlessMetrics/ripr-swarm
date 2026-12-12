@@ -2244,6 +2244,17 @@ mutant calibrates the rule; ripr reports only the static shape.
     over the closure's own argument, a longer closure body, a module-level
     callee, or an owner that rebinds `Z` keeps the existing verdict, so a test
     whose `user` object tells the two arguments apart still reads `exposed`.
+    The call must resolve to that closure at the edited position (#19111).
+    A comprehension target or lambda parameter that binds the same name
+    inside its scope prevents this downgrade. A comprehension's first
+    iterable and a lambda's defaults run in the surrounding scope.
+
+    A single-line `return` edit that only changes a scalar argument of
+    `name(<literal>)` in the element of a list or set comprehension, or the
+    key or value of a dict comprehension, emits no finding when neither
+    version can evaluate the call. The proof requires a literal `if False`
+    filter or a literal empty tuple or list iterable. It does not suppress
+    changes in the iterable, a filter or a sibling expression.
 
 ### Verdict ladder
 

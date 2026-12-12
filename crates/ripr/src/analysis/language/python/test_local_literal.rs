@@ -82,7 +82,7 @@ pub(super) fn test_local_value(
     uses.binding_seen.then_some(value)
 }
 
-fn arguments_name(arguments: &ast::Arguments, name: &str) -> bool {
+pub(super) fn arguments_name(arguments: &ast::Arguments, name: &str) -> bool {
     arguments
         .posonlyargs
         .iter()
