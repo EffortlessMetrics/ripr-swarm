@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- `ripr config validate` (and every command that loads `ripr.toml`) now reports every unknown key and wrong-typed value in one run, in file order, each with its own line, column and hint, instead of stopping at the first. A file with a typo, an unknown table and a wrong-typed value no longer needs three runs. A single mistake prints exactly as before, and exit codes are unchanged. Errors found after parsing, such as an unknown severity value or a path rule, still appear one at a time once the key and type errors are fixed (#17935).
