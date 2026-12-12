@@ -489,31 +489,65 @@ struct WorktreeOriginCacheEntry {
 /// re-resolves).
 const WORKTREE_ORIGIN_CACHE_MAX_ENTRIES: usize = 32;
 
+/// Cache-slot key: the workspace root plus the configured base argument (the
+/// LSP may carry a session-configured base; `None` means default-base
+/// resolution). The tuple key keeps non-UTF-8 roots distinct (`Path::display`
+/// would lossily collapse them); the stored entry, not the key, carries the
+/// identity shas, so a stale entry can only be served after its shas verify.
 type WorktreeOriginCache =
     std::collections::HashMap<(PathBuf, Option<String>), WorktreeOriginCacheEntry>;
 
 static WORKTREE_ORIGIN_CACHE: std::sync::Mutex<Option<WorktreeOriginCache>> =
     std::sync::Mutex::new(None);
 
-/// Cache-slot key: the workspace root plus the configured base argument (the
-/// LSP may carry a session-configured base; `None` means default-base
-/// resolution). The tuple key keeps non-UTF-8 roots distinct (`Path::display`
-/// would lossily collapse them); the stored entry, not the key, carries the
-/// identity shas, so a stale entry can only be served after its shas verify.
+/// Verified serves, counted per cache slot (the workspace root plus the
+/// configured base argument). The count is attributed to the slot, not to the
+/// process: a serve on another root must not move the number a test reads for
+/// its own root, because the suite runs the loader from many threads at once
+/// (#19232).
 #[cfg(test)]
-pub(crate) static WORKTREE_ORIGIN_CACHE_HITS: std::sync::atomic::AtomicUsize =
-    std::sync::atomic::AtomicUsize::new(0);
+type WorktreeOriginCacheHit = (PathBuf, Option<String>);
+
+/// The verified serves recorded for each cache slot.
+#[cfg(test)]
+type WorktreeOriginCacheHits = Vec<(WorktreeOriginCacheHit, usize)>;
 
 #[cfg(test)]
-pub(crate) fn worktree_origin_cache_hits() -> usize {
-    WORKTREE_ORIGIN_CACHE_HITS.load(std::sync::atomic::Ordering::SeqCst)
+static WORKTREE_ORIGIN_CACHE_HITS: std::sync::Mutex<WorktreeOriginCacheHits> =
+    std::sync::Mutex::new(Vec::new());
+
+/// The verified serves recorded for one cache slot.
+#[cfg(test)]
+pub(crate) fn worktree_origin_cache_hits(root: &Path, base: Option<&str>) -> usize {
+    let key = (root.to_path_buf(), base.map(str::to_string));
+    WORKTREE_ORIGIN_CACHE_HITS
+        .lock()
+        .ok()
+        .and_then(|hits| {
+            hits.iter()
+                .find(|(slot, _)| slot == &key)
+                .map(|(_, count)| *count)
+        })
+        .unwrap_or(0)
+}
+
+/// Record one verified serve for a cache slot.
+#[cfg(test)]
+fn record_worktree_origin_cache_hit(key: &WorktreeOriginCacheHit) {
+    if let Ok(mut hits) = WORKTREE_ORIGIN_CACHE_HITS.lock() {
+        match hits.iter().position(|(slot, _)| slot == key) {
+            Some(index) => hits[index].1 += 1,
+            None => hits.push((key.clone(), 1)),
+        }
+    }
 }
 
 #[cfg(test)]
 static WORKTREE_ORIGIN_CACHE_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// Serializes the origin-cache tests: the hit counter is process-global, so
-/// concurrent cache tests would race each other's deltas.
+/// Serializes the origin-cache tests against each other: they share the
+/// process-global cache, so one test's store must not land inside another's
+/// assertion window.
 #[cfg(test)]
 pub(crate) fn worktree_origin_cache_test_lock() -> std::sync::MutexGuard<'static, ()> {
     WORKTREE_ORIGIN_CACHE_TEST_LOCK
@@ -597,7 +631,7 @@ fn cached_worktree_origin(
     };
     if verified {
         #[cfg(test)]
-        WORKTREE_ORIGIN_CACHE_HITS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        record_worktree_origin_cache_hit(&key);
         Some(entry)
     } else {
         None
