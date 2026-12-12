@@ -15753,12 +15753,16 @@ fn ts_rule8_mocked_changed_callee(
 }
 
 fn observed_evidence_label(related: &[RelatedTest]) -> &'static str {
-    if related.iter().any(|test| {
-        test.oracle
-            .as_deref()
-            .is_some_and(|oracle| oracle.starts_with("t."))
-    }) {
+    let mut oracles = related.iter().filter_map(|test| test.oracle.as_deref());
+    if oracles.clone().any(|oracle| oracle.starts_with("t.")) {
         "related TypeScript `t.*` evidence"
+    } else if oracles.clone().any(|oracle| oracle.starts_with("assert.")) {
+        // Node and Chai both use assert.*. An assertion is not a runner hint.
+        if oracles.all(|oracle| oracle.starts_with("assert.")) {
+            "related `assert.*` evidence"
+        } else {
+            "related assertion evidence"
+        }
     } else {
         "related Jest/Vitest evidence"
     }

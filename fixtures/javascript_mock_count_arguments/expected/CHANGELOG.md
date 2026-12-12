@@ -1,5 +1,17 @@
 # Golden Output Changes
 
+## Pending — javascript_mock_count_arguments
+
+Reason:
+RIPR-SPEC-0243 #17346. Describe observed `assert.*` checks without inferring a test runner.
+
+Command:
+`ripr check --root fixtures/javascript_mock_count_arguments/input --diff fixtures/javascript_mock_count_arguments/diff.patch --mode fast` with the affected output formats.
+
+Updated:
+- `expected/check.json`
+- `expected/human-full.txt`
+
 ## Pending — javascript_mock_count_arguments (1)
 
 Reason:
