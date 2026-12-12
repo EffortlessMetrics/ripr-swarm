@@ -188,7 +188,26 @@ fn ensure_relative_output_contained_in(cwd: &Path, path: &Path) -> Result<(), St
     if path.is_absolute() {
         return Ok(());
     }
-    ensure_report_output_contained(cwd)
+    ensure_report_output_contained(cwd)?;
+    // #17514: ripr's fixed in-repository output trees (`.ripr/` for
+    // `baseline create`'s default `.ripr/gate-baseline.json` and the
+    // documented `--out-jsonl` ledgers, and anything deeper than the
+    // `target/ripr/<child>` level judged above) are repository content too.
+    // A committed `.ripr -> /elsewhere` link would redirect a fixed-name
+    // write, so judge every existing ancestor of such a path. Other relative
+    // paths are the caller's own choice and stay unjudged, so a deliberate
+    // `out -> /mnt/share` link keeps working.
+    // Only a path that starts in one of those trees (after any `./`) is
+    // judged; `../target/...` from a workspace member is the caller's choice.
+    let first = path
+        .components()
+        .find(|part| !matches!(part, std::path::Component::CurDir));
+    if first.is_some_and(|part| {
+        matches!(part, std::path::Component::Normal(name) if name == ".ripr" || name == "target")
+    }) {
+        ensure_path_within_root(cwd, &cwd.join(path), "ripr output")?;
+    }
+    Ok(())
 }
 
 pub(crate) fn ensure_default_output_contained_with(
@@ -276,7 +295,9 @@ pub(crate) fn ensure_default_output_contained_with(
 /// committed directory link from redirecting `create_dir_all` and the write
 /// that follows. This resolves the deepest existing component of `target`
 /// (a dangling or looping link counts as unresolvable) and requires it to stay
-/// under the canonical workspace root, before anything is created.
+/// under the canonical workspace root, before anything is created. A regular
+/// file in the way is judged where it is and left for the caller's own
+/// create error.
 ///
 /// A `..` component is refused outright: a not-yet-created `new/../..` prefix
 /// has no existing ancestor to resolve, so the OS would only apply the
@@ -310,8 +331,19 @@ pub(crate) fn ensure_path_within_root(
         )
     })?;
     for ancestor in target.ancestors() {
+        // A path below a regular file reports `NotADirectory` on Unix (and
+        // `NotFound` on Windows). That is an obstacle the later
+        // `create_dir_all` reports in its own words, not a link, so keep
+        // walking up and judge the file itself.
         match std::fs::symlink_metadata(ancestor) {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) =>
+            {
+                continue;
+            }
             _ => {}
         }
         let problem = match ancestor.canonicalize() {

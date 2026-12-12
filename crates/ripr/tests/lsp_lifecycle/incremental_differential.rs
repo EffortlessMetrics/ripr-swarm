@@ -813,3 +813,102 @@ fn external_rewrite_of_a_declared_handwritten_source_refreshes() -> Result<(), S
     }
     shutdown_exit_and_wait(&mut session)
 }
+
+/// #18077: a commit on the current branch rewrites `refs/heads/<branch>`, not
+/// `.git/HEAD`, and touches no source file. With base `HEAD` the analyzed
+/// diff is now empty, so the loose-ref event alone must refresh and the
+/// session must serve what a fresh session serves. Before this, only the root
+/// `.git/HEAD` was watched and the old finding stayed on screen.
+#[test]
+fn a_commit_on_the_current_branch_refreshes_through_the_ref_watch() -> Result<(), String> {
+    fn findings(served: Vec<(String, Vec<Value>)>) -> Vec<Value> {
+        served
+            .into_iter()
+            .flat_map(|(_, diagnostics)| diagnostics)
+            .filter(is_finding)
+            .collect()
+    }
+    let mut workspace = example_workspace("rust-discount-threshold")?;
+    let root = workspace.root();
+    let relative = "src/lib.rs";
+    let original = workspace.read(relative)?;
+    if !original.contains(">=") {
+        return Err(format!("fixture: {relative} has no `>=` to move"));
+    }
+    workspace.write(relative, &original.replacen(">=", ">", 1))?;
+
+    // An editor that registers watchers: the ref watch exists only once the
+    // client accepts its registration.
+    let cache = workspace.fresh_cache()?;
+    let mut session = LspSession::spawn_with_env(&[("RIPR_CACHE_DIR", &cache)])?;
+    session.answer_server_requests = true;
+    let initialize = session.request(
+        "initialize",
+        json!({
+            "processId": null,
+            "rootUri": editor_file_uri(&root)?,
+            "initializationOptions": {
+                "baseRef": "HEAD",
+                "checkMode": "draft",
+                "diagnosticProfile": "full"
+            },
+            "capabilities": {
+                "textDocument": { "diagnostic": {} },
+                "workspace": { "didChangeWatchedFiles": {
+                    "dynamicRegistration": true, "relativePatternSupport": true
+                } }
+            },
+        }),
+    )?;
+    expect_result(&initialize, "initialize")?;
+    session.notify("initialized", Some(json!({})))?;
+    let gap = full_refresh(&mut session)?;
+    let with_gap = findings(served(&mut session)?);
+    if with_gap.is_empty() {
+        return Err("fixture: moving `>=` to `>` must report a boundary finding".to_string());
+    }
+
+    run_compat_git(&root, &["commit", "-q", "-am", "wip"])?;
+    let branch_ref = root.join(".git").join("refs").join("heads").join("main");
+    if !branch_ref.is_file() {
+        return Err(format!(
+            "fixture: the commit must write the loose ref {}",
+            branch_ref.display()
+        ));
+    }
+    let before = status_text(&gap, "/analysis_status/attempt_id").to_string();
+    // No refresh request follows: the ref event alone must schedule one.
+    session.notify(
+        "workspace/didChangeWatchedFiles",
+        Some(json!({"changes": [{"uri": editor_file_uri(&branch_ref)?, "type": 2}]})),
+    )?;
+    await_refresh(&mut session, &before, "watched_input")
+        .map_err(|err| format!("committing scheduled no refresh: {err}"))?;
+    let after_event = findings(served(&mut session)?);
+
+    let fresh_cache = workspace.fresh_cache()?;
+    let mut fresh = start_session(&root, &fresh_cache)?;
+    let fresh_response = fresh.request_with_timeout(
+        "workspace/executeCommand",
+        json!({"command": "ripr.refresh", "arguments": []}),
+        ANALYSIS_TIMEOUT,
+    )?;
+    expect_result(&fresh_response, "ripr.refresh")?;
+    let fresh_findings = findings(served(&mut fresh)?);
+    shutdown_exit_and_wait(&mut fresh)?;
+
+    // The commit must change what a fresh session says (nothing left to
+    // analyze against `HEAD`), or this case proves nothing about staleness.
+    if fresh_findings == with_gap {
+        return Err(format!(
+            "fixture: the commit must change the fresh findings, both serve {with_gap:?}"
+        ));
+    }
+    if after_event != fresh_findings {
+        return Err(format!(
+            "after the ref event the session serves {after_event:?}, a fresh session serves {fresh_findings:?}"
+        ));
+    }
+    shutdown_exit_and_wait(&mut session)?;
+    Ok(())
+}

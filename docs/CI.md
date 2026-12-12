@@ -124,7 +124,8 @@ PR's own `refs/pull/<n>/head` and required to match the head read from the API).
 A different head, extra content, a merge conflict, a moved PR ref or missing
 history refuses. Admission is per constituent PR in `merge_group.base_sha..merge_group.head_sha` (#8082): every constituent commit must form a linear single-parent squash chain, bind to its live PR head (`git merge-tree --write-tree <prev> <head>`) and `mergeQueueEntry`, pass candidate/cut/review/thread admission, and belong to the base repository before hosted product jobs are allocated. The
 `merge-ready` label request remains the H entrypoint. With the protected-base
-`native-h-admission-v1` capability it produces metadata-only H admission; without
+`native-h-admission-v1` capability it produces H admission (metadata checks plus
+the repository policy preflight, #17438); without
 that capability it retains full PR qualification. G always retains full selected
 qualification. See the [phase contract, rollout and rollback](MERGE_FLOW.md#native-h-admission-and-g-qualification).
 
@@ -727,6 +728,18 @@ and single-platform CI was the root cause enabling both.
   `cargo xtask` step, `windows-advisory-summary`, which validates the two run
   logs and their captured exit statuses; it is evidence validation, not a test
   gate, and it fails the job when the evidence is missing or unusable.
+- **Case-insensitive host controls (#18027).** Linux CI runs on a
+  case-sensitive filesystem. There the Python control
+  `python_case_variant_sibling` still passes if the analyzer probes the disk
+  instead of reading directory listings (#16385); it fails only where the host
+  ignores letter case. Its proof is this nightly lane, which is advisory and
+  neither a PR trigger nor a required check. The integration jobs run it with
+  `typescript_paths_case_variant`, whose answer does not depend on the host,
+  and the unit job runs the `disk_spelling` and tsconfig library tests, as
+  macOS Advisory does on case-insensitive APFS. To reproduce the host locally,
+  mount a `ciopfs` directory and run the built test executable directly with
+  `TMPDIR` pointing into it: `.cargo/config.toml` forces `TMPDIR=target` for
+  every `cargo test`.
 - **Real-ACL tests.** The three `doctor` cache probes and the xtask
   unreadable-subtree sweep need a real directory deny, which Git for Windows
   bash bypasses (it enables backup and restore privileges). The bash test steps
@@ -783,6 +796,7 @@ and single-platform CI was the root cause enabling both.
   lines, so the difference is what the lint passes cost on a run that
   finished. A lost runner reaches neither report. The scratch route is
   unchanged.
+- **`Focused Tests`** (`focused-tests.yml`, manual `workflow_dispatch` only) builds the workspace packages named in its `packages` input and runs `cargo nextest run --profile ci -E <filter>` on one hosted runner with the shards' swap headroom and a read-only shard cache. It is the pre-enqueue way to run `ripr` lib and integration tests that do not build in a 15 GB session container ([Focused tests before enqueue](MERGE_FLOW.md#focused-tests-before-enqueue), #17438). It is advisory development evidence, not wired to pull requests, never saves a cache, and does not replace `Ripr Rust Small Result`.
 - **`Linux Nextest Shards`** (`linux-nextest-shards.yml`, manual `workflow_dispatch` only) runs the required Rust test step as four `cargo nextest --partition count:N/4` jobs on hosted 4-core runners and reports each shard's build and run seconds and JUnit test count and checks the four partitions are a disjoint cover of the workspace test list, so the wall-clock of a sharded step can be measured (#10341; the hosted required route now shards, see `Rust Test Shards`). It is advisory, not wired to pull requests, and does not replace `Ripr Rust Small Result`.
 - **`Windows Advisory Shards`** (`windows-advisory-shards.yml`, manual `workflow_dispatch` only) runs the same workspace tests as four `cargo nextest --partition count:N/4` jobs plus a doctest job, each with its own log artifact and failure summary, so a Windows test failure is attributable to a shard without a 75-minute single step (#9272). The four tests that need a real directory deny ACL are excluded from those bash partitions and run in a `shell: pwsh` step of shard 1 (20-minute step timeout, own `acl.log` and `acl.status`), because Git for Windows bash enables backup and restore privileges that bypass the deny. Each shard records `JOB_START` at the first step and the nextest watchdog fires at `min(44 min, time left before the 80-minute job cap minus an 8-minute summarize/upload reserve)`, writing a SLOW/TIMEOUT/FAIL heartbeat so a hang that would otherwise be cancelled at the job cap still leaves a named in-flight test, a status, and an `always()` artifact; the shard-1 real-ACL step is skipped once the watchdog fired so it cannot spend that reserve (#12338). It is advisory and does not replace the nightly lane.
 - **`Windows Watchdog Qualification`** (`windows-watchdog-qualification.yml`, manual `workflow_dispatch` only) extracts the shard workflow's shipped test step, shortens only its timer to 12 seconds and runs it against a native fixture process tree in three cells: mapped, a primary-only-kill mutation that must fail the descendant check, and forced-missing mapping. It checks root identity, primary reaping, descendant termination, an unowned sentinel and uploaded receipts. It qualifies only the shortened bound (#9272).
@@ -1220,9 +1234,14 @@ The normal required workflow does not query runner inventory, read
 `EM_RUNNER_READ_TOKEN`, choose private hosts or retry after scratch tempfails
 (#14200). The historical workflow name stays stable for existing check and
 report consumers. Ordinary H admission allocates neither hosted producer, the
-docs gate, nor extension product jobs. Its Result requires current metadata
-verdicts and all those children to be skipped, and reports the `admission` proof
-phase. It carries no product evidence. The trusted-base capability keeps the
+docs gate, nor extension product jobs. It runs one job, `Repository policy
+preflight for the admitted head`, which runs the gates' `xtask ci-policy` on the
+admitted PR preview so a PR-local policy finding is refused before enqueue
+instead of failing every deeper queue composition (#17438; rationale and
+numbers in [merge flow](MERGE_FLOW.md#native-h-admission-and-g-qualification)).
+Its Result requires current metadata verdicts, that preflight to succeed and all
+product children to be skipped, and reports the `admission` proof phase. Every
+qualification requires the preflight job to be skipped. It carries no product evidence. The trusted-base capability keeps the
 enabling PR on full H proof; all actual G requests remain `qualification`.
 History-sync and manual main qualification also remain full. The native required
 context, permissions and enforcement settings are unchanged (#14500).
@@ -1356,6 +1375,10 @@ restore errors remain infrastructure failures.
 Required Rust qualification runs `cargo xtask ci-policy` before product proof.
 It owns dependency, process and network checks once, retaining their original
 diagnostics and failure propagation; the summary reports the grouped outcome.
+Its other policy gates run before `check-file-policy`, whose
+test-valued `covered_by` enumeration builds the `ripr` and xtask test binaries
+(about 11 minutes hosted), so a cheap gate failure ejects a queue entry before
+that build (#17438). Local `precommit` keeps file policy first.
 Promotion honesty remains separate. `goldens check-with-fixtures` evaluates once
 and produces both required reports. The [product-gate plan](ci/PRODUCT_GATE_PLAN.md)
 defines these obligations. Docs-only qualification uses local `precommit`;
@@ -1914,6 +1937,14 @@ workflow sources at M. Result owns applicability; hosted two-shard and docs-only
 layouts are supported. Ambiguous, missing, stale, unreadable, incomplete or
 unsupported evidence is **unknown**, fails the monitor and cannot open or heal
 the tracker. G≠M is unknown. A failed unlanded G does not diagnose current main.
+
+A GitHub HTTP 5xx or 429, or a read timeout, is retried inside the same 120 s
+read budget, and the log names only the HTTP status. A fault that outlasts the
+retries stays unknown and fails the monitor. When main has moved past the
+scheduled commit (`main_moved`, unlike an unreadable ref), the subject is
+superseded: the judge posts a notice and passes, the verdict stays unknown, and
+the next run reads the new main. A failed tracker search warns and leaves the
+tracker alone; the judge step already carries a red verdict (#17171).
 
 Green records prior qualification, not fresh execution. Red records an
 authenticated qualification failure, possibly infrastructure rather than product.
@@ -2626,7 +2657,11 @@ Permissions and job settings:
 - `pull-requests: write` is used by the summary comment and by
   `RIPR_COMMENT_MODE=inline`. If you set `RIPR_SUMMARY_COMMENT` to `false` and
   keep `RIPR_COMMENT_MODE` at `off`, nothing writes to the pull request; set it
-  to `read` then.
+  to `read` then. If it is `read` while a comment step is still on, that step's
+  first write fails with `HTTP 403`: the step prints a
+  `RIPR comment publish failed` warning that names the permission and the two
+  variables, stops, and fails; it is `continue-on-error`, so the job stays
+  green and the warning shows on the run page (#17655).
 - `security-events: write` is used only for the SARIF upload. Remove it and set
   `RIPR_UPLOAD_SARIF` to `"false"` if the repository does not use code
   scanning.

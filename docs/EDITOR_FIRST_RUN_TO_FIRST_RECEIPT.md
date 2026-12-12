@@ -29,7 +29,7 @@ Open VSX, then open the repository root in VS Code.
 The normal editor install path should not require `cargo install ripr`. The
 extension resolves the server from, in order, `ripr.server.path`, a bundled
 server, a downloaded cached server, a compatible `ripr` on `PATH` (when
-`ripr.server.version` is empty), a verified first-run download, `ripr` on `PATH`
+`ripr.server.version` is empty and automatic download is enabled), a verified first-run download, `ripr` on `PATH`
 as the fallback, or an actionable error.
 
 For a first Rust loop, no `ripr.toml` is required. Missing config is a normal
@@ -120,11 +120,11 @@ Use one of the bounded editor actions:
   repair with identity, repair route, verify command, and receipt command.
 - `Copy Repo Gap Map` when you need read-only orientation across actionable,
   report-only, static-limit-only, preview, receipt, and no-action states.
-- `Open related test` when the path is workspace-local and same-language.
+- `Write targeted test: open best related test` when the path is workspace-local and same-language.
 - `Copy repair instructions for an AI agent` when the gap identity, repair route, verify
   command, and receipt command are all present.
-- `Copy verify command` and `Copy receipt command` when you want the command
-  chain separately.
+- `Verify after test: copy verify command` and `Review result: copy receipt
+  command` when you want the command chain separately.
 - `First PR - Open Packet` and first-pr copy actions when a validated
   `start-here` packet matches the current workspace and diagnostic identity.
 - `Refresh Analysis - Saved Workspace Check` when evidence is stale or missing.
