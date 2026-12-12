@@ -1516,6 +1516,28 @@ fn subtracting_the_excluded_file_matches_rebuilding_every_write_set() {
 }
 
 #[test]
+fn implicit_builtin_mapping_is_guarded_without_a_dict_declaration() {
+    let reader = Path::new("reader.py");
+    let helper = Path::new("helper.py");
+    let sources = [
+        (reader, "def lookup(): return str('before')\n"),
+        (helper, "mapping = __builtins__\nmapping['str'] = stable\n"),
+    ];
+    let index = super::module_value::ForeignIndex::build(sources.iter().copied(), false);
+    assert!(
+        index
+            .excluding(reader)
+            .may_mutate_table("__builtins__", reader)
+    );
+    assert!(
+        !index
+            .excluding(helper)
+            .may_mutate_table("__builtins__", helper)
+    );
+    assert!(!index.excluding(reader).may_mutate_table("TABLE", reader));
+}
+
+#[test]
 fn reflective_files_of_one_component_each_count_toward_its_reach() {
     // #10914: reflective files of one import component share one reach, and
     // the totals count it once per file holding it, so excluding one of

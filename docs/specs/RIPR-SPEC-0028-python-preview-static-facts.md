@@ -1263,7 +1263,9 @@ contains only strings and plain function definitions. The function may
 define plain nested functions before its return. It accepts positional
 arguments with optional literal defaults, and the call supplies only
 literals within its declared arity. A possible competing binding or
-workspace write to the constructor withholds this reading. The assertion
+workspace write to the constructor withholds this reading. Access to the
+implicit `__builtins__` mapping in another file also withholds it because
+that file can replace a constructor through the mapping. The assertion
 must still pass on the old result and fail on the new result.
 
 Reflection refuses the credit wherever it appears, in the owner module or in
