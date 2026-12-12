@@ -37,7 +37,7 @@ Evidence
   - observation no: Related tests were found, but no assertion appears to observe the changed value, error, field, or effect
   - discriminator no: Related tests contain assertions, but none is established as observing the changed behavior
   - local flow reaches returned value: self.cap - self.items.len() + 1 (line 26)
-  - related test tests/room.rs:4 room_starts_full uses strong exact value oracle: assert_eq!(r.room(), 3); misses: no established call path to the changed code; linked by name only
+  - related test tests/room.rs:4 room_starts_full misses: asserts, but not on the changed value; checked `assert_eq!(r.room(), 3)`
   - source assertion argument value 3 at line 6
 
 Weakness

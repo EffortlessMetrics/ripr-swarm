@@ -26,6 +26,13 @@ default build does not compile the changed twin.
 
 `rust_not_feature_cfg_twin_default_build_exposed` is the other half of the pair.
 
+Expected class (checked against `expected/check.json` by
+`check-fixture-contracts`, #12928):
+
+```expected-classes
+probe:src_lib.rs:return_value:ebcaf93c -> infection_unknown
+```
+
 ## Must Not
 
 - Read the finding `exposed` because a test calls a function with the changed twin's name.

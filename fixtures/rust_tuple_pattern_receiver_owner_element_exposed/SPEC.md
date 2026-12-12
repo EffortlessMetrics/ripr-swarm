@@ -26,6 +26,13 @@ first element is typed `Sender` from the declared return type of `bounded`.
 
 `rust_tuple_pattern_receiver_other_element_not_owner` is the other half of the pair.
 
+Expected class (checked against `expected/check.json` by
+`check-fixture-contracts`, #12928):
+
+```expected-classes
+probe:src_lib.rs:return_value:3dc0b7f1 -> exposed
+```
+
 ## Must Not
 
 - Lose the direct owner call because the receiver is bound by a tuple pattern.

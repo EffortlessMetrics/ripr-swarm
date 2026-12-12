@@ -26,8 +26,8 @@
       "name": "room_starts_full",
       "file": "tests/room.rs",
       "line": 4,
-      "kind": "exact_value",
-      "strength": "strong",
+      "kind": "unknown",
+      "strength": "none",
       "relation_reason": "weak_token_substring"
     }
   ]

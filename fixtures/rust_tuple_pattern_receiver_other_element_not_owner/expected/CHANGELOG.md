@@ -12,3 +12,15 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — rust_tuple_pattern_receiver_other_element_not_owner (2)
+
+Reason:
+RIPR-SPEC-0108: refresh after main's related-test oracle reading changed (#17397)
+
+Command:
+`cargo xtask goldens bless rust_tuple_pattern_receiver_other_element_not_owner --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human-full.txt`

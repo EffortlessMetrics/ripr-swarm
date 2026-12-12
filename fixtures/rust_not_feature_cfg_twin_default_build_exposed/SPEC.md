@@ -27,6 +27,13 @@ tree may enable `extra`, so the exact assertion observes the changed twin.
 
 `rust_not_feature_cfg_twin_feature_in_default_not_credited` is the other half of the pair.
 
+Expected class (checked against `expected/check.json` by
+`check-fixture-contracts`, #12928):
+
+```expected-classes
+probe:src_lib.rs:return_value:ebcaf93c -> exposed
+```
+
 ## Must Not
 
 - Abstain with `propagation_unknown` when no manifest entry can enable the feature.

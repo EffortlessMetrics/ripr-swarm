@@ -26,6 +26,13 @@ not a direct owner call: `r` is a `Receiver`.
 
 `rust_tuple_pattern_receiver_owner_element_exposed` is the other half of the pair.
 
+Expected class (checked against `expected/check.json` by
+`check-fixture-contracts`, #12928):
+
+```expected-classes
+probe:src_lib.rs:return_value:3dc0b7f1 -> reachable_unrevealed
+```
+
 ## Must Not
 
 - Credit a same-named method on the tuple's other element as a call of the changed owner.

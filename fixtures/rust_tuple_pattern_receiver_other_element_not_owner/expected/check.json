@@ -48,7 +48,7 @@
         {"stage":"observe","state":"no","confidence":"medium"},
         {"stage":"discriminate","state":"no","confidence":"medium"}
       ],
-      "evidence_path": ["reach weak: No test is seen calling room; tests share only a name token", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Complete propagation witness reaches returned value: self.cap - self.items.len() + 1", "observation no: Related tests were found, but no assertion appears to observe the changed value, error, field, or effect", "discriminator no: Related tests contain assertions, but none is established as observing the changed behavior", "local flow reaches returned value: self.cap - self.items.len() + 1 (line 26)", "related test tests/room.rs:4 room_starts_full uses strong exact value oracle: assert_eq!(r.room(), 3);", "source assertion argument value 3 at line 6"],
+      "evidence_path": ["reach weak: No test is seen calling room; tests share only a name token", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Complete propagation witness reaches returned value: self.cap - self.items.len() + 1", "observation no: Related tests were found, but no assertion appears to observe the changed value, error, field, or effect", "discriminator no: Related tests contain assertions, but none is established as observing the changed behavior", "local flow reaches returned value: self.cap - self.items.len() + 1 (line 26)", "related test tests/room.rs:4 room_starts_full uses no oracle: assert_eq!(r.room(), 3);", "source assertion argument value 3 at line 6"],
       "flow_sinks": [
         {"kind":"return_value","text":"self.cap - self.items.len() + 1","line":26}
       ],
@@ -83,13 +83,13 @@
           "name": "room_starts_full",
           "file": "tests/room.rs",
           "line": 4,
-          "oracle_strength": "strong",
-          "oracle_kind": "exact_value",
+          "oracle_strength": "none",
+          "oracle_kind": "unknown",
           "oracle": "assert_eq!(r.room(), 3);",
           "relation_reason": "weak_token_substring",
           "relation_confidence": "low",
-          "miss": "no_call_path",
-          "why": "no established call path to the changed code; linked by name only"
+          "miss": "assertion_not_observing",
+          "why": "asserts, but not on the changed value"
         }
       ],
       "stop_reasons": [],
