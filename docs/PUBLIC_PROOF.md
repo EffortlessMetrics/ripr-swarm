@@ -109,7 +109,7 @@ Not measured, and why:
 Each line below is computed from the receipts above. Detail sections follow.
 
 - **Wrong gaps.** On changes from real repositories ripr reported a gap on 0 of 22 whose tests caught every listed mutant (0.0%): no case recorded. On the authored cases, which were written to fill empty corpus cells, it did so on 0 of 425 (0.0%).
-- **Mostly unsure.** On real-repository changes it abstained on 30 of 41 cases (73.2%); on the authored cases, 284 of 837 (33.9%). Abstaining is the safe failure, but each abstention is a change ripr gave the developer no help on.
+- **Mostly unsure.** On real-repository changes it abstained on 30 of 41 cases (73.2%); on the authored cases, 283 of 837 (33.8%). Abstaining is the safe failure, but each abstention is a change ripr gave the developer no help on.
 - **How real mutants compare.** Of 12 mutants on seams ripr called ungripped, real mutation testing caught 0 that ripr said nothing would catch; ripr agreed on 12. No false-gap examples are recorded.
 - **Thin ground truth.** Only 75 of 1745 mutants (4.3%) enter an agreement rate. 493 join a ripr seam precisely, and 418 of those still do not enter a rate.
 - **Cold `ripr pilot` to first useful result.** Worst repository: ripr-swarm at 77.6 s; the bar is at most 30.0 s.
@@ -168,8 +168,8 @@ Only the upstream cases come from real repositories. The authored cases were wri
 | False actionable (of discriminated) | 0/447 (0.0%) | 0/22 (0.0%) | 0/425 (0.0%) |
 | False exposed (of not fully discriminated) | 0/431 (0.0%) | 0/19 (0.0%) | 0/412 (0.0%) |
 | False silent (of not fully discriminated) | 0/431 (0.0%) | 0/19 (0.0%) | 0/412 (0.0%) |
-| Ideal verdict | 564/878 (64.2%) | 11/41 (26.8%) | 553/837 (66.1%) |
-| Abstained (limited or silent where acceptable) | 314/878 (35.8%) | 30/41 (73.2%) | 284/837 (33.9%) |
+| Ideal verdict | 565/878 (64.4%) | 11/41 (26.8%) | 554/837 (66.2%) |
+| Abstained (limited or silent where acceptable) | 313/878 (35.6%) | 30/41 (73.2%) | 283/837 (33.8%) |
 | Findings with a contradiction | 0/1065 (0.0%) | not split by origin | not split by origin |
 
 | Case | Origin | Truth | Ideal | Observed | Static classes | Outcome | Contradictions |
@@ -346,7 +346,7 @@ Only the upstream cases come from real repositories. The authored cases were wri
 | `grid-loop-helper` | authored | discriminated | credited | credited | exposed | ideal | none |
 | `grid-loop-none` | authored | partially_discriminated | gap | gap | weakly_exposed | ideal | none |
 | `grid-loop-property` | authored | partially_discriminated | gap | gap | weakly_exposed | ideal | none |
-| `grid-loop-table` | authored | discriminated | credited | limited | static_unknown | abstained | none |
+| `grid-loop-table` | authored | discriminated | credited | credited | exposed | ideal | none |
 | `grid-match-exact` | authored | discriminated | credited | credited | exposed | ideal | none |
 | `grid-match-guard` | authored | discriminated | credited | credited | exposed | ideal | none |
 | `grid-match-helper` | authored | discriminated | credited | credited | exposed | ideal | none |
