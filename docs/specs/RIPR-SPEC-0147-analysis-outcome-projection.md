@@ -305,6 +305,10 @@ projection does not analyze those regions.
   `#[path]`, a non-UTF-8 file name, a binary or Git LFS pointer source)
   carries recovery `edit_source` ("edit the file or diff as described"),
   whose detail names the edit (#17623);
+- TypeScript test files that register tests in shapes the extractor does not
+  index (template-literal titles, loop-built tests) carry recovery
+  `inspect_unindexed_tests` ("check the tests ripr could not index"), not
+  `inspect_failure`, because nothing failed (#18347);
 - gate and PR-evidence-summary consumers fail closed or disclose the same
   incomplete typed outcome rather than deriving a clean result from zero
   candidates;

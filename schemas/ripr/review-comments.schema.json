@@ -568,7 +568,8 @@
             "declare_preview_excluded_patterns",
             "rename_generated_marked_source",
             "verify_separately",
-            "edit_source"
+            "edit_source",
+            "inspect_unindexed_tests"
           ]
         },
         "detail": { "type": "string", "minLength": 1 }

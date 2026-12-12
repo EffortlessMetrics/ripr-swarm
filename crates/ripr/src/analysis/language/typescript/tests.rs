@@ -21235,7 +21235,10 @@ fn analyze_diff_collapses_test_extraction_partial_into_one_summary() -> Result<(
         single.path.as_deref(),
         Some("tests/tmpltitle_many_1.test.ts")
     );
-    assert_eq!(single.recovery.kind, AnalysisRecoveryKind::InspectFailure);
+    assert_eq!(
+        single.recovery.kind,
+        AnalysisRecoveryKind::InspectUnindexedTests
+    );
     assert_eq!(
         single.bounded_detail.as_deref(),
         Some(
@@ -21247,7 +21250,10 @@ fn analyze_diff_collapses_test_extraction_partial_into_one_summary() -> Result<(
         .ok_or("five gaps must collapse into one summary")?;
     assert_eq!(summary.affected_items, Some(5));
     assert_eq!(summary.path, None);
-    assert_eq!(summary.recovery.kind, AnalysisRecoveryKind::InspectFailure);
+    assert_eq!(
+        summary.recovery.kind,
+        AnalysisRecoveryKind::InspectUnindexedTests
+    );
     assert_eq!(
         summary.bounded_detail.as_deref(),
         Some(

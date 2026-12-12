@@ -299,6 +299,7 @@ impl AnalysisRecoveryKind {
             Self::RenameGeneratedMarkedSource => "rename_generated_marked_source",
             Self::VerifySeparately => "verify_separately",
             Self::EditSource => "edit_source",
+            Self::InspectUnindexedTests => "inspect_unindexed_tests",
         }
     }
 
@@ -317,6 +318,7 @@ impl AnalysisRecoveryKind {
             Self::RenameGeneratedMarkedSource => "rename the generated-marked source",
             Self::VerifySeparately => "check these changes another way",
             Self::EditSource => "edit the file or diff as described",
+            Self::InspectUnindexedTests => "check the tests ripr could not index",
         }
     }
 }
@@ -430,6 +432,11 @@ pub enum AnalysisRecoveryKind {
     /// unresolvable `#[path]`, a non-UTF-8 file name, a binary or Git LFS
     /// pointer source). The recovery detail names the edit (#17623).
     EditSource,
+    /// Some test files register tests in shapes the language's extractor does
+    /// not index (#18347). Nothing failed and a re-run cannot change it: the
+    /// reader checks whether those tests exercise the change, or rewrites
+    /// them in an indexed shape.
+    InspectUnindexedTests,
 }
 
 /// Portable identities of the exact inputs an outcome describes.
