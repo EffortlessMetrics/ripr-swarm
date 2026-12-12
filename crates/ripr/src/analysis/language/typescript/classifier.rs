@@ -10739,6 +10739,38 @@ fn classify_resolved_owner_once(
     } else {
         probe_shape
     };
+    // A write to the flag captured by a returned closure changes the
+    // callback count. Limit this line's view to that effect so an unrelated
+    // result assertion cannot stand in for a count on the wrapped callback.
+    let closure_count = (context.single_line_replacement
+        && probe_shape.family == ProbeFamily::FieldConstruction)
+        .then(|| super::returned_closure_count::before_count(owner, line, old_line_text, line_text))
+        .flatten();
+    let closure_tests;
+    let closure_candidates;
+    let (probe_shape, related_candidates) = if let Some(expected) = closure_count {
+        closure_tests = super::returned_closure_count::observer_tests(
+            related_candidates,
+            owner,
+            expected,
+            sources,
+        );
+        closure_candidates = related_candidates
+            .iter()
+            .copied()
+            .zip(&closure_tests)
+            .map(|(mut candidate, test)| {
+                candidate.test = test;
+                candidate
+            })
+            .collect::<Vec<_>>();
+        (
+            TypeScriptProbeShape::new(ProbeFamily::SideEffect, DeltaKind::Effect),
+            &closure_candidates,
+        )
+    } else {
+        (probe_shape, related_candidates)
+    };
     let mut related = related_tests_for_candidates(related_candidates, Some(&probe_shape.family));
     let bun_array_buffer_facts = collect_related_bun_array_buffer_facts(related_candidates);
     let bun_bridge_hints = collect_related_bun_bridge_hints(&bun_array_buffer_facts);
@@ -11488,7 +11520,13 @@ fn classify_resolved_owner_once(
             StageState::Yes,
             StageState::Weak,
             StageState::Weak,
-            vec![if push_raw_eligible {
+            vec![if let Some(expected) = closure_count {
+                let times = if expected == 1 { "once" } else { "twice" };
+                format!(
+                    "Call the same function returned by `{}` twice and check that its callback ran {times}.",
+                    owner.name
+                )
+            } else if push_raw_eligible {
                 "The available evidence does not establish discrimination of the changed appended value; use an input changed by the edit and assert the appended element.".to_string()
             } else {
                 weak_oracle_missing_summary(
@@ -11803,6 +11841,13 @@ fn classify_resolved_owner_once(
             boundary_text,
             flow_sink.as_ref(),
         );
+        if let Some(expected) = closure_count {
+            facts = vec![MissingDiscriminatorFact::equality_spelled(
+                format!("callback count after two calls to the same wrapper == {expected}"),
+                "The changed closure controls whether the callback runs again.".to_string(),
+                flow_sink.clone(),
+            )];
+        }
         // #17566: on a one-line object literal the line-text reader names the
         // first field (`tag == 'div'`); when the old and new lines tell which
         // single field changed, name that field instead.

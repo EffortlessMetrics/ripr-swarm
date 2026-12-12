@@ -1,0 +1,6 @@
+[[extend]]
+id = "RIPR-SPEC-0247"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/returned_closure_count_tests.rs::a_count_after_two_calls_observes_the_private_closure_flag",
+  "crates/ripr/src/analysis/language/typescript/tests/returned_closure_count_tests.rs::a_closure_count_requires_the_same_wrapper_spy_and_late_assertion",
+]
