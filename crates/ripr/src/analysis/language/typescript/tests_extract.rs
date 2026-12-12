@@ -2,6 +2,15 @@
 
 use super::*;
 
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "policy:6453-activation-projection: shared witness integration follows in #6391"
+    )
+)]
+pub(super) mod activation;
+
 #[path = "tests_extract_hook_identity.rs"]
 mod hook_identity;
 use hook_identity::HookCalls;

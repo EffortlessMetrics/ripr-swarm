@@ -300,6 +300,17 @@ impl DeclarationBindings {
         scope
     }
 
+    /// A nested alias can resolve to a runner while hiding the file import
+    /// with the same spelling. Do not inherit that import's framework.
+    pub(super) fn uses_file_binding(&self, name: &str, at: u32) -> bool {
+        self.binding_scope(name, at) == Some(0)
+    }
+
+    pub(super) fn unshadowed_undefined(&self, at: u32) -> bool {
+        self.binding_scope("undefined", at).is_none()
+            && !self.global_writes.iter().any(|name| name == "undefined")
+    }
+
     fn binding_scope(&self, name: &str, at: u32) -> Option<usize> {
         let mut scope = self.innermost_scope(at);
         while let Some(index) = scope {
