@@ -525,25 +525,42 @@ pub(crate) fn macro_binding_scan(
 /// rebind (#10357).
 pub(crate) const DROP_IN_VALUE_MACROS: &[&str] = &["json", "anyhow"];
 
-/// Standard macros that cannot return a value from the enclosing function,
-/// whose workspace rebinding the owner-pin scans look for.
-pub(crate) const TRUSTED_MACRO_NAMES: &[&str] = &[
+/// Keep the trusted-name scan and the claims import, direction and assertion
+/// readers on the same declarations without allocating on either path.
+macro_rules! trusted_macro_inventory {
+    ($($name:literal $(=> ($kind:ident, $variant:expr))?),* $(,)?) => {
+        /// Macros the owner-pin scans check for workspace rebinding.
+        pub(crate) const TRUSTED_MACRO_NAMES: &[&str] = &[$($name),*];
+
+        const CLAIMS_MACROS: &[ClaimsMacro] = &[
+            $(
+                $(ClaimsMacro {
+                    name: $name,
+                    kind: ClaimsMacroKind::$kind,
+                    payload_variant: $variant,
+                },)?
+            )*
+        ];
+    };
+}
+
+trusted_macro_inventory! {
     "assert",
     "assert_eq",
     // claims' `assert_ok!`, `assert_err!`, `assert_some!` and `assert_none!`
     // evaluate their operand and panic on the wrong variant; none can
     // return. Only a manifest-verified `use claims::{assert_ok, ..}` import
     // keeps one trusted.
-    "assert_err",
+    "assert_err" => (Variant, None),
     "assert_ne",
-    "assert_none",
-    "assert_ok",
+    "assert_none" => (Variant, None),
+    "assert_ok" => (Payload, Some("Ok")),
     // `assert_ok_eq!` and `assert_some_eq!` (RIPR-SPEC-0197 claims payload
     // equality pins) evaluate their first operand once and compare its
     // payload, like `assert_eq!`; trusted only on the same verified import.
-    "assert_ok_eq",
-    "assert_some",
-    "assert_some_eq",
+    "assert_ok_eq" => (PayloadEq, Some("Ok")),
+    "assert_some" => (Payload, Some("Some")),
+    "assert_some_eq" => (PayloadEq, Some("Some")),
     "cfg",
     "column",
     "concat",
@@ -586,7 +603,7 @@ pub(crate) const TRUSTED_MACRO_NAMES: &[&str] = &[
     "vec",
     "write",
     "writeln",
-];
+}
 
 /// The trusted macro names a file's binding sites may report, whatever the
 /// workspace context: any trusted subset, package set, module resolution or
@@ -1291,6 +1308,55 @@ impl BoundNames {
     }
 }
 
+/// Whether `node` may take over the `tracing` or `log` root (#16420).
+fn logging_root_rebound(node: &SyntaxNode) -> bool {
+    #[cfg(test)]
+    LOGGING_ROOT_CHECKS.with(|count| count.set(count.get() + 1));
+    LOGGING_CRATES
+        .iter()
+        .any(|krate| crate_namespace_rebound(node, krate))
+        || item_macro_names_root(node, LOGGING_CRATES)
+}
+
+#[cfg(test)]
+thread_local! {
+    static LOGGING_ROOT_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Test witness (#18222): how many nodes [`logging_root_rebound`] read.
+#[cfg(test)]
+pub(crate) fn take_logging_root_checks() -> usize {
+    LOGGING_ROOT_CHECKS.with(|count| count.replace(0))
+}
+
+/// Whether `root` is the crate name of a package in `packages` (its `-`
+/// read as `_`). Every `use` item of every per-name scan asks it (#18222),
+/// so it reads only the packages whose names start with the root's text
+/// before its first `_`: a matching package name must carry exactly those
+/// bytes, since only a root's `_` can stand for a package's `-`. Normalizing every package name
+/// per ask cost one allocation per package per `use` item per scan.
+fn names_workspace_package(packages: &BTreeSet<String>, root: &str) -> bool {
+    // A normalized package name holds no `-`, so a root spelling one never
+    // matches.
+    if root.contains('-') {
+        return false;
+    }
+    let prefix = root.split('_').next().unwrap_or(root);
+    packages
+        .range::<str, _>((
+            std::ops::Bound::Included(prefix),
+            std::ops::Bound::Unbounded,
+        ))
+        .take_while(|package| package.starts_with(prefix))
+        .any(|package| {
+            package.len() == root.len()
+                && package
+                    .bytes()
+                    .zip(root.bytes())
+                    .all(|(have, want)| have == want || have == b'-' && want == b'_')
+        })
+}
+
 fn macro_binding_sites_in_tree(
     source: &str,
     packages: &BTreeSet<String>,
@@ -1343,15 +1409,14 @@ fn macro_binding_sites_in_tree(
             )
         })
     };
+    let names_package = |root: &str| names_workspace_package(packages, root);
     // A workspace package, a module of this file, or an alias (`use x as ..`,
     // `extern crate x as ..`) that takes a drop-in crate's name can export a
     // different `assert_eq!` under that path. A leading `::` names an extern
     // crate, which no module can shadow; an `extern crate` alias still can.
     let drop_in_shadowed = |root: &str, external: bool| {
         let named = |name: ast::Name| name.text().trim_start_matches("r#") == root;
-        packages
-            .iter()
-            .any(|package| package.replace('-', "_") == root)
+        names_package(root)
             || binding_free.site_nodes.iter().cloned().any(|node| {
                 ast::Rename::cast(node.clone())
                     .and_then(|rename| rename.name())
@@ -1415,6 +1480,14 @@ fn macro_binding_sites_in_tree(
             && (external || !plain_import_names().contains(root))
             && drop_in_verified(root)
     };
+    // #18222: whether every out-of-line `mod` of this file resolves to an
+    // indexed file. Each private file-level foreign glob asks it, so it is
+    // answered once per scan from the collected modules instead of a walk of
+    // the whole tree per glob.
+    let out_of_line_modules_resolved = std::cell::OnceCell::new();
+    let queries_logging = trusted
+        .iter()
+        .any(|name| LEVELED_LOGGING_MACROS.contains(name));
     for node in &binding_free.site_nodes {
         // `extern crate other as std;` at a crate root rebinds the name for
         // every file, so a standard-root glob elsewhere cannot be trusted.
@@ -1459,12 +1532,9 @@ fn macro_binding_sites_in_tree(
         // `log` may take over the root a bare logging import names, and so
         // may an item-position macro call whose tokens name either root
         // (`cfg_if! { if #[cfg(unix)] { use compat as tracing; } }`), since
-        // its expansion is not read.
-        if LOGGING_CRATES
-            .iter()
-            .any(|krate| crate_namespace_rebound(node, krate))
-            || item_macro_names_root(node, LOGGING_CRATES)
-        {
+        // its expansion is not read. Only a query naming a logging macro can
+        // report this site, so the others skip the per-node check (#18222).
+        if queries_logging && logging_root_rebound(node) {
             for name in trusted
                 .iter()
                 .copied()
@@ -1917,10 +1987,7 @@ fn macro_binding_sites_in_tree(
                 .next()
                 .unwrap_or("")
                 .trim();
-            let own = matches!(root, "crate" | "self" | "super")
-                || packages
-                    .iter()
-                    .any(|package| package.replace('-', "_") == root);
+            let own = matches!(root, "crate" | "self" | "super") || names_package(root);
             // #8388: a glob rooted at the standard crates (`use
             // core::simd::prelude::*`) names only items the standard library
             // defines, and its one `assert_eq!` is the standard macro, so it
@@ -1957,9 +2024,7 @@ fn macro_binding_sites_in_tree(
                     name.is_some_and(|name| name.text().trim_start_matches("r#") == root)
                 };
                 matches!(root, "std" | "core" | "alloc")
-                    && !packages
-                        .iter()
-                        .any(|package| package.replace('-', "_") == root)
+                    && !names_package(root)
                     && !list.syntax().children().any(|child| {
                         if child == *import.syntax() {
                             return false;
@@ -2030,24 +2095,29 @@ fn macro_binding_sites_in_tree(
                         // indexed file; one that does not may lead to a test
                         // the module edges cannot place beneath this file.
                         let confined = private
-                            && import
-                                .syntax()
-                                .ancestors()
-                                .last()
-                                .into_iter()
-                                .flat_map(|root| root.descendants())
-                                .filter_map(ast::Module::cast)
-                                .filter(|module| module.item_list().is_none())
-                                .all(|module| {
-                                    module.mod_token().zip(module.name()).is_some_and(
-                                        |(token, name)| {
-                                            let line = lines
-                                                .get_or_init(|| LineIndex::new(source))
-                                                .line(token.text_range().start());
-                                            module_resolved(line, &format!("mod {};", name.text()))
-                                        },
-                                    )
-                                });
+                            && *out_of_line_modules_resolved.get_or_init(|| {
+                                // `modules` holds every module of this
+                                // file's tree in the same preorder.
+                                binding_free
+                                    .modules
+                                    .iter()
+                                    .cloned()
+                                    .filter_map(ast::Module::cast)
+                                    .filter(|module| module.item_list().is_none())
+                                    .all(|module| {
+                                        module.mod_token().zip(module.name()).is_some_and(
+                                            |(token, name)| {
+                                                let line = lines
+                                                    .get_or_init(|| LineIndex::new(source))
+                                                    .line(token.text_range().start());
+                                                module_resolved(
+                                                    line,
+                                                    &format!("mod {};", name.text()),
+                                                )
+                                            },
+                                        )
+                                    })
+                            });
                         ambiguous.extend(
                             all(line, MacroBindingKind::ForeignGlob(path), private)
                                 .into_iter()
@@ -3270,8 +3340,8 @@ pub(crate) fn source_imported_claims_macros(
         .filter(|item| item.use_tree_list().is_none() && item.rename().is_none())
         .collect();
     CLAIMS_MACROS
-        .into_iter()
-        .map(|(name, _)| name)
+        .iter()
+        .map(|entry| entry.name)
         .filter(|name| {
             uses.iter().any(|item| {
                 is_drop_in_assertion(item, name) && import_reaches_test(item, name, &test_fn)
@@ -3294,25 +3364,22 @@ pub(crate) enum ClaimsMacroKind {
     PayloadEq,
 }
 
-/// The one table of claims macros. Macro-name knowledge lives here: a new
-/// claims macro is one row plus its entry in [`TRUSTED_MACRO_NAMES`] (a test
-/// holds the two together), and the import scan, the drop-in crate lookup, the
-/// payload route and the equality nomination all read this table (#12394).
-const CLAIMS_MACROS: [(&str, ClaimsMacroKind); 6] = [
-    ("assert_err", ClaimsMacroKind::Variant),
-    ("assert_none", ClaimsMacroKind::Variant),
-    ("assert_ok", ClaimsMacroKind::Payload),
-    ("assert_ok_eq", ClaimsMacroKind::PayloadEq),
-    ("assert_some", ClaimsMacroKind::Payload),
-    ("assert_some_eq", ClaimsMacroKind::PayloadEq),
-];
+struct ClaimsMacro {
+    name: &'static str,
+    kind: ClaimsMacroKind,
+    payload_variant: Option<&'static str>,
+}
+
+fn claims_macro(name: &str) -> Option<&'static ClaimsMacro> {
+    CLAIMS_MACROS.iter().find(|entry| entry.name == name)
+}
 
 /// The claims macros of `kind`, in table order.
 pub(crate) fn claims_macro_names(kind: ClaimsMacroKind) -> impl Iterator<Item = &'static str> {
     CLAIMS_MACROS
-        .into_iter()
-        .filter(move |(_, candidate)| *candidate == kind)
-        .map(|(name, _)| name)
+        .iter()
+        .filter(move |entry| entry.kind == kind)
+        .map(|entry| entry.name)
 }
 
 /// The variant a claims `Payload` / `PayloadEq` macro requires and unwraps
@@ -3320,18 +3387,12 @@ pub(crate) fn claims_macro_names(kind: ClaimsMacroKind) -> impl Iterator<Item = 
 /// `None` for the variant-only macros and for any other name. The opposite
 /// exit panics the macro before any comparison, so a pin reads only on this one.
 pub(crate) fn claims_payload_variant(name: &str) -> Option<&'static str> {
-    match name {
-        "assert_ok" | "assert_ok_eq" => Some("Ok"),
-        "assert_some" | "assert_some_eq" => Some("Some"),
-        _ => None,
-    }
+    claims_macro(name)?.payload_variant
 }
 
 /// Whether `name` is a claims macro of any kind.
 fn is_claims_macro(name: &str) -> bool {
-    CLAIMS_MACROS
-        .iter()
-        .any(|(candidate, _)| *candidate == name)
+    claims_macro(name).is_some()
 }
 
 /// Trusted names whose trust is the test-side binding scan's alone (#6578): the
@@ -3504,6 +3565,8 @@ struct BindingFreeFileIndex {
     use_names: BTreeSet<String>,
     rules: Vec<ast::MacroRules>,
     modules: Vec<SyntaxNode>,
+    /// Every macro call, in source order (a preorder walk), which
+    /// [`binding_free_local_wrapper`] relies on to bound its scan by offset.
     calls: Vec<ast::MacroCall>,
     /// Every node a binding-site scan can react to, in source order. The scan
     /// runs once per queried name set over the same tree, so it walks this
@@ -3519,7 +3582,18 @@ struct BindingFreeFileIndex {
     /// one definition, and its textual scope walks the whole enclosing
     /// module, so answering per call is quadratic in calls x module size.
     wrapper_definitions: std::cell::RefCell<BTreeMap<ra_ap_syntax::TextSize, WrapperDefinition>>,
+    /// For each wrapper name and trusted-name list, the indices into `calls`
+    /// (in source order) of the calls that are not an inert call of that
+    /// same wrapper: the only calls that can shadow it between its
+    /// definition and a call. Asking every call of a wrapper to re-read the
+    /// tokens of every call before it was quadratic in a file of many
+    /// wrapper calls (#11738).
+    wrapper_shadow_candidates: std::cell::RefCell<WrapperShadowCandidates>,
 }
+
+/// [`BindingFreeFileIndex::wrapper_shadow_candidates`], keyed by the
+/// wrapper name and the trusted names in the order the caller gave them.
+type WrapperShadowCandidates = BTreeMap<(String, Vec<String>), std::sync::Arc<Vec<usize>>>;
 
 /// What [`binding_free_local_wrapper`] needs from a `macro_rules!`
 /// definition, independent of the call and the trusted names.
@@ -3694,6 +3768,7 @@ impl BindingFreeFileIndex {
             call_nodes,
             passthrough: super::passthrough_item_macros::passthrough_invocation_starts(root),
             wrapper_definitions: std::cell::RefCell::default(),
+            wrapper_shadow_candidates: std::cell::RefCell::default(),
         }
     }
 }
@@ -3791,16 +3866,73 @@ fn binding_free_local_wrapper(
             ast::BlockExpr::can_cast(node.kind()) && !node.text_range().contains(call_start)
         })
     };
-    facts
-        .calls
+    let candidates = wrapper_shadow_candidates(facts, &name, trusted);
+    let first = candidates.partition_point(|&index| {
+        facts
+            .calls
+            .get(index)
+            .is_some_and(|other| other.syntax().text_range().start() < definition_end)
+    });
+    candidates
+        .get(first..)
+        .unwrap_or_default()
         .iter()
-        .filter(|other| between(other.syntax()) && !in_block(other))
-        .all(|other| {
-            bare_macro_name(other).is_some_and(|other_name| other_name == name)
-                && other
-                    .token_tree()
-                    .is_some_and(|tree| inert_tokens(&non_trivia_tokens(tree.syntax()), trusted))
-        })
+        .filter_map(|&index| facts.calls.get(index))
+        .take_while(|other| other.syntax().text_range().start() < call_start)
+        .all(|other| !between(other.syntax()) || in_block(other))
+}
+
+/// The indices into `facts.calls` of the calls that are not an inert call
+/// of the wrapper `name` under `trusted`, in source order, read once per
+/// file and query.
+fn wrapper_shadow_candidates(
+    facts: &BindingFreeFileIndex,
+    name: &str,
+    trusted: &[&str],
+) -> std::sync::Arc<Vec<usize>> {
+    #[cfg(test)]
+    WRAPPER_SHADOW_QUERIES.with(|count| count.set(count.get() + 1));
+    let key = (
+        name.to_string(),
+        trusted.iter().map(|name| (*name).to_string()).collect(),
+    );
+    if let Some(candidates) = facts.wrapper_shadow_candidates.borrow().get(&key) {
+        return std::sync::Arc::clone(candidates);
+    }
+    #[cfg(test)]
+    WRAPPER_SHADOW_SCANS.with(|count| count.set(count.get() + 1));
+    let candidates: std::sync::Arc<Vec<usize>> = std::sync::Arc::new(
+        facts
+            .calls
+            .iter()
+            .enumerate()
+            .filter(|(_, other)| !inert_call_of(other, name, trusted))
+            .map(|(index, _)| index)
+            .collect(),
+    );
+    facts
+        .wrapper_shadow_candidates
+        .borrow_mut()
+        .insert(key, std::sync::Arc::clone(&candidates));
+    candidates
+}
+
+/// Whether `other` is a bare call of the wrapper `name` whose tokens are
+/// inert under `trusted`.
+fn inert_call_of(other: &ast::MacroCall, name: &str, trusted: &[&str]) -> bool {
+    bare_macro_name(other).is_some_and(|other_name| other_name == name)
+        && other
+            .token_tree()
+            .is_some_and(|tree| inert_tokens(&non_trivia_tokens(tree.syntax()), trusted))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test-only counts of [`wrapper_shadow_candidates`] asks and of the
+    /// token scans behind them, so a test can pin one scan per file and
+    /// query however many calls ask.
+    static WRAPPER_SHADOW_QUERIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static WRAPPER_SHADOW_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Whether the one local definition `call` names invokes, in its body, a
@@ -4845,9 +4977,10 @@ fn owner_pin_assertions_with_matches(
             // `assert!` is collected for the bool-owner pin and
             // `debug_assert_eq!` for its profile limit (#8051); the classify
             // side decides which spelling a pin may use.
-            if call.path().is_none_or(|path| {
-                !names_candidate_assertion(&path.syntax().text().to_string(), &ASSERTION_CANDIDATES)
-            }) {
+            if call
+                .path()
+                .is_none_or(|path| !names_candidate_assertion(&path.syntax().text().to_string()))
+            {
                 continue;
             }
             let range = call.syntax().text_range();
@@ -5391,9 +5524,10 @@ fn local_helper_assertions(
         {
             // The same candidate spellings as the test's own assertions.
             // Their execution and bindings still pass the shared helper gate.
-            if call.path().is_none_or(|path| {
-                !names_candidate_assertion(&path.syntax().text().to_string(), &ASSERTION_CANDIDATES)
-            }) {
+            if call
+                .path()
+                .is_none_or(|path| !names_candidate_assertion(&path.syntax().text().to_string()))
+            {
                 continue;
             }
             let range = call.syntax().text_range();
@@ -7838,11 +7972,8 @@ fn cfg_if_macro_use_modules(tree: &ast::TokenTree) -> Option<Vec<(TextSize, Stri
     (words("macro_use") == modules.len()).then_some(modules)
 }
 
-/// The assertion macros the owner-pin collectors read (#8983), in the test body
-/// and in the check helpers it calls.
-const ASSERTION_CANDIDATES: [&str; 8] = [
-    "assert_ok_eq",
-    "assert_some_eq",
+/// Standard assertions the owner-pin collectors read in tests and their check helpers (#8983).
+const STANDARD_ASSERTIONS: [&str; 6] = [
     "assert_eq",
     "assert",
     "debug_assert_eq",
@@ -7851,21 +7982,19 @@ const ASSERTION_CANDIDATES: [&str; 8] = [
     "debug_assert",
 ];
 
-/// A macro path that may be one of the `leaves` assertions: the bare name,
-/// or `assert_eq` / `assert` under a `std`/`core` root (#7857, #8927). A qualified candidate
-/// is admitted only when [`has_escape`] finds its root unrebound, so a
-/// rebinding refuses the whole test with the path named.
-fn names_candidate_assertion(path: &str, leaves: &[&str]) -> bool {
+/// Bare standard assertions and claims payload-equality macros can be
+/// candidates. Only the standard assertions have a qualified path here.
+fn names_candidate_assertion(path: &str) -> bool {
     let path: String = path.split_whitespace().collect();
     let unrooted = path.strip_prefix("::").unwrap_or(&path);
     match unrooted.split_once("::") {
-        Some((
-            "std" | "core",
-            leaf @ ("assert_eq" | "assert_ne" | "debug_assert_eq" | "debug_assert_ne" | "assert"
-            | "debug_assert"),
-        )) => leaves.contains(&leaf),
+        Some(("std" | "core", leaf)) => STANDARD_ASSERTIONS.contains(&leaf),
         Some(_) => false,
-        None => leaves.contains(&unrooted),
+        None => {
+            STANDARD_ASSERTIONS.contains(&unrooted)
+                || claims_macro(unrooted)
+                    .is_some_and(|entry| entry.kind == ClaimsMacroKind::PayloadEq)
+        }
     }
 }
 
@@ -7876,17 +8005,10 @@ fn names_candidate_assertion(path: &str, leaves: &[&str]) -> bool {
 fn is_standard_qualified_macro(path: &str, call: &ast::MacroCall, trusted: &[&str]) -> bool {
     // The parser keeps the spacing of `std :: assert_eq`.
     let path: String = path.split_whitespace().collect();
-    path.rsplit("::").next().is_some_and(|leaf| {
-        matches!(
-            leaf,
-            "assert_eq"
-                | "assert_ne"
-                | "debug_assert_eq"
-                | "debug_assert_ne"
-                | "assert"
-                | "debug_assert"
-        ) && trusted.contains(&leaf)
-    }) && std_macro_root_is_unrebound(&path, call.syntax())
+    path.rsplit("::")
+        .next()
+        .is_some_and(|leaf| STANDARD_ASSERTIONS.contains(&leaf) && trusted.contains(&leaf))
+        && std_macro_root_is_unrebound(&path, call.syntax())
 }
 
 /// `Ok` when the invocation runs on every execution of the test body;
@@ -9463,3 +9585,6 @@ mod extern_crate_scan_tests;
 
 #[cfg(test)]
 mod literal_nested_expansion_tests;
+
+#[cfg(test)]
+mod scan_per_name_work_tests;

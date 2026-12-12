@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- A Rust method that reads its enum receiver as a number, such as `Level::from_usize(*self as usize)` changed to `Level::from_usize((*self as usize).min(4))`, no longer reads `exposed` when every related test calls it only on variants where both versions compute the same number. The finding stays `weakly_exposed`; a test that calls it on a variant where they differ keeps its credit (#17347).
