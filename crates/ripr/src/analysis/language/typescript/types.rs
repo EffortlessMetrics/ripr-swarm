@@ -207,7 +207,7 @@ pub(crate) struct TypeScriptTest {
     pub(crate) file: PathBuf,
     pub(crate) line: usize,
     pub(crate) body_text: String,
-    /// Reach-only source with unreferenced local function values masked.
+    /// Execution view with unused functions masked and direct callees normalized.
     /// The original body remains available for snippets and oracle evidence.
     pub(crate) reach_body_text: Option<String>,
     pub(crate) assertions: Vec<TypeScriptAssertion>,
@@ -375,6 +375,12 @@ impl TypeScriptTest {
 }
 
 impl TypeScriptTest {
+    /// Use the same call spelling for relation discovery and for confirming
+    /// an imported alias or reading call arguments after that discovery.
+    pub(crate) fn execution_body(&self) -> &str {
+        self.reach_body_text.as_deref().unwrap_or(&self.body_text)
+    }
+
     /// Relation decisions use the admitted execution surface without changing
     /// the source/oracle object retained in a related-test candidate.
     pub(crate) fn reach_view(&self) -> Option<Self> {
