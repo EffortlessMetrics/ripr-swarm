@@ -143,3 +143,26 @@ fn complementary_mod_declarations_keep_plain_test_route_open() -> Result<(), Str
     let _ = fs::remove_dir_all(root);
     Ok(())
 }
+
+/// #14230: a declaring file is read as the index reads it. A leading BOM
+/// (common from Windows editors) used to fail the clean parse, so the
+/// parent `#[cfg]` gate was missed; CRLF line endings keep the gate too.
+#[test]
+fn bom_or_crlf_declaring_file_keeps_its_parent_gate() -> Result<(), String> {
+    let owner = "pub fn f(n: u8) -> u8 { if n > 5 { 1 } else { 0 } }\n";
+    for (name, lib) in [
+        ("bom", "\u{feff}#[cfg(feature = \"extra\")]\nmod extra;\n"),
+        ("crlf", "#[cfg(feature = \"extra\")]\r\nmod extra;\r\n"),
+    ] {
+        let root = temp_crate(
+            &format!("lib-{name}"),
+            &[("src/lib.rs", lib), ("src/extra.rs", owner)],
+        )?;
+        assert!(
+            owner_gated_by_parent_mod_declarations(&root, Path::new("src/extra.rs")),
+            "{name} lib.rs keeps the parent gate"
+        );
+        let _ = fs::remove_dir_all(root);
+    }
+    Ok(())
+}

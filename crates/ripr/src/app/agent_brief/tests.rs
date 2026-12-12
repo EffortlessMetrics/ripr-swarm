@@ -1546,6 +1546,8 @@ fn selection_counts_every_policy_omission_in_omitted_by_policy() -> Result<(), S
     assert_eq!(selection.omitted_by_policy, 13);
     // #14082: configured off is a choice, not a seam ripr could not judge.
     assert_eq!(selection.omitted_static_limited, 0);
+    // #18050: a configured-off weak seam is not evidence of resolution.
+    assert_eq!(selection.omitted_strongly_gripped, 0);
     let class = SeamGripClass::Ungripped;
     for unknown in [
         SeamGripClass::ActivationUnknown,
@@ -1574,6 +1576,77 @@ fn selection_counts_every_policy_omission_in_omitted_by_policy() -> Result<(), S
     // An explicit --seam request never reaches review-comments (its
     // scope is not diff-scoped), so its fixed 0 cannot enable a false
     // resolution.
+    Ok(())
+}
+
+/// #18050: strongly gripped seams omitted by policy (default `off`, or a
+/// visible severity that is still not a gap) are counted apart, so baseline
+/// diff can tell "evaluated and strong" from "dropped unread".
+#[test]
+fn selection_counts_strongly_gripped_policy_omissions_apart() -> Result<(), String> {
+    let seams = vec![
+        classified(
+            "src/pricing.rs",
+            10,
+            "pricing::strong_a",
+            "amount > 1",
+            SeamGripClass::StronglyGripped,
+        ),
+        classified(
+            "src/pricing.rs",
+            11,
+            "pricing::strong_b",
+            "amount > 2",
+            SeamGripClass::StronglyGripped,
+        ),
+        classified(
+            "src/pricing.rs",
+            12,
+            "pricing::weak",
+            "amount > 3",
+            SeamGripClass::WeaklyGripped,
+        ),
+    ];
+    let working_set = AgentBriefResolvedWorkingSet::files(vec![PathBuf::from("src/pricing.rs")]);
+    for config_text in ["", "[severity.seams]\nstrongly_gripped = \"note\"\n"] {
+        let config = tests_only_parse(config_text)?;
+        let selection = select_with_config(&seams, &working_set, 3, &config);
+        assert_eq!(selection.top_seams.len(), 1, "{config_text:?}");
+        assert_eq!(selection.omitted_by_policy, 2, "{config_text:?}");
+        assert_eq!(selection.omitted_strongly_gripped, 2, "{config_text:?}");
+    }
+    let config = tests_only_parse("[severity.seams]\nweakly_gripped = \"off\"\n")?;
+    let selection = select_with_config(&seams, &working_set, 3, &config);
+    assert_eq!(selection.omitted_by_policy, 3);
+    assert_eq!(selection.omitted_strongly_gripped, 2);
+    for (omission, strong) in [
+        (
+            AgentBriefOmission::ConfiguredOff(SeamGripClass::StronglyGripped),
+            true,
+        ),
+        (
+            AgentBriefOmission::NotActionable(SeamGripClass::StronglyGripped),
+            true,
+        ),
+        (
+            AgentBriefOmission::ConfiguredOff(SeamGripClass::WeaklyGripped),
+            false,
+        ),
+        (
+            AgentBriefOmission::NotActionable(SeamGripClass::Intentional),
+            false,
+        ),
+        (
+            AgentBriefOmission::NotActionable(SeamGripClass::Suppressed),
+            false,
+        ),
+        (
+            AgentBriefOmission::EvidenceLimited(SeamGripClass::WeaklyGripped),
+            false,
+        ),
+    ] {
+        assert_eq!(omission.is_strongly_gripped(), strong, "{omission:?}");
+    }
     Ok(())
 }
 
@@ -2245,6 +2318,7 @@ fn brief_names_a_head_only_arm_seam_result() -> Result<(), String> {
         omitted_by_cap: 0,
         omitted_by_policy: 0,
         omitted_static_limited: 0,
+        omitted_strongly_gripped: 0,
         withheld_changed_gaps: Vec::new(),
     };
     attach_agent_brief_arm_results(&root, &mut selection);
