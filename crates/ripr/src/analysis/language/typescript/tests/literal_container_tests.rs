@@ -52,7 +52,7 @@ fn all_literal_containers_are_concrete_for_the_equality_matchers() -> Result<(),
 
 #[test]
 fn prototype_setters_stay_dynamic_even_in_flat_expected_objects() -> Result<(), String> {
-    for matcher in ["toEqual", "toStrictEqual", "toMatchObject"] {
+    for matcher in ["toEqual", "toStrictEqual"] {
         for value in [
             "{ __proto__: null }",
             r#"{ "__proto__": false, value: 2 }"#,
@@ -74,6 +74,18 @@ fn prototype_setters_stay_dynamic_even_in_flat_expected_objects() -> Result<(), 
                 "{call}"
             );
         }
+    }
+    // `toMatchObject` reads a flat object's listed own fields key by key, so
+    // a flat setter stays with that reader (it lists no field for the setter
+    // and still pins `value`); a nested setter is dynamic as before.
+    for (value, dynamic) in [
+        ("{ __proto__: null }", false),
+        (r#"{ "__proto__": false, value: 2 }"#, false),
+        (r#"{ inner: [{ __proto__: null }] }"#, true),
+    ] {
+        let call = format!("expect(r).toMatchObject({value})");
+        let assertion = first_assertion(&call)?;
+        assert_eq!(assertion.has_dynamic_matcher_arg, dynamic, "{call}");
     }
     Ok(())
 }
