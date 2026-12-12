@@ -827,3 +827,27 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — rust_transitive_reach_test_helper_chain (64)
+
+Reason:
+RIPR-SPEC-0122: the no-path Note gives the analyzer-limitation route the findings' next step names instead of adding co-located tests (#17336); human text only
+
+Command:
+`cargo xtask goldens bless rust_transitive_reach_test_helper_chain --reason "..."`
+
+Updated:
+- `expected/human.txt`
+- `expected/human-full.txt`
+
+## Pending — rust_transitive_reach_test_helper_chain (65)
+
+Reason:
+RIPR-SPEC-0122: the no-path Note tail says tests through the public API cannot close ripr's tracing limitation, matching #17919's next step
+
+Command:
+`cargo xtask goldens bless rust_transitive_reach_test_helper_chain --reason "..."`
+
+Updated:
+- `expected/human.txt`
+- `expected/human-full.txt`
