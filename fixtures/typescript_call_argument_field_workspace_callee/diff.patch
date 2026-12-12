@@ -1,0 +1,12 @@
+diff --git a/src/load.ts b/src/load.ts
+--- a/src/load.ts
++++ b/src/load.ts
+@@ -4,7 +4,7 @@ function send(url: string, options: { headers: { accept: string } }): string {
+ 
+ export function describeLoad(slug: string): string {
+   const request = send(`/api/${slug}`, {
+-    headers: { accept: "text/plain" },
++    headers: { accept: "application/json" },
+   });
+   return request;
+ }
