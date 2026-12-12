@@ -25,6 +25,18 @@ case = "py-shapes-decorator-retry-count"
 reason = "Limited by design (RIPR-SPEC-0238 Decision 16, #9619): the oracle depends on module state across calls, and its equivalent twin must not credit. Delete this entry when a fixture-backed state evaluator credits the row."
 
 [[entry]]
+case = "py-spec0201-ex01-render-with-local"
+reason = "RIPR-SPEC-0201 example 1 names the unresolved self call through a multi-statement renderer. The exact padding assertion catches the edit."
+
+[[entry]]
+case = "py-spec0201-ex05-post-with-local"
+reason = "RIPR-SPEC-0201 example 5 leaves the helper unresolved because the module function constructs the class internally. The public function test catches the edit."
+
+[[entry]]
+case = "py-spec0201-ex06-six-hop-class-method"
+reason = "RIPR-SPEC-0201 example 6 stops the walk after five hops. The test calls the entry class method and catches the sixth helper edit."
+
+[[entry]]
 case = "py-spec0233-ex11-fluent-helper"
 reason = "Tests discriminate the change but ripr abstains; accepted baseline carried over from the retired missed_credit_ceiling line (#10222). Delete this file when the row credits."
 

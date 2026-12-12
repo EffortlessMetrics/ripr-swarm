@@ -1,0 +1,28 @@
+{
+  "case_id": "py-spec0201-ex01-render-with-local",
+  "subject_id": "authored-py-pytest-spec-controls",
+  "origin": "authored",
+  "anchor": "demo/ledger.py:3",
+  "behavior_family": "return_value",
+  "test_shape": "pytest_construct_then_render_with_local",
+  "hard_case": true,
+  "truth": "discriminated",
+  "ideal_verdict": "credited",
+  "observed_verdict": "limited",
+  "followed_retarget": false,
+  "changed_since_labeling": false,
+  "observed_classifications": [
+    "no_static_path"
+  ],
+  "observed_evidence": {
+    "static_limit_kinds": [
+      "python_transitive_reach_unresolved"
+    ],
+    "missing_discriminators": []
+  },
+  "outcome": "abstained",
+  "contradictions": [],
+  "findings_scored": 1,
+  "findings_contradicted": 0,
+  "contradiction_counts": {}
+}

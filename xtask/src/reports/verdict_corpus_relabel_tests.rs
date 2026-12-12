@@ -1018,6 +1018,7 @@ fn toy_case(case_id: &str, state: TruthState, toolchain: &str) -> Case {
         axes: Vec::new(),
         perl_facts: None,
         expected_oracle: None,
+        record_evidence: false,
     }
 }
 

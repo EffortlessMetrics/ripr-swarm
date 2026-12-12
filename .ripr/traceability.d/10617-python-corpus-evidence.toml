@@ -1,0 +1,4 @@
+[[extend]]
+id = "RIPR-SPEC-0219"
+code = ["xtask/src/reports/verdict_corpus.rs"]
+tests = ["xtask/src/reports/verdict_corpus_tests.rs::opted_in_rows_distinguish_named_limits_and_missing_discriminators"]

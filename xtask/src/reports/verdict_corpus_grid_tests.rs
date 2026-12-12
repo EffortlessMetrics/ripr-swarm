@@ -23,6 +23,7 @@ fn row(
         followed_retarget: false,
         changed_since_labeling: false,
         observed_classifications: Vec::new(),
+        observed_evidence: None,
         outcome,
         abstention_expected: false,
         contradictions: Vec::new(),

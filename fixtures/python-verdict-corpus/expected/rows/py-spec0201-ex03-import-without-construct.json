@@ -14,6 +14,10 @@
   "observed_classifications": [
     "no_static_path"
   ],
+  "observed_evidence": {
+    "static_limit_kinds": [],
+    "missing_discriminators": []
+  },
   "outcome": "abstained",
   "contradictions": [],
   "findings_scored": 1,
