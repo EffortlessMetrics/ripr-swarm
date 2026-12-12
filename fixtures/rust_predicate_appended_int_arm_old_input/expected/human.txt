@@ -29,8 +29,11 @@ Next: drill into the top finding:
   ripr explain --root <cwd>/fixtures/rust_predicate_appended_int_arm_old_input/input --diff <cwd>/fixtures/rust_predicate_appended_int_arm_old_input/diff.patch --mode fast probe:src_lib.rs:predicate:f49bf9fa
   ripr context --root <cwd>/fixtures/rust_predicate_appended_int_arm_old_input/input --diff <cwd>/fixtures/rust_predicate_appended_int_arm_old_input/diff.patch --mode fast --at probe:src_lib.rs:predicate:f49bf9fa
   no repair start offered: this finding's changed line holds 2 spots (`n == 1`, `n == 2`) and ripr will not pick one for you; follow the Next step above
-Write a test for it:
-  ripr agent stub --root <cwd>/fixtures/rust_predicate_appended_int_arm_old_input/input --seam-id 1d51e9f3379f4c36
+Choose a test-stub spot for probe:src_lib.rs:predicate:f49bf9fa: src/lib.rs:2 holds more than one predicate_boundary spot, so --at cannot pick one
+  Each command below produces a stub, but ripr could not tell which spot your change touches.
+  They do not establish a repair binding or close a static limitation.
+  ripr agent stub --root <cwd>/fixtures/rust_predicate_appended_int_arm_old_input/input --seam-id adf3e42c19874676
+  ripr agent stub --root <cwd>/fixtures/rust_predicate_appended_int_arm_old_input/input --seam-id ade2e62c1978d6a9
   Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;

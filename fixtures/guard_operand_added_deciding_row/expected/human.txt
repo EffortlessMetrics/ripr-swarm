@@ -42,9 +42,11 @@ Next: drill into the top finding:
 Hidden:
   1 lower-priority finding(s) omitted from default human output.
     - ./src/lib.rs:2 (unknown: infection unclear); kind: predicate; reason: No detected boundary input for the changed predicate
-      Test id: 7e556b3114c76ca2
-  Write a test for a listed row, replacing TEST_ID with its Test id:
-    ripr agent stub --root <cwd>/fixtures/guard_operand_added_deciding_row/input --seam-id TEST_ID
+      Choose a test-stub spot for probe:src_lib.rs:predicate:22800016: src/lib.rs:2 holds more than one predicate_boundary spot, so --at cannot pick one
+        Each command below produces a stub, but ripr could not tell which spot your change touches.
+        They do not establish a repair binding or close a static limitation.
+        ripr agent stub --root <cwd>/fixtures/guard_operand_added_deciding_row/input --seam-id 57359518da1e39e4
+        ripr agent stub --root <cwd>/fixtures/guard_operand_added_deciding_row/input --seam-id 57469518da2cad17
   Hidden classes:
     unknown: infection unclear = ripr could not tell what input makes the change take effect
   Full evidence: rerun with --format human-full

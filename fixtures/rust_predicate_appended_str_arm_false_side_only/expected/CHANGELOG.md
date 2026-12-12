@@ -91,14 +91,3 @@ Command:
 
 Updated:
 - `expected/human.txt`
-
-## Pending — rust_predicate_appended_str_arm_false_side_only (9)
-
-Reason:
-RIPR-SPEC-0005: a one-line compound condition keeps its own seam beside its first comparison, so the finding's stub route names that seam instead of an ambiguous or unreported spot (#16996)
-
-Command:
-`cargo xtask goldens bless rust_predicate_appended_str_arm_false_side_only --reason "..."`
-
-Updated:
-- `expected/human.txt`

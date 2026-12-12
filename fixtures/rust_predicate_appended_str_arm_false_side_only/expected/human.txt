@@ -49,9 +49,11 @@ Write a test for it:
 Hidden:
   1 lower-priority finding(s) omitted from default human output.
     - ./src/lib.rs:2 (weak); kind: predicate; reason: Missing check value: flag == "--verbose"
-      Test id: 28e370f1b526fe20
-  Write a test for a listed row, replacing TEST_ID with its Test id:
-    ripr agent stub --root <cwd>/fixtures/rust_predicate_appended_str_arm_false_side_only/input --seam-id TEST_ID
+      Choose a test-stub spot for probe:src_lib.rs:predicate:792ee49a: src/lib.rs:2 holds more than one predicate_boundary spot, so --at cannot pick one
+        Each command below produces a stub, but ripr could not tell which spot your change touches.
+        They do not establish a repair binding or close a static limitation.
+        ripr agent stub --root <cwd>/fixtures/rust_predicate_appended_str_arm_false_side_only/input --seam-id d6a3952c7ef676e0
+        ripr agent stub --root <cwd>/fixtures/rust_predicate_appended_str_arm_false_side_only/input --seam-id d6aa252c7efbd73e
   Hidden classes:
     weak = linked to a test, with only weak evidence of a check
   Full evidence: rerun with --format human-full
