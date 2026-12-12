@@ -8,6 +8,7 @@
 
 mod fallible_check;
 mod literal_json;
+mod literal_range;
 mod scan_memo;
 use literal_json::{
     crate_namespace_rebound, json_namespace_rebound, literal_json_import_visible_among,
@@ -8081,13 +8082,16 @@ fn eager_path(
         } else if let Some(table) = ast::ForExpr::cast(parent.clone()) {
             // A `for` over a non-empty array runs its body at least once,
             // like `loop` above (RIPR-SPEC-0197 rule 8), unless a row exits
-            // the process first ([`rows_reach_the_loop`]). Any other iterable
-            // may be empty and stays refused. This admits execution only: an
-            // expected value read from rows that are not constant is refused
-            // through [`opaque_row_names`] (#14116).
+            // the process first ([`rows_reach_the_loop`]). So does a `for`
+            // over a non-empty range of integer literals (#17829). Any other
+            // iterable may be empty and stays refused. This admits execution
+            // only: an expected value read from rows that are not constant,
+            // or from a range, is refused through [`opaque_row_names`]
+            // (#14116).
             if table.loop_body().is_none_or(|body| body.syntax() != &node)
                 || table.label().is_some()
-                || row_array(&table, function, rows_reach_the_loop).is_none()
+                || (row_array(&table, function, rows_reach_the_loop).is_none()
+                    && !literal_range::iterates_non_empty_literal_range(&table))
             {
                 return Err(conditional_construct(&parent, &node));
             }
@@ -8687,7 +8691,8 @@ pub(crate) fn opaque_row_names(fn_text: &str) -> Vec<String> {
         .descendants()
         .filter_map(ast::ForExpr::cast)
     {
-        if row_array(&table, &function, rows_reach_the_loop).is_none()
+        if (row_array(&table, &function, rows_reach_the_loop).is_none()
+            && !literal_range::iterates_non_empty_literal_range(&table))
             || row_array(&table, &function, constant_rows).is_some()
         {
             continue;

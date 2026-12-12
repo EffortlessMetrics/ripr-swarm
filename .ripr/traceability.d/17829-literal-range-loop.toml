@@ -1,0 +1,8 @@
+# A `for` over a non-empty range of integer literals runs its body (#17829).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/literal_range_loop.rs::an_assertion_in_a_non_empty_literal_range_loop_pins_like_a_straight_line_one",
+  "crates/ripr/tests/literal_range_loop.rs::a_range_that_may_be_empty_keeps_the_assertion_uncredited",
+  "crates/ripr/tests/literal_range_loop.rs::a_range_loop_name_is_never_an_expected_value",
+]
