@@ -1590,7 +1590,10 @@ namespace writer in code (`exec`, `eval`, `globals`, `vars`, `locals`,
 `setattr`, `__setattr__`, `delattr`, `reload`, `patch`, `sys.modules`,
 `__dict__`), whether called, named in an f-string, or named as a
 whitespace-free string such as `getattr(m, "exec")` (a word in a comment or in
-prose, like a docstring saying "env vars", is not a writer, #10979; a module
+prose, like a docstring saying "env vars", is not a writer, #10979; nor is
+`__dict__` or `vars(name)` as the whole operand of a `**` unpacking, such as
+`f(**ops.__dict__)` or `{**vars(ops)}`, which copies the attributes into a new
+mapping and binds nothing, #17645; a module
 the lexer rejects falls back to the whole-text scan; for the names a
 `parametrize` decorator reads at import, that is the `pytest` root, a `@cases` name and
 argnames, a writer inside the body of a `test*` function or a `test*` method of a
