@@ -39,7 +39,11 @@ pub(crate) use diff::same_connectives;
 pub(crate) use expectations::{expected_sinks, required_oracles};
 #[cfg(feature = "lang-typescript")]
 pub(crate) use ids::normalize_expression;
-#[cfg(any(feature = "lang-python", feature = "lang-typescript"))]
+#[cfg(any(
+    feature = "lang-python",
+    feature = "lang-typescript",
+    feature = "lang-go"
+))]
 pub(crate) use ids::{collision_ordinals, collision_rank_key};
 pub(crate) use ids::{
     fingerprint_probe_id, legacy_whole_line_diff_probe_id, normalize_rust_expression, sanitize_path,

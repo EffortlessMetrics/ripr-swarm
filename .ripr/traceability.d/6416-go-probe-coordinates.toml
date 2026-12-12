@@ -1,0 +1,8 @@
+[[extend]]
+id = "RIPR-SPEC-0414"
+code = [
+  "crates/ripr/src/analysis/language/go/coordinates.rs",
+]
+tests = [
+  "crates/ripr/src/analysis/language/go/coordinate_tests.rs",
+]

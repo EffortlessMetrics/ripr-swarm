@@ -8,6 +8,14 @@ mod build_expression;
     not(test),
     expect(
         dead_code,
+        reason = "The Go coordinate substrate precedes semantic probe producers (#6416)."
+    )
+)]
+mod coordinates;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
         reason = "Import and project facts precede Go dispatch (#6358, #6403)."
     )
 )]
