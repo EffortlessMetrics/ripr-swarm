@@ -15677,6 +15677,7 @@ tests = [
   "crates/ripr/src/repair_card_budget/tests.rs::wire_bound_is_measured_with_the_finalized_card_id",
   "crates/ripr/src/repair_card_budget/tests.rs::escapes_count_toward_the_inline_budget",
   "crates/ripr/src/repair_card_budget/tests.rs::detail_vocabulary_round_trips_snake_case",
+  "crates/ripr/src/repair_card_budget/tests.rs::wire_reference_omits_fields_that_state_nothing_and_round_trips",
   "crates/ripr/src/domain/repair_card/tests.rs::budget_validate_rejects_zero_limits",
   "crates/ripr/src/domain/repair_card/tests.rs::detail_summary_default_names_the_budget_version",
   "crates/ripr/src/app/repair_card/tests.rs::ready_card_with_detail_sources_carries_typed_references",

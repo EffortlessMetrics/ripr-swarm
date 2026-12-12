@@ -186,7 +186,31 @@ pub enum RepairCardOmissionClass {
     Unavailable,
 }
 
+/// The content digest every family with no content carries: sha256 over the
+/// normalized serialized `null`. It identifies nothing, so the wire card
+/// leaves it out and a reader restores it (#17485).
+pub(crate) const REPAIR_CARD_NO_CONTENT_DIGEST: &str =
+    "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b";
+
+fn no_content_digest() -> String {
+    REPAIR_CARD_NO_CONTENT_DIGEST.to_string()
+}
+
+fn is_no_content_digest(digest: &str) -> bool {
+    digest == REPAIR_CARD_NO_CONTENT_DIGEST
+}
+
+fn is_zero(bytes: &usize) -> bool {
+    *bytes == 0
+}
+
 /// One stable, typed route to an omitted load-bearing evidence family.
+///
+/// Wire form (#17485): a field that states nothing is left out instead of
+/// written as a placeholder. An absent `route` or `unavailable_reason` is
+/// `None`, an absent `omitted_bytes` is 0, and an absent `detail_digest` is
+/// [`REPAIR_CARD_NO_CONTENT_DIGEST`], so a card round-trips to the same
+/// value and the same identity.
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RepairCardDetailRef {
     pub family: RepairCardDetailFamily,
@@ -194,16 +218,21 @@ pub struct RepairCardDetailRef {
     /// Stable portable retrieval route. `None` exactly when the family is
     /// unavailable; absolute checkout spellings are rejected at build time so
     /// equivalent roots keep one identity.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub route: Option<String>,
     /// Exact producer-owned reason; `Some` exactly when no route exists.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unavailable_reason: Option<String>,
     /// sha256 hex over the family's normalized serialized content; the
     /// identity of the omitted evidence itself.
+    #[serde(
+        default = "no_content_digest",
+        skip_serializing_if = "is_no_content_digest"
+    )]
     pub detail_digest: String,
     /// Normalized serialized bytes of the omitted content, measured from the
     /// actual representation.
+    #[serde(default, skip_serializing_if = "is_zero")]
     pub omitted_bytes: usize,
     /// Deterministic position in family-sorted reference order.
     pub ordinal: usize,
