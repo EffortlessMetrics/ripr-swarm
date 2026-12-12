@@ -98,6 +98,13 @@ pub(in crate::analysis) struct ReturnOracleAdmission<'a> {
     /// stands for its single immutable initializer (#12056).
     pub(in crate::analysis) assertion_pins_other_function:
         &'a dyn Fn(&TestSummary, &OracleFact) -> bool,
+    /// #17875: whether every call of the owner's name in this assertion (and
+    /// in the single initializer of each local it reads) is a method call on
+    /// a value of another workspace type with its own method of that name
+    /// (`OwnerReach::assertion_reads_other_receiver_method`). The assertion
+    /// then reads that method's result, not the owner's.
+    pub(in crate::analysis) assertion_reads_other_receiver_method:
+        &'a dyn Fn(&TestSummary, &OracleFact) -> bool,
     /// #15476: whether the spelled function path, called in this assertion, is
     /// a free function whose result is a pure function of its primitive
     /// arguments (`TransitiveReachIndex::assertion_calls_closed_constant`).
@@ -241,6 +248,7 @@ fn reveal_evidence_closed_constant(
             sibling_exclusion_admitted: &|_, _| true,
             proximity_may_reach_owner: &|_| false,
             assertion_pins_other_function: &|_, _| false,
+            assertion_reads_other_receiver_method: &|_, _| false,
             closed_constant_call,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
@@ -295,6 +303,7 @@ fn reveal_evidence_with_exit(
             sibling_exclusion_admitted: &|_, _| true,
             proximity_may_reach_owner: &|_| false,
             assertion_pins_other_function: &|_, _| false,
+            assertion_reads_other_receiver_method: &|_, _| false,
             closed_constant_call: &|_, _, _| false,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
@@ -369,6 +378,7 @@ fn reveal_evidence_proximity_reach_pinning(
             sibling_exclusion_admitted: &|_, _| true,
             proximity_may_reach_owner,
             assertion_pins_other_function,
+            assertion_reads_other_receiver_method: &|_, _| false,
             closed_constant_call: &|_, _, _| false,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
@@ -422,6 +432,7 @@ fn reveal_evidence_with_expression(
         None,
         &|_| false,
         &|_, _| false,
+        &|_, _, _| true,
     );
     (
         outcome.observe,
@@ -480,6 +491,7 @@ pub(in crate::analysis) fn reveal_outcome(
     diff_touched: Option<&super::DiffTouchedTests>,
     calls_owner_caller: &dyn Fn(&TestSummary) -> bool,
     fresh_field_projection: &dyn Fn(&TestSummary, &OracleFact) -> bool,
+    collection_binding_reaches: &dyn Fn(&TestSummary, &OracleFact, &str) -> bool,
 ) -> RevealOutcome {
     if related_tests.is_empty() {
         return RevealOutcome {
@@ -513,6 +525,7 @@ pub(in crate::analysis) fn reveal_outcome(
         return_admission,
         arm_selector,
         fresh_field_projection,
+        collection_binding_reaches,
     );
     let complete_proximity_oracles_only = only_proximity_oracles(&analysis.related);
     let owner_calls = owner_call_demoted_rows(probe, related_tests);
@@ -714,6 +727,7 @@ fn effect_observer_confirms(assertion: &OracleFact) -> bool {
 
 fn collection_observer_confirms(
     expression: &str,
+    binding_reaches: &dyn Fn(&TestSummary, &OracleFact, &str) -> bool,
     count_reads: bool,
     test: &TestSummary,
     assertion: &OracleFact,
@@ -726,7 +740,7 @@ fn collection_observer_confirms(
         receiver,
         &test.body,
         count_reads,
-    )
+    ) && binding_reaches(test, assertion, receiver)
 }
 
 /// RIPR-SPEC-0228: whether `assertion` observes the field collection `path`
@@ -2353,6 +2367,7 @@ fn analyze_related_assertions(
     return_admission: &ReturnOracleAdmission<'_>,
     arm_selector: Option<&ArmSelector>,
     fresh_field_projection: &dyn Fn(&TestSummary, &OracleFact) -> bool,
+    collection_binding_reaches: &dyn Fn(&TestSummary, &OracleFact, &str) -> bool,
 ) -> RevealAssertionAnalysis {
     let probe_tokens = if let Some(fields) = changed_literal_fields(probe) {
         // The diff changed some initializers of a struct literal and left the
@@ -3093,6 +3108,12 @@ fn analyze_related_assertions(
                 owner_pinned,
                 owner_bound,
             );
+            // #17875: the owner's name on a value of another type is that
+            // type's method. Its result says nothing about the owner, so the
+            // shared name neither matches nor confirms.
+            let matched = matched
+                && !(return_admission.assertion_reads_other_receiver_method)(test, assertion);
+            has_token_match &= matched;
             // A read of the written field collection matches the probe even
             // when it shares no name with the changed line
             // (`inv.history()` for `self.log.push(..)`).
@@ -3394,6 +3415,12 @@ fn analyze_related_assertions(
                         owner,
                         free_owner,
                         &|operand| (return_admission.expected_operand_value)(test, operand),
+                    ) || expected_operand_rebound_from_owner(
+                        &assertion.text,
+                        &test.body,
+                        owner,
+                        free_owner,
+                        &|operand| (return_admission.expected_operand_value)(test, operand),
                     )
                 });
             // #8051: when the owner may leave before its push, a test that
@@ -3519,6 +3546,13 @@ fn analyze_related_assertions(
                             },
                         ) == OwnerValueFlow::Masked
                     });
+                let direct_collection_read = collection_observer_confirms(
+                    &probe.expression,
+                    collection_binding_reaches,
+                    matches!(probe.family, ProbeFamily::CallDeletion),
+                    test,
+                    assertion,
+                );
                 let observation_confirmed = !self_computed
                     // Refusal withholds kind-only credit, not an independently
                     // confirmed token. Retain the token path's existing identity gates.
@@ -3527,24 +3561,10 @@ fn analyze_related_assertions(
                             && field_write.is_none()
                             && direct_collection_mutation_receiver(&probe.expression).is_none())
                         || field_collection_read
-                        || collection_observer_confirms(
-                            &probe.expression,
-                            matches!(probe.family, ProbeFamily::CallDeletion),
-                            test,
-                            assertion,
-                        ))
+                        || direct_collection_read)
                     && (!confirm_required
                         || (confirms_observation
-                            && (collection_observer_confirms(
-                                &probe.expression,
-                                // #6640: only a deleted push changes how
-                                // many elements the collection holds; a
-                                // changed pushed value does not, so a pure
-                                // count read confirms only CallDeletion.
-                                matches!(probe.family, ProbeFamily::CallDeletion),
-                                test,
-                                assertion,
-                            ) || field_collection_read
+                            && (direct_collection_read || field_collection_read
                                 || collection_argument_read
                                 || out_parameter_confirmed
                                 || recording_double_read
@@ -4201,6 +4221,8 @@ fn called_paths(text: &str) -> Vec<(Option<String>, String)> {
 #[cfg(any(test, kani))]
 mod cap_contract;
 
+mod owner_selected_expected;
+
 #[cfg(kani)]
 mod kani_proofs;
 
@@ -4336,8 +4358,42 @@ fn expected_operand_bound_to_owner(
     };
     operand_value(&expected).is_some_and(|value| {
         calls(&value)
-            && terms_outside_owner_calls(&actual, owner) == terms_outside_owner_calls(&value, owner)
+            && (terms_outside_owner_calls(&actual, owner)
+                == terms_outside_owner_calls(&value, owner)
+                // #17876: a branch that yields the owner's result is the
+                // owner's value on that path, whatever chooses it.
+                || owner_selected_expected::selects_owner_value_on_a_branch(
+                    &value, owner, free_owner,
+                ))
     })
+}
+
+/// #17876: an equality whose one side calls the owner and whose other side
+/// is a name the single-binding reader cannot read (an rstest `#[case]`
+/// parameter or an earlier `let` that the body rebinds), when one of the
+/// name's bindings in `test_body` takes its value from an owner call. That
+/// binding may be the one the assertion sees, so the sides can move
+/// together.
+fn expected_operand_rebound_from_owner(
+    text: &str,
+    test_body: &str,
+    owner: &str,
+    free_owner: bool,
+    operand_value: &dyn Fn(&str) -> Option<String>,
+) -> bool {
+    let Some([left, right]) = equality_operands(text) else {
+        return false;
+    };
+    let calls = |operand: &str| calls_owner(operand, owner, free_owner);
+    let expected = match (calls(&left), calls(&right)) {
+        (true, false) => right,
+        (false, true) => left,
+        _ => return false,
+    };
+    operand_value(&expected).is_none()
+        && owner_selected_expected::unread_name_bound_from_owner(
+            test_body, &expected, owner, free_owner,
+        )
 }
 
 /// RIPR-SPEC-0035 self-computed expected value (#5830): an `assert_eq!`
@@ -4374,6 +4430,14 @@ fn expected_computed_through_owner(
         // a difference (#6970 review).
         (true, true) => {
             terms_outside_owner_calls(left, owner) == terms_outside_owner_calls(right, owner)
+                // #17876: one side is a bare owner call and the other yields
+                // an owner call from a branch.
+                || [(left, right), (right, left)].iter().any(|(bare, other)| {
+                    terms_outside_owner_calls(bare, owner).is_empty()
+                        && owner_selected_expected::selects_owner_value_on_a_branch(
+                            other, owner, free_owner,
+                        )
+                })
         }
         (true, false) => reaches(right),
         (false, true) => reaches(left),
@@ -5703,7 +5767,7 @@ impl FileUseStatements {
 /// are already masked, so a masked-out `use` inside a string or comment
 /// never appears). Consuming each statement whole keeps a later
 /// same-tuned text inside one import from re-matching.
-fn all_use_statements(masked: &str) -> Vec<String> {
+pub(in crate::analysis::classify) fn all_use_statements(masked: &str) -> Vec<String> {
     let bytes = masked.as_bytes();
     let mut out = Vec::new();
     let mut index = 0usize;
