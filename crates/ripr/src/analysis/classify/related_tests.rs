@@ -7467,8 +7467,7 @@ fn inherent_receiver_call_resolves_with(
             impl_type,
             (&unit_struct, variant),
             &factory,
-            (&owner_unrebound, &callback_typed),
-            literal_self,
+            (&owner_unrebound, &callback_typed, literal_self),
         ) || (ast::MethodCallExpr::cast(node.clone())
             .and_then(|call| call.name_ref())
             .is_some_and(|name| name.text() == method)
@@ -7917,13 +7916,15 @@ pub(super) fn node_executes_in(node: &SyntaxNode, function: &SyntaxNode) -> bool
 /// A bare-spelling probe: whether the name is a value of the owner's type.
 type BareValueProbe<'a> = &'a dyn Fn(&str) -> bool;
 
-/// How a parameter that binds the receiver is typed: `.0` says the owner's
+/// How the receiver is typed beyond its own spelling: `.0` says the owner's
 /// type name is unrebound where an annotation spells it; `.1` says the callee
 /// a closure is passed to types the closure's parameter at a position as the
-/// owner's type (#17528).
+/// owner's type (#17528); `.2` says the owner is a trait impl on a primitive,
+/// so a literal of that primitive is its receiver (#17944).
 type ParamTyping<'a> = (
     &'a dyn Fn() -> bool,
     &'a dyn Fn(&ast::ClosureExpr, usize) -> bool,
+    bool,
 );
 
 fn inherent_call_node_resolves(
@@ -7934,7 +7935,6 @@ fn inherent_call_node_resolves(
     (unit_struct, unit_variant): (BareValueProbe<'_>, BareValueProbe<'_>),
     factory: &dyn Fn(&str, &str) -> bool,
     param_typing: ParamTyping<'_>,
-    literal_self: bool,
 ) -> bool {
     if !ast::MethodCallExpr::can_cast(node.kind()) && !ast::CallExpr::can_cast(node.kind()) {
         return false;
@@ -7962,7 +7962,6 @@ fn inherent_call_node_resolves(
                     unit_variant,
                     factory,
                     param_typing,
-                    literal_self,
                 )
             });
     }
@@ -7988,7 +7987,6 @@ fn inherent_call_node_resolves(
                     unit_variant,
                     factory,
                     param_typing,
-                    literal_self,
                 )
             })
 }
@@ -8024,8 +8022,7 @@ fn deref_wrapper_call_resolves(
             wrapper,
             (&refuse, &refuse),
             &constructor,
-            (&|| false, &|_, _| false),
-            false,
+            (&|| false, &|_, _| false, false),
         )
 }
 
@@ -8227,7 +8224,6 @@ fn scoped_receiver_names_type(
     unit_variant: &dyn Fn(&str) -> bool,
     factory: &dyn Fn(&str, &str) -> bool,
     param_typing: ParamTyping<'_>,
-    literal_self: bool,
 ) -> bool {
     // Parentheses and borrows preserve this bounded receiver identity.
     for _ in 0..32 {
@@ -8267,7 +8263,7 @@ fn scoped_receiver_names_type(
         // a `str`, `14i32` an `i32`. Only a caller that established the owner
         // is a trait impl on that primitive passes `literal_self`.
         ast::Expr::Literal(literal) => {
-            return literal_self && literal_receiver_type(literal).as_deref() == Some(impl_type);
+            return param_typing.2 && literal_receiver_type(literal).as_deref() == Some(impl_type);
         }
         ast::Expr::CallExpr(_) | ast::Expr::RecordExpr(_) => {}
         _ => return false,
@@ -8381,7 +8377,7 @@ fn visible_receiver_binding_names_type(
     factory: &dyn Fn(&str, &str) -> bool,
     param_typing: ParamTyping<'_>,
 ) -> bool {
-    let (owner_unrebound, callback_typed) = param_typing;
+    let (owner_unrebound, callback_typed, _) = param_typing;
     for ancestor in call.ancestors().skip(1) {
         // #17528: a closure binds only its own parameters. When none spells
         // the receiver, the receiver is a captured binding visible around the
