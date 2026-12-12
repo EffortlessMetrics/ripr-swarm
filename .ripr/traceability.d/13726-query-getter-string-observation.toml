@@ -1,6 +1,7 @@
 [[extend]]
 id = "RIPR-SPEC-0246"
 tests = [
+  "crates/ripr/tests/typescript_query_string_guard.rs::direct_property_projections_preserve_the_string_observation",
   "crates/ripr/tests/typescript_query_string_guard.rs::string_observation_does_not_discriminate_the_removed_fallback",
   "crates/ripr/tests/typescript_query_string_guard.rs::differing_directions_and_object_inputs_preserve_exposure",
   "crates/ripr/tests/typescript_query_string_guard.rs::incomplete_or_disconnected_query_evidence_keeps_the_previous_verdict",

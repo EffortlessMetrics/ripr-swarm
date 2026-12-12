@@ -8,8 +8,8 @@ use oxc_span::ContentEq;
 
 pub(super) fn unwitnessed_string_branch(
     owner: &TypeScriptOwner,
-    old: &str,
-    new: &str,
+    owners: &[TypeScriptOwner],
+    (old, new): (&str, &str),
     candidates: &[TypeScriptRelatedCandidate<'_>],
     sources: &std::collections::HashMap<PathBuf, String>,
     aliases: Option<&TsAliasMap>,
@@ -34,7 +34,15 @@ pub(super) fn unwitnessed_string_branch(
         if !candidate.relation.uses_oracle() {
             return None;
         }
-        let receiver = observed_string_entries(&test.file, &test.body_text, &owner.name, &field)?;
+        let (receiver, comparisons) =
+            observed_string_entries(&test.file, &test.body_text, &owner.name, &field)?;
+        for (method, property) in comparisons {
+            if super::method_replacement_guard::method_replaced_in_test(test, &method)
+                || !returns_compared_property(owner, owners, &method, &property)
+            {
+                return None;
+            }
+        }
         if !test.assertions.iter().any(|assertion| {
             assertion.oracle_strength == OracleStrength::Strong
                 && assertion
@@ -197,9 +205,76 @@ fn loop_binding<'a>(left: &ForStatementLeft<'a>) -> Option<&'a str> {
     binding(decl)
 }
 
+/// An equality like expect(x.toString()).toEqual(x.href) only repeats a
+/// property read if that exact class method does nothing but return this.href.
+/// Use the extracted owners to exclude shadowed, decorated and replaced bodies.
+fn returns_compared_property(
+    owner: &TypeScriptOwner,
+    owners: &[TypeScriptOwner],
+    method: &str,
+    property: &str,
+) -> bool {
+    let mut matches = owners.iter().filter(|candidate| {
+        candidate.file == owner.file
+            && owner.class_name.is_some()
+            && candidate.class_name == owner.class_name
+            && candidate.name == method
+    });
+    let Some(selected) = matches.next() else {
+        return false;
+    };
+    if matches.next().is_some()
+        || selected.owner_kind != OwnerKind::Method
+        || selected.method_kind != TypeScriptMethodKind::Ordinary
+        || selected.decorated
+    {
+        return false;
+    }
+    let Some(body) = &selected.source_text else {
+        return false;
+    };
+    let source = format!("class Projection {{ {body} }}");
+    let property = property.to_owned();
+    parse_on_worker(&owner.file, &source, move |file, text, arena| {
+        let parsed = Parser::new(arena, text, source_type_for(file)).parse();
+        let [Statement::ClassDeclaration(class)] = parsed.program.body.as_slice() else {
+            return false;
+        };
+        let [ClassElement::MethodDefinition(method)] = class.body.body.as_slice() else {
+            return false;
+        };
+        let function = &method.value;
+        let Some(body) = &function.body else {
+            return false;
+        };
+        let [Statement::ReturnStatement(ret)] = body.statements.as_slice() else {
+            return false;
+        };
+        let Some(Expression::StaticMemberExpression(member)) = &ret.argument else {
+            return false;
+        };
+        parsed.errors.is_empty()
+            && !function.r#async
+            && !function.generator
+            && function.params.items.is_empty()
+            && function.params.rest.is_none()
+            && !member.optional
+            && matches!(member.object, Expression::ThisExpression(_))
+            && member.property.name.as_str() == property
+    })
+    .unwrap_or(false)
+}
+
+type MethodComparisons = Vec<(String, String)>;
+
 /// The two direct assertions must be consecutive statements in the test
 /// callback: writes or helpers between them would decouple their values.
-fn observed_string_entries(file: &Path, test: &str, getter: &str, field: &str) -> Option<String> {
+fn observed_string_entries(
+    file: &Path,
+    test: &str,
+    getter: &str,
+    field: &str,
+) -> Option<(String, MethodComparisons)> {
     let getter = getter.to_owned();
     let field = field.to_owned();
     parse_on_worker(file, test, move |file, text, arena| {
@@ -246,12 +321,20 @@ fn observed_string_entries(file: &Path, test: &str, getter: &str, field: &str) -
             {
                 return None;
             }
+            let mut comparisons = Vec::new();
             if string_entries(fields)? != output.value.as_str()
-                || !only_constructor_and_observations(statements, receiver, value, map, &getter)
+                || !only_constructor_and_observations(
+                    statements,
+                    receiver,
+                    value,
+                    map,
+                    &getter,
+                    &mut comparisons,
+                )
             {
                 return None;
             }
-            Some(receiver.to_owned())
+            Some((receiver.to_owned(), comparisons))
         })
     })
     .ok()
@@ -269,6 +352,7 @@ fn only_constructor_and_observations(
     observed: &Statement<'_>,
     backing: &Statement<'_>,
     getter: &str,
+    comparisons: &mut MethodComparisons,
 ) -> bool {
     let mut strings = Vec::new();
     let mut constructed = false;
@@ -311,6 +395,24 @@ fn only_constructor_and_observations(
         else {
             return false;
         };
+        if let Expression::CallExpression(call) = actual
+            && assertion(stmt, &["toEqual", "toBe", "toStrictEqual"]).is_some()
+            && !call.optional
+            && call.arguments.is_empty()
+            && let Expression::StaticMemberExpression(method) = &call.callee
+            && !method.optional
+            && method.object.is_specific_id(receiver)
+            && let Expression::StaticMemberExpression(property) = expected
+            && !property.optional
+            && property.object.is_specific_id(receiver)
+            && property.property.name != getter
+        {
+            comparisons.push((
+                method.property.name.to_string(),
+                property.property.name.to_string(),
+            ));
+            continue;
+        }
         // A matcher on the receiver may itself read a getter by key.
         if actual.is_specific_id(receiver) {
             let Expression::ObjectExpression(object) = expected else {

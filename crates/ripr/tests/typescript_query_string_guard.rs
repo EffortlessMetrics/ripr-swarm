@@ -200,3 +200,40 @@ fn incomplete_or_disconnected_query_evidence_keeps_the_previous_verdict()
     }
     Ok(())
 }
+
+#[test]
+fn direct_property_projections_preserve_the_string_observation()
+-> Result<(), Box<dyn std::error::Error>> {
+    let source = SOURCE.replace(
+        "  get parameters",
+        "  get href() { return '/path'; }\n  toString() { return this.href; }\n  toJSON() { return this.href; }\n  get parameters",
+    );
+    let test = STRING_CASE.replace(
+        "  expect(subject.parameters",
+        "  expect(subject.toString()).toEqual(subject.href);\n  expect(subject.toJSON()).toEqual(subject.href);\n  expect(subject.parameters",
+    );
+    assert_eq!(
+        finding(&source, &test, "true")?["classification"],
+        "infection_unknown"
+    );
+    assert_eq!(
+        finding(&source, &test, "false")?["classification"],
+        "exposed"
+    );
+
+    for method in [
+        "toString() { this.entries = {}; return this.href; }",
+        "toString() { return this.parameters.toString(); }",
+        "toString(path = this.href) { return this.href; }",
+        "get path() { return '/path'; } toString() { return this.path; }",
+        "constructor() { this.toString = () => this.parameters.toString(); } toString() { return this.href; }",
+    ] {
+        let other = source.replace("toString() { return this.href; }", method);
+        assert_eq!(
+            finding(&other, &test, "true")?["classification"],
+            "exposed",
+            "{method}"
+        );
+    }
+    Ok(())
+}

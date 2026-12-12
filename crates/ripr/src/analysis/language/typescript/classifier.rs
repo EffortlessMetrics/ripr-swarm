@@ -11505,8 +11505,8 @@ fn classify_resolved_owner_once(
             && let Some(field) = old_line_text.and_then(|old| {
                 super::getter_query_guard::unwitnessed_string_branch(
                     owner,
-                    old,
-                    line_text,
+                    owners,
+                    (old, line_text),
                     related_candidates,
                     sources?,
                     alias_map,
