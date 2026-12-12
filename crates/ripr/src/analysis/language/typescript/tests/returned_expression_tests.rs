@@ -154,3 +154,119 @@ fn one_agreeing_and_one_differing_call_list_in_one_assertion_keeps_exposed() -> 
     assert_eq!(finding.class, ExposureClass::Exposed);
     Ok(())
 }
+
+const PRICE: &str = "export function price(amount: number) {\n  return amount - 20;\n}\n";
+const OLD_PRICE: &str = "  return amount - 10;";
+
+fn price_test(body: &str) -> String {
+    format!("import {{ price }} from '../src/owner';\ntest('price', () => {{\n  {body}\n}});\n")
+}
+
+#[test]
+fn a_numeric_expectation_that_fails_on_both_versions_does_not_pin_an_offset() -> Result<(), String>
+{
+    for (label, source, old, check) in [
+        (
+            "wrong-price",
+            PRICE,
+            OLD_PRICE,
+            "expect(price(150)).toBe(131);",
+        ),
+        (
+            "reversed",
+            "export function price(amount: number) {\n  return amount - 10;\n}\n",
+            "  return amount - 20;",
+            "expect(price(150)).toStrictEqual(131);",
+        ),
+        (
+            "addition",
+            "export function price(amount: number) {\n  return amount + 20;\n}\n",
+            "  return amount + 10;",
+            "expect(price(150)).toEqual(131);",
+        ),
+        (
+            "two-wrong",
+            PRICE,
+            OLD_PRICE,
+            "expect(price(150)).toBe(131); expect(price(200)).toBe(191);",
+        ),
+    ] {
+        let finding = finding_for(label, source, old, &price_test(check))?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::WeaklyExposed,
+            "{label}: {:?}",
+            finding.missing
+        );
+        assert!(
+            finding
+                .missing
+                .iter()
+                .any(|reason| reason.contains("fails on both versions") && reason.contains("131")),
+            "{:?}",
+            finding.missing
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn either_direct_pin_and_a_distinguishing_sibling_keep_credit() -> Result<(), String> {
+    for check in [
+        "expect(price(150)).toBe(140);",
+        "expect(price(150)).toBe(130);",
+        "expect(price(150)).toBe(131); expect(price(200)).toBe(180);",
+        "expect(price(150)).toBe(131); expect(price(200)).toBe(190);",
+    ] {
+        let finding = finding_for("price-pin", PRICE, OLD_PRICE, &price_test(check))?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::Exposed,
+            "{check}: {:?}",
+            finding.missing
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn numeric_pin_mismatch_requires_a_complete_result_and_plain_owner() -> Result<(), String> {
+    for (source, check) in [
+        (PRICE.to_owned(), "expect(price(150) + 1).toBe(131);"),
+        (PRICE.to_owned(), "expect(price(150)).toBe(expected);"),
+        (PRICE.to_owned(), "expect(price(n)).toBe(131);"),
+        (PRICE.to_owned(), "expect(price('150')).toBe(131);"),
+        (PRICE.to_owned(), "expect(price(150)).toBeCloseTo(131, 0);"),
+        (
+            PRICE.to_owned(),
+            "expect(price(150)).toBe(131); expect(price(n)).toBe(180);",
+        ),
+        (
+            PRICE.replace("function", "async function"),
+            "await expect(price(150)).resolves.toBe(131);",
+        ),
+        (
+            PRICE.replace("function", "function*"),
+            "expect(price(150)).toBe(131);",
+        ),
+        (
+            PRICE.replace(") {", ") { amount++;"),
+            "expect(price(150)).toBe(131);",
+        ),
+        (
+            PRICE.replace("amount - 20", "amount - other"),
+            "expect(price(150)).toBe(131);",
+        ),
+    ] {
+        let test = price_test(check).replace("() =>", "async () =>");
+        let finding = finding_for("price-opaque", &source, OLD_PRICE, &test)?;
+        assert!(
+            !finding
+                .missing
+                .iter()
+                .any(|reason| reason.contains("fails on both versions")),
+            "{source}: {check}"
+        );
+    }
+    Ok(())
+}
