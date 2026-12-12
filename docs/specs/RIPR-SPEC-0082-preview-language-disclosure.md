@@ -139,7 +139,11 @@ cache, build and hidden directories) hold a `pyproject.toml`, `setup.py`,
 detects Python, so a Rust-only manifest check is out of scope. The not-enabled
 Python advisory carries the package list as the typed `nested_packages` field,
 and the human note suggests `ripr check --root <package>` for the package that
-contains a changed file, as an absolute, shell-quoted path. A Rust or
+contains a changed file, as an absolute, shell-quoted path. That run reads
+only the chosen package's tests, so the note says the other packages' tests are
+then not read; when the changed files lie in several packages, the note names
+each of them and points at enabling Python at the root instead of one
+`--root` (#17537). A Rust or
 TypeScript/JavaScript root with a nested Python package is not a Python
 monorepo. JSON, agent, pilot and LSP output do not yet carry the list (#13761).
 
