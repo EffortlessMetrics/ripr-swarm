@@ -1663,6 +1663,93 @@ fn library_export_summary_is_computed_once_per_owner_root_across_names() {
 }
 
 #[test]
+fn library_value_name_set_answers_match_the_per_name_scan() {
+    let sources = [
+        "pub const LIMIT: u32 = 9;\nstatic mut COUNTER: u8 = 0;\n",
+        "pub static  SPACED : u8 = 1;\nconst _: () = ();\nconst fn helper() {}\n",
+        "static mutable: u8 = 2;\nconst LIMIT_2: u8 = 3;\nconst\tTABBED: u8 = 4;\n",
+        "pub const \u{e9}: u8 = 5;\nconst \u{e9}x: u8 = 6;\nconst X\u{e9}: u8 = 7;\n",
+        "fn f() { const { 1 }; let static_like = 0; }\n",
+    ];
+    let summary = LibraryExportSummary {
+        masked_files: sources.iter().map(|source| String::from(*source)).collect(),
+        ..LibraryExportSummary::default()
+    };
+    for name in [
+        "LIMIT",
+        "LIMIT_2",
+        "LIMI",
+        "COUNTER",
+        "mut",
+        "SPACED",
+        "_",
+        "helper",
+        "fn",
+        "mutable",
+        "TABBED",
+        "X",
+        "x",
+        "absent",
+        "",
+        "é",
+        "\u{e9}x",
+        "a::b",
+        "LIMIT ",
+        "static_like",
+    ] {
+        let expected = sources
+            .iter()
+            .any(|masked| declares_value_named(masked, name));
+        assert_eq!(
+            library_declares_value_named(&summary, name),
+            expected,
+            "{name:?}"
+        );
+    }
+    assert!(library_declares_value_named(&summary, "COUNTER"));
+    assert!(!library_declares_value_named(&summary, "LIMI"));
+    assert!(
+        summary.value_names.get().is_some(),
+        "an identifier reads the set"
+    );
+}
+
+#[test]
+fn library_extern_crate_names_match_the_per_module_scan() {
+    let lib = "extern crate alloc;\nextern crate fastscore as m;\npub mod m;\nmod helpers;\nmod alloc;\npub use self::m::score;\npub use helpers::rebate;\n";
+    let library = index(&[
+        (LIB, lib),
+        ("src/m.rs", "pub fn score() -> i64 { 1 }\n"),
+        (
+            "src/helpers.rs",
+            "extern  crate   std as helpers ;\npub fn rebate() -> i64 { 2 }\n",
+        ),
+        ("src/alloc.rs", "pub fn grow() {}\n"),
+    ]);
+    assert_eq!(library.files().len(), 4);
+    let root = Path::new(LIB);
+    for name in ["score", "rebate", "grow", "alloc", "m", "helpers", "absent"] {
+        assert_eq!(
+            library_may_export_other(&library, root, name),
+            single_walk_library_may_export_other(&library, root, name),
+            "{name}"
+        );
+    }
+    assert_eq!(
+        extern_crate_bound_names(lib).collect::<Vec<_>>(),
+        ["alloc", "m"]
+    );
+    assert!(binds_extern_crate(
+        "extern  crate   std as helpers ;",
+        "helpers"
+    ));
+    assert!(!binds_extern_crate(
+        "extern \"C\" { fn helpers(); }",
+        "helpers"
+    ));
+}
+
+#[test]
 fn an_unsafe_block_holding_only_the_owner_call_pins_it() {
     // `assert_eq!(unsafe { byte_at(b"xyz", 1) }, b'y')`: calling an
     // `unsafe fn` needs the block, and its value is the call's value.

@@ -12746,10 +12746,7 @@ pub(super) fn library_may_export_other(index: &RustIndex, owner_root: &Path, nam
     // the summary, `declares_value_named` and the public-use check are asked
     // per name.
     summary.always_exports
-        || summary
-            .masked_files
-            .iter()
-            .any(|masked| declares_value_named(masked, name))
+        || library_declares_value_named(&summary, name)
         || summary.public_uses.iter().any(|statement| {
             (contains_as_whole_word(statement, name) || statement.contains('*'))
                 && !reexports_library_module(statement, &summary.modules)
@@ -12814,16 +12811,27 @@ fn library_export_summary(index: &RustIndex, owner_root: &Path) -> LibraryExport
     // Keep extraction lazy: a library that declares no module extracts none.
     let library_uses: Vec<OnceCell<Vec<String>>> =
         (0..library.len()).map(|_| OnceCell::new()).collect();
+    // Every name an `extern crate` binds anywhere in the library, read once
+    // (on the first declared module) rather than rescanning every file per
+    // declared module (#11613).
+    let extern_crate_names: OnceCell<BTreeSet<&str>> = OnceCell::new();
     let modules: BTreeSet<String> = library
         .iter()
         .flat_map(|masked| declared_module_names(masked))
         .filter(|module| {
-            !library.iter().zip(&library_uses).any(|(masked, uses)| {
-                uses.get_or_init(|| library_import_statements(masked))
-                    .iter()
-                    .any(|statement| use_statement_binds_name(statement, module))
-                    || binds_extern_crate(masked, module)
-            })
+            !extern_crate_names
+                .get_or_init(|| {
+                    library
+                        .iter()
+                        .flat_map(|masked| extern_crate_bound_names(masked))
+                        .collect()
+                })
+                .contains(module)
+                && !library.iter().zip(&library_uses).any(|(masked, uses)| {
+                    uses.get_or_init(|| library_import_statements(masked))
+                        .iter()
+                        .any(|statement| use_statement_binds_name(statement, module))
+                })
         })
         .map(String::from)
         .collect();
@@ -12832,6 +12840,7 @@ fn library_export_summary(index: &RustIndex, owner_root: &Path) -> LibraryExport
         masked_files: library,
         modules,
         public_uses,
+        value_names: OnceLock::new(),
     }
 }
 
@@ -12905,19 +12914,24 @@ fn top_level_items(body: &str) -> Vec<&str> {
 /// Whether masked source has `extern crate <name>` or `extern crate .. as
 /// <name>`.
 fn binds_extern_crate(masked: &str, name: &str) -> bool {
+    extern_crate_bound_names(masked).any(|bound| bound == name)
+}
+
+/// The name each `extern crate` declaration in masked source binds (its
+/// alias when it has one), in source order.
+fn extern_crate_bound_names(masked: &str) -> impl Iterator<Item = &str> {
     whole_word_offsets(masked, "extern")
         .into_iter()
-        .any(|offset| {
+        .filter_map(move |offset| {
             let rest = masked[offset + "extern".len()..].trim_start();
-            let Some(rest) = rest.strip_prefix("crate") else {
-                return false;
-            };
+            let rest = rest.strip_prefix("crate")?;
             let declaration = rest.split(';').next().unwrap_or_default();
-            let bound = declaration
-                .rsplit_once(" as ")
-                .map_or(declaration, |(_, alias)| alias)
-                .trim();
-            bound == name
+            Some(
+                declaration
+                    .rsplit_once(" as ")
+                    .map_or(declaration, |(_, alias)| alias)
+                    .trim(),
+            )
         })
 }
 
@@ -12938,22 +12952,67 @@ fn declared_module_names(masked: &str) -> Vec<&str> {
 /// Whether masked source declares a `const` or `static` (optionally `mut`)
 /// named `name`.
 fn declares_value_named(masked: &str, name: &str) -> bool {
-    ["const", "static"].iter().any(|keyword| {
+    value_declaration_rests(masked).any(|rest| {
+        rest.strip_prefix(name).is_some_and(|after| {
+            !after.starts_with(|character: char| {
+                character.is_ascii_alphanumeric() || character == '_'
+            })
+        })
+    })
+}
+
+/// The text after each `const` or `static` keyword (and a following `mut`)
+/// in masked source: where [`declares_value_named`] reads the declared name.
+fn value_declaration_rests(masked: &str) -> impl Iterator<Item = &str> {
+    ["const", "static"].into_iter().flat_map(move |keyword| {
         whole_word_offsets(masked, keyword)
             .into_iter()
-            .any(|offset| {
+            .map(move |offset| {
                 let rest = masked[offset + keyword.len()..].trim_start();
-                let rest = rest
-                    .strip_prefix("mut")
+                rest.strip_prefix("mut")
                     .filter(|after| after.starts_with(char::is_whitespace))
-                    .map_or(rest, str::trim_start);
-                rest.strip_prefix(name).is_some_and(|after| {
-                    !after.starts_with(|character: char| {
-                        character.is_ascii_alphanumeric() || character == '_'
-                    })
-                })
+                    .map_or(rest, str::trim_start)
             })
     })
+}
+
+/// The leading `[A-Za-z0-9_]` run of each [`value_declaration_rests`] entry
+/// (empty runs skipped). For a non-empty `name` of those characters only,
+/// [`declares_value_named`] holds exactly when its run equals `name`.
+fn declared_value_leads(masked: &str) -> impl Iterator<Item = &str> {
+    value_declaration_rests(masked).filter_map(|rest| {
+        let end = rest
+            .find(|character: char| !(character.is_ascii_alphanumeric() || character == '_'))
+            .unwrap_or(rest.len());
+        (end > 0).then(|| &rest[..end])
+    })
+}
+
+/// [`declares_value_named`] over every library file of `summary`, answered
+/// from the summary's precomputed `value_names` for a plain ASCII
+/// identifier and by rescanning the files for any other name (#11613).
+fn library_declares_value_named(summary: &LibraryExportSummary, name: &str) -> bool {
+    if !name.is_empty()
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+    {
+        return summary
+            .value_names
+            .get_or_init(|| {
+                summary
+                    .masked_files
+                    .iter()
+                    .flat_map(|masked| declared_value_leads(masked))
+                    .map(String::from)
+                    .collect()
+            })
+            .contains(name);
+    }
+    summary
+        .masked_files
+        .iter()
+        .any(|masked| declares_value_named(masked, name))
 }
 
 /// The `use ..;` text of every `pub use` declaration in `source` (plain
