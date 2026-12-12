@@ -161,7 +161,7 @@ pub(crate) fn ts_boundary_fact_for_change(
     }
     let root = workspace_root?;
     let source =
-        super::bounded_read::normalize_crlf(std::fs::read_to_string(root.join(&owner.file)).ok()?);
+        super::bounded_read::normalize_crlf(super::read_source_text(&root.join(&owner.file))?);
     ts_boundary_fact_in_source(&source, line, line_text, owner)
 }
 

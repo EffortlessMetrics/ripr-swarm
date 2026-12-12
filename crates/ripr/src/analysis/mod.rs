@@ -385,6 +385,12 @@ pub(crate) fn targeted_typescript_findings_for_scope(
             absolute.display()
         )
     })?;
+    // A UTF-8 BOM is encoding metadata, not line-1 text (#18315).
+    let source = if let Some(rest) = source.strip_prefix('\u{feff}') {
+        rest.to_owned()
+    } else {
+        source
+    };
     let mut added_lines = Vec::new();
     match line {
         Some(line) if line > 0 => {
