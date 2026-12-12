@@ -55,6 +55,13 @@ shows through its diagnostics and commands, are in the
 - Agent-loop copy commands run from the Command Palette, without a ripr
   diagnostic to act on, explain how to reach them from a code action instead
   of a generic "not available" message ([#2152](https://github.com/EffortlessMetrics/ripr-swarm/issues/2152)).
+- `ripr: Show Status` prints the status summary, the live run state and the
+  next step first. On a first run with no saved gap report, one plain line
+  says the report is optional and the editor repair cockpit fields move to a
+  labelled details section at the end; a saved queue, a fail-closed queue or a
+  setup problem still leads. `ripr: Show Main Analysis Limit` opens with a
+  plain sentence and what to do, and keeps the raw server fields under
+  Details ([#17414](https://github.com/EffortlessMetrics/ripr-swarm/issues/17414)).
 - The Command Palette shows nine primary commands (such as Show Status,
   Diagnose Setup, Start or Continue Repair and Copy Repair Packet at Cursor).
   About 20 copy and specialised commands, including the First PR, Copy Top
