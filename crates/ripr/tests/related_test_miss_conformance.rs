@@ -491,14 +491,13 @@ fn changing_the_family_changes_only_the_supported_explanation() -> Result<(), St
         assert_eq!(sibling, why.replace(support, "sibling"));
         output.findings[0].related_tests.reverse();
     }
-    // Renderer only. The adapter capability table keeps this token out
-    // of the TypeScript producer.
-    assert!(!supports(
-        "typescript",
-        Miss::MissingExactAssertion.as_str()
-    )?);
+    // Use a Rust renderer example for this field-specific reason. Other
+    // adapters can add support for different surfaces independently.
+    assert!(supports("rust", Miss::MissingExactAssertion.as_str())?);
+    output.findings[0].language = Some(LanguageId::Rust);
     output.findings[0].probe.family = ProbeFamily::FieldConstruction;
     for test in &mut output.findings[0].related_tests {
+        test.file = "tests/format.rs".into();
         test.miss = Some(Miss::MissingExactAssertion);
     }
     assert_eq!(
