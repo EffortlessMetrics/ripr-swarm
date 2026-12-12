@@ -1,0 +1,184 @@
+{
+  "schema_version": "0.5",
+  "artifact": {"analysis":{"base_revision":null,"command":"ripr check --format repo-exposure-json","format":"repo-exposure-json","input_identity":"input:v4:fnv1a64:76e04d7246bcc460","mode":"draft","profile":"draft","worktree":"unavailable"},"canonicalization":"raw_json_placeholder_v1","content_sha256":"sha256:9acf72e3670e94627b936d40256c07740ae92be29f71797e80af31cc7a7367ab","generated_at":"unix_ms:1797067038703","kind":"repo_exposure","producer":{"tool":"ripr","version":"0.11.0"},"repository":{"head":"unavailable","root":"/tmp/ripr-18029-recapture/ufcs-cloned-receiver-arm"},"schema_version":"1","snapshot_identity":"snapshot:input:v4:fnv1a64:76e04d7246bcc460;revision:unavailable"},
+  "source_subject": {"corpus":{"analyzed_production_files":["src/lib.rs"],"cache_schema_version":"1.253","files_content_hash":"f9b4dbeaa868f25b","scope":"rust_workspace"},"digest_algorithm":"sha256","files":[{"digest":"sha256:b6ec69c4714e2f8b40dbe0319cea60e92faa00cd7863952fefe594113cc9fbe8","path":"src/lib.rs"},{"digest":"sha256:d3c3806d6bb30ced76ff5afec73cc276d267f78a40f0327d1afa7bc7401dfb39","path":"tests/rates.rs"}]},
+  "analysis_inputs": {"analyzer_version":"0.11.0+0e2569704731f1a6d74fffed6b9f021636565652+languages:rust=1,typescript=1,python=1,perl=0","cfg_features_hash":"cbf29ce484222325","config_hash":"881255e2f498d9f2","lockfile_hash":"0b74165b4cea4f09","suppressions_hash":"cbf29ce484222325","test_intent_hash":"cbf29ce484222325","toolchain_hash":"833996a486514c49","workspace_manifests_hash":"7539ad59d6dba61a"},
+  "scope": "repo",
+  "run_status": "complete",
+  "metrics": {
+    "seams_total": 6,
+    "headline_eligible": 4,
+    "strongly_gripped": 1,
+    "weakly_gripped": 1,
+    "ungripped": 0,
+    "reachable_unrevealed": 0,
+    "activation_unknown": 3,
+    "propagation_unknown": 0,
+    "observation_unknown": 0,
+    "discrimination_unknown": 0,
+    "opaque": 1,
+    "intentional": 0,
+    "suppressed": 0
+  },
+  "seams": [
+    {
+      "seam_id": "82b3a498a79d49e8",
+      "kind": "return_value",
+      "file": "src/lib.rs",
+      "line": 8,
+      "column": 9,
+      "end_line": 8,
+      "end_column": 24,
+      "owner": "src/lib.rs::impl Window::new",
+      "expression": "Window { tier }",
+      "grip_class": "strongly_gripped",
+      "headline_eligible": false,
+      "evidence": {
+        "reach": "yes",
+        "activate": "yes",
+        "propagate": "yes",
+        "observe": "yes",
+        "discriminate": "yes"
+      },
+      "related_tests_total": 1,
+      "related_tests": [
+        {"name": "silver_rate", "file": "tests/rates.rs", "line": 4, "oracle_kind": "exact_value", "oracle_strength": "strong", "evidence_summary": "exact value assertion", "relation_reason": "direct_owner_call", "relation_confidence": "high"}
+      ],
+      "observed_values": ["1"],
+      "missing_discriminators": [],
+      "evidence_record": {"actionability":{"class":"not_policy_relevant","has_concrete_guidance":false,"reason":"seam is already gripped or intentionally non-actionable under current policy","signals":{"assertion_shape":false,"candidate_value":true,"missing_discriminator":false,"recommended_test_target":true,"related_test":true,"verification_command":false}},"calibration":{"agreement":"no_runtime_data","availability":"not_imported","confidence":"unknown"},"canonical_gap_group_size":null,"canonical_gap_id":null,"canonical_gap_reason":null,"canonical_item":{"actionability":"already_observed","canonical_gap_id":null,"canonical_item_kind":"observed","command_specs":{"receipt":null,"verify":null},"confidence":{"basis":"static_only","notes":["no imported runtime calibration data"]},"evidence_class":"return_value","gap_state":"already_observed","group_reason":null,"primary_anchor":{"file":"src/lib.rs","kind":"strongly_gripped","line":8,"reason":"record_location","source_id":"82b3a498a79d49e8"},"raw_group_size":1,"raw_spans":[{"end_line":8,"file":"src/lib.rs","kind":"strongly_gripped","source_id":"82b3a498a79d49e8","start_line":8}],"receipt_command":null,"recommended_repair":"No new RIPR action; current static evidence already observes this seam.","related_test":{"file":"tests/rates.rs","line":4,"name":"silver_rate","reason":"direct_owner_call"},"repair_command":null,"repair_route":null,"static_limitations":[],"verify_command":null,"why":"seam is already gripped or intentionally non-actionable under current policy"},"evidence_path":{"activate":{"confidence":"medium","state":"yes","summary":"Observed 1 concrete activation value(s) for seam `Window { tier }`"},"discriminate":{"confidence":"medium","state":"yes","summary":"Strongest oracle for seam kind `return_value` is `strong` (kind-match true)"},"observe":{"confidence":"medium","state":"yes","summary":"Observation evidence is `yes`"},"propagate":{"confidence":"low","state":"yes","summary":"Static propagation to `return_value` sink is yes"},"reach":{"confidence":"medium","state":"yes","summary":"Related tests appear to reach `src/lib.rs::impl Window::new`: silver_rate"}},"grip_class":"strongly_gripped","headline_eligible":false,"location":{"file":"src/lib.rs","line":8},"missing_discriminators":[],"observed_values":[{"context":"function_argument","line":5,"text":"let w = Window::new(1);","value":"1"}],"owner":"src/lib.rs::impl Window::new","presentation_text":null,"raw_findings":[{"evidence_record_ref":"82b3a498a79d49e8","expression":"Window { tier }","file":"src/lib.rs","kind":"strongly_gripped","language":"rust","language_status":"stable","line":8,"probe_kind":"return_value","source_id":"82b3a498a79d49e8"}],"recommendation":{"action":"no_action","assertion_shape":null,"candidate_values":[{"reason":"observed function_argument value from existing tests","value":"1"}],"nearest_test_to_imitate":{"evidence_summary":"exact value assertion","file":"tests/rates.rs","line":4,"name":"silver_rate","oracle_kind":"exact_value","oracle_semantics":{"missing":"no obvious value-shape discriminator gap under static scope","observes":"the exact value or value pattern asserted by the test","upgrade_suggestion":null},"oracle_strength":"strong","relation_confidence":"high","relation_reason":"direct_owner_call"},"reason":"seam is already gripped or intentionally non-actionable under current policy","recommended_test":null,"verify_command":null},"related_tests":[{"evidence_summary":"exact value assertion","file":"tests/rates.rs","line":4,"name":"silver_rate","oracle_kind":"exact_value","oracle_semantics":{"missing":"no obvious value-shape discriminator gap under static scope","observes":"the exact value or value pattern asserted by the test","upgrade_suggestion":null},"oracle_strength":"strong","relation_confidence":"high","relation_reason":"direct_owner_call"}],"related_tests_total":1,"schema_version":"0.1","seam_id":"82b3a498a79d49e8","seam_kind":"return_value","static_limitations":[]}
+    },
+    {
+      "seam_id": "47c6883e1ee33f7c",
+      "kind": "field_construction",
+      "file": "src/lib.rs",
+      "line": 8,
+      "column": 18,
+      "end_line": 8,
+      "end_column": 22,
+      "owner": "src/lib.rs::impl Window::new",
+      "expression": "tier",
+      "grip_class": "weakly_gripped",
+      "headline_eligible": true,
+      "evidence": {
+        "reach": "yes",
+        "activate": "yes",
+        "propagate": "yes",
+        "observe": "yes",
+        "discriminate": "weak"
+      },
+      "related_tests_total": 1,
+      "related_tests": [
+        {"name": "silver_rate", "file": "tests/rates.rs", "line": 4, "oracle_kind": "exact_value", "oracle_strength": "strong", "evidence_summary": "exact value assertion", "relation_reason": "direct_owner_call", "relation_confidence": "high"}
+      ],
+      "observed_values": ["1"],
+      "missing_discriminators": [],
+      "evidence_record": {"actionability":{"class":"static_limitation","has_concrete_guidance":false,"reason":"producer-owned missing discriminator fact: field_value","signals":{"assertion_shape":false,"candidate_value":true,"missing_discriminator":false,"recommended_test_target":true,"related_test":true,"verification_command":false}},"calibration":{"agreement":"no_runtime_data","availability":"not_imported","confidence":"unknown"},"canonical_gap_group_size":1,"canonical_gap_id":"gap:f0f7739319b110e3","canonical_gap_reason":"same owner, seam kind, flow sink, missing discriminator, and assertion shape","canonical_item":{"actionability":"static_limitation","canonical_gap_id":"gap:f0f7739319b110e3","canonical_item_kind":"limitation","command_specs":{"receipt":null,"verify":null},"confidence":{"basis":"static_only","notes":["no imported runtime calibration data","static limitation: missing_discriminator_evidence"]},"evidence_class":"field_construction","gap_state":"static_limitation","group_reason":"same owner, seam kind, flow sink, missing discriminator, and assertion shape","primary_anchor":{"file":"src/lib.rs","kind":"weakly_gripped","line":8,"reason":"canonical_group_primary_raw_finding","source_id":"47c6883e1ee33f7c"},"raw_group_size":1,"raw_spans":[{"end_line":8,"file":"src/lib.rs","kind":"weakly_gripped","source_id":"47c6883e1ee33f7c","start_line":8}],"receipt_command":null,"recommended_repair":"Inspect static limitation `missing_discriminator_evidence` via `analysis/producer-evidence-discriminator`.","related_test":{"file":"tests/rates.rs","line":4,"name":"silver_rate","reason":"direct_owner_call"},"repair_command":null,"repair_route":null,"static_limitations":[{"category":"missing_discriminator_evidence","reason":"the repair route is missing evidence: producer-owned missing discriminator fact: field_value","repair_route":"analysis/producer-evidence-discriminator","stage":"discriminate","state":"unknown"}],"verify_command":null,"why":"producer-owned missing discriminator fact: field_value"},"evidence_path":{"activate":{"confidence":"medium","state":"yes","summary":"Observed 1 concrete activation value(s) for seam `tier`"},"discriminate":{"confidence":"medium","state":"weak","summary":"Strongest oracle for seam kind `field_construction` is `strong` (kind-match true)"},"observe":{"confidence":"medium","state":"yes","summary":"Observation evidence is `yes`"},"propagate":{"confidence":"low","state":"yes","summary":"Static propagation to `output_field` sink is yes"},"reach":{"confidence":"medium","state":"yes","summary":"Related tests appear to reach `src/lib.rs::impl Window::new`: silver_rate"}},"grip_class":"weakly_gripped","headline_eligible":true,"location":{"file":"src/lib.rs","line":8},"missing_discriminators":[],"observed_values":[{"context":"function_argument","line":5,"text":"let w = Window::new(1);","value":"1"}],"owner":"src/lib.rs::impl Window::new","presentation_text":null,"raw_findings":[{"evidence_record_ref":"47c6883e1ee33f7c","expression":"tier","file":"src/lib.rs","kind":"weakly_gripped","language":"rust","language_status":"stable","line":8,"probe_kind":"field_construction","source_id":"47c6883e1ee33f7c"}],"recommendation":{"action":"inspect_static_limitation","assertion_shape":null,"candidate_values":[{"reason":"observed function_argument value from existing tests","value":"1"}],"nearest_test_to_imitate":{"evidence_summary":"exact value assertion","file":"tests/rates.rs","line":4,"name":"silver_rate","oracle_kind":"exact_value","oracle_semantics":{"missing":"no obvious value-shape discriminator gap under static scope","observes":"the exact value or value pattern asserted by the test","upgrade_suggestion":null},"oracle_strength":"strong","relation_confidence":"high","relation_reason":"direct_owner_call"},"reason":"producer-owned missing discriminator fact: field_value","recommended_test":null,"verify_command":null},"related_tests":[{"evidence_summary":"exact value assertion","file":"tests/rates.rs","line":4,"name":"silver_rate","oracle_kind":"exact_value","oracle_semantics":{"missing":"no obvious value-shape discriminator gap under static scope","observes":"the exact value or value pattern asserted by the test","upgrade_suggestion":null},"oracle_strength":"strong","relation_confidence":"high","relation_reason":"direct_owner_call"}],"related_tests_total":1,"schema_version":"0.1","seam_id":"47c6883e1ee33f7c","seam_kind":"field_construction","static_limitations":[{"category":"missing_discriminator_evidence","reason":"the repair route is missing evidence: producer-owned missing discriminator fact: field_value","repair_route":"analysis/producer-evidence-discriminator","stage":"discriminate","state":"unknown"}]}
+    },
+    {
+      "seam_id": "7d3ed357391f51ea",
+      "kind": "match_arm",
+      "file": "src/lib.rs",
+      "line": 12,
+      "owner": "src/lib.rs::impl Window::rate",
+      "expression": "match kind",
+      "grip_class": "opaque",
+      "headline_eligible": false,
+      "evidence": {
+        "reach": "weak",
+        "activate": "yes",
+        "propagate": "yes",
+        "observe": "yes",
+        "discriminate": "yes"
+      },
+      "related_tests_total": 1,
+      "related_tests": [
+        {"name": "silver_rate", "file": "tests/rates.rs", "line": 4, "oracle_kind": "exact_value", "oracle_strength": "strong", "evidence_summary": "exact value assertion", "relation_reason": "owner_named_test", "relation_confidence": "medium"}
+      ],
+      "observed_values": ["\"silver\""],
+      "missing_discriminators": [],
+      "evidence_record": {"actionability":{"class":"static_limitation","has_concrete_guidance":false,"reason":"static evidence is opaque or unknown for this seam","signals":{"assertion_shape":false,"candidate_value":true,"missing_discriminator":false,"recommended_test_target":true,"related_test":true,"verification_command":false}},"calibration":{"agreement":"no_runtime_data","availability":"not_imported","confidence":"unknown"},"canonical_gap_group_size":null,"canonical_gap_id":null,"canonical_gap_reason":null,"canonical_item":{"actionability":"static_limitation","canonical_gap_id":null,"canonical_item_kind":"limitation","command_specs":{"receipt":null,"verify":null},"confidence":{"basis":"static_only","notes":["no imported runtime calibration data","static limitation: opaque_static_evidence"]},"evidence_class":"match_arm","gap_state":"static_limitation","group_reason":null,"primary_anchor":{"file":"src/lib.rs","kind":"opaque","line":12,"reason":"record_location","source_id":"7d3ed357391f51ea"},"raw_group_size":1,"raw_spans":[{"end_line":12,"file":"src/lib.rs","kind":"opaque","source_id":"7d3ed357391f51ea","start_line":12}],"receipt_command":null,"recommended_repair":"Inspect static limitation `opaque_static_evidence` via `analysis/static-limitation-taxonomy`.","related_test":{"file":"tests/rates.rs","line":4,"name":"silver_rate","reason":"owner_named_test"},"repair_command":null,"repair_route":null,"static_limitations":[{"category":"opaque_static_evidence","reason":"seam is classified opaque; inspect static evidence before writing a focused test","repair_route":"analysis/static-limitation-taxonomy","stage":"classification","state":"opaque"}],"verify_command":null,"why":"static evidence is opaque or unknown for this seam"},"evidence_path":{"activate":{"confidence":"medium","state":"yes","summary":"Observed 1 concrete activation value(s) for seam `match kind`"},"discriminate":{"confidence":"medium","state":"yes","summary":"Strongest oracle for seam kind `match_arm` is `strong` (kind-match true)"},"observe":{"confidence":"medium","state":"yes","summary":"Observation evidence is `yes`"},"propagate":{"confidence":"low","state":"yes","summary":"Static propagation to `return_value` sink is yes"},"reach":{"confidence":"low","state":"weak","summary":"No test is seen calling rate; tests share only its file or a name token: silver_rate"}},"grip_class":"opaque","headline_eligible":false,"location":{"file":"src/lib.rs","line":12},"missing_discriminators":[],"observed_values":[{"context":"function_argument","line":6,"text":"assert_eq!(Window::rate(&w.clone(), \"silver\"), \"silver-v2\");","value":"\"silver\""}],"owner":"src/lib.rs::impl Window::rate","presentation_text":null,"raw_findings":[{"evidence_record_ref":"7d3ed357391f51ea","expression":"match kind","file":"src/lib.rs","kind":"opaque","language":"rust","language_status":"stable","line":12,"probe_kind":"match_arm","source_id":"7d3ed357391f51ea"}],"recommendation":{"action":"inspect_static_limitation","assertion_shape":null,"candidate_values":[{"reason":"observed function_argument value from existing tests","value":"\"silver\""}],"nearest_test_to_imitate":{"evidence_summary":"exact value assertion","file":"tests/rates.rs","line":4,"name":"silver_rate","oracle_kind":"exact_value","oracle_semantics":{"missing":"no obvious value-shape discriminator gap under static scope","observes":"the exact value or value pattern asserted by the test","upgrade_suggestion":null},"oracle_strength":"strong","relation_confidence":"medium","relation_reason":"owner_named_test"},"reason":"static evidence is opaque or unknown for this seam","recommended_test":null,"verify_command":null},"related_tests":[{"evidence_summary":"exact value assertion","file":"tests/rates.rs","line":4,"name":"silver_rate","oracle_kind":"exact_value","oracle_semantics":{"missing":"no obvious value-shape discriminator gap under static scope","observes":"the exact value or value pattern asserted by the test","upgrade_suggestion":null},"oracle_strength":"strong","relation_confidence":"medium","relation_reason":"owner_named_test"}],"related_tests_total":1,"schema_version":"0.1","seam_id":"7d3ed357391f51ea","seam_kind":"match_arm","static_limitations":[{"category":"opaque_static_evidence","reason":"seam is classified opaque; inspect static evidence before writing a focused test","repair_route":"analysis/static-limitation-taxonomy","stage":"classification","state":"opaque"}]}
+    },
+    {
+      "seam_id": "7d42395739223513",
+      "kind": "match_arm",
+      "file": "src/lib.rs",
+      "line": 13,
+      "column": 13,
+      "end_line": 13,
+      "end_column": 35,
+      "owner": "src/lib.rs::impl Window::rate",
+      "expression": "\"gold\" =>",
+      "grip_class": "activation_unknown",
+      "headline_eligible": true,
+      "evidence": {
+        "reach": "weak",
+        "activate": "unknown",
+        "propagate": "yes",
+        "observe": "yes",
+        "discriminate": "yes"
+      },
+      "related_tests_total": 1,
+      "related_tests": [
+        {"name": "silver_rate", "file": "tests/rates.rs", "line": 4, "oracle_kind": "exact_value", "oracle_strength": "strong", "evidence_summary": "exact value assertion", "relation_reason": "owner_named_test", "relation_confidence": "medium"}
+      ],
+      "observed_values": ["\"silver\""],
+      "missing_discriminators": [],
+      "evidence_record": {"actionability":{"class":"static_limitation","has_concrete_guidance":false,"reason":"static evidence is opaque or unknown for this seam","signals":{"assertion_shape":false,"candidate_value":true,"missing_discriminator":false,"recommended_test_target":true,"related_test":true,"verification_command":false}},"calibration":{"agreement":"no_runtime_data","availability":"not_imported","confidence":"unknown"},"canonical_gap_group_size":1,"canonical_gap_id":"gap:308c7482cf8d8456","canonical_gap_reason":"same owner, seam kind, flow sink, missing discriminator, and assertion shape","canonical_item":{"actionability":"static_limitation","canonical_gap_id":"gap:308c7482cf8d8456","canonical_item_kind":"limitation","command_specs":{"receipt":null,"verify":null},"confidence":{"basis":"static_only","notes":["no imported runtime calibration data","static limitation: activation_static_unknown"]},"evidence_class":"match_arm","gap_state":"static_limitation","group_reason":"same owner, seam kind, flow sink, missing discriminator, and assertion shape","primary_anchor":{"file":"src/lib.rs","kind":"activation_unknown","line":13,"reason":"canonical_group_primary_raw_finding","source_id":"7d42395739223513"},"raw_group_size":1,"raw_spans":[{"end_line":13,"file":"src/lib.rs","kind":"activation_unknown","source_id":"7d42395739223513","start_line":13}],"receipt_command":null,"recommended_repair":"Inspect static limitation `activation_static_unknown` via `analysis/static-limitation-taxonomy`.","related_test":{"file":"tests/rates.rs","line":4,"name":"silver_rate","reason":"owner_named_test"},"repair_command":null,"repair_route":null,"static_limitations":[{"category":"activation_static_unknown","reason":"No related test input is read as selecting arm `\"gold\" =>`: no related test of `rate` is read as passing an input that selects this arm","repair_route":"analysis/static-limitation-taxonomy","stage":"activate","state":"unknown"}],"verify_command":null,"why":"static evidence is opaque or unknown for this seam"},"evidence_path":{"activate":{"confidence":"low","state":"unknown","summary":"No related test input is read as selecting arm `\"gold\" =>`: no related test of `rate` is read as passing an input that selects this arm"},"discriminate":{"confidence":"medium","state":"yes","summary":"Strongest oracle for seam kind `match_arm` is `strong` (kind-match true)"},"observe":{"confidence":"medium","state":"yes","summary":"Observation evidence is `yes`"},"propagate":{"confidence":"low","state":"yes","summary":"Static propagation to `return_value` sink is yes"},"reach":{"confidence":"low","state":"weak","summary":"No test is seen calling rate; tests share only its file or a name token: silver_rate"}},"grip_class":"activation_unknown","headline_eligible":true,"location":{"file":"src/lib.rs","line":13},"missing_discriminators":[],"observed_values":[{"context":"function_argument","line":6,"text":"assert_eq!(Window::rate(&w.clone(), \"silver\"), \"silver-v2\");","value":"\"silver\""}],"owner":"src/lib.rs::impl Window::rate","presentation_text":null,"raw_findings":[{"evidence_record_ref":"7d42395739223513","expression":"\"gold\" =>","file":"src/lib.rs","kind":"activation_unknown","language":"rust","language_status":"stable","line":13,"probe_kind":"match_arm","source_id":"7d42395739223513"}],"recommendation":{"action":"inspect_static_limitation","assertion_shape":null,"candidate_values":[{"reason":"observed function_argument value from existing tests","value":"\"silver\""}],"nearest_test_to_imitate":{"evidence_summary":"exact value assertion","file":"tests/rates.rs","line":4,"name":"silver_rate","oracle_kind":"exact_value","oracle_semantics":{"missing":"no obvious value-shape discriminator gap under static scope","observes":"the exact value or value pattern asserted by the test","upgrade_suggestion":null},"oracle_strength":"strong","relation_confidence":"medium","relation_reason":"owner_named_test"},"reason":"static evidence is opaque or unknown for this seam","recommended_test":null,"verify_command":null},"related_tests":[{"evidence_summary":"exact value assertion","file":"tests/rates.rs","line":4,"name":"silver_rate","oracle_kind":"exact_value","oracle_semantics":{"missing":"no obvious value-shape discriminator gap under static scope","observes":"the exact value or value pattern asserted by the test","upgrade_suggestion":null},"oracle_strength":"strong","relation_confidence":"medium","relation_reason":"owner_named_test"}],"related_tests_total":1,"schema_version":"0.1","seam_id":"7d42395739223513","seam_kind":"match_arm","static_limitations":[{"category":"activation_static_unknown","reason":"No related test input is read as selecting arm `\"gold\" =>`: no related test of `rate` is read as passing an input that selects this arm","repair_route":"analysis/static-limitation-taxonomy","stage":"activate","state":"unknown"}]}
+    },
+    {
+      "seam_id": "7d34c2573916e082",
+      "kind": "match_arm",
+      "file": "src/lib.rs",
+      "line": 14,
+      "column": 13,
+      "end_line": 14,
+      "end_column": 37,
+      "owner": "src/lib.rs::impl Window::rate",
+      "expression": "\"silver\" =>",
+      "grip_class": "activation_unknown",
+      "headline_eligible": true,
+      "evidence": {
+        "reach": "weak",
+        "activate": "unknown",
+        "propagate": "yes",
+        "observe": "yes",
+        "discriminate": "yes"
+      },
+      "related_tests_total": 1,
+      "related_tests": [
+        {"name": "silver_rate", "file": "tests/rates.rs", "line": 4, "oracle_kind": "exact_value", "oracle_strength": "strong", "evidence_summary": "exact value assertion", "relation_reason": "owner_named_test", "relation_confidence": "medium"}
+      ],
+      "observed_values": ["\"silver\""],
+      "missing_discriminators": [],
+      "evidence_record": {"actionability":{"class":"static_limitation","has_concrete_guidance":false,"reason":"static evidence is opaque or unknown for this seam","signals":{"assertion_shape":false,"candidate_value":true,"missing_discriminator":false,"recommended_test_target":true,"related_test":true,"verification_command":false}},"calibration":{"agreement":"no_runtime_data","availability":"not_imported","confidence":"unknown"},"canonical_gap_group_size":1,"canonical_gap_id":"gap:2d366a6a2a30195d","canonical_gap_reason":"same owner, seam kind, flow sink, missing discriminator, and assertion shape","canonical_item":{"actionability":"static_limitation","canonical_gap_id":"gap:2d366a6a2a30195d","canonical_item_kind":"limitation","command_specs":{"receipt":null,"verify":null},"confidence":{"basis":"static_only","notes":["no imported runtime calibration data","static limitation: activation_static_unknown"]},"evidence_class":"match_arm","gap_state":"static_limitation","group_reason":"same owner, seam kind, flow sink, missing discriminator, and assertion shape","primary_anchor":{"file":"src/lib.rs","kind":"activation_unknown","line":14,"reason":"canonical_group_primary_raw_finding","source_id":"7d34c2573916e082"},"raw_group_size":1,"raw_spans":[{"end_line":14,"file":"src/lib.rs","kind":"activation_unknown","source_id":"7d34c2573916e082","start_line":14}],"receipt_command":null,"recommended_repair":"Inspect static limitation `activation_static_unknown` via `analysis/static-limitation-taxonomy`.","related_test":{"file":"tests/rates.rs","line":4,"name":"silver_rate","reason":"owner_named_test"},"repair_command":null,"repair_route":null,"static_limitations":[{"category":"activation_static_unknown","reason":"No related test input is read as selecting arm `\"silver\" =>`: no related test of `rate` is read as passing an input that selects this arm","repair_route":"analysis/static-limitation-taxonomy","stage":"activate","state":"unknown"}],"verify_command":null,"why":"static evidence is opaque or unknown for this seam"},"evidence_path":{"activate":{"confidence":"low","state":"unknown","summary":"No related test input is read as selecting arm `\"silver\" =>`: no related test of `rate` is read as passing an input that selects this arm"},"discriminate":{"confidence":"medium","state":"yes","summary":"Strongest oracle for seam kind `match_arm` is `strong` (kind-match true)"},"observe":{"confidence":"medium","state":"yes","summary":"Observation evidence is `yes`"},"propagate":{"confidence":"low","state":"yes","summary":"Static propagation to `return_value` sink is yes"},"reach":{"confidence":"low","state":"weak","summary":"No test is seen calling rate; tests share only its file or a name token: silver_rate"}},"grip_class":"activation_unknown","headline_eligible":true,"location":{"file":"src/lib.rs","line":14},"missing_discriminators":[],"observed_values":[{"context":"function_argument","line":6,"text":"assert_eq!(Window::rate(&w.clone(), \"silver\"), \"silver-v2\");","value":"\"silver\""}],"owner":"src/lib.rs::impl Window::rate","presentation_text":null,"raw_findings":[{"evidence_record_ref":"7d34c2573916e082","expression":"\"silver\" =>","file":"src/lib.rs","kind":"activation_unknown","language":"rust","language_status":"stable","line":14,"probe_kind":"match_arm","source_id":"7d34c2573916e082"}],"recommendation":{"action":"inspect_static_limitation","assertion_shape":null,"candidate_values":[{"reason":"observed function_argument value from existing tests","value":"\"silver\""}],"nearest_test_to_imitate":{"evidence_summary":"exact value assertion","file":"tests/rates.rs","line":4,"name":"silver_rate","oracle_kind":"exact_value","oracle_semantics":{"missing":"no obvious value-shape discriminator gap under static scope","observes":"the exact value or value pattern asserted by the test","upgrade_suggestion":null},"oracle_strength":"strong","relation_confidence":"medium","relation_reason":"owner_named_test"},"reason":"static evidence is opaque or unknown for this seam","recommended_test":null,"verify_command":null},"related_tests":[{"evidence_summary":"exact value assertion","file":"tests/rates.rs","line":4,"name":"silver_rate","oracle_kind":"exact_value","oracle_semantics":{"missing":"no obvious value-shape discriminator gap under static scope","observes":"the exact value or value pattern asserted by the test","upgrade_suggestion":null},"oracle_strength":"strong","relation_confidence":"medium","relation_reason":"owner_named_test"}],"related_tests_total":1,"schema_version":"0.1","seam_id":"7d34c2573916e082","seam_kind":"match_arm","static_limitations":[{"category":"activation_static_unknown","reason":"No related test input is read as selecting arm `\"silver\" =>`: no related test of `rate` is read as passing an input that selects this arm","repair_route":"analysis/static-limitation-taxonomy","stage":"activate","state":"unknown"}]}
+    },
+    {
+      "seam_id": "7428995733daefd2",
+      "kind": "match_arm",
+      "file": "src/lib.rs",
+      "line": 15,
+      "column": 13,
+      "end_line": 15,
+      "end_column": 25,
+      "owner": "src/lib.rs::impl Window::rate",
+      "expression": "_ =>",
+      "grip_class": "activation_unknown",
+      "headline_eligible": true,
+      "evidence": {
+        "reach": "weak",
+        "activate": "unknown",
+        "propagate": "yes",
+        "observe": "yes",
+        "discriminate": "yes"
+      },
+      "related_tests_total": 1,
+      "related_tests": [
+        {"name": "silver_rate", "file": "tests/rates.rs", "line": 4, "oracle_kind": "exact_value", "oracle_strength": "strong", "evidence_summary": "exact value assertion", "relation_reason": "owner_named_test", "relation_confidence": "medium"}
+      ],
+      "observed_values": ["\"silver\""],
+      "missing_discriminators": [],
+      "evidence_record": {"actionability":{"class":"static_limitation","has_concrete_guidance":false,"reason":"static evidence is opaque or unknown for this seam","signals":{"assertion_shape":false,"candidate_value":true,"missing_discriminator":false,"recommended_test_target":true,"related_test":true,"verification_command":false}},"calibration":{"agreement":"no_runtime_data","availability":"not_imported","confidence":"unknown"},"canonical_gap_group_size":1,"canonical_gap_id":"gap:b9a1a98df2e5d313","canonical_gap_reason":"same owner, seam kind, flow sink, missing discriminator, and assertion shape","canonical_item":{"actionability":"static_limitation","canonical_gap_id":"gap:b9a1a98df2e5d313","canonical_item_kind":"limitation","command_specs":{"receipt":null,"verify":null},"confidence":{"basis":"static_only","notes":["no imported runtime calibration data","static limitation: activation_static_unknown"]},"evidence_class":"match_arm","gap_state":"static_limitation","group_reason":"same owner, seam kind, flow sink, missing discriminator, and assertion shape","primary_anchor":{"file":"src/lib.rs","kind":"activation_unknown","line":15,"reason":"canonical_group_primary_raw_finding","source_id":"7428995733daefd2"},"raw_group_size":1,"raw_spans":[{"end_line":15,"file":"src/lib.rs","kind":"activation_unknown","source_id":"7428995733daefd2","start_line":15}],"receipt_command":null,"recommended_repair":"Inspect static limitation `activation_static_unknown` via `analysis/static-limitation-taxonomy`.","related_test":{"file":"tests/rates.rs","line":4,"name":"silver_rate","reason":"owner_named_test"},"repair_command":null,"repair_route":null,"static_limitations":[{"category":"activation_static_unknown","reason":"No related test input is read as selecting arm `_ =>`: no related test of `rate` is read as passing an input that selects this arm","repair_route":"analysis/static-limitation-taxonomy","stage":"activate","state":"unknown"}],"verify_command":null,"why":"static evidence is opaque or unknown for this seam"},"evidence_path":{"activate":{"confidence":"low","state":"unknown","summary":"No related test input is read as selecting arm `_ =>`: no related test of `rate` is read as passing an input that selects this arm"},"discriminate":{"confidence":"medium","state":"yes","summary":"Strongest oracle for seam kind `match_arm` is `strong` (kind-match true)"},"observe":{"confidence":"medium","state":"yes","summary":"Observation evidence is `yes`"},"propagate":{"confidence":"low","state":"yes","summary":"Static propagation to `return_value` sink is yes"},"reach":{"confidence":"low","state":"weak","summary":"No test is seen calling rate; tests share only its file or a name token: silver_rate"}},"grip_class":"activation_unknown","headline_eligible":true,"location":{"file":"src/lib.rs","line":15},"missing_discriminators":[],"observed_values":[{"context":"function_argument","line":6,"text":"assert_eq!(Window::rate(&w.clone(), \"silver\"), \"silver-v2\");","value":"\"silver\""}],"owner":"src/lib.rs::impl Window::rate","presentation_text":null,"raw_findings":[{"evidence_record_ref":"7428995733daefd2","expression":"_ =>","file":"src/lib.rs","kind":"activation_unknown","language":"rust","language_status":"stable","line":15,"probe_kind":"match_arm","source_id":"7428995733daefd2"}],"recommendation":{"action":"inspect_static_limitation","assertion_shape":null,"candidate_values":[{"reason":"observed function_argument value from existing tests","value":"\"silver\""}],"nearest_test_to_imitate":{"evidence_summary":"exact value assertion","file":"tests/rates.rs","line":4,"name":"silver_rate","oracle_kind":"exact_value","oracle_semantics":{"missing":"no obvious value-shape discriminator gap under static scope","observes":"the exact value or value pattern asserted by the test","upgrade_suggestion":null},"oracle_strength":"strong","relation_confidence":"medium","relation_reason":"owner_named_test"},"reason":"static evidence is opaque or unknown for this seam","recommended_test":null,"verify_command":null},"related_tests":[{"evidence_summary":"exact value assertion","file":"tests/rates.rs","line":4,"name":"silver_rate","oracle_kind":"exact_value","oracle_semantics":{"missing":"no obvious value-shape discriminator gap under static scope","observes":"the exact value or value pattern asserted by the test","upgrade_suggestion":null},"oracle_strength":"strong","relation_confidence":"medium","relation_reason":"owner_named_test"}],"related_tests_total":1,"schema_version":"0.1","seam_id":"7428995733daefd2","seam_kind":"match_arm","static_limitations":[{"category":"activation_static_unknown","reason":"No related test input is read as selecting arm `_ =>`: no related test of `rate` is read as passing an input that selects this arm","repair_route":"analysis/static-limitation-taxonomy","stage":"activate","state":"unknown"}]}
+    }
+  ]
+}

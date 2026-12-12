@@ -1626,6 +1626,29 @@ pub(in crate::analysis) fn receivers_are_entry_type(
     entry: &FunctionSummary,
     line: &str,
 ) -> bool {
+    receivers_are_entry_type_with(index, test, entry, line, false)
+}
+
+/// [`receivers_are_entry_type`] for a reader that also reads the UFCS call
+/// `Type::method(&value, ..)` (#18029): only the repo seam arm selector, which
+/// reads that form, opts in. Every other caller keeps the `.method(` reading,
+/// where a UFCS mention leaves the line unproven.
+pub(in crate::analysis) fn receivers_are_entry_type_reading_ufcs(
+    index: &RustIndex,
+    test: &crate::analysis::facts::TestSummary,
+    entry: &FunctionSummary,
+    line: &str,
+) -> bool {
+    receivers_are_entry_type_with(index, test, entry, line, true)
+}
+
+fn receivers_are_entry_type_with(
+    index: &RustIndex,
+    test: &crate::analysis::facts::TestSummary,
+    entry: &FunctionSummary,
+    line: &str,
+    read_ufcs: bool,
+) -> bool {
     let Some(entry_type) = impl_self_type(entry) else {
         return false;
     };
@@ -1643,17 +1666,93 @@ pub(in crate::analysis) fn receivers_are_entry_type(
         })
         .count();
     let dots: Vec<usize> = masked.match_indices(&needle).map(|(at, _)| at).collect();
-    if dots.is_empty() || dots.len() != mentions {
+    let ufcs = if read_ufcs {
+        ufcs_call_offsets(&masked, &entry_type, &entry.name)
+    } else {
+        Vec::new()
+    };
+    if dots.len() + ufcs.len() != mentions || dots.len() + ufcs.len() == 0 {
         return false;
     }
     let scope = super::owner_pin::OwnerScope::new(&entry.name, entry.start_line, &entry.file);
-    dots.into_iter().all(|dot| {
-        receiver_expression(&masked, dot)
-            .and_then(|receiver| {
-                super::owner_pin::test_receiver_named_type(test, &receiver, scope, index)
-            })
+    let named_entry_type = |receiver: &str| {
+        super::owner_pin::test_receiver_named_type(test, receiver, scope, index)
             .is_some_and(|named| named == entry_type)
+    };
+    dots.into_iter().all(|dot| {
+        receiver_expression(&masked, dot).is_some_and(|receiver| named_entry_type(&receiver))
+    }) && ufcs.into_iter().all(|open| {
+        // #18029: `Type::method(&value, ..)` passes the receiver first; it
+        // must be a value of the entry's own type, as for `value.method(..)`.
+        ufcs_first_argument(&masked, open)
+            .map(strip_borrow_prefix)
+            .is_some_and(&named_entry_type)
     })
+}
+
+/// A UFCS first argument without one leading borrow (`&` or `&mut `): the one
+/// trimming the UFCS gate and the arm reading's receiver read share, so they
+/// cannot disagree on which receiver spelling is read.
+pub(in crate::analysis) fn strip_borrow_prefix(argument: &str) -> &str {
+    let argument = argument.trim();
+    argument.strip_prefix('&').map_or(argument, |rest| {
+        let rest = rest.trim_start();
+        rest.strip_prefix("mut ").map_or(rest, str::trim_start)
+    })
+}
+
+/// Offsets of the `(` of every UFCS call `Type::name(` on `masked`, where
+/// `Type` is spelled bare (no path above it: `other::Type::name` may be a
+/// different type).
+fn ufcs_call_offsets(masked: &str, entry_type: &str, name: &str) -> Vec<usize> {
+    let needle = format!("{entry_type}::{name}");
+    let is_path = |ch: char| ch.is_ascii_alphanumeric() || ch == '_' || ch == ':';
+    masked
+        .match_indices(&needle)
+        // A spaced qualifier (`other:: Window::name`, whitespace or a masked
+        // comment after the `::`) is still a path above the type. Whitespace
+        // after anything else (`return Window::name(`) is not.
+        .filter(|(at, _)| {
+            let before = &masked[..*at];
+            let trimmed = before.trim_end();
+            let before = if trimmed.ends_with("::") {
+                trimmed
+            } else {
+                before
+            };
+            !before.chars().next_back().is_some_and(is_path)
+        })
+        .filter_map(|(at, _)| {
+            let after = at + needle.len();
+            let rest = &masked[after..];
+            let open = after + (rest.len() - rest.trim_start().len());
+            (masked.as_bytes().get(open) == Some(&b'(')).then_some(open)
+        })
+        .collect()
+}
+
+/// The text of the first top-level argument of the call opened at `open`,
+/// `None` when the call is empty or unbalanced.
+fn ufcs_first_argument(masked: &str, open: usize) -> Option<&str> {
+    let mut depth = 0usize;
+    for (at, byte) in masked.as_bytes().iter().enumerate().skip(open) {
+        match byte {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    let first = masked[open + 1..at].trim();
+                    return (!first.is_empty()).then_some(first);
+                }
+            }
+            b',' if depth == 1 => {
+                let first = masked[open + 1..at].trim();
+                return (!first.is_empty()).then_some(first);
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// #17810: the tuple field `field` (a bare index such as `0`) each receiver of

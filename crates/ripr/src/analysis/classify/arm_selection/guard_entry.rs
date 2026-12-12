@@ -326,7 +326,7 @@ impl GuardEntry {
                 .find('\n')
                 .map_or(test.body.len(), |offset| line_start + offset);
             let line = &test.body[line_start..line_end];
-            let calls = owner_calls_in(line, &self.owner, self.method, &self.local_roots);
+            let calls = owner_calls_in(line, &self.owner, self.method, &self.local_roots, None);
             let line_mentions = mentions
                 .iter()
                 .filter(|offset| (line_start..line_end).contains(*offset))

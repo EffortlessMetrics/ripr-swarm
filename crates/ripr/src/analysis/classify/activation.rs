@@ -4843,6 +4843,15 @@ pub(in crate::analysis) fn repo_seam_arm_selected(
     let selector = selector
         .in_workspace(index, related_tests.iter().map(|test| test.file.as_path()))
         .with_table_rows(related_tests.iter().copied());
+    // #18029: a method owner also reads the UFCS call and a constructor-call
+    // receiver; `arm_reading_test_names_owner` below ties each one to the
+    // owner's own impl type before any call counts.
+    let selector = match super::helper_transfer::impl_self_type(owner) {
+        Some(entry_type) if owner.item.has_self_param => {
+            selector.with_method_call_forms(&entry_type)
+        }
+        _ => selector,
+    };
     // The caller's body cannot establish a receiver inside a borrowed helper.
     // Admit only free-function loans here. Ordinary inline assertions do not
     // need the helper syntax lookup.
@@ -4868,7 +4877,7 @@ pub(in crate::analysis) fn repo_seam_arm_selected(
         // #16942: a default `cargo test` never runs an `#[ignore]`d test, so
         // its inputs select no arm.
         !test_may_be_ignored(test)
-            && arm_reading_test_names_owner(&context, index, owner, test, unique)
+            && arm_reading_test_names_owner(&context, index, owner, test, unique, true)
             && (selector.some_call_selects(test)
                 || test
                     .assertions
@@ -4909,7 +4918,7 @@ pub(in crate::analysis) fn repo_seam_arm_direct_selections(
         .iter()
         .map(|test| {
             !test_may_be_ignored(test)
-                && arm_reading_test_names_owner(&context, index, owner, test, unique)
+                && arm_reading_test_names_owner(&context, index, owner, test, unique, false)
                 && selector.some_call_selects(test)
         })
         .collect();
@@ -4976,7 +4985,7 @@ pub(in crate::analysis) fn repo_seam_enclosing_arms_selected(
             related_tests.iter().any(|test| {
                 // #16942: an `#[ignore]`d test never runs by default.
                 !test_may_be_ignored(test)
-                    && arm_reading_test_names_owner(&context, index, owner, test, unique)
+                    && arm_reading_test_names_owner(&context, index, owner, test, unique, false)
                     && !test_file_may_rebind_assertions(index, test)
                     // A `#[should_panic]` test passes when an earlier
                     // statement panics, so a later call may never run.
@@ -5046,7 +5055,7 @@ pub(in crate::analysis) fn repo_seam_owner_named_by_a_test(
         super::context::ProbeContext::new(&probe, Some(owner), Vec::new(), false, index, true);
     related_tests.iter().any(|test| {
         test.body_calls().any(|call| call.name == owner.name)
-            && arm_reading_test_names_owner(&context, index, owner, test, unique)
+            && arm_reading_test_names_owner(&context, index, owner, test, unique, false)
     })
 }
 
@@ -5097,12 +5106,15 @@ fn arm_reading_owner_identity(
 /// whose same-named method the index never sees, so a method owner always
 /// needs a receiver the reading ties to its type (#15359 review), and a test
 /// file that imports the name from a foreign path may call that item instead.
+/// `read_ufcs` is true only for the selector that reads `Type::owner(&value, ..)`
+/// (#18029); every other reading keeps the `.owner(` form alone.
 fn arm_reading_test_names_owner(
     context: &super::context::ProbeContext<'_>,
     index: &crate::analysis::rust_index::RustIndex,
     owner: &FunctionSummary,
     test: &TestSummary,
     unique: bool,
+    read_ufcs: bool,
 ) -> bool {
     let imports_foreign = index.files().get(&test.file).is_some_and(|facts| {
         context.test_file_imports_foreign_callee_name(&test.file, &facts.source, &owner.name)
@@ -5118,7 +5130,15 @@ fn arm_reading_test_names_owner(
                 )
                 .is_empty()
             })
-            .all(|line| super::helper_transfer::receivers_are_entry_type(index, test, owner, line));
+            .all(|line| {
+                if read_ufcs {
+                    super::helper_transfer::receivers_are_entry_type_reading_ufcs(
+                        index, test, owner, line,
+                    )
+                } else {
+                    super::helper_transfer::receivers_are_entry_type(index, test, owner, line)
+                }
+            });
     identity && !imports_foreign
 }
 

@@ -213,6 +213,12 @@ pub(in crate::analysis) struct ArmSelector {
     arithmetic: Option<ScrutineeArithmetic>,
     owner: String,
     method: bool,
+    /// #18029: the owner's impl type when the caller (the repo seam arm gate)
+    /// verifies receiver identity itself and so also admits the UFCS call
+    /// `Type::owner(&value, ..)` and a call-expression receiver
+    /// (`Type::new(..).owner(..)`) to the call reading. `None` reads only
+    /// `<path>.owner(..)`, as every other consumer needs.
+    method_forms: Option<String>,
     /// Whether every call of the owner runs the enclosing `match`: it is
     /// the first thing the body does, after `let` statements with no
     /// control flow. A match nested in another arm, an `if`, a loop, or
@@ -641,6 +647,7 @@ impl ArmSelector {
             arithmetic,
             owner: owner.name.clone(),
             method,
+            method_forms: None,
             reached,
             changed_from,
             result,
@@ -655,6 +662,18 @@ impl ArmSelector {
             pattern_pins: std::collections::BTreeMap::new(),
             lent_selections: std::collections::BTreeSet::new(),
         })
+    }
+
+    /// #18029: also read the UFCS call `Type::owner(&value, ..)` and a
+    /// call-expression receiver (`Type::new(..).owner(..)`) of a method
+    /// owner whose impl type is `entry_type`. The caller must establish the
+    /// receiver's identity itself (`receivers_are_entry_type`); the reading
+    /// alone ties neither form to the type.
+    pub(in crate::analysis) fn with_method_call_forms(mut self, entry_type: &str) -> Self {
+        if self.method {
+            self.method_forms = Some(entry_type.to_string());
+        }
+        self
     }
 
     /// Reads the workspace around the owner and its related tests:
@@ -952,7 +971,7 @@ impl ArmSelector {
     /// input selects this arm.
     fn operand_selects(&self, operand: &str) -> bool {
         let operand = operand.trim();
-        owner_calls_in(operand, &self.owner, self.method, &self.local_roots)
+        owner_calls_in(operand, &self.owner, self.method, &self.local_roots, None)
             .into_iter()
             .any(|call| {
                 call.span == (0, operand.len())
@@ -1075,7 +1094,7 @@ impl ArmSelector {
         };
         operands.iter().any(|operand| {
             let operand = operand.trim();
-            owner_calls_in(operand, &self.owner, self.method, &self.local_roots)
+            owner_calls_in(operand, &self.owner, self.method, &self.local_roots, None)
                 .into_iter()
                 .filter(|call| call.span == (0, operand.len()))
                 .filter_map(|call| self.call_input(&call))
@@ -1155,7 +1174,7 @@ impl ArmSelector {
         };
         let Some(position) = operands.iter().find_map(|operand| {
             let operand = operand.trim();
-            owner_calls_in(operand, &self.owner, self.method, &self.local_roots)
+            owner_calls_in(operand, &self.owner, self.method, &self.local_roots, None)
                 .into_iter()
                 .find(|call| call.span == (0, operand.len()))
                 .and_then(|call| self.call_input(&call))
@@ -1225,7 +1244,13 @@ impl ArmSelector {
                 .find('\n')
                 .map_or(test.body.len(), |offset| line_start + offset);
             let line = &test.body[line_start..line_end];
-            let calls = owner_calls_in(line, &self.owner, self.method, &self.local_roots);
+            let calls = owner_calls_in(
+                line,
+                &self.owner,
+                self.method,
+                &self.local_roots,
+                self.method_forms.as_deref(),
+            );
             let line_mentions = mentions
                 .iter()
                 .filter(|offset| (line_start..line_end).contains(*offset))
@@ -1268,7 +1293,13 @@ impl ArmSelector {
                     .find('\n')
                     .map_or(test.body.len(), |offset| line_start + offset);
                 let line = &test.body[line_start..line_end];
-                let calls = owner_calls_in(line, &self.owner, self.method, &self.local_roots);
+                let calls = owner_calls_in(
+                    line,
+                    &self.owner,
+                    self.method,
+                    &self.local_roots,
+                    self.method_forms.as_deref(),
+                );
                 let line_mentions = mentions
                     .iter()
                     .filter(|offset| (line_start..line_end).contains(*offset))
@@ -3371,6 +3402,7 @@ fn owner_calls_in<'a>(
     owner: &str,
     method: bool,
     local_roots: &[String],
+    method_forms: Option<&str>,
 ) -> Vec<OwnerCall<'a>> {
     let masked = mask_comments_and_strings(text);
     let mut calls = Vec::new();
@@ -3392,10 +3424,46 @@ fn owner_calls_in<'a>(
             .collect::<Vec<_>>();
         let prefix = masked[..offset].trim_end();
         if method {
+            if let Some(entry_type) = method_forms
+                && prefix.ends_with("::")
+            {
+                // UFCS: `Type::owner(&value, ..)` reads as `value.owner(..)`.
+                let start = path_start(&masked[..prefix.len()]);
+                let mut segments = masked[start..prefix.len() - 2]
+                    .split("::")
+                    .collect::<Vec<_>>();
+                let type_segment = segments.pop();
+                let rooted = segments
+                    .first()
+                    .is_none_or(|root| local_roots.iter().any(|local| local == root));
+                if type_segment == Some(entry_type)
+                    && rooted
+                    && let Some((first, rest)) = arguments.split_first()
+                    && let Some(receiver) = ufcs_receiver(first)
+                {
+                    calls.push(OwnerCall {
+                        span: (start, close + 1),
+                        receiver: Some(receiver),
+                        arguments: rest.to_vec(),
+                    });
+                }
+                continue;
+            }
             let Some(receiver_end) = prefix.strip_suffix('.').map(str::len) else {
                 continue;
             };
-            let receiver_start = path_start(&masked[..receiver_end]);
+            let mut receiver_start = path_start(&masked[..receiver_end]);
+            if method_forms.is_some()
+                && receiver_start == receiver_end
+                && masked[..receiver_end].ends_with(')')
+            {
+                // `Type::new(..).owner(..)`: the receiver is a constructor
+                // call. Its type is the caller's to establish.
+                let Some(open_paren) = matching_open_parenthesis(&masked, receiver_end - 1) else {
+                    continue;
+                };
+                receiver_start = path_start(&masked[..open_paren]);
+            }
             // Masking keeps byte length but not character boundaries inside
             // strings and comments, so the original text is sliced checked.
             let Some(receiver) = text.get(receiver_start..receiver_end).map(str::trim) else {
@@ -3432,6 +3500,32 @@ fn owner_calls_in<'a>(
         }
     }
     calls
+}
+
+/// The `(` matching the `)` at `close`, scanning back through `masked`.
+fn matching_open_parenthesis(masked: &str, close: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    for (at, byte) in masked.as_bytes()[..=close].iter().enumerate().rev() {
+        match byte {
+            b')' => depth += 1,
+            b'(' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return Some(at);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The receiver a UFCS call's first argument passes: a plain path or
+/// constructor call, optionally behind `&`/`&mut`. Anything else (a cast,
+/// a field, a method chain) is not read.
+fn ufcs_receiver(argument: &str) -> Option<&str> {
+    let argument = super::helper_transfer::strip_borrow_prefix(argument);
+    (!argument.is_empty()).then_some(argument)
 }
 
 /// Where the ASCII path (`a::B`) that ends `text` starts: just past the last
