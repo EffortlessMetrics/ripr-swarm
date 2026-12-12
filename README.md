@@ -63,9 +63,9 @@ mutants, and it does not prove that a test would fail.
 
 ## The first useful run
 
-Try it in a Rust repository on a branch with committed changes. This installs
-the checksummed prebuilt 0.10.0 CLI (no Rust toolchain needed; Linux x86-64
-shown) and runs ripr on your change:
+Try it in a Rust, Python or TypeScript repository on a branch with committed
+changes. This installs the checksummed prebuilt 0.10.0 CLI (no Rust toolchain
+needed; Linux x86-64 shown) and runs ripr on your change:
 
 ```bash
 v=0.10.0; t=x86_64-unknown-linux-gnu; f=ripr-server-v$v-$t.tar.gz
@@ -80,10 +80,19 @@ curl -fsSLO "$b/$f" && curl -fsSLO "$b/$f.sha256" && \
 On macOS set `t=aarch64-apple-darwin` (Apple silicon) or
 `t=x86_64-apple-darwin` (Intel). Other platforms, a permanent PATH, the macOS
 Gatekeeper note for browser downloads, and `cargo install ripr` (Rust 1.95 or
-newer) are in [Installation](docs/QUICKSTART.md#installation).
+newer and a C compiler) are in [Installation](docs/QUICKSTART.md#installation).
+
+Python and JavaScript developers can also install 0.11 alpha prereleases on
+Linux x86-64: `uv tool install ripr-rs` (or `pipx install ripr-rs`; the PyPI
+name is `ripr-rs`, because `ripr` is another project) and
+`npm install --save-dev @effortlessmetrics/ripr` (run it as `npx ripr check`).
+Like 0.10.0, they read committed changes, analyze Python with no setup, and
+analyze TypeScript or JavaScript only once a `ripr.toml` enables it; see
+[Python and npm packages](docs/QUICKSTART.md#python-and-npm-packages-prerelease).
 
 What to read in the output: the changed behavior, the related tests, and the
-recommended next test. No configuration file is required. `ripr check` is
+recommended next test. No configuration file is required (except for
+TypeScript on the published builds, above). `ripr check` is
 advisory: it exits 0 whether or not it finds a gap, and exit 2 means the
 analysis could not complete. A result with no findings or limited evidence is not a
 clean bill of health. If a check cannot complete, run `ripr doctor` (standalone;
@@ -119,6 +128,7 @@ published-versus-development split and build times.
 | --- | --- | --- |
 | Review a change | Inspect possible assertion gaps and the evidence behind them. | [CLI quickstart](docs/QUICKSTART.md#cli-first-hour) |
 | Analyze a Python change (preview) | Auto-enable the preview from project markers, inspect the advisory boundary gap, and follow the printed pytest/unittest route. | [Python first hour](docs/QUICKSTART.md#python-first-hour-preview) |
+| Analyze a TypeScript or JavaScript change (preview) | In the development build, auto-enable the preview from `tsconfig.json`, `package.json` or Deno markers, inspect the advisory gap, and follow the printed Jest, Vitest or node:test command. | [TypeScript first hour](docs/QUICKSTART.md#typescript-first-hour-preview) |
 | Write a focused test | Prepare a supported repair, edit the test yourself or with an agent, and compare the static evidence afterward. | [Repair a gap](docs/QUICKSTART.md#agent-or-reviewer-first-hour) |
 | Work in Muse | Install the native plugin, approve its MCP server, and use guided setup and test repair with an MCP-capable development build. | [Muse plugin guide](plugins/muse/ripr/README.md) |
 | Work in VS Code | Inspect saved-workspace diagnostics, open a related test, and copy a test brief. | [Editor quickstart](docs/QUICKSTART.md#vs-code-first-hour) |
@@ -134,7 +144,8 @@ complete paths, including the read-only [MCP analysis session](docs/interop/mcp.
 
 Using a coding agent? `ripr init --agents claude|codex|cursor|all` adds a short
 find-gap, write-test, verify loop with an explicit done and stop rule to your
-agent's instruction file (see the [agent quickstart](docs/AGENT_QUICKSTART.md)).
+agent's instruction file, and creates a `ripr.toml` when none exists (see the
+[agent quickstart](docs/AGENT_QUICKSTART.md)).
 Or run `ripr check`, then run the follow-up commands it
 prints exactly as printed; their IDs belong to that run. When an eligible
 repair exists, `ripr check` prints the `ripr repair` command.
@@ -170,20 +181,19 @@ a promise that every surface is available from the published package.
 | Language | Current scope |
 | --- | --- |
 | Rust | Static analysis and bounded test-only repair are `usable alpha`. Repairs require a valid route; ordinary real-repository route yield and success remain unestablished. |
-| Python | Analysis is `preview`. Selected pytest/unittest repair routes are `usable alpha`; a finding without a complete route has no repair card. The [Python first hour](docs/QUICKSTART.md#python-first-hour-preview) quickstart covers the marker-based auto-enable, the `check`/`pilot` flow, and the preview caveat. `ripr repair` and `ripr agent stub` are Rust-only; follow `check` -> `agent repair --gap-id` -> edit test -> commit -> `continue`. |
-| TypeScript / JavaScript | `preview` analysis, auto-enabled for detected TypeScript projects unless `ripr.toml` sets an `enabled` list (opt out with `enabled = ["rust"]`). When a finding has a complete repair packet, `check` names the test file, the missing case, and the test command to run; see the [TypeScript first hour](docs/QUICKSTART.md#typescript-first-hour-preview). `ripr repair` and `ripr agent stub` are Rust-only. |
+| Python | Analysis is `preview`. Selected pytest/unittest repair routes are `usable alpha`; a finding without a complete route has no repair card. The [Python first hour](docs/QUICKSTART.md#python-first-hour-preview) quickstart covers the marker-based auto-enable, the `check`/`pilot` flow, and the preview caveat. `ripr repair` and `ripr agent stub` are Rust-only; follow `check` -> `agent repair --gap-id` -> edit test -> commit -> `continue` -> run the printed verify command. |
+| TypeScript / JavaScript | `preview` analysis, auto-enabled for detected TypeScript projects and for a root `package.json` with JavaScript or TypeScript source unless `ripr.toml` sets an `enabled` list (opt out with `enabled = ["rust"]`). When a TypeScript finding has a complete repair packet, `check` names the test file, the missing case, and the test command to run; see the [TypeScript first hour](docs/QUICKSTART.md#typescript-first-hour-preview). JavaScript findings have no repair packet yet: strengthen those tests by hand. `ripr repair` and `ripr agent stub` are Rust-only. |
 | Perl | `preview` / advisory development only. It needs a `lang-perl` build and the unpublished `perl-ripr-facts` exporter (build it from `crates/perl-ripr-facts` in `EffortlessMetrics/perl-lsp` with `cargo build --release -p perl-ripr-facts`, put it on `PATH`, and set `[languages] enabled = ["perl"]` plus `[perl] producer = "perl-ripr-facts"`); no released build/exporter combination is usable yet. |
 | Julia | Spec-only preview contract ([RIPR-SPEC-0405](docs/specs/RIPR-SPEC-0405-julia-preview-package-dispatch-test-numerical-array-native-boundaries.md)); no adapter yet. Next implementation checkpoint: `adr/julia-parser-substrate`. |
 
 With no `ripr.toml`, or one without a `[languages] enabled` list, ripr analyzes
-Rust and also enables Python preview when
-it detects Python project markers or Python source under `src/` or `tests/`;
-TypeScript preview is likewise enabled when it detects a root `tsconfig.json`,
-`jsconfig.json`, `deno.json` or `deno.jsonc`, TypeScript source under `src/` or `tests/`, or a root
-`package.json` with JavaScript or TypeScript source; otherwise
-TypeScript/JavaScript is enabled through `[languages] enabled` in `ripr.toml`,
-and a `ripr.toml` that sets `enabled = ["rust"]` keeps Python off (and
-TypeScript off too)
+Rust, enables Python preview when it finds
+a Python project marker or Python source under `src/` or `tests/`, and enables
+the TypeScript/JavaScript preview when it finds a root `tsconfig.json`,
+`jsconfig.json`, `deno.json` or `deno.jsonc`, TypeScript source under `src/` or
+`tests/`, or a root `package.json` with JavaScript or TypeScript source. Once
+`ripr.toml` sets a `[languages] enabled` list, that list decides: `enabled = ["rust"]`
+keeps Python off and TypeScript off
 (see [Configuration](docs/CONFIGURATION.md#languages)).
 
 Findings are static and advisory. An empty result does not establish test

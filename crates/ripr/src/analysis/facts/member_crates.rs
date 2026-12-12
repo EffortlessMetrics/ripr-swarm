@@ -143,6 +143,9 @@ pub(crate) struct MemberCrates {
     /// Per source directory: the crate names its nearest package binds to a
     /// registry or git dependency (#16078).
     foreign_dependencies: Arc<Mutex<BTreeMap<PathBuf, Arc<ForeignDependencies>>>>,
+    /// Whether a plain `cargo test` at the root builds for the host, read
+    /// once per analysis (#17399).
+    native_host_test_build: Arc<OnceLock<bool>>,
     /// Per source directory: [`Self::features_possibly_enabled`] of its
     /// nearest package, read once per analysis (#17464).
     possible_features: Arc<Mutex<BTreeMap<PathBuf, Option<BTreeSet<String>>>>>,
@@ -168,6 +171,7 @@ impl MemberCrates {
             declared_test_only_entries: Arc::default(),
             custom_lib_roots: Arc::default(),
             foreign_dependencies: Arc::default(),
+            native_host_test_build: Arc::default(),
             possible_features: Arc::default(),
             tree_manifests: Arc::default(),
         }
@@ -1004,9 +1008,43 @@ fn selected_library_roots(read_root: &Path) -> Option<BTreeSet<PathBuf>> {
                 Some(path) => path.as_str()?,
             },
         };
-        roots.insert(lexical(&directory.join(path)));
+        let declared = directory.join(path);
+        if parent_step_crosses_symlink(&root, &declared) {
+            return None;
+        }
+        roots.insert(lexical(&declared));
     }
     Some(roots)
+}
+
+/// Whether a `..` in `path` steps back out of a symbolic link. The inventory
+/// admits in-root links that hold no manifest or Rust file (#17451), but
+/// the OS resolves `link/..` to the link target's parent, which the lexical
+/// spelling used for target identity does not name.
+/// Only components below `root` are inspected: a symlinked ancestor of the
+/// checkout (macOS `/var`) is resolved alike for every spelling.
+fn parent_step_crosses_symlink(root: &Path, path: &Path) -> bool {
+    let Ok(below) = path.strip_prefix(root) else {
+        return path
+            .components()
+            .any(|component| component == std::path::Component::ParentDir);
+    };
+    let mut prefix = root.to_path_buf();
+    let mut inside_link = false;
+    for component in below.components() {
+        if component == std::path::Component::ParentDir {
+            if inside_link {
+                return true;
+            }
+        } else if matches!(component, std::path::Component::Normal(_)) {
+            prefix.push(component);
+            inside_link |=
+                std::fs::symlink_metadata(&prefix).is_ok_and(|meta| meta.file_type().is_symlink());
+            continue;
+        }
+        prefix.push(component);
+    }
+    false
 }
 
 /// Whether every `.rs` file under `directory` is in `indexed`, the package's
@@ -1224,7 +1262,13 @@ impl MemberCrates {
         let root = lexical(self.root.as_ref()?);
         let file = lexical(&root.join(file));
         let (package, _) = nearest_package_snapshot(&root, file.parent()?, true)?;
-        self.package_default_features(&package)
+        let mut features = self.package_default_features(&package)?;
+        if *self.native_host_test_build.get_or_init(|| {
+            !crate::analysis::workspace::cargo_configuration_may_select_a_target(&root)
+        }) {
+            features.insert(crate::analysis::facts::NATIVE_HOST_TEST_BUILD.to_string());
+        }
+        Some(features)
     }
 
     /// Every feature of the package owning `file` (root-relative) that a

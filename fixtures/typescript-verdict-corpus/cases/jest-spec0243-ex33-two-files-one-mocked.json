@@ -33,7 +33,7 @@
       "silent"
     ]
   },
-  "reasoning": "`priceTwoFiles` returns `fee33(amount - 10)` for amounts above 100, with `fee33` the identity. `test/priceTwoFilesUnmocked.test.ts` has no mock and pins `expect(priceTwoFiles(150)).toBe(140)`; `test/priceTwoFilesMocked.test.ts` has `jest.mock(\"../src/fee33\", () => ({ fee33: () => 5 }))` and pins `toBe(5)`. The edit `amount - 20` fails the unmocked file only. RIPR-SPEC-0243 example 33: `exposed`, `static_limit_kind: mocked_module`, no `typescript_mock_only_observer`, because the unmocked file credits on its own. ripr reports `exposed` with exact_value / strong from both files, names `static_limit_kind: mocked_module` and carries no `typescript_mock_only_observer`, matching the spec and the truth.",
+  "reasoning": "`priceTwoFiles` returns `fee33(amount - 10)` for amounts above 100, with `fee33` the identity. `test/priceTwoFilesUnmocked.test.ts` has no mock and pins `expect(priceTwoFiles(150)).toBe(140)`; `test/priceTwoFilesMocked.test.ts` has `jest.mock(\"../src/fee33\", () => ({ fee33: () => 5 }))` and pins `toBe(5)`. The edit `amount - 20` fails the unmocked file only. RIPR-SPEC-0243 example 33: `exposed`, no `typescript_mock_only_observer`, because the unmocked file credits on its own; since #17532 the mock is scoped to its own file, so the finding carries `static_limit_kind: missing_import_graph` (the changed line's imported call) instead of `mocked_module`. ripr reports `exposed` with exact_value / strong from both files and no `typescript_mock_only_observer`, matching the spec and the truth.",
   "labeling_observation": {
     "ripr_commit": "9073928",
     "full_checkout_verdict": "credited",

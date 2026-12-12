@@ -57,7 +57,10 @@ run `git add -N <paths>` then `ripr check --worktree`, or pass `--diff PATH`
 
 Untracked files are not part of any Git diff, so `ripr` cannot see them. The
 `untracked:` line names the files. Run `git add -N <path>` (intent to add) or
-`git add <path>`, then run `ripr check` again.
+`git add <path>`, then run `ripr check` again. A new Rust file must also be
+declared (for example `mod new_module;`) from a module its crate compiles;
+until then `ripr` reports it as not analyzed because no `mod`, `#[path]` or
+`include!` reaches it.
 
 ### Only comments or tests changed
 
@@ -91,7 +94,9 @@ The Python adapter is preview and not enabled, so these files were not analyzed
 To enable, append "python" to the existing `languages.enabled` array in the configuration listed above.
 ```
 
-Python and TypeScript support is a preview that a repository opts into. The
+Python and TypeScript are previews. Without a `[languages] enabled` list in
+`ripr.toml` (or with no `ripr.toml` at all), ripr enables them from project
+markers or source under `src/` or `tests/`; once that list is set, it decides. The
 note prints the exact `ripr.toml` edit for your repository: the adapters to append when an explicit list exists, as here, or a
 `[languages]` block to add when it does not. Apply it and run `ripr check`
 again. Results from a preview language are advisory. See
@@ -167,9 +172,12 @@ This is a shallow clone that tracks a single branch: widen it with `git remote s
 
 In GitHub Actions, set `fetch-depth: 0` on actions/checkout instead.
 
-A plain `--base` name that matches no ref here (for example a typo such as
-`--base mian`) leads with `No ref named ... exists here` and a did-you-mean when
-a branch or tag name is close. The widening follows only as the repair for a
+In a shallow clone, a plain `--base` name that matches no ref here (for
+example a typo such as `--base mian`) leads with `No ref named ... exists here`
+and a did-you-mean when a branch or tag name is close. In a full clone there is
+no did-you-mean yet (#17730): the message asks you to check the spelling and,
+with a remote, suggests fetching `origin/<name>`. Check the name against
+`git branch --all` before fetching. The widening follows only as the repair for a
 branch that does live on origin, printed as `git -C <root> ...` when `--root`
 selects another directory. The fetch creates the remote-tracking ref, not a
 local branch, so rerun with `--base origin/<name>` as the advice says.
@@ -285,9 +293,12 @@ Why weak: a related test reaches this change, but no assertion tells the old and
 
 The related test runs the changed code, and its assertions would pass with
 both the old and the new behavior. The `Missing check:` line names the input
-or value that would tell them apart. `ripr explain <file:line>` shows the
-evidence for one finding and `ripr context --at <file:line>` shows the code
-and test around it.
+or value that would tell them apart. `ripr explain` shows the evidence for one
+finding and `ripr context --at` shows the code and test around it. Pass the
+finding id (`probe:...`) that `ripr check` prints, or the `file:line` when
+only one finding is on that line: a changed comparison that is also the
+function's return value has two findings on one line, and the error then lists
+both ids to choose from.
 
 ### `explain` says no finding matched
 
@@ -304,8 +315,8 @@ exists, but this run has no finding anywhere in it
 - The first names the lines in that file that do have a finding. Retry with
   one of them.
 - The second means the text is not a file path from the analyzed root. Give
-  the path from that root (`src/lib.rs:12`, not `lib.rs:12`), check the
-  spelling, or pass `--root`.
+  the path from that root (`src/lib.rs:12`; a unique trailing part such as
+  `lib.rs:12` also works), check the spelling, or pass `--root`.
 - The third means the file exists and this run reported nothing in it. The
   next sentence says which reason applies to the line you named: a pattern in
   `ripr.toml` (`generated_file_patterns` or `excluded_file_patterns`) left
@@ -316,6 +327,31 @@ exists, but this run has no finding anywhere in it
   (the changed lines are listed); or the line changed and has no finding, as
   a comment or test code does. When the analysis was incomplete, the message
   says so instead, because the file may not have been analyzed at all.
+
+## A printed command does not run
+
+### `python: command not found` from a Python verify command
+
+A verify command that uses Python on PATH starts with `python -m pytest`
+or `python -m unittest`. On a host that has `python3` but
+no `python` on `PATH` (a plain Debian, Ubuntu or macOS shell outside a virtual
+environment), the shell stops with `python: command not found`.
+
+- If the project has a virtual environment, activate it and run the command
+  again: an active environment provides `python`. When the environment is a
+  `.venv` or `venv` directory at the project root, `ripr check` on Linux and
+  macOS can print the pytest command with `.venv/bin/python` or
+  `venv/bin/python`, which needs no activation.
+- Otherwise run the same command once with `python3` in place of `python`.
+- Run `ripr doctor --root <project-dir>` to check the pytest runtime. Use the
+  verify command's working directory here, including for a nested project.
+  The pytest line reports the project environment or the PATH `python -m pytest`
+  probe for that directory.
+
+RIPR spells the PATH interpreter `python` on every host, including Windows.
+Your shell resolves that name when you run the suggested command. The confidence
+printed beside the command says how sure `ripr` is that it names the right
+test from the right directory; it does not say the interpreter is installed.
 
 ## The editor shows nothing
 
@@ -354,6 +390,9 @@ ripr: analyzing 1 language(s): rust
 ripr: mode = draft; scope = worktree
 ```
 
+The first line is printed for `-v` only; `RIPR_VERBOSE=1` starts at the
+second.
+
 For a one-line boundary change the diagnostic lines look like this (the
 `ripr progress:` lines in between are left out; the timings and paths are
 your own):
@@ -370,7 +409,9 @@ ripr: timing [worktree] building_output took 0 ms
 ripr: timing [worktree] completed after 74 ms total
 ```
 
-It names the analyzed languages, the mode and diff scope, how long each phase
+When the run reads or stores Rust file facts, a
+`ripr: rust file facts: <N> reused, <N> recomputed, <N> stored` line follows
+the `analysis complete` line. The log names the analyzed languages, the mode and diff scope, how long each phase
 took, and one `ripr: verdict` line per reported finding (at most 50) with its
 class, the five stage states and the first stage that is not `yes`, with the
 reason ripr recorded for it. The log carries file paths and short source excerpts
