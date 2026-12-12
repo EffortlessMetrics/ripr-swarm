@@ -104,3 +104,4 @@ examples/*/project/package.json|starter_example|docs|Starter TypeScript example 
 evals/Cargo.toml|rust_workspace_manifest|evals|Tier 2 excluded evals workspace manifest (#14643); excluded from root Cargo.toml.
 evals/Cargo.lock|rust_workspace_lockfile|evals|Pinned Cargo dependency graph for the Tier 2 excluded evals workspace (#14643).
 evals/**/Cargo.toml|rust_package_manifest|evals|Tier 2 excluded evals workspace member manifests (#14643).
+fixtures/python_nested_in_method_not_module_function_test/input/pyproject.toml|fixture_input|analysis-fixtures|Python nested-def-in-method honesty fixture needs a dependency-free project marker as analyzed input (#19074).
