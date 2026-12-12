@@ -1,0 +1,220 @@
+use super::*;
+
+const BTN: &str = "export const Btn = ({ loading }: { loading?: boolean }) => (\n  <button>{loading ? 'busy' : 'go'}</button>\n);";
+const NEW: &str = "  <button>{loading ? 'busy' : 'go'}</button>";
+const OLD: &str = "  <button>{loading ? 'wait' : 'go'}</button>";
+
+fn tsx() -> SourceType {
+    SourceType::tsx()
+}
+
+fn arm(owner: &str, new: &str, old: &str) -> Option<PropArm> {
+    changed_prop_arm(owner, new, old, tsx())
+}
+
+fn values(body: &str) -> Option<Vec<Lit>> {
+    rendered_prop_values(body, &["Btn"], "loading", tsx())
+        .map(|renders| renders.into_iter().map(|(_, value)| value).collect())
+}
+
+#[test]
+fn reads_the_changed_consequent_of_a_prop_ternary() -> Result<(), &'static str> {
+    let arm = arm(BTN, NEW, OLD).ok_or("one-arm JSX ternary edit over a destructured prop")?;
+    assert_eq!(arm.prop, "loading");
+    assert_eq!(arm.display(), "loading");
+    assert!(
+        arm.excluded_by(&Lit::Undef),
+        "an absent prop leaves the consequent untaken"
+    );
+    assert!(arm.excluded_by(&Lit::Bool(false)));
+    assert!(
+        !arm.excluded_by(&Lit::Bool(true)),
+        "`loading` selects the changed arm"
+    );
+    assert!(
+        !arm.excluded_by(&Lit::Str("false".to_string())),
+        "a non-empty string is truthy"
+    );
+    Ok(())
+}
+
+#[test]
+fn reads_the_changed_alternate_and_a_negated_condition() -> Result<(), &'static str> {
+    let alternate = arm(
+        BTN,
+        "  <button>{loading ? 'wait' : 'stop'}</button>",
+        "  <button>{loading ? 'wait' : 'go'}</button>",
+    )
+    .ok_or("alternate edit")?;
+    assert_eq!(alternate.display(), "!(loading)");
+    assert!(alternate.excluded_by(&Lit::Bool(true)));
+    assert!(!alternate.excluded_by(&Lit::Undef));
+    let owner = BTN.replace("{loading ?", "{!loading ?");
+    let negated = arm(
+        &owner,
+        "  <button>{!loading ? 'busy' : 'go'}</button>",
+        "  <button>{!loading ? 'wait' : 'go'}</button>",
+    )
+    .ok_or("negated condition")?;
+    assert_eq!(negated.display(), "!loading");
+    assert!(negated.excluded_by(&Lit::Bool(true)));
+    assert!(!negated.excluded_by(&Lit::Undef));
+    Ok(())
+}
+
+#[test]
+fn spaces_inside_a_literal_are_part_of_the_arm() {
+    // Both arms change: `'a b'` -> `'ab'` is a real edit to the falsy arm.
+    let owner = BTN.replace("'busy' : 'go'", "'busy' : 'ab'");
+    assert_eq!(
+        arm(
+            &owner,
+            "  <button>{loading ? 'busy' : 'ab'}</button>",
+            "  <button>{loading ? 'wait' : 'a b'}</button>",
+        ),
+        None,
+        "a space removed inside the other arm's string is an edit to that arm"
+    );
+    // Spaces between tokens are not an edit.
+    assert!(
+        arm(
+            BTN,
+            NEW,
+            "  <button>{ loading  ?  'wait'  :  'go' }</button>"
+        )
+        .is_some(),
+        "token spacing is not a second edit"
+    );
+    // JSX text keeps its spaces.
+    let text_owner = BTN.replace("<button>{", "<button>Go now{");
+    assert_eq!(
+        arm(
+            &text_owner,
+            "  <button>Go now{loading ? 'busy' : 'go'}</button>",
+            "  <button>Gonow{loading ? 'wait' : 'go'}</button>",
+        ),
+        None,
+        "a change to JSX text outside the ternary is another edit"
+    );
+}
+
+#[test]
+fn refuses_a_defaulted_renamed_or_reused_prop() {
+    let defaulted = BTN.replace("({ loading }", "({ loading = true }");
+    assert_eq!(
+        arm(&defaulted, NEW, OLD),
+        None,
+        "a default changes the absent value"
+    );
+    let children = "export const Box = ({ children }: { children?: string }) => (\n  <div>{children ? 'busy' : 'go'}</div>\n);";
+    assert_eq!(
+        arm(
+            children,
+            "  <div>{children ? 'busy' : 'go'}</div>",
+            "  <div>{children ? 'wait' : 'go'}</div>",
+        ),
+        None,
+        "`children` comes from the element body, not an attribute"
+    );
+    let renamed = BTN.replace("({ loading }", "({ busy: loading }");
+    assert_eq!(arm(&renamed, NEW, OLD), None, "a rename is not read");
+    let whole_default = BTN.replace(
+        "{ loading?: boolean })",
+        "{ loading?: boolean } = { loading: true })",
+    );
+    assert_eq!(
+        arm(&whole_default, NEW, OLD),
+        None,
+        "a whole-parameter default is refused"
+    );
+    let reused = "export function Btn({ loading }: Props) {\n  const shown = !loading;\n  return <button>{loading ? 'busy' : 'go'}</button>;\n}";
+    assert_eq!(
+        arm(
+            reused,
+            "  return <button>{loading ? 'busy' : 'go'}</button>;",
+            "  return <button>{loading ? 'wait' : 'go'}</button>;",
+        ),
+        None,
+        "a second use of the prop may rebind or shadow it"
+    );
+    let two_params = BTN.replace(
+        "({ loading }: { loading?: boolean })",
+        "({ loading }: P, ref: R)",
+    );
+    assert_eq!(arm(&two_params, NEW, OLD), None);
+}
+
+#[test]
+fn refuses_an_edit_outside_one_arm_or_an_unreadable_condition() {
+    assert_eq!(
+        arm(BTN, "  <button>{loading ? 'busy' : 'stop'}</button>", OLD),
+        None,
+        "both arms changed"
+    );
+    assert_eq!(
+        arm(BTN, "  <span>{loading ? 'busy' : 'go'}</span>", OLD),
+        None,
+        "text outside the ternary changed"
+    );
+    let member = BTN.replace("{loading ?", "{props.loading ?");
+    assert_eq!(
+        arm(
+            &member,
+            "  <button>{props.loading ? 'busy' : 'go'}</button>",
+            "  <button>{props.loading ? 'wait' : 'go'}</button>",
+        ),
+        None
+    );
+}
+
+#[test]
+fn reads_literal_attributes_and_an_absent_prop() {
+    assert_eq!(
+        values("test('t', () => { expect(render(<Btn />).container.textContent).toBe('go'); })"),
+        Some(vec![Lit::Undef])
+    );
+    assert_eq!(
+        values(
+            "() => { render(<Btn loading />); render(<Btn loading={false} id=\"x\">hi</Btn>); }"
+        ),
+        Some(vec![Lit::Bool(true), Lit::Bool(false)])
+    );
+    assert_eq!(
+        values("() => render(<Btn loading=\"\" />)"),
+        Some(vec![Lit::Str(String::new())])
+    );
+}
+
+#[test]
+fn refuses_spread_non_literal_repeated_or_non_jsx_references() {
+    assert_eq!(
+        values("() => render(<Btn {...props} />)"),
+        None,
+        "spread props"
+    );
+    assert_eq!(
+        values("() => render(<Btn loading={flag} />)"),
+        None,
+        "non-literal value"
+    );
+    assert_eq!(
+        values("() => render(<Btn loading loading={false} />)"),
+        None,
+        "repeated prop"
+    );
+    assert_eq!(
+        values("() => render(Btn({ loading: true }))"),
+        None,
+        "a direct call"
+    );
+    assert_eq!(
+        values("() => { const C = Btn; render(<C loading />); }"),
+        None,
+        "an alias"
+    );
+    assert_eq!(
+        values("() => render(cloneElement(<Btn />, { loading: true }))"),
+        None,
+        "props injected without naming the owner"
+    );
+}

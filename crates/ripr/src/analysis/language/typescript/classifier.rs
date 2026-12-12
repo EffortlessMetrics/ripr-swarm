@@ -11656,6 +11656,7 @@ fn classify_resolved_owner_once(
         // infection `no`, whatever shape the edit has.
         let untaken = if weak && !is_predicate {
             ts_unentered_guard(&post_ladder_context)
+                .or_else(|| ts_unrendered_jsx_arm(&post_ladder_context))
         } else {
             None
         };
@@ -12547,7 +12548,7 @@ fn ts_apply_post_ladder_rules(
     }
     // #8569: a changed line under an `if` arm no related test call enters.
     if !matches!(context.probe_shape.family, ProbeFamily::Predicate)
-        && let Some(guard) = ts_unentered_guard(context)
+        && let Some(guard) = ts_unentered_guard(context).or_else(|| ts_unrendered_jsx_arm(context))
     {
         verdict.class = ExposureClass::WeaklyExposed;
         verdict.discriminate_state = StageState::Weak;
@@ -13107,6 +13108,108 @@ fn ts_unentered_guard(context: &TsPostLadderContext<'_>) -> Option<TsUnenteredGu
             observed
                 .iter()
                 .map(|call| format!("`{call}`"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    })
+}
+
+/// #18263: `Some` when the changed line edits one arm of a JSX ternary over
+/// a destructured prop (`{loading ? 'wait' : 'go'}`) and every related test
+/// renders the owner only as JSX elements whose literal attributes leave
+/// that arm untaken (`<Btn />` makes `loading` `undefined`). Read like the
+/// #8569 `if`-arm rule with the element as the call. Each related test must
+/// relate by a direct, aliased or re-export-chain import of the owner, load
+/// nothing but the owner, the test runner and `@testing-library/*`, and name
+/// the owner nowhere outside its test bodies; anything else keeps the verdict.
+fn ts_unrendered_jsx_arm(context: &TsPostLadderContext<'_>) -> Option<TsUnenteredGuard> {
+    use super::guard_entry_guard::jsx_prop_arm::{
+        changed_prop_arm, jsx_source_type, renders_leaving_arm_untaken,
+    };
+    let owner = context.owner;
+    if !context.single_line_replacement || context.candidates.is_empty() {
+        return None;
+    }
+    let arm = changed_prop_arm(
+        owner.source_text.as_deref()?,
+        context.line_text,
+        context.old_line_text?,
+        jsx_source_type(&owner.file)?,
+    )?;
+    let root = context.workspace_root?;
+    // A second mention of the owner in its module (a recursive render, a
+    // `defaultProps` assignment, a re-export) can feed it other props.
+    if !owner_module_names_owner_once(owner, root) {
+        return None;
+    }
+    let mut observed: Vec<String> = Vec::new();
+    for candidate in context.candidates {
+        let chain = candidate.relation == TypeScriptRelationKind::ReExportChainFollowed;
+        if !chain
+            && !matches!(
+                candidate.relation,
+                TypeScriptRelationKind::DirectOwnerCall
+                    | TypeScriptRelationKind::ImportAliasOwnerCall
+                    | TypeScriptRelationKind::ImportedOwnerCall
+            )
+        {
+            return None;
+        }
+        let test = candidate.test;
+        let source_type = jsx_source_type(&test.file)?;
+        for import in &test.imports_in_file {
+            let names_owner = import.imported.as_deref() == Some(owner.name.as_str())
+                || import.local == owner.name;
+            let readable = if import.namespace {
+                is_test_framework_source(&import.source)
+            } else if names_owner {
+                // The re-export-chain relation already resolved the barrel
+                // import of the owner's own name.
+                (chain && import.imported.as_deref() == Some(owner.name.as_str()))
+                    || import_source_matches_owner(
+                        import,
+                        &test.file,
+                        owner,
+                        context.alias_map,
+                        context.workspace_root,
+                    )
+            } else {
+                is_test_framework_source(&import.source)
+                    || import.source.starts_with("@testing-library/")
+            };
+            if !readable {
+                return None;
+            }
+        }
+        let names =
+            ts_owner_call_names(candidate, owner, context.alias_map, context.workspace_root);
+        if !test_file_names_owner_only_beside_inert_constants(test, context.all_tests, &names, root)
+        {
+            return None;
+        }
+        if names
+            .iter()
+            .chain([&"undefined"])
+            .any(|name| local_identifier_declared_in_test_body(&test.body_text, name))
+        {
+            return None;
+        }
+        let renders = renders_leaving_arm_untaken(&test.body_text, &names, &arm, source_type)?;
+        if renders.is_empty() {
+            return None;
+        }
+        observed.extend(renders);
+    }
+    observed.sort();
+    observed.dedup();
+    Some(TsUnenteredGuard {
+        condition: arm.display(),
+        observed: format!(
+            "observed `{}` renders: {}",
+            owner.name,
+            observed
+                .iter()
+                .map(|render| format!("`{render}`"))
                 .collect::<Vec<_>>()
                 .join(", ")
         ),
