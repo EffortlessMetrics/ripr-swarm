@@ -208,6 +208,16 @@ pub(crate) struct CachedSeamLimitInfo {
 /// Cache schema version. Bump when the on-disk file shape changes; old
 /// directories can be deleted on `cargo clean` or manually.
 ///
+/// A change to extraction or classification alone takes no bump (#6852).
+/// Every persisted entry is keyed on `build_identity::cache_identity()`
+/// (#4564): the build commit, or the `build.rs` source digest for a dirty or
+/// commit-less build, plus the compiled language features. A build whose
+/// classification differs never reads entries another build wrote, whatever
+/// this constant says. A bump for a semantic change only serializes
+/// concurrent PRs on these lines and rewrites
+/// `source_subject.corpus.cache_schema_version` in every honesty report.
+/// The generations below that record semantic changes predate this rule.
+///
 /// `0.1` → `0.2`: `RelatedTestGrip` gained `relation_reason` and
 /// `relation_confidence` fields in `analysis/related-test-precision-v1`.
 /// Old envelopes lack those fields and would fail serde deserialization
@@ -2539,7 +2549,7 @@ impl StatWitness {
                 .duration_since(std::time::UNIX_EPOCH)
                 .ok()?,
             len: metadata.len(),
-            ctime: metadata.ctime(),
+            ctime: observed_ctime_secs(metadata.ctime()),
             ctime_nsec: metadata.ctime_nsec(),
             device: metadata.dev(),
             inode: metadata.ino(),
@@ -2562,6 +2572,25 @@ impl StatWitness {
         )
     }
 }
+
+/// The change time the witness compares. Production reads it unchanged; unit
+/// tests may add a per-thread skew so an inode-change-time movement is
+/// injected deterministically instead of depending on the filesystem's ctime
+/// granularity (#18023).
+#[cfg(all(unix, not(test)))]
+fn observed_ctime_secs(ctime: i64) -> i64 {
+    ctime
+}
+
+#[cfg(all(unix, test))]
+fn observed_ctime_secs(ctime: i64) -> i64 {
+    ctime.wrapping_add(ctime_skew_tests::current())
+}
+
+/// Test-only injection of a ctime movement into the stat witness, scoped to
+/// the calling thread and restored on drop.
+#[cfg(all(unix, test))]
+pub(crate) mod ctime_skew_tests;
 
 /// The stat-only signature itself. Compiled only where the ctime witness
 /// that makes it sound exists (issue #3848).
@@ -2949,8 +2978,8 @@ impl RepoSeamFactCache {
         )
     }
 
-    /// Construct the separate compact-classified cache used by repo badge
-    /// projection. It deliberately does not share entries with full repo
+    /// Construct the separate compact-classified cache (published alongside
+    /// the full family; no production format reads it since #18294). It deliberately does not share entries with full repo
     /// exposure because compact evidence omits the large related-test payload.
     pub(crate) fn at_compact_classified(workspace_root: &Path) -> Self {
         Self::at_named(
@@ -2961,16 +2990,11 @@ impl RepoSeamFactCache {
     }
 
     /// Cheap cache-presence probe for invocation-time cost disclosure (#12505).
-    pub(crate) fn seam_facts_cache_has_stored_entries(
-        workspace_root: &Path,
-        compact: bool,
-    ) -> bool {
-        let cache = if compact {
-            Self::at_compact_classified(workspace_root)
-        } else {
-            Self::at(workspace_root)
-        };
-        cache.has_stored_entries()
+    ///
+    /// Every cache-backed format, the repo-exposure summary included
+    /// (#18294), reads the full classified family.
+    pub(crate) fn seam_facts_cache_has_stored_entries(workspace_root: &Path) -> bool {
+        Self::at(workspace_root).has_stored_entries()
     }
 
     fn at_named(
