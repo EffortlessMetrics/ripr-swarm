@@ -2330,3 +2330,34 @@ fn base_deleted_findings_emit_no_github_annotations() -> Result<(), String> {
     );
     Ok(())
 }
+
+#[test]
+fn infection_unknown_without_established_reach_annotates_as_notice() {
+    // #18971: the class premise is "a test reaches the change"; without reach
+    // the configured warning is shown as a notice, like the human report.
+    for reach in [
+        stage(StageState::Weak, "tests share only a name token"),
+        stage(StageState::Unknown, "reach not established"),
+    ] {
+        let mut output = weak_signal_output();
+        output.findings[0].class = ExposureClass::InfectionUnknown;
+        output.findings[0].ripr.reach = reach;
+        let rendered = render(&output);
+        let commands = finding_annotation_commands(&rendered);
+        assert_eq!(commands.len(), 1, "{rendered}");
+        assert!(
+            commands[0].starts_with("::notice file=src/lib.rs,line=34,"),
+            "{rendered}"
+        );
+    }
+    // Control: established reach keeps the configured warning.
+    let mut reached = weak_signal_output();
+    reached.findings[0].class = ExposureClass::InfectionUnknown;
+    let rendered = render(&reached);
+    let commands = finding_annotation_commands(&rendered);
+    assert_eq!(commands.len(), 1, "{rendered}");
+    assert!(
+        commands[0].starts_with("::warning file=src/lib.rs,line=34,"),
+        "{rendered}"
+    );
+}

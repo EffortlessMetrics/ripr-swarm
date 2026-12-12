@@ -182,7 +182,8 @@ file is absent.
 A finding result uses the effective severity the human report prints
 (`output::finding_severity`): a configured `warning` on base-side evidence, or
 on a `weakly_exposed` or `reachable_unrevealed` finding whose reach is not
-established (reach not `yes`, or callee-only), emits `level: "note"`. That is a
+established (reach not `yes`, or callee-only), or on an `infection_unknown`
+finding whose reach is not `yes` (#18971), emits `level: "note"`. That is a
 possible gap the static evidence cannot confirm, not a configured-warning test
 gap. GitHub annotations apply the same rule (`notice`). A finding with
 established reach keeps its configured level (#17756).

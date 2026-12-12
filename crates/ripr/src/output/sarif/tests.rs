@@ -3246,3 +3246,26 @@ fn anchored_sarif_uris_name_member_root_files_from_the_checkout_top_level() -> R
     );
     Ok(())
 }
+
+#[test]
+fn sarif_lowers_infection_unknown_without_established_reach_to_note() -> Result<(), String> {
+    // #18971: JSON keeps the configured severity; SARIF shows the effective one.
+    for (reach, level) in [
+        (
+            stage(StageState::Weak, "tests share only a name token"),
+            "note",
+        ),
+        (stage(StageState::Unknown, "reach not established"), "note"),
+        (stage(StageState::Yes, "reachable"), "warning"),
+    ] {
+        let mut output = sample_output();
+        let finding = output.findings.first_mut().ok_or("missing finding")?;
+        finding.class = ExposureClass::InfectionUnknown;
+        finding.ripr.reach = reach;
+        let rendered = render_findings_sarif(&output, &RiprConfig::default(), &[]);
+        let sarif = parse_json(&rendered)?;
+        let result = first_result(&sarif)?;
+        assert_eq!(result["level"], level, "{level}");
+    }
+    Ok(())
+}

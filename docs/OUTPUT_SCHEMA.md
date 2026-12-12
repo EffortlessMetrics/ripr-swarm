@@ -5449,8 +5449,9 @@ Configured severity maps into SARIF as:
 A finding result uses the same effective severity as human output: a
 configured `warning` on base-side evidence, or on a `weakly_exposed` or
 `reachable_unrevealed` finding whose reach is not established (reach not
-`yes`, or callee-only), emits `level: "note"` and `properties.severity:
-"note"` (#17756). Seam results are unchanged.
+`yes`, or callee-only), or on an `infection_unknown` finding whose reach is not
+`yes` (#18971), emits `level: "note"` and `properties.severity: "note"`
+(#17756). Seam results are unchanged.
 
 SARIF v1 does not emit `level: "error"`. CI blocking is a separate opt-in
 policy decision, not a property of the static SARIF renderer.

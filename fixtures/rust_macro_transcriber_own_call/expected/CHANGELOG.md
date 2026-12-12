@@ -274,3 +274,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_macro_transcriber_own_call (23)
+
+Reason:
+RIPR-SPEC-0008: infection_unknown without established reach renders at note (#18971)
+
+Command:
+`cargo xtask goldens bless rust_macro_transcriber_own_call --reason "..."`
+
+Updated:
+- `expected/human-full.txt`
