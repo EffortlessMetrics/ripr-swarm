@@ -92,8 +92,8 @@ pub(crate) fn check_verification_artifacts(
     let mut violations = Vec::new();
     for display in &files {
         match load_strict_json(display) {
-            Ok((record, _sha256)) => {
-                match validate_receipt(display, &record, &manifest, &manifest_sha256) {
+            Ok((record, sha256)) => {
+                match validate_receipt(display, &record, sha256, &manifest, &manifest_sha256) {
                     Ok(receipt) => receipts.push(receipt),
                     Err(violation) => violations.push(violation),
                 }

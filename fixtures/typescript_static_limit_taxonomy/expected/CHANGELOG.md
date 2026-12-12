@@ -977,3 +977,14 @@ Command:
 
 Updated:
 - `expected/check.json`
+
+## Pending — typescript_static_limit_taxonomy (46)
+
+Reason:
+RIPR-SPEC-0122: TypeScript production-side static-limit wording (#17693)
+
+Command:
+`cargo xtask goldens bless typescript_static_limit_taxonomy --reason "..."`
+
+Updated:
+- `expected/human.txt`
