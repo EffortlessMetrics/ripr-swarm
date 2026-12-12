@@ -23351,6 +23351,7 @@ fn undercredit_4103_owner_extraction_records_default_export_fact() {
 }
 
 mod anonymous_default_class_tests;
+mod assigned_field_return_tests;
 mod async_matcher_completion_tests;
 mod ava_throws_message_tests;
 mod barrel_import_forward_tests;
