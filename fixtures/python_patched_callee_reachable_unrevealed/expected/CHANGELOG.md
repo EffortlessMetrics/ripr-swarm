@@ -84,21 +84,11 @@ Updated:
 ## Pending — python_patched_callee_reachable_unrevealed (7)
 
 Reason:
-RIPR-SPEC-0028: formatting-only re-bless; a Python or TypeScript finding's no-repair-start line names the missing Git base instead of a Rust-only spot list (#17401)
+RIPR-SPEC-0008: GitHub annotation and SARIF level follow the human unconfirmed-reach note severity (#17756)
 
 Command:
 `cargo xtask goldens bless python_patched_callee_reachable_unrevealed --reason "..."`
 
 Updated:
-- `expected/human.txt`
-
-## Pending — python_patched_callee_reachable_unrevealed (8)
-
-Reason:
-RIPR-SPEC-0028: a Python finding a base would not start says it has no startable repair packet instead of pointing at --base (#17401, #17605 review)
-
-Command:
-`cargo xtask goldens bless python_patched_callee_reachable_unrevealed --reason "..."`
-
-Updated:
-- `expected/human.txt`
+- `expected/sarif.json`
+- `expected/github.txt`

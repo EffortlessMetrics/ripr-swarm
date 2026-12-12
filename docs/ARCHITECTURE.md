@@ -77,6 +77,8 @@ cargo xtask check-public-api
 These checks use policy metadata in `policy/workspace_shape.txt`,
 `policy/architecture.txt`, and `policy/public_api.txt` to preserve the
 one-package public surface and internal module boundaries.
+`check-workspace-shape` also reads `policy/unreached-sources.txt` and fails on a
+tracked `.rs` file under a package `src/` that no module tree reaches (#17737).
 
 See also:
 
