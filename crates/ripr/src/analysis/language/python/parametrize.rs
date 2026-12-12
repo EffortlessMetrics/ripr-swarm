@@ -672,7 +672,7 @@ enum RowRead<'a> {
 /// when the row cannot be read; `Skipped` or `ExpectedFailure` when it is a
 /// `pytest.param` whose `marks=` always skips it or expects it to fail
 /// (#17845), so it never runs as a passing case. Any other `marks=` (a
-/// `skipif` or `xfail` condition, `xfail(raises=...)`, an unrecognized mark)
+/// dynamic condition, `xfail(raises=...)`, an unrecognized mark)
 /// or keyword but `id=` may or may not run, so the row is unread.
 fn row_values<'a>(
     row: &'a Expr,
@@ -719,12 +719,23 @@ fn row_values<'a>(
 }
 
 /// How a `pytest.param(..., marks=...)` value always keeps the case from
-/// passing on its assertions: a bare or reason-only `pytest.mark.skip`, or a
-/// condition-free `pytest.mark.xfail` without `raises=` (its failures are
+/// passing on its assertions: a bare or reason-only `pytest.mark.skip`, an
+/// assigned `skipif(True, reason="...")`, or a condition-free
+/// `pytest.mark.xfail` without `raises=` (its failures are
 /// tolerated, or under `strict` only an unexpected pass fails). One such mark
 /// in a list decides the row, and a skip wins over an xfail because the body
 /// never runs. None when no mark is one of them.
 fn marks_fate(value: &Expr, scope: ParametrizeScope<'_>) -> Option<RowFate> {
+    // Read a local assignment only in marks=skip or a literal sequence.
+    // A named list can be mutated before the decorator runs.
+    let skipped = match value {
+        Expr::List(list) => list.elts.iter().any(|item| assigned_skip(item, scope)),
+        Expr::Tuple(tuple) => tuple.elts.iter().any(|item| assigned_skip(item, scope)),
+        other => assigned_skip(other, scope),
+    };
+    if skipped {
+        return Some(RowFate::Skipped);
+    }
     let marks: Vec<&Expr> = match scope.resolve(value) {
         Expr::List(list) => list.elts.iter().collect(),
         Expr::Tuple(tuple) => tuple.elts.iter().collect(),
@@ -732,25 +743,7 @@ fn marks_fate(value: &Expr, scope: ParametrizeScope<'_>) -> Option<RowFate> {
     };
     let fates: Vec<RowFate> = marks
         .into_iter()
-        .filter_map(|mark| {
-            // marks=skip already resolves the name above. An inline list or
-            // tuple can contain that same called mark (#17963). Leave named
-            // containers alone: a list can change before the decorator runs.
-            if matches!(value, Expr::List(_) | Expr::Tuple(_))
-                && matches!(mark, Expr::Name(_))
-                && let assigned @ Expr::Call(call) = scope.resolve(mark)
-            {
-                // The ordinary mark reader allows a canonical spelling in
-                // isolation. A new alias needs an actual import for its root.
-                let name = expr_full_name(&call.func)?;
-                let root = name.split('.').next()?;
-                if !scope.imports.iter().any(|import| import.alias == root) {
-                    return None;
-                }
-                return mark_fate(assigned, scope).filter(|fate| *fate == RowFate::Skipped);
-            }
-            mark_fate(mark, scope)
-        })
+        .filter_map(|mark| mark_fate(mark, scope))
         .collect();
     if fates.contains(&RowFate::Skipped) {
         Some(RowFate::Skipped)
@@ -763,6 +756,38 @@ fn marks_fate(value: &Expr, scope: ParametrizeScope<'_>) -> Option<RowFate> {
 enum RowFate {
     Skipped,
     ExpectedFailure,
+}
+
+/// An assigned mark needs a real import for its root (#17963). The only
+/// skipif condition read here is the boolean literal True with a string
+/// reason. Pytest skips it on every run, independent of the environment.
+fn assigned_skip(mark: &Expr, scope: ParametrizeScope<'_>) -> bool {
+    let Expr::Name(_) = mark else { return false };
+    let assigned @ Expr::Call(call) = scope.resolve(mark) else {
+        return false;
+    };
+    let Some(name) = expr_full_name(&call.func) else {
+        return false;
+    };
+    let root = name.split_once('.').map_or(name.as_str(), |(root, _)| root);
+    if !scope.imports.iter().any(|import| import.alias == root) {
+        return false;
+    }
+    if mark_fate(assigned, scope) == Some(RowFate::Skipped) {
+        return true;
+    }
+    let ([Expr::Constant(condition)], [reason]) = (call.args.as_slice(), call.keywords.as_slice())
+    else {
+        return false;
+    };
+    let Expr::Constant(value) = &reason.value else {
+        return false;
+    };
+    matches!(condition.value, ast::Constant::Bool(true))
+        && reason.arg.as_ref().map(|arg| arg.as_str()) == Some("reason")
+        && matches!(value.value, ast::Constant::Str(_))
+        && scope.pytest_kind(&call.func, "pytest.mark.skipif", "mark.skipif")
+            == Some(MarkKind::Pytest)
 }
 
 fn mark_fate(mark: &Expr, scope: ParametrizeScope<'_>) -> Option<RowFate> {

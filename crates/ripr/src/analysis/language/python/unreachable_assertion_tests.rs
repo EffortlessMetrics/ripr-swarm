@@ -249,10 +249,43 @@ fn a_named_skip_in_pytest_param_marks_controls_only_its_rows() {
 }
 
 #[test]
+fn a_named_literal_true_skipif_skips_a_parameter_but_false_still_runs() {
+    for marks in ["skip", "[skip]", "(skip,)"] {
+        let read = |condition: &str, extra: &str| {
+            first(&format!(
+                "import pytest as pt\nskip = pt.mark.skipif({condition}, reason='backend')\n@pt.mark.parametrize('n', [pt.param(2, marks={marks}){extra}])\ndef test_price(n):\n    assert price(n) == 6\n"
+            ))
+        };
+        assert_eq!(
+            activation_control(&read("True", "")),
+            Some("pytest.mark.skip"),
+            "{marks}"
+        );
+        assert_eq!(activation_control(&read("False", "")), None, "{marks}");
+        let mixed = read("True", ", 3");
+        assert_eq!(activation_control(&mixed), None, "{marks}");
+        assert!(
+            mixed.parametrize.as_ref().is_some_and(|table| {
+                matches!(table.cases.as_slice(), [case] if case.get("n").is_some_and(|n| n == "3"))
+                    && !table.dropped_expected_failures
+            }),
+            "{marks}"
+        );
+    }
+}
+
+#[test]
 fn a_rebound_shadowed_or_conditional_param_mark_is_not_an_unconditional_skip() {
     for binding in [
         "skip = pytest.mark.skip(reason='disabled')\nskip = pytest.mark.slow",
         "skip = pytest.mark.skipif(False, reason='active')",
+        "skip = pytest.mark.skipif(1, reason='integer')",
+        "skip = pytest.mark.skipif('True', reason='expression')",
+        "enabled = True\nskip = pytest.mark.skipif(enabled, reason='variable')",
+        "why = 'disabled'\nskip = pytest.mark.skipif(True, reason=why)",
+        "skip = pytest.mark.skipif(True)",
+        "skip = other.mark.skipif(True, reason='different library')",
+        "skip = pytest.mark.xfail(True, reason='expected')",
         "skip = pytest.mark.xfail(reason='expected')",
         "skip = other.mark.skip(reason='different library')",
     ] {
