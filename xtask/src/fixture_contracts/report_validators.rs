@@ -370,6 +370,7 @@ pub(crate) fn validate_report_packet_index_fixture_corpus_at(
         "missing_assistant_proof",
         "missing_receipts",
         "coverage_grip_present",
+        "malformed_agent_receipt",
     ];
     let mut seen_cases = BTreeSet::new();
 
@@ -603,6 +604,7 @@ fn validate_report_packet_index_groups(
                         | "stale"
                         | "incomplete"
                         | "unreadable"
+                        | "malformed"
                         | "not_applicable"
                 )
             ) {
