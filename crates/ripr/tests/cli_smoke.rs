@@ -4473,6 +4473,23 @@ fn emitted_delta_repair_writes_committed_comparison_in_user_repo()
             .ok_or("missing deltas")?
             .is_empty()
     );
+    // #19196: the comparison carries its own seam policy. Caps inherited from
+    // the caller's environment must not shrink either snapshot.
+    let uncapped = std::fs::read(&delta)?;
+    assert_success(&run_command_with_env(
+        env!("CARGO_BIN_EXE_ripr"),
+        root,
+        &args,
+        &[
+            ("RIPR_REPO_EXPOSURE_SEAM_LIMIT", "1"),
+            ("RIPR_PILOT_SEAM_BUDGET", "1"),
+        ],
+    )?);
+    assert_eq!(
+        String::from_utf8(std::fs::read(&delta)?)?,
+        String::from_utf8(uncapped)?,
+        "inherited seam caps changed the canonical comparison",
+    );
     let repaired = cli(&["pilot", "--out", "target/pilot"])?;
     assert_success(&repaired);
     assert!(!String::from_utf8(repaired.stderr)?.contains("artifact omitted from projection"));

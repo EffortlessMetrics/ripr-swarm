@@ -8859,6 +8859,43 @@ fn pilot_default_guard_excludes_concurrent_mutators_until_dropped() -> Result<()
     Ok(())
 }
 
+// #19196: a canonical comparison snapshot removes both seam caps for its own
+// run, as the source-repository driver does for its child pilot, and an
+// ordinary pilot cannot enter while it is held.
+#[test]
+fn canonical_snapshot_policy_removes_both_caps_until_dropped() -> Result<(), String> {
+    let snapshot = CanonicalSnapshotSeamPolicy::enter();
+    assert_eq!(repo_exposure_seam_limit()?, None);
+    assert_eq!(pilot_seam_budget()?, None);
+    let (pilot_entered, entered) = std::sync::mpsc::channel();
+    let pilot = std::thread::spawn(move || {
+        let guard = PilotInventoryDefault::enter();
+        let _ = pilot_entered.send(guard.is_ok());
+        drop(guard);
+    });
+    assert!(
+        entered
+            .recv_timeout(std::time::Duration::from_millis(150))
+            .is_err(),
+        "a pilot run entered while a canonical snapshot held the seam policy",
+    );
+    drop(snapshot);
+    if pilot.join().is_err() {
+        return Err("pilot thread panicked".to_string());
+    }
+    let _anchor = hold_seam_limit_mutators();
+    assert!(
+        repo_exposure_seam_limit()?.is_some()
+            || std::env::var(REPO_EXPOSURE_SEAM_LIMIT_ENV).is_ok(),
+        "the inventory cap must return once the snapshot guard drops",
+    );
+    assert!(
+        pilot_seam_budget()?.is_some() || std::env::var(PILOT_SEAM_BUDGET_ENV).is_ok(),
+        "the pilot budget must return once the snapshot guard drops",
+    );
+    Ok(())
+}
+
 #[test]
 fn seam_limit_mutator_hold_excludes_a_concurrent_pilot_enter() -> Result<(), String> {
     let before = {
