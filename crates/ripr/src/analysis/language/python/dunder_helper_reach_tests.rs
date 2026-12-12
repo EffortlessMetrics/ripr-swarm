@@ -80,12 +80,15 @@ fn finding_at_path(
 fn assert_reached_without_credit(finding: &Finding) {
     assert_ne!(finding.class, ExposureClass::NoStaticPath, "{finding:?}");
     assert_ne!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    // #17855: a reach-only row may show its test's assertion, but never
+    // grades it.
     assert!(
-        finding
-            .related_tests
-            .iter()
-            .all(|row| row.oracle.is_none() && row.oracle_strength == OracleStrength::Unknown),
-        "transitive reach must not carry an oracle: {:?}",
+        finding.related_tests.iter().all(|row| {
+            row.oracle_strength == OracleStrength::Unknown
+                && (row.oracle.is_none()
+                    || row.miss == Some(crate::domain::RelatedTestMiss::ObservationUnconfirmed))
+        }),
+        "transitive reach must not carry a graded oracle: {:?}",
         finding.related_tests
     );
 }

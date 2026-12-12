@@ -11,6 +11,7 @@ import {
   probeServerVersion,
   relativeConfiguredPathFailure,
   resolveServer,
+  resolveWindowsPathExecutable,
   serverLaunchCommand,
   ServerResolverRuntime,
   serverVersionOlderThan
@@ -657,6 +658,109 @@ suite('Server resolver stale PATH version (#13638)', () => {
       assert.strictEqual(serverLaunchCommand(spacedCmd, true), `"${spacedCmd}"`);
       assert.strictEqual(serverLaunchCommand(`"${spacedCmd}"`, true), `"${spacedCmd}"`);
       assert.strictEqual(serverLaunchCommand(spacedExe, false), spacedExe);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+suite('Server resolver Windows PATH resolution (#17823)', () => {
+  // Drive paths are joined at run time so check-local-context does not read
+  // them as machine-local paths.
+  const win = (...parts: string[]) => ['C:', ...parts].join('\\');
+  const files = (...paths: string[]) => {
+    const known = new Set(paths.map((entry) => entry.toLowerCase()));
+    return (candidate: string) => known.has(candidate.toLowerCase());
+  };
+
+  test('a workspace-relative PATH entry never wins over an absolute PATH directory', () => {
+    const isFile = files(win('repo', 'ripr.bat'), 'repo\\bin\\ripr.exe', win('tools', 'ripr.exe'));
+    assert.strictEqual(
+      resolveWindowsPathExecutable('ripr', ['.', '', 'repo\\bin', win('tools')].join(';'), '.COM;.EXE;.BAT;.CMD', isFile),
+      win('tools', 'ripr.exe')
+    );
+  });
+
+  test('root-relative and drive-relative entries are skipped; drive and UNC directories count', () => {
+    assert.strictEqual(
+      resolveWindowsPathExecutable('ripr', '\\bin;C:bin', '.EXE', files('\\bin\\ripr.exe', 'C:bin\\ripr.exe')),
+      undefined
+    );
+    assert.strictEqual(
+      resolveWindowsPathExecutable('ripr', '\\\\host\\share\\bin', '.EXE', files('\\\\host\\share\\bin\\ripr.exe')),
+      '\\\\host\\share\\bin\\ripr.exe'
+    );
+    assert.strictEqual(
+      resolveWindowsPathExecutable('ripr', `"${win('Program Files', 'ripr')}"`, '.EXE', files(win('Program Files', 'ripr', 'ripr.exe'))),
+      win('Program Files', 'ripr', 'ripr.exe')
+    );
+  });
+
+  test('PATH order wins over extension order, and PATHEXT order applies inside one directory', () => {
+    const isFile = files(win('first', 'ripr.cmd'), win('second', 'ripr.exe'), win('first', 'ripr.bat'));
+    assert.strictEqual(
+      resolveWindowsPathExecutable('ripr', [win('first'), win('second')].join(';'), '.COM;.EXE;.BAT;.CMD', isFile),
+      win('first', 'ripr.bat')
+    );
+    assert.strictEqual(
+      resolveWindowsPathExecutable('ripr', [win('first'), win('second')].join(';'), '.CMD;.BAT', isFile),
+      win('first', 'ripr.cmd')
+    );
+  });
+
+  test('PATHEXT entries outside .com/.exe/.bat/.cmd are never selected; an empty PATHEXT uses the default', () => {
+    const isFile = files(win('tools', 'ripr.ps1'), win('tools', 'ripr.vbs'), win('later', 'ripr.exe'));
+    assert.strictEqual(
+      resolveWindowsPathExecutable('ripr', [win('tools'), win('later')].join(';'), '.PS1;.VBS;.EXE', isFile),
+      win('later', 'ripr.exe')
+    );
+    assert.strictEqual(resolveWindowsPathExecutable('ripr', win('later'), '', isFile), win('later', 'ripr.exe'));
+    assert.strictEqual(resolveWindowsPathExecutable('ripr', win('later'), undefined, isFile), win('later', 'ripr.exe'));
+    assert.strictEqual(resolveWindowsPathExecutable('ripr', undefined, undefined, isFile), undefined);
+  });
+
+  for (const resolvedName of ['ripr.exe', 'ripr.cmd']) {
+    test(`resolveServer probes and returns the resolved PATH file ${resolvedName}, not a bare ripr`, async () => {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ripr-resolver-path-file-'));
+      const resolved = path.join(root, 'bin', resolvedName);
+      const probes: { command: string; useShell?: boolean }[] = [];
+      const runtime: ServerResolverRuntime = {
+        resolvePathCommand: (command) => (command === 'ripr' ? resolved : undefined),
+        probeCandidate: async (command, source, detail, useShell, installationState = 'unmanaged') => {
+          probes.push({ command, useShell });
+          return { command, source, detail, installationState, compatibilityResult: compatibleLspEvidence };
+        }
+      };
+      try {
+        const result = await resolveServer(stubContext(root), { ...config(), autoDownload: false }, stubOutput(), runtime);
+        assert.ok('command' in result, JSON.stringify(result));
+        assert.strictEqual(result.source, 'path');
+        assert.strictEqual(result.command, resolved);
+        const shell = process.platform === 'win32' && resolvedName.endsWith('.cmd');
+        assert.deepStrictEqual(probes, [{ command: resolved, useShell: shell }]);
+        assert.strictEqual(result.needsShell, shell ? true : undefined);
+      } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+      }
+    });
+  }
+
+  test('resolveServer reports a missing PATH server without probing when nothing resolves', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ripr-resolver-path-none-'));
+    const probed: string[] = [];
+    const runtime: ServerResolverRuntime = {
+      resolvePathCommand: () => undefined,
+      probeCandidate: async (command, source, detail, _useShell, installationState = 'unmanaged') => {
+        probed.push(source);
+        return { command, source, detail, installationState, compatibilityResult: compatibleLspEvidence };
+      }
+    };
+    try {
+      const result = await resolveServer(stubContext(root), { ...config(), autoDownload: false }, stubOutput(), runtime);
+      assert.ok(!('command' in result), JSON.stringify(result));
+      assert.strictEqual(result.kind, 'missing_binary');
+      assert.ok(result.detail.includes('absolute PATH directory'), result.detail);
+      assert.ok(!probed.includes('path'), `PATH must not be probed: ${probed.join(', ')}`);
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }
