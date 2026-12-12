@@ -23431,6 +23431,7 @@ mod module_entry_tests;
 mod module_value_read_tests;
 mod namespace_reexport_tests;
 mod nested_callback_tests;
+mod oracle_disclosure_tests;
 mod nullish_chain_tests;
 mod object_row_callback_comment_tests;
 mod object_row_tests;
