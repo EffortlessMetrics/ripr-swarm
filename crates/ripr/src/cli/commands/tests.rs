@@ -3379,7 +3379,8 @@ fn generated_workflow_env_comments_match_the_gate_contract() -> Result<(), Strin
         "generated workflow no longer passes RIPR_GATE_BASELINE to --baseline"
     );
     // #5409: the long setting docs live in docs/CI.md; the workflow keeps
-    // a one-line mode list and points there.
+    // a one-line mode list and its header links the adoption guide, which
+    // links there.
     let baseline = ci_doc_setting("RIPR_GATE_BASELINE")?;
     // The path comes from `ripr baseline create`'s own default rather than
     // from a copy of the docs, so renaming the ledger fails here.
@@ -3462,7 +3463,7 @@ fn generated_workflow_env_comments_match_the_gate_contract() -> Result<(), Strin
     );
     assert!(
         workflow.contains(
-            "# CI guide: https://github.com/EffortlessMetrics/ripr/blob/main/docs/CI.md\n"
+            "# CI guide: https://github.com/EffortlessMetrics/ripr/blob/main/docs/ADOPTING_IN_CI.md\n"
         ),
         "the workflow no longer gives the adopter a public CI guide URL"
     );
