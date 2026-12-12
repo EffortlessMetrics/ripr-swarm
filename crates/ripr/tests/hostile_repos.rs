@@ -699,6 +699,151 @@ fn oversized_config_is_a_typed_refusal_not_an_allocation_abort() -> Result<(), S
     Ok(())
 }
 
+/// Plant a FIFO at `path` and prove it is one, so a test cannot pass on a
+/// fixture that silently fell back to a regular file or nothing.
+#[cfg(unix)]
+fn plant_fifo(path: &Path) -> Result<(), String> {
+    use std::os::unix::fs::FileTypeExt;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("mkdir failed: {e}"))?;
+    }
+    let made = Command::new("mkfifo")
+        .arg(path)
+        .status()
+        .map_err(|e| format!("spawn mkfifo failed: {e}"))?;
+    if !made.success() {
+        return Err(format!("mkfifo {} failed", path.display()));
+    }
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_fifo() => Ok(()),
+        other => Err(format!("{} is not a FIFO: {other:?}", path.display())),
+    }
+}
+
+/// #17443: a FIFO named like a Rust source or test file, a member
+/// `Cargo.toml`, or a `.cargo/config.toml` blocked `open` forever in the
+/// module-graph scan, the workspace manifest scan and the drop-in config read.
+/// Python and TypeScript FIFOs ride along in the same tree. Each run must
+/// finish and still report the real change; a FIFO is not source to read.
+#[cfg(unix)]
+#[test]
+fn fifo_source_and_member_files_do_not_block_the_run() -> Result<(), String> {
+    let scratch = Scratch::new("fifo-source")?;
+    let cases: [(&str, &[&str]); 5] = [
+        ("source", &["src/fifo.rs"]),
+        ("test", &["tests/fifo.rs"]),
+        ("member-manifest", &["member/Cargo.toml"]),
+        ("cargo-config", &[".cargo/config.toml"]),
+        (
+            "preview-languages",
+            &[
+                "src/fifo.py",
+                "tests/test_fifo.py",
+                "src/fifo.ts",
+                "test/fifo.test.ts",
+            ],
+        ),
+    ];
+    for (label, fifos) in cases {
+        let root = scratch.path.join(label);
+        repo(&root, change_lib)?;
+        if label == "member-manifest" {
+            fs::create_dir_all(root.join("member/src"))
+                .map_err(|e| format!("mkdir failed: {e}"))?;
+            fs::write(root.join("member/src/lib.rs"), "pub fn m() {}\n")
+                .map_err(|e| format!("write failed: {e}"))?;
+        }
+        if label == "preview-languages" {
+            let mut enabled = vec!["\"rust\""];
+            if cfg!(feature = "lang-python") {
+                enabled.push("\"python\"");
+            }
+            if cfg!(feature = "lang-typescript") {
+                enabled.push("\"typescript\"");
+            }
+            let config = format!("[languages]\nenabled = [{}]\n", enabled.join(", "));
+            fs::write(root.join("ripr.toml"), config).map_err(|e| format!("write failed: {e}"))?;
+        }
+        for fifo in fifos {
+            plant_fifo(&root.join(fifo))?;
+        }
+        assert_found_change(&ripr(&root, &["check"], &[])?, &format!("FIFO {label}"))?;
+    }
+    Ok(())
+}
+
+/// #18168: a FIFO named by `include!`, `include_str!`,
+/// `include_bytes!` or a crate-level `#![doc = include_str!(..)]` blocked
+/// `open` forever in the unindexed-fragment and resource-identity reads. The
+/// directive sits in both commits so the change stays one behavior; the FIFO
+/// is planted untracked after the change is committed.
+#[cfg(unix)]
+#[test]
+fn fifo_include_targets_do_not_block_the_run() -> Result<(), String> {
+    let scratch = Scratch::new("fifo-include")?;
+    let cases = [
+        (
+            "include",
+            "mod hidden { include!(\"frag.rs\"); }\n",
+            "src/frag.rs",
+        ),
+        (
+            "include-str",
+            "pub const S: &str = include_str!(\"data.txt\");\n",
+            "src/data.txt",
+        ),
+        (
+            "include-bytes",
+            "pub const B: &[u8] = include_bytes!(\"data.bin\");\n",
+            "src/data.bin",
+        ),
+        (
+            "crate-doc",
+            "#![doc = include_str!(\"../README.md\")]\n",
+            "README.md",
+        ),
+    ];
+    for (label, directive, fifo) in cases {
+        let root = scratch.path.join(label);
+        init_repo_with_test(&root, TEST)?;
+        let lib = |body: &str| {
+            fs::write(root.join("src/lib.rs"), format!("{directive}{body}"))
+                .map_err(|e| format!("write failed: {e}"))
+        };
+        lib(BASE_LIB)?;
+        git(&root, &["add", "-A"])?;
+        git(&root, &["commit", "-q", "-m", "base"])?;
+        git(&root, &["checkout", "-q", "-b", "feat"])?;
+        lib(CHANGED_LIB)?;
+        git(&root, &["commit", "-q", "-am", "change"])?;
+        plant_fifo(&root.join(fifo))?;
+        assert_found_change(&ripr(&root, &["check"], &[])?, &format!("FIFO {label}"))?;
+    }
+    Ok(())
+}
+
+/// A tracked source file replaced by a FIFO in the working tree is never
+/// opened under `--committed`, and the run says it is incomplete rather than
+/// reporting a clean zero.
+#[cfg(unix)]
+#[test]
+fn fifo_replacing_a_tracked_source_is_an_incomplete_committed_run() -> Result<(), String> {
+    let scratch = Scratch::new("fifo-tracked")?;
+    let root = scratch.path.join("r");
+    repo(&root, change_lib)?;
+    fs::remove_file(root.join("src/lib.rs")).map_err(|e| format!("remove failed: {e}"))?;
+    plant_fifo(&root.join("src/lib.rs"))?;
+    let ran = ripr(&root, &["check", "--committed", "--base", "main"], &[])?;
+    assert_sane(&ran, "FIFO tracked lib.rs")?;
+    if ran.code != Some(0) || !ran.stdout.contains("not a clean result") {
+        return Err(format!(
+            "expected an incomplete, not clean, committed run\n{:?}\n{}\n{}",
+            ran.code, ran.stdout, ran.stderr
+        ));
+    }
+    Ok(())
+}
+
 /// #11563: a FIFO named `ripr.toml` or `Cargo.toml` blocked `open` forever.
 #[cfg(unix)]
 #[test]
@@ -709,15 +854,7 @@ fn fifo_metadata_files_are_refused_instead_of_blocking() -> Result<(), String> {
     let fifo = |name: &str| -> Result<(), String> {
         let path = root.join(name);
         let _ = fs::remove_file(&path);
-        let made = Command::new("mkfifo")
-            .arg(&path)
-            .status()
-            .map_err(|e| format!("mkfifo failed: {e}"))?;
-        if made.success() {
-            Ok(())
-        } else {
-            Err(format!("mkfifo {name} failed"))
-        }
+        plant_fifo(&path)
     };
     fifo("ripr.toml")?;
     let ran = ripr(&root, &["check"], &[])?;
@@ -3151,6 +3288,117 @@ fn pilot_discloses_an_unreadable_unchanged_directory_instead_of_aborting() -> Re
     })
 }
 
+/// An unreadable Unix filename may be unrepresentable in a portable report.
+/// Both human summaries must still describe how to recover (#13624).
+#[cfg(unix)]
+#[test]
+fn pilot_guides_recovery_when_skipped_rust_paths_cannot_be_named() -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let scratch = Scratch::new("pilot-pathless-unreadable")?;
+    let root = &scratch.path;
+    let md = root.join("target/ripr/pilot/pilot-summary.md");
+    let json = root.join("target/ripr/pilot/pilot-summary.json");
+    let pilot = || ripr(root, &["pilot", "--root", ".", "--quiet"], &[]);
+    fs::write(root.join("Cargo.toml"), MANIFEST).map_err(|e| e.to_string())?;
+    let empty = pilot()?;
+    assert_eq!(empty.code, Some(0), "{}", empty.stderr);
+    assert!(
+        fs::read_to_string(&md)
+            .map_err(|e| e.to_string())?
+            .contains("no Rust code found")
+    );
+
+    let assert_recovery = |mixed: bool, language: Option<&str>| -> Result<(), String> {
+        let ran = pilot()?;
+        assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+        let summary: serde_json::Value =
+            serde_json::from_slice(&fs::read(&json).map_err(|e| e.to_string())?)
+                .map_err(|e| e.to_string())?;
+        let limits = summary["inventory_evidence_limitations"]
+            .as_array()
+            .ok_or("missing inventory limitations")?;
+        assert!(
+            limits
+                .iter()
+                .any(|limit| limit["category"] == "language_scope_unsupported"
+                    && limit["scope"] == "pass_wide"
+                    && limit.get("path").is_none()),
+            "{summary}"
+        );
+        assert_eq!(
+            limits.iter().any(|limit| limit["path"] == "private.rs"),
+            mixed,
+            "{summary}"
+        );
+        assert_eq!(summary["top_actionable_seams"], serde_json::json!([]));
+        assert!(summary["next"]["repair_command"].is_null(), "{summary}");
+        let markdown = fs::read_to_string(&md).map_err(|e| e.to_string())?;
+        for text in [&ran.stdout, &markdown] {
+            assert!(
+                text.contains("its name could not be included")
+                    && text.contains(
+                        "Restore read access to the skipped workspace paths and rerun `ripr pilot`"
+                    ),
+                "{text}"
+            );
+            assert!(
+                !text.contains("named above") && !text.contains("no Rust code found"),
+                "{text}"
+            );
+            assert!(!text.contains("C:private.rs"), "{text}");
+            assert_eq!(text.contains("`private.rs`"), mixed, "{text}");
+            if let Some(language) = language {
+                assert!(text.contains(language), "{text}");
+            }
+        }
+        Ok(())
+    };
+    for name in ["C:private.rs", "private.rs"] {
+        let file = root.join(name);
+        fs::write(&file, BASE_LIB).map_err(|e| e.to_string())?;
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).map_err(|e| e.to_string())?;
+        match fs::File::open(&file) {
+            Ok(_) => {
+                eprintln!("permission control unavailable: this user can read a mode-000 file");
+                return Ok(());
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {}
+            Err(e) => return Err(e.to_string()),
+        }
+        assert_recovery(name == "private.rs", None)?;
+    }
+    for (name, content, language) in [
+        ("App.java", "class App {}", "Java"),
+        ("app.ts", "export const x = 1;", "typescript"),
+    ] {
+        let file = root.join(name);
+        fs::write(&file, content).map_err(|e| e.to_string())?;
+        assert_recovery(true, Some(language))?;
+        fs::remove_file(file).map_err(|e| e.to_string())?;
+    }
+
+    for name in ["C:private.rs", "private.rs"] {
+        fs::set_permissions(root.join(name), fs::Permissions::from_mode(0o600))
+            .map_err(|e| e.to_string())?;
+    }
+    let restored = pilot()?;
+    assert_eq!(restored.code, Some(0), "{}", restored.stderr);
+    assert!(
+        !restored.stdout.contains("Restore read access"),
+        "{}",
+        restored.stdout
+    );
+    let summary: serde_json::Value =
+        serde_json::from_slice(&fs::read(json).map_err(|e| e.to_string())?)
+            .map_err(|e| e.to_string())?;
+    assert!(
+        summary.get("inventory_evidence_limitations").is_none(),
+        "{summary}"
+    );
+    Ok(())
+}
+
 /// A FIFO named `package.json` or `tsconfig.json` blocks `open` forever. The
 /// TypeScript config readers and the implicit-root probe must treat it as an
 /// unreadable config (#11579), not wait on it.
@@ -3194,13 +3442,7 @@ fn fifo_typescript_config_files_do_not_block_the_run() -> Result<(), String> {
         if fifo.exists() {
             fs::remove_file(&fifo).map_err(|e| format!("remove {name} failed: {e}"))?;
         }
-        let made = Command::new("mkfifo")
-            .arg(&fifo)
-            .status()
-            .map_err(|e| format!("spawn mkfifo failed: {e}"))?;
-        if !made.success() {
-            return Err(format!("mkfifo {name} failed"));
-        }
+        plant_fifo(&fifo)?;
         let ran = ripr(&root, &["check", "--base", "main", "--committed"], &[])?;
         assert_sane(&ran, &format!("FIFO {name}"))?;
     }

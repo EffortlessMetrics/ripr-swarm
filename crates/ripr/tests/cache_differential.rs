@@ -1021,3 +1021,80 @@ fn the_warm_run_reports_reuse() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// A Python function that binds several names with `:=` stores them in its
+/// owner facts. They were collected through a hash set, so a warm run read
+/// them back in an order a fresh extraction did not reproduce, and a debug
+/// build stopped on "a stored envelope served facts a fresh extraction of
+/// ... does not produce". Seen on real Django and FastAPI checkouts. Every
+/// warm run must answer as the cold run does, with no internal error.
+#[test]
+#[cfg(feature = "lang-python")]
+fn python_walrus_bindings_read_back_from_a_warm_cache() -> Result<(), String> {
+    let mut scratch = Scratch::create("python-walrus")?;
+    let root = scratch.root();
+    write(&root, "ripr.toml", "[languages]\nenabled = [\"python\"]\n")?;
+    write(&root, "pkg/__init__.py", "")?;
+    write(&root, "tests/__init__.py", "")?;
+    write(
+        &root,
+        "pkg/calc.py",
+        "def limit(x):\n    if x > 10:\n        return \"big\"\n    return \"small\"\n",
+    )?;
+    // Eight walrus targets: the chance that two hash orders agree is 1 in 8!.
+    let targets = [
+        "user_id", "group_id", "house_id", "token", "alpha", "beta", "gamma", "delta",
+    ];
+    let mut helper = String::from("def admin_user(data):\n");
+    for name in targets {
+        helper.push_str(&format!(
+            "    assert ({name} := data.get(\"{name}\")) is not None\n"
+        ));
+    }
+    helper.push_str(&format!("    return {}\n", targets.join(", ")));
+    write(&root, "tests/fx.py", &helper)?;
+    write(
+        &root,
+        "tests/test_calc.py",
+        "from pkg.calc import limit\n\n\ndef test_limit():\n    assert limit(11) == \"big\"\n",
+    )?;
+    commit_base(&root)?;
+    write(
+        &root,
+        "pkg/calc.py",
+        "def limit(x):\n    if x >= 10:\n        return \"big\"\n    return \"small\"\n",
+    )?;
+
+    let cold_cache = scratch.fresh_cache();
+    let cold = check_command(&root, &cold_cache, "json", false)
+        .output()
+        .map_err(|error| format!("start cold ripr check failed: {error}"))?;
+    let cold_answer = answer(&cold);
+    if cold_answer.code != Some(0) || count_array(&cold_answer.document, "findings") == 0 {
+        return Err(format!(
+            "the cold run must finish with a finding:\n{}\n{}",
+            cold_answer.document,
+            String::from_utf8_lossy(&cold.stderr)
+        ));
+    }
+    let warm = scratch.fresh_cache();
+    for attempt in 0..4 {
+        let output = check_command(&root, &warm, "json", false)
+            .output()
+            .map_err(|error| format!("start warm ripr check failed: {error}"))?;
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if stderr.contains("internal error") {
+            let head: String = stderr.chars().take(600).collect();
+            return Err(format!("warm run {attempt} hit an internal error:\n{head}"));
+        }
+        require_equal(
+            &cold_answer,
+            &answer(&output),
+            &format!("warm run {attempt}"),
+            "json",
+            0,
+            &[],
+        )?;
+    }
+    Ok(())
+}
