@@ -27,6 +27,7 @@ Change type
   family: field_construction
   delta:  value (changes a computed value)
   owner:  javascript:cli/src/command.js::name
+  gap id (for scripts): gap:typescript:typescript_preview:5131a902
 
 Language
   language: javascript
