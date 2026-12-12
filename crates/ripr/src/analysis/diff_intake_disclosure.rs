@@ -230,5 +230,52 @@ pub(crate) fn lfs_pointer_source_detail(paths: &[String]) -> String {
     )
 }
 
+/// #17362: whether a `diff --git` header (the text after `diff --git `) names
+/// one path, the same on both sides, that no language adapter routes. Only an
+/// unambiguous header counts: the old and new halves are split at the single
+/// separating space in the middle (`a/P b/P`, `"a/P" "b/P"` or a prefixless
+/// `P P`). A header that cannot be read that way, a rename between two
+/// names, or a routed extension is `false`, so a binary section on it keeps
+/// the unsupported-input refusal.
+pub(crate) fn git_header_names_unrouted_path(header: &str) -> bool {
+    let bytes = header.as_bytes();
+    if bytes.len().is_multiple_of(2) {
+        return false;
+    }
+    let middle = bytes.len() / 2;
+    if bytes[middle] != b' ' || !header.is_char_boundary(middle) {
+        return false;
+    }
+    let (old, new) = (&header[..middle], &header[middle + 1..]);
+    let unquote = |side: &str| {
+        side.strip_prefix('"')
+            .and_then(|inner| inner.strip_suffix('"'))
+            .map_or(side.to_string(), ToString::to_string)
+    };
+    let (old, new) = (unquote(old), unquote(new));
+    let path = match (old.strip_prefix("a/"), new.strip_prefix("b/")) {
+        (Some(old), Some(new)) if old == new => old.to_string(),
+        _ if old == new => old,
+        _ => return false,
+    };
+    !path.is_empty() && route(Path::new(&path)).is_none()
+}
+
+/// #17362: whether a `rename from`/`rename to`/`copy from`/`copy to` line
+/// names a path a language adapter routes. A binary section that renames or
+/// copies a source file is not an asset-only change.
+pub(crate) fn metadata_line_names_routed_path(line: &str) -> bool {
+    ["rename from ", "rename to ", "copy from ", "copy to "]
+        .iter()
+        .find_map(|prefix| line.strip_prefix(prefix))
+        .is_some_and(|raw| {
+            let raw = raw
+                .strip_prefix('"')
+                .and_then(|inner| inner.strip_suffix('"'))
+                .unwrap_or(raw);
+            route(Path::new(raw)).is_some()
+        })
+}
+
 #[cfg(test)]
 mod tests;

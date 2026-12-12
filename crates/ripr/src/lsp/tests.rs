@@ -30211,24 +30211,27 @@ fn incomplete_analysis_marker_count(params: &serde_json::Value) -> Option<usize>
     scope_marker_count(params, "incomplete_analysis")
 }
 
-/// A fixture whose only change is new bytes in a tracked binary asset: a
-/// well-formed diff with nothing ripr analyzes, so the committed snapshot is
-/// `unsupported_input` with no row and serves the incomplete-analysis scope
-/// marker (#13562) rather than the empty-scope one. A file-mode flip is no
-/// longer such a fixture: it changes no byte and is an empty scope (#17359).
+/// A fixture whose only change is new bytes in a tracked Rust source file Git
+/// renders as binary: a well-formed diff with nothing ripr analyzes, so the
+/// committed snapshot is `unsupported_input` with no row and serves the
+/// incomplete-analysis scope marker (#13562) rather than the empty-scope one.
+/// A file-mode flip (#17359) or an asset no adapter routes, such as a
+/// `logo.png` (#17362), is no longer such a fixture: neither changes a source
+/// byte, so each is an empty scope.
 fn incomplete_binary_only_push_root(name: &str) -> Result<TempLspRoot, String> {
     let temp = boundary_gap_git_fixture_root(name)?;
     commit_and_edit_binary_asset(temp.path())?;
     Ok(temp)
 }
 
-/// Commit a binary asset, then change its bytes in the working tree, so the
-/// tracked diff against `HEAD` holds only a binary section.
+/// Commit a Rust source file holding a NUL byte (Git renders it as binary),
+/// then change its bytes in the working tree, so the tracked diff against
+/// `HEAD` holds only a binary section of a routed source path (#17362).
 fn commit_and_edit_binary_asset(root: &Path) -> Result<(), String> {
-    let asset = root.join("logo.bin");
+    let asset = root.join("blob.rs");
     std::fs::write(&asset, b"\x89PNG\0\0\x01")
-        .map_err(|err| format!("write logo.bin failed: {err}"))?;
-    run_lsp_scope_git(root, &["add", "logo.bin"])?;
+        .map_err(|err| format!("write blob.rs failed: {err}"))?;
+    run_lsp_scope_git(root, &["add", "blob.rs"])?;
     run_lsp_scope_git(
         root,
         &[
@@ -30243,7 +30246,7 @@ fn commit_and_edit_binary_asset(root: &Path) -> Result<(), String> {
             "binary asset",
         ],
     )?;
-    std::fs::write(&asset, b"\x89PNG\0\0\x02").map_err(|err| format!("edit logo.bin failed: {err}"))
+    std::fs::write(&asset, b"\x89PNG\0\0\x02").map_err(|err| format!("edit blob.rs failed: {err}"))
 }
 
 #[test]
@@ -38145,8 +38148,9 @@ fn incomplete_outcome_with_no_rows_serves_a_passive_marker_and_nothing_else_does
     Ok(())
 }
 
-/// #13562 through the real workspace entry point: a change to a tracked binary
-/// asset is a well-formed diff with nothing ripr analyzes, so the run is
+/// #13562 through the real workspace entry point: a change to a tracked source
+/// file Git renders as binary is a well-formed diff with nothing ripr
+/// analyzes, so the run is
 /// `unsupported_input` with a `malformed_diff` limitation and no row. The real
 /// snapshot serves the incomplete marker, not the empty-scope one, and a real
 /// text edit serves none.
@@ -38189,7 +38193,25 @@ fn binary_only_change_serves_the_incomplete_marker_through_the_real_producer() -
     {
         return Err(format!("marker must name the producer's text: {marker:?}"));
     }
-    // A text edit on top produces real rows and no marker.
+    // A text edit produces real rows and no marker. The binary-rendered
+    // source is removed from the fixture first: a NUL-byte `.rs` file in the
+    // workspace keeps the run incomplete (#15324), which is not what this
+    // control measures.
+    run_lsp_scope_git(root.path(), &["rm", "-qf", "blob.rs"])?;
+    run_lsp_scope_git(
+        root.path(),
+        &[
+            "-c",
+            "user.email=ripr-test@example.com",
+            "-c",
+            "user.name=ripr-test",
+            "-c",
+            "commit.gpgSign=false",
+            "commit",
+            "-qm",
+            "drop the binary-rendered source",
+        ],
+    )?;
     std::fs::write(&lib, "pub fn lonely(x: i32) -> i32 {\n    x * 3\n}\n")
         .map_err(|err| format!("edit failed: {err}"))?;
     let edited = workspace_diagnostics_with_config(root.path(), &config, true)?;
