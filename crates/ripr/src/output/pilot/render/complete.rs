@@ -2043,9 +2043,14 @@ fn change_check_follow_up(context: PilotSummaryContext<'_>) -> Option<(CheckFoll
 }
 
 fn bound_check_command(context: PilotSummaryContext<'_>, change: &PilotCurrentChange) -> String {
+    let base = context
+        .requested_base
+        .map(|base| format!(" --base {}", crate::agent::loop_commands::shell_arg(base)))
+        .unwrap_or_default();
     format!(
-        "ripr check --root {}{}",
+        "ripr check --root {}{}{}",
         shell_path(&crate::agent::loop_commands::bound_root_path(context.root)),
+        base,
         change.check_selector()
     )
 }
@@ -2890,16 +2895,7 @@ fn terminal_grip_phrase(class: crate::analysis::seams::SeamGripClass) -> &'stati
 }
 
 fn terminal_kind_label(kind: crate::analysis::seams::SeamKind) -> &'static str {
-    use crate::analysis::seams::SeamKind as Kind;
-    match kind {
-        Kind::PredicateBoundary => "comparison",
-        Kind::ErrorVariant => "error value",
-        Kind::ReturnValue => "return value",
-        Kind::FieldConstruction => "struct field",
-        Kind::SideEffect => "side effect",
-        Kind::MatchArm => "match branch",
-        Kind::CallPresence => "call",
-    }
+    super::render_helpers::seam_kind_label(kind)
 }
 
 /// The owning function without its `file::` prefix, which the line already
@@ -2930,16 +2926,7 @@ fn terminal_pick_note(class: crate::analysis::seams::SeamGripClass, in_change: b
 /// The function no test is seen calling, for a gap whose reach stage is
 /// `no` (#15278). `None` for every other class, or when no name is known.
 fn unreached_owner_name(entry: &ClassifiedSeam) -> Option<&str> {
-    if entry.class != crate::analysis::seams::SeamGripClass::Ungripped {
-        return None;
-    }
-    entry
-        .seam
-        .owner()
-        .rsplit("::")
-        .next()
-        .map(str::trim)
-        .filter(|name| !name.is_empty())
+    super::render_helpers::unreached_owner_name(entry)
 }
 
 /// What a test that calls an unreached owner must check, by the seam's
@@ -2960,16 +2947,19 @@ fn unreached_check_phrase(sink: crate::analysis::seams::ExpectedSink) -> &'stati
 fn terminal_why_line(entry: &ClassifiedSeam) -> String {
     // #15278: with no test reaching the code, the strongest-oracle summary
     // describes tests that never run it; say what is missing instead.
-    if let Some(name) = unreached_owner_name(entry) {
-        return format!(
-            "no test is seen calling `{name}`, so no assertion can notice a change here"
-        );
+    if let Some(reason) = super::render_helpers::unreached_why(entry) {
+        return reason;
     }
     if let Some(missing) = entry.evidence.missing_discriminators.first() {
         return format!(
             "the tests we looked at do not check {} ({})",
             missing.value, missing.reason
         );
+    }
+    // #17340: never the raw `Strongest oracle for seam kind ... (kind-match
+    // true)` record; say what the related tests do and do not check.
+    if let Some(reading) = super::render_helpers::plain_discriminator_reading(entry) {
+        return format!("ripr's reading of the code: {reading}");
     }
     let summary = entry.evidence.discriminate.summary.trim();
     if !summary.is_empty() {
