@@ -20,6 +20,14 @@ const CURRENT_PATH: &str = "metrics/rust-judged-behavior-panel/portable/current.
 pub(super) const DEFAULT_HOST_CURRENT: &str = "target/ripr/rust-judged-panel/current.json";
 const STAGING_ROOT: &str = "target/ripr/rust-judged-panel-packet";
 static PACKET_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+/// Hex digits of the content digest that name a generation directory (#17379).
+/// The full 64-digit name pushed retained files to 185 characters, past
+/// Windows' 260-character path limit inside Cargo's git checkout, so
+/// `cargo install --git` failed there. 64 bits still names a handful of
+/// retained generations without practical collision, publication refuses a
+/// differing generation under the same name, and the index keeps every full
+/// file digest, so integrity does not rest on the name.
+const GENERATION_ID_HEX_LEN: usize = 16;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -1614,6 +1622,7 @@ fn generation_id(
     let digest = sha256_serialized(&(manifest_sha256, subjects_sha256, identity))?;
     digest
         .strip_prefix("sha256:")
+        .and_then(|hex| hex.get(..GENERATION_ID_HEX_LEN))
         .map(ToString::to_string)
         .ok_or_else(|| "portable generation digest lacks sha256 prefix".to_string())
 }

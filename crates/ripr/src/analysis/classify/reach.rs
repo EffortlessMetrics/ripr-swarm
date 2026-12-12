@@ -17,6 +17,18 @@ pub(in crate::analysis) fn reach_evidence(
     owner_fn: Option<&FunctionSummary>,
     owner_may_be_reached_unseen: impl FnOnce() -> bool,
 ) -> StageEvidence {
+    reach_evidence_with_diff(related_tests, owner_fn, None, owner_may_be_reached_unseen)
+}
+
+/// [`reach_evidence`] for a diff run: a test the diff adds or changes is
+/// named first in the proximity look-text even when only a name token links
+/// it (#8387). Naming only; the reach state and confidence are unchanged.
+pub(in crate::analysis) fn reach_evidence_with_diff(
+    related_tests: &[(&TestSummary, RelationReason)],
+    owner_fn: Option<&FunctionSummary>,
+    diff_touched: Option<&super::DiffTouchedTests>,
+    owner_may_be_reached_unseen: impl FnOnce() -> bool,
+) -> StageEvidence {
     if related_tests.is_empty() {
         return StageEvidence::new(
             StageState::No,
@@ -59,7 +71,7 @@ pub(in crate::analysis) fn reach_evidence(
             .filter(|(_, reason)| *reason != RelationReason::SeamCalleeCall)
             .all(|(_, reason)| !relation_establishes_reach(*reason, owner_is_function));
     if proximity_only {
-        let summary = proximity_look_summary(target, related_tests);
+        let summary = proximity_look_summary(target, related_tests, diff_touched);
         if owner_anchored
             .iter()
             .any(|test| invokes_opaque_macro(&test.body))
@@ -360,28 +372,62 @@ impl UnseenReachNames {
         }
         let workspace_traits = workspace_trait_names(index);
         let workspace_crates = index.workspace_member_crates().clone();
-        let foreign_imports = index
+        let import_files: Vec<(&PathBuf, &str)> = index
             .files()
             .iter()
-            .filter_map(|(path, file)| {
-                let imported: HashSet<String> = foreign_imported_names(&file.source)
-                    .into_iter()
-                    .filter(|name| workspace_traits.contains(name))
-                    .collect();
-                (!imported.is_empty()).then(|| (path.clone(), imported))
-            })
+            .map(|(path, file)| (path, file.data().source.as_ref()))
             .collect();
-        let workspace_imports = index
-            .files()
+        // The same masked-use scan answers both import questions. Like the
+        // name tallies above, it is pure in the source text and the workspace
+        // crate set, so the run memo serves overlapping reach indexes instead
+        // of masking every file again.
+        // The memo key must name every input besides the source. Crate names
+        // are already ordered (`BTreeSet`); trait names are not, so sort them
+        // before folding them into the same length-prefixed key.
+        let mut scan_key = String::new();
+        for krate in &workspace_crates {
+            scan_key.push_str(&krate.len().to_string());
+            scan_key.push(':');
+            scan_key.push_str(krate);
+            scan_key.push(';');
+        }
+        scan_key.push('|');
+        let mut trait_key: Vec<&str> = workspace_traits.iter().map(String::as_str).collect();
+        trait_key.sort_unstable();
+        for trait_name in trait_key {
+            scan_key.push_str(&trait_name.len().to_string());
+            scan_key.push(':');
+            scan_key.push_str(trait_name);
+            scan_key.push(';');
+        }
+        let import_queries: Vec<crate::analysis::syntax::run_memo::MemoQuery<'_>> = import_files
             .iter()
-            .filter_map(|(path, file)| {
-                let imported: HashSet<String> =
-                    workspace_imported_names(&file.source, &workspace_crates)
-                        .into_iter()
-                        .collect();
-                (!imported.is_empty()).then(|| (path.clone(), imported))
+            .map(|(_, source)| crate::analysis::syntax::run_memo::MemoQuery {
+                discriminator: 0,
+                extra: &scan_key,
+                source,
             })
             .collect();
+        let import_batches = crate::analysis::syntax::run_memo::memoize_many_with(
+            crate::analysis::syntax::run_memo::Product::ReachImportNames,
+            &import_queries,
+            |query| reach_imported_names(query.source, &workspace_crates, &workspace_traits),
+        );
+        let mut foreign_imports = HashMap::new();
+        let mut workspace_imports = HashMap::new();
+        for ((path, _), (foreign, workspace)) in import_files.iter().zip(import_batches) {
+            let foreign: HashSet<String> = foreign
+                .into_iter()
+                .filter(|name| workspace_traits.contains(name))
+                .collect();
+            if !foreign.is_empty() {
+                foreign_imports.insert((*path).clone(), foreign);
+            }
+            let workspace: HashSet<String> = workspace.into_iter().collect();
+            if !workspace.is_empty() {
+                workspace_imports.insert((*path).clone(), workspace);
+            }
+        }
         Self {
             workspace_traits,
             foreign_imports,
@@ -401,8 +447,15 @@ impl UnseenReachNames {
             .contains(name)
     }
 
-    pub(in crate::analysis) fn may_reach_unseen(&self, owner: &FunctionSummary) -> bool {
-        (is_trait_impl_method(owner)
+    /// The trait-impl language-dispatch clause of [`Self::may_reach_unseen`],
+    /// answered from the same workspace scan. Callers that ask this question
+    /// per owner must not fall back to the per-owner file scan when the
+    /// shared tables exist.
+    pub(in crate::analysis) fn runs_through_language_dispatch(
+        &self,
+        owner: &FunctionSummary,
+    ) -> bool {
+        is_trait_impl_method(owner)
             && !implements_trait_in(
                 owner,
                 &self.workspace_traits,
@@ -418,7 +471,11 @@ impl UnseenReachNames {
                         .get(&owner.file)
                         .is_some_and(|imported| imported.contains(name))
                 },
-            ))
+            )
+    }
+
+    pub(in crate::analysis) fn may_reach_unseen(&self, owner: &FunctionSummary) -> bool {
+        self.runs_through_language_dispatch(owner)
             || self.external_docs
             || named_outside_own_body(
                 owner,
@@ -725,10 +782,46 @@ fn workspace_imported_names(source: &str, workspace_crates: &BTreeSet<String>) -
     imported_names(source, |root| workspace_crates.contains(root))
 }
 
+/// Foreign and workspace-member imports of one source from one masked walk.
+/// A workspace-rooted import is also foreign by the foreign scan's rule.
+/// `foreign` is filtered to workspace trait names here because the only
+/// consumer applies that filter after collecting; skipping the other names
+/// avoids one owned string per unrelated import without changing the answer.
+fn reach_imported_names(
+    source: &str,
+    workspace_crates: &BTreeSet<String>,
+    workspace_traits: &HashSet<String>,
+) -> (Vec<String>, Vec<String>) {
+    let mut foreign = Vec::new();
+    let mut workspace = Vec::new();
+    scan_imported_names(
+        source,
+        |root| !matches!(root, "crate" | "self" | "super"),
+        |root, name| {
+            if workspace_crates.contains(root) {
+                workspace.push(name.to_string());
+            }
+            if workspace_traits.contains(name) {
+                foreign.push(name.to_string());
+            }
+        },
+    );
+    (foreign, workspace)
+}
+
 fn imported_names(source: &str, keep_root: impl Fn(&str) -> bool) -> Vec<String> {
+    let mut imported = Vec::new();
+    scan_imported_names(source, keep_root, |_, name| imported.push(name.to_string()));
+    imported
+}
+
+fn scan_imported_names(
+    source: &str,
+    keep_root: impl Fn(&str) -> bool,
+    mut visit: impl FnMut(&str, &str),
+) {
     let masked = mask_comments_and_strings(source);
     let is_ident = |c: char| c.is_alphanumeric() || c == '_';
-    let mut names = Vec::new();
     let mut from = 0;
     while let Some(found) = masked[from..].find("use") {
         let at = from + found;
@@ -750,11 +843,12 @@ fn imported_names(source: &str, keep_root: impl Fn(&str) -> bool) -> Vec<String>
         let body = masked[from..end].trim_start();
         let root = body.split(|c: char| !is_ident(c)).next().unwrap_or("");
         if keep_root(root) {
-            names.extend(identifiers_outside_fn_definition(body).map(str::to_string));
+            for name in identifiers_outside_fn_definition(body) {
+                visit(root, name);
+            }
         }
         from = end;
     }
-    names
 }
 
 /// How many production caller hops [`owner_tested_through_production_caller`]
@@ -991,35 +1085,23 @@ impl SourceNamings {
     }
 }
 
-fn tally<'a>(names: impl Iterator<Item = &'a str>) -> HashMap<&'a str, usize> {
-    let mut counts: HashMap<&'a str, usize> = HashMap::new();
-    for name in names {
-        *counts.entry(name).or_insert(0) += 1;
-    }
-    counts
-}
-
 fn scan_source_namings(source: &str) -> SourceNamings {
-    let named = tally(identifiers_outside_fn_definition(source));
-    let free = tally(free_function_namings(source));
-    let mut keys: Vec<&str> = named
-        .keys()
-        .chain(free.keys().filter(|name| !named.contains_key(*name)))
-        .copied()
-        .collect();
-    keys.sort_unstable();
-    let count = |map: &HashMap<&str, usize>, name: &str| {
-        map.get(name)
-            .map_or(0, |n| u32::try_from(*n).unwrap_or(u32::MAX))
-    };
-    let mut names = String::with_capacity(keys.iter().map(|name| name.len()).sum());
-    let mut tallies = Vec::with_capacity(keys.len());
-    for name in keys {
+    let mut counts: HashMap<&str, (u32, u32)> = HashMap::new();
+    for (name, can_name_free_function) in identifier_namings(source) {
+        let (named, free) = counts.entry(name).or_default();
+        *named = named.saturating_add(1);
+        *free = free.saturating_add(u32::from(can_name_free_function));
+    }
+    let mut entries: Vec<_> = counts.into_iter().collect();
+    entries.sort_unstable_by_key(|&(name, _)| name);
+    let mut names = String::with_capacity(entries.iter().map(|(name, _)| name.len()).sum());
+    let mut tallies = Vec::with_capacity(entries.len());
+    for (name, (named, free)) in entries {
         names.push_str(name);
         tallies.push(NameTally {
             end: u32::try_from(names.len()).unwrap_or(u32::MAX),
-            named: count(&named, name),
-            free: count(&free, name),
+            named,
+            free,
         });
     }
     SourceNamings {
@@ -1042,6 +1124,7 @@ fn add_tally(total: &mut HashMap<String, usize>, name: &str, count: usize) {
 
 #[cfg(test)]
 thread_local! {
+    static IDENTIFIER_WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static SOURCE_NAMINGS_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
@@ -1087,16 +1170,18 @@ fn source_namings_many(sources: &[&str]) -> Vec<std::sync::Arc<SourceNamings>> {
 /// than prose (see [`reference_shaped_outside_code`]), and the same qualifier
 /// rule holds, evaluated on the raw text.
 fn free_function_namings(source: &str) -> impl Iterator<Item = &str> {
+    identifier_namings(source).filter_map(|(name, free)| free.then_some(name))
+}
+
+/// Classify each occurrence while its original byte offset is available.
+fn identifier_namings(source: &str) -> impl Iterator<Item = (&str, bool)> {
     let masked = mask_comments_and_strings(source);
-    identifiers_outside_fn_definition(source).filter(move |ident| {
+    identifiers_outside_fn_definition(source).map(move |ident| {
         let at = ident.as_ptr() as usize - source.as_ptr() as usize;
-        if !super::related_tests::name_may_denote_free_function_at(source, at, ident) {
-            return false;
-        }
-        let in_code = masked
-            .get(at..at + ident.len())
-            .is_some_and(|slice| slice == *ident);
-        in_code || reference_shaped_outside_code(source, at, ident)
+        let free = super::related_tests::name_may_denote_free_function_at(source, at, ident)
+            && (masked.get(at..at + ident.len()) == Some(ident)
+                || reference_shaped_outside_code(source, at, ident));
+        (ident, free)
     })
 }
 
@@ -1104,6 +1189,8 @@ fn free_function_namings(source: &str) -> impl Iterator<Item = &str> {
 /// a non-ASCII owner name such as `café` is one identifier, not an ASCII
 /// fragment) that does not sit directly after the `fn` keyword.
 fn identifiers_outside_fn_definition(source: &str) -> impl Iterator<Item = &str> {
+    #[cfg(test)]
+    IDENTIFIER_WALKS.with(|walks| walks.set(walks.get() + 1));
     let is_ident = |c: char| c.is_alphanumeric() || c == '_';
     let mut start = 0;
     std::iter::from_fn(move || {
@@ -1199,16 +1286,25 @@ pub(in crate::analysis) fn invokes_opaque_macro(body: &str) -> bool {
 /// File and module neighbours may still be named. A `weak_token_substring`
 /// match is not a place to look (#8387): naming it sent readers to unrelated
 /// `next`/`fold`/`visit` tests while the author-added test stayed unmentioned.
+/// A test the diff itself adds or changes is the exception: the author wrote
+/// it for this change, so it is named first whatever links it.
 fn proximity_look_summary(
     target: &str,
     related_tests: &[(&TestSummary, RelationReason)],
+    diff_touched: Option<&super::DiffTouchedTests>,
 ) -> String {
-    let names = related_tests
+    let touched = |test: &TestSummary| {
+        diff_touched.is_some_and(|touched| touched.touches(&test.file, test.start_line))
+    };
+    let eligible = related_tests
         .iter()
-        .filter(|(_, reason)| {
-            *reason != RelationReason::SeamCalleeCall
-                && *reason != RelationReason::WeakTokenSubstring
-        })
+        .filter(|(_, reason)| *reason != RelationReason::SeamCalleeCall);
+    let names = eligible
+        .clone()
+        .filter(|(test, _)| touched(test))
+        .chain(eligible.filter(|(test, reason)| {
+            !touched(test) && *reason != RelationReason::WeakTokenSubstring
+        }))
         .take(3)
         .map(|(test, _)| test.name.as_str())
         .collect::<Vec<_>>();

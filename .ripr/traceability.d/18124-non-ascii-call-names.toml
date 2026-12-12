@@ -1,0 +1,9 @@
+# A non-ASCII Rust call name is read whole, so reach through it holds (#18124).
+[[extend]]
+id = "RIPR-SPEC-0115"
+tests = [
+  "crates/ripr/src/analysis/extract/calls/tests.rs::non_ascii_call_name_is_read_whole",
+]
+fixtures = [
+  "fixtures/rust_non_ascii_owner_name_reach",
+]

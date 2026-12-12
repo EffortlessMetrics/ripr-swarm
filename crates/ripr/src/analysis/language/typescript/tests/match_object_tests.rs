@@ -1057,3 +1057,204 @@ fn match_object_scalar_names_its_own_limitation_and_withholds_the_packet() -> Re
     assert_eq!(object.class, ExposureClass::WeaklyExposed);
     Ok(())
 }
+
+/// #17553: AVA `t.like(actual, selector)` compares each listed property with
+/// `t.deepEqual` semantics, so in a file that imports AVA it pins a listed
+/// returned field as `toMatchObject` does. An unlisted field or a field read
+/// stays weak, and a `t.like` in a file that does not import AVA (tap's
+/// `t.like` is a loose `t.match`) is not credited. Every control must still
+/// relate, so a case that stopped parsing cannot pass.
+#[test]
+fn ava_like_pins_a_listed_returned_field_only_in_an_ava_file() -> Result<(), String> {
+    let ava_test = |body: &str| {
+        format!(
+            "import test from \"ava\";\nimport {{ buildProfile }} from \"../src/profile\";\ntest(\"profile records adulthood\", t => {{\n{body}\n}});\n"
+        )
+    };
+    let listed = ava_test("  t.like(buildProfile(\"bo\", 18), { name: \"bo\", adult: true });");
+    let tests = extract_tests(Path::new("tests/profile.test.ts"), &listed);
+    assert_eq!(tests.len(), 1);
+    let [assertion] = tests[0].assertions.as_slice() else {
+        return Err(format!("expected one assertion: {:?}", tests[0].assertions));
+    };
+    assert_eq!(assertion.matcher, "like");
+    assert_eq!(assertion.oracle_kind, OracleKind::RelationalCheck);
+    assert_eq!(
+        assertion.expected_value_or_variant.as_deref(),
+        Some("{ name: \"bo\", adult: true }")
+    );
+    let finding = profile_finding("ava-like-listed", &listed)?;
+    assert_eq!(finding.probe.family, ProbeFamily::FieldConstruction);
+    assert_eq!(
+        finding.class,
+        ExposureClass::Exposed,
+        "{:?}",
+        finding.missing
+    );
+    let row = finding
+        .related_tests
+        .first()
+        .ok_or("expected a related test row")?;
+    assert_eq!(row.oracle_kind, OracleKind::ExactValue);
+    assert_eq!(row.oracle_strength, OracleStrength::Strong);
+
+    // A receiver-style runner that is not AVA (tape registers the same
+    // `test(title, t => ...)` shape) gets no `like` credit.
+    let non_ava_like = "import test from \"tape\";\nimport { buildProfile } from \"../src/profile\";\ntest(\"profile records adulthood\", t => {\n  t.like(buildProfile(\"bo\", 18), { adult: true });\n});\n".to_string();
+    for (label, test) in [
+        (
+            "ava-like-unlisted",
+            ava_test("  t.like(buildProfile(\"bo\", 18), { name: \"bo\" });"),
+        ),
+        (
+            "ava-like-field-read",
+            ava_test("  t.like(buildProfile(\"bo\", 18).meta, { adult: true });"),
+        ),
+        ("tape-like-listed", non_ava_like),
+    ] {
+        let finding = profile_finding(label, &test)?;
+        assert_ne!(
+            finding.class,
+            ExposureClass::Exposed,
+            "{label}: {:?}",
+            finding.missing
+        );
+        let row = finding
+            .related_tests
+            .first()
+            .ok_or_else(|| format!("{label}: expected a related test row"))?;
+        assert_ne!(
+            (row.oracle_kind.clone(), row.oracle_strength.clone()),
+            (OracleKind::ExactValue, OracleStrength::Strong),
+            "{label}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn line_writes_object_key_reads_only_key_positions() {
+    for (line, key, expected) in [
+        ("  return {len: s.length + 1, kind: 'str'};", "len", true),
+        ("  return {len: s.length + 1, kind: 'str'};", "kind", true),
+        ("  return { \"len\": n };", "len", true),
+        ("    adult: 18 <= age,", "adult", true),
+        ("  return {len: s.length + 1};", "length", false),
+        ("  return ok ? len : 0;", "len", false),
+        ("  return {strlen: n};", "len", false),
+        ("function f(len: number) {", "len", false),
+        ("  return {name, adult};", "adult", false),
+        ("  return {k: f(a, b), len: 1};", "len", true),
+    ] {
+        assert_eq!(
+            ts_line_writes_object_key(line, key),
+            expected,
+            "{line:?} key {key:?}"
+        );
+    }
+    assert_eq!(
+        ts_line_object_key_value("  return {k: f(a, b), len: '}', x: 1};", "k"),
+        Some("f(a, b)")
+    );
+    assert_eq!(
+        ts_line_object_key_value("  return {k: f(a, b), len: '}', x: 1};", "len"),
+        Some("'}'")
+    );
+}
+
+/// #17553: a one-line returned literal is outside rule 1, so a pin that
+/// lists the changed field is not credited. It may still compare the changed
+/// value, so the finding names `typescript_match_object_listed_field_unresolved`
+/// (which withholds the repair packet) instead of asking for a new
+/// assertion. A pin that lists only other fields names nothing.
+#[test]
+fn listed_field_outside_rule_one_names_its_limitation() -> Result<(), String> {
+    const META: &str =
+        "export function meta(s: string) {\n  return {len: s.length, kind: \"str\"};\n}\n";
+    const OLD: &str = "  return {len: s.length, kind: \"str\"};";
+    const NEW: &str = "  return {len: s.length + 1, kind: \"str\"};";
+    let finding_for = |label: &str, test: &str| -> Result<Finding, String> {
+        let root = ts_unique_tempdir(label)?;
+        ts_write_file(&root.join("src/meta.ts"), &META.replace(OLD, NEW))?;
+        ts_write_file(&root.join("tests/meta.test.ts"), test)?;
+        let changed = ChangedFile {
+            path: PathBuf::from("src/meta.ts"),
+            added_lines: vec![crate::analysis::diff::ChangedLine {
+                line: 2,
+                text: NEW.to_string(),
+                new_side_line: 2,
+            }],
+            removed_lines: vec![crate::analysis::diff::ChangedLine {
+                line: 2,
+                text: OLD.to_string(),
+                new_side_line: 2,
+            }],
+        };
+        let result = TypeScriptAdapter.analyze_diff(
+            &ts_analysis_options(root.clone()),
+            &OraclePolicy::default(),
+            &[changed],
+        );
+        let _ = std::fs::remove_dir_all(&root);
+        result?
+            .findings
+            .into_iter()
+            .find(|finding| finding.probe.location.line == 2)
+            .ok_or_else(|| format!("{label}: expected a finding on the changed line"))
+    };
+    let names = |finding: &Finding| -> Vec<String> {
+        finding
+            .evidence
+            .iter()
+            .filter_map(|line| line.strip_prefix("typescript_limitation: "))
+            .map(str::to_string)
+            .collect()
+    };
+    let jest = |expected: &str| {
+        format!(
+            "import {{ meta }} from \"../src/meta\";\ntest(\"meta\", () => {{\n  expect(meta(\"ab\")).toMatchObject({expected});\n}});\n"
+        )
+    };
+    let ava = |expected: &str| {
+        format!(
+            "import test from \"ava\";\nimport {{ meta }} from \"../src/meta\";\ntest(\"meta\", t => {{\n  t.like(meta(\"ab\"), {expected});\n}});\n"
+        )
+    };
+    for (label, test) in [
+        ("listed-jest", jest("{ len: 2 }")),
+        ("listed-ava", ava("{ len: 2 }")),
+    ] {
+        let finding = finding_for(label, &test)?;
+        assert_eq!(
+            finding.probe.family,
+            ProbeFamily::FieldConstruction,
+            "{label}"
+        );
+        assert_ne!(finding.class, ExposureClass::Exposed, "{label}");
+        assert!(
+            names(&finding)
+                .iter()
+                .any(|name| name == "typescript_match_object_listed_field_unresolved"),
+            "{label}: {:?}",
+            finding.evidence
+        );
+    }
+    for (label, test) in [
+        ("unlisted-jest", jest("{ kind: \"str\" }")),
+        ("unlisted-ava", ava("{ kind: \"str\" }")),
+    ] {
+        let finding = finding_for(label, &test)?;
+        assert!(
+            !finding.related_tests.is_empty(),
+            "{label}: the test must still relate"
+        );
+        assert!(
+            !names(&finding)
+                .iter()
+                .any(|name| name == "typescript_match_object_listed_field_unresolved"),
+            "{label}: {:?}",
+            finding.evidence
+        );
+    }
+    Ok(())
+}
