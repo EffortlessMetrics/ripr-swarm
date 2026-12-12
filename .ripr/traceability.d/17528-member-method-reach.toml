@@ -1,0 +1,12 @@
+# A workspace member's integration test names the owner's type through the member's
+# own library (#17528). docs/SPEC_FORMAT.md asks a PR to register its tests in a
+# file of its own here instead of the shared arrays.
+[[extend]]
+id = "RIPR-SPEC-0407"
+tests = [
+  "crates/ripr/tests/cross_crate_reach.rs::a_member_integration_test_calling_a_method_on_its_own_crate_type_reaches_the_owner",
+  "crates/ripr/tests/cross_crate_reach.rs::a_member_integration_test_calling_another_crates_receiver_does_not_reach_the_owner",
+]
+code = [
+  "crates/ripr/src/analysis/classify/related_tests/member_qualifier.rs",
+]
