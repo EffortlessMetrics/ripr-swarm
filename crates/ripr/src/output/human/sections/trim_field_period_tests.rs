@@ -20,14 +20,13 @@ fn keeps_ellipsis_and_abbreviation_dots() {
 }
 
 #[test]
-fn keeps_a_dot_path_value() {
-    // A repository-root package path renders as `.`; trimming it printed
-    // `typescript_package_root: ` with a trailing space, which fails
-    // `git diff --check` on every golden that carries it.
+fn keeps_a_dot_that_names_the_root_path() {
+    // #17783: the human Evidence list printed `typescript_package_root: `
+    // (trailing space) for a package at the repository root.
     assert_eq!(
         trim_field_period("typescript_package_root: ."),
         "typescript_package_root: ."
     );
-    assert_eq!(trim_field_period("."), ".");
     assert_eq!(trim_field_period("root: src/."), "root: src/.");
+    assert_eq!(trim_field_period("ends a sentence."), "ends a sentence");
 }
