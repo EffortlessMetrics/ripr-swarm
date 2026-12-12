@@ -67,7 +67,7 @@ fn near_miss_values_name_the_accepted_value() -> Result<(), String> {
         // spelling clippy and eslint accept, too far from `warning` by edits.
         (
             "[severity.findings]\nexposed = \"warn\"\n",
-            "severity.findings.exposed `warn` is not supported; expected info, warning, or note (did you mean `warning`?)",
+            "severity.findings.exposed `warn` is not supported; expected info, warning, note, or off (did you mean `warning`?)",
         ),
         (
             "[oracles]\nsnapshot_strength = \"med\"\n",
