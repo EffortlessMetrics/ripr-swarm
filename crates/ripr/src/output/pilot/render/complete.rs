@@ -3347,6 +3347,12 @@ fn push_python_repair_card_json(out: &mut String, card: &PythonRepairCard, inden
         &card.verify_command,
         true,
     );
+    if let Some(project) = card.project_verify.as_ref().and_then(|route| route.json()) {
+        out.push_str(&format!(
+            "{}\"project_verify\": {project},\n",
+            "  ".repeat(indent + 2)
+        ));
+    }
     if let Some(cwd) = card.verify_cwd.as_deref() {
         json_string_field(out, indent + 2, "verify_cwd", cwd, true);
     }

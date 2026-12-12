@@ -833,7 +833,7 @@ fn stale_gap_diagnostic<'a>(
         .iter()
         .find(|d| is_ripr_diagnostic(d) && is_gap_diagnostic(d))?;
     let data = diagnostic.data.as_ref()?;
-    if snapshot_has_current_gap_diagnostic(params, snapshot, data) {
+    if current_gap_diagnostic_data(params, snapshot, data).is_some() {
         return None;
     }
     Some((diagnostic, snapshot))
@@ -850,6 +850,7 @@ struct GapActionContext<'a> {
     data: &'a Value,
     snapshot: &'a AnalysisSnapshot,
     artifact: &'a ValidatedGapArtifact,
+    project_verify: Option<&'a Value>,
 }
 
 fn seam_action_context<'a>(
@@ -914,9 +915,7 @@ fn gap_action_context<'a>(
         .iter()
         .find(|d| is_ripr_diagnostic(d) && is_gap_diagnostic(d))?;
     let data = diagnostic.data.as_ref()?;
-    if !snapshot_has_current_gap_diagnostic(params, snapshot, data) {
-        return None;
-    }
+    let published = current_gap_diagnostic_data(params, snapshot, data)?;
     let artifact = snapshot.gap_artifacts.iter().find(|artifact| {
         artifact.is_safe_projection_input()
             && artifact.is_actionable_gap()
@@ -927,23 +926,21 @@ fn gap_action_context<'a>(
         data,
         snapshot,
         artifact,
+        project_verify: published.get("project_verify"),
     })
 }
 
-fn snapshot_has_current_gap_diagnostic(
+fn current_gap_diagnostic_data<'a>(
     params: &CodeActionParams,
-    snapshot: &AnalysisSnapshot,
+    snapshot: &'a AnalysisSnapshot,
     data: &Value,
-) -> bool {
+) -> Option<&'a Value> {
     snapshot
-        .diagnostics_for_uri(&params.text_document.uri)
-        .is_some_and(|diagnostics| {
-            diagnostics.iter().any(|diagnostic| {
-                diagnostic.data.as_ref().is_some_and(|current| {
-                    is_gap_diagnostic(diagnostic) && gap_identities_overlap(current, data)
-                })
-            })
-        })
+        .diagnostics_for_uri(&params.text_document.uri)?
+        .iter()
+        .filter(|diagnostic| is_gap_diagnostic(diagnostic))
+        .filter_map(|diagnostic| diagnostic.data.as_ref())
+        .find(|current| gap_identities_overlap(current, data))
 }
 
 fn artifact_matches_gap_diagnostic(artifact: &ValidatedGapArtifact, data: &Value) -> bool {
@@ -1394,6 +1391,35 @@ fn push_gap_repair_ready_actions(
                 )
             {
                 actions.push(action);
+            }
+        }
+    }
+    if let Some(project) = context.project_verify {
+        for (shell, title, action_name) in [
+            (
+                "powershell",
+                "Verify from Python project: copy PowerShell command",
+                "copy_project_pytest_powershell",
+            ),
+            (
+                "bash",
+                "Verify from Python project: copy Git Bash command",
+                "copy_project_pytest_bash",
+            ),
+        ] {
+            if let Some(command) = string_at(project, &["shells", shell]) {
+                let mut target =
+                    gap_command_target(params, context.diagnostic, "gap_project_verify", command);
+                target["project_verify"] = project.clone();
+                target["shell"] = Value::String(shell.to_owned());
+                actions.push(copy_agent_loop_command_action(
+                    title,
+                    COPY_AGENT_VERIFY_COMMAND,
+                    action_name,
+                    target,
+                    context.diagnostic,
+                    Some(context.snapshot),
+                ));
             }
         }
     }

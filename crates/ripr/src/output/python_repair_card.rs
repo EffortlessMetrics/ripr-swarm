@@ -18,7 +18,7 @@ const VERIFY_CWD: &str = "suggested_verify_cwd: ";
 
 /// Build only from the producer's declared file and pytest node, never by
 /// parsing an arbitrary user-authored shell command.
-fn native_pytest_route(finding: &Finding) -> Option<NativePytestRoute<'_>> {
+fn native_pytest_route(finding: &Finding, windows: bool) -> Option<NativePytestRoute<'_>> {
     if finding.language != Some(LanguageId::Python)
         || finding
             .evidence
@@ -44,7 +44,7 @@ fn native_pytest_route(finding: &Finding) -> Option<NativePytestRoute<'_>> {
     } else {
         "."
     };
-    native_pytest_route_parts_in(cwd, file, node, raw, &selected.name, cfg!(windows), false)
+    native_pytest_route_parts_in(cwd, file, node, raw, &selected.name, windows, false)
 }
 
 #[cfg(test)]
@@ -107,6 +107,95 @@ fn native_pytest_route_parts_in<'a>(
         args: ["-m", "pytest", relative_node],
         cwd,
     })
+}
+
+/// The compatibility command remains root-relative. Describe a second route
+/// only when the Windows producer established a project and an exact pytest
+/// function. Each shell form is rebuilt from its literal selector.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct ProjectPytestRoute {
+    cwd: String,
+    program: String,
+    args: [String; 3],
+}
+
+impl ProjectPytestRoute {
+    pub(crate) fn from_finding(finding: &Finding) -> Option<Self> {
+        let mut directories = finding
+            .evidence
+            .iter()
+            .filter_map(|line| line.strip_prefix(crate::domain::WINDOWS_PYTEST_PROJECT_CWD));
+        let cwd = directories.next()?;
+        if directories.next().is_some() {
+            return None;
+        }
+        Self::from_root_route(cwd, native_pytest_route(finding, true)?)
+    }
+
+    pub(crate) fn from_record(
+        record: &crate::output::gap_decision_ledger::GapRecord,
+    ) -> Option<Self> {
+        if record.language != "python" || record.verify_cwd.is_some() {
+            return None;
+        }
+        let recorded = record.project_verify.as_ref()?;
+        let repair = record.repair_route.as_ref()?;
+        let file = repair.target_file.as_deref()?;
+        let selected = repair.related_test.as_deref()?;
+        let node = format!("{file}::{selected}");
+        let [raw] = record.verification_commands.as_slice() else {
+            return None;
+        };
+        let route = native_pytest_route_parts_in(".", file, &node, raw, selected, true, false)?;
+        let rebuilt = Self::from_root_route(&recorded.cwd, route)?;
+        (rebuilt == *recorded).then_some(rebuilt)
+    }
+
+    fn from_root_route(cwd: &str, root_route: NativePytestRoute<'_>) -> Option<Self> {
+        if root_route.cwd != "."
+            || root_route.program != "python"
+            || cwd.split('/').any(|part| matches!(part, "" | "." | ".."))
+            || cwd.contains([':', '\\'])
+        {
+            return None;
+        }
+        let selector = root_route.args[2].strip_prefix(cwd)?.strip_prefix('/')?;
+        let (file, _) = selector.split_once("::")?;
+        if file.starts_with('-')
+            || !file.ends_with(".py")
+            || file.contains([':', '\\'])
+            || file.split('/').any(|part| matches!(part, "" | "." | ".."))
+        {
+            return None;
+        }
+        Some(Self {
+            cwd: cwd.to_owned(),
+            program: root_route.program.to_owned(),
+            args: ["-m".to_owned(), "pytest".to_owned(), selector.to_owned()],
+        })
+    }
+
+    pub(crate) fn json(&self) -> Option<Value> {
+        self.at_cwd(&self.cwd)
+    }
+
+    fn at_cwd(&self, cwd: &str) -> Option<Value> {
+        let shells = crate::output::markdown::windows_python_pytest_forms(cwd, &self.args[2])?;
+        Some(json!({
+            "cwd": cwd,
+            "program": self.program,
+            "args": self.args,
+            "shells": shells,
+        }))
+    }
+
+    /// Human commands can be pasted outside the selected checkout. Bind the
+    /// shell forms to its current physical directory here.
+    pub(crate) fn bound(&self, root: &Path) -> Option<Value> {
+        let directory = crate::output::markdown::confined_nested_directory(root, &self.cwd)?;
+        let cwd = crate::agent::loop_commands::root_path_text_for_host(directory.to_str()?, true);
+        self.at_cwd(&cwd)
+    }
 }
 
 fn safe_qualified_name(name: &str) -> bool {
@@ -224,7 +313,7 @@ pub(crate) fn rooted_pytest_action(finding: &Finding, root: &Path) -> Option<Str
     if cfg!(windows) {
         return None;
     }
-    let route = native_pytest_route(finding)?;
+    let route = native_pytest_route(finding, false)?;
     let root = if root.is_absolute() {
         root.to_path_buf()
     } else {
@@ -277,6 +366,7 @@ pub(crate) struct PythonRepairCard {
     /// Root-relative directory the verify command runs from; `None` runs it
     /// from the selected root (#15302).
     pub(crate) verify_cwd: Option<String>,
+    pub(crate) project_verify: Option<ProjectPytestRoute>,
     pub(crate) verify_command_confidence: String,
     pub(crate) receipt_command: Option<String>,
     pub(crate) receipt_status: String,
@@ -371,6 +461,7 @@ pub(crate) fn python_repair_card(finding: &Finding) -> Option<PythonRepairCard> 
         suggested_test_node_id,
         verify_command,
         verify_cwd,
+        project_verify: ProjectPytestRoute::from_finding(finding),
         verify_command_confidence,
         receipt_command: None,
         receipt_status: "unavailable_until_python_gap_ledger".to_string(),
@@ -522,6 +613,13 @@ pub(crate) fn python_repair_card_json_value(card: &PythonRepairCard) -> Value {
     verify.insert("command".to_string(), json!(card.verify_command.as_str()));
     if let Some(cwd) = &card.verify_cwd {
         verify.insert("cwd".to_string(), json!(cwd));
+    }
+    if let Some(project) = card
+        .project_verify
+        .as_ref()
+        .and_then(ProjectPytestRoute::json)
+    {
+        verify.insert("project".to_string(), project);
     }
     verify.insert(
         "confidence".to_string(),

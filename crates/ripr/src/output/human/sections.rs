@@ -430,6 +430,7 @@ fn render_finding_digest_block(finding: &Finding, config: &RiprConfig, root: &Pa
         if let Some(node_id) = placement.test_node_id {
             out.push_str(&format!("  Test node: {node_id}\n"));
         }
+        push_project_pytest_forms(&mut out, finding, root);
         if let Some(action) = rooted_pytest_action(finding, root) {
             out.push_str(&format!(
                 "  Verify command (Bash): {action} ({})\n",
@@ -1166,6 +1167,7 @@ fn render_finding_block(
             out.push_str(&format!("  pytest node: {node_id}\n"));
         }
         if finding.language == Some(LanguageId::Python) {
+            push_project_pytest_forms(&mut out, finding, root);
             if let Some(action) = rooted_pytest_action(finding, root) {
                 out.push_str(&format!(
                     "  verify (Bash): {action} ({})\n",
@@ -1326,6 +1328,19 @@ fn push_raw_ref(out: &mut String, raw_ref: &PreviewRawEvidenceRef) {
     }
 }
 
+fn push_project_pytest_forms(out: &mut String, finding: &Finding, root: &Path) {
+    let Some(forms) = crate::output::python_repair_card::ProjectPytestRoute::from_finding(finding)
+        .and_then(|route| route.bound(root))
+    else {
+        return;
+    };
+    for (key, shell) in [("powershell", "PowerShell"), ("bash", "Git Bash")] {
+        if let Some(command) = forms["shells"][key].as_str() {
+            out.push_str(&format!("  verify from project ({shell}): {command}\n"));
+        }
+    }
+}
+
 fn push_python_repair_card(
     out: &mut String,
     card: &PythonRepairCard,
@@ -1369,6 +1384,7 @@ fn push_python_repair_card(
     if let Some(node_id) = &card.suggested_test_node_id {
         out.push_str(&format!("  pytest node: {node_id}\n"));
     }
+    push_project_pytest_forms(out, finding, root);
     if let Some(action) = rooted_pytest_action(finding, root) {
         out.push_str(&format!(
             "  verify (Bash): {action} ({})\n",

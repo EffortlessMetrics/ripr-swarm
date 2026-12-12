@@ -391,6 +391,15 @@ fn windows_keeps_a_nested_project_route_at_the_root_below_high() -> std::io::Res
     assert!(posix.contains(&"suggested_verify_command_confidence: high".to_string()));
 
     let windows = run(true, &nested_route);
+    assert!(windows.contains(&format!(
+        "{}svc/a",
+        crate::domain::WINDOWS_PYTEST_PROJECT_CWD
+    )));
+    assert!(
+        !posix
+            .iter()
+            .any(|line| line.starts_with(crate::domain::WINDOWS_PYTEST_PROJECT_CWD))
+    );
     assert!(
         !windows.iter().any(|line| line.starts_with(VERIFY_CWD)),
         "{windows:?}"

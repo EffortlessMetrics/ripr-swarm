@@ -4293,6 +4293,12 @@ fn gap_record_diagnostic_data_with_causal(
             );
         }
     }
+    if let Some(project) =
+        crate::output::python_repair_card::ProjectPytestRoute::from_record(record)
+            .and_then(|route| route.bound(root))
+    {
+        data["project_verify"] = project;
+    }
     if let Some(error) = regeneration_command_specs_error
         && let Some(object) = data.as_object_mut()
     {
