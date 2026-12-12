@@ -76,7 +76,7 @@ pub(super) fn route_through_manage_py(
         return;
     };
     let imports_django = |path: &Path| {
-        std::fs::read_to_string(path)
+        crate::bounded_input::read_repository_artifact(path)
             .ok()
             .and_then(|text| import_scan::scan(&text))
             .filter(|facts| facts.heads.iter().any(|head| head == "django"))
@@ -157,7 +157,7 @@ pub(super) fn cap_unconfigured_django(
     };
     // An unreadable or untokenizable module gives no Django fact; the other
     // route checks own that case.
-    let Some(facts) = std::fs::read_to_string(project.join(test_file))
+    let Some(facts) = crate::bounded_input::read_repository_artifact(project.join(test_file))
         .ok()
         .and_then(|text| import_scan::scan(&text))
     else {
@@ -182,7 +182,7 @@ pub(super) fn cap_unconfigured_django(
 fn settings_configured(project: &Path, test_dir: Option<&Path>, runner: Runner) -> bool {
     let dirs = conftest_dirs(project, test_dir);
     let module_configures = |path: &Path| {
-        std::fs::read_to_string(path)
+        crate::bounded_input::read_repository_artifact(path)
             .ok()
             .and_then(|text| import_scan::scan(&text))
             .is_some_and(|facts| facts.django_settings)
@@ -209,7 +209,7 @@ fn settings_configured(project: &Path, test_dir: Option<&Path>, runner: Runner) 
 fn pytest_config_names_settings(project: &Path) -> bool {
     ["pytest.ini", "pyproject.toml", "setup.cfg", "tox.ini"]
         .iter()
-        .filter_map(|file| std::fs::read_to_string(project.join(file)).ok())
+        .filter_map(|file| crate::bounded_input::read_repository_artifact(project.join(file)).ok())
         .any(|text| pytest_section_names_settings(&text))
 }
 

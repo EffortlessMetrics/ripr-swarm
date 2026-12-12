@@ -55,7 +55,8 @@ pub(crate) fn project_venv_site_packages(root: &Path) -> Result<std::path::PathB
         return Err(VenvPytest::NoVenv);
     };
     let venv = root.join(python.split('/').next().unwrap_or(".venv"));
-    let cfg = std::fs::read_to_string(venv.join("pyvenv.cfg")).unwrap_or_default();
+    let cfg =
+        crate::bounded_input::read_repository_artifact(venv.join("pyvenv.cfg")).unwrap_or_default();
     let mut cfg_version: Option<String> = None;
     for line in cfg.lines() {
         let Some((key, value)) = line.split_once('=') else {

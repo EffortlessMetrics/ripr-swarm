@@ -600,7 +600,7 @@ fn is_top_level_module_import_line(line: &str, module: &str) -> bool {
 
 /// Whether an INI-style file exists and contains the given section header.
 fn ini_section_present(path: &Path, section: &str) -> bool {
-    std::fs::read_to_string(path)
+    crate::bounded_input::read_repository_artifact(path)
         .map(|text| text.lines().any(|line| line.trim() == section))
         .unwrap_or(false)
 }

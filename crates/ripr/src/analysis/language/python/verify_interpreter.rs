@@ -77,7 +77,7 @@ pub(crate) const VERIFY_CWD: &str = "suggested_verify_cwd: ";
 /// the verify cwd there would drop the enclosing project from the import path.
 fn owns_python_project(dir: &Path) -> bool {
     let declares = |file: &str, sections: &[&str]| {
-        std::fs::read_to_string(dir.join(file)).is_ok_and(|text| {
+        crate::bounded_input::read_repository_artifact(dir.join(file)).is_ok_and(|text| {
             text.lines().any(|line| {
                 // A header may carry a trailing comment: `[project]  # meta`.
                 let line = line.split('#').next().unwrap_or_default().trim();
@@ -303,13 +303,14 @@ fn src_import_need(
     let Some(test_file) = test_file else {
         return SrcImportNeed::Import;
     };
-    let Ok(test_text) = std::fs::read_to_string(project.join(test_file)) else {
+    let Ok(test_text) = crate::bounded_input::read_repository_artifact(project.join(test_file))
+    else {
         return SrcImportNeed::Unreadable;
     };
     let dirs = conftest_dirs(project, test_dir);
     let mut texts = vec![test_text];
     for conftest in dirs.iter().map(|dir| dir.join("conftest.py")) {
-        match std::fs::read_to_string(&conftest) {
+        match crate::bounded_input::read_repository_artifact(&conftest) {
             Ok(text) => texts.push(text),
             // An absent conftest loads nothing; one that exists but cannot be
             // read may import anything.
@@ -386,7 +387,7 @@ fn src_packages(src: &Path) -> Vec<String> {
 fn pytest_pythonpath_names_src(project: &Path) -> bool {
     ["pyproject.toml", "pytest.ini", "setup.cfg", "tox.ini"]
         .iter()
-        .filter_map(|file| std::fs::read_to_string(project.join(file)).ok())
+        .filter_map(|file| crate::bounded_input::read_repository_artifact(project.join(file)).ok())
         .any(|text| {
             let mut in_setting = false;
             text.lines().any(|line| {
@@ -456,7 +457,7 @@ fn conftest_edits_sys_path(project: &Path, test_dir: Option<&Path>) -> bool {
     };
     let dirs = conftest_dirs(&project, test_dir);
     dirs.iter().any(|dir| {
-        std::fs::read_to_string(dir.join("conftest.py"))
+        crate::bounded_input::read_repository_artifact(dir.join("conftest.py"))
             .ok()
             .and_then(|text| {
                 import_scan::scan_with_local_imports(&text, |head| local_module(&dirs, head))
@@ -518,10 +519,12 @@ fn venv_installs_any(project: &Path, packages: &[String]) -> bool {
             packages.iter().any(|package| package == stem)
                 || name.starts_with("__editable__")
                 || (name.ends_with(".pth")
-                    && std::fs::read_to_string(entry.path()).is_ok_and(|text| {
-                        text.lines()
-                            .any(|line| line.trim_end_matches('/').ends_with("src"))
-                    }))
+                    && crate::bounded_input::read_repository_artifact(entry.path()).is_ok_and(
+                        |text| {
+                            text.lines()
+                                .any(|line| line.trim_end_matches('/').ends_with("src"))
+                        },
+                    ))
         })
 }
 
