@@ -548,3 +548,41 @@ fn helper_ignores_its_argument_only_when_the_body_never_reads_it() {
         );
     }
 }
+
+/// #17711: a binding of the helper's name shadows the helper only where its
+/// scope may hold the call. A `let`, deferred or not, counts everywhere; a
+/// closure parameter, `match` arm, `if let` or `for` pattern counts only
+/// when its scope calls the name; inside macro tokens any spelling that is
+/// not a call or path segment counts.
+#[test]
+fn a_body_binding_shadows_the_helper_only_where_its_scope_may_hold_the_call() {
+    let body = |statements: &str| format!("fn t() {{\n{statements}\n}}");
+    for statements in [
+        "let ignore = |v: bool| v; assert_eq!(ignore(over(10)), true);",
+        "let ignore; ignore = |v: bool| v; assert_eq!(ignore(over(10)), true);",
+        "{ let ignore = |v: bool| v; } assert_eq!(ignore(over(10)), true);",
+        "let check = |ignore: fn(bool) -> bool| assert_eq!(ignore(over(10)), true);",
+        "let check = |r#ignore: fn(bool) -> bool| assert_eq!(r#ignore(over(10)), true);",
+        "match id { Some(ignore) => assert_eq!(ignore(over(10)), true), None => {} }",
+        "if let Some(ignore) = id { assert_eq!(ignore(over(10)), true); }",
+        "for ignore in ids { assert_eq!(ignore(over(10)), true); }",
+        "fn inner(ignore: fn(bool) -> bool) { assert_eq!(ignore(over(10)), true); }",
+        "let check = |ignore: fn(bool) -> bool| ignore::<>(true);",
+        "assert!((|ignore: fn(bool) -> bool| ignore(over(10)))(id));",
+        "assert!(matches!(id, Some(ignore) if ignore(over(10))));",
+        "fn t( {",
+    ] {
+        assert!(body_may_bind(&body(statements), "ignore"), "{statements}");
+    }
+    for statements in [
+        "assert_eq!(ignore(over(10)), true);",
+        "let _ = |ignore: u8| ignore; assert_eq!(ignore(over(10)), true);",
+        "match Some(1) { Some(ignore) => { let _ = ignore; } None => {} } assert_eq!(ignore(over(10)), true);",
+        "if let Some(ignore) = Some(1) { let _ = ignore; } assert_eq!(ignore(over(10)), true);",
+        "for ignore in 0..2 { let _ = ignore; } assert_eq!(ignore(over(10)), true);",
+        "let ignored = 1; assert_eq!(self::ignore(over(10)), x.ignore);",
+        "assert_eq!(r#ignore(over(10)), true);",
+    ] {
+        assert!(!body_may_bind(&body(statements), "ignore"), "{statements}");
+    }
+}
