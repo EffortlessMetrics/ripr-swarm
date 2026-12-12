@@ -357,6 +357,11 @@ mod tests {
     const OLDER_COMMIT: &str = "2222222222222222222222222222222222222222";
     const MISSING_COMMIT: &str = "3333333333333333333333333333333333333333";
 
+    /// Whether the reader declines to name a generation for this source.
+    fn unread(source: &str) -> bool {
+        current_cache_schema_version(source).is_err()
+    }
+
     fn capture(version: &str) -> Value {
         capture_at(version, CURRENT_COMMIT)
     }
@@ -423,7 +428,7 @@ const RAW: &str = r#"
 pub(crate) const CACHE_SCHEMA_VERSION: &str = "1.146";
 "#;
 "###;
-        assert!(current_cache_schema_version(decoys).is_err());
+        assert!(unread(decoys));
         let source = format!("{decoys}\npub(crate) const CACHE_SCHEMA_VERSION: &str = \"1.74\";");
         assert_eq!(current_cache_schema_version(&source)?, "1.74");
         Ok(())
@@ -432,8 +437,8 @@ pub(crate) const CACHE_SCHEMA_VERSION: &str = "1.146";
     #[test]
     fn a_conditional_or_duplicate_schema_declaration_is_ambiguous() {
         let declaration = "pub(crate) const CACHE_SCHEMA_VERSION: &str = \"1.146\";";
-        assert!(current_cache_schema_version(&format!("#[cfg(any())]\n{declaration}")).is_err());
-        assert!(current_cache_schema_version(&format!("{declaration}\n{declaration}")).is_err());
+        assert!(unread(&format!("#[cfg(any())]\n{declaration}")));
+        assert!(unread(&format!("{declaration}\n{declaration}")));
     }
 
     #[test]
@@ -456,7 +461,7 @@ pub(crate) const CACHE_SCHEMA_VERSION: &str = "1.146";
             "#[doc = \"doc\"]\n#[cfg(any())]",
         ] {
             let source = format!("{refused}\n{declaration}");
-            assert!(current_cache_schema_version(&source).is_err(), "{refused}");
+            assert!(unread(&source), "{refused}");
         }
         Ok(())
     }
