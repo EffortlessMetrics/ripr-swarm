@@ -15,7 +15,7 @@ Changed file(s) by language: javascript = 1
 
 Analysis outcome: limitations below (analysis incomplete; partial_with_limitations)
   The 1 finding(s) below cover only the analyzed scope; behavior outside it has no finding.
-  Limitation: a test or credited assertion sits under a condition static analysis cannot evaluate during language analysis (unevaluated_condition at language_adapter); file: test/calc.test.js; affected items: 1; typescript_conditional_assertion_withheld: `process.env.RUN_SLOW` at test/calc.test.js:5; recovery: inspect the failure (inspect_failure) — Static analysis cannot evaluate the branch condition; runtime coverage establishes whether the check executes.
+  Limitation: a test or credited assertion sits under a condition static analysis cannot evaluate during language analysis (unevaluated_condition at language_adapter); file: test/calc.test.js; affected items: 1; typescript_conditional_assertion_withheld: `process.env.RUN_SLOW` at test/calc.test.js:5; recovery: check these changes another way (verify_separately) — Static analysis cannot evaluate the branch condition; runtime coverage establishes whether the check executes.
 
 WARNING lib/calc.js:2
   id: probe:lib_calc.js:typescript_preview:d05993a4

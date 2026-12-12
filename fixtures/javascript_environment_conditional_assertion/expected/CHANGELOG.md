@@ -12,3 +12,16 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — javascript_environment_conditional_assertion (2)
+
+Reason:
+RIPR-SPEC-0243: recovery kind verify_separately after #17714
+
+Command:
+`cargo xtask goldens bless javascript_environment_conditional_assertion --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

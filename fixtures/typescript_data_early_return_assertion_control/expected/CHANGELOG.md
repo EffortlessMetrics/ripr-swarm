@@ -12,3 +12,16 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — typescript_data_early_return_assertion_control (2)
+
+Reason:
+RIPR-SPEC-0243: recovery kind verify_separately after #17714
+
+Command:
+`cargo xtask goldens bless typescript_data_early_return_assertion_control --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
