@@ -90,6 +90,8 @@ fn direct_callee_wrappers_preserve_reach_and_observation() -> Result<(), String>
         "const value = (local as T)(1); expect(value).toBe(3);",
     )?;
     assert_eq!(alias.class, ExposureClass::Exposed);
+    let unicode = check("f as 函数", "expect((函数)(1)).toBe(3);")?;
+    assert_eq!(unicode.class, ExposureClass::Exposed);
     Ok(())
 }
 
@@ -157,6 +159,19 @@ fn wrapped_calls_preserve_registration_identity_for_rounding_checks() -> Result<
             "{body}"
         );
     }
+    let alias = check_change(
+        "f as renamed",
+        "",
+        "expect((renamed as typeof renamed)(4)).toBe(2);",
+        "Math.round(a / 2)",
+        "Math.floor(a / 2)",
+    )?;
+    assert!(
+        alias
+            .missing
+            .iter()
+            .any(|reason| reason.contains("rounding mode is not discriminated"))
+    );
     let different = check_change(
         "f",
         "",
