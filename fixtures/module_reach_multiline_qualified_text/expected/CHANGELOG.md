@@ -261,10 +261,11 @@ Updated:
 ## Pending — module_reach_multiline_qualified_text (21)
 
 Reason:
-RIPR-SPEC-0122: the no-path Note gives the analyzer-limitation route the findings' next step names instead of adding co-located tests (#17336); human text only
+RIPR-SPEC-0118: qualify the unresolved-edge next step to tests through the public API (#17789)
 
 Command:
 `cargo xtask goldens bless module_reach_multiline_qualified_text --reason "..."`
 
 Updated:
+- `expected/check.json`
 - `expected/human.txt`
