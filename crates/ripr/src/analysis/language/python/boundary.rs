@@ -373,6 +373,23 @@ pub(super) fn python_boundary_evidence(
         .then_some(walk)
     });
     if let (Some((left, right)), Some(source)) = (&operands, owner_source) {
+        // Skipping a rebinding only recovers the call's operand value.
+        // Use it for equality placement only when inclusivity changed.
+        // For `n == 1` to `n <= 1`, it is n < 1 that separates the versions.
+        let skipped_rebinding = |operand: &str| {
+            let &[(start, len)] = operators.as_slice() else {
+                return false;
+            };
+            !equality_gate
+                && relational_change_keeps_boundary(
+                    line_text,
+                    old_line_text,
+                    left,
+                    right,
+                    &condition[start..start + len],
+                )
+                && guarded_rebinding::never_runs(source, owner, operand, &rows)
+        };
         // A changed `!=` comparison reads its old operands against the same
         // call arguments, so a rebound old operand is as unplaceable as a
         // rebound new one.
@@ -395,7 +412,7 @@ pub(super) fn python_boundary_evidence(
                 && name_rebound_in_owner(source, owner, operand)
                 && walk.is_none()
                 && !numeric_coercion_rebinding(source, owner, operand, &rows, small_bound)
-                && !guarded_rebinding::never_runs(source, owner, operand, &rows)
+                && !skipped_rebinding(operand)
             {
                 // The owner rebinds the operand (a loop counter such as
                 // `start -= 1`), so the call argument does not stay the

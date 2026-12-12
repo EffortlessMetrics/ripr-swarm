@@ -53,9 +53,16 @@ const KILO: [&str; 2] = ["if unit == \"K\":", "    n = n // 1024"];
 /// `if n >= 1:` edit of `label(n, unit="B")` whose body runs `setup` lines
 /// before the guard, under a test whose body is the one line `test`.
 fn verdict(setup: &[&str], test: &str) -> Result<String, String> {
+    verdict_for_edit(setup, test, "    if n > 1:", "    if n >= 1:")
+}
+
+fn verdict_for_edit(
+    setup: &[&str],
+    test: &str,
+    before: &str,
+    after: &str,
+) -> Result<String, String> {
     let setup: String = setup.iter().map(|line| format!("    {line}\n")).collect();
-    let before = "    if n > 1:";
-    let after = "    if n >= 1:";
     let owner = format!(
         "def label(n, unit=\"B\"):\n{setup}{after}\n        return \"one\"\n    return f\"{{n}}{{unit}}\"\n"
     );
@@ -178,6 +185,23 @@ fn a_rebinding_a_call_can_take_keeps_the_existing_reading() -> Result<(), String
     ];
     for (name, setup, test) in unread {
         assert_eq!(verdict(setup, test)?, "exposed", "{name}");
+    }
+    Ok(())
+}
+
+#[test]
+fn widening_equality_does_not_require_an_equal_input() -> Result<(), String> {
+    // Both assertions pass before the edit and fail after it. The default
+    // unit skips the rebinding, and only the strict side changes branches.
+    for (after, test) in [
+        ("    if n <= 1:", "assert label(0) == \"0B\""),
+        ("    if n >= 1:", "assert label(2) == \"2B\""),
+    ] {
+        assert_eq!(
+            verdict_for_edit(&KILO, test, "    if n == 1:", after)?,
+            "exposed",
+            "{after}"
+        );
     }
     Ok(())
 }
