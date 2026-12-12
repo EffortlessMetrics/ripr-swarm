@@ -426,3 +426,121 @@ fn a_comment_before_the_spread_does_not_hide_it() {
     let plain = positional_prefix(vec!["/* x */ 4".to_string(), "5".to_string()]);
     assert_eq!(plain, vec!["/* x */ 4".to_string(), "5".to_string()]);
 }
+
+/// #17778: a rounding call added or removed around an unchanged operand.
+#[test]
+fn rounding_wrap_reads_one_call_added_or_removed() {
+    let wrap = |old: &str, new: &str| {
+        ts_rounding_wrap(old, new).map(|s| (s.old_function, s.new_function, s.operand))
+    };
+    assert_eq!(
+        wrap("  return value;", "  return Math.trunc(value);"),
+        Some((ROUNDING_IDENTITY, "trunc", "value".to_string()))
+    );
+    assert_eq!(
+        wrap("return Math.round(x / 2);", "return x / 2;"),
+        Some(("round", ROUNDING_IDENTITY, "x / 2".to_string()))
+    );
+    assert_eq!(
+        wrap(
+            "return Math.floor(a) + b;",
+            "return Math.floor(a) + Math.ceil(b);"
+        ),
+        Some((ROUNDING_IDENTITY, "ceil", "b".to_string()))
+    );
+    for (old, new) in [
+        ("return value;", "return value;"),
+        ("return value;", "return Math.abs(value);"),
+        ("return value;", "return Math.trunc(value + 1);"),
+        ("return value;", "return Math.trunc(other);"),
+        ("return value;", "return Math.trunc(value, 2);"),
+        ("return value;", "return xMath.trunc(value);"),
+        ("return Math.round(x);", "return Math.floor(x);"),
+        ("return value;", "return Math.trunc(Math.round(value));"),
+    ] {
+        assert_eq!(wrap(old, new), None, "{old} -> {new}");
+    }
+}
+
+const KEEP: &str = "export function keep(value: number): number {\n  return value;\n}\n";
+
+fn keep_finding(label: &str, new_line: &str, calls: &[(&str, &str)]) -> Result<Finding, String> {
+    let mut test = String::from(
+        "import { expect, it } from \"vitest\";\nimport { keep } from \"../src/subject\";\n",
+    );
+    for (index, (argument, expected)) in calls.iter().enumerate() {
+        test.push_str(&format!(
+            "\nit(\"keeps {index}\", () => {{\n  expect(keep({argument})).toBe({expected});\n}});\n"
+        ));
+    }
+    rounding_finding(label, KEEP, "  return value;", new_line, 2, &test)
+}
+
+#[test]
+fn an_added_rounding_call_over_whole_inputs_is_not_discriminated() -> Result<(), String> {
+    let finding = keep_finding("wrap-whole", "  return Math.trunc(value);", &[("5", "5")])?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
+    assert!(
+        finding
+            .missing
+            .iter()
+            .any(|line| line.contains("wraps `value` in `Math.trunc`")
+                && line.contains("pre-rounding value is whole")),
+        "{:?}",
+        finding.missing
+    );
+    Ok(())
+}
+
+#[test]
+fn an_added_rounding_call_over_a_fractional_input_keeps_the_credit() -> Result<(), String> {
+    // trunc(5.2) is 5, not 5.2: the difference is under one half.
+    let finding = keep_finding(
+        "wrap-fraction",
+        "  return Math.trunc(value);",
+        &[("5", "5"), ("5.2", "5.2")],
+    )?;
+    assert_eq!(finding.class, ExposureClass::Exposed);
+    // An input the reader cannot fold keeps the credit too.
+    let finding = keep_finding(
+        "wrap-unreadable",
+        "  return Math.trunc(value);",
+        &[("5", "5"), ("five", "5")],
+    )?;
+    assert_eq!(finding.class, ExposureClass::Exposed);
+    Ok(())
+}
+
+#[test]
+fn a_removed_rounding_call_follows_the_same_witness() -> Result<(), String> {
+    let source = SCALE;
+    let old_line = SCALE_OLD;
+    let new_line = "  return x / 2;";
+    let finding = rounding_finding(
+        "unwrap-even",
+        source,
+        old_line,
+        new_line,
+        2,
+        &scale_test(&[("4", "2"), ("-8", "-4")]),
+    )?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
+    assert!(
+        finding
+            .missing
+            .iter()
+            .any(|line| line.contains("removes the `Math.round` call around `x / 2`")),
+        "{:?}",
+        finding.missing
+    );
+    let finding = rounding_finding(
+        "unwrap-odd",
+        source,
+        old_line,
+        new_line,
+        2,
+        &scale_test(&[("4", "2"), ("3", "2")]),
+    )?;
+    assert_eq!(finding.class, ExposureClass::Exposed);
+    Ok(())
+}

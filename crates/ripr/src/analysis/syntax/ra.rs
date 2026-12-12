@@ -389,6 +389,69 @@ fn parser_oracles_for_function_uncached(
     Some(oracles)
 }
 
+/// The 1-based line spans (relative to `function_text`) of the statements a
+/// `cfg`/`cfg_attr` attribute gates inside the one function `function_text`
+/// holds (#17761). `Some(vec![])` means the function carries no such
+/// attribute. `None` means some `cfg` attribute is not a plain statement
+/// attribute (the function's own, a signature, inner, nested-item or
+/// tail-expression attribute) or the text does not parse cleanly, so the
+/// function may not be the one that compiles and a caller must fail closed.
+///
+/// A gated statement may not run, so a caller that credits the function's
+/// other statements must not count the facts on these lines.
+pub(crate) fn cfg_gated_statement_lines(function_text: &str) -> Option<Vec<(usize, usize)>> {
+    let parse = parse_clean_source_file(function_text)?;
+    let function = parse
+        .tree()
+        .syntax()
+        .descendants()
+        .find_map(ast::Fn::cast)?;
+    let body_range = function.body()?.syntax().text_range();
+    let line_index = LineIndex::new(function_text);
+    let mut spans = Vec::new();
+    for attribute in function.syntax().descendants().filter_map(ast::Attr::cast) {
+        let compact: String = attribute
+            .syntax()
+            .text()
+            .to_string()
+            .chars()
+            .filter(|character| !character.is_whitespace())
+            .collect();
+        if !(compact.starts_with("#[cfg") || compact.starts_with("#![cfg")) {
+            continue;
+        }
+        let parent = attribute.syntax().parent()?;
+        if !body_range.contains_range(attribute.syntax().text_range())
+            || ast::Item::can_cast(parent.kind())
+        {
+            return None;
+        }
+        let statement = parent
+            .ancestors()
+            .take_while(|node| node != function.syntax())
+            .find(|node| matches!(node.kind(), SyntaxKind::EXPR_STMT | SyntaxKind::LET_STMT))?;
+        // A gated early exit decides whether the ungated statements after it
+        // run, so the helper is refused rather than partly credited.
+        if statement.descendants().any(|node| {
+            matches!(
+                node.kind(),
+                SyntaxKind::RETURN_EXPR
+                    | SyntaxKind::TRY_EXPR
+                    | SyntaxKind::BREAK_EXPR
+                    | SyntaxKind::CONTINUE_EXPR
+            )
+        }) {
+            return None;
+        }
+        let range = statement.text_range();
+        spans.push((
+            line_index.line(range.start()),
+            line_index.line_for_range_end(range.end()),
+        ));
+    }
+    Some(spans)
+}
+
 /// Module scope of a file's functions, keyed by (fn-token line, name) as
 /// function and test facts record them.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Deserialize)]
@@ -1770,20 +1833,25 @@ fn compact_syntax_text(text: String) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// Same-named owners in one file (cfg-gated twins) get a 1-based `#<n>`
+/// suffix in source order. The ordinal, unlike a line number, does not move
+/// when an edit lands above the twins, so their seams and canonical gap ids
+/// stay put (#18075). Readers treat a suffixed owner as one that cannot
+/// establish identity on its own (`duplicate_owner_base` in the outcome output).
 fn disambiguate_duplicate_symbol_ids(functions: &mut [FunctionFact]) {
-    let mut totals = BTreeMap::new();
-    for function in functions.iter() {
-        let entry = totals.entry(function.id.0.clone()).or_insert(0usize);
-        *entry += 1;
+    let mut by_id = BTreeMap::<String, Vec<(usize, usize)>>::new();
+    for (index, function) in functions.iter().enumerate() {
+        by_id
+            .entry(function.id.0.clone())
+            .or_default()
+            .push((function.start_line, index));
     }
-
-    for function in functions.iter_mut() {
-        let total = match totals.get(&function.id.0) {
-            Some(total) => *total,
-            None => 0,
-        };
-        if total > 1 {
-            function.id.0 = format!("{}#L{}", function.id.0, function.start_line);
+    for mut twins in by_id.into_values().filter(|twins| twins.len() > 1) {
+        twins.sort_unstable();
+        for (ordinal, (_, index)) in twins.into_iter().enumerate() {
+            if let Some(function) = functions.get_mut(index) {
+                function.id.0 = format!("{}#{}", function.id.0, ordinal + 1);
+            }
         }
     }
 }
@@ -3109,6 +3177,47 @@ fn call_is_argument(call: &ast::CallExpr) -> bool {
         .parent()
         .and_then(ast::ArgList::cast)
         .is_some()
+}
+
+/// #18664: a call that is the sole argument of an `Err(..)` construction
+/// (`Err(E::Code(8))`, `Result::Err(..)`, `Err::<T, E>(..)`) is the error
+/// payload, whatever its type is named. Without this, only payloads whose
+/// text happens to contain `Error::` got their own error-path shape, so a
+/// multi-line `Err(\n    E::Code(8),\n)` payload edit was judged by the line
+/// text when the enum was named `E` and by the payload when it was named
+/// `PayError`.
+fn call_is_err_payload(call: &ast::CallExpr) -> bool {
+    let Some(arguments) = call.syntax().parent().and_then(ast::ArgList::cast) else {
+        return false;
+    };
+    if arguments.args().count() != 1 {
+        return false;
+    }
+    let Some(ast::Expr::PathExpr(callee)) = arguments
+        .syntax()
+        .parent()
+        .and_then(ast::CallExpr::cast)
+        .and_then(|outer| outer.expr())
+    else {
+        return false;
+    };
+    let Some(path) = callee.path() else {
+        return false;
+    };
+    let names_err = path
+        .segment()
+        .and_then(|segment| segment.name_ref())
+        .is_some_and(|name| name.text() == "Err");
+    // Bare `Err` or a `..Result::Err` path; `Other::Err(..)` names another
+    // enum's variant and is not the error exit.
+    let result_qualified = match path.qualifier() {
+        None => true,
+        Some(qualifier) => qualifier
+            .segment()
+            .and_then(|segment| segment.name_ref())
+            .is_some_and(|name| name.text() == "Result"),
+    };
+    names_err && result_qualified
 }
 
 fn is_tail_return_value_text(text: &str) -> bool {
