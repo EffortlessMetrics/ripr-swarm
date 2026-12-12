@@ -1372,7 +1372,8 @@ pub(super) fn hidden_stub_route_findings<'a>(triage: &HumanTriage<'a>) -> Vec<&'
 /// route or recovery it omits that clause. Either way the reader is never
 /// pointed at a command that would refuse.
 fn hand_written_test_step(finding: &Finding, stub_refusal: &str, no_route: bool) -> String {
-    let shape = match finding.probe.family {
+    let formatter_step: String;
+    let shape: &str = match finding.probe.family {
         // The changed field sits in a value the owner does not return
         // directly (an `Err` payload, a wrapper), so it cannot be read off
         // the return value as `result.field`.
@@ -1402,6 +1403,29 @@ fn hand_written_test_step(finding: &Finding, stub_refusal: &str, no_route: bool)
         }
         _ if stub_refusal == TestStubRefusal::OwnerGeneric.reason() => {
             "call the function with concrete types for its type parameters and an input on each side of the changed behavior, and assert the exact result each time"
+        }
+        // #18827: the function's text leaves only through the formatter, and
+        // its `fmt::Result` says nothing about that text.
+        // #19004 review: a changed predicate keeps its input-pair advice.
+        _ if stub_refusal == TestStubRefusal::FormatterParameter.reason() => {
+            let inputs = match finding.probe.family {
+                ProbeFamily::Predicate => match predicate_test_shape(&finding.probe.expression) {
+                    PredicateTestShape::Ordering => {
+                        "an input just below, exactly on, and just above the changed limit"
+                    }
+                    PredicateTestShape::Equality => {
+                        "inputs whose compared values are equal and inputs whose compared values differ"
+                    }
+                    PredicateTestShape::Condition => {
+                        "an input that makes the changed condition true and one that makes it false"
+                    }
+                },
+                _ => "an input on each side of the changed behavior",
+            };
+            formatter_step = format!(
+                "write a small type in the test whose `Display::fmt` calls the function, format it with {inputs}, and assert the exact text each time"
+            );
+            &formatter_step
         }
         // #14349: the input pair depends on the changed predicate's shape.
         // Only an ordering comparison has a limit to sit below, on and above.
