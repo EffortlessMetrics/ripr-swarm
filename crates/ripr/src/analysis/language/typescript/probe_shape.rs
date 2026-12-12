@@ -244,8 +244,19 @@ pub(crate) fn classify_probe_shape_detail(line_text: &str) -> TypeScriptProbeSha
             // declaration would be, so a changed default parameter or
             // signature keeps the conservative fallback instead of crediting
             // an exact-value oracle as a field write (#17743).
-            let assigned = leading[eq_idx + 3..].trim_start();
+            let mut assigned = leading[eq_idx + 3..].trim();
+            while let Some((target, value)) = assigned.split_once('=')
+                && !value.starts_with(['=', '>'])
+                && is_safe_javascript_member_path(target)
+            {
+                assigned = value.trim_start();
+            }
             if assigned_function_header(assigned) {
+                // An Allman function signature ends in `)` and would
+                // otherwise be read as a call statement.
+                if assigned.ends_with(')') {
+                    return TypeScriptProbeShape::ambiguous_fallback();
+                }
                 return classify_probe_shape_detail(assigned);
             }
             return TypeScriptProbeShape::new(ProbeFamily::FieldConstruction, DeltaKind::Value);
@@ -286,22 +297,39 @@ pub(crate) fn classify_probe_shape_detail(line_text: &str) -> TypeScriptProbeSha
 
 /// Whether the right side of an assignment opens a function value: a
 /// `function` expression (optionally `async`, a generator, named or not) or
-/// an arrow whose body is a block opened on this line (`(a, b = 1) => {`).
-/// An arrow with an expression body (`(xs) => xs.length`) is not matched, so
-/// its value reading is unchanged.
+/// an arrow ending at `=>` or `=> {`. The parameters must start the assigned
+/// value, so `register(x => {` still reads as an assignment of a call result.
 fn assigned_function_header(assigned: &str) -> bool {
-    let assigned = assigned
+    let value = assigned
         .strip_prefix("async ")
         .map_or(assigned, str::trim_start);
-    if let Some(rest) = assigned.strip_prefix("function") {
-        return rest.starts_with(|ch: char| ch.is_whitespace() || ch == '*' || ch == '(');
+    if let Some(rest) = value.strip_prefix("function")
+        && rest.starts_with(|ch: char| ch.is_whitespace() || ch == '*' || ch == '(')
+    {
+        return true;
     }
-    if !assigned.starts_with(|ch: char| ch == '(' || ch == '_' || ch == '$' || ch.is_alphabetic()) {
+    let Some((head, body)) = assigned.rsplit_once("=>") else {
+        return false;
+    };
+    if !matches!(body.trim(), "" | "{") {
         return false;
     }
-    assigned
-        .rsplit_once("=>")
-        .is_some_and(|(_, body)| body.trim() == "{")
+    let head = head.trim_end();
+    let mut parameters = head.strip_prefix("async ").map_or(head, str::trim_start);
+    if parameters.starts_with('<') {
+        let Some(end) = closing_delimiter(parameters, '<', '>') else {
+            return false;
+        };
+        parameters = parameters[end + 1..].trim_start();
+    } else if !parameters.starts_with('(') {
+        return parameters.starts_with(|ch: char| ch == '_' || ch == '$' || ch.is_alphabetic())
+            && parameters.chars().all(is_javascript_identifier_char);
+    }
+    parameters.starts_with('(')
+        && closing_delimiter(parameters, '(', ')').is_some_and(|end| {
+            let tail = parameters[end + 1..].trim_start();
+            tail.is_empty() || (tail.starts_with(':') && !tail.contains("=>"))
+        })
 }
 
 /// The shape a finding presents (#14381). Analysis keeps the conservative

@@ -185,3 +185,116 @@ fn body_declaration_under_an_assigned_function_keeps_its_reading() -> Result<(),
     }
     Ok(())
 }
+
+/// A chain does not create a new owner (#17148). Check the raw facts for
+/// the top-level export and the actual finding under a supported owner.
+#[test]
+fn chained_default_header_keeps_the_owners_and_body_shapes() -> Result<(), String> {
+    let old = "module.exports = exports = function pad(str, width, ch = ' ') {";
+    let source =
+        format!("{old}\n  const size = width - str.length;\n  return ch.repeat(size) + str;\n}};");
+    let facts =
+        extraction_cache::compute_file_facts(Path::new("k.js"), &source, Path::new("."), None)?;
+    assert_eq!(facts.parse_error, None);
+    assert!(facts.owners.is_empty());
+    assert!(
+        facts
+            .phase_two
+            .gap_shapes
+            .iter()
+            .any(|gap| gap.shape == "member-assigned function")
+    );
+    assert_eq!(facts.phase_two.probe_shape_for_line(1), None);
+    assert_eq!(
+        facts.phase_two.probe_shape_for_line(2).map(|s| &s.family),
+        Some(&ProbeFamily::FieldConstruction)
+    );
+    assert_eq!(
+        facts.phase_two.probe_shape_for_line(3).map(|s| &s.family),
+        Some(&ProbeFamily::ReturnValue)
+    );
+
+    let test = "const install = require('../src/k.js');\n\ntest('installs', () => {\n  expect(install({})).toBe(true);\n});\n";
+    for target in [
+        "obj.pad",
+        "obj.pad = obj.left = obj.alias",
+        "obj.pad = obj.left=obj.alias",
+    ] {
+        let old = format!("  {target} = function pad(str, width, ch = ' ') {{");
+        let source = format!(
+            "function install(obj) {{\n{old}\n{BODY}  return true;\n}}\nmodule.exports = install;\n"
+        );
+        let finding = finding_at(
+            "cjs-header-chain",
+            &source,
+            2,
+            &old,
+            &old.replace("' '", "'-'"),
+            test,
+        )?;
+        assert_ne!(
+            finding.probe.family,
+            ProbeFamily::FieldConstruction,
+            "{target}"
+        );
+        assert_eq!(finding.class, ExposureClass::InfectionUnknown, "{target}");
+    }
+    Ok(())
+}
+
+#[test]
+fn block_arrow_header_starts_at_the_assigned_value() -> Result<(), String> {
+    for (header, tail) in [
+        (
+            "module.exports = exports = function pad(str, width, ch = ' ') {",
+            "};",
+        ),
+        ("exports.f = this.f = (a = make(')')) => {", "};"),
+        ("exports.f = <T,>(a: T) => {", "};"),
+        ("exports.f = async <T,>(a: T): Promise<T> => {", "};"),
+        ("exports.f = x =>", "{ };"),
+        ("exports.f = functionName => {", "};"),
+        ("exports.f = async => {", "};"),
+        ("exports.f = async (x) =>", "{ };"),
+        ("exports.f = function f(x)", "{ };"),
+    ] {
+        let source = format!("{header}\n{tail}");
+        let facts =
+            extraction_cache::compute_file_facts(Path::new("k.ts"), &source, Path::new("."), None)?;
+        assert_eq!(facts.parse_error, None, "{header}");
+        assert_eq!(facts.phase_two.probe_shape_for_line(1), None, "{header}");
+        assert_eq!(
+            classify_probe_shape_detail(header),
+            TypeScriptProbeShape::ambiguous_fallback(),
+            "{header}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn callback_arguments_and_value_assignments_keep_the_field_shape() -> Result<(), String> {
+    for (header, tail) in [
+        ("exports.cb = register(x => {", "});"),
+        ("this.timer = setTimeout(() => {", "}, 20);"),
+        ("exports.cb = (register)(x => {", "});"),
+        ("exports.cb = alias = register((x) => {", "});"),
+        ("exports.cb = (x) => y => {", "};"),
+        ("exports.cb = (x): Handler => y => {", "};"),
+        ("exports.cb = alias ||= function f(x) {", "};"),
+        ("exports.cb = alias = (x) => x + 1;", ""),
+    ] {
+        let source = format!("{header}\n{tail}");
+        let facts =
+            extraction_cache::compute_file_facts(Path::new("k.ts"), &source, Path::new("."), None)?;
+        assert_eq!(facts.parse_error, None, "{header}");
+        let shape = classify_probe_shape_detail(header);
+        assert_eq!(shape.family, ProbeFamily::FieldConstruction, "{header}");
+        assert_eq!(
+            facts.phase_two.probe_shape_for_line(1),
+            Some(&shape),
+            "{header}"
+        );
+    }
+    Ok(())
+}

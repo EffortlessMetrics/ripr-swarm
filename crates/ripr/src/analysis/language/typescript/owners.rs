@@ -3288,7 +3288,16 @@ fn collect_probe_shapes(
             // field a test observes, so its lines read as the function's own
             // declaration lines would (#17788). The field shape still covers
             // the lines after the body opens, as before.
-            let body_start = match it.right.get_inner_expression() {
+            // Each plain `=` in `module.exports = exports = function ...`
+            // stores the same value. Stop at a compound assignment, whose
+            // result need not be its right operand (#18139).
+            let mut value = it.right.get_inner_expression();
+            while let Expression::AssignmentExpression(next) = value
+                && next.operator == AssignmentOperator::Assign
+            {
+                value = next.right.get_inner_expression();
+            }
+            let body_start = match value {
                 Expression::FunctionExpression(function) => {
                     function.body.as_ref().map(|body| body.span.start)
                 }
