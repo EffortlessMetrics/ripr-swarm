@@ -1261,7 +1261,9 @@ impl MemberCrates {
     ) -> Option<std::collections::BTreeSet<String>> {
         let root = lexical(self.root.as_ref()?);
         let file = lexical(&root.join(file));
-        let (package, _) = nearest_package_snapshot(&root, file.parent()?, true)?;
+        // A member naming `package.workspace = ".."` (regex-syntax) still
+        // owns its file and its own default feature closure (#17399).
+        let (package, _) = nearest_owning_package_snapshot(&root, file.parent()?, true)?;
         let mut features = self.package_default_features(&package)?;
         if *self.native_host_test_build.get_or_init(|| {
             !crate::analysis::workspace::cargo_configuration_may_select_a_target(&root)
@@ -2227,6 +2229,31 @@ fn nearest_package_snapshot(
     directory: &Path,
     snapshot: bool,
 ) -> Option<(Package, Vec<PathBuf>)> {
+    nearest_owning_package_snapshot(root, directory, snapshot)
+        .filter(|(package, _)| !names_explicit_workspace(package))
+}
+
+/// Whether the package manifest names `package.workspace`, an explicit
+/// workspace root that the ancestor walk does not model.
+fn names_explicit_workspace(package: &Package) -> bool {
+    package
+        .manifest
+        .get("package")
+        .and_then(|package| package.get("workspace"))
+        .is_some()
+}
+
+/// The nearest package manifest at or above `directory`, like
+/// [`nearest_package_snapshot`], but one naming `package.workspace` still
+/// answers. The explicit workspace path only says which workspace the
+/// package joins; the package that owns a file and its own `[features]`
+/// table, which no workspace can inherit, are the same (#17399). Use this
+/// only for a question the package's own manifest settles.
+fn nearest_owning_package_snapshot(
+    root: &Path,
+    directory: &Path,
+    snapshot: bool,
+) -> Option<(Package, Vec<PathBuf>)> {
     let chain: Vec<PathBuf> = directory
         .ancestors()
         .take_while(|candidate| candidate.starts_with(root))
@@ -2236,10 +2263,7 @@ fn nearest_package_snapshot(
         match read_manifest(root, candidate, snapshot) {
             Ok(Some(text)) => {
                 let manifest = parse_manifest(&text)?;
-                let package = manifest.get("package")?;
-                if package.get("workspace").is_some() {
-                    return None;
-                }
+                manifest.get("package")?;
                 return Some((
                     Package {
                         directory: candidate.clone(),
