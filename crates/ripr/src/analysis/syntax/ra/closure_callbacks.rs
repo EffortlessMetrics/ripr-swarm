@@ -135,6 +135,208 @@ pub(crate) fn forwarded_callback_params(helper_text: &str) -> Option<Vec<Forward
     Some(forwarded)
 }
 
+/// Names of the parameters of the free function in `function_text` that are
+/// plain identifier patterns (`f`, `mut f`; no `ref`, no `@` subpattern)
+/// bound nowhere else in the function (#9478). A call spelled with such a
+/// name can only call the argument passed at that position, whatever that
+/// argument is, so the helper-credit pass may treat it as an opaque call that
+/// names no function. `mut` is admitted: reassigning the parameter changes
+/// which function the opaque call runs, and the caller credits none of them.
+/// `None` for a method (`self`) or an unparsable text.
+pub(crate) fn opaque_callable_param_names(function_text: &str) -> Option<BTreeSet<String>> {
+    let parse = parse_clean_source_file(function_text)?;
+    let function = parse
+        .tree()
+        .syntax()
+        .descendants()
+        .find_map(ast::Fn::cast)?;
+    let parameters = function.param_list()?;
+    if parameters.self_param().is_some() {
+        return None;
+    }
+    let mut names = BTreeSet::new();
+    for parameter in parameters.params() {
+        let Some(ast::Pat::IdentPat(pattern)) = parameter.pat() else {
+            continue;
+        };
+        if pattern.at_token().is_some() || pattern.ref_token().is_some() {
+            continue;
+        }
+        let Some(name) = pattern.name().map(|name| name.text().to_string()) else {
+            continue;
+        };
+        let bindings = function
+            .syntax()
+            .descendants()
+            .filter(|node| node != function.syntax())
+            .filter_map(|node| ast::AnyHasName::cast(node).and_then(|named| named.name()))
+            .filter(|bound| bound.text() == name)
+            .count();
+        if bindings == 1 {
+            names.insert(name);
+        }
+    }
+    Some(names)
+}
+
+/// The names an assertion in the free function in `function_text` may read
+/// when the helper's `called` parameters run opaque function values (#9478).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct LendableNames {
+    /// Every name the function binds: parameters and any pattern or item
+    /// binding in its body.
+    pub(crate) bound: BTreeSet<String>,
+    /// The bound names an assertion may read: immutable plain parameters that
+    /// are not `called`, are bound once, and whose type cannot be written
+    /// through (`read_only_type`); then, to a fixed point, the immutable
+    /// single-binding names of a `for` pattern whose iterable reads only such
+    /// names or unbound paths.
+    pub(crate) readable: BTreeSet<String>,
+}
+
+/// [`LendableNames`] for the free function in `function_text`. An allowlist,
+/// not a taint walk: a value an opaque parameter call produced can reach a
+/// local through any store (`s.push(f(v))`, `*slot = f(v)` through a `&mut`
+/// alias, a block inside a macro argument), and no forward walk names them
+/// all. An immutable parameter of a read-only type cannot be rebound or
+/// written through except by interior mutability behind a shared borrow,
+/// which is the documented residual. `None` for a method (`self`) or an
+/// unparsable text.
+pub(crate) fn lendable_names(function_text: &str, called: &[String]) -> Option<LendableNames> {
+    let parse = parse_clean_source_file(function_text)?;
+    let function = parse
+        .tree()
+        .syntax()
+        .descendants()
+        .find_map(ast::Fn::cast)?;
+    let parameters = function.param_list()?;
+    if parameters.self_param().is_some() {
+        return None;
+    }
+    let mut counts = BTreeMap::<String, usize>::new();
+    for node in function.syntax().descendants() {
+        if node == *function.syntax() {
+            continue;
+        }
+        if let Some(name) = ast::AnyHasName::cast(node).and_then(|named| named.name()) {
+            *counts.entry(name.text().to_string()).or_default() += 1;
+        }
+    }
+    let once = |name: &str| counts.get(name) == Some(&1);
+    let immutable_plain = |pattern: &ast::IdentPat| {
+        pattern.mut_token().is_none()
+            && pattern.ref_token().is_none()
+            && pattern.at_token().is_none()
+    };
+    let generics: BTreeSet<String> = function
+        .generic_param_list()
+        .map(|list| {
+            list.type_or_const_params()
+                .filter_map(|param| param.name().map(|name| name.text().to_string()))
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut readable = BTreeSet::new();
+    for parameter in parameters.params() {
+        let Some(ast::Pat::IdentPat(pattern)) = parameter.pat() else {
+            continue;
+        };
+        let Some(name) = pattern.name().map(|name| name.text().to_string()) else {
+            continue;
+        };
+        let read_only = parameter
+            .ty()
+            .is_some_and(|ty| read_only_type(&ty, &generics, false));
+        if immutable_plain(&pattern) && once(&name) && !called.contains(&name) && read_only {
+            readable.insert(name);
+        }
+    }
+    let bound: BTreeSet<String> = counts.keys().cloned().collect();
+    loop {
+        let before = readable.len();
+        for each in function
+            .syntax()
+            .descendants()
+            .filter_map(ast::ForExpr::cast)
+        {
+            let (Some(pattern), Some(iterable)) = (each.pat(), each.iterable()) else {
+                continue;
+            };
+            let reads_readable = iterable
+                .syntax()
+                .descendants_with_tokens()
+                .filter_map(|element| element.into_token())
+                .filter(|token| token.kind() == ra_ap_syntax::SyntaxKind::IDENT)
+                .all(|token| readable.contains(token.text()) || !bound.contains(token.text()));
+            let names: Vec<ast::IdentPat> = pattern
+                .syntax()
+                .descendants()
+                .filter_map(ast::IdentPat::cast)
+                .collect();
+            let plain = names.iter().all(|ident| {
+                immutable_plain(ident) && ident.name().is_some_and(|name| once(name.text()))
+            });
+            if reads_readable && plain {
+                readable.extend(
+                    names
+                        .iter()
+                        .filter_map(|ident| ident.name().map(|name| name.text().to_string())),
+                );
+            }
+        }
+        if readable.len() == before {
+            return Some(LendableNames { bound, readable });
+        }
+    }
+}
+
+/// Whether an immutable binding of type `ty` can never be written through.
+/// An allowlist, because a type's text cannot show what a path names: `type
+/// Slot<'a> = &'a mut bool` and a struct holding `&'a mut bool` both let
+/// `*slot = ..` or `*hold.r = ..` write through an immutable binding (second
+/// review of #9478). Readable by value: primitives, `String` and the
+/// function's own type parameters (no `*t = ..` or `&mut self` call typechecks
+/// on a bare `T`), and tuples, arrays and slices of those. Behind a shared
+/// reference any path is readable, since `&&mut T` cannot be written through,
+/// unless its text names `mut`, `impl` or `dyn`. Interior mutability behind a
+/// shared reference remains the documented residual (#18658).
+fn read_only_type(ty: &ast::Type, generics: &BTreeSet<String>, behind_shared: bool) -> bool {
+    const OWNED_READ_ONLY: [&str; 18] = [
+        "bool", "char", "str", "String", "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16",
+        "i32", "i64", "i128", "isize", "f32", "f64",
+    ];
+    match ty {
+        ast::Type::RefType(reference) => {
+            reference.mut_token().is_none()
+                && reference
+                    .ty()
+                    .is_some_and(|inner| read_only_type(&inner, generics, true))
+        }
+        ast::Type::PathType(path) if behind_shared => !path
+            .syntax()
+            .descendants_with_tokens()
+            .filter_map(|element| element.into_token())
+            .any(|token| matches!(token.text(), "mut" | "impl" | "dyn")),
+        ast::Type::PathType(path) => {
+            let text = path.syntax().text().to_string();
+            OWNED_READ_ONLY.contains(&text.as_str()) || generics.contains(&text)
+        }
+        ast::Type::TupleType(tuple) => tuple
+            .fields()
+            .all(|field| read_only_type(&field, generics, behind_shared)),
+        ast::Type::SliceType(slice) => slice
+            .ty()
+            .is_some_and(|inner| read_only_type(&inner, generics, behind_shared)),
+        ast::Type::ArrayType(array) => array
+            .ty()
+            .is_some_and(|inner| read_only_type(&inner, generics, behind_shared)),
+        ast::Type::ParenType(paren) => paren
+            .ty()
+            .is_some_and(|inner| read_only_type(&inner, generics, behind_shared)),
+        _ => false,
+    }
+}
+
 /// Whether the free function in `function_text` never names its parameter at
 /// `position`: a `_` pattern, or a plain identifier (no `@` subpattern) with
 /// no identifier token of that name in the body, so the argument passed there
