@@ -307,7 +307,19 @@ fn words_outside_members(text: &str) -> impl Iterator<Item = &str> {
 /// escape could spell another, and the file holds no `each`,
 /// `concurrent`, `retryTimes`, `mock`, `doMock`, module reset or
 /// isolation, `require`, dynamic `import(` or `eval`.
-pub(super) fn spy_safe_test_file(source: &str, source_type: SourceType) -> bool {
+///
+/// The file may hold other top-level tests besides the one that installs
+/// the spy (#19430), as long as none of them names a `reserved` word: the
+/// caller reserves every import binding that could reach the spied object
+/// (the object itself, a namespace or default import, any import outside
+/// the owner's module and the test framework). A sibling test that cannot
+/// name the object cannot leave a mock with calls on its method, so the
+/// spy test's `spyOn` wraps the real method whichever test runs first.
+pub(super) fn spy_safe_test_file(
+    source: &str,
+    source_type: SourceType,
+    reserved: &[&str],
+) -> bool {
     const RUNS_OR_REPLACES: [&str; 12] = [
         "each",
         "concurrent",
@@ -324,7 +336,8 @@ pub(super) fn spy_safe_test_file(source: &str, source_type: SourceType) -> bool 
     ];
     let masked = ts_mask_literals_and_comments_for_source_type(source, source_type);
     source.matches("spyOn").count() == 1
-        && one_test_after_imports(&masked)
+        && tests_after_imports(&masked)
+        && siblings_of_spy_test_name_none(&masked, reserved)
         && imports_bind_names(&masked)
         && !source.contains("\\u")
         && !masked.contains("import(")
@@ -334,12 +347,13 @@ pub(super) fn spy_safe_test_file(source: &str, source_type: SourceType) -> bool 
 }
 
 /// `true` when the masked file's top level is named imports (`import ...
-/// from "..."`) and then exactly one `test(...)` or `it(...)` call. The
+/// from "..."`) and then one or more `test(...)` or `it(...)` calls. The
 /// spy wraps whatever `object.method` holds when the test body runs, and
 /// `spyOn` on a method that is already a mock returns that mock with its
-/// earlier calls; so no hook, earlier test, top-level statement or
-/// side-effect import may run first and leave a mock with calls there.
-fn one_test_after_imports(masked: &str) -> bool {
+/// earlier calls; so no hook, top-level statement or side-effect import
+/// may run first and leave a mock with calls there. Earlier tests are
+/// read by [`siblings_of_spy_test_name_none`].
+fn tests_after_imports(masked: &str) -> bool {
     let mut top = String::new();
     let mut depth = 0usize;
     for c in masked.chars() {
@@ -380,7 +394,47 @@ fn one_test_after_imports(masked: &str) -> bool {
         }
         tests += 1;
     }
-    tests == 1
+    tests >= 1
+}
+
+/// `true` when exactly one top-level parenthesized group of the masked
+/// file (a test call's arguments, given [`tests_after_imports`]) holds
+/// `spyOn`, and every other one names no `reserved` word outside member
+/// names. A test that never names the spied object, a namespace or default
+/// import, or a helper module cannot replace the object's method with a
+/// mock (owner-module code names the object only in the owner's call, see
+/// [`module_object_calls`]), so it cannot leave recorded calls for the spy
+/// test's `toHaveBeenCalledWith` to match.
+fn siblings_of_spy_test_name_none(masked: &str, reserved: &[&str]) -> bool {
+    let mut groups = Vec::new();
+    let mut depth = 0usize;
+    let mut open = 0usize;
+    for (at, c) in masked.char_indices() {
+        match c {
+            '{' | '(' | '[' => {
+                if depth == 0 && c == '(' {
+                    open = at;
+                }
+                depth += 1;
+            }
+            '}' | ')' | ']' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 && c == ')' {
+                    groups.push(&masked[open..at]);
+                }
+            }
+            _ => {}
+        }
+    }
+    let spy_groups = groups
+        .iter()
+        .filter(|group| identifier_or_member_offsets(group, "spyOn") != 0)
+        .count();
+    spy_groups == 1
+        && groups
+            .iter()
+            .filter(|group| identifier_or_member_offsets(group, "spyOn") == 0)
+            .all(|group| words_outside_members(group).all(|word| !reserved.contains(&word)))
 }
 
 /// `true` when every import clause of the masked file binds a name that is

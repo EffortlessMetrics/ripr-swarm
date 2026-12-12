@@ -129,7 +129,8 @@ impl MockCallFacts {
     }
 
     /// Rule 4: records, for each related test file that `read_file` can
-    /// read and that installs one spy and never reruns a test or replaces a
+    /// read and that installs one spy (in one of its tests, the others not
+    /// naming the spied object) and never reruns a test or replaces a
     /// module, every named import that `imports_owner_module` resolves to
     /// the owner's module and that binds a `module_calls` object.
     pub(crate) fn admit_spy_files<'t>(
@@ -147,9 +148,26 @@ impl MockCallFacts {
                 continue;
             }
             seen.push(&test.file);
-            if !read_file(&test.file)
-                .is_some_and(|source| spy::spy_safe_test_file(&source, source_type_for(&test.file)))
-            {
+            // A sibling test may name only owner-module exports other than
+            // the spied objects, and framework imports (#19430).
+            let reserved: Vec<&str> = test
+                .imports_in_file
+                .iter()
+                .filter(|import| {
+                    let sibling_safe = TEST_FRAMEWORK_MODULES.contains(&import.source.as_str())
+                        || (!import.namespace
+                            && import.imported.as_deref().is_some_and(|imported| {
+                                imported != "default"
+                                    && !self.module_calls.iter().any(|call| call.object == imported)
+                            })
+                            && imports_owner_module(import, &test.file));
+                    !sibling_safe
+                })
+                .map(|import| import.local.as_str())
+                .collect();
+            if !read_file(&test.file).is_some_and(|source| {
+                spy::spy_safe_test_file(&source, source_type_for(&test.file), &reserved)
+            }) {
                 continue;
             }
             // Importing a module runs its top level before the test body, so

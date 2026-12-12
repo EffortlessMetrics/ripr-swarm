@@ -120,6 +120,32 @@ fn spy_on_an_exported_module_object_the_changed_line_calls_is_credited() -> Resu
                 LINE,
                 format!("{IMPORT}{}", SPY_TEST.replace("test(", "it(")),
             ),
+            // #19430: other tests in the file that never name the spied
+            // object cannot leave calls on its method.
+            (
+                "spy-with-unrelated-later-test",
+                OWNER,
+                LINE,
+                format!(
+                    "{IMPORT}{SPY_TEST}test(\"zz fuzz unrelated\", () => {{ expect(1 + 1).toBe(2); }});\n"
+                ),
+            ),
+            (
+                "spy-with-earlier-owner-test",
+                OWNER,
+                LINE,
+                format!(
+                    "{IMPORT}\ntest(\"plain\", () => {{\n  announceMail(1);\n}});\n{SPY_TEST}"
+                ),
+            ),
+            (
+                "spy-vi-with-sibling-tests",
+                OWNER,
+                LINE,
+                format!(
+                    "import {{ expect, test, vi }} from \"vitest\";\n{IMPORT}\ntest(\"first\", () => {{\n  expect(announceMail(1)).toBeUndefined();\n}});\ntest(\"announceMail\", () => {{\n  const send = vi.spyOn(mailer, 'send');\n  announceMail(7);\n  expect(send).toHaveBeenCalledWith(\"order 7\");\n}});\ntest(\"last\", () => {{\n  expect(`${{1}}`).toBe(\"1\");\n}});\n"
+                ),
+            ),
         ],
         ExposureClass::Exposed,
     )
@@ -372,9 +398,41 @@ fn spy_on_a_module_object_refuses_every_other_path_to_the_spy() -> Result<(), St
             ),
         ),
         (
-            "file-earlier-test",
+            // A sibling test that names the spied object can leave a mock
+            // with calls on its method before the spy test runs (#19430).
+            "file-earlier-test-mocks-object",
             format!(
-                "{IMPORT}\ntest(\"plain\", () => {{\n  announceMail(1);\n}});\n{SPY_TEST}"
+                "{IMPORT}\ntest(\"first\", () => {{\n  mailer.send = jest.fn();\n  mailer.send(\"order 7\");\n}});\n{SPY_TEST}"
+            ),
+        ),
+        (
+            "file-earlier-test-restores-object",
+            format!(
+                "{IMPORT}\ntest(\"first\", () => {{\n  (mailer.send as jest.Mock).mockRestore();\n}});\n{SPY_TEST}"
+            ),
+        ),
+        (
+            "file-later-test-names-object",
+            format!(
+                "{IMPORT}{SPY_TEST}\ntest(\"later\", () => {{\n  expect(mailer.send(\"x\")).toBe(\"x\");\n}});\n"
+            ),
+        ),
+        (
+            "file-earlier-test-names-namespace",
+            format!(
+                "{IMPORT}import * as mail from \"../src/mail\";\ntest(\"first\", () => {{\n  mail.mailer.send = jest.fn();\n  mail.mailer.send(\"order 7\");\n}});\n{SPY_TEST}"
+            ),
+        ),
+        (
+            "file-earlier-test-names-default-import",
+            format!(
+                "{IMPORT}import mail from \"../src/mail\";\ntest(\"first\", () => {{\n  mail.send(\"order 7\");\n}});\n{SPY_TEST}"
+            ),
+        ),
+        (
+            "file-earlier-test-names-object-in-template",
+            format!(
+                "{IMPORT}\ntest(\"first\", () => {{\n  `${{(mailer.send = jest.fn())}}`;\n  mailer.send(\"order 7\");\n}});\n{SPY_TEST}"
             ),
         ),
         (

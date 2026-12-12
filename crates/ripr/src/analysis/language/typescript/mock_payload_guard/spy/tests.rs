@@ -76,6 +76,6 @@ fn review_9936_module_spy_guard_uses_the_native_source_kind() {
 #[test]
 fn review_9936_spy_test_guard_uses_the_native_source_kind() {
     let source = "import { test } from 'vitest'; test('one', () => { const obj: any = { m() {} }; const spy = jest.spyOn(obj, 'm'); const a = 8, g = 2, x: any = 0; type div = any; const node = <div>x</div>; require('x'); const q = a /g; });";
-    assert!(spy_safe_test_file(source, SourceType::ts()));
-    assert!(!spy_safe_test_file(source, SourceType::tsx()));
+    assert!(spy_safe_test_file(source, SourceType::ts(), &[]));
+    assert!(!spy_safe_test_file(source, SourceType::tsx(), &[]));
 }

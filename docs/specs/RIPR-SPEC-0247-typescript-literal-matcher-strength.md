@@ -257,11 +257,19 @@ payload reads `mock_expectation` / strong when all of these hold:
   literal and no non-ASCII character;
 - the test file's top level is imports that each bind a name (no empty
   `{}` and no `type` clause), each from the owner's module,
-  `@jest/globals` or `vitest`, and then exactly one `test(...)` or
-  `it(...)` call (amended 2026-10-17: a hook, an earlier test, a
-  top-level statement or another module's top level runs before the test
-  body and can leave a mock with calls on `o.m`, and `spyOn` on a method
-  that is already a mock returns that mock with those calls);
+  `@jest/globals` or `vitest`, and then one or more `test(...)` or
+  `it(...)` calls (amended 2026-10-17: a hook, a top-level statement or
+  another module's top level runs before the test body and can leave a
+  mock with calls on `o.m`, and `spyOn` on a method that is already a
+  mock returns that mock with those calls). Amended 2026-12-12 (#19430):
+  only the test holding `spyOn` may name `o`, any namespace or default
+  import, or any binding imported from outside the owner's module and
+  the test framework; every other test may name the owner's other
+  exports and framework words. Owner-module code names `o` only in the
+  owner's call, so a test that cannot name `o` cannot make `o.m` a mock
+  with calls, whichever order the tests run in. Before this amendment
+  one unrelated sibling test (`expect(1 + 1).toBe(2)`) withheld the
+  credit, though real test files nearly always hold several tests;
 - the test file spells `spyOn` exactly once (comments included) and has
   no `\u` escape, dynamic `import(`, `each`, `concurrent`, `retryTimes`,
   `mock`, `doMock`, `unstable_mockModule`, `resetModules`,
@@ -275,8 +283,8 @@ could come from elsewhere: the owner makes no other call, the test makes
 no call but the spy, the one owner call and its assertion, and with no
 word but those the test runs no helper, getter, constructor or `await`
 (which would let other queued work run) between installing the spy and
-asserting. One test after the imports, one `spyOn` in the file and no
-repeated test (`each`, `concurrent`, `retryTimes`) means no earlier code
+asserting. Tests after the imports that cannot name `o`, one `spyOn`
+in the file and no repeated test (`each`, `concurrent`, `retryTimes`) means no earlier code
 left calls on the spy. Known limit: code ripr does not read, a Jest `automock` or
 `restoreMocks` setting, a Jest
 `setupFiles` / `setupFilesAfterEnv` module or a Vitest run with
@@ -615,7 +623,9 @@ gap.
     mailer }` from it and runs `const send = jest.spyOn(mailer, "send");
     announceMail(7); expect(send).toHaveBeenCalledWith("order 7");`:
     `mock_expectation` / strong, `exposed`, with `vi.spyOn`, `it`, a
-    renamed import, or imports from `@jest/globals`. The same stays
+    renamed import, imports from `@jest/globals`, or other tests in the
+    file that name no `mailer` (an unrelated `expect(1 + 1).toBe(2)`
+    test, an earlier `announceMail(1)` test). The same stays
     `weakly_exposed` with any of these in the owner: a second call
     (`log(id)`, `id.toFixed(0)`), a second mention of `mailer`, a read
     of another module binding (`void config.suffix`), a parameter
@@ -633,7 +643,10 @@ gap.
     or `mailer` imported from another module; or in the file: a second
     or commented `spyOn`, a `\u` escape, a dynamic `import(`,
     `test.each`, `test.concurrent`, `jest.mock(...)` or
-    `jest.retryTimes(...)`, a hook (`beforeEach`), an earlier test, a
+    `jest.retryTimes(...)`, a hook (`beforeEach`), another test that
+    names `mailer` (a `mailer.send = jest.fn()` write, a
+    `mockRestore()`, a later `mailer.send("x")`, inside a template
+    included) or a namespace or default import of the module, a
     `describe` wrapper, a top-level statement, a side-effect, empty or
     `type` import, or an import from any other module.
 
