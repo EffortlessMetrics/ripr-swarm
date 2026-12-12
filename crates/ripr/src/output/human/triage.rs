@@ -2183,6 +2183,11 @@ fn complete_packet_preview_safe_action(
     let (Some(target_file), Some(verify)) = (target_file, verify) else {
         return generic();
     };
+    // #18019: a nested package's command runs from its package directory.
+    let verify = crate::output::python_repair_card::rooted_verify_display(
+        record.verify_cwd.as_deref(),
+        verify,
+    );
     // The action is the packet's own instruction and carries the concrete
     // assertion shape, so it is collapsed to one line but not truncated.
     let action = repair_route

@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- TypeScript: a nested package's verify command now names the directory it runs from. The human `verify:` lines and Safe next action print `(cd -- <package dir> && <command>)`, and the preview card, repair packet and gap ledger carry `cwd` / `verify_cwd`, as nested Python projects do; root-level packages are unchanged ([#18019](https://github.com/EffortlessMetrics/ripr-swarm/issues/18019)).

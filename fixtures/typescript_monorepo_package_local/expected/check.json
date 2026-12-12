@@ -116,7 +116,8 @@
         "static_limits": [],
         "suggested_assertion_shape": "Exact-value evidence is present; verify it targets the changed discriminator.",
         "verify": {
-          "command": "npx --no-install jest --coverage=false tests/discount.test.ts"
+          "command": "npx --no-install jest --coverage=false tests/discount.test.ts",
+          "cwd": "packages/pkg-a"
         },
         "why_not_actionable": "TypeScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract"
       },
