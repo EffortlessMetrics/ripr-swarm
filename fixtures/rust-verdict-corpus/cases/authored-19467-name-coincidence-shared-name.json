@@ -1,0 +1,52 @@
+{
+  "case_id": "authored-19467-name-coincidence-shared-name",
+  "subject_id": "authored-19467-name-coincidence",
+  "diff": "cases/authored-19467-name-coincidence-shared-name.diff",
+  "anchor": {
+    "file": "src/lib.rs",
+    "line": 5
+  },
+  "edit_kind": "behavior_preserving_rewrite",
+  "behavior_family": "closure_in_iterator_adaptor",
+  "test_shape": "exact_pin_far_from_boundary",
+  "hard_case": "The test's local `ages` is spelled like the owner's parameter `ages`; the shared word is two bindings, not one.",
+  "truth": {
+    "state": "partially_discriminated",
+    "method": "runtime_mutant_kill",
+    "test_command": "cargo test",
+    "toolchain": "rustc 1.100.0 (0ef1bc386 2026-11-09), x86_64-unknown-linux-gnu",
+    "mutants": [
+      {
+        "replacement": "ages.iter().filter(|&&a| a > 18).count()",
+        "mutated_line": "ages.iter().filter(|&&a| a > 18).count()",
+        "outcome": "tests_passed",
+        "failing_test": null,
+        "equivalence_review": "not equivalent: the owner returns 0 instead of 1 for &[18]; the test's three elements are all far above 18"
+      },
+      {
+        "replacement": "ages.iter().filter(|&&a| a < 18).count()",
+        "mutated_line": "ages.iter().filter(|&&a| a < 18).count()",
+        "outcome": "tests_failed",
+        "failing_test": "tests::three_adults_named_like_the_parameter",
+        "equivalence_review": "not equivalent: three_adults_named_like_the_parameter fails on it"
+      }
+    ]
+  },
+  "expected": {
+    "ideal_verdict": "gap",
+    "acceptable_verdicts": [
+      "gap",
+      "limited"
+    ]
+  },
+  "reasoning": "`let ages = vec![40; 3]; assert_eq!(count_adults(&ages), 3);` pins the count for inputs far from the boundary, so 1 of 2 listed mutants passes cargo test. Before #19467 the test's own `ages` confirmed observation of the changed `ages.iter()..` expression by name and the row read credited, a false exposed. The twin case authored-19467-name-coincidence-other-name is the same test with the local renamed and must read the same.",
+  "labeling_observation": {
+    "ripr_commit": "da006782",
+    "full_checkout_verdict": "gap",
+    "full_checkout_classifications": [
+      "infection_unknown",
+      "weakly_exposed"
+    ],
+    "excerpt_parity": "matched"
+  }
+}
