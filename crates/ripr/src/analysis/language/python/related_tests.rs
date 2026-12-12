@@ -4450,9 +4450,9 @@ pub(super) fn method_calls_only_on_test_module_classes(test: &PythonTest, method
                             python_callee_start_has_boundary(body, *idx)
                                 && !line_prefix_looks_like_comment_or_string(body, *idx)
                         })
-                        .any(|(idx, _)| {
+                        .any(|(idx, construct)| {
                             binding_target_for_construction(body, idx).as_deref() == Some(receiver)
-                                && construction_is_whole_value(body, idx + class.name.len())
+                                && construction_is_whole_value(body, idx, construct)
                         })
             })
     };
@@ -4479,15 +4479,6 @@ pub(super) fn method_calls_only_on_test_module_classes(test: &PythonTest, method
         }
     }
     saw_call
-}
-
-/// A prefix like `client = FakeClient() if flag else view` does not prove
-/// which receiver holds the method. Only a trailing comment is harmless.
-fn construction_is_whole_value(body: &str, open: usize) -> bool {
-    super::no_behavior::matching_call_paren(body, open).is_some_and(|close| {
-        let rest = body[close + 1..].lines().next().unwrap_or_default().trim();
-        rest.is_empty() || rest.starts_with('#')
-    })
 }
 
 /// The callee name of the trailing call in `before` (`Cart(...)` -> `Cart`,
