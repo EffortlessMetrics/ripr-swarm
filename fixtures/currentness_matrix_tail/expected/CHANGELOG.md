@@ -426,3 +426,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — currentness_matrix_tail (32)
+
+Reason:
+RIPR-SPEC-0156: removal-only next step says what to check (#17401)
+
+Command:
+`cargo xtask goldens bless currentness_matrix_tail --reason "..."`
+
+Updated:
+- `expected/human.txt`

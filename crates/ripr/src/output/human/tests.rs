@@ -2459,7 +2459,7 @@ fn hidden_block_all_base_side_run_names_base_side_evidence() {
     // #15335: a removal-only run names why nothing is selected.
     assert!(
         rendered.contains(
-            "  State: every finding left is on removed code, which is never an edit target\n"
+            "  State: every finding left is on removed code, so ripr suggests no new test\n"
         ),
         "{rendered}"
     );
@@ -2469,7 +2469,7 @@ fn hidden_block_all_base_side_run_names_base_side_evidence() {
     );
     assert!(
         rendered.contains(
-            "  Safe next action: the diff removes code, and removed code is never an edit target, so nothing is selected for repair; static evidence on the removed code: 2 partly noticed. Rerun with --format human-full for the evidence on each removed line\n"
+            "  Safe next action: the diff removes code, so ripr suggests no new test; still check the removal: a test that appears to check removed behavior may need updating, and removed behavior no test checks deserves a manual look. Static evidence on the removed code: 2 partly noticed. Rerun with --format human-full for the evidence on each removed line\n"
         ),
         "{rendered}"
     );
