@@ -53,30 +53,25 @@ fn inspect_source(
         new,
     );
     let facts = typescript_missing_discriminators(&shape, 2, new, None);
-    let context = TsRowMissContext {
-        class: &ExposureClass::WeaklyExposed,
-        static_limited: false,
-        probe_shape: &shape,
-        line_text: new,
+    let mock_facts = MockCallFacts::read(
+        new,
+        owner.source_text.as_deref(),
+        &owner.name,
+        &owner.params,
+    );
+    let pin_facts = PinFacts::default();
+    let push_facts = Default::default();
+    let mut context = TsRowMissContext::for_test(
+        &shape,
+        new,
         owner,
-        alias_map: None,
-        workspace_root: None,
-        credits: CreditFacts {
-            mock_facts: &MockCallFacts::read(
-                new,
-                owner.source_text.as_deref(),
-                &owner.name,
-                &owner.params,
-            ),
-            pin_facts: &PinFacts::default(),
-            push_facts: &Default::default(),
-            changed_field: field,
-            changed_fields: &[],
-            unchanged_shorthand: None,
-        },
-        discriminator: facts.first(),
-        error_facts: &errors,
-    };
+        &mock_facts,
+        &pin_facts,
+        &push_facts,
+        &errors,
+    );
+    context.credits.changed_field = field;
+    context.discriminator = facts.first();
     if matches!(
         shape.family,
         ProbeFamily::SideEffect | ProbeFamily::CallDeletion
