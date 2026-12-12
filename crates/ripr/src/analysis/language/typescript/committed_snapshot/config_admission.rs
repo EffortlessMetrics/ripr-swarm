@@ -1,9 +1,15 @@
 use super::*;
 
+pub(super) enum RootScan {
+    Refuse,
+    DeclarationsOnly,
+    Inspect,
+}
+
 /// Admit the exported config's construction, rather than assuming the first
 /// object literal in a merged call is the complete config (#9940). This is a
 /// bounded source reader, not execution of arbitrary JavaScript.
-pub(super) fn exported_config_is_unread(text: &str, file_name: &str) -> bool {
+pub(super) fn exported_config(text: &str, file_name: &str) -> RootScan {
     use oxc_ast_visit::{Visit, walk};
 
     fn export_member(object: &Expression<'_>, key: &str) -> bool {
@@ -186,7 +192,16 @@ pub(super) fn exported_config_is_unread(text: &str, file_name: &str) -> bool {
         ) {
         }
 
-        fn visit_class_body(&mut self, _: &oxc_ast::ast::ClassBody<'a>) {}
+        fn visit_class_body(&mut self, body: &oxc_ast::ast::ClassBody<'a>) {
+            // Keys evaluate in the outer scope, unlike methods and initializers.
+            for element in &body.body {
+                if element.computed()
+                    && let Some(key) = element.property_key()
+                {
+                    self.visit_property_key(key);
+                }
+            }
+        }
     }
 
     // An assignment through another name can select the same preset. Track
@@ -519,7 +534,11 @@ pub(super) fn exported_config_is_unread(text: &str, file_name: &str) -> bool {
     if text.trim_start().starts_with('{')
         && let Ok(serde_json::Value::Object(config)) = serde_json::from_str(text)
     {
-        return jest && json_preset_is_unread(config.get("preset"));
+        return if jest && json_preset_is_unread(config.get("preset")) {
+            RootScan::Refuse
+        } else {
+            RootScan::Inspect
+        };
     }
     super::super::parse::parse_on_worker(
         Path::new("runner.config.ts"),
@@ -527,7 +546,7 @@ pub(super) fn exported_config_is_unread(text: &str, file_name: &str) -> bool {
         move |_, source, allocator| {
             let parsed = Parser::new(allocator, source, SourceType::ts()).parse();
             if !parsed.errors.is_empty() {
-                return true;
+                return RootScan::Refuse;
             }
             struct Exports<'p, 'a> {
                 program: &'p oxc_ast::ast::Program<'a>,
@@ -693,7 +712,7 @@ pub(super) fn exported_config_is_unread(text: &str, file_name: &str) -> bool {
             }
             exports.visit_program(&parsed.program);
             if exports.unread || exports.module_refs > exports.module_accounted {
-                return true;
+                return RootScan::Refuse;
             }
             let mut writes = Writes {
                 program: &parsed.program,
@@ -707,8 +726,23 @@ pub(super) fn exported_config_is_unread(text: &str, file_name: &str) -> bool {
                 unread: false,
             };
             writes.visit_program(&parsed.program);
-            writes.unread
+            if writes.unread {
+                return RootScan::Refuse;
+            }
+            // A CommonJS module that only declares functions leaves its initial
+            // exports object untouched. Any call, assignment or export must
+            // still pass the conservative root scan, including config factories.
+            if can_bind_exports
+                && !parsed.module_record.has_module_syntax
+                && !parsed.program.body.is_empty()
+                && parsed.program.body.iter().all(|statement| {
+                    matches!(statement, Statement::FunctionDeclaration(_) | Statement::EmptyStatement(_))
+                })
+            {
+                return RootScan::DeclarationsOnly;
+            }
+            RootScan::Inspect
         },
     )
-    .unwrap_or(true)
+    .unwrap_or(RootScan::Refuse)
 }
