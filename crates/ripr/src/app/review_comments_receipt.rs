@@ -328,7 +328,7 @@ impl ReviewCommentsReceiptRun {
 
     /// The receipt as written now. An `in_progress` checkpoint also carries
     /// the open phase and step as `completed: false` rows measured through
-    /// this instant (#1604 review): a producer killed before its cooperative
+    /// this instant (#1604 review): a producer terminated before its cooperative
     /// timeout handler runs never reaches `close_phase`, so without them the
     /// last sidecar could not say where the remaining budget went.
     fn checkpoint(&self) -> ReviewCommentsRunReceipt {

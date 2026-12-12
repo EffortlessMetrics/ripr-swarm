@@ -654,11 +654,11 @@ fn index_recompute_compatibility_records_named_limitation() -> Result<(), String
 
 /// Committed shape of an in-progress producer checkpoint, with observed
 /// times and run identity normalized. The xtask wrapper's hard-timeout
-/// test replays this file as the sidecar a killed producer left behind.
+/// test replays this file as the sidecar a terminated producer left behind.
 const IN_PROGRESS_CHECKPOINT: &str =
     include_str!("../../../tests/data/review_comments_in_progress_receipt.json");
 
-/// #1604 review: a producer killed before its cooperative timeout handler
+/// #1604 review: a producer terminated before its cooperative timeout handler
 /// runs never reaches `close_phase`. Each in-progress checkpoint therefore
 /// carries the open phase and step as `completed: false` rows, measured
 /// through a recorded instant, without closing them in memory.

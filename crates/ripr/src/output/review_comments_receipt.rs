@@ -105,7 +105,7 @@ pub(crate) struct ReviewCommentsRunReceipt<S = &'static str> {
     /// Unix time in milliseconds through which an `in_progress` checkpoint
     /// measured `phase_timings` (#1604). Its last row is the phase still
     /// running at that instant (`completed: false`). If the producer is
-    /// killed before it closes that phase, wall time after this instant is
+    /// terminated before it closes that phase, wall time after this instant is
     /// unattributed. Absent from terminal receipts, whose rows are closed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) phase_timings_measured_through_unix_ms: Option<u64>,

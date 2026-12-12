@@ -1924,15 +1924,15 @@ mod tests {
         fs::remove_dir_all(&repo).map_err(|err| format!("cleanup {}: {err}", repo.display()))
     }
 
-    /// #1604 review: a producer killed before its cooperative timeout
+    /// #1604 review: a producer terminated before its cooperative timeout
     /// handler runs leaves its last in-progress checkpoint, never a closed
     /// row. The replayed checkpoint is the producer's own committed shape
     /// (pinned by ripr's `in_progress_checkpoint_persists_the_open_phase_and_step`).
     /// The wrapper relabels it as a timeout and keeps the open phase row and
     /// its measured-through instant; the guidance packet carries neither.
     #[test]
-    fn wrapper_timeout_keeps_a_killed_producers_open_phase_checkpoint() -> Result<(), String> {
-        let (repo, options) = prepared_review_repo("ripr-review-comments-killed-checkpoint")?;
+    fn wrapper_timeout_keeps_a_terminated_producers_open_phase_checkpoint() -> Result<(), String> {
+        let (repo, options) = prepared_review_repo("ripr-review-comments-terminated-checkpoint")?;
         let mut checkpoint: Value = serde_json::from_str(include_str!(
             "../../../crates/ripr/tests/data/review_comments_in_progress_receipt.json"
         ))

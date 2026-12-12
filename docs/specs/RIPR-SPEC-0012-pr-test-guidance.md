@@ -132,7 +132,7 @@ Step rows subdivide their phase row; consumers must not add both (#1604).
 Each `in_progress` checkpoint the producer writes also carries the phase and
 step still running as `completed: false` rows, with
 `phase_timings_measured_through_unix_ms` naming the instant they were measured
-through. If the producer is killed before it closes that phase, the wrapper's
+through. If the producer is terminated before it closes that phase, the wrapper's
 timeout receipt keeps those rows and that instant; wall time after it is
 unattributed, not credited to any phase. Terminal receipts omit the instant.
 The guidance JSON omits this observed history and its instant from its embedded receipt so its
