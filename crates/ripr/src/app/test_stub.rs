@@ -1268,6 +1268,20 @@ pub(crate) fn check_stub_routes(
     let Ok(config) = crate::config::load_for_root(root) else {
         return Vec::new();
     };
+    // Every complete-workspace lookup below (entry facts, stub choices)
+    // reads the same corpus: build its index once for the whole pass.
+    analysis::with_shared_complete_preparation(|| {
+        stub_routes_for_subjects(root, &config, selected, hidden, seam_index)
+    })
+}
+
+fn stub_routes_for_subjects(
+    root: &Path,
+    config: &RiprConfig,
+    selected: Option<&Finding>,
+    hidden: Vec<&Finding>,
+    seam_index: &mut Option<analysis::FileSeamIndex>,
+) -> Vec<StubRoute> {
     let plans = selected
         .into_iter()
         .map(|finding| (finding, false))
@@ -1280,12 +1294,12 @@ pub(crate) fn check_stub_routes(
             Some(PendingStubRoute {
                 finding_id: finding.id.clone(),
                 hidden,
-                decision: plan_stub_decision(root, &config, finding, hidden, seam_index)?,
+                decision: plan_stub_decision(root, config, finding, hidden, seam_index)?,
             })
         })
         .collect();
-    let routes = finish_stub_routes(root, &config, plans, |file, ids| {
-        classify_stub_choices(root, &config, file, ids)
+    let routes = finish_stub_routes(root, config, plans, |file, ids| {
+        classify_stub_choices(root, config, file, ids)
     });
     // `ripr check` runs this lookup under what is left of its time budget. A
     // stub's syntax can resolve while the existing-test lookup behind it
@@ -1491,7 +1505,22 @@ fn resolve_at(
     if return_value_exact_line {
         candidates.retain(|candidate| candidate.seam().display_line() == line);
     }
-    candidates.sort_by_key(|candidate| candidate.seam().display_line().abs_diff(line));
+    // A seam's `display_line` is where its expression starts, while `--at`
+    // names the changed line. A predicate written across two lines starts on
+    // the first one, so the seam that *contains* the named line is the one
+    // the finding means, and a seam that merely starts there is not (#18472).
+    let contains_named_line = |candidate: &AtCandidate<'_>| {
+        candidate
+            .seam()
+            .span()
+            .is_some_and(|span| span.start_line < line && line <= span.end_line)
+    };
+    candidates.sort_by_key(|candidate| {
+        (
+            !contains_named_line(candidate),
+            candidate.seam().display_line().abs_diff(line),
+        )
+    });
     // A single-file parse lists every seam, not only the reported gaps, so
     // two disjoint seams of one kind that rank equally (`a > 10 && b > 20`)
     // cannot be told apart by `--at` and `--kind`. Picking the first could
@@ -1503,6 +1532,7 @@ fn resolve_at(
         let rank = |candidate: &AtCandidate<'_>| {
             (
                 candidate.seam().kind(),
+                !contains_named_line(candidate),
                 candidate.seam().display_line().abs_diff(line),
             )
         };
@@ -1852,10 +1882,13 @@ pub(crate) fn write_test_stub(
                 .map_err(|error| format!("failed to read {}: {error}; check that the file still exists and is readable, then rerun", relative.display()))?;
             let separator = if current.ends_with('\n') || current.is_empty() {
                 ""
+            } else if is_predominantly_crlf(&current) {
+                "\r\n"
             } else {
                 "\n"
             };
-            let updated = format!("{current}{separator}{}", stub.text);
+            let text = match_line_endings(&stub.text, &current);
+            let updated = format!("{current}{separator}{text}");
             crate::atomic_file::write(&path, updated.as_bytes(), "test stub")?;
         }
         TestStubPlacement::NewIntegrationFile { .. } => {
@@ -1932,13 +1965,18 @@ pub(crate) fn revalidate_already_present_stub(
 /// is predominantly CRLF with CRLF breaks so the write does not leave mixed
 /// line endings behind.
 fn match_line_endings(text: &str, file: &str) -> String {
-    let crlf = file.matches("\r\n").count();
-    let lf = file.matches('\n').count();
-    if crlf > 0 && crlf * 2 > lf {
+    if is_predominantly_crlf(file) {
         text.replace("\r\n", "\n").replace('\n', "\r\n")
     } else {
         text.to_string()
     }
+}
+
+/// Whether most line breaks in `file` are CRLF (#17162).
+fn is_predominantly_crlf(file: &str) -> bool {
+    let crlf = file.matches("\r\n").count();
+    let lf = file.matches('\n').count();
+    crlf > 0 && crlf * 2 > lf
 }
 
 /// The root-relative manifest of the Cargo package that will own the stub:

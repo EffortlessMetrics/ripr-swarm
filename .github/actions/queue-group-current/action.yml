@@ -1,5 +1,13 @@
 name: Check current native queue group
-description: Stop the next proof phase only when a complete native ref read proves this queue composition obsolete.
+description: Stop the next proof phase only when a complete native ref read proves this queue composition obsolete, or, where requested, when an entry ahead of it in the composition has already failed its required result.
+inputs:
+  predecessors:
+    description: >-
+      'true' also reads the required result of the queue groups this
+      composition is built on and withholds the next phase when one of them
+      has failed (#17438). Anything unreadable retains the existing proof.
+    required: false
+    default: 'false'
 runs:
   using: composite
   steps:
@@ -109,3 +117,89 @@ runs:
         report superseded "$reason"
         echo '::error::The native queue ref no longer names this composition; the next proof phase is withheld.' || true
         exit 1
+    - name: Read required results of the groups ahead
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        QUEUE_PREDECESSORS: ${{ inputs.predecessors }}
+        QUEUE_EVENT: ${{ github.event_name }}
+        QUEUE_REPOSITORY: ${{ github.repository }}
+        QUEUE_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+        QUEUE_HEAD_SHA: ${{ github.event.merge_group.head_sha }}
+        QUEUE_RESULT_NAME: Ripr Rust Small Result
+      run: |
+        # Under ALLGREEN a group that contains a failed entry cannot land.
+        # Unreadable or partial metadata retains the existing proof.
+        set +e
+        set -uo pipefail
+        api_reads=0
+        report() {
+          printf 'queue_predecessor_result=%s reason=%s api_reads=%s\n' "$1" "$2" "$api_reads" || true
+          if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            printf 'Queue predecessor guard: **%s** (%s); API reads: %s.\n' "$1" "$2" "$api_reads" >> "$GITHUB_STEP_SUMMARY" || true
+          fi
+          return 0
+        }
+        unknown() { report unknown "$1"; exit 0; }
+        [ "${QUEUE_PREDECESSORS:-}" = true ] || { report not_requested phase_without_predecessor_read; exit 0; }
+        [ "${QUEUE_EVENT:-}" = merge_group ] || { report not_applicable non_queue_event; exit 0; }
+        [ -n "${GH_TOKEN:-}" ] || unknown missing_native_token
+        [ "${QUEUE_REPOSITORY:-}" = EffortlessMetrics/ripr-swarm ] || unknown native_repository
+        [[ "${QUEUE_BASE_SHA:-}" =~ ^[0-9a-f]{40}$ && "${QUEUE_HEAD_SHA:-}" =~ ^[0-9a-f]{40}$ ]] || unknown native_subject
+        checkout=$(git rev-parse --verify HEAD 2>/dev/null) || unknown checkout_unavailable
+        [ "$checkout" = "$QUEUE_HEAD_SHA" ] || unknown checkout_subject
+        # Each first-parent commit between the base and this head is the head of
+        # one group ahead; admission already required that chain to be linear.
+        chain=$(git rev-list --first-parent "$QUEUE_BASE_SHA..$QUEUE_HEAD_SHA" 2>/dev/null) || unknown history_unavailable
+        [ "$(printf '%s\n' "$chain" | head -n 1)" = "$QUEUE_HEAD_SHA" ] || unknown history_subject
+        oldest=$(printf '%s\n' "$chain" | tail -n 1)
+        [ "$(git rev-parse --verify "$oldest^" 2>/dev/null)" = "$QUEUE_BASE_SHA" ] || unknown history_not_linear
+        ahead=$(printf '%s\n' "$chain" | tail -n +2)
+        [ -n "$ahead" ] || { report clear no_group_ahead; exit 0; }
+        [ "$(printf '%s\n' "$ahead" | wc -l)" -le 64 ] || unknown chain_too_long
+        ahead_json=$(printf '%s\n' "$ahead" | jq -Rn '[inputs]') || unknown capture_unavailable
+        frame=$(mktemp "${RUNNER_TEMP:-/tmp}/ripr-queue-ahead.XXXXXX") || unknown capture_unavailable
+        trap 'rm -f -- "$frame" >/dev/null 2>&1 || true' EXIT
+        read_api() {
+          api_reads=$((api_reads + 1))
+          timeout --kill-after=1s 8s gh api --hostname github.com --method GET "$1" > "$frame" 2>/dev/null || return 1
+          [ "$(wc -c < "$frame")" -le 4194304 ] || return 1
+          jq -e 'type == "object"' "$frame" >/dev/null 2>&1
+        }
+        # One page of the newest queue runs covers the live window; an older
+        # failed run is simply not seen and the existing proof continues.
+        read_api "repos/$QUEUE_REPOSITORY/actions/workflows/routed-rust.yml/runs?event=merge_group&per_page=100" || unknown runs_read_failed
+        candidates=$(jq -r --argjson ahead "$ahead_json" '
+          if (.workflow_runs | type) != "array" then error("not a run collection") else .workflow_runs end |
+          map(select(type == "object" and .event == "merge_group" and
+            (.id | type == "number") and (.head_sha as $sha | $ahead | index($sha) != null) and
+            (.head_branch | type == "string" and startswith("gh-readonly-queue/main/pr-")))) |
+          group_by(.head_sha) | map(max_by(.id)) |
+          map(select(.status == "completed" and (.conclusion == "failure" or .conclusion == "cancelled"))) |
+          sort_by(if .conclusion == "failure" then 0 else 1 end) | .[:2][] | "\(.head_sha) \(.id)"
+        ' "$frame" 2>/dev/null) || unknown invalid_run_collection
+        [ -n "$candidates" ] || { report clear no_finished_failure_ahead; exit 0; }
+        # Only the newest run of a group counts: a newer run still in progress
+        # has no required result yet, and the older failed one would be read.
+        # A run can fail or be cancelled while its required result is absent,
+        # cancelled or green. Only that result, failed in that run, is conclusive.
+        while read -r sha run; do
+          [[ "$sha" =~ ^[0-9a-f]{40}$ && "$run" =~ ^[1-9][0-9]*$ ]] || unknown invalid_run_collection
+          read_api "repos/$QUEUE_REPOSITORY/commits/$sha/check-runs?filter=latest&per_page=100" || unknown result_read_failed
+          verdict=$(jq -r --arg sha "$sha" --arg run "$run" --arg name "$QUEUE_RESULT_NAME" --arg repo "$QUEUE_REPOSITORY" '
+            if (.check_runs | type) != "array" or .total_count != (.check_runs | length) then error("partial") else .check_runs end |
+            map(select(.name == $name)) |
+            if length == 1 and .[0].head_sha == $sha and .[0].app.slug == "github-actions" and
+              .[0].status == "completed" and .[0].conclusion == "failure" and
+              (.[0].details_url | type == "string" and
+                startswith("https://github.com/" + $repo + "/actions/runs/" + $run + "/job/"))
+            then "failed" else "open" end
+          ' "$frame" 2>/dev/null) || unknown invalid_result_collection
+          if [ "$verdict" = failed ]; then
+            report failed "required_result_failed_ahead:$sha:run_$run"
+            echo "::error::Group $sha ahead of this composition failed its required result (run $run); this composition cannot land and the next proof phase is withheld." || true
+            exit 1
+          fi
+        done <<< "$candidates"
+        report clear no_failed_required_result_ahead
+        exit 0

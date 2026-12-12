@@ -779,7 +779,8 @@ failures first and a `Fix:` line each; `-v`/`--verbose` restores the full
 detail dump. `ripr doctor --json` remains the complete typed report. Compact
 `--profile source-build` still reports enabled primary language runtimes as
 advisory lines; optional extra tools stay behind verbose. Compact still
-discloses a refused `[perl].executable` (not run). A failing `cargo_toml`
+discloses a refused `[perl].executable` (not run) and names its
+`RIPR_ALLOW_REPO_PERL_EXECUTABLE=1` recovery route. A failing `cargo_toml`
 or required runtime does not recommend `ripr check`. The compact enablement
 tip is one physical line and names `enabled = [...]` under `[languages]`,
 not as same-line TOML. A tool probe that ran and then exited nonzero

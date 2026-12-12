@@ -15,7 +15,7 @@ use rustpython_parser::ast::{self, Constant, Expr, Mod, Ranged, Stmt};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub(super) struct Witnesses {
     observed: BTreeSet<(PathBuf, usize, String)>,
     pub(super) unresolved: bool,
