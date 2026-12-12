@@ -3233,7 +3233,7 @@ fn analyzer_limitation_agent_and_human_surfaces_name_one_route() {
 
     let note = human_note(&output);
     assert!(
-        note.contains("tests cannot close ripr's tracing limitation"),
+        note.contains("tests through the public API cannot close ripr's tracing limitation"),
         "{note}"
     );
     assert!(
@@ -3285,7 +3285,7 @@ fn mixed_no_path_note_keeps_the_test_route_and_names_the_analyzer_limit() {
     ]);
     let note = human_note(&output);
     assert!(
-        note.contains("if none does, add co-located tests that observe the changed behavior; where a finding's next step says tests cannot close its limitation, add a test only for an independently confirmed gap."),
+        note.contains("if none does, add co-located tests that observe the changed behavior; where a finding's next step says tests through the public API cannot close its limitation, add a test only for an independently confirmed gap."),
         "{note}"
     );
 }
