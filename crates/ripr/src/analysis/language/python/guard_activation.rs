@@ -575,31 +575,18 @@ fn walk_guards(owner: &PythonOwner, owner_source: &str, changed_line: usize) -> 
     if changed.trim().is_empty() {
         return None;
     }
-    let mut threshold = lines.indent(changed_index)?;
     let mut conditions = Vec::new();
     let mut else_chains = Vec::new();
-    // Docstring text that reads like `else:` / `if X:` is not a branch.
     let body_start = owner_body_start(owner_source, owner);
-    for index in (body_start..changed_index).rev() {
-        let (masked, starts_in_code) = lines.triple(index)?;
-        let trimmed = lines.line(index)?.trim();
-        let indent = lines.indent(index)?;
-        // A header that opens a multi-line string cannot be read or skipped:
-        // stepping over it would attach an earlier sibling's guard.
-        if masked_header_opens_string(trimmed, masked, starts_in_code) && indent < threshold {
+    let mut cursor = changed_index;
+    while let Some(index) = lines.enclosing_line(cursor).filter(|&i| i >= body_start) {
+        cursor = index;
+        // A header opening a multi-line string is a barrier. Crossing it
+        // could incorrectly attach an earlier sibling's guard.
+        if lines.triple(index)?.0 {
             return None;
         }
-        if masked {
-            continue;
-        }
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            continue;
-        }
-        if indent >= threshold {
-            // A body line (or this guard's own continuation): the nesting
-            // question lives further up.
-            continue;
-        }
+        let trimmed = lines.line(index)?.trim();
         if let Some(condition) = trimmed
             .strip_prefix("if ")
             .or_else(|| trimmed.strip_prefix("elif "))
@@ -609,7 +596,6 @@ fn walk_guards(owner: &PythonOwner, owner_source: &str, changed_line: usize) -> 
             // never a false exclusion), so it reads like an `if`.
             let condition = condition.trim_end().strip_suffix(':')?.trim();
             conditions.push((index, condition.to_string()));
-            threshold = indent;
             continue;
         }
         if trimmed.starts_with("else") {
@@ -620,27 +606,23 @@ fn walk_guards(owner: &PythonOwner, owner_source: &str, changed_line: usize) -> 
                 return None;
             }
             else_chains.extend(else_chain_conditions(&lines, index, body_start)?);
-            threshold = indent;
             continue;
         }
         if let Some(rest) = trimmed.strip_prefix("while ") {
             let condition = rest.trim_end().strip_suffix(':')?.trim();
             conditions.push((index, condition.to_string()));
-            threshold = indent;
             continue;
         }
         if let Some(iterable) = for_iterable(trimmed) {
             // A `for` body runs only when the iterable yields an element; the
             // atom reader evaluates `len(NAME) > 0` over a literal display.
             conditions.push((index, format!("len({iterable}) > 0")));
-            threshold = indent;
             continue;
         }
         if is_block_opener(trimmed) {
             // `for` / `with` / `try` / `except` / `finally` / `def` / `class`
             // open blocks this reader adds no condition for; the walk
             // continues at their indent. The owner header bounds the walk.
-            threshold = indent;
             continue;
         }
         // A dedented line that opens nothing readable: the source does not
@@ -668,27 +650,13 @@ fn else_chain_conditions(
 ) -> Option<Vec<(usize, String)>> {
     let else_indent = lines.indent(else_index)?;
     let mut chain = Vec::new();
-    for index in (body_start..else_index).rev() {
+    let mut cursor = else_index;
+    while let Some(index) = lines.previous_sibling(cursor).filter(|&i| i >= body_start) {
+        cursor = index;
+        if lines.triple(index)?.0 {
+            return None;
+        }
         let trimmed = lines.line(index)?.trim();
-        let (masked, starts_in_code) = lines.triple(index)?;
-        let indent = lines.indent(index)?;
-        // A sibling header that opens a multi-line string (a `for`/`while`
-        // whose `else` this is) is unreadable and must not be stepped over.
-        if masked_header_opens_string(trimmed, masked, starts_in_code) && indent <= else_indent {
-            return None;
-        }
-        if masked {
-            continue;
-        }
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            continue;
-        }
-        if indent > else_indent {
-            continue;
-        }
-        if indent < else_indent {
-            return None;
-        }
         let (condition, is_head) =
             match (trimmed.strip_prefix("elif "), trimmed.strip_prefix("if ")) {
                 (Some(rest), _) => (rest, false),
@@ -733,7 +701,11 @@ fn header_opens_deeper_block(
 /// and starts with a block keyword: a header whose own line opens a
 /// multi-line string. Its condition is unreadable and masking skips it, so a
 /// walk must fail open rather than step over it (#9919).
-fn masked_header_opens_string(trimmed: &str, masked: bool, starts_in_code: bool) -> bool {
+pub(super) fn masked_header_opens_string(
+    trimmed: &str,
+    masked: bool,
+    starts_in_code: bool,
+) -> bool {
     // Read the keyword boundary, not a required ASCII space: Python accepts
     // `for\ts in ...`, `for(s)in ...` and `while(...)` on these headers.
     let keyword = trimmed
@@ -816,85 +788,24 @@ fn early_exit_conditions(
     changed_line: usize,
 ) -> Vec<(usize, String)> {
     let lines = super::line_index::line_index(owner_source);
-    let in_string = |index: usize| lines.triple(index).map(|(masked, _)| masked);
-    let Some(changed_index) = changed_line.checked_sub(1) else {
+    let Some(mut cursor) = changed_line.checked_sub(1) else {
         return Vec::new();
     };
-    let (Some(changed), Some(block_indent)) =
-        (lines.line(changed_index), lines.indent(changed_index))
-    else {
-        return Vec::new();
-    };
-    if owner.start_line == 0 || changed.trim().is_empty() {
-        return Vec::new();
-    }
-    if in_string(changed_index).unwrap_or(true) {
+    if owner.start_line == 0
+        || lines.line(cursor).is_none_or(|line| line.trim().is_empty())
+        || lines.triple(cursor).is_none_or(|(masked, _)| masked)
+    {
         return Vec::new();
     }
     let mut found = Vec::new();
-    for index in (owner_body_start(owner_source, owner)..changed_index).rev() {
-        let (Some(masked), Some(raw), Some(indent)) =
-            (in_string(index), lines.line(index), lines.indent(index))
-        else {
-            continue;
-        };
-        if masked {
-            // Docstring or multi-line string text is not code.
-            continue;
-        }
-        let trimmed = raw.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            continue;
-        }
-        if indent < block_indent {
-            // Left the changed line's block; enclosing levels are not read.
-            break;
-        }
-        if indent > block_indent {
-            continue;
-        }
-        let Some(condition) = trimmed
-            .strip_prefix("if ")
-            .and_then(|rest| rest.trim_end().strip_suffix(':'))
-        else {
-            continue;
-        };
-        let mut body: Vec<(&str, usize)> = Vec::new();
-        let mut chain_continues = false;
-        for next in index + 1..lines.len() {
-            let (Some(line), Some(line_indent)) = (lines.line(next), lines.indent(next)) else {
-                break;
-            };
-            if in_string(next).unwrap_or(false) {
-                // String text is not a statement: a closing line that reads
-                // `return ..."""` neither ends the body nor exits it.
-                continue;
-            }
-            let t = line.trim();
-            if t.is_empty() || t.starts_with('#') {
-                continue;
-            }
-            if line_indent > block_indent {
-                body.push((line, line_indent));
-                continue;
-            }
-            chain_continues = t.starts_with("elif ") || t.starts_with("else");
-            break;
-        }
-        // The last body statement must sit at the body's own top level; a
-        // nested `return` under an inner `if` does not always exit.
-        let terminates = match (body.first(), body.last()) {
-            (Some((_, first_indent)), Some((last, last_indent))) => {
-                let t = last.trim();
-                first_indent == last_indent
-                    && (t == "return"
-                        || t.starts_with("return ")
-                        || t == "raise"
-                        || t.starts_with("raise "))
-            }
-            _ => false,
-        };
-        if terminates && !chain_continues {
+    let body_start = owner_body_start(owner_source, owner);
+    while let Some(index) = lines.preceding_exit(cursor).filter(|&i| i >= body_start) {
+        cursor = index;
+        if let Some(condition) = lines
+            .line(index)
+            .and_then(|line| line.trim().strip_prefix("if "))
+            .and_then(|rest| rest.strip_suffix(':'))
+        {
             found.push((index, condition.trim().to_string()));
         }
     }
