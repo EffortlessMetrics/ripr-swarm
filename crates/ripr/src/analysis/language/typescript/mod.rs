@@ -163,6 +163,7 @@ mod mock_scope;
 mod module_class_nodes;
 mod module_entries;
 mod module_value_reads;
+mod namespace_functions;
 #[cfg(test)]
 mod negated_jest_assertion_tests;
 mod nested_owner_call;
@@ -222,7 +223,9 @@ mod self_comparing_assertion_tests;
 mod setup_file_mocks;
 mod shadow_index;
 mod spread_override_guard;
+mod static_class_receivers;
 mod static_limit;
+mod static_method_imports;
 mod static_require_binding;
 mod switch_return_witness;
 mod table_loop_rows;

@@ -352,11 +352,45 @@ fn extract_tests_expanding_suite_factories(
         withhold_rebound_scope_receivers(source, &masked, &scope.sites, &mut tests);
         // File-wide lists are held once and shared by every test of the file.
         let shared_mocks: Shared<String> = mocks.into();
+        let named_imports = imports
+            .iter()
+            .filter(|import| !import.namespace && import.imported.is_some())
+            .map(|import| import.local.as_str());
+        let stable = static_class_receivers::stable_classes(&ret.program.body, named_imports);
+        // Aliases of one imported class share it: when any alias escapes,
+        // none of them is a stable receiver. A namespace import of the same
+        // module (`M.Codec`) is not read here, so it can escape unseen.
+        let escaped: std::collections::BTreeSet<(&str, &str)> = imports
+            .iter()
+            .filter(|import| !import.namespace && !stable.contains(import.local.as_str()))
+            .filter_map(|import| Some((import.source.as_str(), import.imported.as_deref()?)))
+            .collect();
+        let namespaced: std::collections::BTreeSet<&str> = imports
+            .iter()
+            .filter(|import| import.namespace)
+            .map(|import| import.source.as_str())
+            .collect();
+        let stable_classes: Shared<String> = imports
+            .iter()
+            .filter(|import| {
+                !import.namespace
+                    && stable.contains(import.local.as_str())
+                    && !namespaced.contains(import.source.as_str())
+                    && import.imported.as_deref().is_some_and(|imported| {
+                        !escaped.contains(&(import.source.as_str(), imported))
+                    })
+            })
+            .map(|import| import.local.clone())
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>()
+            .into();
         let shared_imports: Shared<TypeScriptImport> = imports.clone().into();
         let type_only_import_locals = type_only_import_names(&ret.program.body);
         for test in &mut tests {
             test.type_only_import_locals = type_only_import_locals.clone();
             test.mocks_in_file = shared_mocks.clone();
+            test.stable_static_class_imports = stable_classes.clone();
             test.imports_in_file = shared_imports.clone();
         }
         let code = blank_ranges(source, &masked);
@@ -384,6 +418,19 @@ fn extract_tests_expanding_suite_factories(
         }
         let mut member_only = default_member_only_locals(&imports, &code);
         member_only.extend(namespace_member_call_locals(&imports, &code));
+        let named_imports = imports.iter().filter(|import| {
+            !import.namespace
+                && import
+                    .imported
+                    .as_deref()
+                    .is_some_and(|name| name != "default")
+        });
+        for (local, members) in namespace_functions::stable_member_calls(
+            &ret.program.body,
+            named_imports.map(|import| import.local.as_str()),
+        ) {
+            member_only.extend(members.into_iter().map(|member| (local.to_owned(), member)));
+        }
         if !member_only.is_empty() {
             let member_only: Shared<_> = member_only.into();
             for test in &mut tests {
@@ -3881,6 +3928,7 @@ pub(crate) fn test_from_statement<'s, 'a>(
         mocks_in_file: Default::default(),
         imports_in_file: Default::default(),
         unstable_member_roots_in_file: Default::default(),
+        stable_static_class_imports: Default::default(),
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),

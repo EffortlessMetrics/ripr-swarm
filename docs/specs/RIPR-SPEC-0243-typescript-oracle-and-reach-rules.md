@@ -1262,6 +1262,19 @@ Candidates come from the first non-empty tier:
    it reaches once, so per-line classification does not rescan them. The importer's calls ride in the per-file export facts
    (file-fact schema 8), so resolution never re-parses an importer, and run
    only for owners of changed files.
+   **Exported namespace functions (#18443).** A directly exported concrete
+   function in a top-level runtime TypeScript namespace owns its body as
+   `Namespace.member`. An ordinary named import, including a renamed import
+   or resolved barrel, can call that member. Its bare calls to imported helpers
+   use the same bounded cross-module rules above. Function overloads and
+   erased type declarations can coexist with the implementation. Ambient,
+   nested, private, duplicate and runtime-merged declarations supply no entry.
+   An ordinary call to a generator leaves its body dormant. A function that
+   reads `this` in its body or a parameter default can expose the namespace.
+   The namespace object must retain its identity in the declaring and test
+   modules. A static member read into a variable or argument preserves it,
+   while a write, a computed member, a use of the object as a value or an
+   inherited member refuses it. A shadowed receiver cannot establish a call.
    **Closure continuation (#13592).** The same-module graph also records
    closure edges: a reference to another top-level declaration that is not a
    recorded bare call, read from the AST of the declaration's code (a
@@ -1330,6 +1343,14 @@ Candidates come from the first non-empty tier:
    owner module, with no shadow (including an enclosing describe-level or
    test-callback binding), mock or comment/string-only mention; it reads at
    most `weakly_exposed`.
+
+   A named exported class can also be the terminal importer (#18519). Calling
+   its public static method reaches a named value import that the implementation
+   calls directly. The class, method and helper must retain their identities
+   through imports, aliases and barrels. A replaced member, escaped class,
+   computed member, type-only import or call inside a deferred function adds no
+   edge. This indirect helper reach carries `static_unknown` and supplies no
+   repair packet.
 
 Relation rank, `uses_oracle` and reason:
 

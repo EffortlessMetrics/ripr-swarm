@@ -105,11 +105,39 @@ pub(crate) fn owners_from_program(
     // #7812: keep the original owner when `export default ident`
     // snapshots the binding before that reassignment.
     owners = without_reassigned_esm_bindings(&program.body, owners);
-    let (entries, outbound, value_names) = module_entries_and_outbound(
-        &program.body,
-        source,
-        &extract_imports_for_test_file(&program.body),
-    );
+    let entry_imports = extract_imports_for_test_file(&program.body);
+    let (entries, mut outbound, value_names) =
+        module_entries_and_outbound(&program.body, source, &entry_imports);
+    // Namespace members are qualified by their runtime export. Run the
+    // existing module graph on the namespace block to resolve its imported
+    // helper calls with the usual shadow, replacement and closure checks.
+    for namespace in namespace_functions::exported_namespaces(&program.body).into_values() {
+        if !entry_imports.is_empty() {
+            let (_, calls, _) =
+                module_entries_and_outbound(&namespace.block.body, source, &entry_imports);
+            for mut call in calls {
+                call.receiver = Some(TypeScriptImportReceiver::Namespace);
+                for entry in &mut call.entries {
+                    entry.name = format!("{}.{}", namespace.name, entry.name);
+                }
+                outbound.push(call);
+            }
+        }
+        for function in namespace.functions {
+            if let Some(id) = &function.id {
+                let name = format!("{}.{}", namespace.name, id.name);
+                owners.push(owner_from_function(
+                    file,
+                    source,
+                    &name,
+                    function,
+                    OwnerKind::Function,
+                    false,
+                    &imports,
+                ));
+            }
+        }
+    }
     // A CommonJS whole-export entry (#16369) stands for the function the
     // owner side proved is the whole export; any other is dropped.
     let whole_exports: std::collections::BTreeSet<String> = owners
@@ -164,6 +192,13 @@ pub(crate) fn owners_from_program(
     }
     let instance_fields = class_instance_field_names(program);
     let repeated_names = repeated_class_names(program);
+    outbound.extend(static_method_imports::outbound(
+        program,
+        source,
+        &owners,
+        &entry_imports,
+        &repeated_names,
+    ));
     assign_class_entries(&mut owners, &instance_fields, &repeated_names);
     // A method of a module-private class an exported entry constructs
     // (`Class.method` graph node, #15928) also carries those entries.
@@ -3431,6 +3466,7 @@ fn collect_gap_shapes(
             ),
         });
     };
+    let namespaces = namespace_functions::exported_namespaces(statements);
     for stmt in statements {
         match stmt {
             Statement::TSEnumDeclaration(decl) => {
@@ -3447,7 +3483,29 @@ fn collect_gap_shapes(
                     push("enum declaration", decl.span);
                 }
                 Some(Declaration::TSModuleDeclaration(decl)) => {
-                    push("module/namespace declaration", decl.span);
+                    if let Some(namespace) = namespaces.get(&decl.span.start) {
+                        // Keep disclosure on the namespace header and closing
+                        // brace as well as any member without its own owner.
+                        push(
+                            "module/namespace declaration",
+                            oxc_span::Span::new(decl.span.start, namespace.block.span.start),
+                        );
+                        push(
+                            "module/namespace declaration",
+                            oxc_span::Span::new(decl.span.end.saturating_sub(1), decl.span.end),
+                        );
+                        for member in &namespace.block.body {
+                            if !namespace
+                                .functions
+                                .iter()
+                                .any(|function| member.span().contains_inclusive(function.span))
+                            {
+                                push("module/namespace declaration", member.span());
+                            }
+                        }
+                    } else {
+                        push("module/namespace declaration", decl.span);
+                    }
                 }
                 Some(Declaration::ClassDeclaration(class)) => {
                     collect_class_element_shapes(class, &mut push);

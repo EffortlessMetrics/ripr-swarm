@@ -232,6 +232,9 @@ pub(crate) struct TypeScriptTest {
     /// Imported roots whose whole-file uses can rebind, mutate or escape
     /// their member value. Rule 15 cannot infer enum identity through them.
     pub(crate) unstable_member_roots_in_file: Shared<String>,
+    /// Named value imports whose uses preserve the identity of static methods.
+    #[serde(default)]
+    pub(crate) stable_static_class_imports: Shared<String>,
     /// Names the enclosing scopes bind for this test (declarations,
     /// `beforeEach`/`beforeAll` assignments, callback parameters), each
     /// resolved to its innermost scope. Used only to find receivers built
@@ -255,6 +258,8 @@ pub(crate) struct TypeScriptTest {
     /// per directly called member (#15923); read those through
     /// [`TypeScriptTest::namespace_member_calls_in_file`].
     /// Populated once per file by `extract_tests`.
+    /// Named imports whose namespace object retains its identity also carry
+    /// the `(local, member)` pairs they call directly (#18443).
     pub(crate) default_member_only_locals_in_file: Shared<(String, String)>,
     /// What each member the file calls on an ES namespace import of a BARREL
     /// (`import * as lib from '../src'; lib.f()`) resolves to through the
@@ -605,6 +610,8 @@ pub(crate) fn reshare_file_lists(tests: &mut [TypeScriptTest]) {
             .share_with(&previous.type_only_import_locals);
         test.unstable_member_roots_in_file
             .share_with(&previous.unstable_member_roots_in_file);
+        test.stable_static_class_imports
+            .share_with(&previous.stable_static_class_imports);
         test.identity_helpers_in_file
             .share_with(&previous.identity_helpers_in_file);
         test.default_member_only_locals_in_file

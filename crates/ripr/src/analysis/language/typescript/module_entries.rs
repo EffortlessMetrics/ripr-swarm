@@ -144,6 +144,15 @@ pub(crate) enum TypeScriptInstanceKind {
     Subclass,
 }
 
+/// Receiver required to reach the calling export. An ordinary export
+/// with the same spelling does not imply the same binding.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+pub(crate) enum TypeScriptImportReceiver {
+    StaticClass(String),
+    /// The entry already holds the full `Namespace.member` name.
+    Namespace,
+}
+
 /// Where a cross-module entry lives and which modules and bindings its reach
 /// to the owner passes through, so a test that mocks or fabricates any of them
 /// is refused per test.
@@ -151,6 +160,8 @@ pub(crate) enum TypeScriptInstanceKind {
 pub(crate) struct TypeScriptCrossModuleLink {
     /// The file that exports the entry name.
     pub(crate) file: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) receiver: Option<TypeScriptImportReceiver>,
     /// Canonical modules the chain imports through: every imported module and
     /// every re-export barrel resolved on the way (sorted, deduplicated).
     pub(crate) via_modules: Vec<String>,
@@ -164,6 +175,8 @@ pub(crate) struct TypeScriptCrossModuleLink {
 /// workspace-level resolution never re-parses the importer.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct OutboundImportCall {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) receiver: Option<TypeScriptImportReceiver>,
     pub(crate) import: TypeScriptImport,
     /// Exports of the importing module whose code reaches the call, each with
     /// the call edges from the export to the calling function.
@@ -387,6 +400,19 @@ pub(crate) fn module_entries_and_outbound<'a>(
                 .partition(|callee| nodes.contains_key(callee) || values.contains(callee));
         callees.insert(*name, top_level);
         if !imported.is_empty() {
+            // A local function declaration can look like a bare call in the
+            // text scan, for instance `function* decode()`. Require a free
+            // reference from the same AST. A factory product uses the
+            // factory's returned body, whose calls are already separated.
+            let imported = if node.factory.is_some() {
+                imported
+            } else {
+                node.references
+                    .iter()
+                    .copied()
+                    .filter(|local| imported.contains(*local))
+                    .collect()
+            };
             import_callees.insert(*name, imported);
         }
     }
@@ -561,6 +587,7 @@ pub(crate) fn module_entries_and_outbound<'a>(
         .into_iter()
         .filter_map(|(binding, by_name)| {
             Some(OutboundImportCall {
+                receiver: None,
                 import: (*bindings.get(binding)?).clone(),
                 entries: by_name.into_values().collect(),
             })
@@ -754,7 +781,7 @@ fn record_export(
 }
 
 /// A plain call-graph entry for the exported name `exported`.
-fn export_entry(exported: &str) -> TypeScriptModuleEntry {
+pub(super) fn export_entry(exported: &str) -> TypeScriptModuleEntry {
     TypeScriptModuleEntry {
         name: exported.to_string(),
         exported_as_default: exported == "default",
@@ -1074,7 +1101,9 @@ fn push_unbound<'a>(
 /// Names the module assigns or updates anywhere (`x = ...`, `x++`, a
 /// destructuring or `for (x of ...)` target), so a closure edge never
 /// follows a binding that may hold some other value.
-fn reassigned_names<'a>(statements: &'a [Statement<'a>]) -> std::collections::HashSet<&'a str> {
+pub(super) fn reassigned_names<'a>(
+    statements: &'a [Statement<'a>],
+) -> std::collections::HashSet<&'a str> {
     #[derive(Default)]
     struct Reassigned<'a> {
         names: std::collections::HashSet<&'a str>,
@@ -1598,7 +1627,7 @@ fn is_sync_callback_reference(before: &str, after: &str) -> bool {
         && callback_runs_synchronously(head)
 }
 
-fn every_mention_is_a_bare_call(scope: &str, name: &str) -> bool {
+pub(super) fn every_mention_is_a_bare_call(scope: &str, name: &str) -> bool {
     scope.match_indices(name).all(|(idx, _)| {
         let before = &scope[..idx];
         let after = &scope[idx + name.len()..];
