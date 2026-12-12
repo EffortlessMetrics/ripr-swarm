@@ -367,6 +367,19 @@ fn named_fixture_families_earn_catalog_metadata() -> Result<(), String> {
         return Err("unsupported must stay typed no_bounded_action".to_string());
     }
 
+    // #17338: the empty-scope marker has its own code, distinct from the
+    // not-analyzed code, and names the base/refresh recovery it serves.
+    let empty_scope = require(DIAGNOSTIC_EMPTY_SCOPE_CODE)?;
+    if empty_scope.code == unsupported.code
+        || empty_scope.actionability != FixInstructionState::InspectOnly
+        || empty_scope.default_severity != CatalogDefaultSeverity::Information
+        || allow_recovery(empty_scope, CatalogRecoveryKind::RepairConfiguration).is_none()
+        || allow_recovery(empty_scope, CatalogRecoveryKind::RefreshAnalysis).is_none()
+        || !recovery_is_coherent(empty_scope)
+    {
+        return Err("empty scope must be its own inspect-only Information code".to_string());
+    }
+
     for code in [DIFF_SCOPE_OVERSIZED_CODE, DIAGNOSTIC_BUDGET_OMITTED_CODE] {
         let entry = require(code)?;
         if entry.actionability != FixInstructionState::InspectOnly
