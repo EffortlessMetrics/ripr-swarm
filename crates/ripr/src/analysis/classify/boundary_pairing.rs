@@ -950,6 +950,30 @@ fn assertion_observes_boundary_owner_call(
     // calls. For a free owner the counts read only bare or
     // module-qualified spellings; a same-named `Type::name(..)` or
     // `value.name(..)` call is never the owner's (#6713).
+    // #17810: a zero-argument method owner (`ByteSize::b(0).is_zero()`) has no
+    // argument to read; its boundary arrives in the receiver. Only a row the
+    // receiver-constructor reader produced for this assertion's own line
+    // pairs, and only for the one owner call the assertion names.
+    let receiver_boundary = lists.len() == 1
+        && lists[0].is_empty()
+        && owner_call_sites(&assertion.text, owner).len() == 1
+        && !crate::analysis::extract::line_at_call_budget(test.calls.iter(), assertion.line)
+        && line_owner_call_count(test, assertion.line, owner) <= 1
+        && activation.observed_values.iter().any(|fact| {
+            fact.line == assertion.line
+                && fact.file.as_deref().is_none_or(|file| file == test.file)
+                && fact.value.contains(" == ")
+                && fact
+                    .text
+                    .rsplit_once(super::activation::RECEIVER_CONSTRUCTOR_MARKER)
+                    .is_some_and(|(_, stored)| {
+                        !stored.is_empty() && stored.chars().all(|ch| ch.is_ascii_digit())
+                    })
+                && activation_fact_text_pairs_call(fact.text.as_str(), assertion.text.as_str())
+        });
+    if receiver_boundary {
+        return true;
+    }
     lists.len() == 1
         && owner_call_sites(&assertion.text, owner).len() == 1
         && !crate::analysis::extract::line_at_call_budget(test.calls.iter(), assertion.line)
@@ -1094,7 +1118,11 @@ fn free_owner_calls_in_text(text: &str, owner: &FunctionSummary) -> usize {
         .count()
 }
 
-fn line_owner_call_count(test: &TestSummary, line: usize, owner: &FunctionSummary) -> usize {
+pub(super) fn line_owner_call_count(
+    test: &TestSummary,
+    line: usize,
+    owner: &FunctionSummary,
+) -> usize {
     let name = owner.name.as_str();
     let mut texts = test
         .calls
