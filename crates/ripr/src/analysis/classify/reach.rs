@@ -1003,35 +1003,23 @@ impl SourceNamings {
     }
 }
 
-fn tally<'a>(names: impl Iterator<Item = &'a str>) -> HashMap<&'a str, usize> {
-    let mut counts: HashMap<&'a str, usize> = HashMap::new();
-    for name in names {
-        *counts.entry(name).or_insert(0) += 1;
-    }
-    counts
-}
-
 fn scan_source_namings(source: &str) -> SourceNamings {
-    let named = tally(identifiers_outside_fn_definition(source));
-    let free = tally(free_function_namings(source));
-    let mut keys: Vec<&str> = named
-        .keys()
-        .chain(free.keys().filter(|name| !named.contains_key(*name)))
-        .copied()
-        .collect();
-    keys.sort_unstable();
-    let count = |map: &HashMap<&str, usize>, name: &str| {
-        map.get(name)
-            .map_or(0, |n| u32::try_from(*n).unwrap_or(u32::MAX))
-    };
-    let mut names = String::with_capacity(keys.iter().map(|name| name.len()).sum());
-    let mut tallies = Vec::with_capacity(keys.len());
-    for name in keys {
+    let mut counts: HashMap<&str, (u32, u32)> = HashMap::new();
+    for (name, can_name_free_function) in identifier_namings(source) {
+        let (named, free) = counts.entry(name).or_default();
+        *named = named.saturating_add(1);
+        *free = free.saturating_add(u32::from(can_name_free_function));
+    }
+    let mut entries: Vec<_> = counts.into_iter().collect();
+    entries.sort_unstable_by_key(|&(name, _)| name);
+    let mut names = String::with_capacity(entries.iter().map(|(name, _)| name.len()).sum());
+    let mut tallies = Vec::with_capacity(entries.len());
+    for (name, (named, free)) in entries {
         names.push_str(name);
         tallies.push(NameTally {
             end: u32::try_from(names.len()).unwrap_or(u32::MAX),
-            named: count(&named, name),
-            free: count(&free, name),
+            named,
+            free,
         });
     }
     SourceNamings {
@@ -1054,6 +1042,7 @@ fn add_tally(total: &mut HashMap<String, usize>, name: &str, count: usize) {
 
 #[cfg(test)]
 thread_local! {
+    static IDENTIFIER_WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static SOURCE_NAMINGS_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
@@ -1099,16 +1088,18 @@ fn source_namings_many(sources: &[&str]) -> Vec<std::sync::Arc<SourceNamings>> {
 /// than prose (see [`reference_shaped_outside_code`]), and the same qualifier
 /// rule holds, evaluated on the raw text.
 fn free_function_namings(source: &str) -> impl Iterator<Item = &str> {
+    identifier_namings(source).filter_map(|(name, free)| free.then_some(name))
+}
+
+/// Classify each occurrence while its original byte offset is available.
+fn identifier_namings(source: &str) -> impl Iterator<Item = (&str, bool)> {
     let masked = mask_comments_and_strings(source);
-    identifiers_outside_fn_definition(source).filter(move |ident| {
+    identifiers_outside_fn_definition(source).map(move |ident| {
         let at = ident.as_ptr() as usize - source.as_ptr() as usize;
-        if !super::related_tests::name_may_denote_free_function_at(source, at, ident) {
-            return false;
-        }
-        let in_code = masked
-            .get(at..at + ident.len())
-            .is_some_and(|slice| slice == *ident);
-        in_code || reference_shaped_outside_code(source, at, ident)
+        let free = super::related_tests::name_may_denote_free_function_at(source, at, ident)
+            && (masked.get(at..at + ident.len()) == Some(ident)
+                || reference_shaped_outside_code(source, at, ident));
+        (ident, free)
     })
 }
 
@@ -1116,6 +1107,8 @@ fn free_function_namings(source: &str) -> impl Iterator<Item = &str> {
 /// a non-ASCII owner name such as `café` is one identifier, not an ASCII
 /// fragment) that does not sit directly after the `fn` keyword.
 fn identifiers_outside_fn_definition(source: &str) -> impl Iterator<Item = &str> {
+    #[cfg(test)]
+    IDENTIFIER_WALKS.with(|walks| walks.set(walks.get() + 1));
     let is_ident = |c: char| c.is_alphanumeric() || c == '_';
     let mut start = 0;
     std::iter::from_fn(move || {
