@@ -447,6 +447,14 @@ fn outcome(
                         Some(Outcome::None)
                     }
                     Some(Expr::Constant(_)) => Some(Outcome::Other),
+                    // The walk refuses every statement that could rebind a
+                    // parameter, so the call's literal is the returned value.
+                    Some(Expr::Name(name)) => row.bindings.get(name.id.as_str()).map(|binding| {
+                        match binding.value.as_str() {
+                            "None" => Outcome::None,
+                            _ => Outcome::Other,
+                        }
+                    }),
                     _ => None,
                 };
             }
@@ -459,14 +467,22 @@ fn outcome(
                     return None;
                 };
                 // All inputs to the positive proof must be literal scalars.
-                // Membership accepts a literal list/tuple of strings. Wider
-                // operators can run user code; those do not place this call.
+                // Membership accepts a literal list/tuple of strings, and an
+                // ordering accepts a number literal: the shared reader answers
+                // only when the call's literal is a number too, since any
+                // other operand raises TypeError (#19071). Wider operators can
+                // run user code; those do not place this call.
                 let ([op], [right]) = (c.ops.as_slice(), c.comparators.as_slice()) else {
                     return None;
                 };
                 let string = |expr: &Expr| matches!(expr, Expr::Constant(value) if matches!(value.value, Constant::Str(_)));
+                let number = |expr: &Expr| matches!(expr, Expr::Constant(value) if matches!(value.value, Constant::Int(_) | Constant::Float(_)));
                 let readable_operand = match (op, right) {
                     (ast::CmpOp::Eq | ast::CmpOp::NotEq, right) => string(right),
+                    (
+                        ast::CmpOp::Lt | ast::CmpOp::LtE | ast::CmpOp::Gt | ast::CmpOp::GtE,
+                        right,
+                    ) => number(right),
                     (ast::CmpOp::In | ast::CmpOp::NotIn, Expr::List(l)) => {
                         l.elts.iter().all(string)
                     }
