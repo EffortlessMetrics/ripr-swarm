@@ -1,0 +1,8 @@
+[package]
+name = "field_construction_struct_update_closure_reads_owner_control_fixture"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+name = "field_construction_struct_update_closure_reads_owner_control_fixture"
+path = "src/lib.rs"

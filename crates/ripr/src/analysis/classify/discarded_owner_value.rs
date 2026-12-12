@@ -37,10 +37,15 @@
 //! whose text the body does not hold exactly once is read with every store
 //! counted. Whether a connected operand actually carries the value (masking,
 //! discarding inside the assertion) stays with `owner_value_sink`, which the
-//! predicate family uses (#14206). Scope: only `return_value` probes, and only
-//! tests related by a direct owner call whose body spells a call of the
-//! owner. A test that reaches the owner through a helper keeps today's token
-//! reading.
+//! predicate family uses (#14206). Scope: `return_value` probes, and
+//! `field_construction` probes on a field of the record literal the owner
+//! returns (#18807), and only tests related by a direct owner call whose body
+//! spells a call of the owner. A test that reaches the owner through a helper
+//! keeps today's token reading.
+//!
+//! #18807: the base of a struct update that sets every changed field itself
+//! (`..p` in `Point { lift: 1, ..p }`) and a closure's own parameters
+//! (`|p: Point| p.lift`) are not read as connections.
 //!
 //! Static evidence only: a connection says the syntax may carry the value,
 //! not that the test would fail.
@@ -49,7 +54,7 @@ use super::super::rust_index::TestSummary;
 use crate::analysis::extract::{assertion_oracle_text, mask_comments_and_strings};
 use crate::analysis::syntax::parse_clean_source_file_memoized;
 use crate::domain::{ProbeFamily, RelationReason};
-use ra_ap_syntax::{AstNode, SyntaxNode, TextSize, ast, ast::HasArgList, ast::HasName};
+use ra_ap_syntax::{AstNode, SyntaxNode, TextRange, TextSize, ast, ast::HasArgList, ast::HasName};
 use std::collections::BTreeSet;
 
 /// The changed owner as a test can call it.
@@ -69,8 +74,14 @@ pub(super) fn token_match_misses_owner_value(
     test: &TestSummary,
     assertion_text: &str,
     owner: Option<OwnerName<'_>>,
+    returned: ReturnedChange<'_>,
 ) -> bool {
-    if !matches!(family, ProbeFamily::ReturnValue) || reason != RelationReason::DirectOwnerCall {
+    let value_family = match family {
+        ProbeFamily::ReturnValue => true,
+        ProbeFamily::FieldConstruction => returned.record_field,
+        _ => false,
+    };
+    if !value_family || reason != RelationReason::DirectOwnerCall {
         return false;
     }
     let Some(owner) = owner.filter(|owner| !owner.name.is_empty()) else {
@@ -83,6 +94,7 @@ pub(super) fn token_match_misses_owner_value(
     let Some(operands) = assertion_oracle_text(assertion_text) else {
         return false;
     };
+    let operands = cut_unread_parts(&operands, returned.fields);
     let operands = mask_comments_and_strings(&operands);
     if spells_owner_call(&operands, owner) {
         return false;
@@ -91,6 +103,165 @@ pub(super) fn token_match_misses_owner_value(
         return false;
     };
     !names_holder(&operands, &holders)
+}
+
+/// #18807: what the change sets in the record the owner returns.
+#[derive(Clone, Copy)]
+pub(super) struct ReturnedChange<'a> {
+    /// A `field_construction` probe sets a field of the owner's returned
+    /// record literal, so the test sees it only through the call's value.
+    pub(super) record_field: bool,
+    /// The fields of that record the change sets (`lift` for `lift: 0` to
+    /// `lift: 1`). Empty when they are not known.
+    pub(super) fields: &'a [String],
+}
+
+/// #18807: `operands` (an assertion macro call) with the parts that cannot
+/// carry the changed fields blanked out, so neither an owner call nor a
+/// holder is read there:
+/// - the base of a struct update that sets every changed field itself
+///   (`..p` in `Point { lift: 1, ..p }`), since the update takes only the
+///   fields the literal does not name, when the base hands over one value's
+///   fields as they are ([`whole_value_base`]);
+/// - the parameters of a closure called on the spot, and the reads of them
+///   in its body (`(|p: Point| p.lift)(..)`), since such a `p` is the
+///   parameter, not the test's local of the same name. The parameters hold
+///   the arguments, which are read as they are; an argument that makes a
+///   call (outside a cut base) keeps today's reading, because the call may
+///   reach the owner through a helper (`Point::default()`).
+///
+/// Text that does not parse is returned as it is (today's reading).
+fn cut_unread_parts(operands: &str, fields: &[String]) -> String {
+    let Some(ast::Expr::MacroExpr(invocation)) =
+        super::owner_value_sink::parse_expression(operands)
+    else {
+        return operands.to_string();
+    };
+    let Some(arguments) = invocation
+        .macro_call()
+        .and_then(|call| super::owner_value_sink::macro_arguments(&call))
+    else {
+        return operands.to_string();
+    };
+    arguments
+        .iter()
+        .map(|argument| blank_unread(argument, fields))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// One compared operand with the parts [`cut_unread_parts`] names blanked.
+fn blank_unread(operand: &str, fields: &[String]) -> String {
+    let Some(parsed) = super::owner_value_sink::parse_expression(operand) else {
+        return operand.to_string();
+    };
+    let origin = parsed.syntax().text_range().start();
+    let mut ranges: Vec<TextRange> = parsed
+        .syntax()
+        .descendants()
+        .filter_map(ast::RecordExpr::cast)
+        .filter_map(|record| {
+            let list = record.record_expr_field_list()?;
+            let base = list.spread()?;
+            let named: BTreeSet<String> = list
+                .fields()
+                .filter_map(|field| field.field_name())
+                .map(|name| name.text().trim_start_matches("r#").to_string())
+                .collect();
+            (!fields.is_empty()
+                && fields.iter().all(|field| named.contains(field))
+                && whole_value_base(&base))
+            .then(|| base.syntax().text_range())
+        })
+        .collect();
+    let cut = ranges.clone();
+    let outside_cut = |node: &SyntaxNode| {
+        !cut.iter()
+            .any(|range| range.contains_range(node.text_range()))
+    };
+    for call in parsed
+        .syntax()
+        .descendants()
+        .filter_map(ast::CallExpr::cast)
+    {
+        let mut callee = call.expr();
+        while let Some(ast::Expr::ParenExpr(inner)) = callee {
+            callee = inner.expr();
+        }
+        let (Some(ast::Expr::ClosureExpr(closure)), Some(arguments)) = (callee, call.arg_list())
+        else {
+            continue;
+        };
+        // The parameters hold the arguments. An argument that makes a call
+        // may reach the owner through a helper this reading does not
+        // follow, so its parameters keep today's reading.
+        let argument_calls = arguments.syntax().descendants().any(|node| {
+            (ast::CallExpr::can_cast(node.kind())
+                || ast::MethodCallExpr::can_cast(node.kind())
+                || ast::MacroCall::can_cast(node.kind()))
+                && outside_cut(&node)
+        });
+        let (Some(params), Some(body)) = (closure.param_list(), closure.body()) else {
+            continue;
+        };
+        if argument_calls {
+            continue;
+        }
+        let names: BTreeSet<String> = pattern_names(params.syntax()).into_iter().collect();
+        ranges.push(params.syntax().text_range());
+        ranges.extend(
+            body.syntax()
+                .descendants()
+                .filter_map(ast::PathExpr::cast)
+                .filter(|path| {
+                    root_local(&ast::Expr::PathExpr(path.clone()))
+                        .is_some_and(|name| names.contains(&name))
+                })
+                .map(|path| path.syntax().text_range()),
+        );
+    }
+    let mut text = operand.to_string();
+    for range in ranges {
+        let (Some(start), Some(end)) = (
+            range.start().checked_sub(origin),
+            range.end().checked_sub(origin),
+        ) else {
+            continue;
+        };
+        let (start, end) = (usize::from(start), usize::from(end));
+        if end <= text.len() && text.is_char_boundary(start) && text.is_char_boundary(end) {
+            text.replace_range(start..end, &" ".repeat(end - start));
+        }
+    }
+    text
+}
+
+/// Whether an update base hands over one value's fields as they are: a
+/// local, or a call or method chain whose arguments are all literals
+/// (`p`, `origin_shift(3)`, `p.clone()`). A base that computes fields itself
+/// (`Point { x: p.lift, ..p }`, `make(p.lift)`) may copy the changed field
+/// into a field the update keeps, so it is not cut (#18879 review).
+fn whole_value_base(base: &ast::Expr) -> bool {
+    let literal_arguments = |arguments: Option<ast::ArgList>| {
+        arguments.is_some_and(|list| {
+            list.args()
+                .all(|argument| matches!(argument, ast::Expr::Literal(_)))
+        })
+    };
+    match base {
+        ast::Expr::PathExpr(_) => true,
+        ast::Expr::ParenExpr(inner) => inner.expr().is_some_and(|inner| whole_value_base(&inner)),
+        ast::Expr::CallExpr(call) => {
+            matches!(call.expr(), Some(ast::Expr::PathExpr(_)))
+                && literal_arguments(call.arg_list())
+        }
+        ast::Expr::MethodCallExpr(call) => {
+            call.receiver()
+                .is_some_and(|receiver| whole_value_base(&receiver))
+                && literal_arguments(call.arg_list())
+        }
+        _ => false,
+    }
 }
 
 /// The locals that may hold an owner call's value where `assertion_text`
@@ -295,7 +466,9 @@ fn names_holder(text: &str, holders: &BTreeSet<String>) -> bool {
                 start = None;
                 let before = text[..from].trim_end();
                 let after = text[at..].trim_start();
-                let read_as_value = !before.ends_with('.')
+                // `..p` (a struct update base or a range end) reads `p`;
+                // a single `.` before the name is a field or method.
+                let read_as_value = (!before.ends_with('.') || before.ends_with(".."))
                     && !before.ends_with("::")
                     && !after.starts_with('(')
                     && !after.starts_with("::");

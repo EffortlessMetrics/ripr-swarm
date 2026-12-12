@@ -1,0 +1,26 @@
+# Registers the #18807 struct-update fixtures, their control and the
+# public-API tests under RIPR-SPEC-0094 and the honesty corpus.
+[[extend]]
+id = "RIPR-SPEC-0094"
+tests = [
+  "crates/ripr/tests/return_value_discarded_owner_value.rs::a_struct_update_that_sets_the_changed_field_is_not_exposed",
+  "crates/ripr/tests/return_value_discarded_owner_value.rs::a_read_that_carries_the_changed_field_stays_exposed",
+]
+code = [
+  "crates/ripr/src/analysis/classify/discarded_owner_value.rs",
+]
+fixtures = [
+  "fixtures/field_construction_struct_update_overrides_changed_field",
+  "fixtures/field_construction_struct_update_closure_reads_owner_control",
+]
+outputs = [
+  "fixtures/field_construction_struct_update_overrides_changed_field/expected/check.json",
+  "fixtures/field_construction_struct_update_closure_reads_owner_control/expected/check.json",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/field_construction_struct_update_overrides_changed_field",
+  "fixtures/field_construction_struct_update_closure_reads_owner_control",
+]

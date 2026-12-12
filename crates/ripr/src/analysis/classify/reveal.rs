@@ -3390,6 +3390,10 @@ fn analyze_related_assertions(
                             impl_type: override_owner.as_ref().and_then(|owner| owner.impl_type()),
                         }
                     }),
+                    super::discarded_owner_value::ReturnedChange {
+                        record_field: record_field.is_some(),
+                        fields: &override_fields,
+                    },
                 )
             {
                 has_token_match = false;

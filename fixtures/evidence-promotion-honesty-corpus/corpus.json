@@ -26244,6 +26244,64 @@
         {"type": "must_promote"},
         {"type": "expected_class", "class": "exposed"}
       ]
+    },
+    {
+      "id": "rust_field_construction_struct_update_overriding_changed_field_stays_weak",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/field_construction_struct_update_overrides_changed_field",
+      "vector": "struct_update_base_that_overrides_the_changed_field",
+      "control": "must_stay_weakly_exposed",
+      "probe_family": "field_construction",
+      "assertions": [
+        {"type": "must_not_report_clean"},
+        {"type": "expected_finding_count", "count": 1},
+        {"type": "must_not_promote"},
+        {"type": "expected_class", "class": "weakly_exposed"}
+      ]
+    },
+    {
+      "id": "rust_return_value_struct_update_overriding_changed_field_stays_weak",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/field_construction_struct_update_overrides_changed_field",
+      "vector": "struct_update_base_that_overrides_the_changed_field",
+      "control": "must_stay_weakly_exposed",
+      "probe_family": "return_value",
+      "assertions": [
+        {"type": "must_not_report_clean"},
+        {"type": "expected_finding_count", "count": 1},
+        {"type": "must_not_promote"},
+        {"type": "expected_class", "class": "weakly_exposed"}
+      ]
+    },
+    {
+      "id": "rust_field_construction_closure_reading_owner_value_promotes",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/field_construction_struct_update_closure_reads_owner_control",
+      "vector": "closure_parameter_fed_the_owner_return",
+      "probe_family": "field_construction",
+      "assertions": [
+        {"type": "must_not_report_clean"},
+        {"type": "expected_finding_count", "count": 1},
+        {"type": "must_promote"},
+        {"type": "expected_class", "class": "exposed"}
+      ]
+    },
+    {
+      "id": "rust_return_value_closure_reading_owner_value_promotes",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/field_construction_struct_update_closure_reads_owner_control",
+      "vector": "closure_parameter_fed_the_owner_return",
+      "probe_family": "return_value",
+      "assertions": [
+        {"type": "must_not_report_clean"},
+        {"type": "expected_finding_count", "count": 1},
+        {"type": "must_promote"},
+        {"type": "expected_class", "class": "exposed"}
+      ]
     }
   ]
 }

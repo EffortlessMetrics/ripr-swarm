@@ -1,0 +1,8 @@
+[package]
+name = "field_construction_struct_update_overrides_changed_field_fixture"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+name = "field_construction_struct_update_overrides_changed_field_fixture"
+path = "src/lib.rs"

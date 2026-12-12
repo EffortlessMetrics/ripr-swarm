@@ -53,6 +53,12 @@ fn return_value_finding(body: &str) -> Result<Value, String> {
 /// The `return_value` finding for `diff` over a one-file crate whose
 /// `src/lib.rs` is `lib`.
 fn return_value_finding_in(lib: &str, diff: &str) -> Result<Value, String> {
+    finding_in(lib, diff, "return_value")
+}
+
+/// The `family` finding for `diff` over a one-file crate whose
+/// `src/lib.rs` is `lib`.
+fn finding_in(lib: &str, diff: &str, family: &str) -> Result<Value, String> {
     let scratch = Scratch::create()?;
     let manifest =
         "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\npublish = false\n";
@@ -74,9 +80,9 @@ fn return_value_finding_in(lib: &str, diff: &str) -> Result<Value, String> {
         .as_array()
         .ok_or("missing findings")?
         .iter()
-        .find(|finding| finding["probe"]["family"] == "return_value")
+        .find(|finding| finding["probe"]["family"] == family)
         .cloned()
-        .ok_or_else(|| format!("no return_value finding: {json}"))
+        .ok_or_else(|| format!("no {family} finding: {json}"))
 }
 
 fn classification(finding: &Value) -> &str {
@@ -233,6 +239,92 @@ fn a_shared_type_name_on_the_owner_value_stays_exposed() -> Result<(), String> {
                 "expected exposed for {body}, found {class} ({}): {finding}",
                 related_oracle(&finding)
             ));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn an_update_base_that_computes_a_kept_field_keeps_its_return_value_credit() -> Result<(), String> {
+    // #18879 review: the outer update overrides `lift`, but its base copies
+    // the owner's `lift` into `x`, which the assertion reads. The base is not
+    // cut. The `field_construction` finding reads `weakly_exposed` here on
+    // main already, for a reason this rule does not own.
+    let body = "let p = origin_shift(3);\n        assert_eq!(Point { lift: 0, ..Point { x: p.lift, ..p } }.x, 1);";
+    let [_, return_value] = struct_update_findings(body)?;
+    match classification(&return_value) {
+        "exposed" => Ok(()),
+        other => Err(format!(
+            "expected exposed for {body}, found {other}: {return_value}"
+        )),
+    }
+}
+
+/// #18807: the owner returns `Point { x: dx, lift: 1 }`, changed from
+/// `lift: 0`, so the change has a `field_construction` and a `return_value`
+/// finding. `body` is the whole body of the one test.
+fn struct_update_findings(body: &str) -> Result<[Value; 2], String> {
+    let lib = format!(
+        "#[derive(Debug, PartialEq, Clone, Copy)]\npub struct Point {{\n    pub x: i32,\n    pub lift: i32,\n}}\n\npub fn origin_shift(dx: i32) -> Point {{\n    Point {{ x: dx, lift: 1 }}\n}}\n\n#[cfg(test)]\nmod tests {{\n    use super::*;\n\n    #[test]\n    fn t() {{\n        {body}\n    }}\n}}\n"
+    );
+    let diff = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -8,1 +8,1 @@\n-    Point { x: dx, lift: 0 }\n+    Point { x: dx, lift: 1 }\n";
+    Ok([
+        finding_in(&lib, diff, "field_construction")?,
+        finding_in(&lib, diff, "return_value")?,
+    ])
+}
+
+#[test]
+fn a_struct_update_that_sets_the_changed_field_is_not_exposed() -> Result<(), String> {
+    let cases = [
+        // The issue's rows: the update replaces `lift` before any read, and
+        // the closure's `p` is its parameter, not the test's local.
+        "let p = origin_shift(3);\n        assert_eq!((|p: Point| p.lift)(Point { lift: 1, ..p }), 1);",
+        "let p = origin_shift(3);\n        assert_eq!(Point { lift: 1, ..p }.lift, 1);",
+        // The owner call itself as the update's base.
+        "assert_eq!(Point { lift: 1, ..origin_shift(3) }.lift, 1);",
+        // Compared whole: the updated record carries the test's `lift`.
+        "let p = origin_shift(3);\n        assert_eq!(Point { lift: 1, ..p }, Point { x: 3, lift: 1 });",
+        // A record the test built, beside a held but unread owner value.
+        "let p = origin_shift(3);\n        assert_eq!(Point { x: 3, lift: 1 }.x, 3);\n        let _ = p;",
+    ];
+    for body in cases {
+        for finding in struct_update_findings(body)? {
+            let class = classification(&finding);
+            if class != "weakly_exposed" {
+                return Err(format!(
+                    "expected weakly_exposed for {body}, found {class} ({}): {finding}",
+                    related_oracle(&finding)
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_read_that_carries_the_changed_field_stays_exposed() -> Result<(), String> {
+    let cases = [
+        // The closure's argument is the owner's value.
+        "let p = origin_shift(3);\n        assert_eq!((|p: Point| p.lift)(p), 1);",
+        // A closure that captures the local reads it.
+        "let p = origin_shift(3);\n        assert_eq!((|| p.lift)(), 1);",
+        // Beside the updated record, the operand still reads `p.lift`.
+        "let p = origin_shift(3);\n        assert_eq!(Point { lift: 0, ..p }.lift + p.lift, 1);",
+        "let p = origin_shift(3);\n        assert_eq!(p.lift, 1);",
+        // A spread base that keeps the changed field (#18879 review): the
+        // closure's argument still carries the owner's `lift`.
+        "let p = origin_shift(3);\n        assert_eq!((|p: Point| p.lift)(Point { x: 0, ..p }), 1);",
+    ];
+    for body in cases {
+        for finding in struct_update_findings(body)? {
+            let class = classification(&finding);
+            if class != "exposed" {
+                return Err(format!(
+                    "expected exposed for {body}, found {class} ({}): {finding}",
+                    related_oracle(&finding)
+                ));
+            }
         }
     }
     Ok(())
