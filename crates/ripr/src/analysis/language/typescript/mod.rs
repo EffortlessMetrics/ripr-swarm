@@ -266,6 +266,7 @@ mod throw_boundary_tests;
 pub(crate) mod tsconfig;
 mod typed_loose_equality_guard;
 mod types;
+mod vitest_context;
 mod workspace_packages;
 
 // Re-export all submodule items unconditionally so that every sibling

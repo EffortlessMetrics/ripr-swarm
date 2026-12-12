@@ -502,13 +502,7 @@ fn assertion_from_expression_any(
     context: &AssertionContext<'_>,
 ) -> Option<TypeScriptAssertion> {
     chai_expect_assertion_from_expression(expr, source, context.bindings)
-        .or_else(|| {
-            context
-                .bindings
-                .runner_expect_reachable()
-                .then(|| expect_assertion_from_expression(expr, source, context.bindings))
-                .flatten()
-        })
+        .or_else(|| expect_assertion_from_expression(expr, source, context.bindings))
         .or_else(|| {
             context.receiver.and_then(|r| {
                 ava_assertion_from_expression(
@@ -1429,7 +1423,15 @@ pub(crate) fn expect_assertion_from_expression(
     // (`expect(x).not.toBe(y)`, `expect(x).rejects.not.toBe(y)`;
     // RIPR-SPEC-0243 rule 2).
     let inner = &outer_member.object;
-    let (expect_call, async_modifier, negated) = expect_assertion_chain(inner)?;
+    let ordinary = bindings
+        .runner_expect_reachable()
+        .then(|| expect_assertion_chain(inner))
+        .flatten();
+    let (expect_call, async_modifier, negated) = ordinary.or_else(|| {
+        let context = bindings.vitest_for_context.as_deref()?;
+        let expect = super::vitest_context::expect_call(expr, context)?;
+        Some((expect, None, false))
+    })?;
 
     // RIPR-SPEC-0243 rule 2 (#8712): under `.not` the matcher operand is not
     // an expected value, so neither a mock-call payload nor an exact error
@@ -1902,6 +1904,8 @@ pub(crate) enum AssertFlavor {
 /// `assert` / `strictEqual` helper is never credited as an oracle.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct TypeScriptAssertionBindings {
+    /// The authenticated receiver of one synchronous whole-row equality assertion.
+    vitest_for_context: Option<String>,
     /// Identifiers bound to an assert object (`assert.strictEqual(...)`),
     /// whether the binding is itself the callable `assert(value)`, and the
     /// API it reaches.
@@ -2149,6 +2153,11 @@ impl TypeScriptAssertionBindings {
     /// imported library, so crediting it would credit a local helper.
     pub(crate) fn without_shadowed(&self, is_shadowed: impl Fn(&str) -> bool) -> Self {
         Self {
+            vitest_for_context: self
+                .vitest_for_context
+                .as_ref()
+                .filter(|local| !is_shadowed(local))
+                .cloned(),
             assert_objects: self
                 .assert_objects
                 .iter()
@@ -2270,6 +2279,12 @@ impl TypeScriptAssertionBindings {
     /// ([`file_may_register_matchers`]).
     pub(crate) fn with_registers_matchers(mut self, registers: bool) -> Self {
         self.registers_matchers = registers;
+        self
+    }
+
+    /// The named whole-row context that supplies one direct equality assertion.
+    pub(super) fn with_vitest_for_context(mut self, context: String) -> Self {
+        self.vitest_for_context = Some(context);
         self
     }
 

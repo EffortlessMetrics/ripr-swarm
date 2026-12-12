@@ -4,6 +4,7 @@ use super::*;
 
 #[path = "tests_extract_hook_identity.rs"]
 mod hook_identity;
+use super::declaration_bindings::DeclarationBindings;
 use hook_identity::HookCalls;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -301,7 +302,15 @@ fn extract_tests_expanding_suite_factories(
         let mut tests = Vec::new();
         let admission = TypeScriptAdmissionContext::of_program(&ret.program, &imports, file);
         let hook_calls = HookCalls::of_program(&ret.program, &imports, &admission);
+        // A Vitest whole-row factory supplies a TestContext only while the
+        // imported runner is intact at the source position. Skip its lexical
+        // index for files without the factory name or a named Vitest root.
+        let bound_vitest = (imports.iter().any(|import| {
+            import.source == "vitest" && matches!(import.imported.as_deref(), Some("test" | "it"))
+        }) && source.contains("for"))
+        .then(|| std::rc::Rc::new(DeclarationBindings::of_program(&ret.program, &admission)));
         let mut scope = TestScope {
+            bound_vitest,
             assertion_bindings: TypeScriptAssertionBindings::from_program(
                 &ret.program.body,
                 &imports,
@@ -1012,6 +1021,7 @@ fn string_value(expression: &Expression<'_>) -> Option<String> {
 /// skip gates read, so both spellings of a registration decide identically.
 pub(crate) struct RegistrationScope {
     context: TypeScriptAdmissionContext,
+    bound_vitest: Option<std::rc::Rc<DeclarationBindings>>,
     names: RegistrationNames,
     unshadowed_undefined: bool,
     /// The object-row table loop this list is the body of (#11196).
@@ -1027,6 +1037,7 @@ impl RegistrationScope {
                 .clone()
                 .filter(|row_loop| row_loop.applies_at(scope.levels.len())),
             context: scope.admission.registration_context(),
+            bound_vitest: scope.bound_vitest.clone(),
             names: RegistrationNames::new(
                 scope
                     .levels
@@ -1629,6 +1640,7 @@ pub(crate) struct TestScope {
     /// The file's imported assertion-library bindings (`node:assert`, chai;
     /// #4547), credited in every test body.
     assertion_bindings: TypeScriptAssertionBindings,
+    bound_vitest: Option<std::rc::Rc<DeclarationBindings>>,
     /// File-wide facts for each test's assertion admission (#5524).
     admission: TypeScriptAdmissionContext,
     /// The unevaluated `if` conditions the statements being walked sit
@@ -4263,8 +4275,23 @@ fn test_name_and_assertions_from_registration(
     } else {
         None
     };
-    let vitest_for =
-        deno.is_none() && call_callee_is_active_for_declaration(call, TestDeclarationRoot::Test);
+    let resolved_vitest_for = registration.is_some_and(|scope| {
+        scope.bound_vitest.as_deref().is_some_and(|bindings| {
+            bound_vitest_for(call, &scope.context, bindings).is_some_and(|factory| {
+                !for_table_is_empty(factory)
+                    && declaration_options_are_active_with_undefined(
+                        call,
+                        scope.unshadowed_undefined,
+                    )
+                    && scope
+                        .context
+                        .registration_is_known_in(call, false, &scope.names)
+            })
+        })
+    });
+    let vitest_for = deno.is_none()
+        && (call_callee_is_active_for_declaration(call, TestDeclarationRoot::Test)
+            || resolved_vitest_for);
     if deno.is_none()
         && !call_callee_is_active_declaration(call, TestDeclarationRoot::Test)
         && !call_callee_is_active_each_declaration(call, TestDeclarationRoot::Test)
@@ -4359,8 +4386,15 @@ fn test_name_and_assertions_from_registration(
     };
 
     if vitest_for {
-        return vitest_for_assertions(call, callback, call_text, source, &bindings)
-            .map(|assertions| (name, assertions));
+        return vitest_for_assertions(
+            call,
+            callback,
+            call_text,
+            source,
+            &bindings,
+            resolved_vitest_for,
+        )
+        .map(|assertions| (name, assertions));
     }
     // RIPR-SPEC-0243 rule 3: Vitest's `test("x", ({ expect }) => ...)`
     // destructures the runner `expect` from the test context, unless the body
@@ -4425,9 +4459,9 @@ fn test_name_and_assertions_from_registration(
 ///
 /// Vitest passes the row whole as the callback's first argument and the
 /// running `TestContext` as its second ([`for_test_context`]). A named
-/// context is accepted only while the body never mentions it: a
-/// `ctx.skip()` ends the test as skipped, so the test is withdrawn like a
-/// `.skip` registration, and other context uses are not read; a context destructured as
+/// context with one direct synchronous equality matcher can supply its own
+/// `expect` binding. Other context uses, including `ctx.skip()`, leave the
+/// registration unindexed. A context destructured as
 /// exactly `{ expect }` supplies the runner `expect` unless the body
 /// re-declares it. The first-parameter context rules of `test("x", (t) =>
 /// ...)` never apply here: the first parameter is the row.
@@ -4437,22 +4471,20 @@ fn vitest_for_assertions(
     call_text: &str,
     source: &SourceText<'_>,
     bindings: &TypeScriptAssertionBindings,
+    resolved_vitest_for: bool,
 ) -> Option<Vec<TypeScriptAssertion>> {
     let bindings = match super::table_rows::for_test_context(callback)? {
         super::table_rows::ForTestContext::Absent => bindings.clone(),
         super::table_rows::ForTestContext::Named(context) => {
-            // Any use of the named context (`ctx.skip()`, an alias of
-            // `ctx.skip`, `ctx.expect`, passing `ctx` on) is not read, so
-            // the registration stays disclosed rather than credited.
-            let masked = mask_comments_and_strings_text(&call_text_without_callback_params(
-                call_text, call, callback,
-            ));
-            if body_calls_context_skip(call_text, &context)
-                || !super::mock_payload_guard::identifier_offsets(&masked, &context).is_empty()
-            {
-                return None;
+            match super::vitest_context::reference_count(callback, &context) {
+                0 => bindings.clone(),
+                1 if resolved_vitest_for
+                    && super::vitest_context::sole_matcher(callback, &context) =>
+                {
+                    bindings.clone().with_vitest_for_context(context)
+                }
+                _ => return None,
             }
-            bindings.clone()
         }
         super::table_rows::ForTestContext::DestructuredExpect => {
             if super::table_rows::callback_writes_row(callback, |name| name == "expect")
@@ -5009,14 +5041,38 @@ fn for_declaration_callee<'a, 'b>(
     call: &'b oxc_ast::ast::CallExpression<'a>,
     root: TestDeclarationRoot,
 ) -> Option<&'b oxc_ast::ast::CallExpression<'a>> {
+    for_factory_with_root(call, |receiver| {
+        expression_is_active_declaration(receiver, root)
+    })
+}
+
+fn bound_vitest_for<'a, 'b>(
+    call: &'b oxc_ast::ast::CallExpression<'a>,
+    context: &TypeScriptAdmissionContext,
+    bindings: &DeclarationBindings,
+) -> Option<&'b oxc_ast::ast::CallExpression<'a>> {
+    for_factory_with_root(call, |receiver| {
+        matches!(receiver, Expression::Identifier(name)
+            if context.root_is_vitest_test(name.name.as_str()))
+            && bindings.active_file_binding(receiver, TestDeclarationRoot::Test)
+    })
+}
+
+fn for_factory_with_root<'a, 'b>(
+    call: &'b oxc_ast::ast::CallExpression<'a>,
+    accepts: impl FnOnce(&Expression<'a>) -> bool,
+) -> Option<&'b oxc_ast::ast::CallExpression<'a>> {
     let Expression::CallExpression(for_call) = &call.callee else {
         return None;
     };
     let Expression::StaticMemberExpression(member) = &for_call.callee else {
         return None;
     };
-    (member.property.name.as_str() == "for"
-        && expression_is_active_declaration(&member.object, root))
+    (!call.optional
+        && !for_call.optional
+        && !member.optional
+        && member.property.name.as_str() == "for"
+        && accepts(&member.object))
     .then_some(for_call)
 }
 
@@ -5867,9 +5923,23 @@ impl UnextractedTestFinder<'_> {
         call: &oxc_ast::ast::CallExpression<'_>,
         root: TestDeclarationRoot,
     ) -> bool {
-        for_declaration_callee(call, root).is_some_and(|for_call| {
+        self.for_factory(call, root).is_some_and(|for_call| {
             !for_table_is_empty(for_call)
                 && declaration_options_are_active_with_undefined(call, self.unshadowed_undefined())
+        })
+    }
+
+    fn for_factory<'a, 'b>(
+        &self,
+        call: &'b oxc_ast::ast::CallExpression<'a>,
+        root: TestDeclarationRoot,
+    ) -> Option<&'b oxc_ast::ast::CallExpression<'a>> {
+        for_declaration_callee(call, root).or_else(|| {
+            if root == TestDeclarationRoot::Test {
+                bound_vitest_for(call, &self.admission, &self.bindings)
+            } else {
+                None
+            }
         })
     }
 
@@ -6172,7 +6242,7 @@ impl UnextractedTestFinder<'_> {
             .into_iter()
             .any(|root| {
                 each_declaration_callee(call, root).is_some_and(each_table_is_empty)
-                    || for_declaration_callee(call, root).is_some_and(for_table_is_empty)
+                    || self.for_factory(call, root).is_some_and(for_table_is_empty)
             })
         {
             for argument in &call.arguments {
