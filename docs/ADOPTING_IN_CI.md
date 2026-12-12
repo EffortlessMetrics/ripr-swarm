@@ -204,6 +204,10 @@ decision) and the `ripr-reports` artifact upload are not guarded and still
 run, so a contributor and a maintainer can read the same `gate-decision.md`. SARIF upload needs `security-events: write`; it is
 `continue-on-error`, and when it fails the `Explain failed SARIF upload` step
 names the usual causes (a read-only token among them) without failing the job.
+If a comment step fails on a same-repository pull request, for example because
+the workflow's `pull-requests` permission is `read`, the step prints a warning
+that names the missing permission and how to turn the comments off, also
+without failing the job.
 Nothing here makes a fork pull request a trusted run: the workflow does not use
 `pull_request_target`, and it should not be changed to.
 

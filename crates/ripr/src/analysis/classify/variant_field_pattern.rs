@@ -13,6 +13,10 @@
 //! helper, a `From` impl or a rival enum might build the value the test
 //! observes).
 
+mod equality;
+
+pub(super) use equality::{ChangedInitializer, equality_pins_constructed_field};
+
 use crate::analysis::extract::mask_comments_and_strings;
 
 mod macro_built;
@@ -105,7 +109,7 @@ fn builds_outside_patterns(test_body: &str, last: &str) -> bool {
 }
 
 /// How many `last {` heads the indexed source spells outside executable
-/// test bodies and enum declarations: production and test-helper `fn`
+/// test bodies and enum or `struct` declarations: production and test-helper `fn`
 /// bodies (a helper might feed the owner), and every `const`, `static` and
 /// `macro_rules!` body, test modules included (a fail-closed overcount).
 pub(super) fn production_literal_heads(
@@ -127,6 +131,8 @@ pub(super) fn production_literal_heads(
             let declarations = enum_bodies(&masked);
             literal_head_offsets(&masked, last)
                 .filter(|at| !declarations.iter().any(|body| body.contains(at)))
+                // #17428: `struct Last {` declares the type; it builds nothing.
+                .filter(|at| !declares_struct(&masked, *at))
                 .filter(|at| {
                     let line = masked[..*at].matches('\n').count() + 1;
                     !tests
@@ -134,11 +140,27 @@ pub(super) fn production_literal_heads(
                         .any(|(start, end)| (*start..=*end).contains(&line))
                 })
                 .count()
+                // #17873: a rename (`use E::Last as Other;`) lets `Other {`
+                // build the value with no `Last {` head to count.
+                + renamed::rename_sites(&masked, last)
         })
         .sum::<usize>()
         // #18242: a macro that takes the variant name builds a value with no
         // `Last {` head to count.
         + macro_built::macro_built_heads(index, last)
+}
+
+/// Whether the `Last {` head at `at` is a `struct Last {` declaration.
+fn declares_struct(masked: &str, at: usize) -> bool {
+    masked[..at]
+        .trim_end()
+        .strip_suffix("struct")
+        .is_some_and(|before| {
+            before
+                .chars()
+                .next_back()
+                .is_none_or(|ch| !(ch.is_ascii_alphanumeric() || ch == '_'))
+        })
 }
 
 /// The field a `name: value` initializer sets; a shorthand `name` reads a
@@ -236,6 +258,8 @@ fn enum_bodies(masked: &str) -> Vec<std::ops::Range<usize>> {
     }
     bodies
 }
+
+mod renamed;
 
 /// The byte offsets of the `Last {` heads in `masked`.
 fn literal_head_offsets<'m>(masked: &'m str, last: &'m str) -> impl Iterator<Item = usize> + 'm {
@@ -455,6 +479,11 @@ fn is_value_literal(value: &str) -> bool {
     if matches!(value, "true" | "false") {
         return true;
     }
+    // #17428: a byte string or byte literal (`b"ag"`, `b'a'`) is a literal.
+    let value = value
+        .strip_prefix('b')
+        .filter(|rest| rest.starts_with(['"', '\'']))
+        .unwrap_or(value);
     if value.len() >= 2
         && (value.starts_with('"') && value.ends_with('"')
             || value.starts_with('\'') && value.ends_with('\''))

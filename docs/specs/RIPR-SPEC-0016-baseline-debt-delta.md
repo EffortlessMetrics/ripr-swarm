@@ -146,7 +146,10 @@ JSON. It includes `advisory`, `acknowledged`, and `blocking` decisions; skips
 `suppressed`, configured-off, `not_applicable`, and malformed decisions; writes
 `reviewed = false` with an initial adoption review reason plus optional owner,
 created, review-after, and source metadata fields; refuses to overwrite without
-`--force`; and supports `--dry-run` for review without writing. The baseline is
+`--force`; and supports `--dry-run` for review without writing. It refuses a
+source decision whose top-level `status` is `config_error` (#17767): that gate
+run stopped before evaluating any candidate, so its empty `decisions` list is
+not evidence of zero existing debt and must not become an empty baseline. The baseline is
 a historical-debt ledger and does not suppress or silence current findings by
 itself.
 
@@ -648,6 +651,8 @@ The implementation adds tests for:
 - zero-status rejection of present-but-malformed disclosure envelopes,
   including corrupt predicate-consumed members and blank or missing
   discriminators.
+- `baseline create --from` refusing a `config_error` gate decision while a
+  completed decision with no candidates still writes an empty baseline;
 - `baseline create --from-check`: gap-class-only entries with canonical
   identity, terse and full artifacts giving the same baseline, the entry
   joining on the identity a gate decision carries, refusal of scoped,
