@@ -2001,3 +2001,77 @@ fn character_class_member_glob_resolves() -> Result<(), String> {
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
+
+/// #18102: inside one run-memo scope, every batch shares one `cargo
+/// metadata` probe per workspace root and reaches the same verdicts; a
+/// different root probes on its own; outside a scope (and in a later
+/// scope) each batch probes again, so a manifest edit between runs is read.
+#[test]
+fn one_run_probes_cargo_metadata_once_per_workspace_root() -> Result<(), String> {
+    let dir = unique_workspace("metadata-run-memo");
+    write_file(&dir, "Cargo.toml", "[workspace]\nmembers = ['pkg']\n")?;
+    write_member_package(
+        &dir,
+        "pkg",
+        "[package]\nname='p'\nversion='0.1.0'\nedition='2024'\n\n\
+             [[test]]\nname='gate'\ntest=false\n",
+    )?;
+    write_file(&dir, "pkg/tests/gate.rs", "")?;
+    let other = unique_workspace("metadata-run-memo-other");
+    let probes = || METADATA_PROBE_RUNS.with(std::cell::Cell::get);
+    let skipped = |root: &Path| {
+        ManifestInventory::default()
+            .cargo_test_collection_skipped(root, Path::new("pkg/tests/gate.rs"))
+    };
+
+    // Windows keeps one probe per spelling (cargo echoes the family).
+    let spellings = if cfg!(windows) { 2 } else { 1 };
+    let start = probes();
+    {
+        let _run = crate::analysis::syntax::run_memo::enter();
+        assert!(
+            skipped(&dir),
+            "fixture premise: metadata loaded and test = false read"
+        );
+        assert!(skipped(&dir), "a second batch reads the shared inventory");
+        assert_eq!(
+            probes() - start,
+            1,
+            "two batches of one run share one probe"
+        );
+        let spelled = dir.join("pkg").join("..");
+        assert!(skipped(&spelled), "another spelling of the root");
+        assert_eq!(
+            probes() - start,
+            spellings,
+            "another spelling of one root shares its probe off Windows"
+        );
+        assert!(!skipped(&other), "a root without a manifest fails closed");
+        assert_eq!(
+            probes() - start,
+            spellings + 1,
+            "another root probes on its own"
+        );
+    }
+    assert!(skipped(&dir));
+    assert!(skipped(&dir));
+    assert_eq!(
+        probes() - start,
+        spellings + 3,
+        "outside a run scope every batch probes, as before"
+    );
+
+    // A manifest edit between runs is read by the next run.
+    write_member_package(
+        &dir,
+        "pkg",
+        "[package]\nname='p'\nversion='0.1.0'\nedition='2024'\n\n\
+             [[test]]\nname='gate'\ntest=true\n",
+    )?;
+    {
+        let _run = crate::analysis::syntax::run_memo::enter();
+        assert!(!skipped(&dir), "the next run probes the edited manifest");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
