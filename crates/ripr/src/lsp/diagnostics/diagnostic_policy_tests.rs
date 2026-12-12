@@ -2091,6 +2091,97 @@ fn derive_run_status_marks_degraded_component_run_limited() -> Result<(), String
     Ok(())
 }
 
+/// #17338: finding severity does not depend on the seam inventory. The same
+/// finding must keep one severity on an interactive open/save (seam inventory
+/// deferred) and after an explicit refresh (inventory complete, unavailable or
+/// degraded), while every other limitation still downgrades it.
+#[test]
+fn finding_severity_ignores_seam_inventory_state() -> Result<(), String> {
+    let diff = ComponentOutcome::complete(AnalysisComponent::Diff);
+    let seam_states = [
+        (
+            "deferred",
+            true,
+            ComponentOutcome::deferred(
+                AnalysisComponent::SeamInventory,
+                "interactive_refresh_deferral",
+                "run ripr.refreshDiagnostics for the full spot inventory",
+            ),
+        ),
+        (
+            "complete",
+            false,
+            ComponentOutcome::complete(AnalysisComponent::SeamInventory),
+        ),
+        (
+            "failed",
+            false,
+            ComponentOutcome::failed(
+                AnalysisComponent::SeamInventory,
+                "seam_inventory_failed",
+                "walk failed",
+                true,
+                "retry ripr.refreshDiagnostics",
+            ),
+        ),
+    ];
+    for (label, deferred, seam) in seam_states {
+        let outcomes = vec![diff.clone(), seam];
+        if !finding_severity_run_is_full(&[], &[], &[], false, &outcomes, None) {
+            return Err(format!(
+                "seam inventory {label} must not downgrade finding severity"
+            ));
+        }
+        // The disclosed run status is unchanged: only finding severity
+        // stops reading the seam component.
+        let disclosed = derive_run_status(&[], &[], &[], deferred, false, &outcomes);
+        if label != "complete" && disclosed == "full" {
+            return Err(format!(
+                "seam inventory {label} must still be disclosed as a non-full run"
+            ));
+        }
+    }
+
+    // Discriminating controls: limitations of the diff-scoped evidence still
+    // downgrade finding severity.
+    let mut limited = policy_finding();
+    limited.static_limit_kind = Some(StaticLimitKind::MissingImportGraph);
+    if finding_severity_run_is_full(
+        &[limited],
+        &[],
+        &[],
+        false,
+        std::slice::from_ref(&diff),
+        None,
+    ) {
+        return Err("a static-limit finding must keep the limited downgrade".to_string());
+    }
+    if finding_severity_run_is_full(&[], &[], &[], true, std::slice::from_ref(&diff), None) {
+        return Err("a partial-scope run must keep the limited downgrade".to_string());
+    }
+    if finding_severity_run_is_full(
+        &[],
+        &[GapArtifactRejection::StaleArtifact],
+        &[],
+        false,
+        std::slice::from_ref(&diff),
+        None,
+    ) {
+        return Err("a stale gap artifact must keep the limited downgrade".to_string());
+    }
+    let ledger_failed = ComponentOutcome::failed(
+        AnalysisComponent::GapLedger,
+        "gap_ledger_unusable",
+        "ledger failed",
+        true,
+        "run ripr check",
+    );
+    if finding_severity_run_is_full(&[], &[], &[], false, &[diff, ledger_failed], None) {
+        return Err("a degraded non-seam component must keep the limited downgrade".to_string());
+    }
+    Ok(())
+}
+
 /// #13636: the snapshot's promise that a full refresh brings repair
 /// spots back holds only where the full refresh builds the inventory.
 #[test]
@@ -2184,6 +2275,34 @@ fn seam_not_enabled_outcome_names_the_enable_route() -> Result<(), String> {
     if !recovery.contains("diagnostic_profile = \"full\"") || !recovery.contains("ripr.refresh") {
         return Err(format!(
             "default-profile recovery must name the enable route: {recovery}"
+        ));
+    }
+    // #17338: the built-in default also names the VS Code setting, which is
+    // where an editor user changes it.
+    if !recovery.contains("VS Code setting ripr.diagnosticProfile") {
+        return Err(format!(
+            "default-profile recovery must name the VS Code setting: {recovery}"
+        ));
+    }
+    // An explicit ripr.toml value is the controlling layer: name only it.
+    let repo_profile = LspAnalysisConfig {
+        repo_config: crate::config::tests_only_parse(
+            "[lsp]\ndiagnostic_profile = \"actionable\"\n",
+        )?,
+        ..LspAnalysisConfig::default()
+    };
+    let repo_recovery = seam_inventory_not_enabled_outcome(&repo_profile).status_payload(
+        Some("snapshot:1"),
+        &crate::lsp::client_features::ClientFeatureProfile::unsupported(),
+    )["recovery"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    if repo_recovery
+        != "set [lsp] diagnostic_profile = \"full\" in ripr.toml, then run ripr.refresh"
+    {
+        return Err(format!(
+            "a ripr.toml profile must route to ripr.toml only: {repo_recovery}"
         ));
     }
     if payload["message"].as_str()
