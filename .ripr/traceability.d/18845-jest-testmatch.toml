@@ -1,0 +1,17 @@
+# Jest matches absolute paths. Pin both sides in the honesty corpus.
+[[extend]]
+id = "RIPR-SPEC-0095"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/runner_test_include_tests.rs::jest_patterns_must_match_absolute_test_paths",
+]
+fixtures = [
+  "fixtures/typescript_jest_testmatch_relative",
+  "fixtures/typescript_jest_testmatch_rooted",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/typescript_jest_testmatch_relative",
+  "fixtures/typescript_jest_testmatch_rooted",
+]
