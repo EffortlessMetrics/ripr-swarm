@@ -79,8 +79,14 @@ fn write_pilot_repo_exposure_json(
         );
     };
     let mut render_error = None;
+    // The renderer reports a failed write as text; keep the OS error kind so
+    // a full disk still gets its next step (#17623).
+    let mut io_error_kind = None;
     output::file_write::write_with(path, |file| {
-        let mut writer = std::io::BufWriter::new(file);
+        let mut writer = std::io::BufWriter::new(ErrorKindRecorder {
+            inner: file,
+            kind: &mut io_error_kind,
+        });
         if let Err(err) = output::repo_exposure::write_repo_exposure_json_with_context(
             classified,
             limit_info.map(RepoExposureLimit::info),
@@ -97,7 +103,46 @@ fn write_pilot_repo_exposure_json(
         }
         std::io::Write::flush(&mut writer)
     })
-    .map_err(|err| write_failed(render_error.take().unwrap_or_else(|| err.to_string())))
+    .map_err(|err| {
+        let kind = io_error_kind.unwrap_or_else(|| err.kind());
+        let mut message = write_failed(render_error.take().unwrap_or_else(|| err.to_string()));
+        if let Some(step) =
+            crate::atomic_file::write_destination_next_step(&std::io::Error::from(kind))
+        {
+            message.push_str("; ");
+            message.push_str(step);
+        }
+        message
+    })
+}
+
+/// Passes writes through and remembers the kind of the first failed one.
+struct ErrorKindRecorder<'a, W> {
+    inner: W,
+    kind: &'a mut Option<std::io::ErrorKind>,
+}
+
+impl<W: std::io::Write> ErrorKindRecorder<'_, W> {
+    fn record<T>(&mut self, result: std::io::Result<T>) -> std::io::Result<T> {
+        if let Err(err) = &result
+            && self.kind.is_none()
+        {
+            *self.kind = Some(err.kind());
+        }
+        result
+    }
+}
+
+impl<W: std::io::Write> std::io::Write for ErrorKindRecorder<'_, W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let result = self.inner.write(buf);
+        self.record(result)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        let result = self.inner.flush();
+        self.record(result)
+    }
 }
 
 pub(in crate::cli) fn pilot(args: &[String]) -> Result<(), String> {
@@ -1406,8 +1451,10 @@ fn pilot_artifacts(out_dir: &Path) -> output::pilot::PilotArtifacts {
 fn write_pilot_file(path: &Path, contents: impl AsRef<[u8]>) -> Result<(), String> {
     output::file_write::write(path, contents.as_ref()).map_err(|err| {
         format!(
-            "write output {} failed: {err}; check you can write to that path, then rerun",
-            path.display()
+            "write output {} failed: {err}; {}",
+            path.display(),
+            crate::atomic_file::write_destination_next_step(&err)
+                .unwrap_or("check you can write to that path, then rerun")
         )
     })
 }
