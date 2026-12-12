@@ -44,7 +44,8 @@ pub(super) fn deserialize_all(
         };
         error.set_input(Some(text));
         let span = error.span();
-        let start = span.as_ref().map_or(0, |span| span.start);
+        // An error without a location sorts after every located one.
+        let start = span.as_ref().map_or(usize::MAX, |span| span.start);
         found.push((start, raw_config_error(error)));
         let pruned = span.is_some_and(|span| prune(root.get_mut(), &span));
         if !pruned || found.len() >= MAX_ERRORS {
