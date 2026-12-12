@@ -3402,7 +3402,7 @@ pub(crate) fn owner_call_relation(
     };
     if (contains_test_call_name(test, &owner.name)
         || observes_generic_call()
-        || observes_wrapped_generic_local(test, owner, alias_map, workspace_root))
+        || observes_wrapped_local_call(test, owner, alias_map, workspace_root))
         && !owner_name_shadowed_by_unrelated_import(test, owner, alias_map, workspace_root)
         // Shadow guard (#4102): a test body that declares its own
         // `function <owner>(...)` / `const <owner> = ...` (or a destructured
@@ -6949,34 +6949,43 @@ fn is_typescript_syntax_file(file: &Path) -> bool {
     )
 }
 
-/// The general call scan deliberately skips wrapped generics (#18650).
+/// The general call scan skips grouped callees and wrapped generics (#18650).
 /// One observed local can establish a narrower relation now that its
 /// entire initializer is available (#19354). Require the first input to
 /// be an integer the boundary reader can actually use.
-fn observes_wrapped_generic_local(
+fn observes_wrapped_local_call(
     test: &TypeScriptTest,
     owner: &TypeScriptOwner,
     alias_map: Option<&TsAliasMap>,
     workspace_root: Option<&Path>,
 ) -> bool {
-    if !is_typescript_syntax_file(&test.file)
-        || !test
-            .body_text
-            .match_indices(owner.name.as_str())
-            .any(|(i, _)| {
-                test.body_text[i + owner.name.len()..]
-                    .trim_start()
-                    .starts_with('<')
-            })
+    let typescript = is_typescript_syntax_file(&test.file);
+    if !test
+        .body_text
+        .match_indices(owner.name.as_str())
+        .any(|(i, _)| {
+            let tail = test.body_text[i + owner.name.len()..].trim_start();
+            (typescript && tail.starts_with('<')) || tail.starts_with(')') || tail.starts_with('/')
+        })
     {
         return false;
     }
     test.assertions.iter().any(|assertion| {
-        let Some(initializer) = super::classifier::observed_local_initializer(test, assertion)
-        else {
+        let Some(local) = super::classifier::observed_local_initializer(test, assertion) else {
             return false;
         };
-        let Some(first) = wrapped_generic_input(initializer.trim(), &owner.name) else {
+        let first = if local.grouped_call {
+            let text = super::whole_owner_value::observed_without_comments(&local.text);
+            text.strip_prefix(&owner.name)
+                .and_then(|suffix| suffix.trim_start().strip_prefix('('))
+                .and_then(super::classifier::balanced_call_arguments)
+                .and_then(|args| args.into_iter().next())
+        } else if typescript {
+            wrapped_generic_input(local.text.trim(), &owner.name)
+        } else {
+            None
+        };
+        let Some(first) = first else {
             return false;
         };
         super::classifier::substitute_constant_arguments(

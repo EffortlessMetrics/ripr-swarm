@@ -1037,3 +1037,29 @@ fn an_inner_binding_cannot_borrow_an_outer_result() -> Result<(), String> {
     assert_eq!(pick_finding("other", body)?.class, ExposureClass::Exposed);
     Ok(())
 }
+
+#[test]
+fn grouping_the_local_call_or_its_callee_preserves_the_observed_boundary() -> Result<(), String> {
+    let mut wrong = Vec::new();
+    for (label, call, exposed) in [
+        ("whole", "(pick(2))", true),
+        ("callee", "(pick)(2)", true),
+        ("nested", "(((pick))((2)))", true),
+        ("wrapped", "(\n pick(\n 2,\n )\n)", true),
+        ("comment", "((/*a*/pick/*b*/)(2))", true),
+        ("continued", "(pick(2))\n * 0", false),
+        ("derived", "((pick(2)) * 0)", false),
+        ("earlier", "(pick(2), pick(1))", false),
+        ("substitute", "(pick, () => 0)(2)", false),
+        ("nearby", "(pick)(1)", false),
+        ("wrapper", "((x: number) => 0)(pick(2))", false),
+    ] {
+        let body = format!("const r = {call};\n  expect(r).toBe(0);");
+        let finding = pick_finding(label, &body)?;
+        if (finding.class == ExposureClass::Exposed) != exposed {
+            wrong.push((label, finding.class.clone()));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+    Ok(())
+}
