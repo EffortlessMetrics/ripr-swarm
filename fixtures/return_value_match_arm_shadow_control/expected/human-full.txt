@@ -1,0 +1,54 @@
+ripr static RIPR exposure analysis
+mode: fast
+root: fixtures/return_value_match_arm_shadow_control/input
+
+Summary: 1 changed behavior(s) checked: 0 exposed, 0 weakly_exposed, 1 reachable_unrevealed, 0 no_static_path, 0 infection_unknown, 0 propagation_unknown, 0 static_unknown; 1 of 1 finding(s) unsuppressed
+Terms: exposed = tests appear to notice the change; weakly_exposed = linked to a test, but checked
+  only loosely; reachable_unrevealed = linked to a test, but nothing appears to notice a change
+  (both can rest on a test link ripr could not confirm; the reach stage says which); no_static_path
+  = no test path found; infection_unknown, propagation_unknown, static_unknown = ripr could not tell
+  from the code (analysis limited, not a verdict); finding = one reported gap; unsuppressed = not
+  hidden by your suppression policy
+
+Analysis outcome: findings below (analysis complete; complete_with_findings)
+  Counts: 1 changed file(s), 2 changed line(s), 1 candidate line(s), 1 changed behavior(s) checked, 1 finding(s)
+
+WARNING ./src/lib.rs:2
+  id: probe:src_lib.rs:return_value:7644a6ca
+
+Changed
+  before: amount - 9
+  after:  amount - 10
+
+Change type
+  a returned value changed
+  family: return_value
+  delta:  value (changes a computed value)
+  owner:  src/lib.rs::tax
+  gap id (for scripts): gap:rust:src/lib.rs:tax:return_value:return_value:amount-10
+
+Static exposure
+  reachable_unrevealed (warning, confidence 0.79)
+
+Evidence
+  - reach yes: Related tests appear to reach tax: arm_binding_shadows_the_owner_result
+  - infection yes: Reachable tests can plausibly activate this changed behavior
+  - propagation yes: Complete propagation witness reaches returned value: amount - 10
+  - observation no: No statically established oracle: assertion execution or macro binding is unestablished (rust_assertion_context_unestablished)
+  - discriminator no: No statically established assertion can discriminate the changed behavior; execution or macro binding is unestablished (rust_assertion_context_unestablished)
+  - local flow reaches returned value: amount - 10 (line 2)
+  - related test tests/check.rs:4 arm_binding_shadows_the_owner_result uses no oracle; misses: assertion inert: this test's assertion is inside a `match` arm
+  - source function argument value amount = 100 at line 5
+  - source assertion argument value 1 at line 8
+  - assertion not credited: `assert_eq!` in arm_binding_shadows_the_owner_result at tests/check.rs:8: the assertion is inside a `match` arm
+
+Weakness
+  - No statically established oracle: assertion execution or macro binding is unestablished (rust_assertion_context_unestablished)
+  - No strong discriminator was detected
+
+Next step
+  Establish that the test is collected and enabled, that the assertion runs on its executed path, and that it resolves to the intended standard macro, then check the changed returned value
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/return_value_match_arm_shadow_control/input --diff <cwd>/fixtures/return_value_match_arm_shadow_control/diff.patch --mode fast probe:src_lib.rs:return_value:7644a6ca
+  ripr context --root <cwd>/fixtures/return_value_match_arm_shadow_control/input --diff <cwd>/fixtures/return_value_match_arm_shadow_control/diff.patch --mode fast --at probe:src_lib.rs:return_value:7644a6ca

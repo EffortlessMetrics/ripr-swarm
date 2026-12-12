@@ -8148,6 +8148,14 @@ fn eager_path(
             {
                 return Err("a `let ... else` or pattern binding");
             }
+        } else if let Some(arm) = ast::MatchArm::cast(parent.clone()) {
+            // #18800: an arm body runs only when its arm is taken, so it is
+            // eager only where no other arm lets the test finish.
+            let Some(whole) = sole_completing_arm(&arm, &node) else {
+                return Err(conditional_construct(&parent, &node));
+            };
+            node = whole;
+            continue;
         } else if !(ast::MacroExpr::can_cast(parent.kind())
             || ast::ExprStmt::can_cast(parent.kind())
             || ast::StmtList::can_cast(parent.kind())
@@ -8156,6 +8164,115 @@ fn eager_path(
             return Err(conditional_construct(&parent, &node));
         }
         node = parent;
+    }
+}
+
+/// The enclosing `match` when `body` is the body of the one arm through which
+/// the test can finish (#18800). A `match` is exhaustive, so some arm runs;
+/// when every other arm's whole body is `panic!`, `todo!`, `unimplemented!`
+/// or `unreachable!`, a test that passes took this arm, like a `loop` body
+/// reaches its first iteration. Fail closed: the arm has no guard, no
+/// attribute and a pattern that binds no name (a `Some(amount)` head is a
+/// new binding that shadows the owner result, so its body observes something
+/// else), and no other arm may finish, however its pattern reads.
+fn sole_completing_arm(arm: &ast::MatchArm, body: &SyntaxNode) -> Option<SyntaxNode> {
+    if arm.expr().is_none_or(|expr| expr.syntax() != body)
+        || arm.guard().is_some()
+        || arm.attrs().next().is_some()
+        || arm.pat().is_none_or(|pat| !pattern_binds_no_name(&pat))
+    {
+        return None;
+    }
+    let list = arm.syntax().parent().and_then(ast::MatchArmList::cast)?;
+    let whole = list.syntax().parent().and_then(ast::MatchExpr::cast)?;
+    list.arms()
+        .filter(|other| other.syntax() != arm.syntax())
+        .all(|other| other.expr().is_some_and(|expr| diverges_by_macro(&expr)))
+        .then(|| whole.syntax().clone())
+}
+
+/// Whether `pattern` introduces no binding: wildcards, literals, paths and
+/// the constructors, tuples, slices, references and alternatives built from
+/// them. A lowercase identifier (`amount`, `ref x`, `x @ ..`, a record
+/// shorthand) binds; an uppercase-initial one with no sub-pattern reads as a
+/// unit variant or constant, as the owner-result binding scan reads it. A
+/// macro or inline-`const` pattern is not read.
+fn pattern_binds_no_name(pattern: &ast::Pat) -> bool {
+    pattern.syntax().descendants().all(|node| {
+        if let Some(ident) = ast::IdentPat::cast(node.clone()) {
+            return ident.ref_token().is_none()
+                && ident.mut_token().is_none()
+                && ident.at_token().is_none()
+                && ident
+                    .name()
+                    .is_some_and(|name| name.text().starts_with(|c: char| c.is_ascii_uppercase()));
+        }
+        !(ast::MacroPat::can_cast(node.kind()) || ast::ConstBlockPat::can_cast(node.kind()))
+    })
+}
+
+/// Whether `expression` is a bare `panic!`/`todo!`/`unimplemented!`/
+/// `unreachable!` (alone in a plain block at most) whose arguments hold no
+/// exit that could leave first.
+fn diverges_by_macro(expression: &ast::Expr) -> bool {
+    use ra_ap_syntax::SyntaxKind;
+    match expression {
+        ast::Expr::BlockExpr(block) => {
+            if block.async_token().is_some()
+                || block.const_token().is_some()
+                || block.gen_token().is_some()
+                || block.try_block_modifier().is_some()
+                || block.unsafe_token().is_some()
+                || block.label().is_some()
+            {
+                return false;
+            }
+            let Some(list) = block.stmt_list() else {
+                return false;
+            };
+            let mut statements = list.statements();
+            match (statements.next(), statements.next(), list.tail_expr()) {
+                (Some(ast::Stmt::ExprStmt(only)), None, None) => {
+                    only.expr().is_some_and(|inner| diverges_by_macro(&inner))
+                }
+                (None, _, Some(tail)) => diverges_by_macro(&tail),
+                _ => false,
+            }
+        }
+        ast::Expr::MacroExpr(call) => {
+            let Some(call) = call.macro_call() else {
+                return false;
+            };
+            let Some(path) = call.path() else {
+                return false;
+            };
+            path.qualifier().is_none()
+                && path
+                    .segment()
+                    .and_then(|segment| segment.name_ref())
+                    .is_some_and(|name| {
+                        matches!(
+                            name.text(),
+                            "panic" | "todo" | "unimplemented" | "unreachable"
+                        )
+                    })
+                && call.token_tree().is_none_or(|arguments| {
+                    !arguments
+                        .syntax()
+                        .descendants_with_tokens()
+                        .filter_map(|element| element.into_token())
+                        .any(|token| {
+                            matches!(
+                                token.kind(),
+                                SyntaxKind::RETURN_KW
+                                    | SyntaxKind::BREAK_KW
+                                    | SyntaxKind::CONTINUE_KW
+                                    | SyntaxKind::QUESTION
+                            )
+                        })
+                })
+        }
+        _ => false,
     }
 }
 

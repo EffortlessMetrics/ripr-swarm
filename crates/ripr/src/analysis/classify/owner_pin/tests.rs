@@ -7569,9 +7569,40 @@ fn each_refusal_names_the_gate_that_failed() {
         conditional("the scrutinee of a `match`")
     );
     assert_eq!(
-        refusal(&format!("match true {{ _ => {{ {pin} }} }}"), ""),
+        refusal(
+            &format!("match true {{ true => {{ {pin} }} false => {{}} }}"),
+            ""
+        ),
         conditional("a `match` arm")
     );
+    // #18800: the one arm through which the test can finish runs, so a lone
+    // irrefutable arm and an arm beside only diverging arms are on the path.
+    assert_eq!(
+        refusal(&format!("match true {{ _ => {{ {pin} }} }}"), ""),
+        None
+    );
+    assert_eq!(
+        refusal(
+            &format!("match true {{ true => {{ {pin} }} false => panic!() }}"),
+            ""
+        ),
+        None
+    );
+    // An arm that binds a name, has a guard, or sits beside an arm that can
+    // finish is refused.
+    for arm_head in ["x => { {pin} }", "true if weight(1) == 1 => { {pin} }"] {
+        assert_eq!(
+            refusal(
+                &format!(
+                    "match true {{ {} _ => panic!() }}",
+                    arm_head.replace("{pin}", pin)
+                ),
+                ""
+            ),
+            conditional("a `match` arm"),
+            "{arm_head}"
+        );
+    }
     assert_eq!(
         refusal(&format!("while {{ {check}; false }} {{}}"), ""),
         conditional("the condition of a `while` loop")
