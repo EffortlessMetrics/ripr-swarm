@@ -1078,6 +1078,26 @@ impl ClassifiedProbeEvidence {
             }
             _ => propagate,
         };
+        // #16041: the related tests reach the owner only through a generic
+        // entry's trait dispatch, whose hops are not shown to hand the
+        // owner's result to the value they assert (fail closed).
+        let propagate = match context.owner_fn {
+            Some(owner)
+                if context.generic_dispatch_only_reach
+                    && helper_only_reach(&context.related_tests)
+                    && matches!(propagate.state, StageState::Yes | StageState::Weak) =>
+            {
+                StageEvidence::new(
+                    StageState::Unknown,
+                    Confidence::Low,
+                    format!(
+                        "Propagation unknown: the related tests reach `{}` only through a generic entry's trait dispatch, which is not shown to forward its result ({HELPER_RESULT_NOT_FORWARDED})",
+                        owner.name
+                    ),
+                )
+            }
+            _ => propagate,
+        };
         // #15104: nor may the sinks alone credit it (fail closed).
         let propagate = match context.owner_fn {
             Some(owner)
