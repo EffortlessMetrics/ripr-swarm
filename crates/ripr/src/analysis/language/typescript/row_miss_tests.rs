@@ -627,8 +627,11 @@ fn missing_input_without_a_boundary_fact_carries_no_support() -> Result<(), Stri
         }],
         &mut rows,
     );
-    assert_eq!(rows[0].miss, Some(RelatedTestMiss::MissingInput));
-    assert!(rows[0].miss_support.is_none());
+    let [row] = rows.as_slice() else {
+        return Err(format!("expected one related test, got {rows:?}"));
+    };
+    assert_eq!(row.miss, Some(RelatedTestMiss::MissingInput));
+    assert!(row.miss_support.is_none());
     Ok(())
 }
 
