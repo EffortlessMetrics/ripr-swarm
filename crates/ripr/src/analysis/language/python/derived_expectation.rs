@@ -26,7 +26,7 @@
 
 use super::approx_band::parse_expression;
 use super::source_utils::text_for_range;
-use super::{PythonAssertion, PythonOracleShape, PythonOwner, PythonTest};
+use super::{PythonAssertion, PythonImport, PythonOracleShape, PythonOwner, PythonTest};
 use crate::domain::{OracleKind, OracleStrength};
 use rayon::prelude::*;
 use rustpython_parser::ast::{self, Expr, Mod, Ranged, Stmt};
@@ -49,9 +49,9 @@ const MAX_FORWARD_DEPTH: usize = 4;
 /// Each test is decided from its own assertions, its file's bindings and the
 /// read-only owner index, so files are bound and tests decided in parallel;
 /// the result does not depend on the order.
-pub(super) fn demote_derived_expectations<'a, 'b>(
+pub(super) fn demote_derived_expectations<'a, 'b, 'o>(
     tests: &mut [PythonTest],
-    owners: &[PythonOwner],
+    owners: impl IntoIterator<Item = &'o PythonOwner>,
     read_source: impl Fn(&Path) -> Option<&'a str> + Sync,
     stored_bindings: impl Fn(&Path) -> Option<&'b FileBindings> + Sync,
 ) {
@@ -71,19 +71,20 @@ pub(super) fn demote_derived_expectations<'a, 'b>(
     // The source-fact pass records each test file's bindings from its own
     // parse; a file without them (not a workspace test file, or a parse that
     // failed) is parsed here, so the answer is the same either way.
-    let files: BTreeMap<PathBuf, Option<(&'a str, Bindable<'b>)>> = wanted
+    let files: BTreeMap<_, _> = wanted
         .into_par_iter()
         .map(|file| {
             let bindings = read_source(&file).and_then(|source| {
-                if let Some(stored) = stored_bindings(&file) {
-                    return Some((source, Bindable::Stored(stored)));
-                }
-                match parse_module_result(&file, source) {
-                    Ok(Mod::Module(module)) => {
-                        Some((source, Bindable::Read(FileBindings::read(&module.body))))
-                    }
-                    _ => None,
-                }
+                let bindings = if let Some(stored) = stored_bindings(&file) {
+                    Bindable::Stored(stored)
+                } else {
+                    let Mod::Module(module) = parse_module_result(&file, source).ok()? else {
+                        return None;
+                    };
+                    Bindable::Read(FileBindings::read(&module.body))
+                };
+                let has_indexed_writes = bindings.get().has_indexed_writes();
+                Some((source, bindings, has_indexed_writes))
             });
             (file, bindings)
         })
@@ -92,11 +93,12 @@ pub(super) fn demote_derived_expectations<'a, 'b>(
         if !test.assertions.iter().any(is_exact_comparison) {
             return;
         }
-        let bindings = files
-            .get(&test.file)
-            .and_then(Option::as_ref)
-            .map(|(source, bindings)| (*source, bindings.get()));
-        let scope = TestScope::new(test, bindings);
+        let file = files.get(&test.file).and_then(Option::as_ref);
+        let scope = TestScope::new(
+            test,
+            file.map(|(source, b, _)| (*source, b.get())),
+            file.is_some_and(|(_, _, indexed)| *indexed),
+        );
         let imports: BTreeMap<String, String> = test
             .imports
             .iter()
@@ -128,24 +130,54 @@ pub(super) fn needs_bindings(test: &PythonTest) -> bool {
         .iter()
         .filter(|assertion| is_exact_comparison(assertion))
         .any(|assertion| {
-            assertion.observed_operands.chunks(2).any(|pair| {
-                matches!(pair, [(left, _), (right, _)] if reads_a_name(left) && reads_a_name(right))
-            })
+            comparison_pairs(assertion)
+                .any(|(left, right)| reads_a_name(left) && reads_a_name(right))
         })
+}
+
+/// A repo run can stream production files when there is no workspace-dependent
+/// expectation. Besides a pair of names, a value may cancel itself against a literal.
+pub(super) fn needs_owner_check(test: &PythonTest) -> bool {
+    needs_bindings(test)
+        || test
+            .assertions
+            .iter()
+            .filter(|a| is_exact_comparison(a))
+            .any(|a| {
+                comparison_pairs(a)
+                    .any(|(left, right)| cancels_itself(left) || cancels_itself(right))
+            })
 }
 
 /// Whether the operand text holds an identifier outside strings and comments.
 pub(super) fn reads_a_name(operand: &str) -> bool {
     tokens(operand)
         .iter()
-        .any(|token| matches!(token, Token::Chain(_) | Token::Ident { .. }))
+        .any(|token| matches!(token, Token::Chain { .. } | Token::Ident { .. }))
 }
 
 fn is_exact_comparison(assertion: &PythonAssertion) -> bool {
     assertion.oracle_kind == OracleKind::ExactValue
         && assertion.oracle_strength == OracleStrength::Strong
-        && assertion.observed_operands.len() >= 2
-        && assertion.observed_operands.len().is_multiple_of(2)
+        && (assertion
+            .known_equality_helper
+            .as_ref()
+            .is_some_and(|helper| helper.established == Some(true))
+            || (assertion.observed_operands.len() >= 2
+                && assertion.observed_operands.len().is_multiple_of(2)))
+}
+
+/// A library helper stores the operands of its equality separately from
+/// unittest and plain assert operand ranges.
+fn comparison_pairs(assertion: &PythonAssertion) -> impl Iterator<Item = (&str, &str)> {
+    let helper = assertion.known_equality_helper.as_ref().filter(|helper| {
+        assertion.observed_operands.is_empty() && helper.established == Some(true)
+    });
+    assertion
+        .observed_operands
+        .chunks_exact(2)
+        .map(|pair| (pair[0].0.as_str(), pair[1].0.as_str()))
+        .chain(helper.map(|helper| (helper.left.as_str(), helper.right.as_str())))
 }
 
 /// Whether every compared pair of the assertion relates the owner to itself.
@@ -155,10 +187,7 @@ fn derived(
     imports: &BTreeMap<String, String>,
     index: &OwnerIndex<'_, '_>,
 ) -> bool {
-    assertion.observed_operands.chunks(2).all(|pair| {
-        let [(left, _), (right, _)] = pair else {
-            return false;
-        };
+    comparison_pairs(assertion).all(|(left, right)| {
         cancels_itself(left) || cancels_itself(right) || scope.relates(left, right, imports, index)
     })
 }
@@ -205,31 +234,29 @@ fn compact(text: &str) -> String {
 /// more than the rest of a warm Python check on a large repository; a
 /// comparison only ever reaches the owners its operands name.
 struct OwnerIndex<'o, 'a> {
-    /// Owner name to where its definitions live: file, first line, last line.
-    sites: BTreeMap<&'o str, Vec<(&'o Path, usize, usize)>>,
+    sites: BTreeMap<&'o str, Vec<&'o PythonOwner>>,
     read_source: &'o (dyn Fn(&Path) -> Option<&'a str> + Sync),
     lines_by_file: Mutex<BTreeMap<&'o Path, Arc<Vec<&'a str>>>>,
     /// Owner name to the owner names its bodies call (memoized).
-    callees: Mutex<BTreeMap<&'o str, Arc<BTreeSet<String>>>>,
+    callees: Mutex<BTreeMap<String, Arc<BTreeSet<String>>>>,
     /// Owner name to every owner its bodies reach within
     /// `MAX_FORWARD_DEPTH` calls, itself included (memoized). Every
     /// comparison that names an owner reads this set; rebuilding it per
     /// comparison was most of the pass on a large repository.
-    reach: Mutex<BTreeMap<&'o str, Arc<BTreeSet<String>>>>,
+    reach: Mutex<BTreeMap<String, Arc<BTreeSet<String>>>>,
 }
 
 impl<'o, 'a> OwnerIndex<'o, 'a> {
-    fn new(
-        owners: &'o [PythonOwner],
+    fn new<'owner: 'o>(
+        owners: impl IntoIterator<Item = &'owner PythonOwner>,
         read_source: &'o (dyn Fn(&Path) -> Option<&'a str> + Sync),
     ) -> Self {
-        let mut sites: BTreeMap<&str, Vec<(&Path, usize, usize)>> = BTreeMap::new();
-        for owner in owners.iter().filter(|owner| owner.owner_kind.is_some()) {
-            sites.entry(owner.name.as_str()).or_default().push((
-                owner.file.as_path(),
-                owner.start_line,
-                owner.end_line,
-            ));
+        let mut sites: BTreeMap<&str, Vec<&PythonOwner>> = BTreeMap::new();
+        for owner in owners
+            .into_iter()
+            .filter(|owner| owner.owner_kind.is_some())
+        {
+            sites.entry(owner.name.as_str()).or_default().push(owner);
         }
         Self {
             sites,
@@ -249,37 +276,101 @@ impl<'o, 'a> OwnerIndex<'o, 'a> {
         self.sites.contains_key(name)
     }
 
+    fn has_rival(&self, name: &str) -> bool {
+        self.sites.get(name).is_some_and(|sites| sites.len() > 1)
+    }
+
+    /// Resolve the function in the importing file's module scope. Only a
+    /// repeated name needs its defining path carried through the call graph.
+    fn imported_function(&self, import: &PythonImport, from: &Path) -> Option<String> {
+        self.function_in_module(&import.imported, |owner| {
+            super::import_source_module_matches_owner(import, owner, from)
+        })
+    }
+
+    fn function_in_module(
+        &self,
+        name: &str,
+        in_module: impl Fn(&PythonOwner) -> bool,
+    ) -> Option<String> {
+        let sites = self.sites.get(name)?;
+        let mut matches = sites.iter().filter(|owner| {
+            owner.owner_kind == Some(crate::domain::OwnerKind::Function)
+                && owner.qualified_name == owner.name
+                && in_module(owner)
+        });
+        let owner = matches.next()?;
+        matches.next().is_none().then(|| {
+            if sites.len() == 1 {
+                owner.name.clone()
+            } else {
+                format!("{}::{}", super::normalized_path(&owner.file), owner.name)
+            }
+        })
+    }
+
     /// The owner names the bodies of the owners called `name` call.
     fn callees_of(&self, name: &str) -> Arc<BTreeSet<String>> {
-        let Some((key, sites)) = self.sites.get_key_value(name) else {
-            return Arc::default();
-        };
         if let Some(found) = self
             .callees
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .get(key)
+            .get(name)
         {
             return Arc::clone(found);
         }
+        let (file, short) = name
+            .rsplit_once("::")
+            .map_or((None, name), |(path, short)| (Some(Path::new(path)), short));
+        let Some(sites) = self.sites.get(short) else {
+            return Arc::default();
+        };
         let mut callees = BTreeSet::new();
-        for &(file, start_line, end_line) in sites {
-            let Some(lines) = self.lines_of(file) else {
+        for &owner in sites
+            .iter()
+            .filter(|owner| file.is_none_or(|f| owner.file == f))
+        {
+            let Some(lines) = self.lines_of(&owner.file) else {
                 continue;
             };
-            let first = start_line.saturating_sub(1).min(lines.len());
-            let last = (first + end_line.saturating_sub(start_line) + 1).min(lines.len());
+            let first = owner.start_line.saturating_sub(1).min(lines.len());
+            let last =
+                (first + owner.end_line.saturating_sub(owner.start_line) + 1).min(lines.len());
             let body = lines[first..last].join("\n");
-            callees.extend(
-                called_names(&body)
-                    .into_iter()
-                    .filter(|called| self.has_owner(called)),
-            );
+            for called in called_names(&body) {
+                let mut bindings = owner.imports.iter().filter(|import| import.alias == called);
+                if let Some(import) = bindings.next()
+                    && !import.source_module.is_empty()
+                    && (import.imported != called || self.has_rival(&called))
+                {
+                    if bindings.next().is_none()
+                        && owner.module_callees.contains(&called)
+                        && !owner
+                            .class_facts
+                            .module_rebound_names
+                            .iter()
+                            .any(|n| n == "*" || n == &called)
+                    {
+                        callees.extend(self.imported_function(import, &owner.file));
+                    }
+                } else if self.has_rival(&called)
+                    && owner.module_callees.contains(&called)
+                    && let Some(target) =
+                        self.function_in_module(&called, |other| other.file == owner.file)
+                {
+                    callees.insert(target);
+                } else if called != owner.name && self.has_owner(&called) {
+                    callees.insert(called);
+                }
+            }
         }
         // Another thread may have read the same owner meanwhile; keep the one
         // entry so every caller shares it.
         let mut memo = self.callees.lock().unwrap_or_else(PoisonError::into_inner);
-        Arc::clone(memo.entry(key).or_insert_with(|| Arc::new(callees)))
+        Arc::clone(
+            memo.entry(name.to_owned())
+                .or_insert_with(|| Arc::new(callees)),
+        )
     }
 
     /// The lines of `file`, split once.
@@ -315,15 +406,11 @@ impl<'o, 'a> OwnerIndex<'o, 'a> {
     /// `name` and every owner it calls, transitively, up to
     /// `MAX_FORWARD_DEPTH` calls away.
     fn reach_of(&self, name: &str) -> Arc<BTreeSet<String>> {
-        let Some(key) = self.sites.get_key_value(name).map(|(key, _)| *key) else {
-            // Not an owner: it calls nothing the index knows.
-            return Arc::new(BTreeSet::from([name.to_string()]));
-        };
         if let Some(found) = self
             .reach
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .get(key)
+            .get(name)
         {
             return Arc::clone(found);
         }
@@ -344,7 +431,10 @@ impl<'o, 'a> OwnerIndex<'o, 'a> {
             frontier = next;
         }
         let mut memo = self.reach.lock().unwrap_or_else(PoisonError::into_inner);
-        Arc::clone(memo.entry(key).or_insert_with(|| Arc::new(reached)))
+        Arc::clone(
+            memo.entry(name.to_owned())
+                .or_insert_with(|| Arc::new(reached)),
+        )
     }
 }
 
@@ -374,7 +464,10 @@ enum Token {
         /// call or subscript result), so its receiver is unknown.
         attr: bool,
     },
-    Chain(String),
+    Chain {
+        name: String,
+        literal_indices: Vec<String>,
+    },
     /// A bracket opens; `call` is the chain (and its `attr` flag) it directly
     /// calls.
     Open {
@@ -458,7 +551,10 @@ fn tokens(text: &str) -> Vec<Token> {
             }
             let called = chars.get(look) == Some(&'(');
             pending_call = called.then(|| (chain.clone(), attr));
-            out.push(Token::Chain(chain.clone()));
+            out.push(Token::Chain {
+                name: chain.clone(),
+                literal_indices: literal_indices(&chars[look..]),
+            });
             out.push(Token::Ident {
                 name: last,
                 called,
@@ -543,6 +639,14 @@ impl Bindable<'_> {
 }
 
 impl FileBindings {
+    /// Computed once for a test file, including when its bindings came from disk.
+    fn has_indexed_writes(&self) -> bool {
+        std::iter::once(&self.module)
+            .chain(self.locals.values())
+            .chain(self.classes.values().map(|(attrs, _)| attrs))
+            .any(|bindings| bindings.by_name.keys().any(|key| key.ends_with("[]")))
+    }
+
     pub(super) fn read(body: &[Stmt]) -> Self {
         let mut this = Self::default();
         collect_assigns(body, &mut this.module);
@@ -650,48 +754,143 @@ impl FileBindings {
     }
 }
 
+/// Unadorned string and decimal index literals. Other spellings fall back to
+/// every possible indexed write, including aliases such as `True` and `1`.
+fn literal_indices(mut chars: &[char]) -> Vec<String> {
+    fn trim(chars: &[char]) -> &[char] {
+        &chars[chars.iter().take_while(|c| c.is_whitespace()).count()..]
+    }
+    let mut keys = Vec::new();
+    while let Some(after_open) = trim(chars).strip_prefix(&['[']) {
+        let input = trim(after_open);
+        let Some((&first, rest)) = input.split_first() else {
+            break;
+        };
+        let (key, tail) = if matches!(first, '\'' | '"') {
+            let Some(end) = rest.iter().position(|&c| c == first || c == '\\') else {
+                break;
+            };
+            if rest[end] != first {
+                break;
+            }
+            let value: String = rest[..end].iter().collect();
+            (format!("str:{value}"), &rest[end + 1..])
+        } else {
+            let end = input.iter().take_while(|c| c.is_ascii_digit()).count();
+            if end == 0 {
+                break;
+            }
+            let digits: String = input[..end].iter().collect();
+            let digits = digits.trim_start_matches('0');
+            let digits = if digits.is_empty() { "0" } else { digits };
+            (format!("int:{digits}"), &input[end..])
+        };
+        let Some(after_close) = trim(tail).strip_prefix(&[']']) else {
+            break;
+        };
+        keys.push(key);
+        chars = after_close;
+    }
+    keys
+}
+
+/// Length-prefix a literal so a string containing brackets cannot coincide
+/// with another path, the unknown-index marker, or the whole-container marker.
+fn push_index(path: &mut String, key: &str) {
+    use std::fmt::Write;
+    let _ = write!(path, "[{}:{key}]", key.len());
+}
+
+fn elements(expr: &Expr) -> Option<&[Expr]> {
+    match expr {
+        Expr::Tuple(tuple) => Some(&tuple.elts),
+        Expr::List(list) => Some(&list.elts),
+        _ => None,
+    }
+}
+
+/// Bind only the matching element of an unpacked literal when its arity is known.
+fn bind_value(target: &Expr, value: &Expr, out: &mut Bindings) {
+    if let (Some(targets), Some(values)) = (elements(target), elements(value))
+        && targets.len() == values.len()
+        && !targets
+            .iter()
+            .chain(values)
+            .any(|e| matches!(e, Expr::Starred(_)))
+    {
+        for (target, value) in targets.iter().zip(values) {
+            bind_value(target, value, out);
+        }
+    } else {
+        bind_span(target, span_of(value.range()), out);
+    }
+}
+
+fn bind_span(target: &Expr, span: Span, out: &mut Bindings) {
+    match target {
+        Expr::Name(name) => out.add(name.id.to_string(), span),
+        Expr::Attribute(_) => {
+            if let Some(name) = super::expr_full_name(target) {
+                out.add(name, span);
+            }
+        }
+        Expr::Subscript(subscript) => {
+            let mut indices = vec![subscript.slice.as_ref()];
+            let mut value = subscript.value.as_ref();
+            while let Expr::Subscript(parent) = value {
+                indices.push(parent.slice.as_ref());
+                value = parent.value.as_ref();
+            }
+            if let Some(mut path) = super::expr_full_name(value) {
+                for index in indices.into_iter().rev() {
+                    out.add(format!("{path}[]"), span);
+                    match index {
+                        Expr::Constant(c) if let ast::Constant::Str(s) = &c.value => {
+                            push_index(&mut path, &format!("str:{s}"));
+                        }
+                        Expr::Constant(c) if let ast::Constant::Int(n) = &c.value => {
+                            push_index(&mut path, &format!("int:{n}"));
+                        }
+                        _ => {
+                            path.push_str("[?]");
+                            break;
+                        }
+                    }
+                }
+                out.add(path, span);
+            }
+        }
+        Expr::Starred(starred) => bind_span(&starred.value, span, out),
+        _ => {
+            if let Some(parts) = elements(target) {
+                for part in parts {
+                    bind_span(part, span, out);
+                }
+            }
+        }
+    }
+}
+
 /// Every assignment in `stmts` (recursing through compound statements, not
 /// into nested definitions) as target-path to right-hand-side span.
 fn collect_assigns(stmts: &[Stmt], out: &mut Bindings) {
-    let target_names = |target: &Expr, span: Span, out: &mut Bindings| {
-        fn names(target: &Expr, found: &mut Vec<String>) {
-            match target {
-                Expr::Name(name) => found.push(name.id.to_string()),
-                Expr::Attribute(_) => {
-                    if let Some(full) = super::expr_full_name(target) {
-                        found.push(full);
-                    }
-                }
-                Expr::Tuple(tuple) => tuple.elts.iter().for_each(|elt| names(elt, found)),
-                Expr::List(list) => list.elts.iter().for_each(|elt| names(elt, found)),
-                Expr::Starred(starred) => names(&starred.value, found),
-                _ => {}
-            }
-        }
-        let mut found = Vec::new();
-        names(target, &mut found);
-        for name in found {
-            out.add(name, span);
-        }
-    };
     for stmt in stmts {
         match stmt {
             Stmt::Assign(assign) => {
-                let span = span_of(assign.value.range());
                 for target in &assign.targets {
-                    target_names(target, span, out);
+                    bind_value(target, &assign.value, out);
                 }
             }
             Stmt::AnnAssign(assign) => {
                 if let Some(value) = &assign.value {
-                    target_names(&assign.target, span_of(value.range()), out);
+                    bind_value(&assign.target, value, out);
                 }
             }
             Stmt::AugAssign(assign) => {
-                target_names(&assign.target, span_of(assign.value.range()), out)
+                bind_span(&assign.target, span_of(assign.value.range()), out)
             }
             Stmt::For(stmt) => {
-                target_names(&stmt.target, span_of(stmt.iter.range()), out);
+                bind_span(&stmt.target, span_of(stmt.iter.range()), out);
                 collect_assigns(&stmt.body, out);
                 collect_assigns(&stmt.orelse, out);
             }
@@ -706,7 +905,7 @@ fn collect_assigns(stmts: &[Stmt], out: &mut Bindings) {
             Stmt::With(stmt) => {
                 for item in &stmt.items {
                     if let Some(vars) = &item.optional_vars {
-                        target_names(vars, span_of(item.context_expr.range()), out);
+                        bind_span(vars, span_of(item.context_expr.range()), out);
                     }
                 }
                 collect_assigns(&stmt.body, out);
@@ -735,10 +934,15 @@ struct TestScope<'a> {
     /// Attribute bindings of the test's class and its same-file bases, found
     /// once per test rather than on every name lookup.
     classes: Vec<&'a Bindings>,
+    has_indexed_writes: bool,
 }
 
 impl<'a> TestScope<'a> {
-    fn new(test: &'a PythonTest, file: Option<(&'a str, &'a FileBindings)>) -> Self {
+    fn new(
+        test: &'a PythonTest,
+        file: Option<(&'a str, &'a FileBindings)>,
+        has_indexed_writes: bool,
+    ) -> Self {
         let mut classes = Vec::new();
         if let Some((_, file)) = file {
             let mut pending: Vec<String> = test
@@ -760,6 +964,7 @@ impl<'a> TestScope<'a> {
         }
         let locals = file.and_then(|(_, file)| file.locals.get(&test.qualified_name));
         Self {
+            has_indexed_writes,
             file,
             test,
             locals,
@@ -804,8 +1009,8 @@ impl<'a> TestScope<'a> {
             let mut next = Vec::new();
             for text in &frontier {
                 let chains = self.scan(text, imports, index, &mut roots);
-                for chain in chains {
-                    next.extend(self.expansions(&chain, &mut seen));
+                for (chain, indices) in chains {
+                    next.extend(self.expansions(&chain, &indices, &mut seen));
                 }
             }
             if next.is_empty() {
@@ -824,30 +1029,28 @@ impl<'a> TestScope<'a> {
         imports: &BTreeMap<String, String>,
         index: &OwnerIndex<'_, '_>,
         roots: &mut BTreeSet<String>,
-    ) -> Vec<String> {
+    ) -> Vec<(String, Vec<String>)> {
         let mut chains = Vec::new();
+        let mut owner_args = false;
         // One entry per open bracket: whether it opened an owner call's args.
         let mut stack: Vec<bool> = Vec::new();
         let mut hidden = 0usize;
         for token in tokens(text) {
             match token {
-                Token::Chain(chain) if hidden == 0 => chains.push(chain),
+                Token::Chain {
+                    name,
+                    literal_indices,
+                } if hidden == 0 => chains.push((name, literal_indices)),
                 Token::Ident {
                     name,
                     called: true,
                     chain,
                     attr,
                 } if hidden == 0 => {
-                    if let Some(owner) = self.owner_of(&name, &chain, attr, imports, index) {
-                        roots.insert(owner);
-                    }
+                    owner_args = self.add_call_owners(&name, &chain, attr, imports, index, roots);
                 }
                 Token::Open { call } => {
-                    let owner_args = hidden == 0
-                        && call.is_some_and(|(chain, attr)| {
-                            let name = chain.rsplit('.').next().unwrap_or(&chain).to_string();
-                            self.owner_of(&name, &chain, attr, imports, index).is_some()
-                        });
+                    let owner_args = call.is_some() && hidden == 0 && owner_args;
                     hidden += usize::from(owner_args);
                     stack.push(owner_args);
                 }
@@ -859,6 +1062,65 @@ impl<'a> TestScope<'a> {
             }
         }
         chains
+    }
+
+    /// A bare local can hold a callable reference. Keep its call role through
+    /// simple name assignments without treating a reference used as data as a call.
+    fn add_call_owners(
+        &self,
+        name: &str,
+        chain: &str,
+        attr: bool,
+        imports: &BTreeMap<String, String>,
+        index: &OwnerIndex<'_, '_>,
+        roots: &mut BTreeSet<String>,
+    ) -> bool {
+        if attr || !self.locals.is_some_and(|b| b.by_name.contains_key(chain)) {
+            if let Some(owner) = self.owner_of(name, chain, attr, imports, index) {
+                roots.insert(owner);
+                return true;
+            }
+            return false;
+        }
+        let mut found = false;
+        let mut pending = vec![(name.to_owned(), chain.to_owned())];
+        let mut seen = BTreeSet::new();
+        for _ in 0..=MAX_EXPANSION_DEPTH {
+            let mut next = Vec::new();
+            for (name, chain) in pending {
+                if !seen.insert(chain.clone()) {
+                    continue;
+                }
+                if !attr
+                    && let Some((source, _)) = self.file
+                    && let Some(spans) = self.locals.and_then(|b| b.by_name.get(&chain))
+                {
+                    for span in spans {
+                        let target = span_text(source, *span).trim();
+                        if !target.is_empty()
+                            && target.split('.').all(|part| {
+                                let mut chars = part.chars();
+                                chars.next().is_some_and(|c| c.is_alphabetic() || c == '_')
+                                    && chars.all(|c| c.is_alphanumeric() || c == '_')
+                            })
+                        {
+                            next.push((
+                                target.rsplit('.').next().unwrap_or(target).to_owned(),
+                                target.to_owned(),
+                            ));
+                        }
+                    }
+                } else if let Some(owner) = self.owner_of(&name, &chain, attr, imports, index) {
+                    found = true;
+                    roots.insert(owner);
+                }
+            }
+            if next.is_empty() {
+                break;
+            }
+            pending = next;
+        }
+        found
     }
 
     /// The workspace owner a call names, receiver-aware: a bare name or an
@@ -884,6 +1146,35 @@ impl<'a> TestScope<'a> {
         {
             return None;
         }
+        if let Some(import) = self
+            .test
+            .imports
+            .iter()
+            .find(|import| import.alias == first)
+        {
+            if chain == first
+                && !import.source_module.is_empty()
+                && index.has_rival(&import.imported)
+                && let Some(owner) = index.imported_function(import, &self.test.file)
+            {
+                return Some(owner);
+            }
+            if chain
+                .strip_prefix(first)
+                .is_some_and(|tail| tail.strip_prefix('.') == Some(name))
+                && import.source_module.is_empty()
+                && index.has_rival(name)
+            {
+                let member = PythonImport {
+                    source_module: import.imported.clone(),
+                    imported: name.to_owned(),
+                    alias: name.to_owned(),
+                };
+                if let Some(owner) = index.imported_function(&member, &self.test.file) {
+                    return Some(owner);
+                }
+            }
+        }
         let resolved = imports
             .get(name)
             .cloned()
@@ -901,15 +1192,36 @@ impl<'a> TestScope<'a> {
     }
 
     /// The binding texts a dotted chain reads, longest bound prefix first.
-    fn expansions(&self, chain: &str, seen: &mut BTreeSet<String>) -> Vec<String> {
+    fn expansions(
+        &self,
+        chain: &str,
+        indices: &[String],
+        seen: &mut BTreeSet<String>,
+    ) -> Vec<String> {
         let mut found = Vec::new();
         let segments: Vec<&str> = chain.split('.').collect();
         for length in (1..=segments.len()).rev() {
             let key = segments[..length].join(".");
-            if !seen.insert(key.clone()) {
+            if seen.insert(key.clone()) {
+                found.extend(self.bound(&key));
+            }
+            if !self.has_indexed_writes {
                 continue;
             }
-            found.extend(self.bound(&key));
+            let mut slot = key;
+            let mut read_slot = |slot: String| {
+                if seen.insert(slot.clone()) {
+                    found.extend(self.bound(&slot));
+                }
+            };
+            if length == segments.len() {
+                for index in indices {
+                    read_slot(format!("{slot}[?]"));
+                    push_index(&mut slot, index);
+                    read_slot(slot.clone());
+                }
+            }
+            read_slot(format!("{slot}[]"));
         }
         found
     }
