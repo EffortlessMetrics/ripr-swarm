@@ -1274,7 +1274,12 @@ Candidates come from the first non-empty tier:
    it is no closure edge), a call-built
    constant passed or referenced as a value (`parse(input, Grammar)`), the
    callbacks of such a constant (`const Rule = match(re, (s) => upper(s))`)
-   and the combinator that built it (`match`). A name the referencing code
+   and the combinator that built it (`match`). An unshadowed reference to a
+   private module `const` initialized by binary `*`, `/`, `%`, `**` or `-` is
+   eligible for the same indirect reach (#11137). Those operators yield a
+   number or bigint when they complete. This rule excludes addition, which
+   can also concatenate strings, and makes no claim about the result of
+   evaluating the initializer. A name the referencing code
    binds anywhere (parameter, local, inner function, nested callback
    parameter, catch binding), a name the module ever assigns or updates, and
    a reference in a type position add no edge. An owner reached from an
