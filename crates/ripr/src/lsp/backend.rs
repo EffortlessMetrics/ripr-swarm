@@ -91,11 +91,6 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
-/// Debounce window for interactive refresh triggers (did_open, did_save,
-/// did_close). Rapid saves within this window collapse into a single
-/// analysis run instead of canceling and re-queuing on every keystroke.
-/// Explicit refresh and config reload bypass the debounce (#1908).
-const INTERACTIVE_REFRESH_DEBOUNCE: Duration = Duration::from_millis(200);
 /// How long an explicit refresh waits for an announced settings change to
 /// apply before it runs under the settings it has (#16548). Long enough for a
 /// busy client to answer `workspace/configuration`; short enough that the
@@ -158,8 +153,6 @@ pub(super) struct Backend {
     /// Owns open documents, save digests and the last published
     /// diagnostics (#2941).
     quarantine: QuarantineLedger,
-    /// Highest workspace revision a published snapshot analyzed.
-    last_published_workspace_revision: AtomicU64,
     analysis_config: Mutex<LspAnalysisConfig>,
     configuration_failure: Mutex<Option<AnalysisFailure>>,
     /// Negotiated session-configuration transport (#2031, RIPR-SPEC-0136).
@@ -272,13 +265,6 @@ pub(super) struct Backend {
     /// recent disclosure attempt.
     initialize_failure_disclosure_omitted: AtomicBool,
     refresh: RefreshOrchestrator,
-    workspace_revision: Mutex<u64>,
-    #[cfg(test)]
-    last_requested_workspace_revision: AtomicU64,
-    #[cfg(test)]
-    last_requested_config: Mutex<Option<LspAnalysisConfig>>,
-    #[cfg(test)]
-    last_requested_root: Mutex<Option<(PathBuf, u64)>>,
     /// Liveness bound for one server→client request round-trip (#5278,
     /// `transport_bounds::CLIENT_REQUEST_TIMEOUT`): after the transport read
     /// loop fuses, a client response can never arrive, so an unbounded await
@@ -370,7 +356,6 @@ impl Backend {
             workspace_root_transition: AsyncMutex::new(()),
             workspace_folders: Mutex::new(WorkspaceFolderSet::default()),
             quarantine: QuarantineLedger::default(),
-            last_published_workspace_revision: AtomicU64::new(0),
             analysis_config: Mutex::new(LspAnalysisConfig::default()),
             configuration_failure: Mutex::new(None),
             configuration_mode: Mutex::new(ConfigurationMode::InitializationOnly),
@@ -403,13 +388,6 @@ impl Backend {
             unavailable_language_notices_shown: Mutex::new(BTreeSet::new()),
             initialize_failure_disclosure_omitted: AtomicBool::new(false),
             refresh: RefreshOrchestrator::default(),
-            workspace_revision: Mutex::new(0),
-            #[cfg(test)]
-            last_requested_workspace_revision: AtomicU64::new(0),
-            #[cfg(test)]
-            last_requested_config: Mutex::new(None),
-            #[cfg(test)]
-            last_requested_root: Mutex::new(None),
             client_request_timeout: crate::lsp::transport_bounds::CLIENT_REQUEST_TIMEOUT,
             session_ended: super::session_end::SessionEnded::default(),
             #[cfg(test)]
@@ -464,138 +442,8 @@ impl Backend {
         }
     }
 
-    /// Run a diagnostic refresh.
-    ///
-    /// `defer_seam_inventory` controls whether the expensive full-repo seam
-    /// inventory is included in this refresh:
-    ///
-    /// - `true` (interactive path: `did_open`/`did_save`/`did_close`): only
-    ///   the fast diff-scoped check runs. The snapshot carries complete findings
-    ///   and is marked `seams_deferred` (run_status = `"seams_deferred"`).
-    ///   This typically completes in 33ms–11s instead of 336s cold.
-    ///
-    /// - `false` (explicit `ripr.refresh` wire command): the full seam
-    ///   inventory also runs, transitioning the snapshot to `full` (or
-    ///   `limited`/`stale`/`cache_limited` per existing rules) with seam
-    ///   diagnostics present.
-    ///
-    /// See RIPR-SPEC-0105 for the design rationale.
     pub(super) async fn refresh_diagnostics(&self, scope: RefreshScope, reason: RefreshReason) {
-        // #8732: a push client that has never received diagnostics cannot
-        // distinguish "not analyzed yet" or "analysis is paused" from a
-        // clean run, so publish the typed pending marker for tracked
-        // documents before any blocked/no-snapshot early return. Once a
-        // snapshot commits (and no failure is latched) real payloads own
-        // the client state and this is a no-op decision-wise.
-        if self.configuration_failure().is_some() || self.latest_pull_snapshot().is_none() {
-            // #14447: when nothing blocks this refresh, analysis is about to
-            // start, so the marker must not tell the user to start it.
-            let authority = self.workspace_root_authority();
-            let analysis_starting = self.configuration_failure().is_none()
-                && authority.effective_root.is_some()
-                && authority.allows_analysis();
-            self.publish_analysis_pending_push_markers(analysis_starting)
-                .await;
-        }
-        if self.configuration_failure().is_some() {
-            return;
-        }
-        let authority = self.workspace_root_authority();
-        let Some(mut root) = authority.effective_root.clone() else {
-            return;
-        };
-        if !authority.allows_analysis() {
-            if matches!(
-                (&authority.state, scope),
-                (WorkspaceRootState::RootChanged, RefreshScope::Full)
-            ) {
-                self.apply_workspace_root_authority(WorkspaceRootAuthority::selected(root.clone()))
-                    .await;
-            } else {
-                return;
-            }
-        }
-        // Debounce interactive triggers (did_open/did_save/did_close) so
-        // rapid saves collapse into one analysis run. Explicit refresh,
-        // config reload, and watched-input bypass the debounce (#1908).
-        //
-        // #8528: park at most one notification handler in this sleep.
-        // tower-lsp-server runs four handlers at a time; sleeping in each
-        // didOpen filled every slot, stopped stdin reads, and published one
-        // status burst per open. A trigger that finds a window already open
-        // has already advanced `workspace_revision` and returns immediately.
-        // The owner drops the claim after waking, then reads the latest
-        // revision so a folded trigger is not sampled into a request that
-        // already chose its revision. The scheduler still deduplicates
-        // matching active/pending work once a request is issued.
-        //
-        let is_interactive = matches!(
-            reason,
-            RefreshReason::DidOpen | RefreshReason::DidSave | RefreshReason::DidClose
-        );
-        if is_interactive {
-            {
-                let Some(_claim) = self.refresh.claim_debounce() else {
-                    return;
-                };
-                tokio::time::sleep(INTERACTIVE_REFRESH_DEBOUNCE).await;
-                // Re-check preconditions after the debounce window — config or
-                // authority may have changed during the wait.
-                if self.configuration_failure().is_some() {
-                    return;
-                }
-                let post_authority = self.workspace_root_authority();
-                if !post_authority.allows_analysis() {
-                    return;
-                }
-                // #17025: the root sampled before the sleep can be stale. An
-                // A -> unavailable -> B change inside the window lands on a
-                // selected, analysable B, so the check above passes; the
-                // request must then name B, the root its late-sampled
-                // authority epoch belongs to, not A. A request pairing A with
-                // B's epoch never analyses (the execution guard drops it), but
-                // it is the newer submission and can displace B's own refresh.
-                let Some(post_root) = post_authority.effective_root else {
-                    return;
-                };
-                root = post_root;
-            }
-        }
-        // Read the session configuration only now, after every await above
-        // (the pending-marker publication, the root-authority transition and
-        // the interactive debounce). A `workspace/configuration` answer that
-        // commits during the debounce schedules its own `config_reload`
-        // refresh; a config sampled before the sleep would then reach the
-        // scheduler as a newer request carrying the superseded settings and
-        // replace that refresh, publishing e.g. the `actionable` profile while
-        // status reports the pulled `full` one (#16982). No await separates
-        // this read from `refresh_scheduler.request`, so the submitted request
-        // carries the configuration current at submission.
-        let Some(config) = self.analysis_config() else {
-            return;
-        };
-        let workspace_revision = self.workspace_revision();
-        #[cfg(test)]
-        self.last_requested_workspace_revision
-            .store(workspace_revision, Ordering::Release);
-        #[cfg(test)]
-        if let Ok(mut last) = self.last_requested_config.lock() {
-            *last = Some(config.clone());
-        }
-        let authority_epoch = self.workspace_root_epoch.load(Ordering::SeqCst);
-        #[cfg(test)]
-        if let Ok(mut last) = self.last_requested_root.lock() {
-            *last = Some((root.clone(), authority_epoch));
-        }
-        let decision = self.refresh.scheduler.request(
-            root,
-            config,
-            workspace_revision,
-            authority_epoch,
-            scope,
-            reason,
-        );
-        self.refresh.drive(self, decision).await;
+        RefreshOrchestrator::submit(self, scope, reason).await;
     }
 
     fn invalidate_rust_index_key(&self, uri: &Uri) {
@@ -653,7 +501,7 @@ impl Backend {
             diagnostics.snapshot.input_identity = Some(
                 super::input_identity::LspAnalysisInputIdentity::from_refresh_inputs(
                     diagnostics.snapshot.root.clone(),
-                    self.workspace_revision(),
+                    self.refresh.workspace_revision(),
                     &config,
                 ),
             );
@@ -1003,43 +851,18 @@ impl Backend {
     }
 
     #[cfg(test)]
-    pub(super) fn last_requested_config_for_test(&self) -> Option<LspAnalysisConfig> {
-        self.last_requested_config
-            .lock()
-            .ok()
-            .and_then(|last| last.clone())
-    }
-
-    #[cfg(test)]
-    pub(super) fn last_requested_root_for_test(&self) -> Option<(PathBuf, u64)> {
-        self.last_requested_root
-            .lock()
-            .ok()
-            .and_then(|last| last.clone())
-    }
-
-    #[cfg(test)]
     pub(super) fn workspace_root_epoch_for_test(&self) -> u64 {
         self.workspace_root_epoch.load(Ordering::SeqCst)
     }
 
     #[cfg(test)]
-    pub(super) fn last_requested_workspace_revision_for_test(&self) -> u64 {
-        self.last_requested_workspace_revision
-            .load(Ordering::Acquire)
-    }
-
     pub(super) fn workspace_revision(&self) -> u64 {
-        self.workspace_revision
-            .lock()
-            .map(|revision| *revision)
-            .unwrap_or(0)
+        self.refresh.workspace_revision()
     }
 
+    #[cfg(test)]
     pub(super) fn advance_workspace_revision(&self) {
-        if let Ok(mut revision) = self.workspace_revision.lock() {
-            *revision = revision.saturating_add(1);
-        }
+        self.refresh.advance_workspace_revision();
     }
 
     fn effective_root(&self) -> Option<PathBuf> {
@@ -1576,7 +1399,7 @@ impl Backend {
                 .map(|identity| identity.saved_workspace_revision)
         });
         let revision_moved =
-            analyzed_revision.is_some_and(|analyzed| analyzed < self.workspace_revision());
+            analyzed_revision.is_some_and(|analyzed| analyzed < self.refresh.workspace_revision());
         let debounce_open = self.refresh.debounce_is_open();
         if revision_moved || debounce_open {
             health.state = AnalysisAttemptState::Queued;
@@ -1885,8 +1708,8 @@ impl Backend {
         health.requested_scope = Some(request.scope.as_str().to_string());
         match outcome {
             RefreshAttemptOutcome::Published => {
-                self.last_published_workspace_revision
-                    .fetch_max(request.workspace_revision, Ordering::AcqRel);
+                self.refresh
+                    .record_published_revision(request.workspace_revision);
                 health.state = AnalysisAttemptState::Succeeded;
                 health.failure = None;
                 self.release_base_withdrawal();
@@ -4020,8 +3843,10 @@ impl Backend {
         // save returned above and leaves every cached key warm.
         self.invalidate_rust_index_key(&uri);
         match digest {
-            Some(digest) => self.record_saved_content_digest_and_advance(&uri, digest),
-            None => self.advance_workspace_revision(),
+            Some(digest) => {
+                RefreshOrchestrator::record_saved_content_digest_and_advance(self, &uri, digest)
+            }
+            None => self.refresh.advance_workspace_revision(),
         }
         self.handle_document_quarantine_transition(&uri, transition, decision_version)
             .await;
@@ -4157,34 +3982,13 @@ impl Backend {
         self.quarantine.saved_content_digest_matches(uri, digest)
     }
 
-    /// Record a save digest and advance the workspace revision as one step,
-    /// stamping the digest with the exact revision this advance produces. The
-    /// record lands before any refresh for the revision can be scheduled, so a
-    /// fast failure cannot precede it, and a concurrent advance cannot make
-    /// the stamp an under-estimate.
-    fn record_saved_content_digest_and_advance(
-        &self,
-        uri: &tower_lsp_server::ls_types::Uri,
-        digest: String,
-    ) {
-        let Ok(mut revision) = self.workspace_revision.lock() else {
-            return;
-        };
-        let next = revision.saturating_add(1);
-        self.quarantine
-            .record_saved_content_digest(uri, digest, next);
-        *revision = next;
-    }
-
     /// Drop the save digests no published snapshot has covered. Called when a
     /// refresh ends without publishing and without a successor (failed,
     /// cancelled, deadline-exceeded, never started): nothing analyzed those
     /// bytes, so an identical re-save must retry (#9366). Digests a published
     /// snapshot covered stay, so unrelated unchanged saves still dedup.
     fn invalidate_uncovered_save_digests(&self) {
-        let covered = self
-            .last_published_workspace_revision
-            .load(Ordering::Acquire);
+        let covered = self.refresh.last_published_revision();
         self.quarantine.retain_covered_digests(covered);
     }
 
@@ -6470,7 +6274,7 @@ impl LanguageServer for Backend {
         {
             return;
         }
-        self.advance_workspace_revision();
+        self.refresh.advance_workspace_revision();
         // Interactive path: defer the seam inventory (RIPR-SPEC-0105).
         // Diff-scoped findings are complete; seams run on explicit refresh only.
         self.refresh_diagnostics(RefreshScope::Interactive, RefreshReason::DidOpen)
@@ -6560,7 +6364,7 @@ impl LanguageServer for Backend {
         }
         self.close_document(params);
         drop(close_guard);
-        self.advance_workspace_revision();
+        self.refresh.advance_workspace_revision();
         // Interactive path: defer the seam inventory (RIPR-SPEC-0105).
         self.refresh_diagnostics(RefreshScope::Interactive, RefreshReason::DidClose)
             .await;

@@ -20,7 +20,11 @@ fn refresh_failure_drops_uncovered_save_digest_before_failure_log_is_sent() -> R
         let uri = "file:///workspace/src/lib.rs"
             .parse::<Uri>()
             .map_err(|err| format!("uri: {err}"))?;
-        backend.record_saved_content_digest_and_advance(&uri, "d".to_string());
+        RefreshOrchestrator::record_saved_content_digest_and_advance(
+            backend,
+            &uri,
+            "d".to_string(),
+        );
         if !backend.saved_content_digest_matches(&uri, "d") {
             return Err("precondition: digest recorded".to_string());
         }
@@ -91,7 +95,11 @@ fn dropped_refresh_guard_invalidates_only_uncovered_save_digests() -> Result<(),
         let (covered_uri, uncovered_uri) = (uri_of("covered")?, uri_of("uncovered")?);
 
         // `covered` is saved and then covered by a published snapshot.
-        backend.record_saved_content_digest_and_advance(&covered_uri, "c".to_string());
+        RefreshOrchestrator::record_saved_content_digest_and_advance(
+            backend,
+            &covered_uri,
+            "c".to_string(),
+        );
         let first = backend.refresh.scheduler.request(
             PathBuf::from("/workspace"),
             LspAnalysisConfig::default(),
@@ -106,7 +114,11 @@ fn dropped_refresh_guard_invalidates_only_uncovered_save_digests() -> Result<(),
         let first = first.as_ref().clone();
         backend.record_health_outcome(&first, RefreshAttemptOutcome::Published);
         // `uncovered` is saved afterwards; the still-active refresh is aborted.
-        backend.record_saved_content_digest_and_advance(&uncovered_uri, "u".to_string());
+        RefreshOrchestrator::record_saved_content_digest_and_advance(
+            backend,
+            &uncovered_uri,
+            "u".to_string(),
+        );
         let held =
             |backend: &Backend| -> Vec<Uri> { backend.quarantine.saved_content_digest_uris() };
         if held(backend).len() != 2 {

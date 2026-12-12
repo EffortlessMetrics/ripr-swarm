@@ -68,7 +68,9 @@ full walk completes; it does not reduce latency.
 
 ### Pass-1-only default on interactive open/save
 
-`did_open` / `did_save` / `did_close` call `refresh_diagnostics(defer_seam_inventory: true)`.
+`did_open`, `did_save` and `did_close` request `RefreshScope::Interactive`.
+The refresh orchestrator samples the current root, configuration and workspace revision
+after the interactive debounce and submits that scope to the scheduler.
 The `workspace_diagnostics_with_config` function skips the
 `inventory_classified_seams_at_with_config` block when `defer_seam_inventory` is
 `true`. Diff-scoped findings are still produced — they are complete and fast.
@@ -90,8 +92,8 @@ The existing limited policy (`is_full_run = run_status == "full"`) applies:
 
 ### Explicit refresh on demand
 
-The `ripr.refresh` (`REFRESH_COMMAND`) handler calls
-`refresh_diagnostics(defer_seam_inventory: false)`. The full seam inventory runs
+The `ripr.refresh` (`REFRESH_COMMAND`) handler requests `RefreshScope::Full`.
+The full seam inventory runs
 and the snapshot transitions to `full` (or `limited`/`stale`/`cache_limited` per
 existing rules) with seam diagnostics present.
 
@@ -111,7 +113,7 @@ Deferral changes WHEN the seam inventory runs, not WHETHER it runs.
 
 ## Behavior
 
-When `refresh_diagnostics(defer_seam_inventory: bool)` is called:
+The executing attempt derives `defer_seam_inventory` from its admitted `RefreshScope`.
 
 - If `defer_seam_inventory = true` (interactive path): `workspace_diagnostics_with_config`
   runs Pass 1 only (`check_workspace_with_config`). The `inventory_classified_seams_at_with_config`
