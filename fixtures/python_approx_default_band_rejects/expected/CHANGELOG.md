@@ -12,3 +12,15 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — python_approx_default_band_rejects (2)
+
+Reason:
+RIPR-SPEC-0082: preview note wording (#17751)
+
+Command:
+`cargo xtask goldens bless python_approx_default_band_rejects --reason "..."`
+
+Updated:
+- `expected/human.txt`
+- `expected/human-full.txt`

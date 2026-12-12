@@ -90,4 +90,4 @@ Drill in:
   ripr explain --root <cwd>/fixtures/typescript_vitest_renamed_root_unentered_guard/input --diff <cwd>/fixtures/typescript_vitest_renamed_root_unentered_guard/diff.patch --mode fast probe:src_price.ts:typescript_preview:8ee68d9a
   ripr context --root <cwd>/fixtures/typescript_vitest_renamed_root_unentered_guard/input --diff <cwd>/fixtures/typescript_vitest_renamed_root_unentered_guard/diff.patch --mode fast --at probe:src_price.ts:typescript_preview:8ee68d9a
 
-Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.

@@ -57,4 +57,4 @@ Drill in:
   ripr explain --root <cwd>/fixtures/python_ternary_local_target_owner_result/input --diff <cwd>/fixtures/python_ternary_local_target_owner_result/diff.patch --mode fast probe:app_views.py:python_preview:50193bab
   ripr context --root <cwd>/fixtures/python_ternary_local_target_owner_result/input --diff <cwd>/fixtures/python_ternary_local_target_owner_result/diff.patch --mode fast --at probe:app_views.py:python_preview:50193bab
 
-Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.

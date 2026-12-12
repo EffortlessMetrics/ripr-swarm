@@ -90,4 +90,4 @@ Drill in:
   ripr explain --root <cwd>/fixtures/javascript_boundary_flip_returns_compared_operand/input --diff <cwd>/fixtures/javascript_boundary_flip_returns_compared_operand/diff.patch --mode fast probe:src_clamp.js:typescript_preview:8514667c
   ripr context --root <cwd>/fixtures/javascript_boundary_flip_returns_compared_operand/input --diff <cwd>/fixtures/javascript_boundary_flip_returns_compared_operand/diff.patch --mode fast --at probe:src_clamp.js:typescript_preview:8514667c
 
-Note: 1 JavaScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 JavaScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.

@@ -13,6 +13,6 @@ Analysis outcome: limitations below (analysis incomplete)
 
 No findings reported: the analysis was incomplete, so this is not a clean result.
 
-Note: this diff contains 1 Python file. The Python adapter is preview and not enabled, so these files were not analyzed — this is NOT a clean Rust-grade result. Enable it in ripr.toml [languages] to analyze them.
+Note: this diff contains 1 Python file. The Python adapter is preview and not enabled, so these files were not analyzed — this is not an all-clear. Enable it in ripr.toml [languages] to analyze them.
 
 To enable, append "python" to the existing `languages.enabled` array in the configuration listed above.

@@ -89,4 +89,4 @@ Drill in:
   ripr explain --root <cwd>/fixtures/javascript_prototype_method_exposed/input --diff <cwd>/fixtures/javascript_prototype_method_exposed/diff.patch --mode fast probe:lib_negotiator.js:typescript_preview:354178fa
   ripr context --root <cwd>/fixtures/javascript_prototype_method_exposed/input --diff <cwd>/fixtures/javascript_prototype_method_exposed/diff.patch --mode fast --at probe:lib_negotiator.js:typescript_preview:354178fa
 
-Note: 1 JavaScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 JavaScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.

@@ -92,4 +92,4 @@ Drill in:
   ripr explain --root <cwd>/fixtures/javascript_chain_identity_shared_boolean/input --diff <cwd>/fixtures/javascript_chain_identity_shared_boolean/diff.patch --mode fast probe:lib_command.js:typescript_preview:59c0a6c6
   ripr context --root <cwd>/fixtures/javascript_chain_identity_shared_boolean/input --diff <cwd>/fixtures/javascript_chain_identity_shared_boolean/diff.patch --mode fast --at probe:lib_command.js:typescript_preview:59c0a6c6
 
-Note: 1 JavaScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 JavaScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.
