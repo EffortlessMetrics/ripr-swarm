@@ -169,7 +169,17 @@ fn comparison_finding(
     new_line: &str,
     test: &str,
 ) -> Result<Finding, String> {
-    let line = 2;
+    comparison_finding_at(label, source, 2, old_line, new_line, test)
+}
+
+fn comparison_finding_at(
+    label: &str,
+    source: &str,
+    line: usize,
+    old_line: &str,
+    new_line: &str,
+    test: &str,
+) -> Result<Finding, String> {
     let root = ts_unique_tempdir(label)?;
     ts_write_file(&root.join("src/subject.ts"), source)?;
     ts_write_file(&root.join("tests/subject.test.ts"), test)?;
@@ -351,5 +361,166 @@ fn a_literal_beyond_i64_names_no_differing_input() -> Result<(), String> {
     )
     .ok_or("the i64::MAX edit should read")?;
     assert_eq!(top.differing_value(), None);
+    Ok(())
+}
+
+fn continued_edit(above: &str, old: &str, new: &str, below: Option<&str>) -> bool {
+    ts_continued_operand_comparison_edit(above, old, new, below)
+        .is_some_and(|e| e.parameter == "a" && e.old_text == "a >= 60" && e.new_text == "a > 60")
+}
+
+#[test]
+fn continued_operand_edit_reads_a_comparison_the_line_above_leaves_open() {
+    for (above, old, new, below) in [
+        ("  return ready &&", "    a >= 60;", "    a > 60;", None),
+        ("  return ready ||", "    a >= 60;", "    a > 60;", None),
+        (
+            "  return ready ? // pick",
+            "    a >= 60 : false;",
+            "    a > 60 : false;",
+            None,
+        ),
+        (
+            "  return Boolean(",
+            "    a >= 60",
+            "    a > 60",
+            Some("  );"),
+        ),
+        ("  return [ready,", "    a >= 60];", "    a > 60];", None),
+        (
+            "  return ready &&",
+            "    a >= 60",
+            "    a > 60",
+            Some("    && on;"),
+        ),
+        ("  return ready &&", "    a >= 60 &&", "    a > 60 &&", None),
+    ] {
+        assert!(
+            continued_edit(above, old, new, below),
+            "{above} / {old} -> {new} / {below:?}"
+        );
+    }
+}
+
+#[test]
+fn continued_operand_edit_refuses_a_line_that_is_not_shown_to_be_a_whole_operand() {
+    for (above, old, new, below) in [
+        // The line above binds tighter than the comparison, or ends a statement.
+        ("  return base +", "    a >= 60;", "    a > 60;", None),
+        ("  const k = base *", "    a >= 60;", "    a > 60;", None),
+        ("  const ready = true;", "    a >= 60;", "    a > 60;", None),
+        ("  return ready ??", "    a >= 60;", "    a > 60;", None),
+        ("  return", "    a >= 60;", "    a > 60;", None),
+        ("  // return ready &&", "    a >= 60;", "    a > 60;", None),
+        // The comparison runs to the end of the line and the line below may
+        // extend its right side.
+        (
+            "  return ready &&",
+            "    a >= 60",
+            "    a > 60",
+            Some("    + base;"),
+        ),
+        (
+            "  return ready &&",
+            "    a >= 60",
+            "    a > 60",
+            Some("    .5;"),
+        ),
+        (
+            "  return ready &&",
+            "    a >= 60",
+            "    a > 60",
+            Some("    ?.x;"),
+        ),
+        ("  return ready &&", "    a >= 60", "    a > 60", None),
+        // Something that binds tighter follows on the changed line.
+        (
+            "  return ready &&",
+            "    a >= 60 + base;",
+            "    a > 60 + base;",
+            None,
+        ),
+    ] {
+        assert!(
+            !continued_edit(above, old, new, below),
+            "{above} / {old} -> {new} / {below:?}"
+        );
+    }
+}
+
+const CONTINUED_TEST_HEAD: &str =
+    "import { expect, it } from \"vitest\";\nimport { f } from \"../src/subject\";\n";
+
+fn continued(label: &str, above: &str, tail: &str, call: &str) -> Result<Finding, String> {
+    let source = format!(
+        "export function f(a: number, base = 0): boolean {{\n{above}\n    a > 60{tail}\n}}\n"
+    );
+    let test = format!(
+        "{CONTINUED_TEST_HEAD}\nit(\"case\", () => {{\n  expect({call}).toBe(true);\n}});\n"
+    );
+    comparison_finding_at(
+        label,
+        &source,
+        3,
+        &format!("    a >= 60{tail}"),
+        &format!("    a > 60{tail}"),
+        &test,
+    )
+}
+
+#[test]
+fn a_continuation_line_comparison_needs_an_input_the_two_treat_differently() -> Result<(), String> {
+    for (label, above, tail, call) in [
+        ("continued-and", "  return base === 0 &&", ";", "f(100)"),
+        ("continued-or", "  return base === 1 ||", ";", "f(100)"),
+        (
+            "continued-ternary",
+            "  return base ?",
+            " : false;",
+            "f(100, 1)",
+        ),
+    ] {
+        let finding = continued(label, above, tail, call)?;
+        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{label}");
+        assert!(
+            finding.missing.iter().any(|line| {
+                line.contains("`a >= 60` into `a > 60`")
+                    && line.contains("Add a case where `a` is `60`")
+            }),
+            "{label}: {:?}",
+            finding.missing
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_continuation_line_comparison_keeps_credit_the_reader_cannot_withhold() -> Result<(), String> {
+    // The tested input sits on the boundary.
+    for (label, above) in [
+        ("continued-and-at-boundary", "  return base === 0 &&"),
+        ("continued-or-at-boundary", "  return base === 1 ||"),
+    ] {
+        let finding = continued(label, above, ";", "f(60)")?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::Exposed,
+            "{label}: {:?}",
+            finding.missing
+        );
+    }
+    // `base + a >= 60`: the comparison is not a whole operand, and
+    // `f(50, 10)` tells the two apart though `a` alone does not. The
+    // boundary reader owns this line; the comparison-only reading must not
+    // claim it.
+    let finding = continued("continued-sum-above", "  return base +", ";", "f(50, 10)")?;
+    assert!(
+        !finding
+            .missing
+            .iter()
+            .any(|line| line.contains("the two comparisons treat alike")),
+        "{:?}",
+        finding.missing
+    );
     Ok(())
 }

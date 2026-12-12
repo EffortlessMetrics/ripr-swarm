@@ -545,6 +545,18 @@ call back through). `canReach(4)` also runs `canReach(2)` and `canReach(0)`,
 so the tested arguments are not every value the changed comparison sees. A
 cycle through another file is not read.
 
+Amended 2026-12-12 (#19444): a bare operand may open the changed line when
+the lines around it show it is still a whole operand. The line above, read
+from the owner's source with a trailing `//` comment removed, must end in
+`&&`, `||`, a lone `?`, `(`, `[` or `,` (`return ready &&` above, `a > 60;`
+changed). A line above that ends in `+`, `=`, `??`, `return` or anything
+else keeps the ladder result. When the comparison runs to the end of the
+changed line, the line below must open with `)`, `]`, `}`, `,`, `;`, `:`,
+`&&`, `||` or a lone `?`, so the right side cannot continue (`a > 60` above
+`+ base`). The reading also fails open when a template literal is open
+across the line break, or when the owner's source does not hold the added
+line at that position. Everything else is the #17885 reading.
+
 ### Decisions
 
 The owner delegated these choices on 2026-10-04 ("make reasonable
