@@ -224,7 +224,7 @@ pub(super) fn expected_value(
 /// A path condition's value for `inputs` (`(binding, value text)`), when
 /// the evaluator decides it: comparisons of written parameters and literals
 /// combined with `&&`, `||`, `!` and parentheses.
-pub(super) fn condition_value(
+pub(in crate::analysis) fn condition_value(
     file: &SourceFile,
     condition: &ast::Expr,
     inputs: &[(String, String)],

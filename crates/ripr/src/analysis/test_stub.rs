@@ -2701,6 +2701,7 @@ fn escape(text: &str) -> String {
 }
 
 mod expected_value;
+pub(in crate::analysis) use expected_value::condition_value;
 mod format_alignment;
 mod length_inputs;
 mod match_inputs;

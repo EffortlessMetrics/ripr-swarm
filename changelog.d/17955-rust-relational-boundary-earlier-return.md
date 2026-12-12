@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Rust: a test call that passes the boundary value of a changed `>`, `>=`, `<` or `<=` comparison no longer reads `exposed` when its own literal arguments show that an earlier `return`, the other branch of an enclosing `if`, or another `match` arm takes the call before the comparison runs (`discount(10, 0)` under `if price == 0 { return 0; }`). The finding reads `infection_unknown` and names the call; a call that reaches the comparison, or a guard its arguments do not decide, keeps its reading (#17955).

@@ -591,6 +591,9 @@ fn observed_discriminator_values(
         index,
         text_cells,
     );
+    // #17955: a call whose literal arguments take an earlier return never
+    // evaluates the changed comparison, so it is no boundary row.
+    let call_values = earlier_exit::reaching_rows(owner, probe.location.line, call_values);
     let closed_form = admits_closed_form(
         owner,
         probe,
@@ -3596,6 +3599,21 @@ fn missing_boundary_discriminator_in(
         probe.location.line,
         index,
     )?;
+    // #17955: the only rows on the boundary value belong to calls that take
+    // an earlier return, so no observed input reaches the comparison. That is
+    // not a missing input a new row would be told apart from.
+    if let Some(reason) = earlier_exit::boundary_rows_leave_first(
+        probe,
+        owner,
+        (&left, &right),
+        related_tests,
+        helper_chain,
+        index,
+        workspace_complete,
+    ) {
+        *unresolved = Some(reason);
+        return None;
+    }
     if let Some(view) = adaptor_element_view(
         probe,
         owner,
@@ -12760,6 +12778,8 @@ impl BuilderPattern {
 fn looks_like_builder_method(line: &str) -> bool {
     BuilderPattern::of(line).is_some()
 }
+
+mod earlier_exit;
 
 #[cfg(test)]
 mod method_hop_rows;

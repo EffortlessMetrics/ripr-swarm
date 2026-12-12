@@ -77,6 +77,17 @@ related test row pins the exact label per arm.
   equality for the replaced constant (as before #10304). On a match-arm
   line the one enclosing `match` is not a diversion, but an earlier arm
   (`=>`) or an earlier statement still is.
+  A relational boundary (`>`, `>=`, `<`, `<=`) is not held to that rule,
+  since most sit after some earlier `if`. For it (#17955) a row is
+  withdrawn only when the call's own literal arguments show that the
+  call leaves first: an earlier `if` (or `while`) whose condition they
+  decide and whose taken branch always ends in `return`, an enclosing
+  `if` they decide the other way, or an enclosing `match` on a
+  parameter where they select another arm by literal patterns. Only
+  `bool` and primitive-integer parameters that the owner never rebinds
+  are read. When the only rows on the boundary value are withdrawn, the
+  boundary reads unresolved; a guard the arguments do not decide (a
+  method call, a receiver field, `?`) keeps the row.
   Corpus cases `eq-divert-*` pin it; evaluating simple
   earlier conditions on the row to recover those credits is future work.
 
