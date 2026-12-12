@@ -1703,6 +1703,68 @@ fn sharded_hosted_tests_keep_the_one_command_selection() {
 }
 
 #[test]
+fn perl_continuation_requires_green_rust_only_for_merge_groups()
+-> Result<(), Box<dyn std::error::Error>> {
+    use yaml_rust2::{Yaml, YamlLoader};
+
+    let documents = YamlLoader::load_from_str(SHARDS)?;
+    let workflow = documents
+        .first()
+        .ok_or("shards workflow has no YAML document")?;
+    let job = &workflow["jobs"]["rust-test-shard"];
+    let steps = job["steps"]
+        .as_vec()
+        .ok_or("rust-test-shard has no steps list")?;
+    let position = |key: &str, value: &str| {
+        steps
+            .iter()
+            .position(|step| step[key].as_str() == Some(value))
+            .ok_or_else(|| format!("no rust-test-shard step with {key} = {value}"))
+    };
+    let rust = position("id", "rust-test-shard")?;
+    let upload = position("name", "Upload shard results")?;
+    let current = position("id", "queue-perl-current")?;
+    let perl = position("id", "perl-lib-tests")?;
+    assert!(rust < upload && upload < current && current < perl);
+    assert!(
+        steps[rust]["run"]
+            .as_str()
+            .ok_or("rust-test-shard step has no run script")?
+            .lines()
+            .any(|line| line == "exit \"$test_exit\"")
+    );
+    assert_eq!(steps[upload]["if"].as_str(), Some("${{ !cancelled() }}"));
+    let guard = "matrix.shard == 1 && !cancelled() && steps.queue-build-current.outcome != 'failure' && steps.queue-test-current.outcome != 'failure' && (github.event_name != 'merge_group' || steps.rust-test-shard.outcome == 'success')";
+    for (step, suffix) in [
+        (current, ""),
+        (perl, " && steps.queue-perl-current.outcome == 'success'"),
+    ] {
+        let expected = format!("${{{{ {guard}{suffix} }}}}");
+        assert_eq!(steps[step]["if"].as_str(), Some(expected.as_str()));
+    }
+    // Inherit the Linux runner shell: a syntax-only override accepts a failing
+    // Perl command without ever running it.
+    for shell in [
+        &workflow["defaults"]["run"]["shell"],
+        &job["defaults"]["run"]["shell"],
+        &steps[perl]["shell"],
+    ] {
+        assert_eq!(
+            shell,
+            &Yaml::BadValue,
+            "Perl must use the runner's default shell"
+        );
+    }
+    assert_eq!(
+        steps[perl]["run"].as_str(),
+        Some("cargo test -p ripr --lib --locked --features lang-perl -- perl")
+    );
+    assert_eq!(steps[perl]["continue-on-error"], Yaml::BadValue);
+    assert!(ROUTED.contains("elif [ \"$GITHUB_TESTS_RESULT\" != \"success\" ]; then status=fail"));
+    Ok(())
+}
+
+#[test]
 fn sharded_hosted_tests_reject_legacy_and_mixed_partition_commands() {
     for mode in ["count", "slice"] {
         for (label, command) in [
