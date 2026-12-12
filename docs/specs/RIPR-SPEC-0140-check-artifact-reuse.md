@@ -159,8 +159,10 @@ The artifact embeds an input identity computed at check time:
 - `root` (canonicalized), `mode` (resolved analysis effort profile), and
   `enabled_languages` (resolved, sorted, including the explicit
   `--perl-facts` opt-in);
-- `uncompiled_configured_languages` — languages an inherited `ripr.toml`
-  enables that the binary was built without (sorted; omitted when empty).
+- `uncompiled_configured_languages` — languages the binary was built
+  without that an inherited `ripr.toml` lists, or that project detection
+  finds under a `ripr.toml` without a language list (#17502) (sorted;
+  omitted when empty).
   The run discloses their changed files as a `language_adapter_unavailable`
   limitation, so two configs with the same `enabled_languages` but different
   omitted sets must not share an artifact (#16130);
