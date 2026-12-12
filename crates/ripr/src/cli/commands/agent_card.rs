@@ -25,7 +25,7 @@ use crate::app::repair_card_handoff::AgentCardError;
 use crate::app::task_first::CardStartHold;
 use crate::cli::CommandError;
 use crate::cli::agent::AgentCardOptions;
-use crate::cli::commands_context::{ensure_command_root, write_stdout_refusal_json};
+use crate::cli::commands_context::{ensure_command_root_noted, write_stdout_refusal_json};
 use crate::config::load_for_root;
 use crate::domain::{
     AgentCardRefusalKind, CardCurrentnessGoal, EditCageGoal, FixInstructionState,
@@ -76,7 +76,7 @@ fn agent_card_stdout_with(
     options: AgentCardOptions,
     start_summary: Option<&str>,
 ) -> Result<String, CommandError> {
-    ensure_command_root(&options.root, "agent card")?;
+    ensure_command_root_noted(&options.root, "agent card")?;
     // Any id `ripr check` or `ripr pilot` prints works here: a finding id, a
     // gap id or a `file:line` goes through the same shared resolver `ripr
     // agent repair` uses; an exact seam id passes through untouched. A refused

@@ -254,6 +254,22 @@ fn utf16_diff_that_cannot_decode_exactly_fails_closed() -> std::io::Result<()> {
 }
 
 #[test]
+fn utf16_byte_order_mark_with_no_text_fails_closed() -> std::io::Result<()> {
+    // #17739: a bare mark is not a diff and must not decode to an empty one.
+    for bom in [vec![0xFF, 0xFE], vec![0xFE, 0xFF]] {
+        let Err(message) = decode_diff_text("diff file change.diff", bom) else {
+            return Err(std::io::Error::other("a bare mark must fail closed"));
+        };
+        assert!(message.contains("byte-order mark"), "{message}");
+    }
+    // Control: a mark followed by text still decodes.
+    let text = decode_diff_text("diff file change.diff", vec![0xFF, 0xFE, b'a', 0])
+        .map_err(std::io::Error::other)?;
+    assert_eq!(text, "a");
+    Ok(())
+}
+
+#[test]
 fn utf8_diff_is_not_read_as_utf16() -> std::io::Result<()> {
     // Negative control: a UTF-8 BOM and a first byte that is half of a
     // UTF-16 mark both stay on the byte-preserving UTF-8 route.
@@ -1909,6 +1925,59 @@ fn default_base_failure_names_the_branches_that_would_work() -> std::io::Result<
     Ok(())
 }
 
+/// A clone whose remote is not called `origin` gets no default base, and the
+/// failure offers the remote's default branch as the example `--base` rather
+/// than whichever branch sorts first (`upstream/base` before `upstream/main`).
+#[test]
+fn default_base_failure_example_prefers_the_remote_default_branch() -> std::io::Result<()> {
+    let origin = unique_fixture_root("remote-default-origin")?;
+    init_git_repo(&origin, "main")?;
+    run_git_checked(&origin, &["branch", "base"])?;
+    run_git_checked(&origin, &["branch", "a-release"])?;
+    let origin_url = format!("file://{}", origin.display());
+    let dir = unique_fixture_path("remote-default-clone");
+    let dir_arg = dir.to_string_lossy().to_string();
+    run_git_checked(
+        dir.parent().unwrap_or(Path::new(".")),
+        &["clone", "-q", "-o", "upstream", &origin_url, &dir_arg],
+    )?;
+    run_git_checked(&dir, &["checkout", "-q", "-b", "feat"])?;
+    run_git_checked(&dir, &["branch", "-q", "-D", "main"])?;
+    run_git_checked(
+        &dir,
+        &["rev-parse", "--verify", "refs/remotes/upstream/HEAD"],
+    )?;
+
+    let err = resolve_default_base(&dir, None).expect_err("no origin and no local main");
+    assert!(
+        err.contains("Other branches here: `upstream/main`, ")
+            && err.contains("for example `--base upstream/main`")
+            && err.contains("`upstream/base`"),
+        "the remote's default branch leads the list and the example, got: {err}"
+    );
+
+    // Without the remote's HEAD pointer, a `main`/`master` still leads.
+    run_git_checked(&dir, &["remote", "set-head", "upstream", "-d"])?;
+    let err = resolve_default_base(&dir, None).expect_err("no default candidate");
+    assert!(
+        err.contains("for example `--base upstream/main`"),
+        "a main branch is the example ahead of earlier-sorting names, got: {err}"
+    );
+
+    // A local branch that only ends in `/main` is not a default branch: Git
+    // lists local refs first, so a suffix match would make it the example.
+    run_git_checked(&dir, &["branch", "-q", "feature/main", "upstream/main"])?;
+    let err = resolve_default_base(&dir, None).expect_err("no default candidate");
+    assert!(
+        err.contains("for example `--base upstream/main`") && err.contains("`feature/main`"),
+        "`feature/main` is listed but never leads, got: {err}"
+    );
+
+    ignore_remove_dir_all(&dir);
+    ignore_remove_dir_all(&origin);
+    Ok(())
+}
+
 /// #16955: a typo'd `--base` in a shallow single-branch clone is a spelling
 /// problem first. A close ref name leads as a did-you-mean before the
 /// conditional widening; a name with no close match says "no ref named" before the conditional
@@ -2585,6 +2654,64 @@ fn missing_ref_repair_names_the_add_remote_step_when_no_remote_exists() -> std::
     );
 
     ignore_remove_dir_all(&dir);
+    Ok(())
+}
+
+/// A first run often passes the wrong default branch name (`--base main`
+/// in a `master` repository) or mistypes a local branch. The repair leads
+/// with the local branch it meant; a name with no close local branch keeps
+/// the spelling and remote advice.
+#[test]
+fn missing_ref_repair_suggests_the_local_branch_it_meant() -> std::io::Result<()> {
+    let dir = unique_fixture_root("missing-ref-local-near-miss")?;
+    ignore_remove_dir_all(&dir);
+    init_git_repo(&dir, "master")?;
+    run_git_checked(&dir, &["branch", "feature"])?;
+
+    let repair = missing_ref_repair(&dir, "main", "--base", None);
+    assert_eq!(
+        repair, "No ref named `main` exists here; did you mean `master` (`--base master`)",
+        "the default-branch swap leads, and a remote-less repo gets no add-remote step"
+    );
+    let repair = missing_ref_repair(&dir, "featrue", "--base", None);
+    assert!(
+        repair.starts_with("No ref named `featrue` exists here; did you mean `feature`"),
+        "a close local branch is the did-you-mean, got: {repair}"
+    );
+    let repair = missing_ref_repair(&dir, "nope", "--base", None);
+    assert!(
+        repair.contains("Check the spelling of `nope`") && !repair.contains("did you mean"),
+        "no close local branch keeps the spelling advice, got: {repair}"
+    );
+
+    // With a remote, the branch may still live there: the fetch stays as
+    // the conditional alternative after the did-you-mean.
+    run_git_checked(
+        &dir,
+        &["remote", "add", "origin", "https://example.invalid/r.git"],
+    )?;
+    let repair = missing_ref_repair(&dir, "main", "--base", None);
+    let mean_at = repair.find("did you mean `master` (`--base master`)");
+    let fetch_at = repair.find(
+        "If `main` is a branch on a remote instead: Fetch the ref (for example `git fetch origin`)",
+    );
+    assert!(
+        matches!((mean_at, fetch_at), (Some(m), Some(f)) if m < f),
+        "the did-you-mean leads and the fetch follows as the alternative, got: {repair}"
+    );
+
+    // `main` in a repository that has neither `master` nor a near name.
+    let bare = unique_fixture_root("missing-ref-no-counterpart")?;
+    ignore_remove_dir_all(&bare);
+    init_git_repo(&bare, "trunk")?;
+    let repair = missing_ref_repair(&bare, "main", "--base", None);
+    assert!(
+        !repair.contains("did you mean"),
+        "no counterpart branch means no suggestion, got: {repair}"
+    );
+
+    ignore_remove_dir_all(&dir);
+    ignore_remove_dir_all(&bare);
     Ok(())
 }
 
@@ -3724,7 +3851,8 @@ fn working_tree_probe_error_warning_names_both_failure_arms() {
 }
 
 #[test]
-fn git_operation_probe_detects_rebase_merge_and_cherry_pick_markers() -> std::io::Result<()> {
+fn git_operation_probe_detects_rebase_merge_cherry_pick_and_revert_markers() -> std::io::Result<()>
+{
     let dir = unique_fixture_root("git-operation-markers")?;
     ignore_remove_dir_all(&dir);
     init_git_repo(&dir, "main")?;
@@ -3734,6 +3862,7 @@ fn git_operation_probe_detects_rebase_merge_and_cherry_pick_markers() -> std::io
         ("rebase-apply", GitOperation::RebaseApply),
         ("MERGE_HEAD", GitOperation::Merge),
         ("CHERRY_PICK_HEAD", GitOperation::CherryPick),
+        ("REVERT_HEAD", GitOperation::Revert),
     ] {
         let marker_path = git_marker_path(&dir, marker)?;
         if marker.ends_with("-merge") || marker.ends_with("-apply") {
@@ -3761,6 +3890,231 @@ fn git_operation_probe_detects_rebase_merge_and_cherry_pick_markers() -> std::io
     Ok(())
 }
 
+/// Run git allowing a nonzero exit; the caller asserts the expected outcome.
+fn git_status_code(dir: &Path, args: &[&str]) -> std::io::Result<Option<i32>> {
+    Ok(Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .env("GIT_EDITOR", "true")
+        .output()?
+        .status
+        .code())
+}
+
+/// Whether the installed Git can create a reftable repository (Git >= 2.45).
+/// The gate is explicit: an unsupported Git prints the reason, and on a hosted
+/// Linux runner (whose Git is >= 2.45) or with `RIPR_REQUIRE_REFTABLE=1` the
+/// absence is a failure instead of a skip, so the required lane cannot pass
+/// these tests by skipping them (#18030).
+fn reftable_git_supported(probe: &Path) -> std::io::Result<bool> {
+    fs::create_dir_all(probe)?;
+    let code = git_status_code(probe, &["init", "-q", "--ref-format=reftable"])?;
+    if code == Some(0) {
+        return Ok(true);
+    }
+    let version = run_git_checked(probe, &["--version"]).unwrap_or_default();
+    assert!(
+        !reftable_required(),
+        "reftable is required here (hosted Linux runner or RIPR_REQUIRE_REFTABLE) but `{version}` cannot init --ref-format=reftable"
+    );
+    eprintln!("SKIPPED reftable operation-marker test: `{version}` lacks reftable (needs >= 2.45)");
+    Ok(false)
+}
+
+/// Whether a missing reftable Git must fail rather than skip.
+fn reftable_required() -> bool {
+    std::env::var_os("RIPR_REQUIRE_REFTABLE").is_some()
+        || (cfg!(target_os = "linux") && std::env::var_os("GITHUB_ACTIONS").is_some())
+}
+
+/// A repository whose `side` and `main` branches both rewrite `f`, so each
+/// operation below stops in a real conflict.
+fn operation_conflict_repo(name: &str, reftable: bool) -> std::io::Result<PathBuf> {
+    let dir = unique_fixture_root(name)?;
+    // `files` is the default; `--ref-format` only exists on Git >= 2.45.
+    let mut init = vec!["init", "-q", "--initial-branch=main"];
+    if reftable {
+        init.push("--ref-format=reftable");
+    }
+    run_git_checked(&dir, &init)?;
+    run_git_checked(&dir, &["config", "user.email", "test@example.com"])?;
+    run_git_checked(&dir, &["config", "user.name", "Test"])?;
+    run_git_checked(&dir, &["config", "commit.gpgsign", "false"])?;
+    for (branch, text) in [("base", "a\n"), ("side", "b\n"), ("main", "c\n")] {
+        if branch == "side" {
+            run_git_checked(&dir, &["checkout", "-q", "-b", "side", "HEAD"])?;
+        }
+        if branch == "main" {
+            run_git_checked(&dir, &["checkout", "-q", "main"])?;
+        }
+        fs::write(dir.join("f"), text)?;
+        run_git_checked(&dir, &["add", "f"])?;
+        run_git_checked(&dir, &["commit", "-q", "-m", branch])?;
+    }
+    Ok(dir)
+}
+
+fn assert_operation_detected(
+    reftable: bool,
+    operation: &str,
+    expected: GitOperation,
+) -> std::io::Result<()> {
+    let dir = operation_conflict_repo(&format!("git-op-{operation}-{reftable}"), reftable)?;
+    let backend = run_git_checked(&dir, &["rev-parse", "--show-ref-format"]).unwrap_or_default();
+    if reftable {
+        assert_eq!(backend, "reftable");
+    }
+    assert_eq!(git_operation_in_progress(&dir, None), None, "clean repo");
+    let stopped = match operation {
+        "merge" => git_status_code(&dir, &["merge", "side"])?,
+        "cherry-pick" => git_status_code(&dir, &["cherry-pick", "side"])?,
+        "revert" => git_status_code(&dir, &["revert", "HEAD~1"])?,
+        _ => {
+            run_git_checked(&dir, &["checkout", "-q", "side"])?;
+            git_status_code(&dir, &["rebase", "main"])?
+        }
+    };
+    assert_eq!(stopped, Some(1), "{operation} must stop on a conflict");
+    assert_eq!(git_operation_in_progress(&dir, None), Some(expected));
+    let advisory = git_operation_advisory(&dir, None).unwrap_or_default();
+    assert!(advisory.contains(&format!("mid-{operation}")), "{advisory}");
+    let abort = if operation == "rebase" {
+        "rebase"
+    } else {
+        operation
+    };
+    run_git_checked(&dir, &[abort, "--abort"])?;
+    assert_eq!(git_operation_in_progress(&dir, None), None, "after abort");
+    ignore_remove_dir_all(&dir);
+    Ok(())
+}
+
+const OPERATIONS: [(&str, GitOperation); 4] = [
+    ("rebase", GitOperation::RebaseMerge),
+    ("merge", GitOperation::Merge),
+    ("cherry-pick", GitOperation::CherryPick),
+    ("revert", GitOperation::Revert),
+];
+
+#[test]
+fn git_operation_probe_detects_real_conflicted_operations_under_files_backend()
+-> std::io::Result<()> {
+    for (operation, expected) in OPERATIONS {
+        assert_operation_detected(false, operation, expected)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn git_operation_probe_detects_real_conflicted_operations_under_reftable_backend()
+-> std::io::Result<()> {
+    let probe = unique_fixture_root("git-op-reftable-gate")?;
+    let supported = reftable_git_supported(&probe)?;
+    ignore_remove_dir_all(&probe);
+    if !supported {
+        return Ok(());
+    }
+    for (operation, expected) in OPERATIONS {
+        assert_operation_detected(true, operation, expected)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn git_operation_probe_is_silent_for_an_unrelated_conflict_free_repo() -> std::io::Result<()> {
+    let dir = operation_conflict_repo("git-op-control", false)?;
+    run_git_checked(&dir, &["checkout", "-q", "side"])?;
+    run_git_checked(&dir, &["checkout", "-q", "main"])?;
+    assert_eq!(git_operation_in_progress(&dir, None), None);
+    assert_eq!(git_operation_advisory(&dir, None), None);
+    ignore_remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
+fn git_operation_probe_tells_git_am_from_an_apply_backend_rebase() -> std::io::Result<()> {
+    // `git am` and `git rebase --apply` share `rebase-apply`; Git's own status
+    // tells them apart by the `applying` / `rebasing` file inside it. Naming
+    // an `am` a rebase sends the user to `git rebase --continue`, which Git
+    // refuses while an `am` is in progress.
+    let dir = unique_fixture_root("git-operation-am")?;
+    ignore_remove_dir_all(&dir);
+    init_git_repo(&dir, "main")?;
+    let rebase_apply = git_marker_path(&dir, "rebase-apply")?;
+    fs::create_dir_all(&rebase_apply)?;
+
+    fs::write(rebase_apply.join("applying"), "")?;
+    assert_eq!(
+        git_operation_in_progress(&dir, None),
+        Some(GitOperation::Am)
+    );
+    let advisory = git_operation_advisory(&dir, None).unwrap_or_default();
+    assert!(advisory.contains("mid-am"), "{advisory}");
+    assert!(advisory.contains("`git am --continue`"), "{advisory}");
+    assert!(advisory.contains("`git am --abort`"), "{advisory}");
+    assert!(!advisory.contains("rebase"), "{advisory}");
+
+    fs::remove_file(rebase_apply.join("applying"))?;
+    fs::write(rebase_apply.join("rebasing"), "")?;
+    assert_eq!(
+        git_operation_in_progress(&dir, None),
+        Some(GitOperation::RebaseApply)
+    );
+    let advisory = git_operation_advisory(&dir, None).unwrap_or_default();
+    assert!(advisory.contains("`git rebase --continue`"), "{advisory}");
+
+    ignore_remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
+fn git_operation_names_and_commands_match_each_operation() {
+    for (operation, name, finish, abort) in [
+        (
+            GitOperation::RebaseMerge,
+            "rebase",
+            "git rebase --continue",
+            "git rebase --abort",
+        ),
+        (
+            GitOperation::RebaseApply,
+            "rebase",
+            "git rebase --continue",
+            "git rebase --abort",
+        ),
+        (
+            GitOperation::Am,
+            "am",
+            "git am --continue",
+            "git am --abort",
+        ),
+        (
+            GitOperation::Merge,
+            "merge",
+            "git merge --continue",
+            "git merge --abort",
+        ),
+        (
+            GitOperation::CherryPick,
+            "cherry-pick",
+            "git cherry-pick --continue",
+            "git cherry-pick --abort",
+        ),
+        (
+            GitOperation::Revert,
+            "revert",
+            "git revert --continue",
+            "git revert --abort",
+        ),
+    ] {
+        assert_eq!(operation.name_and_commands(), (name, finish, abort));
+        assert!(git_operation_warning(operation).contains(&format!("mid-{name};")));
+    }
+}
+
 #[test]
 fn git_operation_warning_qualifies_head_and_conflict_markers() {
     let rebase_warning = git_operation_warning(GitOperation::RebaseMerge);
@@ -3773,9 +4127,21 @@ fn git_operation_warning_qualifies_head_and_conflict_markers() {
     assert!(merge_warning.contains("mid-merge"));
     assert!(!merge_warning.contains("ephemeral replay commit"));
 
+    let revert_warning = git_operation_warning(GitOperation::Revert);
+    assert!(revert_warning.contains("mid-revert"));
+    assert!(!revert_warning.contains("ephemeral replay commit"));
+
     let cherry_pick_warning = git_operation_warning(GitOperation::CherryPick);
     assert!(cherry_pick_warning.contains("mid-cherry-pick"));
     assert!(!cherry_pick_warning.contains("ephemeral replay commit"));
+
+    let revert_warning = git_operation_warning(GitOperation::Revert);
+    assert!(revert_warning.contains("mid-revert"));
+    assert!(!revert_warning.contains("ephemeral replay commit"));
+
+    let am_warning = git_operation_warning(GitOperation::Am);
+    assert!(am_warning.contains("mid-am"));
+    assert!(am_warning.contains("ephemeral replay commit"));
 }
 
 fn git_marker_path(dir: &Path, marker: &str) -> std::io::Result<PathBuf> {

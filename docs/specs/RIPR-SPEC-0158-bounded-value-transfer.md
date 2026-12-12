@@ -402,6 +402,22 @@ underscore, string or method call leave the expression unfolded and the
 assertion unconfirmed. The fold adds no reach and no new family: a test that
 only reaches the owner without a bound exact assertion stays below `exposed`.
 
+### Receiver-field boundary at the direct owner call (#17810)
+
+An inherent method taking only `self` or `&self` whose whole body is one
+comparison of a tuple field against a plain decimal literal
+(`fn is_zero(&self) -> bool { self.0 == 0 }`) has no argument row: its input is
+the receiver. A related test's owner call on a line whose every owner receiver is
+an own-type constructor the receiver-value reader above evaluates
+(`ByteSize::b(0).is_zero()`, `ByteSize(0).is_zero()`) records a boundary `==`
+fact only when the stored field equals the boundary exactly, so `kib(1)`
+(stores 1024) and `b(1)` credit nothing for a `0` boundary. Same-test pairing
+admits the zero-argument owner call only for a fact that carries this reader's
+provenance on the assertion's own line. A receiver the reader cannot evaluate (a
+binding, a field, a chained call) refuses the whole line, and an owner with any
+statement besides the comparison reads nothing
+(`analysis/classify/activation/receiver_boundary.rs`).
+
 ## Required Evidence
 
 - The complete retained `authored-tokens` subject's six Rust sources,
@@ -660,7 +676,8 @@ reached, when a test calls the callee directly, or when there are more than
 eight callers),
 `analysis/classify/helper_transfer/receiver_value/tests.rs` and
 `analysis/classify/activation/method_hop_rows.rs` (every admit and decline
-rule of the method hop and the receiver value);
+rule of the method hop and the receiver value),
+`analysis/classify/activation/receiver_boundary.rs` (#17810 receiver-field boundary admit and decline rules);
 `rust-verdict-corpus` cases `method-hop-field-read-hit`,
 `method-hop-field-read-name-collision`, `method-hop-field-read-trap`, `method-hop-field-read-rebound`,
 `method-hop-field-read-nonliteral` (credited since the let-bound literal) and `method-hop-field-read-second-ctor`;

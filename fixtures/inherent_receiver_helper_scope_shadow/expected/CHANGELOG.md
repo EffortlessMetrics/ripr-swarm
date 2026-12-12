@@ -237,7 +237,7 @@ Updated:
 ## Pending — inherent_receiver_helper_scope_shadow (21)
 
 Reason:
-RIPR-SPEC-0114: limitation_first_unresolved_edge appends the helper-chain resolver's first failing edge (#18010); class, reach and witness unchanged
+RIPR-SPEC-0118: qualify the unresolved-edge next step to tests through the public API (#17789)
 
 Command:
 `cargo xtask goldens bless inherent_receiver_helper_scope_shadow --reason "..."`
@@ -247,6 +247,18 @@ Updated:
 - `expected/human.txt`
 
 ## Pending — inherent_receiver_helper_scope_shadow (22)
+
+Reason:
+RIPR-SPEC-0114: limitation_first_unresolved_edge appends the helper-chain resolver's first failing edge (#18010); class, reach and witness unchanged
+
+Command:
+`cargo xtask goldens bless inherent_receiver_helper_scope_shadow --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+
+## Pending — inherent_receiver_helper_scope_shadow (23)
 
 Reason:
 RIPR-SPEC-0114: #18010 review repair - the limitation suffix names where the owner's helper chain stops, not a first failing edge

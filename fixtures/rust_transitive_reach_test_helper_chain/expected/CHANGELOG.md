@@ -818,7 +818,7 @@ Updated:
 ## Pending — rust_transitive_reach_test_helper_chain (63)
 
 Reason:
-RIPR-SPEC-0114: limitation_first_unresolved_edge appends the helper-chain resolver's first failing edge (#18010); class, reach and witness unchanged
+RIPR-SPEC-0118: qualify the unresolved-edge next step to tests through the public API (#17789)
 
 Command:
 `cargo xtask goldens bless rust_transitive_reach_test_helper_chain --reason "..."`
@@ -829,6 +829,19 @@ Updated:
 - `expected/human-full.txt`
 
 ## Pending — rust_transitive_reach_test_helper_chain (64)
+
+Reason:
+RIPR-SPEC-0114: limitation_first_unresolved_edge appends the helper-chain resolver's first failing edge (#18010); class, reach and witness unchanged
+
+Command:
+`cargo xtask goldens bless rust_transitive_reach_test_helper_chain --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
+
+## Pending — rust_transitive_reach_test_helper_chain (65)
 
 Reason:
 RIPR-SPEC-0114: #18010 review repair - the limitation suffix names where the owner's helper chain stops, not a first failing edge
