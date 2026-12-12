@@ -1,19 +1,18 @@
 name: First-run install
 
-# Times what a developer who has never used ripr does first: a cold
-# `cargo install ripr --locked` from crates.io, then the first-run walk
-# against pinned third-party crates. Feeds the `first_run` scoreboard
-# (first_run.install_seconds, time to first useful result, friction) and
-# compares it with metrics/dx-scoreboard/first-run-baseline.json. Advisory and
-# late: nightly and on demand only, never on a pull request, so per-PR CI stays
-# light. It does not use the Rust cache because a warm cache would hide the
-# very compile time it measures.
+# Times what a developer who has never used ripr does first on each shipped
+# CLI platform: a cold `cargo install ripr --locked` from crates.io, then the
+# first-run walk against pinned third-party crates. Feeds the `first_run`
+# scoreboard (first_run.install_seconds, time to first useful result, friction)
+# and compares it with metrics/dx-scoreboard/first-run-baseline.json. Advisory
+# and late: nightly and on demand only, never on a pull request, so per-PR CI
+# stays light. It does not use the Rust cache because a warm cache would hide
+# the very compile time it measures.
 #
-# The baseline must come from this runner class (ubuntu-latest). Until
-# metrics/dx-scoreboard/first-run-baseline.json is committed the lane runs
-# ungated and only uploads the report; to start gating, dispatch this workflow,
-# review the dx-scoreboard.json artifact, and commit it as that baseline file.
-# Wall-time metrics compare only against a baseline from the same runner class.
+# The timing baseline comes from ubuntu-latest; other runner classes still
+# ingest their first-run rows while runner-dependent comparisons stay
+# uncompared. Wall-time metrics compare only against a baseline from the same
+# runner class.
 # While ungated, a failed install still leaves the job green (the receipt records
 # the failed row); only the gated run fails the job on it.
 # The `first-run-main` job is the companion measurement: it walks the same
@@ -42,8 +41,13 @@ concurrency:
 
 jobs:
   first-run:
-    runs-on: ubuntu-latest
+    name: cargo install (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, macos-15-intel, windows-latest]
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -72,7 +76,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: first-run-install
+          name: first-run-install-${{ matrix.os }}
           path: |
             target/ripr/first-run/first-run.*
             target/ripr/first-run/first-run-rows.jsonl
