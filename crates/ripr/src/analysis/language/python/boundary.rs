@@ -318,10 +318,18 @@ pub(super) fn python_boundary_evidence(
     let mut derived_locals: Vec<String> = Vec::new();
     if let (Some((left, right)), Some(source)) = (&operands, owner_source) {
         for operand in [left, right] {
-            if static_operand(operand, &constants).is_none()
-                && let Some(parameter) = len_local_parameter(source, owner, operand, line_text)
+            if static_operand(operand, &constants).is_some() {
+                continue;
+            }
+            if let Some(parameter) = len_local_parameter(source, owner, operand, line_text)
                 && derive_len_local(&mut rows, operand, &parameter)
             {
+                derived_locals.push(operand.clone());
+            } else if let Some((parameter, steps)) =
+                derived_numeric_local::parameter(source, owner, operand, line_text)
+                && derived_numeric_local::derive(&mut rows, operand, &parameter, &steps)
+            {
+                // #17746: `n = abs(float(value))` or a plain `n = value`.
                 derived_locals.push(operand.clone());
             }
         }
@@ -2954,6 +2962,8 @@ fn test_body_after_header(text: &str) -> Option<&str> {
     let colon = close + text[close..].find(':')?;
     text.get(colon + 1..)
 }
+
+mod derived_numeric_local;
 
 #[cfg(test)]
 mod numeric_coercion_tests;

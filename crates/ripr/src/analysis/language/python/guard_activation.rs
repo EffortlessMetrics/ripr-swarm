@@ -1455,17 +1455,106 @@ fn scan_owner_binding_lines(
         .filter(|(_, (_, line))| {
             // A condition header ends in `:`, which the annotated-assignment
             // reading of `name:` would take for a rebinding; only a walrus
-            // can bind inside one.
+            // can bind inside one. A one-line suite after the header
+            // (`if gnu: n = 0`) is a statement and binds as usual
+            // (review on #18214).
             let condition = ["if ", "elif ", "while "]
                 .iter()
                 .any(|keyword| line.starts_with(keyword));
             if condition && !line.contains(":=") {
-                return false;
+                // A header whose `:` is not on this line (`if (` continued
+                // below) binds nothing here; its closing line is read as a
+                // statement of its own, and a rule that needs the complete
+                // answer confirms it against the syntax tree.
+                return inline_suite(line).is_some_and(|suite| {
+                    line_rebinds_parameter(suite, name) || import_binds(suite, name)
+                });
             }
-            line_rebinds_parameter(line, name) || for_target_rebinds(line, name)
+            line_rebinds_parameter(line, name)
+                || for_target_rebinds(line, name)
+                || import_binds(line, name)
+                || inline_suite(line).is_some_and(|suite| import_binds(suite, name))
         })
         .map(|(index, (start, line))| (index, start..start + line.len()))
         .collect()
+}
+
+/// Whether an `import` statement in `text` binds `name`: `import a.b` binds
+/// `a`, `import a as n` and `from m import x as n` bind `n`, and
+/// `from m import n` binds `n` (review on #18214). A star import, or a
+/// parenthesized name list that continues on later lines, may bind any name
+/// and counts as a binding (fail closed). `;`-separated statements are read
+/// one by one.
+fn import_binds(text: &str, name: &str) -> bool {
+    text.split(';').any(|statement| {
+        let statement = statement.trim();
+        if let Some(names) = statement.strip_prefix("import ") {
+            return names.split(',').any(|item| {
+                let item = item.trim();
+                let bound = match item.split_once(" as ") {
+                    Some((_, alias)) => alias.trim(),
+                    None => item.split('.').next().unwrap_or(item).trim(),
+                };
+                bound == name
+            });
+        }
+        let Some(names) = statement
+            .strip_prefix("from ")
+            .and_then(|rest| rest.split_once(" import "))
+            .map(|(_, names)| names.trim())
+        else {
+            return false;
+        };
+        if names == "*" || (names.contains('(') && !names.contains(')')) {
+            return true;
+        }
+        names
+            .trim_start_matches('(')
+            .trim_end_matches(')')
+            .split(',')
+            .any(|item| {
+                let item = item.trim();
+                let bound = item
+                    .split_once(" as ")
+                    .map_or(item, |(_, alias)| alias.trim());
+                bound == name
+            })
+    })
+}
+
+/// The text after a compound header's `:` on the same line, trimmed:
+/// `Some("")` for a header that ends the line (a comment counts as empty),
+/// None when the header's `:` cannot be found outside brackets and strings,
+/// which is a header continued on a later line.
+fn inline_suite(line: &str) -> Option<&str> {
+    let mut depth = 0usize;
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    for (at, ch) in line.char_indices() {
+        if let Some(open) = quote {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == open {
+                quote = None;
+            }
+            continue;
+        }
+        match ch {
+            '\'' | '"' => quote = Some(ch),
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = depth.checked_sub(1)?,
+            // `lambda x: ..` in the condition has its own colon.
+            ':' if depth == 0 && !line[..at].contains("lambda") => {
+                let suite = line[at + 1..].trim();
+                return Some(if suite.starts_with('#') { "" } else { suite });
+            }
+            '#' => return None,
+            _ => {}
+        }
+    }
+    None
 }
 
 /// One `left <op> right` comparison under a row's literal bindings, or None
