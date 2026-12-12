@@ -1737,6 +1737,29 @@ fn classify_change_for_owner_inner<'a>(
             })
             .flatten()
     });
+    // #19169: a test of an enclosing function can miss the nested call or
+    // discard its result. Keep the ordinary guard and observation reporting.
+    let nested_gap = (static_limit.is_none()
+        && guarded_arm_gap.is_none()
+        && boundary_gap.is_none()
+        && inactive_term.is_none())
+    .then(|| {
+        super::nested_result::python_nested_result_gap(
+            owner,
+            owners,
+            owner_source,
+            line_text,
+            old_line_text,
+            &related_candidates,
+            &focus,
+        )
+    })
+    .flatten();
+    let (guarded_arm_gap, nested_result_gap) = match nested_gap {
+        Some(super::nested_result::NestedGap::Inactive(gap)) => (Some(gap), None),
+        Some(super::nested_result::NestedGap::Discarded(gap)) => (None, Some(gap)),
+        None => (guarded_arm_gap, None),
+    };
     // #17847: Hypothesis `@example` rows are not every input a `@given`
     // test passes. An activation gap read off them (no example enters the
     // guard or sits on the boundary) abstains as `property_based_test` instead
@@ -1911,22 +1934,9 @@ fn classify_change_for_owner_inner<'a>(
             &focus,
             no_behavior.sole_line_replacement,
         )
-        .or_else(|| {
-            // A nested function whose result the enclosing body discards is
-            // reached by a call, not observed by a result (#12182).
-            matches!(family, ProbeFamily::ReturnValue)
-                .then(|| {
-                    super::nested_result::python_nested_result_gap(
-                        owner,
-                        line_text,
-                        old_line_text,
-                        &related_candidates,
-                    )
-                })
-                .flatten()
-        })
     })
-    .flatten();
+    .flatten()
+    .or_else(|| nested_result_gap.filter(|_| static_limit.is_none()));
     let mut table_downgraded = false;
     // An `approx` band that provably admits both the old and the new result
     // lets a strong assertion pass either way (#9546, RIPR-SPEC-0238 rule 21).
