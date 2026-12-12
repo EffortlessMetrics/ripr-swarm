@@ -1,0 +1,10 @@
+# Boolean projections read through the compared operands (#19028).
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/boolean_projection_guard_tests.rs::exclusions_are_weak_only_when_the_comparison_succeeds",
+  "crates/ripr/src/analysis/language/typescript/boolean_projection_guard_tests.rs::boolean_expectations_require_a_fixed_boolean",
+  "crates/ripr/src/analysis/language/typescript/boolean_projection_guard_tests.rs::projections_resolve_only_direct_const_bindings_in_the_callback",
+  "crates/ripr/tests/typescript_boolean_projection.rs::a_local_projection_retains_the_grade_of_its_initializer",
+  "crates/ripr/tests/typescript_boolean_projection.rs::only_checks_that_pin_the_value_stay_exact",
+]

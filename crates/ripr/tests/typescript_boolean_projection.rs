@@ -465,3 +465,203 @@ fn a_string_argument_with_an_operator_expected_true_stays_exact() -> Result<(), 
         )],
     )
 }
+
+#[test]
+fn a_local_projection_retains_the_grade_of_its_initializer() -> Result<(), String> {
+    assert_rows(
+        GET,
+        &[
+            (
+                "local-comparison",
+                Style::Vitest,
+                "const ok = get({ a: 1 }, 'a') > 0; expect(ok).toBe(true);",
+                "relational_check",
+                "weakly_exposed",
+            ),
+            (
+                "local-boolean",
+                Style::Vitest,
+                "const v = Boolean(get({ a: 1 }, 'a')); expect(v).toBe(true);",
+                "smoke_only",
+                "weakly_exposed",
+            ),
+            (
+                "local-bare-assert",
+                Style::NodeAssert,
+                "const ok = get({ a: 1 }, 'a') > 0; assert(ok === true);",
+                "smoke_only",
+                "weakly_exposed",
+            ),
+            (
+                "local-expected",
+                Style::NodeAssert,
+                "const yes = true; assert.strictEqual(get({ a: 1 }, 'a') > 0, yes);",
+                "relational_check",
+                "weakly_exposed",
+            ),
+            (
+                "local-chai",
+                Style::Chai,
+                "const ok = Boolean(get({ a: 1 }, 'a')); expect(ok).to.equal(true);",
+                "smoke_only",
+                "weakly_exposed",
+            ),
+            (
+                "local-ava",
+                Style::Ava,
+                "const ok = get({ a: 1 }, 'a') > 0; t.is(ok, true);",
+                "relational_check",
+                "weakly_exposed",
+            ),
+            (
+                "local-exact",
+                Style::Vitest,
+                "const ok = get({ a: 1 }, 'a') === 2; expect(ok).toBe(true);",
+                "exact_value",
+                "exposed",
+            ),
+            (
+                "local-strong-sibling",
+                Style::Vitest,
+                "const ok = get({ a: 1 }, 'a') > 0; expect(ok).toBe(true); expect(get({ a: 1 }, 'a')).toBe(2);",
+                "exact_value",
+                "exposed",
+            ),
+        ],
+    )
+}
+
+#[test]
+fn only_checks_that_pin_the_value_stay_exact() -> Result<(), String> {
+    assert_rows(
+        GET,
+        &[
+            (
+                "present",
+                Style::NodeAssert,
+                "assert.strictEqual(get({ a: 1 }, 'a') !== undefined, true);",
+                "relational_check",
+                "weakly_exposed",
+            ),
+            (
+                "nonnull",
+                Style::NodeAssert,
+                "assert.strictEqual(get({ a: 1 }, 'a') != null, true);",
+                "relational_check",
+                "weakly_exposed",
+            ),
+            (
+                "excluded",
+                Style::Vitest,
+                "expect(get({ a: 1 }, 'a') !== 4).toBe(true);",
+                "relational_check",
+                "weakly_exposed",
+            ),
+            (
+                "included",
+                Style::Vitest,
+                "expect(get({ a: 1 }, 'a') !== 2).toBe(false);",
+                "exact_value",
+                "exposed",
+            ),
+            (
+                "set-miss",
+                Style::Vitest,
+                "expect(new Set([get({ a: 1 }, 'a')]).has(4)).toBe(false);",
+                "relational_check",
+                "weakly_exposed",
+            ),
+            (
+                "set-hit",
+                Style::Vitest,
+                "expect(new Set([get({ a: 1 }, 'a')]).has(2)).toBe(true);",
+                "exact_value",
+                "exposed",
+            ),
+            (
+                "safe-integer",
+                Style::Vitest,
+                "expect(Number.isSafeInteger(get({ a: 1 }, 'a'))).toBe(true);",
+                "smoke_only",
+                "weakly_exposed",
+            ),
+            (
+                "qualified",
+                Style::Vitest,
+                "expect(globalThis.isNaN(get({ a: 1 }, 'a'))).toBe(false);",
+                "smoke_only",
+                "weakly_exposed",
+            ),
+            (
+                "conditional",
+                Style::Vitest,
+                "expect(get({ a: 1 }, 'a') ? true : false).toBe(!0);",
+                "smoke_only",
+                "weakly_exposed",
+            ),
+            (
+                "double-comparison",
+                Style::Vitest,
+                "expect(get({ a: 1 }, 'a') > 0 === true).toBe(true);",
+                "relational_check",
+                "weakly_exposed",
+            ),
+            (
+                "identity",
+                Style::Vitest,
+                "expect(get({ a: 1 }, 'a') > 0 && true).toBe(true);",
+                "relational_check",
+                "weakly_exposed",
+            ),
+            (
+                "array-predicate",
+                Style::Vitest,
+                "expect([get({ a: 1 }, 'a')].some(v => v > 0)).toBe(true);",
+                "relational_check",
+                "weakly_exposed",
+            ),
+            (
+                "array-projection",
+                Style::Vitest,
+                "expect([get({ a: 1 }, 'a') > 0]).toEqual([true]);",
+                "relational_check",
+                "weakly_exposed",
+            ),
+            (
+                "object-projection",
+                Style::Vitest,
+                "expect({ ok: get({ a: 1 }, 'a') > 0 }).toEqual({ ok: true });",
+                "relational_check",
+                "weakly_exposed",
+            ),
+            (
+                "object-mixed",
+                Style::Vitest,
+                "expect({ ok: get({ a: 1 }, 'a') > 0, value: get({ a: 1 }, 'a') }).toEqual({ ok: true, value: 2 });",
+                "exact_value",
+                "exposed",
+            ),
+            (
+                "array-mixed",
+                Style::Vitest,
+                "expect([get({ a: 1 }, 'a') > 0, get({ a: 1 }, 'a')]).toEqual([true, 2]);",
+                "exact_value",
+                "exposed",
+            ),
+            (
+                "promise-projection",
+                Style::Vitest,
+                "return expect(Promise.resolve(get({ a: 1 }, 'a') > 0)).resolves.toBe(true);",
+                "relational_check",
+                "weakly_exposed",
+            ),
+            (
+                "promise-exact",
+                Style::Vitest,
+                "return expect(Promise.resolve(get({ a: 1 }, 'a') === 2)).resolves.toBe(true);",
+                "exact_value",
+                "exposed",
+            ),
+        ],
+    )
+}

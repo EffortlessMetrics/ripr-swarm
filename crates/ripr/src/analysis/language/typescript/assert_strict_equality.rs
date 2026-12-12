@@ -43,6 +43,7 @@ pub(crate) fn strict_equality_truthiness_assertion(
     source: &SourceText<'_>,
     method: &str,
     callee_text: &str,
+    projection_scope: &[Statement<'_>],
 ) -> Option<TypeScriptAssertion> {
     if !matches!(method, "ok" | "isOk" | "isTrue") {
         return None;
@@ -72,8 +73,11 @@ pub(crate) fn strict_equality_truthiness_assertion(
     let exact = (OracleKind::ExactValue, OracleStrength::Strong);
     if demote_boolean_projection(
         exact.clone(),
-        Some(&observed_expression),
-        expected_value.as_deref(),
+        Some(actual),
+        Some(expected),
+        projection_scope,
+        method,
+        false,
     ) != exact
     {
         return None;
