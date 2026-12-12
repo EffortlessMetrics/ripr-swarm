@@ -1457,7 +1457,22 @@ pub(crate) fn expect_assertion_from_expression(
             .arguments
             .first()
             .is_some_and(|argument| argument.as_expression().is_some());
-    let (mut oracle_kind, mut oracle_strength) = if error_payload.is_some() {
+    // Both throw-snapshot matchers fail before comparing or recording a
+    // snapshot if the callback returns normally. Only read that throw
+    // requirement, never the snapshot contents or an exact error payload.
+    let throw_snapshot = !negated
+        && !bindings.registers_matchers
+        && async_modifier.is_none()
+        && expect_call.arguments.len() == 1
+        && bindings.runner_expects.iter().any(|name| name == "expect")
+        && match matcher {
+            "toThrowErrorMatchingSnapshot" => outer_call.arguments.is_empty(),
+            "toThrowErrorMatchingInlineSnapshot" => has_literal_snapshot_text(outer_call),
+            _ => false,
+        };
+    let (mut oracle_kind, mut oracle_strength) = if throw_snapshot {
+        (OracleKind::BroadError, OracleStrength::Weak)
+    } else if error_payload.is_some() {
         (OracleKind::ExactErrorVariant, OracleStrength::Strong)
     } else if matcher == "toMatchObject" && async_modifier == Some("rejects") {
         // An error object this extraction could not read stays unresolved
@@ -1501,6 +1516,13 @@ pub(crate) fn expect_assertion_from_expression(
     // assertion carries no expected value and no expected-value evidence line.
     let (expected_value_or_variant, has_dynamic_matcher_arg) = if negated {
         (None, false)
+    } else if throw_snapshot {
+        // Only the verified inline form carries literal snapshot text.
+        let text = outer_call
+            .arguments
+            .first()
+            .and_then(|arg| source_text_for_argument(arg, source));
+        (text, false)
     } else {
         match instance_class_argument(matcher, async_modifier, outer_call) {
             Some(class) => (Some(class), false),
