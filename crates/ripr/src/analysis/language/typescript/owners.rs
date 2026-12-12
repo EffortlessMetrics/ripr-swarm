@@ -2328,7 +2328,7 @@ fn extract_imports_from_statements_inner(
                     if let Some(name) = binding_identifier_name(&declarator.id)
                         && require_is_ambient
                         && !include_reexports
-                        && resolve_require_scope
+                        && whole_file
                         && top_level_names
                             .iter()
                             .filter(|other| *other == name)
