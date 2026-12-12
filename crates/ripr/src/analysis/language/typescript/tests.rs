@@ -7416,6 +7416,92 @@ fn classify_change_emits_predicate_probe_fact_discriminator() -> Result<(), Stri
     Ok(())
 }
 
+/// #17566: a one-line object literal whose old and new lines differ in one
+/// field names that field in the missing check, not the literal's first
+/// field. Two changed fields keep the line-text reading.
+#[test]
+fn missing_check_names_the_changed_field_of_a_one_line_object() -> Result<(), String> {
+    let owner = "export function render(name: string) {\n  return { tag: 'div', text: `Hello ${name}` };\n}\n";
+    let test = |oracle: &str| {
+        format!(
+            "import {{ expect, test }} from 'vitest';\nimport {{ render }} from '../src/render';\n\ntest('renders', () => {{\n  {oracle}\n}});\n"
+        )
+    };
+    let finding_for =
+        |label: &str, oracle: &str, old: &str, new: &str| -> Result<Finding, String> {
+            let root = ts_unique_tempdir(label)?;
+            ts_write_file(&root.join("src/render.ts"), &owner.replace(old, new))?;
+            ts_write_file(&root.join("tests/render.test.ts"), &test(oracle))?;
+            let line = |text: &str| crate::analysis::diff::ChangedLine {
+                line: 2,
+                text: owner.lines().nth(1).unwrap_or_default().replace(old, text),
+                new_side_line: 2,
+            };
+            let changed = ChangedFile {
+                path: PathBuf::from("src/render.ts"),
+                added_lines: vec![line(new)],
+                removed_lines: vec![line(old)],
+            };
+            let result = TypeScriptAdapter.analyze_diff(
+                &ts_analysis_options(root.clone()),
+                &OraclePolicy::default(),
+                &[changed],
+            );
+            let _ = std::fs::remove_dir_all(&root);
+            let finding = result?
+                .findings
+                .into_iter()
+                .next()
+                .ok_or_else(|| format!("{label}: expected a finding"))?;
+            assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{label}");
+            Ok(finding)
+        };
+    let truthy = "expect(render('bo')).toBeTruthy();";
+    let values = |label: &str, old: &str, new: &str| -> Result<Vec<String>, String> {
+        Ok(missing_discriminator_values(&finding_for(
+            label, truthy, old, new,
+        )?))
+    };
+    assert_eq!(
+        values("changed-field-text", "Hello", "Hi")?,
+        vec!["text == `Hi ${name}`"]
+    );
+    assert_eq!(
+        values("changed-field-tag", "'div'", "'span'")?,
+        vec!["tag == 'span'"]
+    );
+    assert_eq!(
+        values(
+            "changed-field-both",
+            "tag: 'div', text: `Hello",
+            "tag: 'span', text: `Hi"
+        )?,
+        vec!["tag == 'span'"],
+        "two changed fields keep the first-field reading"
+    );
+    // A strong assertion on the unchanged sibling `tag`: the limitation that
+    // names the changed sink names `text`'s new value, not `'div'`.
+    let sibling = finding_for(
+        "changed-field-sibling-oracle",
+        "expect(render('bo').tag).toBe('div');",
+        "Hello",
+        "Hi",
+    )?;
+    let sink_line = sibling
+        .missing
+        .iter()
+        .find(|line| line.contains("changed value sinks to"))
+        .ok_or_else(|| {
+            format!(
+                "expected a changed-sink limitation in {:?}",
+                sibling.missing
+            )
+        })?;
+    assert!(sink_line.contains("(``Hi ${name}``)"), "{sink_line}");
+    assert!(!sink_line.contains("'div'"), "{sink_line}");
+    Ok(())
+}
+
 #[test]
 fn classify_change_emits_return_value_probe_fact_discriminator() -> Result<(), String> {
     let finding = classify_weak_direct_line("    return amount - discount;")?;
@@ -21796,10 +21882,11 @@ fn owner_extraction_gap_discloses_module_scope_loop() -> Result<(), String> {
     )
 }
 
-/// #17563: a module-scope branch that holds a function is left to the owner
-/// extractor, so it gets no loop-or-branch disclosure.
+/// #17563: the lines of a module-scope branch that a function or class spans
+/// are left to the owner extractor; every other line of the statement is
+/// disclosed as a loop-or-branch gap (#17723 review).
 #[test]
-fn module_scope_branch_holding_a_function_is_not_a_gap_shape() {
+fn module_scope_branch_holding_a_function_discloses_only_its_other_lines() {
     let facts = |source: &str| {
         let allocator = oxc_allocator::Allocator::default();
         let ret =
@@ -21807,14 +21894,41 @@ fn module_scope_branch_holding_a_function_is_not_a_gap_shape() {
                 .parse();
         let mut shapes = Vec::new();
         super::owners::collect_gap_shapes_for_test(&ret.program.body, source, &mut shapes);
-        shapes.iter().map(|shape| shape.shape).collect::<Vec<_>>()
+        shapes
+            .iter()
+            .map(|shape| {
+                assert_eq!(shape.shape, "module-scope loop or branch");
+                shape.lines
+            })
+            .collect::<Vec<_>>()
     };
     assert_eq!(
         facts("if (process.env.X) {\n  globalThis.y = 1\n}\nwhile (false) {}\n"),
-        ["module-scope loop or branch", "module-scope loop or branch"]
+        [(1, 3), (4, 4)]
     );
-    assert!(facts("if (process.env.X) {\n  exports.f = function f() { return 1 }\n}\n").is_empty());
-    assert!(facts("try {\n  module.exports = () => 1\n} catch {}\n").is_empty());
+    // The function's own line is left to its owner; the branch around it
+    // is disclosed.
+    assert_eq!(
+        facts("if (process.env.X) {\n  exports.f = function f() { return 1 }\n}\n"),
+        [(1, 1), (3, 3)]
+    );
+    assert_eq!(
+        facts("try {\n  module.exports = () => 1\n} catch {}\n"),
+        [(1, 1), (3, 3)]
+    );
+    // #17723 review: a changed table write beside an arrow on the next line
+    // is owned by nothing, so its line is disclosed.
+    assert_eq!(
+        facts("if (enabled) {\n  TABLE[0] = 2;\n  callbacks.push(() => 0);\n}\n"),
+        [(1, 2), (4, 4)]
+    );
+    // A multi-line function keeps all of its lines.
+    assert_eq!(
+        facts(
+            "for (const k of keys) {\n  handlers[k] = function () {\n    return k;\n  };\n  seen += 1;\n}\n"
+        ),
+        [(1, 1), (5, 6)]
+    );
     assert!(facts("const a = 1\nmodule.exports = { a }\n").is_empty());
 }
 
@@ -22125,6 +22239,39 @@ fn new_expression_call_needle_boundary_guards() {
         "const w = new has space(100);",
         "has space"
     ));
+}
+
+#[test]
+fn new_expression_call_skips_type_only_argument_lists() {
+    // Positive: balanced, type-only argument lists relate like `new C(`.
+    assert!(contains_new_expression_call(
+        "const c = new C<number>(2);",
+        "C"
+    ));
+    assert!(contains_new_expression_call(
+        "new C<Map<string, T[]>>(2)",
+        "C"
+    ));
+    assert!(contains_new_expression_call("new C<A | B & D>()", "C"));
+    // Negative: operators, unbalanced lists and longer names stay closed.
+    assert!(!contains_new_expression_call("new C<a + b>(2)", "C"));
+    assert!(!contains_new_expression_call("new C<T(2)", "C"));
+    assert!(!contains_new_expression_call("new C<(a)>(2)", "C"));
+    assert!(!contains_new_expression_call("new CFactory<T>(2)", "C"));
+    assert!(!contains_new_expression_call("new C<T>", "C"));
+}
+
+#[test]
+fn skip_type_arguments_grammar() {
+    assert_eq!(skip_type_arguments("(1)"), Some("(1)"));
+    assert_eq!(skip_type_arguments("<number>(1)"), Some("(1)"));
+    assert_eq!(skip_type_arguments("<Map<string, T[]>>(1)"), Some("(1)"));
+    assert_eq!(skip_type_arguments("<a.B | c[]>(1)"), Some("(1)"));
+    assert_eq!(skip_type_arguments("<a + b>(1)"), None);
+    assert_eq!(skip_type_arguments("<T(1)"), None);
+    assert_eq!(skip_type_arguments("<\"x\">(1)"), None);
+    assert_eq!(skip_type_arguments("<T = U>(1)"), None);
+    assert_eq!(skip_type_arguments("<T;>(1)"), None);
 }
 
 #[test]
@@ -23236,6 +23383,7 @@ mod async_matcher_completion_tests;
 mod ava_throws_message_tests;
 mod barrel_import_forward_tests;
 mod boolean_pin_tests;
+mod boundary_arm_operand_tests;
 mod built_value_entry_tests;
 mod call_lexer_tests;
 mod catch_arm_tests;
@@ -23256,6 +23404,7 @@ mod commonjs_export_tests;
 mod commonjs_function_header_tests;
 mod commonjs_helper_reach_tests;
 mod commonjs_inline_class_tests;
+mod commonjs_inline_export_tests;
 mod commonjs_named_class_export_tests;
 mod commonjs_unexported_sibling_tests;
 mod comparison_edit_tests;
@@ -23271,6 +23420,7 @@ mod dropped_term_tests;
 mod enum_member_tests;
 mod error_payload_tests;
 mod export_equals_tests;
+mod export_value_alias_tests;
 mod field_shadowed_method_tests;
 mod floating_promise_tests;
 mod folded_module_constant_tests;
@@ -23290,6 +23440,7 @@ mod issue10925_alias_resolution_tests;
 mod issue10925_shadow_index_tests;
 mod issue10925_shadow_scan_tests;
 mod issue7507_shadow_tests;
+mod jsx_barrel_render_tests;
 mod literal_arm_return_tests;
 mod literal_container_tests;
 mod literal_matcher_tests;
@@ -23312,6 +23463,7 @@ mod nullish_chain_tests;
 mod object_row_callback_comment_tests;
 mod object_row_tests;
 mod out_dir_specifier_tests;
+mod overloaded_method_factory_tests;
 mod overwritten_method_tests;
 mod plain_class_entry_tests;
 mod playwright_fixture_tests;
@@ -23328,6 +23480,7 @@ mod returned_dataflow_tests;
 mod returned_expression_tests;
 mod returned_value_witness_tests;
 mod rounding_mode_tests;
+mod runner_test_include_tests;
 mod scope_receiver_tests;
 mod spec0243_owner_tests;
 mod spy_module_object_tests;
