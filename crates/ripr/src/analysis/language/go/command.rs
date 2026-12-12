@@ -24,6 +24,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod evidence;
+pub(crate) use evidence::focused_edit;
+
 /// The caller supplies the bytes it observed with its source occurrence.
 /// Offsets are UTF-8 byte positions in that exact file.
 pub struct GoCommandRequest<'a> {
@@ -172,6 +175,16 @@ fn from_snapshot(
     }
     let facts = workspace::inspect_snapshot(files, Some(request.context))
         .map_err(GoCommandLimit::Selection)?;
+    from_facts(root, files, request, platform, &facts)
+}
+
+fn from_facts(
+    root: &Path,
+    files: &BTreeMap<String, Vec<u8>>,
+    request: GoCommandRequest<'_>,
+    platform: CommandPlatform,
+    facts: &BTreeMap<PathBuf, FileFacts>,
+) -> Result<FocusedTestCommand, GoCommandLimit> {
     let file = facts
         .get(Path::new(request.file))
         .ok_or(GoCommandLimit::UnknownSubject)?;
@@ -192,7 +205,7 @@ fn from_snapshot(
             bytes: 16 * 1024 * 1024,
             packages: 50_000,
         },
-        &Observed(&facts),
+        &Observed(facts),
     )
     .map_err(GoCommandLimit::Selection)?;
     let package = declarations
@@ -202,7 +215,7 @@ fn from_snapshot(
     if selected.module != declarations.module || !selected.packages.contains(&package) {
         return Err(GoCommandLimit::UnknownSubject);
     }
-    let (retrieval, components) = scope(request.focus, declarations, &facts)?;
+    let (retrieval, components) = scope(request.focus, declarations, facts)?;
     let spec = spec(
         &request,
         &selected,

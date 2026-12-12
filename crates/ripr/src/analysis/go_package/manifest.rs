@@ -148,7 +148,7 @@ fn unquote(token: &str) -> Result<&str, ModuleLimitation> {
     Ok(token)
 }
 
-pub(super) fn release_version(version: &str) -> bool {
+pub(crate) fn release_version(version: &str) -> bool {
     let numbers: Vec<_> = version.split('.').take(4).collect();
     matches!(numbers.len(), 2 | 3)
         && !version.starts_with('0')

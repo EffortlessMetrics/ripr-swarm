@@ -17,6 +17,8 @@ fn a_retained_record_reads_back_only_for_its_own_attempt_and_kind() -> Result<()
         failed: 1,
         uncounted_ran: 3,
         edited_test: "covered",
+        #[cfg(feature = "lang-go")]
+        go: None,
         claim: "caller-supplied",
     };
     let text = String::from_utf8(record.render()?).map_err(|error| error.to_string())?;
@@ -61,6 +63,8 @@ fn scope<'a>(inline_module: Option<&'a str>) -> FocusedRunScope<'a> {
         file_source: SOURCE,
         inline_module,
         baseline_source: None,
+        #[cfg(feature = "lang-go")]
+        go: None,
     }
 }
 
@@ -211,7 +215,7 @@ fn an_inline_module_counts_only_tests_through_that_module() {
         file: "src/lib.rs",
         file_source: source,
         inline_module: Some("tests"),
-        baseline_source: None,
+        ..scope(None)
     };
     let counted = document(
         "attempt-1",
@@ -244,7 +248,7 @@ fn inline_result_requires_the_named_test_to_be_in_the_governed_module() {
         file: "src/lib.rs",
         file_source: source,
         inline_module: Some("tests"),
-        baseline_source: None,
+        ..scope(None)
     };
     for name in [
         "tests::outside",
@@ -283,7 +287,7 @@ fn inline_counted(file: &str, name: &str) -> Result<usize, String> {
         file,
         file_source: source,
         inline_module: Some("tests"),
-        baseline_source: None,
+        ..scope(None)
     };
     let raw = document("attempt-1", "abc123", file, serde_json::json!([ok(name)]));
     validate_focused_run(&raw, &inline).map(|record| record.counted())

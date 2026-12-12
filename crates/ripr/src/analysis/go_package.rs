@@ -11,9 +11,9 @@ use sha2::{Digest, Sha256};
 
 mod manifest;
 pub mod selection;
-#[cfg(feature = "lang-go")]
-pub(crate) use manifest::parse as parse_module_manifest;
 pub use manifest::{ModuleDeclaration, ModuleLimitation};
+#[cfg(feature = "lang-go")]
+pub(crate) use manifest::{parse as parse_module_manifest, release_version};
 
 /// An entry in the selected repository snapshot.
 #[non_exhaustive]
