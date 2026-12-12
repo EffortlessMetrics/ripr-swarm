@@ -402,18 +402,43 @@ impl PointerReturnChange {
         })
     }
 
+    /// The baseline body, when the fold reads both versions and a small
+    /// input grid finds a call at which they differ.
+    fn folded_baseline(&self) -> Option<&String> {
+        self.baseline
+            .get_or_init(|| {
+                let baseline = self.current.replacen(&self.after, &self.before, 1);
+                OwnerFold::read(&self.current)
+                    .zip(OwnerFold::read(&baseline))
+                    .is_some_and(|(current, baseline)| {
+                        versions_differ_on_small_inputs(&current, &baseline)
+                    })
+                    .then_some(baseline)
+            })
+            .as_ref()
+    }
+
+    /// #17872: whether the fold evaluates both versions of the owner, so a
+    /// call at which they agree is caught by [`Self::is_invisible_at_call`]
+    /// and the both-versions reading, not left to the changed text's shape.
+    ///
+    /// A shared constructor or one-argument call peeled off both versions
+    /// (#15414, #17347) counts when the fold reads both payloads: that
+    /// reading already compares the two payloads at the asserted call.
+    pub(in crate::analysis) fn folds_both_versions(&self) -> bool {
+        if self.folded_baseline().is_some() {
+            return true;
+        }
+        let baseline = self.current.replacen(&self.after, &self.before, 1);
+        shared_constructor_payloads(&self.current, &baseline).is_some_and(|(current, baseline)| {
+            OwnerFold::read(&current).is_some() && OwnerFold::read(&baseline).is_some()
+        })
+    }
+
     /// Refuse only a completed comparison that proves this call misses the
     /// change. Unknown folds and equivalent rewrites keep today's reading.
     pub(in crate::analysis) fn is_invisible_at_call(&self, call: &str) -> bool {
-        let Some(baseline) = self.baseline.get_or_init(|| {
-            let baseline = self.current.replacen(&self.after, &self.before, 1);
-            OwnerFold::read(&self.current)
-                .zip(OwnerFold::read(&baseline))
-                .is_some_and(|(current, baseline)| {
-                    versions_differ_on_small_inputs(&current, &baseline)
-                })
-                .then_some(baseline)
-        }) else {
+        let Some(baseline) = self.folded_baseline() else {
             return false;
         };
         let Some(callee) = call.find('(').map(|open| call[..open].trim()) else {
