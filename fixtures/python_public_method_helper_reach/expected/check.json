@@ -56,12 +56,12 @@
         {"stage":"observe","state":"weak","confidence":"low"},
         {"stage":"discriminate","state":"weak","confidence":"low"}
       ],
-      "evidence_path": ["reach weak: 2 heuristic Python test link(s) found for owner `_clamp`; relation is uncertain", "infection yes: Changed Python predicate can alter branch selection: `if value >= self.limit:`", "propagation weak: Changed Python control flow can propagate by selecting a different branch; preview evidence does not prove the concrete downstream sink.", "observation weak: Strongest extracted Python oracle kind: `unknown` (rank 1)", "discriminator weak: Python preview adapter found no strong discriminator; typed repair guidance is unavailable for this shape.", "local flow reaches unknown sink: if value >= self.limit: (line 6)", "related test tests/test_gauge.py:18 test_show_with_limit uses no oracle", "related test tests/test_gauge.py:8 test_show_small uses no oracle"],
+      "evidence_path": ["reach weak: 2 heuristic Python test link(s) found for owner `_clamp`; relation is uncertain", "infection yes: Changed Python predicate can alter branch selection: `if value >= self.limit:`", "propagation weak: Changed Python control flow can propagate by selecting a different branch; preview evidence does not prove the concrete downstream sink.", "observation weak: Strongest extracted Python oracle kind: `unknown` (rank 1)", "discriminator weak: Python preview adapter found no strong discriminator; typed repair guidance is unavailable for this shape.", "local flow reaches unknown sink: if value >= self.limit: (line 6)", "related test tests/test_gauge.py:18 test_show_with_limit uses exact value oracle, not graded against this probe: assert gauge.show(9) == \"[4]\"", "related test tests/test_gauge.py:8 test_show_small uses exact value oracle, not graded against this probe: assert gauge.show(2) == \"[2]\""],
       "flow_sinks": [
         {"kind":"unknown","text":"if value >= self.limit:","line":6}
       ],
       "evidence": ["owner: Gauge._clamp", "owner_kind: method", "test_framework: pytest (test_show_with_limit)", "test_verify_command: python -m pytest tests/test_gauge.py::test_show_with_limit (test_show_with_limit)", "related_test_relation: helper_owner_call (test_show_with_limit)", "related_test_uncertain: helper_owner_call (test_show_with_limit)", "helper_owner_call: Gauge.show calls _clamp (test_show_with_limit)", "test_framework: pytest (test_show_small)", "test_verify_command: python -m pytest tests/test_gauge.py::test_show_small (test_show_small)", "related_test_relation: helper_owner_call (test_show_small)", "related_test_uncertain: helper_owner_call (test_show_small)", "helper_owner_call: Gauge.show calls _clamp (test_show_small)"],
-      "missing": ["Only heuristic Python test links were found for `_clamp`; verify the suggested test location or add a direct pytest or unittest call with an exact-value assertion."],
+      "missing": ["No related Python test calls `_clamp` directly; the related tests reach it only through helper calls (for example `test_show_with_limit`), and ripr does not grade assertions through that chain (unsupported shape), so no related test is named as an observer of the changed value; add a direct pytest or unittest call to `_clamp` with an exact-value assertion."],
       "assertion_texts": {
       },
       "activation": {
@@ -81,16 +81,20 @@
           "file": "tests/test_gauge.py",
           "line": 18,
           "oracle_strength": "unknown",
-          "oracle_kind": "unknown",
-          "oracle": ""
+          "oracle_kind": "exact_value",
+          "oracle": "assert gauge.show(9) == \"[4]\"",
+          "miss": "observation_unconfirmed",
+          "why": "ripr could not confirm that this assertion observes the changed behavior"
         },
         {
           "name": "test_show_small",
           "file": "tests/test_gauge.py",
           "line": 8,
           "oracle_strength": "unknown",
-          "oracle_kind": "unknown",
-          "oracle": ""
+          "oracle_kind": "exact_value",
+          "oracle": "assert gauge.show(2) == \"[2]\"",
+          "miss": "observation_unconfirmed",
+          "why": "ripr could not confirm that this assertion observes the changed behavior"
         }
       ],
       "stop_reasons": [],

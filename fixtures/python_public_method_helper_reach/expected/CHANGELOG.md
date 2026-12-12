@@ -22,3 +22,15 @@ Command:
 
 Updated:
 - `expected/check.json`
+
+## Pending — python_public_method_helper_reach (3)
+
+Reason:
+RIPR-SPEC-0028: main #18699 names helper-only rows as exact-value oracles not graded against this probe; class and oracle_alignment unchanged
+
+Command:
+`cargo xtask goldens bless python_public_method_helper_reach --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
