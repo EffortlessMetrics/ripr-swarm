@@ -100,6 +100,8 @@ pub struct FocusedTestCommand {
 #[derive(Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum GoCommandLimit {
+    /// The host lacks the bounded repository reader required for command selection.
+    UnsupportedPlatform,
     /// Package or workspace proof was unavailable.
     Selection(SelectionError),
     /// Input bytes no longer correspond to the supplied occurrence.
@@ -114,10 +116,15 @@ pub enum GoCommandLimit {
 
 /// Generate a current command without probing or invoking Go. The native
 /// runner is only a compatibility prerequisite; executable presence is not inferred.
+/// The bounded worktree reader currently supports Unix hosts only. On Windows
+/// and other non-Unix hosts every request returns `UnsupportedPlatform`.
 pub fn focused_test_command(
     root: &Path,
     request: GoCommandRequest<'_>,
 ) -> Result<FocusedTestCommand, GoCommandLimit> {
+    if !cfg!(unix) {
+        return Err(GoCommandLimit::UnsupportedPlatform);
+    }
     let root = root
         .canonicalize()
         .map_err(|e| GoCommandLimit::Selection(SelectionError::Io(e.kind())))?;
@@ -226,7 +233,6 @@ fn native_platform(target: &GoBuildContext) -> Option<CommandPlatform> {
     let (goos, platform) = match std::env::consts::OS {
         "linux" => ("linux", CommandPlatform::Linux),
         "macos" => ("darwin", CommandPlatform::Macos),
-        "windows" => ("windows", CommandPlatform::Windows),
         _ => return None,
     };
     let arch = match std::env::consts::ARCH {

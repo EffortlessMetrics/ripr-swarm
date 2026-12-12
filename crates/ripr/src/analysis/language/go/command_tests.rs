@@ -199,6 +199,7 @@ fn refuses_stale_occurrences_unsupported_packages_and_foreign_targets() -> Resul
             .any(|v| v.name == "GOWORK" && v.value == "off")
     );
     assert!(native_platform(&target("plan9")).is_none());
+    assert!(native_platform(&target("windows")).is_none());
     Ok(())
 }
 
@@ -220,6 +221,21 @@ fn duplicate_test_names_fall_back_to_one_literal_package() -> Result<(), String>
     assert_eq!(result.retrieval, GoTestRetrieval::PackageFallback);
     assert!(!result.command.args.iter().any(|s| s == "-run"));
     Ok(())
+}
+
+#[cfg(not(unix))]
+#[test]
+fn public_command_requires_a_bounded_worktree_reader() {
+    let context = target("windows");
+    for focus in [
+        GoTestFocus::Package,
+        GoTestFocus::Test(offset("func TestPrice")),
+    ] {
+        assert!(matches!(
+            focused_test_command(Path::new("."), request(&context, focus)),
+            Err(GoCommandLimit::UnsupportedPlatform)
+        ));
+    }
 }
 
 #[cfg(unix)]
