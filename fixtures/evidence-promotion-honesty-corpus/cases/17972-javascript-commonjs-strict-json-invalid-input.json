@@ -1,0 +1,22 @@
+{
+  "id": "javascript_commonjs_strict_json_invalid_input_exposed",
+  "language": "javascript",
+  "tier": "pure",
+  "source_fixture": "fixtures/javascript_commonjs_strict_json_invalid_input_exposed",
+  "vector": "strict_commonjs_json_parse_reaches_catch_on_invalid_input",
+  "probe_family": "field_construction",
+  "control": "must_stay_exposed",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    }
+  ]
+}

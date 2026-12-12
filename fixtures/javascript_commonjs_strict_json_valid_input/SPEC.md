@@ -22,6 +22,10 @@ cargo xtask fixtures javascript_commonjs_strict_json_valid_input
 
 The test passes on both versions because the catch arm never runs. The finding reads `weakly_exposed` and asks for invalid JSON.
 
+```expected-classes
+probe:src_safe.js:typescript_preview:5e30c851 -> weakly_exposed
+```
+
 ## Must Not
 
 - Credit the valid input with observing a fallback it cannot reach.

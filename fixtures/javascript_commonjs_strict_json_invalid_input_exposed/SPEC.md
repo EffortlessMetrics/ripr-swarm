@@ -22,6 +22,10 @@ cargo xtask fixtures javascript_commonjs_strict_json_invalid_input_exposed
 
 The second test exercises the catch arm. Its exact assertion detects the replacement, so the finding stays `exposed`.
 
+```expected-classes
+probe:src_safe.js:typescript_preview:5e30c851 -> exposed
+```
+
 ## Must Not
 
 - Withhold credit when the test passes malformed JSON.
