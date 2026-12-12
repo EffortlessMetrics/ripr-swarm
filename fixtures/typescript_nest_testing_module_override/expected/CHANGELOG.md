@@ -12,3 +12,15 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — typescript_nest_testing_module_override (2)
+
+Reason:
+RIPR-SPEC-0243: re-bless for #18091 static-limit wording on current main
+
+Command:
+`cargo xtask goldens bless typescript_nest_testing_module_override --reason "..."`
+
+Updated:
+- `expected/human.txt`
+- `expected/human-full.txt`

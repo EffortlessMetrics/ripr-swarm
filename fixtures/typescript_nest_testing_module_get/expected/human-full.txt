@@ -62,7 +62,7 @@ Weakness
 
 Static limitation
   decorator_indirection — A decorator wraps the changed owner, so ripr cannot statically confirm a test exercises the underlying behavior.
-  Next: Test the undecorated function directly, and assert on the decorated result with an exact value so a wrong result fails.
+  Next: Check by hand that a test asserts on the decorated result, or confirm it with real mutation testing; a test cannot clear this limit, because it comes from a decorator on the changed owner.
 
 TypeScript preview card (advisory)
   card version: typescript_preview_card.v1
