@@ -19,6 +19,19 @@ fn decide(
     old: &str,
     new: &str,
 ) -> Result<Option<BindingReturnFlow>, String> {
+    decide_with(body, tests, old, new, &|_, _| true)
+}
+
+fn decide_with(
+    body: &str,
+    tests: &str,
+    old: &str,
+    new: &str,
+    assertion_runs: &dyn Fn(
+        &crate::analysis::rust_index::TestSummary,
+        &crate::analysis::facts::OracleFact,
+    ) -> bool,
+) -> Result<Option<BindingReturnFlow>, String> {
     let source = format!("{}\n{tests}\n", owner_source(body));
     let facts = RaRustSyntaxAdapter.summarize_file(Path::new("src/lib.rs"), &source)?;
     let owner = facts
@@ -67,7 +80,26 @@ fn decide(
         &[source.as_str()],
         &std::collections::BTreeSet::new(),
         None,
+        assertion_runs,
     ))
+}
+
+/// #18859: a pin the execution admission refuses (an uncalled closure, a
+/// literal-false block, a `should_panic` test) leaves the flow unread
+/// instead of discriminating; the same pin admitted discriminates.
+#[test]
+fn a_pin_that_never_runs_is_not_evaluated() -> Result<(), String> {
+    let body = "    let result = helper(amount * 8);\n    result";
+    let admitted = decide_with(body, PIN, OLD, NEW, &|_, _| true)?;
+    assert!(
+        matches!(admitted, Some(BindingReturnFlow::Discriminated(_))),
+        "{admitted:?}"
+    );
+    let refused = decide_with(body, PIN, OLD, NEW, &|_, oracle| {
+        !oracle.text.contains("score(10)")
+    })?;
+    assert_eq!(refused, None);
+    Ok(())
 }
 
 #[test]
@@ -209,6 +241,7 @@ fn a_duplicate_owner_name_is_unreadable() -> Result<(), String> {
             &[source.as_str()],
             &std::collections::BTreeSet::new(),
             None,
+            &|_, _| true,
         ),
         None
     );
