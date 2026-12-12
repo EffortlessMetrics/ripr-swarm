@@ -377,13 +377,14 @@ impl<'m> Scope<'m> {
         for (at, _) in text.match_indices("__class__") {
             spots.push(at);
         }
-        // `type(self)`, with any spaces or tabs around the parenthesis.
+        // `type(self)`, with any whitespace around the parenthesis, including
+        // line breaks inside brackets (`type(\n    self\n)`).
         for (at, _) in text.match_indices("type") {
-            let rest = text[at + "type".len()..].trim_start_matches([' ', '\t']);
+            let rest = text[at + "type".len()..].trim_start();
             let Some(inner) = rest.strip_prefix('(') else {
                 continue;
             };
-            let inner = inner.trim_start_matches([' ', '\t']);
+            let inner = inner.trim_start();
             if inner.starts_with("self")
                 && !inner["self".len()..].chars().next().is_some_and(is_word)
                 && !text[..at].chars().next_back().is_some_and(is_word)
