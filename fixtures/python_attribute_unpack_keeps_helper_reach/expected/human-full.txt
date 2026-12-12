@@ -45,11 +45,11 @@ Evidence
   - observation weak: Strongest extracted Python oracle kind: `unknown` (rank 1)
   - discriminator weak: Python preview adapter found no strong discriminator; typed repair guidance is unavailable for this shape
   - local flow reaches unknown sink: if lat < -90 or lat >= 90: (line 6) — ripr could not classify where the changed value ends up; propagation confidence is limited
-  - related test tests/test_geo.py:7 test_boundary_ok uses no oracle
-  - related test tests/test_geo.py:11 test_out_of_range uses no oracle
+  - related test tests/test_geo.py:7 test_boundary_ok uses exact value oracle, not graded against this probe: assert distance(0, lat) == 90; unconfirmed: ripr could not confirm that this assertion observes the changed behavior
+  - related test tests/test_geo.py:11 test_out_of_range uses broad error oracle, not graded against this probe: pytest.raises(ValueError); unconfirmed: ripr could not confirm that this assertion observes the changed behavior
 
 Weakness
-  - Only heuristic Python test links were found for `_check_lat`; verify the suggested test location or add a direct pytest or unittest call with an exact-value assertion
+  - No related Python test calls `_check_lat` directly; the related tests reach it only through helper calls (for example `test_boundary_ok`), and ripr does not grade assertions through that chain (unsupported shape), so no related test is named as an observer of the changed value; add a direct pytest or unittest call to `_check_lat` with an exact-value assertion
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/python_attribute_unpack_keeps_helper_reach/input --diff <cwd>/fixtures/python_attribute_unpack_keeps_helper_reach/diff.patch --mode fast probe:src_geo___init__.py:python_preview:efc58d90
