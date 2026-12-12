@@ -300,7 +300,7 @@ jobs:
             [[ "$GROUP_HEAD_REF" =~ /pr-([0-9]+)-([0-9a-f]{40})$ ]] || { echo "::error::merge group ref names no queued PR: $GROUP_HEAD_REF"; exit 1; }
             ref_pr="${BASH_REMATCH[1]}" ref_sha="${BASH_REMATCH[2]}"
             [[ "$GROUP_BASE_SHA" =~ ^[0-9a-f]{40}$ ]] && [[ "$GROUP_HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::merge group base or head sha is invalid"; exit 1; }
-            { [ "$(git rev-parse --is-shallow-repository)" = false ] || git fetch --no-tags --unshallow origin; } || { echo "::error::cannot complete history to bind the queued commit to PR #${ref_pr}"; exit 1; }
+            { [ "$(git rev-parse --is-shallow-repository)" = false ] || git fetch --no-tags --unshallow origin "$GROUP_HEAD_SHA"; } || { echo "::error::cannot complete history to bind the queued commit to PR #${ref_pr}"; exit 1; }
             git cat-file -e "${GROUP_BASE_SHA}^{commit}" 2>/dev/null || git fetch --no-tags origin "$GROUP_BASE_SHA"
             git cat-file -e "${GROUP_HEAD_SHA}^{commit}" 2>/dev/null || git fetch --no-tags origin "$GROUP_HEAD_SHA"
             git merge-base --is-ancestor "$GROUP_BASE_SHA" "$GROUP_HEAD_SHA" || { echo "::error::group base $GROUP_BASE_SHA is not an ancestor of group head $GROUP_HEAD_SHA"; exit 1; }
@@ -1052,6 +1052,8 @@ jobs:
             --test spec_template_contract \
             --test pr_readiness_workflow_contract \
             --test executable_frontdoor
+      - name: Check native queue group before docs precommit
+        uses: ./.github/actions/queue-group-current
       - name: Doc/spec gates (full precommit table)
         env:
           RIPR_POLICY_PREFLIGHT_RECEIPT: target/ripr/reports/policy-preflight.json

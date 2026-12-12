@@ -154,6 +154,12 @@ pub(crate) struct CallIdentityMemos {
             crate::analysis::syntax::MacroBindingSite,
         )>,
     >,
+    /// #6900: every binding site in the workspace that may rebind a trusted
+    /// non-returning macro name, for the owner-side return-path gate. Parsed
+    /// once per index; files whose stored candidates rule every name out
+    /// are skipped.
+    pub(super) owner_macro_binding_sites:
+        std::sync::OnceLock<Vec<super::owner_pin::OwnerMacroBindingSite>>,
     /// #9218: the same per owner, built even when the owner has no
     /// same-named rival, for resolving a qualified call's spelled path.
     solo_identities: Mutex<SoloIdentities>,
@@ -182,6 +188,10 @@ pub(crate) struct CallIdentityMemos {
     /// #10625: derive, blanket-impl and macro sources the index cannot list,
     /// read once per index for the sole-method credit.
     hidden_impls: std::sync::OnceLock<super::implicit_call::HiddenImpls>,
+    /// Whole-index assertion binding decisions. The invisible-change reading
+    /// can follow a macro-use module into its indexed file (#17911).
+    pub(super) input_assertion_rebinding:
+        std::sync::OnceLock<super::infection::InputAssertionRebinding>,
     /// #10977: whole-index macro-rebound answers keyed by requested name
     /// set, so the fixed-set production callers share one parser-backed
     /// scan per set instead of rescanning the corpus per probe.

@@ -1526,6 +1526,7 @@ fn check_artifact_identity_fields_classify_every_config_field() -> Result<(), St
         "typescript.resolve_tsconfig_paths",
     ];
     let captured_elsewhere = [
+        "analysis.base_ref",
         "analysis.include_unchanged_tests",
         "analysis.mode",
         "languages.enabled",
@@ -1734,6 +1735,7 @@ proptest! {
             analysis: Some(RawAnalysisConfig {
                 mode: spanned_value(mode),
                 include_unchanged_tests,
+                base_ref: None,
                 production_like_targets: None,
                 test_harnesses: None,
             }),

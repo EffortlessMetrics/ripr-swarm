@@ -115,6 +115,11 @@ impl RiprConfig {
 pub struct AnalysisConfig {
     pub mode: Option<Mode>,
     pub include_unchanged_tests: Option<bool>,
+    /// Persistent default comparison base (#17771): a Git ref that
+    /// `ripr check`, `pilot`, `diff` and the editor/agent surfaces compare
+    /// against when no `--base`/`--diff` names one. `None` keeps automatic
+    /// default-base resolution.
+    pub base_ref: Option<String>,
     /// Workspace-relative targets opted in as production-like
     /// test infrastructure (#3283). Empty by default.
     pub production_like_targets: std::collections::BTreeSet<std::path::PathBuf>,
@@ -138,6 +143,10 @@ impl AnalysisConfig {
 
     pub(crate) fn include_unchanged_tests(&self) -> Option<bool> {
         self.include_unchanged_tests
+    }
+
+    pub(crate) fn base_ref(&self) -> Option<&str> {
+        self.base_ref.as_deref()
     }
 
     /// Repository-governed test-harness registrations (#3532): exact
@@ -960,6 +969,7 @@ impl RiprConfig {
         let AnalysisConfig {
             mode: _,
             include_unchanged_tests: _,
+            base_ref: _,
             production_like_targets,
             test_harnesses,
         } = analysis;
@@ -1080,6 +1090,12 @@ impl RiprConfig {
                 role: ConfigIdentityRole::CapturedElsewhere,
                 value: None,
                 note: "resolved into the artifact identity analysis input options via CheckInput",
+            },
+            ConfigIdentityField {
+                name: "analysis.base_ref",
+                role: ConfigIdentityRole::CapturedElsewhere,
+                value: None,
+                note: "resolved into the artifact identity `diff_source.base` and base commit",
             },
             ConfigIdentityField {
                 name: "analysis.production_like_targets",
