@@ -92,6 +92,10 @@ pub(crate) fn owners_from_program(
         );
     }
     let mut owners = without_reassigned_commonjs_exports(&program.body, owners);
+    // `Ctor.prototype.name = function ...` instance methods (#17565).
+    owners.extend(super::prototype_methods::prototype_method_owners(
+        program, file, source, &imports,
+    ));
     mark_default_exported_bindings(&program.body, &mut owners);
     mark_commonjs_default_binding(program, &mut owners);
     mark_default_object_members(&program.body, &mut owners);
@@ -1050,6 +1054,13 @@ fn mark_commonjs_default_binding(
         {
             owner.exported_as_default = true;
             owner.commonjs_default_export = true;
+        } else if owner.owner_kind == OwnerKind::Method && owner.class_name.as_deref() == Some(name)
+        {
+            // A prototype method of the whole-export constructor (#17565):
+            // `require()` hands back the constructor, exactly like a
+            // whole-export class.
+            owner.class_default_export = true;
+            owner.commonjs_default_export = true;
         }
     }
 }
@@ -1923,7 +1934,12 @@ pub(crate) fn owners_from_class(
     let shadowed = super::overwritten_methods::field_shadowed_method_starts(class);
     let replaced = super::overwritten_methods::constructor_replaced_method_starts(class);
     for element in &class.body.body {
+        // A bodiless overload signature, `abstract` method or `declare class`
+        // member defines nothing at runtime: it is no owner, and as one it
+        // made the real implementation a duplicate name that
+        // instance-factory receivers refuse (#18442).
         if let ClassElement::MethodDefinition(method) = element
+            && method.value.body.is_some()
             && let Some(mut owner) = owner_from_method(
                 method,
                 file,
@@ -2097,7 +2113,7 @@ pub(crate) fn contains_jsx_like_return(slice: &str) -> bool {
 pub(crate) fn extract_imports_from_statements(
     statements: &[Statement<'_>],
 ) -> Vec<TypeScriptImport> {
-    extract_imports_from_statements_inner(statements, true, true).0
+    extract_imports_from_statements_inner(statements, true, RequireScope::WholeFile).0
 }
 
 /// Imports for a TEST file (#7507): `export { x } from './y'` re-exports are
@@ -2115,13 +2131,31 @@ pub(crate) fn extract_imports_for_test_file(
 pub(super) fn imports_and_plain_require_local(
     statements: &[Statement<'_>],
 ) -> (Vec<TypeScriptImport>, Option<String>) {
-    extract_imports_from_statements_inner(statements, false, true)
+    extract_imports_from_statements_inner(statements, false, RequireScope::WholeFile)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RequireScope {
+    WholeFile,
+    DirectDeclaration,
+}
+
+/// The registration caller has already checked the file's loader. Direct
+/// bindings can come from this declaration alone. Namespace picks always
+/// come from the whole-file read, even in a multi-declarator declaration.
+pub(super) fn direct_declaration_imports(statement: &Statement<'_>) -> Vec<TypeScriptImport> {
+    extract_imports_from_statements_inner(
+        std::slice::from_ref(statement),
+        false,
+        RequireScope::DirectDeclaration,
+    )
+    .0
 }
 
 fn extract_imports_from_statements_inner(
     statements: &[Statement<'_>],
     include_reexports: bool,
-    resolve_require_scope: bool,
+    require_scope: RequireScope,
 ) -> (Vec<TypeScriptImport>, Option<String>) {
     let mut plain_require_local = None;
     let mut out: Vec<TypeScriptImport> = Vec::new();
@@ -2136,23 +2170,15 @@ fn extract_imports_from_statements_inner(
     super::tests_extract::collect_registration_scope_names(statements, &mut top_level_names, false);
     // ES imports hoist, so the loader predicate sees all of them whatever their
     // position relative to `const require = createRequire(...)`.
-    // `resolve_require_scope` is false only for the single-import-declaration
-    // slices collected below: they hold no `require()` call, and re-deriving
-    // the scope from them would recurse on `import require from "./b"`
-    // without end (#10724).
+    // In a direct declaration the caller has checked the ambient loader,
+    // or is collecting ESM imports to perform the check itself (#10724).
+    let whole_file = require_scope == RequireScope::WholeFile;
     let require_is_ambient =
-        !resolve_require_scope || !top_level_names.iter().any(|name| name == "require") || {
+        !whole_file || !top_level_names.iter().any(|name| name == "require") || {
             let es_imports: Vec<TypeScriptImport> = statements
                 .iter()
                 .filter(|statement| matches!(statement, Statement::ImportDeclaration(_)))
-                .flat_map(|statement| {
-                    extract_imports_from_statements_inner(
-                        std::slice::from_ref(statement),
-                        false,
-                        false,
-                    )
-                    .0
-                })
+                .flat_map(direct_declaration_imports)
                 .collect();
             super::admission::program_require_is_known(statements, &es_imports, false)
         };
@@ -2268,9 +2294,10 @@ fn extract_imports_from_statements_inner(
             if !require_is_ambient {
                 continue;
             }
-            if !mutated_names
-                .get_or_insert_with(|| member_mutations(statements))
-                .contains(name)
+            if whole_file
+                && !mutated_names
+                    .get_or_insert_with(|| member_mutations(statements))
+                    .contains(name)
             {
                 namespaces.insert(name.to_string(), source_str.clone());
             }
@@ -2362,7 +2389,8 @@ fn extract_imports_from_statements_inner(
                     // A namespace whose members the file replaces
                     // (`lib.f = stub`) no longer holds the module's export
                     // there, so members read off it are not imports.
-                    if !mutable
+                    if whole_file
+                        && !mutable
                         && !mutated_names
                             .get_or_insert_with(|| member_mutations(statements))
                             .contains(name)
@@ -2862,6 +2890,21 @@ pub(crate) fn phase_two_facts_from_program(
     let text = SourceText::new(source);
     let mut facts = PhaseTwoFacts::default();
     collect_gap_shapes(&program.body, &text, &mut facts.gap_shapes);
+    // A prototype method the extractor owns (#17565) is no gap.
+    let owned: Vec<(usize, usize)> = super::prototype_methods::prototype_methods(program)
+        .iter()
+        .map(|method| {
+            (
+                method.function.span.start as usize,
+                method.function.span.end as usize,
+            )
+        })
+        .collect();
+    if !owned.is_empty() {
+        facts.gap_shapes.retain(|shape| {
+            shape.shape != "member-assigned function" || !owned.contains(&shape.span)
+        });
+    }
     if source.contains('#') {
         collect_private_member_boundaries(program, &text, &mut facts);
     }

@@ -208,6 +208,16 @@ pub(crate) struct CachedSeamLimitInfo {
 /// Cache schema version. Bump when the on-disk file shape changes; old
 /// directories can be deleted on `cargo clean` or manually.
 ///
+/// A change to extraction or classification alone takes no bump (#6852).
+/// Every persisted entry is keyed on `build_identity::cache_identity()`
+/// (#4564): the build commit, or the `build.rs` source digest for a dirty or
+/// commit-less build, plus the compiled language features. A build whose
+/// classification differs never reads entries another build wrote, whatever
+/// this constant says. A bump for a semantic change only serializes
+/// concurrent PRs on these lines and rewrites
+/// `source_subject.corpus.cache_schema_version` in every honesty report.
+/// The generations below that record semantic changes predate this rule.
+///
 /// `0.1` → `0.2`: `RelatedTestGrip` gained `relation_reason` and
 /// `relation_confidence` fields in `analysis/related-test-precision-v1`.
 /// Old envelopes lack those fields and would fail serde deserialization
@@ -2539,7 +2549,7 @@ impl StatWitness {
                 .duration_since(std::time::UNIX_EPOCH)
                 .ok()?,
             len: metadata.len(),
-            ctime: metadata.ctime(),
+            ctime: observed_ctime_secs(metadata.ctime()),
             ctime_nsec: metadata.ctime_nsec(),
             device: metadata.dev(),
             inode: metadata.ino(),
@@ -2562,6 +2572,25 @@ impl StatWitness {
         )
     }
 }
+
+/// The change time the witness compares. Production reads it unchanged; unit
+/// tests may add a per-thread skew so an inode-change-time movement is
+/// injected deterministically instead of depending on the filesystem's ctime
+/// granularity (#18023).
+#[cfg(all(unix, not(test)))]
+fn observed_ctime_secs(ctime: i64) -> i64 {
+    ctime
+}
+
+#[cfg(all(unix, test))]
+fn observed_ctime_secs(ctime: i64) -> i64 {
+    ctime.wrapping_add(ctime_skew_tests::current())
+}
+
+/// Test-only injection of a ctime movement into the stat witness, scoped to
+/// the calling thread and restored on drop.
+#[cfg(all(unix, test))]
+pub(crate) mod ctime_skew_tests;
 
 /// The stat-only signature itself. Compiled only where the ctime witness
 /// that makes it sound exists (issue #3848).
@@ -2719,6 +2748,15 @@ impl RepoCorpusFingerprintCache {
         fingerprint: &str,
         files_content_hash: &str,
     ) -> Result<(), String> {
+        // `dir` is `<base>/<layer>/<schema>`.
+        let base = self
+            .dir
+            .parent()
+            .and_then(Path::parent)
+            .unwrap_or(&self.dir);
+        if let Some(reason) = cache_store_dir_escape_reason(base, &self.dir) {
+            return Err(reason);
+        }
         std::fs::create_dir_all(&self.dir)
             .map_err(|err| format!("create corpus fingerprint cache dir failed: {err}"))?;
         let envelope = CorpusFingerprintEnvelope {
@@ -2883,6 +2921,7 @@ impl RepoModuleTreeScanCache {
     pub(crate) fn store(&self, scans: &BTreeMap<String, RustModuleTreeScan>) -> Result<(), String> {
         if let Some(reason) = cache_dir_not_a_directory_reason(&self.base)
             .or_else(|| cache_base_untrusted_reason(&self.base))
+            .or_else(|| cache_store_dir_escape_reason(&self.base, &self.dir))
         {
             return Err(reason);
         }
@@ -2949,8 +2988,8 @@ impl RepoSeamFactCache {
         )
     }
 
-    /// Construct the separate compact-classified cache used by repo badge
-    /// projection. It deliberately does not share entries with full repo
+    /// Construct the separate compact-classified cache (published alongside
+    /// the full family; no production format reads it since #18294). It deliberately does not share entries with full repo
     /// exposure because compact evidence omits the large related-test payload.
     pub(crate) fn at_compact_classified(workspace_root: &Path) -> Self {
         Self::at_named(
@@ -2961,16 +3000,11 @@ impl RepoSeamFactCache {
     }
 
     /// Cheap cache-presence probe for invocation-time cost disclosure (#12505).
-    pub(crate) fn seam_facts_cache_has_stored_entries(
-        workspace_root: &Path,
-        compact: bool,
-    ) -> bool {
-        let cache = if compact {
-            Self::at_compact_classified(workspace_root)
-        } else {
-            Self::at(workspace_root)
-        };
-        cache.has_stored_entries()
+    ///
+    /// Every cache-backed format, the repo-exposure summary included
+    /// (#18294), reads the full classified family.
+    pub(crate) fn seam_facts_cache_has_stored_entries(workspace_root: &Path) -> bool {
+        Self::at(workspace_root).has_stored_entries()
     }
 
     fn at_named(
@@ -3601,6 +3635,9 @@ pub(crate) struct RepoFileFactCache {
     /// corrupt-ignored with that reason so the once-per-build warning
     /// fires while the build re-parses in memory.
     unusable_base_reason: OnceLock<Option<String>>,
+    /// [`cache_store_dir_escape_reason`] for `dir`, judged once per instance
+    /// rather than once per stored file (#17514).
+    store_dir_escape_reason: OnceLock<Option<String>>,
 }
 
 /// Positive probe of the cache base: `Some` with a reason naming the
@@ -3654,6 +3691,21 @@ pub(crate) fn cache_base_untrusted_reason(base: &Path) -> Option<String> {
             base.display()
         )),
     }
+}
+
+/// Refusal reason when a store's entry directory resolves outside the cache
+/// `base` (#17514). The default containment guard judges only `target`,
+/// `target/ripr` and its direct children, so a link committed one level lower
+/// (a layer such as `repo-file-facts`, or its schema directory) would let
+/// `create_dir_all` and the write that follows land wherever the link points.
+/// Judged against `base` rather than the workspace so an explicit
+/// `RIPR_CACHE_DIR` keeps working. `None` for a missing base: nothing below it
+/// exists yet, so nothing below it can be a link.
+pub(crate) fn cache_store_dir_escape_reason(base: &Path, dir: &Path) -> Option<String> {
+    if !base.is_dir() {
+        return None;
+    }
+    crate::atomic_file::ensure_path_within_root(base, dir, "cache entry").err()
 }
 
 /// The stable phrase that marks the tracked-cache-base reason produced by
@@ -3823,6 +3875,7 @@ impl RepoFileFactCache {
             base,
             dir,
             unusable_base_reason: OnceLock::new(),
+            store_dir_escape_reason: OnceLock::new(),
         }
     }
 
@@ -3834,6 +3887,7 @@ impl RepoFileFactCache {
                 .join(CacheLayer::FileFacts.name())
                 .join(FILE_FACT_CACHE_SCHEMA_VERSION),
             unusable_base_reason: OnceLock::new(),
+            store_dir_escape_reason: OnceLock::new(),
         }
     }
 
@@ -3850,6 +3904,7 @@ impl RepoFileFactCache {
             base: dir.clone(),
             dir,
             unusable_base_reason: OnceLock::new(),
+            store_dir_escape_reason: OnceLock::new(),
         }
     }
 
@@ -4037,6 +4092,15 @@ impl RepoFileFactCache {
         key: &RepoFileFactCacheKey,
         facts: &FileFacts,
     ) -> Result<(), FileFactStoreError> {
+        if let Some(message) = self
+            .store_dir_escape_reason
+            .get_or_init(|| cache_store_dir_escape_reason(&self.base, &self.dir))
+        {
+            return Err(FileFactStoreError {
+                stage: FileFactStoreStage::CreateDir,
+                message: message.clone(),
+            });
+        }
         std::fs::create_dir_all(&self.dir).map_err(|err| FileFactStoreError {
             stage: FileFactStoreStage::CreateDir,
             message: format!("create file fact cache dir failed: {err}"),

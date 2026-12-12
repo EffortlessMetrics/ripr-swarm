@@ -569,7 +569,7 @@ gate-specific artifacts.
 | rust_macro_wrapped_assertion_named_limitation | rust | rust_macro_wrapped_assertion_limitation | custom_assertion_macro_named_not_silently_clean (also `must_not_report_clean` + `must_disclose_scope` + `must_emit_limitation: rust_macro_wrapped_assertion_unresolved` + `must_not_emit_repair_packet` + no verify/receipt commands + `must_disclose_witness` + `must_disclose_limitation_detail` + `expected_limitation_detail` + `expected_limitation_route: analysis/rust-macro-assertion-oracle` + `must_not_claim_no_tests_found`) |
 | rust_same_method_other_type | rust | rust_adversarial_same_method_other_type | method_owner_same_name_different_impl_type_identity (also `expected_class=reachable_unrevealed`, `must_not_report_clean`, `must_disclose_scope`, and no repair packet or receipt command) |
 | rust_free_function_receiver_qualified_call | rust | rust_adversarial_free_function_receiver | free_function_receiver_qualified_call_not_direct_owner_call (also `expected_class=no_static_path`, `must_not_report_clean`, `must_disclose_scope`, and no repair packet or receipt command) |
-| rust_atomic_ordering_swap_strong_object_oracle_not_exposed | rust | atomic_ordering_swap_strong_object_oracle | atomic_ordering_only_call_edit_cannot_borrow_a_strong_whole_object_oracle (also `expected_class=static_unknown`, `expected_finding_count=1`, `must_not_report_clean`, and `must_not_promote`) |
+| rust_atomic_ordering_swap_strong_object_oracle_not_exposed | rust | atomic_ordering_swap_strong_object_oracle | atomic_ordering_only_call_or_returned_operation_edit_cannot_borrow_a_strong_value_oracle (statement `store` and returned `compare_exchange(..).is_ok()`, #9080; also `expected_class=static_unknown`, `expected_finding_count=2`, `must_not_report_clean`, and `must_not_promote`) |
 | rust_macro_passthrough_sibling_binding_not_promoted | rust | macro_passthrough_sibling_item_macro_binding | identity_item_macro_wrapped_test_with_sibling_binding_macro_never_promoted (predicate-family probe only; the fixture's second, return_value probe is not separately pinned) (also `expected_class=no_static_path`, `expected_finding_count=1`, `must_not_report_clean`, and `must_not_promote`) |
 | rust_shared_error_variant_proximity_other_owner | rust | rust_adversarial_shared_error_variant_proximity | shared_error_variant_same_file_pin_on_other_owner_not_confirmed (also `expected_class=weakly_exposed`, `must_not_report_clean`, `must_disclose_scope`, and no repair packet or receipt command) |
 | perl_preview_card_advisory_no_repair_packet | perl | reports/perl-preview-advisory-no-packet.json | perl_preview_card_advisory_only (also `expected_class=weakly_exposed`, production-shaped `perl_preview_card.v1`, `must_not_report_clean`, `must_disclose_scope`, no `verify_command`/`receipt_command` delegation fields, no promotion, and no repair packet) |
@@ -622,6 +622,7 @@ gate-specific artifacts.
 | rust_owner_pin_token_direct / rust_owner_pin_token_called_closure | rust | token-bearing positive controls: exactly one finding, `must_promote`, `expected_class=exposed` |
 | rust_owner_pin_no_assertion | rust | removal control: exactly one finding, `expected_class=reachable_unrevealed` |
 | rust_owner_pin_unknown_singleton | rust | original-cardinality control: refusing an equality cannot manufacture an Unknown-helper match; exactly one return-value finding remains `reachable_unrevealed` |
+| rust_base_cfg_reexport_twin | rust | The base test calls a cfg-only stand-in for an unchanged re-export. Exactly one return-value finding must stay at or below `propagation_unknown`. |
 | rust_owner_pin_nested_test / rust_owner_pin_cfg_false_module / rust_owner_pin_cfg_false_file / rust_owner_pin_cfg_attr_module / rust_owner_pin_out_of_line_cfg | rust | non-collectable test controls: one collected runtime smoke/outer test, one return-value finding, `expected_class=reachable_unrevealed` and `must_not_promote` |
 | ts_strong_oracle_control | typescript | typescript_strong_oracle |
 | ts_ava_t_is_exact_value | typescript | ts_runner_detect_ava_devdep (`expected_oracle=exact_value/strong`, `expected_class=exposed`, no repair packet or receipt command) |
@@ -735,6 +736,21 @@ Rust family coverage for free-function receiver identity (#7006):
 | family | corpus case | expected state |
 |---|---|---|
 | receiver-qualified-only call against a free-function owner | `rust_free_function_receiver_qualified_call` | `no_static_path` (method-call syntax never resolves to a free function, and no other spelling can reach it unseen; #13080) |
+
+Primitive literal receiver rule (#17944): a trait impl method on a primitive
+self type (`impl Shout for str`, `impl Avg for i32`) is reached by a method
+call whose receiver is a literal of that type by its spelling: a string
+literal (plain or raw) is a `str`, a char a `char`, `true`/`false` a `bool`,
+`b'a'` a `u8`, and a numeric literal only with its type suffix (`14i32`). The
+typed-receiver rules for trait impls still apply, with "the name declares one
+workspace type" read for a primitive as "no workspace type declares it", and no
+`use .. as str` in the impl's file. An unsuffixed number (`14.avg(16)`) stays
+name-only, since inference may pick another impl, and a byte string
+(`b"ab"`) is an array, not a `str`. A method name that the primitive
+families also define as an inherent method (`to_uppercase`, `abs`, `trim`)
+is withheld: Rust's method probe picks the inherent method first, so
+`"ab".to_uppercase()` never runs `impl Loud for str`. Unit tests in
+`classify/related_tests/trait_receiver/tests.rs` pin both directions.
 
 Positive controls (same-entity relations must still fire; preview/advisory
 per support policy, no gate, badge, or RIPR Zero role):

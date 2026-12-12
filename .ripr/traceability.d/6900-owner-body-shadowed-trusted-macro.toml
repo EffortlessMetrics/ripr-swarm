@@ -1,0 +1,11 @@
+# Registers the #6900 control: a trusted non-returning macro the owner body
+# invokes, rebound by the owner's crate, leaves the owner-return pin
+# unconfirmed; a rebinding scoped to another function does not.
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/owner_pin_execution/shadowed_owner_macro.rs::a_shadowed_owner_macro_leaves_the_return_pin_unconfirmed",
+]
+fixtures = [
+  "fixtures/rust_owner_return_pin_shadowed_vec_macro",
+]
