@@ -43,6 +43,7 @@
 //! either direction; the verdict stays with the existing oracle rules and the
 //! finding carries a named `boundary_activation: unresolved` limitation.
 
+pub(super) mod predicate_edit;
 pub(super) mod splat_length;
 
 use super::assertion_selection::{PythonAssertionFocus, select_relevant_assertion};

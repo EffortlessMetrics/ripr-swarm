@@ -8148,3 +8148,95 @@ fn parametrized_splat_length_checks_the_result_selected_by_each_guard() -> Resul
     assert_eq!(separated.class, ExposureClass::Exposed, "{separated:?}");
     Ok(())
 }
+
+#[test]
+fn a_rebinding_in_an_untaken_arm_does_not_hide_predicate_agreement() -> Result<(), String> {
+    let source = "def label(n, unit='B'):\n    if unit == 'K':\n        n = n // 1024\n    if n <= 1:\n        return 'one'\n    return f'{n}{unit}'\n";
+    let classify = |assertion: &str| {
+        classify_edit_case(
+            source,
+            &format!("from src.subject import label\n\ndef test_label():\n    {assertion}\n"),
+            4,
+            "    if n == 1:",
+            "    if n <= 1:",
+        )
+    };
+    for assertion in ["assert label(5) == '5B'", "assert label(1) == 'one'"] {
+        let finding = classify(assertion)?;
+        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+        assert!(
+            finding
+                .missing
+                .iter()
+                .any(|entry| entry.contains("same truth value")),
+            "{finding:?}"
+        );
+    }
+    let formatted = "def label(\n    n, unit='B',\n):\n    # Convert only kilobytes.\n    if unit == 'K':\n        n = n // 1024\n\n    if n <= 1:\n        return 'one'\n    return f'{n}{unit}'\n";
+    let finding = classify_edit_case(
+        formatted,
+        "from src.subject import label\n\ndef test_label():\n    assert label(5) == '5B'\n",
+        8,
+        "    if n == 1:",
+        "    if n <= 1:",
+    )?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    for assertion in [
+        "assert label(0) == '0B'",
+        "assert label(5, 'K') == '0K'",
+        "assert label(5) == '5B'\n    assert label(0) == '0B'",
+    ] {
+        assert_eq!(
+            classify(assertion)?.class,
+            ExposureClass::Exposed,
+            "{assertion}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn an_added_comparison_requires_a_row_that_changes_the_condition() -> Result<(), String> {
+    let source = "def label(n, unit='B'):\n    if n == 1 and unit != 'K':\n        return 'one'\n    return f'{n}{unit}'\n";
+    let classify = |assertion: &str| {
+        classify_edit_case(
+            source,
+            &format!("from src.subject import label\n\ndef test_label():\n    {assertion}\n"),
+            2,
+            "    if n == 1:",
+            "    if n == 1 and unit != 'K':",
+        )
+    };
+    for assertion in ["assert label(5) == '5B'", "assert label(1) == 'one'"] {
+        let finding = classify(assertion)?;
+        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+        assert!(
+            finding
+                .missing
+                .iter()
+                .any(|entry| entry.contains("same truth value")),
+            "{finding:?}"
+        );
+    }
+    // Each row satisfies one conjunct, but neither call separates the versions.
+    let mixed = "assert label(5, 'K') == '5K'\n    assert label(1, 'B') == 'one'";
+    assert_eq!(classify(mixed)?.class, ExposureClass::WeaklyExposed);
+    for assertion in [
+        "assert label(1, 'K') == 'one'",
+        "assert label(True, 'K') == 'one'",
+    ] {
+        assert_eq!(classify(assertion)?.class, ExposureClass::Exposed);
+    }
+    // The explicit input 5 misses the change; the recursive call on (1, 'K')
+    // separates the versions.
+    let recursive = "def label(n, unit='B'):\n    if n == 1 and unit != 'K':\n        return 'one'\n    if n > 1:\n        return label(1, 'K')\n    return 'other'\n";
+    let finding = classify_edit_case(
+        recursive,
+        "from src.subject import label\n\ndef test_label():\n    assert label(5) == 'one'\n",
+        2,
+        "    if n == 1:",
+        "    if n == 1 and unit != 'K':",
+    )?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}

@@ -1453,6 +1453,23 @@ fn classify_change_for_owner_inner<'a>(
             {
                 return Some(read);
             }
+            if let (Some(old), Some(source)) = (old_line_text, owner_source)
+                && let Some(gap) = super::boundary::predicate_edit::same_result_gap(
+                    (line, line_text, old),
+                    owner,
+                    source,
+                    &related_candidates,
+                    &focus,
+                )
+                && super::constant_arithmetic::owner_paths_enumerated(
+                    owner,
+                    owner_source,
+                    &related_candidates,
+                    (owners, all_tests),
+                )
+            {
+                return Some(gap);
+            }
             python_boundary_evidence(
                 line_text,
                 old_line_text,

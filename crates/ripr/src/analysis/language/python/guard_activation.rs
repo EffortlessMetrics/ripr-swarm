@@ -1439,7 +1439,7 @@ fn eval_comparison(
 /// The span of the single comparison operator in `text` (outside quotes),
 /// or None for zero or several operators — several cannot be evaluated
 /// honestly, and zero means there is no comparison to read.
-fn comparison_operator(text: &str) -> Option<(usize, usize)> {
+pub(super) fn comparison_operator(text: &str) -> Option<(usize, usize)> {
     let bytes = text.as_bytes();
     let mut quote: Option<u8> = None;
     let mut found: Option<(usize, usize)> = None;
