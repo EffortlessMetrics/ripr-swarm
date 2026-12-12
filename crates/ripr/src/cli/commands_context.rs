@@ -444,5 +444,56 @@ fn refuse_json_envelope_checked_with_format(
     Ok(error.to_string())
 }
 
+/// A supplied input path is read as typed from the current directory, while
+/// `--out` resolves against the resolved root (#18989). From a subdirectory
+/// the same relative spelling therefore names two files, and a file an
+/// earlier command wrote under the root is "not found" here. For each
+/// relative input that is absent as typed but present under `root`, say so
+/// and name the path that works. Nothing is redirected: the read that
+/// follows still uses the typed path and reports its own outcome. A path
+/// with a `..` component is left alone.
+pub(super) fn inputs_found_only_under_root(
+    root: &Path,
+    inputs: &[(&str, Option<&Path>)],
+) -> Vec<String> {
+    if root.as_os_str().is_empty() || root == Path::new(".") {
+        return Vec::new();
+    }
+    inputs
+        .iter()
+        .filter_map(|(flag, path)| {
+            let path = (*path)?;
+            // A `..` path can leave the root, so "under the root" would not
+            // be true of it; it gets no note.
+            let leaves_root = path
+                .components()
+                .any(|part| matches!(part, std::path::Component::ParentDir));
+            if path.is_absolute() || leaves_root || path.exists() {
+                return None;
+            }
+            let under_root = root.join(path);
+            under_root.is_file().then(|| {
+                // Quoted like the other paste-able hints, so a path with a
+                // space survives the shell.
+                let working = crate::agent::loop_commands::shell_arg_for(
+                    &crate::output::path::human_path(&under_root),
+                    cfg!(windows),
+                );
+                format!(
+                    "ripr: {flag} {} is not in the current directory, where input paths are read, and this run still reads it there; the same path exists under the resolved root: pass {flag} {working}",
+                    crate::output::path::human_path(path)
+                )
+            })
+        })
+        .collect()
+}
+
+/// Print [`inputs_found_only_under_root`] on stderr, terminal-safe.
+pub(super) fn note_inputs_found_only_under_root(root: &Path, inputs: &[(&str, Option<&Path>)]) {
+    for note in inputs_found_only_under_root(root, inputs) {
+        eprintln!("{}", crate::terminal_text::terminal_safe(note));
+    }
+}
+
 #[cfg(test)]
 mod tests;

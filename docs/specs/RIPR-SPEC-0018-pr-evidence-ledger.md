@@ -79,6 +79,12 @@ an imported runtime calibration artifact explicitly supplies that vocabulary.
 
 ## Behavior
 
+Without `--root`, `ripr pr-ledger record` resolves the workspace root the way
+`ripr check` does (#18180); the default and relative `--out`, `--out-md` and
+`--out-jsonl` paths are written under that root, never the invocation
+directory. Supplied input paths, `--history` included, are read as typed from
+the invocation directory.
+
 The PR evidence ledger reads existing artifacts and writes one advisory PR
 record. It should:
 
@@ -487,6 +493,8 @@ Given no history input, the ledger omits waiver age and long-term burn-down
 totals or marks them `unknown`.
 
 ## Test Mapping
+
+- `crates/ripr/tests/cli_smoke/root_anchored_ledger_outputs.rs::pr_ledger_record_anchors_reports_to_the_resolved_root` pins root-anchored report paths from a foreign directory and a subdirectory (#18180).
 
 The implementation adds tests for:
 

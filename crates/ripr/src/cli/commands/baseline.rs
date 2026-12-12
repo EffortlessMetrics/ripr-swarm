@@ -14,6 +14,7 @@ use crate::output;
 use std::path::{Path, PathBuf};
 
 use super::{baseline_created_at, non_empty_path_arg, write_text_file};
+use crate::cli::parse::{expect_path_value, reconcile_root};
 
 /// Recovery route for a missing gate-decision input, in the sibling commands'
 /// vocabulary (#9851): `baseline create --from` / `baseline update --current`
@@ -57,7 +58,43 @@ pub(in crate::cli) fn baseline(args: &[String]) -> Result<(), String> {
 }
 
 fn baseline_create(args: &[String]) -> Result<(), String> {
-    let options = parse_baseline_create_options(args)?;
+    let mut options = parse_baseline_create_options(args)?;
+    // #18180: resolve the workspace root the way `ripr check` does (a typed
+    // `--root` is kept) and write the default and relative `--out` under it.
+    // Supplied input paths are read as typed from the current directory.
+    super::resolve_implicit_command_root(&mut options.root, options.root_explicit)?;
+    options.out = output::path::anchor_under_root(&options.root, &options.out);
+    // `--dry-run` prints the baseline and never writes `--out`. Compared as
+    // anchored: the typed spelling is not the file the command writes.
+    if !options.dry_run {
+        let from_flag = if options.from_check {
+            "--from-check"
+        } else {
+            "--from"
+        };
+        super::refuse_output_naming_input(
+            "baseline create",
+            &[("--out", &options.out)],
+            &[(from_flag, Some(&options.from))],
+        )?;
+    }
+    if options.dry_run {
+        // A dry run writes nothing, so only the directory check applies.
+        crate::cli::commands_context::ensure_command_root_dir(&options.root, "baseline create")?;
+    } else {
+        crate::cli::commands_context::ensure_command_root(&options.root, "baseline create")?;
+    }
+    crate::cli::commands_context::note_inputs_found_only_under_root(
+        &options.root,
+        &[(
+            if options.from_check {
+                "--from-check"
+            } else {
+                "--from"
+            },
+            Some(&options.from),
+        )],
+    );
     let (recovery, build_report): (&str, BaselineBuilder) = if options.from_check {
         (
             CHECK_ARTIFACT_RECOVERY,
@@ -131,7 +168,27 @@ fn baseline_create_overwrite_error(
 }
 
 fn baseline_diff(args: &[String]) -> Result<(), String> {
-    let options = parse_baseline_diff_options(args)?;
+    let mut options = parse_baseline_diff_options(args)?;
+    // #18180: same root resolution as `baseline create`.
+    super::resolve_implicit_command_root(&mut options.root, options.root_explicit)?;
+    options.out = output::path::anchor_under_root(&options.root, &options.out);
+    options.out_md = output::path::anchor_under_root(&options.root, &options.out_md);
+    super::refuse_output_naming_input(
+        "baseline diff",
+        &[("--out", &options.out), ("--out-md", &options.out_md)],
+        &[
+            ("--baseline", Some(&options.baseline)),
+            ("--current", Some(&options.current)),
+        ],
+    )?;
+    crate::cli::commands_context::ensure_command_root(&options.root, "baseline diff")?;
+    crate::cli::commands_context::note_inputs_found_only_under_root(
+        &options.root,
+        &[
+            ("--baseline", Some(&options.baseline)),
+            ("--current", Some(&options.current)),
+        ],
+    );
     let baseline_path = output::baseline_delta::display_path(&options.baseline);
     let current_path = output::baseline_delta::display_path(&options.current);
     let mut reads = super::SuppliedInputReads::default();
@@ -139,7 +196,7 @@ fn baseline_diff(args: &[String]) -> Result<(), String> {
     let current_json = reads.read_json("--current", "current gate-decision", &options.current);
     let report = output::baseline_delta::build_baseline_delta_report(
         output::baseline_delta::BaselineDeltaInput {
-            root: ".".to_string(),
+            root: options.root.display().to_string(),
             baseline_path,
             current_gate_decision_path: current_path,
             baseline_json,
@@ -164,7 +221,35 @@ fn baseline_diff(args: &[String]) -> Result<(), String> {
 }
 
 fn baseline_update(args: &[String]) -> Result<(), String> {
-    let options = parse_baseline_update_options(args)?;
+    let mut options = parse_baseline_update_options(args)?;
+    // #18180: same root resolution as `baseline create`. `--baseline` is an
+    // input and is read as typed, like `baseline diff --baseline`, so one
+    // spelling names one file across the family; without `--out` the update
+    // rewrites that same file in place.
+    super::resolve_implicit_command_root(&mut options.root, options.root_explicit)?;
+    options.out = options
+        .out
+        .as_ref()
+        .map(|out| output::path::anchor_under_root(&options.root, out));
+    // `--out` naming `--baseline` is the documented in-place update (the
+    // default when `--out` is omitted); only `--current` is protected, and
+    // it is checked against the effective destination either way.
+    super::refuse_output_naming_input(
+        "baseline update",
+        &[match options.out.as_deref() {
+            Some(out) => ("--out", out),
+            None => ("--baseline", options.baseline.as_path()),
+        }],
+        &[("--current", Some(&options.current))],
+    )?;
+    crate::cli::commands_context::ensure_command_root(&options.root, "baseline update")?;
+    crate::cli::commands_context::note_inputs_found_only_under_root(
+        &options.root,
+        &[
+            ("--baseline", Some(&options.baseline)),
+            ("--current", Some(&options.current)),
+        ],
+    );
     if !options.remove_resolved && !options.migrate_legacy_identities {
         return Err(crate::cli::usage_refusal::missing_required(
             "--remove-resolved",
@@ -239,6 +324,8 @@ fn parse_baseline_create_options(args: &[String]) -> Result<BaselineCreateOption
 
 #[derive(Debug)]
 struct BaselineCreateParseState {
+    root: PathBuf,
+    root_explicit: bool,
     from: Option<PathBuf>,
     from_check: bool,
     out: PathBuf,
@@ -249,6 +336,8 @@ struct BaselineCreateParseState {
 impl Default for BaselineCreateParseState {
     fn default() -> Self {
         Self {
+            root: PathBuf::from("."),
+            root_explicit: false,
             from: None,
             from_check: false,
             out: PathBuf::from(output::baseline::DEFAULT_BASELINE_OUT),
@@ -261,6 +350,17 @@ impl Default for BaselineCreateParseState {
 impl BaselineCreateParseState {
     fn apply_arg(&mut self, args: &[String], i: &mut usize) -> Result<(), String> {
         match args[*i].as_str() {
+            "--root" => {
+                *i += 1;
+                self.root = reconcile_root(
+                    &self.root,
+                    self.root_explicit,
+                    expect_path_value(args, *i, "--root")?,
+                    "baseline create",
+                )?;
+                self.root_explicit = true;
+                Ok(())
+            }
             "--from" => self.parse_from(args, i, false),
             "--from-check" => self.parse_from(args, i, true),
             "--out" => self.parse_out(args, i),
@@ -307,20 +407,9 @@ impl BaselineCreateParseState {
                 "baseline create requires --from <gate-decision.json> or --from-check <check.json>",
             )
         })?;
-        let from_flag = if self.from_check {
-            "--from-check"
-        } else {
-            "--from"
-        };
-        // `--dry-run` prints the baseline and never writes `--out`.
-        if !self.dry_run {
-            super::refuse_output_naming_input(
-                "baseline create",
-                &[("--out", &self.out)],
-                &[(from_flag, Some(&from))],
-            )?;
-        }
         Ok(BaselineCreateOptions {
+            root: self.root,
+            root_explicit: self.root_explicit,
             from,
             from_check: self.from_check,
             out: self.out,
@@ -331,6 +420,8 @@ impl BaselineCreateParseState {
 }
 
 fn parse_baseline_diff_options(args: &[String]) -> Result<BaselineDiffOptions, String> {
+    let mut root = PathBuf::from(".");
+    let mut root_explicit = false;
     let mut baseline = None;
     let mut current = None;
     let mut out = PathBuf::from(output::baseline_delta::DEFAULT_BASELINE_DELTA_OUT);
@@ -339,6 +430,16 @@ fn parse_baseline_diff_options(args: &[String]) -> Result<BaselineDiffOptions, S
     let mut i = 0usize;
     while i < args.len() {
         match args[i].as_str() {
+            "--root" => {
+                i += 1;
+                root = reconcile_root(
+                    &root,
+                    root_explicit,
+                    expect_path_value(args, i, "--root")?,
+                    "baseline diff",
+                )?;
+                root_explicit = true;
+            }
             "--baseline" => {
                 i += 1;
                 baseline = Some(baseline_diff_path_arg(args, i, "--baseline")?);
@@ -372,15 +473,9 @@ fn parse_baseline_diff_options(args: &[String]) -> Result<BaselineDiffOptions, S
             "baseline diff requires --current <path>; add `--current <path>` to the command",
         )
     })?;
-    super::refuse_output_naming_input(
-        "baseline diff",
-        &[("--out", &out), ("--out-md", &out_md)],
-        &[
-            ("--baseline", Some(&baseline)),
-            ("--current", Some(&current)),
-        ],
-    )?;
     Ok(BaselineDiffOptions {
+        root,
+        root_explicit,
         baseline,
         current,
         out,
@@ -398,6 +493,8 @@ fn baseline_diff_path_arg(args: &[String], index: usize, flag: &str) -> Result<P
 }
 
 fn parse_baseline_update_options(args: &[String]) -> Result<BaselineUpdateOptions, String> {
+    let mut root = PathBuf::from(".");
+    let mut root_explicit = false;
     let mut baseline = None;
     let mut current = None;
     let mut out = None;
@@ -407,6 +504,16 @@ fn parse_baseline_update_options(args: &[String]) -> Result<BaselineUpdateOption
     let mut i = 0usize;
     while i < args.len() {
         match args[i].as_str() {
+            "--root" => {
+                i += 1;
+                root = reconcile_root(
+                    &root,
+                    root_explicit,
+                    expect_path_value(args, i, "--root")?,
+                    "baseline update",
+                )?;
+                root_explicit = true;
+            }
             "--baseline" => {
                 i += 1;
                 baseline = Some(non_empty_path_arg(
@@ -443,18 +550,9 @@ fn parse_baseline_update_options(args: &[String]) -> Result<BaselineUpdateOption
             "baseline update requires --current <path>; add `--current <path>` to the command",
         )
     })?;
-    // `--out` naming `--baseline` is the documented in-place update (the
-    // default when `--out` is omitted); only `--current` is protected, and
-    // it is checked against the effective destination either way.
-    super::refuse_output_naming_input(
-        "baseline update",
-        &[match out.as_deref() {
-            Some(out) => ("--out", out),
-            None => ("--baseline", baseline.as_path()),
-        }],
-        &[("--current", Some(&current))],
-    )?;
     Ok(BaselineUpdateOptions {
+        root,
+        root_explicit,
         baseline,
         current,
         out,
