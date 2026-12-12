@@ -1191,7 +1191,7 @@ impl TypeScriptAdapter {
         // (RIPR-SPEC-0095). The index enables crediting tests that reach the owner
         // through `export { N } from` / `export * from` barrel chains.
         // Sources come from the Phase-1 cache so each file is read once per run.
-        let reexport_index = ReExportIndex::build_with_known_facts(
+        let mut reexport_index = ReExportIndex::build_with_known_facts(
             &workspace_files,
             &source_cache,
             &options.root,
@@ -1208,6 +1208,7 @@ impl TypeScriptAdapter {
             &source_cache,
             &mut all_tests,
         );
+        reexport_index.index_default_spies(&all_tests, &source_cache, alias_map_ref, &options.root);
 
         let classes = related_tests::ExportedClasses::from_owners(&all_owners);
         reexport_index.prune_absent_class_imports(

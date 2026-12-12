@@ -10265,7 +10265,11 @@ pub(crate) fn owner_line_context<'a>(
             Vec::new()
         };
     let named_limitations_from_spy: Vec<TypeScriptNamedLimitation> =
-        named_limitations_for_spy_fabrication_from_candidates(owner, &index_candidates);
+        named_limitations_for_spy_fabrication_from_candidates(
+            owner,
+            &index_candidates,
+            reexport_index,
+        );
     OwnerLineContext {
         related_candidates,
         mock_paths,
@@ -11577,6 +11581,7 @@ fn classify_resolved_owner_once(
             unchanged_shorthand,
         },
         mock_paths: &context.mock_paths,
+        reexport_index,
         alias_map,
         workspace_root,
     };
@@ -12483,6 +12488,7 @@ struct TsPostLadderContext<'a> {
     candidates: &'a [TypeScriptRelatedCandidate<'a>],
     ladder: Rule8LadderFacts<'a>,
     mock_paths: &'a [String],
+    reexport_index: &'a ReExportIndex,
     alias_map: Option<&'a TsAliasMap>,
     workspace_root: Option<&'a Path>,
 }
@@ -13016,6 +13022,13 @@ fn ts_unentered_guard(context: &TsPostLadderContext<'_>) -> Option<TsUnenteredGu
         // arm with inputs this reader never sees.
         let root = context.workspace_root?;
         for import in &test.imports_in_file {
+            if context
+                .reexport_index
+                .is_other_default_spy(test, owner, &import.local)
+            {
+                // This source can only supply the unrelated spy's receiver.
+                continue;
+            }
             if import.namespace {
                 if !receivers.contains(&import.local) && !is_test_framework_source(&import.source) {
                     return None;
@@ -13060,7 +13073,17 @@ fn ts_unentered_guard(context: &TsPostLadderContext<'_>) -> Option<TsUnenteredGu
             .chain(["expect", "assert", "test", "it", "describe"])
             .collect();
         let registration = super::guard_entry_guard::registration_root_as_test(callback);
-        if !super::guard_entry_guard::calls_only_allowed(&registration, &allowed, &receivers) {
+        let mut spy_handles = context
+            .reexport_index
+            .other_default_spy_handles(test, owner);
+        let allowed_receivers = if spy_handles.is_empty() {
+            &receivers
+        } else {
+            spy_handles.extend_from_slice(&receivers);
+            &spy_handles
+        };
+        if !super::guard_entry_guard::calls_only_allowed(&registration, &allowed, allowed_receivers)
+        {
             return None;
         }
         // A body binding of `undefined`, `NaN` or `Infinity` makes an

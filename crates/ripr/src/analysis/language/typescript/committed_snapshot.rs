@@ -984,7 +984,7 @@ const CONFIG_FLAGS: [&str; 7] = [
 /// `"projects"` / `"rootDir"` key under the `jest` key. Either way the
 /// config the runner uses may be one the directory walk does not read.
 /// Over-matching (a `node -r` preload) only refuses.
-fn passes_config_by_path(text: &str) -> bool {
+pub(super) fn passes_config_by_path(text: &str) -> bool {
     text.contains("\"projects\"")
         || text.contains("\"rootDir\"")
         || unescape_json_command_text(text)

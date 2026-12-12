@@ -650,7 +650,7 @@ impl TsAliasGapDisclosure {
 /// Collect `typescript_spy_fabricated_observer` limitations from tests that
 /// spy on the owner and fabricate its return value (#4103 shape 4).
 ///
-/// Real producer: `related_tests::test_spies_owner_with_fabrication_for_owner` detects
+/// Real producer: `related_tests::test_fabricates_owner_spy` detects
 /// `vi.spyOn(module, 'ownerName')` / `jest.spyOn(...)` combined with a
 /// `.mockReturnValue(...)`/`.mockImplementation(...)` family call in the same
 /// test body. Assertions on the spied name observe the fabricated value, not
@@ -663,14 +663,14 @@ impl TsAliasGapDisclosure {
 pub(crate) fn named_limitations_for_spy_fabrication_from_candidates(
     owner: &TypeScriptOwner,
     candidates: &[&TypeScriptTest],
+    reexport_index: &ReExportIndex,
 ) -> Vec<TypeScriptNamedLimitation> {
     let mut limitations: Vec<TypeScriptNamedLimitation> = Vec::new();
     // #10028: spy fabrication names the owner in the test body (the
     // fabricated-call string literal or a default-import binding), so the
     // indexed candidates are a sound superset of potential producers.
     for &test in candidates {
-        if test_spies_owner_with_fabrication_for_owner(test, &owner.name, owner.exported_as_default)
-        {
+        if test_fabricates_owner_spy(test, owner, reexport_index) {
             limitations.push(TypeScriptNamedLimitation {
                 name: "typescript_spy_fabricated_observer",
                 sample_source: format!("{}:{}", normalized_path(&test.file), test.line),
@@ -688,8 +688,11 @@ pub(crate) fn named_limitations_for_spy_fabrication_from_candidates(
         if !matches!(
             owner.owner_kind,
             OwnerKind::Method | OwnerKind::ClassMethod | OwnerKind::ModuleFunction
-        ) && super::function_replacement::owner_function_replaced_in_file(test, owner)
-        {
+        ) && super::function_replacement::owner_function_replaced_in_file(
+            test,
+            owner,
+            reexport_index,
+        ) {
             limitations.push(TypeScriptNamedLimitation {
                 name: "typescript_spy_fabricated_observer",
                 sample_source: format!("{}:{}", normalized_path(&test.file), test.line),

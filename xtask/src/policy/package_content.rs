@@ -98,6 +98,7 @@ const PRODUCTION_DIRECTORY_ALLOWLIST: &[(&str, &str)] = &[
     ("ripr", "src/analysis/language/python/doctest_tests"),
     ("ripr", "src/analysis/language/python/owners_tests"),
     ("ripr", "src/analysis/language/python/related_tests"),
+    ("ripr", "src/analysis/language/typescript/related_tests"),
     ("ripr", "src/analysis/test_grip_evidence/related_tests"),
 ];
 
@@ -601,11 +602,11 @@ src/analysis/test_grip_evidence/related_tests/visibility.rs
             "src/analysis/language/python/related_tests/evil_tests/clean.rs",
             "src/analysis/language/python/owners_tests/tests/clean.rs",
             "src/analysis/test_grip_evidence/related_tests/nested_tests/deep/clean.rs",
+            "src/analysis/language/typescript/related_tests/evil_tests/clean.rs",
             // File-only allowlisted modules own no directory waiver.
             "src/analysis/facts/macro_generated_tests/clean.rs",
             "src/analysis/facts/parameterized_tests/clean.rs",
             "src/analysis/executable_tests/clean.rs",
-            "src/analysis/language/typescript/related_tests/clean.rs",
             "src/analysis/language/python/doctest_tests/evil_tests/clean.rs",
             // Backslash spellings of the same probes.
             "src\\analysis\\classify\\related_tests\\evil_tests\\clean.rs",
@@ -622,6 +623,7 @@ src/analysis/test_grip_evidence/related_tests/visibility.rs
             "src/analysis/language/python/doctest_tests/glob.rs",
             "src/analysis/language/python/owners_tests/clean.rs",
             "src/analysis/language/python/related_tests/clean.rs",
+            "src/analysis/language/typescript/related_tests/default_spy_modules.rs",
             "src/analysis/test_grip_evidence/related_tests/clean.rs",
             "src/analysis/classify/related_tests/subdir/clean.rs",
         ] {
