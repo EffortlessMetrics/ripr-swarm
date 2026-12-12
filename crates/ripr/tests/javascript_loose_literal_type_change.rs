@@ -355,6 +355,69 @@ fn a_loose_literal_still_pins_an_edit_that_keeps_the_type() -> Result<(), String
 }
 
 #[test]
+fn a_loose_literal_cannot_distinguish_elements_selected_by_at() -> Result<(), String> {
+    let head = "function pick(row) {";
+    let assertion = "assert.equal(pick([8080, '8080']), 8080);";
+    for (old_return, new_return) in [
+        ("return row.at(0);", "return row.at(1);"),
+        ("return row[0];", "return row[1];"),
+        ("return row.at(-2);", "return row.at(-1);"),
+        ("return row.at('0');", "return row.at('1');"),
+        ("return row?.at((0),);", "return row?.at((1),);"),
+        ("return row.at?.(0);", "return row.at?.(1);"),
+    ] {
+        assert_weak(
+            new_return,
+            &Case {
+                head,
+                old_return,
+                new_return,
+                assertion,
+            },
+        )?;
+    }
+
+    for (old_return, new_return, assertion) in [
+        (
+            "return row.at(0);",
+            "return row.at(1);",
+            "assert.strictEqual(pick([8080, '8080']), 8080);",
+        ),
+        (
+            "return row.at(0) * 2;",
+            "return row.at(0) * 3;",
+            "assert.equal(pick([4]), 8);",
+        ),
+        (
+            "return row.charAt(0);",
+            "return row.charAt(1);",
+            "assert.equal(pick('ab'), 'a');",
+        ),
+        (
+            "return row.slice(0, 1);",
+            "return row.slice(1, 2);",
+            "assert.equal(pick('ab'), 'a');",
+        ),
+        (
+            "return row.codePointAt(0);",
+            "return row.codePointAt(1);",
+            "assert.equal(pick('ab'), 97);",
+        ),
+    ] {
+        assert_exposed(
+            new_return,
+            &Case {
+                head,
+                old_return,
+                new_return,
+                assertion,
+            },
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
 fn a_loose_number_literal_still_pins_a_count() -> Result<(), String> {
     // `.length` is a number whatever the owner returns.
     assert_exposed(
