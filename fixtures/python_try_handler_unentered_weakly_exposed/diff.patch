@@ -1,0 +1,10 @@
+diff --git a/src/lib.py b/src/lib.py
+--- a/src/lib.py
++++ b/src/lib.py
+@@ -2,5 +2,5 @@ def to_int(s):
+     try:
+         r = int(s)
+     except ValueError:
+-        r = -1
++        r = -2
+     return r
