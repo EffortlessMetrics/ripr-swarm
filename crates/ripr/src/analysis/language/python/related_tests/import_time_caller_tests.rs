@@ -1,7 +1,7 @@
 //! Tests for the import-time caller reading of the weak `helper_owner_call`
 //! relation (#18964): a top-level helper that only module-level statements
 //! call is reached by a test that imports its module through another owner,
-//! with reach-only evidence that never earns an oracle or `exposed`.
+//! with reach-only evidence that never grades an oracle or earns `exposed`.
 
 use super::super::owners_tests::{extract_owners, extract_tests};
 use super::super::*;
@@ -48,7 +48,12 @@ fn given_module_level_calls_of_a_registration_helper_then_an_importing_test_is_w
     assert_eq!(finding.related_tests.len(), 1);
     let row = &finding.related_tests[0];
     assert_eq!(row.name, "test_pluralize_irregular");
-    assert_eq!(row.oracle, None, "an import-time row carries no oracle");
+    // The caller-reach row shows the test's assertion (#17855) but does not
+    // grade it against the changed helper.
+    assert_eq!(
+        row.oracle.as_deref(),
+        Some("assert pluralize('person') == 'people'")
+    );
     assert_eq!(row.oracle_strength, OracleStrength::Unknown);
     for expected in [
         "related_test_relation: helper_owner_call (test_pluralize_irregular)",

@@ -33,7 +33,8 @@ helper by the weak `helper_owner_call` relation, with evidence naming the
 import-time call:
 `helper_owner_call: module-level code calls _irregular at import time; the
 test imports its module through pluralize (test_pluralize_irregular)`. The
-row carries no oracle and reach stays weak.
+row shows the test's assertion ungraded (oracle strength `unknown`, as for
+every caller-reach row since #17855) and reach stays weak.
 
 The expected static class per finding (machine-checked against
 `expected/check.json` by `check-fixture-contracts`, #12928):

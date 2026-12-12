@@ -56,12 +56,12 @@
         {"stage":"observe","state":"weak","confidence":"low"},
         {"stage":"discriminate","state":"weak","confidence":"low"}
       ],
-      "evidence_path": ["reach weak: 1 heuristic Python test link(s) found for owner `_irregular`; relation is uncertain", "infection yes: Changed Python call or output effect can alter observable side effects: `PLURALS.insert(0, (singular, singular))`", "propagation weak: Changed Python call/output behavior can propagate through side effects; runtime target resolution is not inferred.", "observation weak: Strongest extracted Python oracle kind: `unknown` (rank 1)", "discriminator weak: Python preview adapter found no strong discriminator; typed repair guidance is unavailable for this shape.", "local flow reaches call effect: PLURALS.insert(0, (singular, singular)) (line 5)", "related test tests/test_mini.py:4 test_pluralize_irregular uses no oracle"],
+      "evidence_path": ["reach weak: 1 heuristic Python test link(s) found for owner `_irregular`; relation is uncertain", "infection yes: Changed Python call or output effect can alter observable side effects: `PLURALS.insert(0, (singular, singular))`", "propagation weak: Changed Python call/output behavior can propagate through side effects; runtime target resolution is not inferred.", "observation weak: Strongest extracted Python oracle kind: `unknown` (rank 1)", "discriminator weak: Python preview adapter found no strong discriminator; typed repair guidance is unavailable for this shape.", "local flow reaches call effect: PLURALS.insert(0, (singular, singular)) (line 5)", "related test tests/test_mini.py:4 test_pluralize_irregular uses exact value oracle, not graded against this probe: assert pluralize(\"person\") == \"people\""],
       "flow_sinks": [
         {"kind":"call_effect","text":"PLURALS.insert(0, (singular, singular))","line":5}
       ],
       "evidence": ["owner: _irregular", "owner_kind: function", "test_framework: pytest (test_pluralize_irregular)", "test_verify_command: python -m pytest tests/test_mini.py::test_pluralize_irregular (test_pluralize_irregular)", "related_test_relation: helper_owner_call (test_pluralize_irregular)", "related_test_uncertain: helper_owner_call (test_pluralize_irregular)", "helper_owner_call: module-level code calls _irregular at import time; the test imports its module through pluralize (test_pluralize_irregular)"],
-      "missing": ["Only heuristic Python test links were found for `_irregular`; verify the suggested test location or add a direct pytest or unittest call with an exact-value assertion."],
+      "missing": ["No related Python test calls `_irregular` directly; the related tests reach it only through helper calls (for example `test_pluralize_irregular`), and ripr does not grade assertions through that chain (unsupported shape), so no related test is named as an observer of the changed value; add a direct pytest or unittest call to `_irregular` with an exact-value assertion."],
       "assertion_texts": {
       },
       "activation": {
@@ -81,8 +81,10 @@
           "file": "tests/test_mini.py",
           "line": 4,
           "oracle_strength": "unknown",
-          "oracle_kind": "unknown",
-          "oracle": ""
+          "oracle_kind": "exact_value",
+          "oracle": "assert pluralize(\"person\") == \"people\"",
+          "miss": "observation_unconfirmed",
+          "why": "ripr could not confirm that this assertion observes the changed behavior"
         }
       ],
       "stop_reasons": [],

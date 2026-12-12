@@ -11,3 +11,15 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human.txt`
+
+## Pending — python_import_time_helper_reach (2)
+
+Reason:
+RIPR-SPEC-0028: caller-reach rows show the ungraded assertion after #17855 (#18964)
+
+Command:
+`cargo xtask goldens bless python_import_time_helper_reach --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
