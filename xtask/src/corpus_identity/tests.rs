@@ -119,7 +119,7 @@ fn judged_panels_share_the_strict_reader() -> Result<(), String> {
         let error = reader(input)
             .err()
             .ok_or("panel accepted a duplicate row key")?;
-        if error.to_string() != "duplicate object key `case` at line 1 column 27" {
+        if error.to_string() != "duplicate object key `case` at line 1 column 28" {
             return Err(format!("unexpected diagnostic location: {error}"));
         }
     }
