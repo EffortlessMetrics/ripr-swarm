@@ -69,6 +69,21 @@ fn retained_owners_keep_truth_output_runtime_and_approximations_separate() -> Re
     let artifacts = doc["artifacts"]
         .as_object()
         .ok_or("missing artifact owners")?;
+    // A source and its golden keep the language of the changed paths.
+    for (name, language) in [
+        ("javascript_commonjs_entered_branch", "javascript"),
+        ("hidden_row_span_fallback", "typescript"),
+        ("typescript_commonjs_require", "typescript"), // test is JS, edit is TS
+        ("typescript_probe_facts", "unknown"),         // edits both JS and TS
+        ("typescript_static_limit_taxonomy", "unknown"),
+    ] {
+        let source = format!("fixtures/{name}");
+        if doc["artifacts"][&source]["language"] != language
+            || doc["artifacts"][format!("{source}/expected/check.json")]["language"] != language
+        {
+            return Err(format!("wrong changed language for {source} or its golden"));
+        }
+    }
     let golden = &doc["artifacts"]["fixtures/boundary_gap/expected/human.txt"];
     if golden["product_output_authority"]
         .as_str()

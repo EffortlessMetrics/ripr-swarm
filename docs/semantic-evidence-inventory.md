@@ -17,6 +17,10 @@ A reused mutant ID links a receipt to its plan only when the subject, file, oper
 
 Regenerate after the evidence changes. Review source rows and limitations when selecting a case for migration. Existing fixture files, judgments, support declarations and runtime receipts retain their own authority. [Inventory acceptance](https://github.com/EffortlessMetrics/ripr-swarm/issues/6312)
 
+## JavaScript and TypeScript fixtures
+
+The inventory reads changed paths in `diff.patch` to distinguish JavaScript from TypeScript in executable fixtures whose directory indicates the shared adapter or has no known language. A JavaScript test can exercise a TypeScript change, and a directory named `typescript_*` can contain a JavaScript change. The fixture and its golden outputs share the changed language. Within those fixtures a mixed or unresolved patch keeps `unknown` until an owner can establish a more precise identity. Each linked promotion control retains its own declared language.
+
 ## External Perl language facts
 
 The upstream `perl-corpus` owns Perl language-shape and parser facts. RIPR's committed fact packets record their producer and distinguish producer output from edited packets. The external corpus reference has no pinned local case in this inventory. The Perl pack tracks the versioned offline binding. [Perl corpus linkage](https://github.com/EffortlessMetrics/ripr-swarm/issues/6325)
