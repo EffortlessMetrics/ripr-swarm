@@ -7001,19 +7001,23 @@ fn observes_wrapped_local_call(
     })
 }
 
-fn wrapped_generic_input(value: &str, name: &str) -> Option<String> {
-    // The name, types and opening parenthesis must still share one line.
-    // Use the existing bounded type scan before parsing the whole call.
+/// A bounded scan of the generic call prefix. The caller must also confirm
+/// the argument list against the parsed call, as a type can contain a '>'.
+pub(super) fn same_line_generic_arguments<'a>(value: &'a str, name: &str) -> Option<&'a str> {
     let types = value.strip_prefix(name)?.trim_start();
     if !types.starts_with('<') {
         return None;
     }
     let end = type_argument_list_end(types)?;
     let list = types.get(end..)?.trim_start_matches([' ', '\t']);
-    if !list.starts_with('(')
-        || !list.contains('\n')
-        || value[..value.len() - list.len()].contains('\n')
-    {
+    let prefix = &value[..value.len() - list.len()];
+    (list.starts_with('(') && !prefix.contains(['\r', '\n', '\u{2028}', '\u{2029}']))
+        .then_some(list)
+}
+
+fn wrapped_generic_input(value: &str, name: &str) -> Option<String> {
+    let list = same_line_generic_arguments(value, name)?;
+    if !list.contains('\n') {
         return None;
     }
     let call = super::whole_owner_value::observed_without_comments(value);

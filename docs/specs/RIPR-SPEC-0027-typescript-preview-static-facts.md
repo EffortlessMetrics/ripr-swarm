@@ -600,8 +600,11 @@ boundary without changing the guards (#4104 E):
   relation when the first input resolves to an integer. In
   `const r = pick<number>(2)`, the value arguments may wrap across lines.
   The name, type arguments and opening parenthesis must share a line.
-  The parser must confirm that the whole initializer calls the owner.
-  Existing import, shadow and boundary checks still apply.
+  Parentheses may group the whole generic call, as in
+  `const r = (pick<number>(2))`. The bounded scan and the parser must
+  agree on where the value arguments start. The parser must confirm
+  that the whole initializer calls the owner. Existing import, shadow
+  and boundary checks still apply.
 - **Operand shapes the comparison parser previously rejected**: `?.`
   normalizes to member access and `??` reads as the nullish boundary
   comparison (quote-aware, so literal contents never normalize â€” and a

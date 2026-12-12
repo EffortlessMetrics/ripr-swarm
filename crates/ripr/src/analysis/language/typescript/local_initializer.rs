@@ -184,14 +184,31 @@ pub(super) fn grouped_call(test: &TypeScriptTest, value: &str) -> Option<String>
         let Expression::CallExpression(call) = expression.without_parentheses() else {
             return None;
         };
-        if call.optional || call.type_arguments.is_some() {
+        if call.optional {
             return None;
         }
         let Expression::Identifier(name) = call.callee.without_parentheses() else {
             return None;
         };
-        let suffix = source.get(call.callee.span().end as usize..call.span.end as usize)?;
-        Some(format!("{}{suffix}", name.span.source_text(source)))
+        let name = name.span.source_text(source);
+        let suffix = if let Some(types) = &call.type_arguments {
+            // Erase only the types of a direct call. The bounded scan and
+            // the parser must agree on where its value arguments start.
+            let list = super::related_tests::same_line_generic_arguments(
+                call.span.source_text(source),
+                name,
+            )?;
+            let args = source
+                .get(types.span.end as usize..call.span.end as usize)?
+                .trim_start();
+            if list.len() != args.len() {
+                return None;
+            }
+            args
+        } else {
+            source.get(call.callee.span().end as usize..call.span.end as usize)?
+        };
+        Some(format!("{name}{suffix}"))
     })
     .ok()?
 }
