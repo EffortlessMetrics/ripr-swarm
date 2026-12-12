@@ -209,6 +209,7 @@ tests = [
   "crates/ripr/src/analysis/seam_cache/tests.rs::favorable_classified_predecessors_miss_and_current_values_reuse",
   "crates/ripr/src/analysis/seam_cache/tests.rs::favorable_shard_predecessors_are_refused_with_current_outer_key",
   "crates/ripr/src/build_identity/tests.rs::cache_identity_binds_the_build_not_only_the_version",
+  "crates/ripr/tests/cli_smoke/build_source_identity.rs::contract_edit_invalidates_the_build_identity",
   "crates/ripr/src/analysis/classify/flow.rs",
   "crates/ripr/src/analysis/classifier.rs",
   "crates/ripr/src/analysis/syntax/ra/property_macros.rs",
