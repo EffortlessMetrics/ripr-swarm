@@ -1,4 +1,7 @@
 //! Activation of an edit to a Python literal `case a | b` pattern (#15691).
+mod whole_arm;
+pub(super) use whole_arm::{WholeArmEdit, whole_arm_edits};
+
 use super::approx_band::parse_expression;
 use super::assertion_selection::PythonAssertionFocus;
 use super::boundary::{
@@ -153,10 +156,12 @@ struct Case {
     // guarded literal can only be ruled out when its pattern misses.
     earlier: Vec<Alternatives>,
     guarded: bool,
+    whole_returns: Option<whole_arm::Returns>,
 }
 
 enum CaseLocation {
     PatternLine(usize),
+    WholeArm(usize),
     Arm(usize, usize),
 }
 
@@ -192,9 +197,10 @@ fn case_at(owner: &PythonOwner, source: &str, at: CaseLocation) -> Option<Case> 
             let range = case.pattern.range();
             let header = line_for_range_start(&text, stmt.range());
             let selected = match at {
-                CaseLocation::PatternLine(line) => (line_for_range_start(&text, range)
-                    ..=line_for_range_end(&text, range))
-                    .contains(&line),
+                CaseLocation::PatternLine(line) | CaseLocation::WholeArm(line) => {
+                    (line_for_range_start(&text, range)..=line_for_range_end(&text, range))
+                        .contains(&line)
+                }
                 CaseLocation::Arm(h, i) => (header, index) == (h, i),
             };
             if selected {
@@ -210,6 +216,8 @@ fn case_at(owner: &PythonOwner, source: &str, at: CaseLocation) -> Option<Case> 
                         .map(|prior| Alternatives::read(&prior.pattern, source))
                         .collect(),
                     guarded: case.guard.is_some(),
+                    whole_returns: matches!(at, CaseLocation::WholeArm(_))
+                        .then(|| whole_arm::Returns::read(&stmt.cases[index..], source)),
                 });
             }
         }
@@ -276,7 +284,7 @@ fn pinned_input(
     line: usize,
     subject: &str,
     focus: &PythonAssertionFocus,
-) -> Option<PinnedInput> {
+) -> Option<(PinnedInput, Option<Constant>)> {
     let test = candidate.test;
     let source = test.body_text.lines().nth(line.checked_sub(test.line)?)?;
     let assertion = test.assertions.iter().find(|a| {
@@ -332,7 +340,7 @@ fn pinned_input(
             && super::test_local_literal::test_local_literal(test, name, assertion_start).is_none()
             && super::test_local_literal::test_module_constant(test, name).is_none()
         {
-            return Some(PinnedInput::Refused);
+            return Some((PinnedInput::Refused, None));
         }
         // A parametrized expected value the shared reader cannot read in
         // every case (a cell that names another name) collects nowhere.
@@ -344,7 +352,7 @@ fn pinned_input(
                 })
             })
         {
-            return Some(PinnedInput::Refused);
+            return Some((PinnedInput::Refused, None));
         }
     } else if literal(expected).is_none() {
         return None;
@@ -354,7 +362,7 @@ fn pinned_input(
     let literal_or_plain =
         |value: &Expr| super::range_activation::plain_argument(value) || literal(value).is_some();
     if !super::range_activation::valid_owner_call_with(owner, call, literal_or_plain) {
-        return Some(PinnedInput::Refused);
+        return Some((PinnedInput::Refused, None));
     }
     let callee = expr_full_name(&call.func)?;
     let is_owner = owner_module_callees(test, owner).contains(&callee)
@@ -386,7 +394,7 @@ fn pinned_input(
     // literal written directly in the observed call is also native evidence,
     // including byte strings and non-decimal numerals outside that reader,
     // and so is the default the call leaves the subject to.
-    Some(if let Some(argument) = argument {
+    let input = if let Some(argument) = argument {
         if let Some(value) = literal(argument) {
             PinnedInput::Literal(value)
         } else {
@@ -405,7 +413,89 @@ fn pinned_input(
         PinnedInput::Default
     } else {
         PinnedInput::RowBinding { name: None }
-    })
+    };
+    Some((input, literal(expected)))
+}
+
+fn witnessed_inputs(
+    owner: &PythonOwner,
+    subject: &str,
+    eligible: bool,
+    candidates: &[PythonRelatedCandidate<'_>],
+    focus: &PythonAssertionFocus,
+    witnesses: impl Fn(&Constant, Option<&Constant>) -> bool,
+) -> Option<Vec<Constant>> {
+    let mut inputs = Vec::new();
+    // Before this first statement a bare parameter still has its call value
+    // and no enclosing guard or early exit can have diverted the call.
+    if eligible {
+        let skip = super::range_activation::receiver_skip(owner)?;
+        let constants = unrebound_constants(owner, candidates);
+        for candidate in candidates {
+            let (rows, gaps) = strong_owner_call_rows_with_gaps(
+                owner,
+                &constants,
+                std::slice::from_ref(candidate),
+                focus,
+            );
+            // A test witnesses only when each of its calls to the owner can
+            // run: the shared reader bound every other parameter and lost no
+            // call (an unpack or a comment in an argument list), the asserted
+            // call is one the owner takes, and the subject is a literal, a
+            // default, a bound local, or a value that reader bound. An
+            // argument the test does not bind raises before or after the
+            // asserted call, and the test then fails on both versions.
+            let mut runs = !gaps;
+            let mut witnessed = Vec::new();
+            let mut observed_lines = std::collections::BTreeMap::new();
+            for row in rows {
+                runs &= owner
+                    .parameters
+                    .iter()
+                    .skip(skip)
+                    .filter(|parameter| parameter.name != subject)
+                    .all(|parameter| row.bindings.contains_key(&parameter.name));
+                let pin = observed_lines
+                    .entry(row.line)
+                    .or_insert_with(|| pinned_input(owner, candidate, row.line, subject, focus));
+                let expected = pin.as_ref().and_then(|(_, expected)| expected.as_ref());
+                let pin = pin.as_ref().map(|(input, _)| input);
+                let bound_local = |name: &str| bound_local(candidate, row.line, name);
+                let value = match pin {
+                    Some(PinnedInput::Literal(value)) => Some(value.clone()),
+                    Some(PinnedInput::Default) => owner
+                        .parameters
+                        .iter()
+                        .find(|p| p.name == subject)
+                        .and_then(|p| p.default.as_deref())
+                        .and_then(literal_text),
+                    Some(PinnedInput::RowBinding { name }) => row
+                        .bindings
+                        .get(subject)
+                        .and_then(|binding| literal_text(&binding.value))
+                        .or_else(|| name.as_deref().and_then(bound_local)),
+                    Some(PinnedInput::Refused) | None => None,
+                };
+                runs &= match pin {
+                    Some(PinnedInput::Literal(_) | PinnedInput::Default) => true,
+                    Some(PinnedInput::RowBinding { .. }) => {
+                        value.is_some() || row.bindings.contains_key(subject)
+                    }
+                    Some(PinnedInput::Refused) => false,
+                    None => row.bindings.contains_key(subject),
+                };
+                if let Some(value) = value
+                    && witnesses(&value, expected)
+                {
+                    witnessed.push(value);
+                }
+            }
+            if runs {
+                inputs.extend(witnessed);
+            }
+        }
+    }
+    Some(inputs)
 }
 
 pub(super) fn missing(
@@ -456,102 +546,53 @@ pub(super) fn missing(
         // owns that edit.
         return None;
     }
-    let mut inputs = Vec::new();
-    // Before this first statement a bare parameter still has its call value
-    // and no enclosing guard or early exit can have diverted the call.
-    if isolated && new.entered_directly && old.entered_directly {
-        let skip = super::range_activation::receiver_skip(owner)?;
-        let constants = unrebound_constants(owner, candidates);
-        for candidate in candidates {
-            let (rows, gaps) = strong_owner_call_rows_with_gaps(
-                owner,
-                &constants,
-                std::slice::from_ref(candidate),
-                focus,
-            );
-            // A test witnesses only when each of its calls to the owner can
-            // run: the shared reader bound every other parameter and lost no
-            // call (an unpack or a comment in an argument list), the asserted
-            // call is one the owner takes, and the subject is a literal, a
-            // default, a bound local, or a value that reader bound. An
-            // argument the test does not bind raises before or after the
-            // asserted call, and the test then fails on both versions.
-            let mut runs = !gaps;
-            let mut witnessed = Vec::new();
-            let mut observed_lines = std::collections::BTreeMap::new();
-            for row in rows {
-                runs &= owner
-                    .parameters
-                    .iter()
-                    .skip(skip)
-                    .filter(|parameter| parameter.name != new.subject)
-                    .all(|parameter| row.bindings.contains_key(&parameter.name));
-                let pin = observed_lines.entry(row.line).or_insert_with(|| {
-                    pinned_input(owner, candidate, row.line, &new.subject, focus)
-                });
-                let bound_local = |name: &str| bound_local(candidate, row.line, name);
-                let value = match pin {
-                    Some(PinnedInput::Literal(value)) => Some(value.clone()),
-                    Some(PinnedInput::Default) => owner
-                        .parameters
-                        .iter()
-                        .find(|p| p.name == new.subject)
-                        .and_then(|p| p.default.as_deref())
-                        .and_then(literal_text),
-                    Some(PinnedInput::RowBinding { name }) => row
-                        .bindings
-                        .get(&new.subject)
-                        .and_then(|binding| literal_text(&binding.value))
-                        .or_else(|| name.as_deref().and_then(bound_local)),
-                    Some(PinnedInput::Refused) | None => None,
-                };
-                runs &= match pin {
-                    Some(PinnedInput::Literal(_) | PinnedInput::Default) => true,
-                    Some(PinnedInput::RowBinding { .. }) => {
-                        value.is_some() || row.bindings.contains_key(&new.subject)
-                    }
-                    Some(PinnedInput::Refused) => false,
-                    None => row.bindings.contains_key(&new.subject),
-                };
-                if let Some(value) = value
-                    && new.reaches(&value)
-                    && old.reaches(&value)
-                    && new.selects(&value) != old.selects(&value)
-                {
-                    witnessed.push(value);
-                }
-            }
-            if runs {
-                inputs.extend(witnessed);
-            }
-        }
-    }
+    let inputs = witnessed_inputs(
+        owner,
+        &new.subject,
+        isolated && new.entered_directly && old.entered_directly,
+        candidates,
+        focus,
+        |value, _| {
+            new.reaches(value) && old.reaches(value) && new.selects(value) != old.selects(value)
+        },
+    )?;
     let missing = altered.find(|a| !inputs.iter().any(|input| a.accepts(input)));
     if any_change && missing.is_none() {
         return None;
     }
-    let discriminator = missing
-        .filter(|a| {
-            old.reaches(&a.value)
-                && new.reaches(&a.value)
-                && old.selects(&a.value) != new.selects(&a.value)
-        })
-        .map(|a| {
-            let op = if matches!(a.value, Constant::Bool(_) | Constant::None) {
-                "is"
-            } else {
-                "=="
-            };
-            format!("{} {op} {}", new.subject, a.spelling)
-        });
-    Some(PythonBoundaryEvidence {
-        activation: BoundaryActivation::Missing,
-        observed_calls: Default::default(),
-        reason: format!(
+    let discriminator = missing.filter(|a| {
+        old.reaches(&a.value)
+            && new.reaches(&a.value)
+            && old.selects(&a.value) != new.selects(&a.value)
+    });
+    Some(missing_evidence(
+        &new.subject,
+        discriminator,
+        format!(
             "No strong related test row establishes that this edit changes the arm selected by `match {}`. Check earlier arms and pin the result for a distinguishing input",
             new.subject
         ),
+    ))
+}
+
+fn missing_evidence(
+    subject: &str,
+    missing: Option<&Alternative>,
+    reason: String,
+) -> PythonBoundaryEvidence {
+    let discriminator = missing.map(|a| {
+        let op = if matches!(a.value, Constant::Bool(_) | Constant::None) {
+            "is"
+        } else {
+            "=="
+        };
+        format!("{subject} {op} {}", a.spelling)
+    });
+    PythonBoundaryEvidence {
+        activation: BoundaryActivation::Missing,
+        observed_calls: Default::default(),
+        reason,
         discriminator,
         observed_values: Vec::new(),
-    })
+    }
 }

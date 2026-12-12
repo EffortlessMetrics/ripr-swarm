@@ -86,6 +86,13 @@ pub(super) fn deleted_line_findings_with_value_origins<'a>(
     related: &mut RelatedCandidateMemo<'a>,
 ) -> Vec<Finding> {
     let paired: BTreeSet<usize> = counterparts.values().map(|removed| removed.line).collect();
+    let whole_match_arms = super::match_alternatives::whole_arm_edits(
+        &changed.path,
+        old_side.source,
+        &changed.removed_lines,
+        changed.added_lines.len(),
+        |line| paired.contains(&line),
+    );
     // Removed headers an added header replaced: the owner they open lives on.
     let re_headed: BTreeSet<usize> = counterparts
         .iter()
@@ -161,6 +168,7 @@ pub(super) fn deleted_line_findings_with_value_origins<'a>(
             owners,
             tests,
             PythonNoBehaviorContext {
+                whole_match_arm: whole_match_arms.get(&removed.line).copied(),
                 sole_unpaired_line: changed.added_lines.is_empty()
                     && changed.removed_lines.len() == 1,
                 compound_loop_edit: compound_loop_owners.contains(&owner.symbol_id()),

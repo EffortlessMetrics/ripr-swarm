@@ -2341,6 +2341,16 @@ impl PythonAdapter {
                 &mut counterparts,
             );
             let counterparts = counterparts;
+            let whole_match_arms = match_alternatives::whole_arm_edits(
+                &changed.path,
+                workspace_read
+                    .sources
+                    .get(&changed.path)
+                    .map(String::as_str),
+                &changed.added_lines,
+                changed.removed_lines.len(),
+                |line| counterparts.contains_key(&line),
+            );
             // Never mint an ID from a fragment without source-verified string
             // boundaries. Paired deletions do not become deleted findings.
             let paired_old: BTreeSet<usize> = counterparts.values().map(|line| line.line).collect();
@@ -2539,6 +2549,7 @@ impl PythonAdapter {
                         (changed.added_lines.as_slice(), changed.removed_lines.as_slice()),
                         ([added_line], [removed_line]) if added_line.line == removed_line.line
                     ),
+                    whole_match_arm: whole_match_arms.get(&added.line).copied(),
                     sole_unpaired_line: changed.added_lines.len() == 1
                         && changed.removed_lines.is_empty(),
                     module_import_unshadowed: unshadowed_modules.contains(&changed.path),

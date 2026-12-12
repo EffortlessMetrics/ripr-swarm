@@ -211,6 +211,15 @@ row on `'yes'`. If a retained pattern could itself take that input, such as
 `str()`, the evaluator withholds credit and leaves the distinguishing value
 unknown (#16300).
 
+For a whole unpaired `case a | b`, each changed probe from the header through
+its suite uses the case on the side that contains it. One distinguishing
+member suffices. For an isolated edit in a directly entered match, a direct
+literal assertion can pin either of the two different singleton returns
+(`True`, `False`, or `None`) from that arm and its first matching successor.
+A row that takes a surviving arm leaves both the deleted header and its suite
+`weakly_exposed`. A guarded or unreadable selection, compound edit, or equal
+return supplies no witness (#16300).
+
 ## Guarded self-field credit (#9833, #9868)
 
 A separate credit-side reader can admit an ordinary method's guarded

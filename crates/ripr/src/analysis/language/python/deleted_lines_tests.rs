@@ -230,6 +230,110 @@ fn an_unpaired_match_alternative_line_requires_a_row_that_flips_arms() -> Result
     Ok(())
 }
 
+#[test]
+fn whole_match_arm_uses_its_own_rows_on_either_side() -> Result<(), String> {
+    let base = "def kind(val):\n    match val:\n";
+    for suite in [" return True", "\n            return True"] {
+        let arm = format!("        case 'yes' | 'y':{suite}\n");
+        for rest in [
+            "        case 'no': return False\n        case _: return None\n",
+            "        case _: return False\n",
+        ] {
+            let full = format!("{base}{arm}{rest}");
+            let short = format!("{base}{rest}");
+            let added: Vec<_> = (3..3 + arm.lines().count()).collect();
+            for (source, add, remove, currentness) in [
+                (
+                    &full,
+                    added.clone(),
+                    vec![],
+                    SourceCurrentness::CandidateCurrent,
+                ),
+                (
+                    &short,
+                    vec![],
+                    arm.lines()
+                        .enumerate()
+                        .map(|(i, raw)| line(3 + i, 3, raw))
+                        .collect(),
+                    SourceCurrentness::BaseDeleted,
+                ),
+            ] {
+                for (value, expected, class) in [
+                    ("no", "False", ExposureClass::WeaklyExposed),
+                    ("yes", "True", ExposureClass::Exposed),
+                    ("y", "True", ExposureClass::Exposed),
+                ] {
+                    let test = format!(
+                        "from src.cart import kind\n\ndef test_kind():\n    assert kind('{value}') == {expected}\n"
+                    );
+                    let findings =
+                        analyze_with_test("whole-case", source, &test, &add, remove.clone())?;
+                    assert_eq!(findings.len(), arm.lines().count());
+                    for finding in findings {
+                        assert_eq!(finding.source_currentness, currentness);
+                        assert_eq!(
+                            finding.class, class,
+                            "row {value} and probe {}",
+                            finding.probe.expression
+                        );
+                        let missing = &finding.activation.missing_discriminators;
+                        if class == ExposureClass::WeaklyExposed {
+                            assert!(
+                                missing.iter().any(|fact| fact.value == "val == 'yes'"),
+                                "{missing:?}"
+                            );
+                        } else {
+                            assert!(missing.is_empty(), "{missing:?}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn whole_match_arm_requires_a_distinguishing_return_pin() -> Result<(), String> {
+    let header = "def kind(val):\n    match val:\n";
+    let arm = "        case 'yes' | 'y': return True";
+    let test = |expected| {
+        format!(
+            "from src.cart import kind\n\ndef test_kind():\n    assert kind('yes') == {expected}\n"
+        )
+    };
+    for (prior, fallback, expected) in [
+        ("", "case _: return True", "True"),  // equal returns
+        ("", "case _: return None", "False"), // neither return matches
+        (
+            "        case 'yes': return True\n",
+            "case _: return None",
+            "True",
+        ), // shadowed input
+        ("", "case str() if val: return None", "True"), // uncertain successor
+    ] {
+        let short = format!("{header}{prior}        {fallback}\n");
+        let location = 3 + prior.lines().count();
+        let findings = analyze_with_test(
+            "uncertain-whole-case",
+            &short,
+            &test(expected),
+            &[],
+            vec![line(location, location, arm)],
+        )?;
+        let [finding] = findings.as_slice() else {
+            return Err(format!("expected one finding: {findings:?}"));
+        };
+        assert_eq!(
+            finding.class,
+            ExposureClass::WeaklyExposed,
+            "{fallback} {prior} {expected}"
+        );
+    }
+    Ok(())
+}
+
 /// The #7587 shape: the indented comment is re-added at column 0 and pairs
 /// with the old comment by content, so no added line pairs with the deleted
 /// clamp. It was silent; it is now base-side evidence on `capped_total`.

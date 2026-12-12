@@ -174,6 +174,8 @@ pub(super) struct PythonNoBehaviorContext<'a> {
     pub(super) sole_line_replacement: bool,
     /// The only changed line in this file was inserted or deleted.
     pub(super) sole_unpaired_line: bool,
+    /// The complete unpaired literal case that contains this probe, on its own side.
+    pub(super) whole_match_arm: Option<super::match_alternatives::WholeArmEdit>,
     /// The current per-file import check used the raw workspace write view
     /// and all admitted module spellings, before legacy path refusal flags.
     pub(super) module_import_unshadowed: bool,
@@ -1502,28 +1504,32 @@ fn classify_change_for_owner_inner<'a>(
                 && owner_source.is_some_and(|source| source.contains("case")))
     };
     let pattern_edit = pattern_line(line_text) || old_line_text.is_some_and(pattern_line);
-    let match_gap = if static_limit.is_none() && pattern_edit {
-        let side = owner_source
-            .map(|source| (owner, source, line))
-            .or_else(|| {
-                old_guard
-                    .as_ref()
-                    .map(|view| (&view.owner, view.source, view.line))
-            });
-        side.and_then(|(site_owner, source, site_line)| {
-            super::match_alternatives::missing(
-                site_owner,
-                source,
-                site_line,
-                old_line_text.unwrap_or(""),
-                no_behavior.sole_line_replacement || no_behavior.sole_unpaired_line,
-                &related_candidates,
-                &focus,
-            )
-        })
-    } else {
-        None
-    };
+    let match_gap =
+        if static_limit.is_none() && (pattern_edit || no_behavior.whole_match_arm.is_some()) {
+            let side = owner_source
+                .map(|source| (owner, source, line))
+                .or_else(|| {
+                    old_guard
+                        .as_ref()
+                        .map(|view| (&view.owner, view.source, view.line))
+                });
+            side.and_then(|(site_owner, source, site_line)| {
+                if let Some(edit) = no_behavior.whole_match_arm {
+                    return edit.missing(site_owner, source, &related_candidates, &focus);
+                }
+                super::match_alternatives::missing(
+                    site_owner,
+                    source,
+                    site_line,
+                    old_line_text.unwrap_or(""),
+                    no_behavior.sole_line_replacement || no_behavior.sole_unpaired_line,
+                    &related_candidates,
+                    &focus,
+                )
+            })
+        } else {
+            None
+        };
     let missing_alternative = match_gap.is_some();
     let boundary = match_gap.or(boundary);
     // Fail closed (#15287): a boundary no strong related call is established to
