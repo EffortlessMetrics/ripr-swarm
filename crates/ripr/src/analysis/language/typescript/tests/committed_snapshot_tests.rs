@@ -1544,6 +1544,7 @@ fn nested_clone_reads_the_superproject_while_the_gitlink_is_recorded() -> Result
     commit(&outer)?;
     let recorded = strengths_at(&checkout);
     fixture_git(&outer, &["rm", "--cached", "vendor/app"])?;
+    fixture_git(&outer, &["config", "diff.ignoreSubmodules", "all"])?;
     let staged_removal = strengths_at(&checkout);
     commit(&outer)?;
     let independent = strengths_at(&checkout);

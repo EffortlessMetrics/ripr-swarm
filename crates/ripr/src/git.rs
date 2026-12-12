@@ -893,6 +893,7 @@ pub(crate) fn enclosing_gitlink(checkout: &Path, known_repository: bool) -> Opti
     let staged = probe(&[
         "diff",
         "--cached",
+        SUBMODULE_POINTERS_ONLY,
         "--raw",
         "--no-renames",
         "--no-ext-diff",
