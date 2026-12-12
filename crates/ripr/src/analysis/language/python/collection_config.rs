@@ -182,7 +182,10 @@ impl DirRules {
     }
 
     fn may_run_xfail(&self) -> bool {
-        self.configs.iter().any(IniRules::may_run_xfail)
+        self.conftest
+            .as_ref()
+            .is_some_and(|rules| rules.mentions_runxfail)
+            || self.configs.iter().any(IniRules::may_run_xfail)
     }
 
     fn file_exclusion(&self, relative: &str) -> Option<&'static str> {
@@ -208,6 +211,9 @@ impl DirRules {
 struct ConftestRules {
     ignore: Vec<String>,
     ignore_glob: Vec<String>,
+    // A hook can set config.option.runxfail. This affects the rows a
+    // parametrized test runs, independently of file collection (#19032).
+    mentions_runxfail: bool,
     unevaluated: bool,
 }
 
@@ -229,11 +235,17 @@ impl ConftestRules {
     }
 
     fn is_inert(&self) -> bool {
-        !self.unevaluated && self.ignore.is_empty() && self.ignore_glob.is_empty()
+        !self.mentions_runxfail
+            && !self.unevaluated
+            && self.ignore.is_empty()
+            && self.ignore_glob.is_empty()
     }
 
     fn parse(source: &str) -> Self {
-        let mut rules = Self::default();
+        let mut rules = Self {
+            mentions_runxfail: source.contains("runxfail"),
+            ..Self::default()
+        };
         if !COLLECTION_NAMES.iter().any(|name| source.contains(name)) {
             return rules;
         }

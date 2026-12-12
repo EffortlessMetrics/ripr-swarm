@@ -1488,10 +1488,22 @@ single-name list/tuple argnames takes tuple rows, as pytest unpacks them.
 Another decorator named `parametrize` (a plugin or project helper) records
 no cases; the mark is read through imports and module names as
 RIPR-SPEC-0238 L8 describes, and a mark whose root that read cannot pin to
-pytest records none for the whole test (#10867). Argvalues named by a variable, `indirect=`, starred rows, a `pytest.param`
-with any keyword but `id=` (a `marks=` skip or xfail case may never run), a
-unittest method (pytest does not parametrize it), and an argname the test
-body may rebind leave the call unresolved. A test whose first statement after
+pytest records none for the whole test (#10867). Argvalues named by a variable,
+`indirect=`, starred rows, a unittest method (pytest does not parametrize it)
+and an argname the test body may rebind leave the call unresolved.
+A `pytest.param` row permits `id=` and recognized `marks=`. The reader omits
+unconditional skips and condition-free expected failures without a `raises=`
+constraint. If no rows remain, the table is unread (#17845).
+
+Pytest can ignore expected failures with `--runxfail`. When a table omitted
+such a row, the reader withholds the table if project options could enable
+that flag or a `conftest.py` above the test mentions `runxfail` (#19032).
+Even a comment can trigger that conservative check. The reader cannot see
+the invocation's command line, `PYTEST_ADDOPTS` or an external plugin's
+settings. If those enable the flag, a row that can fail the run may be
+absent from the reported inputs.
+
+A test whose first statement after
 a docstring unpacks one argname (`quantity, rate = case`, alone on its lines)
 reads as parametrized by the target names, each case's row split by arity,
 and the unpack is not a rebinding (#10832). Every row must be a tuple of

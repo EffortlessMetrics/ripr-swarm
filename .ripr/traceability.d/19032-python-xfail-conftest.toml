@@ -1,0 +1,4 @@
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = ["crates/ripr/src/analysis/language/python/collection_config_tests.rs::conftest_runxfail_only_invalidates_affected_tables"]
+code = ["crates/ripr/src/analysis/language/python/collection_config.rs"]
