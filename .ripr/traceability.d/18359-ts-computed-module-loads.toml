@@ -1,0 +1,18 @@
+# Registers the computed module load unknown tests (#18359) under RIPR-SPEC-0243.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/computed_module_load_tests.rs::an_owner_a_computed_load_may_reach_reads_unknown",
+  "crates/ripr/src/analysis/language/typescript/tests/computed_module_load_tests.rs::a_literal_load_keeps_the_confident_negative",
+  "crates/ripr/src/analysis/language/typescript/tests/computed_module_load_tests.rs::a_loadable_module_that_imports_another_name_keeps_the_confident_negative",
+  "crates/ripr/src/analysis/language/typescript/tests/computed_module_load_tests.rs::an_importer_outside_the_loader_directory_keeps_the_confident_negative",
+  "crates/ripr/src/analysis/language/typescript/tests/computed_module_load_tests.rs::a_loader_at_the_workspace_root_keeps_the_confident_negative",
+  "crates/ripr/src/analysis/language/typescript/tests/computed_module_load_tests.rs::a_computed_load_without_a_file_listing_keeps_the_confident_negative",
+  "crates/ripr/src/analysis/language/typescript/tests/computed_module_load_tests.rs::a_test_that_relates_the_owner_is_not_replaced",
+  "crates/ripr/src/analysis/language/typescript/computed_module_loads/tests.rs::literal_loads_are_not_computed",
+  "crates/ripr/src/analysis/language/typescript/computed_module_loads/tests.rs::computed_loads_report_their_line",
+  "crates/ripr/src/analysis/language/typescript/computed_module_loads/tests.rs::only_modules_under_a_nested_loader_directory_are_in_scope",
+  "crates/ripr/src/analysis/language/typescript/computed_module_loads/tests.rs::a_root_loader_or_a_literal_loader_puts_nothing_in_scope",
+  "crates/ripr/src/analysis/language/typescript/computed_module_loads/tests.rs::too_many_candidate_modules_put_nothing_in_scope",
+  "crates/ripr/src/analysis/language/typescript/computed_module_loads/tests.rs::a_computed_load_without_a_file_listing_puts_nothing_in_scope",
+]

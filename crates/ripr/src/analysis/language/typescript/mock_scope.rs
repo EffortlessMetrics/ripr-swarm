@@ -93,6 +93,7 @@ fn with_candidates<'a>(
         single_line_replacement: context.single_line_replacement,
         removed_throw_candidates: context.removed_throw_candidates.clone(),
         cross_module_fan_in_limited: context.cross_module_fan_in_limited,
+        computed_module_load: context.computed_module_load.clone(),
     }
 }
 

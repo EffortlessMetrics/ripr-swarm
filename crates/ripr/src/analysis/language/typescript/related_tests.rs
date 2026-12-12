@@ -670,6 +670,21 @@ impl ReExportIndex {
         }
     }
 
+    /// Whether `import`, written in `importer`, binds `target`'s own
+    /// declaration through the bounded re-export chain (#18359). Read only to
+    /// disclose an unknown, never to relate a test.
+    pub(crate) fn import_binds_owner(
+        &self,
+        importer: &Path,
+        import: &TypeScriptImport,
+        target: &TypeScriptOwner,
+        alias_map: Option<&TsAliasMap>,
+        workspace_root: Option<&Path>,
+    ) -> bool {
+        self.import_binding_reaches(importer, import, target, alias_map, workspace_root)
+            .is_some()
+    }
+
     /// The modules `import`, written in `importer`, resolves through when it
     /// binds `target`'s own declaration; `None` when it does not, or when the
     /// binding cannot be decided (namespace import, unresolved specifier,

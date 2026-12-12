@@ -307,6 +307,25 @@ reasons, actionability and preview cards must not invent a candidate test path
 or prescribe an assertion for this unknown. Resolving the call chain from the
 tests' public entry, extracting nested private owners and disclosing a wholly deleted private member (boundaries come from candidate-side source, so removing the entire method stays a silent gap) are future work.
 
+**Rule 21b. An owner a computed module load may reach is unknown (#18359).**
+A test file that both lists files (`readdir`/`readdirSync`, a `glob(...)`/`globSync(...)` call or `import.meta.glob`) and loads a
+module by a non-literal `import(...)` or `require(...)` (for example
+`import(resolve(dir, name))` over a fixture directory) may load any workspace
+source file under its own directory. A loader at the workspace root puts
+nothing in scope, and more than 2,000 candidate files put nothing in scope.
+When a changed owner has no related test and one of those candidate modules
+imports it (resolved through the re-export index), the finding reads
+`static_unknown` with reach, observation and discrimination unknown and names
+the loader file, its computed-load line and the importing module, never the
+confident `no_static_path`. Its stop reason is unmodeled transitive reach, not
+an assertion in an unresolved callback. The rule relates no test and credits no
+oracle; an owner with a related test keeps its ordinary verdict. A literal
+load, a candidate module importing another name, an importer outside the
+loader's directory and a computed load without a file listing keep the
+confident negative. Both detections scan source text, so a file listing or
+computed load that appears only in a comment or string still triggers this
+unknown.
+
 **Rule 22. A test inside `describe.skipIf(cond)` / `describe.runIf(cond)` is reached, never credited (#10629).**
 Vitest's conditional suite factories take a runtime condition static analysis
 does not evaluate. A `describe.skipIf(cond)('name', () => { ... })` or
