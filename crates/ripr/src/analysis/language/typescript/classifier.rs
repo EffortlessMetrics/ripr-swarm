@@ -11181,22 +11181,28 @@ fn classify_resolved_owner_once(
     // #16325: a conditional that gains a comparison clause names no single
     // boundary, so an exact assertion whose literal call input the old and
     // new `return` evaluate differently is the witness instead.
+    let exact_return_observer = if strong_oracle_present
+        && probe_shape.specific
+        && probe_shape.family == ProbeFamily::Predicate
+        && matches!(predicate_boundary, TsPredicateBoundary::Unparsed)
+        && lookup_change.is_none()
+    {
+        ts_changed_return_observer_index(
+            line,
+            line_text,
+            old_line_text,
+            context.single_line_replacement,
+            owner,
+            related_candidates,
+            alias_map,
+            workspace_root,
+        )
+    } else {
+        None
+    };
     let boundary_witnessed = !strong_oracle_present
         || ts_predicate_boundary_witnessed_by_rows(&predicate_boundary, &predicate_activations)
-        || (probe_shape.specific
-            && probe_shape.family == ProbeFamily::Predicate
-            && matches!(predicate_boundary, TsPredicateBoundary::Unparsed)
-            && lookup_change.is_none()
-            && ts_changed_return_separated_by_exact_assertion(
-                line,
-                line_text,
-                old_line_text,
-                context.single_line_replacement,
-                owner,
-                related_candidates,
-                alias_map,
-                workspace_root,
-            ));
+        || exact_return_observer.is_some();
     // RIPR-SPEC-0254 rule 2: some strong assertion calls the owner with a
     // changed key.
     let lookup_witnessed = lookup_change.as_ref().is_none_or(|change| {
@@ -12200,14 +12206,16 @@ fn classify_resolved_owner_once(
     );
 
     let mut evidence = vec![format!("owner: {}", owner.name)];
-    // The activation already pairs a live assertion and the boundary input in
-    // this test. An assertion-site reference alone has no such implication.
+    // Both the boundary activation and the exact-return witness pair a live
+    // assertion with its input. Their indices follow the same candidate order
+    // as the public rows. An assertion-site reference alone cannot do this.
     if related.len() > 1
         && matches!(class, ExposureClass::Exposed)
         && static_limit.is_none()
         && let Some(index) = predicate_activations
             .iter()
             .position(|activation| *activation == TypeScriptPredicateActivation::Witnessed)
+            .or(exact_return_observer)
         && let Some(row) = related.get(index)
     {
         evidence.push(row.headline_observer_evidence());

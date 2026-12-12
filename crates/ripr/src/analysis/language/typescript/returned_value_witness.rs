@@ -38,17 +38,16 @@ fn strict_primitive_equality(assertion: &TypeScriptAssertion) -> bool {
     ) || assertion.compares_reference_identity
 }
 
-/// Whether some strict exact assertion of an oracle-eligible related test
-/// reads the whole result of an owner call whose literal arguments make the
-/// changed one-line `return` evaluate to a different value before and after
-/// the edit, with the expected literal equal to exactly one of the two, so
-/// the assertion passes on one version and fails on the other. Callers use
-/// it only for a predicate whose boundary did not parse.
+/// Index of the first test whose exact assertion distinguishes the two
+/// one-line returns when a predicate has no single readable boundary.
+/// The asserted call must supply literal inputs, and the expected value
+/// must equal exactly one result. Count every candidate before filtering
+/// so this index also identifies the corresponding related-test row.
 #[allow(
     clippy::too_many_arguments,
     reason = "structurally distinct finding inputs; bundling them would allocate"
 )]
-pub(crate) fn ts_changed_return_separated_by_exact_assertion(
+pub(crate) fn ts_changed_return_observer_index(
     line: usize,
     line_text: &str,
     old_line_text: Option<&str>,
@@ -57,24 +56,21 @@ pub(crate) fn ts_changed_return_separated_by_exact_assertion(
     candidates: &[TypeScriptRelatedCandidate<'_>],
     alias_map: Option<&TsAliasMap>,
     workspace_root: Option<&Path>,
-) -> bool {
+) -> Option<usize> {
     if !single_line_replacement
         || !matches!(
             owner.owner_kind,
             OwnerKind::Function | OwnerKind::ArrowFunction
         )
     {
-        return false;
+        return None;
     }
-    let Some((old_expression, new_expression)) =
-        plain_changed_return(line, line_text, old_line_text, owner, workspace_root)
-    else {
-        return false;
-    };
+    let (old_expression, new_expression) =
+        plain_changed_return(line, line_text, old_line_text, owner, workspace_root)?;
     if !changed_return_runs_unconditionally(line, owner, workspace_root)
         || !changed_return_is_first_statement(line, owner, workspace_root)
     {
-        return false;
+        return None;
     }
     // The evaluator folds `String`, `JSON` and `Math` as the built-in
     // globals and cannot see a module binding that rebinds one, so a grant
@@ -84,7 +80,7 @@ pub(crate) fn ts_changed_return_separated_by_exact_assertion(
             .any(|token| matches!(token, "String" | "JSON" | "Math"))
     };
     if mentions_global(old_expression) || mentions_global(new_expression) {
-        return false;
+        return None;
     }
     let separates = |assertion: &TypeScriptAssertion| {
         matches!(assertion.oracle_kind, OracleKind::ExactValue)
@@ -97,9 +93,10 @@ pub(crate) fn ts_changed_return_separated_by_exact_assertion(
                 .as_deref()
                 .is_some_and(|expected| is_scalar_literal(expected.trim()))
     };
-    for candidate in candidates
+    for (index, candidate) in candidates
         .iter()
-        .filter(|candidate| candidate.relation.uses_oracle())
+        .enumerate()
+        .filter(|(_, candidate)| candidate.relation.uses_oracle())
     {
         let test = candidate.test;
         if local_identifier_declared_in_test_body(&test.body_text, &owner.name) {
@@ -165,11 +162,11 @@ pub(crate) fn ts_changed_return_separated_by_exact_assertion(
                 expected.trim(),
             ) == Some(true)
             {
-                return true;
+                return Some(index);
             }
         }
     }
-    false
+    None
 }
 
 /// Whether the changed `return` is the owner's first statement: only

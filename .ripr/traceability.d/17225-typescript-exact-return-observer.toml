@@ -1,0 +1,7 @@
+[[extend]]
+id = "RIPR-SPEC-0224"
+tests = ["crates/ripr/tests/related_window_near_owner.rs::typescript_exact_return_headline_follows_the_asserted_call"]
+
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = ["crates/ripr/tests/related_window_near_owner.rs::typescript_exact_return_headline_follows_the_asserted_call"]

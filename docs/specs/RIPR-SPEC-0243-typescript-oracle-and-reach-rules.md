@@ -1925,9 +1925,12 @@ all scalar literals, the old and new `return` expressions evaluate to
 different values on those arguments, and the expected scalar literal equals
 exactly one of the two. A strict matcher (`toBe`, `toEqual`,
 `toStrictEqual`, or one that compares by identity such as `strictEqual`)
-then passes on one version and fails on the other. An expected value that
-matches neither fails on both versions and grants nothing, and neither do
-two zeros of opposite sign, which a `===` comparison accepts alike. One
+then passes on one version and fails on the other. When several tests are
+related, this assertion identifies its own test for the exposed finding’s
+headline (#17225). RIPR-SPEC-0224 requires a unique file and start line.
+An expected value that matches neither fails on both versions and grants
+nothing. Two zeros of opposite sign also grant nothing because a `===`
+comparison accepts them alike. One
 argument must also be exactly a literal compared with its parameter in the
 code of the old or new line, outside comments and strings (`5` against
 `years >= 5`): an input off every compared
