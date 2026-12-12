@@ -807,40 +807,27 @@ Known limits, all weak-only: a module-level rebinding such as
 `helper = wrap(helper)` is not detected, and a call inside a nested `def` or
 lambda counts as an edge of the enclosing owner.
 
-The call-site lexer behind direct owner calls and helper edges hides comment,
-string and docstring text. A backslash continues an ordinary string over the
-next line break, which may be CRLF, so a quoted `"""` on the continuation line
-opens nothing and a call there stays hidden. The `{...}` replacement fields of
-a triple-quoted f-string (prefix `f`, `F`, `rf`, `fr`, any case) are code: a
-call on a line of a multiline field is visible, while the string's own text, a
-`{{` escape, a string nested in a field (single-line or a complete
-different-delimiter triple-quoted literal, newlines and braces included), the
-literal format-spec text after a field's top-level `:` (only a nested `{...}`
-inside the spec is code again), and a field not closed before the string ends
-stay hidden (#8787). A backslash before a brace in an f-string is a literal
-character on its own and the brace lexes normally. A nested f-string literal (up
-to four levels) in a field has its own replacement fields scanned by the same
-rules, so only real field code is visible; its own text, `{{`, spec text, and a
-plain or `b` nested literal are hidden locally while a later call in the same
-field stays visible. The scanner gives up and hides the rest of the text only
-for a `#` comment in field expression text (Python 3.12), the string's own
-delimiter nested in a field (3.12), a single-line f-string with a field of its
-own inside a field (3.12 same-quote nesting), a field or nested literal that is
-not closed, and nesting deeper than four levels. A colon that may or may not be
-the spec colon hides. The triple-quoted scanning here gives up and hides
-rather than inventing a call for the cases above. A top-level single-line
-f-string (any `f`/`rf`/`fr` prefix, either quote) whose quote pairing cannot be
-followed also hides the rest of the text: its own quote nested inside a
-replacement field (Python 3.12: `f"{ "helper(1)" }"`, `f"{y["helper(1)"]}"`) or
-a newline inside a field (`f"{\n y\n}  helper(1)"`). Pairing that does follow
-(`f"{x}"`, `f"{d['k']}"`, `f"{{"`, a nested spec field) typically keeps a real call after
-it visible; a brace or quote inside a nested string literal in a field
-(`f"{'{'}"`) or a quote in format-spec text can over-hide, which is a miss and
-fails closed (#9230). Known limits: inside
-triple-quoted f-strings a replacement field on the same line as the opening
-quote is hidden by the line-prefix quote check, a real call after a field the
-scanner gave up on is hidden too, and a real call after a single-line f-string
-the pairing cannot follow is hidden (misses).
+The call-site lexer behind direct bare owner calls and same-module helper
+edges hides comment, string and docstring text. A backslash continues an
+ordinary string over a line break, including CRLF. A quoted `"""` on that
+continuation line opens nothing and a call there stays hidden (#8787).
+
+The lexer reads replacement fields in both single- and triple-quoted
+f-strings (`f`, `F`, `rf`, `fr`, any case), including on the opening line.
+For example, `f"{helper(1)}"` calls `helper`. Plain literal text, doubled
+braces and nested string text do not make a call. A backslash before a
+brace leaves the brace active. A field's top-level `:` introduces literal
+format text, including quote fill characters. Only a nested field in that
+text runs code, as in `f"{x:'>{helper(1)}}"` (#9230).
+
+Within field expressions, a comment ends at the newline. Braces and quotes
+in the comment cannot close the field. The lexer skips a complete nested
+triple-quoted literal even when its delimiter matches the outer triple
+quotes, and reads nested f-string fields up to four levels deep. An
+incomplete field, an unpaired nested literal, deeper nesting or reusing
+the outer single quote delimiter in a field hides the remaining text.
+Some Python 3.12 spellings are rejected before test extraction. Visibility
+in the lexer alone does not establish that the parser admits a test.
 
 A pytest test that names a module-level `@pytest.fixture` function (in its own
 module or a `conftest.py` up its directory chain, nearest wins) as a parameter
