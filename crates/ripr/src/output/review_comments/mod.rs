@@ -16,6 +16,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 pub(crate) mod digest;
+mod guidance;
+mod markdown;
 mod placement;
 mod publish_plan;
 mod render;
@@ -35,13 +37,14 @@ pub(crate) use placement::{
 };
 pub(crate) use render::display_paths;
 
+use markdown::render_review_comments_markdown_value;
 use publish_plan::{
     card_is_actionable, changed_reaching_tests, changed_test_paths, gap_record_cap_suppressed_json,
     review_warnings_json, suppressed_json, withheld_changed_gap_json,
 };
 use render::{
     analysis_scope_json, gap_record_comment_json, gap_record_dedupe_key,
-    render_review_comments_markdown_value, review_recommendation_json, seam_claimed_dedupe_keys,
+    review_recommendation_json, seam_claimed_dedupe_keys,
 };
 
 #[cfg(test)]
@@ -273,6 +276,12 @@ pub(crate) fn render_review_comments_json_with_scope(
     // only when nonzero so documents with nothing withheld stay byte-stable.
     if selection.omitted_static_limited > 0 {
         scope_json["static_limited_omitted_seams"] = json!(selection.omitted_static_limited);
+    }
+    // #18050: the strongly gripped part of the policy omissions was
+    // evaluated, so baseline diff may read an absent entry as resolved when
+    // it is the only policy omission. Emitted only when nonzero.
+    if selection.omitted_strongly_gripped > 0 {
+        scope_json["strongly_gripped_omitted_seams"] = json!(selection.omitted_strongly_gripped);
     }
     let value = json!({
         "schema_version": REVIEW_COMMENTS_SCHEMA_VERSION,
