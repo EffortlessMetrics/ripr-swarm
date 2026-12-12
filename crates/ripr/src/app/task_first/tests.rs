@@ -3192,8 +3192,25 @@ fn terminal_reason_names_gap_bound_verify_only_for_typescript_family_languages()
         "{javascript}"
     );
     assert!(javascript.contains("--gap-id"), "{javascript}");
+    // #18825: the route states each rule `agent verify` enforces on it, so
+    // following it cannot dead-end on a rule it never named.
+    for route in [&typescript, &javascript] {
+        for rule in [
+            "to a file inside this root",
+            "refuses a path outside the root",
+            "--gap-id <the finding's canonical_gap_id in the saved file>",
+            "records an incomplete analysis (its `analysis_outcome.analysis_complete` is not true)",
+            "ends at the hand-written test and the project's own test run",
+        ] {
+            assert!(route.contains(rule), "route lost {rule:?}: {route}");
+        }
+        // The check screen prints no `Gap ID` line for these findings, so the
+        // route must not send the reader there for the id.
+        assert!(!route.contains("printed by check"), "{route}");
+    }
     let python = no_seam_inventory_reason("Python", "pricing/core.py");
     assert!(!python.contains("check-findings-json"), "{python}");
+    assert!(!python.contains("analysis_complete"), "{python}");
     assert!(
         python.contains("run the printed verify command"),
         "{python}"
