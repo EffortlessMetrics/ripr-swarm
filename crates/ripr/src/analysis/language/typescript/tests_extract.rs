@@ -6674,25 +6674,44 @@ fn find_conditional_assertion_credit(
         .map_or(statements.len(), |index| index + 1);
     let statements = &statements[..live_len];
     for (index, stmt) in statements.iter().enumerate() {
-        // `if (cond) return;` followed by an assertion (#17987): the
-        // assertion runs only when the guard does not fire. An environment
-        // guard withholds what follows; any other guard keeps the credit and
-        // is disclosed like a branch.
-        if let Some(test) = super::environment_gate::early_return_guard(stmt)
+        // An early `return` followed by an assertion (#17987): the assertion
+        // runs only when the guard does not fire. An environment guard, at
+        // any statement depth inside `stmt` (#18640), withholds what follows;
+        // a guard on the test's own data keeps the credit and is disclosed
+        // like a branch.
+        let follows_hold =
+            branch_statements_hold_assertion(&statements[index + 1..], source, sample);
+        if follows_hold && let Some(exit) = super::environment_gate::environment_exit(stmt, raw) {
+            // Conditions inside `stmt` are still walked; the tail is empty,
+            // so this exit is not recorded twice from there.
+            find_conditional_assertion_credit(std::slice::from_ref(stmt), source, raw, sample);
+            let line = source.line_for_offset(exit.span().start as usize);
+            if !sample
+                .sites
+                .iter()
+                .any(|site| site.withheld && site.line == line)
+            {
+                sample.record_site(
+                    line,
+                    snippet_for_span(
+                        raw,
+                        exit.test.span().start as usize,
+                        exit.test.span().end as usize,
+                    ),
+                    true,
+                );
+            }
+            break;
+        }
+        if follows_hold
+            && let Some(test) = super::environment_gate::early_return_guard(stmt)
             && constant_condition_value(test).is_none()
-            && branch_statements_hold_assertion(&statements[index + 1..], source, sample)
         {
-            let (start, end) = (test.span().start as usize, test.span().end as usize);
-            let withheld =
-                super::environment_gate::reads_environment(raw.get(start..end).unwrap_or_default());
             sample.record_site(
                 source.line_for_offset(stmt.span().start as usize),
-                snippet_for_span(raw, start, end),
-                withheld,
+                snippet_for_span(raw, test.span().start as usize, test.span().end as usize),
+                false,
             );
-            if withheld {
-                break;
-            }
         }
         match stmt {
             Statement::BlockStatement(block) => {
@@ -6742,8 +6761,18 @@ fn find_conditional_assertion_credit(
                             );
                             // #17987: an environment condition with a
                             // one-armed assertion was withheld, not credited.
-                            let withheld = !(consequent_holds && alternate_holds)
-                                && super::environment_gate::if_reads_environment(if_stmt, raw);
+                            let withheld =
+                                super::environment_gate::if_reads_environment(if_stmt, raw)
+                                    && !super::environment_gate::environment_if_keeps_credit(
+                                        if_stmt,
+                                        |arm| {
+                                            branch_statements_hold_assertion(
+                                                std::slice::from_ref(arm),
+                                                source,
+                                                sample,
+                                            )
+                                        },
+                                    );
                             sample.record_site(
                                 source.line_for_offset(if_stmt.span().start as usize),
                                 condition,
@@ -6896,7 +6925,13 @@ fn find_conditional_assertion_credit(
                 if super::environment_gate::switch_reads_environment(switch, raw)
                     && !super::environment_gate::environment_switch_keeps_credit(
                         switch,
-                        |arm| branch_statements_hold_assertion(arm, source, sample),
+                        |arm| {
+                            branch_statements_hold_assertion(
+                                std::slice::from_ref(arm),
+                                source,
+                                sample,
+                            )
+                        },
                     ) =>
             {
                 if switch

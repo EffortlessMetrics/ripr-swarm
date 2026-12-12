@@ -1870,6 +1870,13 @@ this kind still marks the outcome incomplete — consumers gating on
 `analysis_complete` see these runs as partial; letting it ride a complete
 outcome is a separate, consumer-visible design decision (#8714 review).
 
+The same kind also carries the detail prefix
+`typescript_conditional_assertion_withheld` (#17987, #18640): a test
+assertion runs only when the process environment allows it (an environment
+`if` or `switch` arm, an assertion after an environment-conditioned `return`
+at any statement depth, or a loop over an empty array literal), so it was
+not credited. The detail names the test file and the condition.
+
 `requested_scope_excluded` (#13894) is the scope note for files the operator
 left out on purpose: `--path`/`--exclude` on `ripr check`, a configured
 `[languages.rust] generated_file_patterns` entry, or a configured preview
