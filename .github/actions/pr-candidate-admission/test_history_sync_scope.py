@@ -90,6 +90,7 @@ class WorkflowFixture(unittest.TestCase):
                       GITHUB_PR_EVIDENCE='generated',
                       ADMISSION_HISTORY_SYNC='not_requested', ADMISSION_HEAD=HEAD,
                       HISTORY_SYNC_LIVE_RESULT='skipped',
+                      ADMISSION_POLICY_RESULT='skipped',
                       WORKFLOW_REF='refs/pull/42/merge')
         receipt = f'rustfmt-v1:EffortlessMetrics/ripr-swarm:{HEAD}:100:1:1.100.0'
         values['EXPECTED_FORMATTING_RECEIPT'] = receipt
@@ -278,7 +279,7 @@ class NativeAdmissionTests(WorkflowFixture):
                       GITHUB_RESULT='skipped', GITHUB_TESTS_RESULT='skipped',
                       DOCS_GATE_RESULT='skipped', VSCODE_SELECT_RESULT='skipped',
                       VSCODE_E2E_RESULT='skipped', VSCODE_CHECK_RESULT='skipped',
-                      GITHUB_PR_EVIDENCE='')
+                      GITHUB_PR_EVIDENCE='', ADMISSION_POLICY_RESULT='success')
         values.update(overrides)
         return self.results(**values)
 
@@ -427,6 +428,24 @@ class NativeAdmissionTests(WorkflowFixture):
             self.assert_result(self.admitted(DOCS_ONLY=scope), False, 'scope is missing or unknown')
             self.assert_result(self.results(EVENT_NAME='merge_group', DOCS_ONLY=scope),
                                False, 'scope is missing or unknown')
+
+    def test_h_policy_preflight_is_required_on_h_and_absent_elsewhere(self) -> None:
+        # #17438: H admission needs its repository policy preflight to pass;
+        # every qualification needs that H-only job to have been skipped, so
+        # a blank, successful or failed row there is refused, not ignored.
+        self.assert_result(self.admitted(), True, 'pass')
+        for value in ('failure', 'skipped', 'cancelled', ''):
+            with self.subTest(phase='admission', value=value):
+                self.assert_result(self.admitted(ADMISSION_POLICY_RESULT=value), False,
+                                   'repository policy preflight')
+        self.assert_result(self.results(), True, 'pass')
+        for value in ('success', 'failure', 'cancelled', ''):
+            with self.subTest(phase='qualification', value=value):
+                self.assert_result(self.results(ADMISSION_POLICY_RESULT=value), False,
+                                   'outside an H admission request')
+                self.assert_result(self.results(EVENT_NAME='merge_group',
+                                                ADMISSION_POLICY_RESULT=value), False,
+                                   'outside an H admission request')
 
     def test_h_cannot_claim_allocated_or_borrowed_product_evidence(self) -> None:
         for name in ('GITHUB_RESULT', 'GITHUB_TESTS_RESULT', 'DOCS_GATE_RESULT',

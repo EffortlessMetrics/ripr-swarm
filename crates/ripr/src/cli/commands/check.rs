@@ -1161,6 +1161,18 @@ fn check_inner(
             // `help_request` already consumed `--all` alongside `--help`; here
             // it has no `--help` to widen, so it is still an unknown argument.
             "--all" => return Err(unknown_argument("check", "--all")),
+            // #17342: `ripr check help` is a help request in the wrong order,
+            // not a path; as a scope it only failed later with
+            // scope_filter_matched_nothing. `--path help` still scopes to a
+            // path of that name.
+            "help" => {
+                return Err(
+                    "`help` after `ripr check` is not a path. For check's help, run \
+                            `ripr help check`; to limit the run to a path named `help`, pass \
+                            `--path help`."
+                        .into(),
+                );
+            }
             // #14307: a bare argument is a `--path` scope, like `git diff
             // PATH`; it shares --path's matching and fail-closed refusal.
             path if !path.is_empty() && !path.starts_with('-') => {
@@ -1708,7 +1720,7 @@ fn check_inner(
         // Post-subject-config snapshot: the candidate tree's config won.
         envelope_input = input.clone();
     }
-    for warning in &config.deprecation_warnings {
+    for warning in &config.load_warnings {
         eprintln!("ripr: warning: {warning}");
     }
     if let Some(custody) = fanout_custody.as_mut() {

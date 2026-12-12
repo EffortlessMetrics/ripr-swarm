@@ -11,10 +11,12 @@ Linked issues:
 - #1168
 - #6695 (`ok_or(Variant)?` propagation, Part C)
 - #6904 (ReturnExpr enclosure: skip closure / async / nested-fn returns)
+- #18664 (`Err(..)` payload shape independent of the error type's name)
 
 Linked PRs:
 
 - #6786
+- #18690
 
 Support-tier impact:
 
@@ -293,7 +295,22 @@ The rule is text-only over the masked assertion and can only withhold credit,
 which removes repair candidates' false strong grips and never adds one.
 Fixture: `ok-assertion-failure-seam` in the evidence-promotion honesty corpus.
 
-### Part F — a pin of the removed variant at a swapped exit (#18663)
+### Part F — the `Err(..)` payload is read whatever its type is named (#18664)
+
+A call that is the only argument of an `Err(..)` construction (`Err(E::Code(8))`,
+`Result::Err(..)`, `Err::<T, E>(..)`) gets its own `error_path` probe shape,
+read from the parsed call rather than its text. Before, only a payload whose
+text contained `Error::` got that shape, so a multi-line
+`return Err(\n    E::Code(8),\n);` payload edit was judged on the raw line
+(`E::Code(8),`, plus an extra `return_value` row) when the enum was named `E`,
+`Oops` or `Failure`, and on the payload call when it was named `PayError`. The
+same source now classifies the same way under every name: an exact pin that
+goes red on the edit reads `exposed`, and `is_err()` or a sibling-variant pin
+stays below it. The argument of an `Ok(..)` payload, of a two-argument call,
+of a callee merely ending in `Err` (`MyErr(..)`) and of another enum's `Err`
+variant (`Outcome::Err(..)`) gets no payload shape of its own.
+
+### Part G — a pin of the removed variant at a swapped exit (#18663)
 
 An `error_path` change that swaps one error variant of an enum for another at
 an exit (`return Err(PayError::Other);` becomes `return Err(PayError::Code(8));`)
@@ -471,21 +488,21 @@ Tests in `crates/ripr/src/analysis/extract/oracles/` and
 | `error_path_removed_variant_remapped_not_credited` (fixture) | Part D remapped-result negative |
 | `error_path_removed_variant_diagnostic_not_credited` (fixture) | Part D diagnostic-text negative |
 | `error_path_removed_variant_shadowed_not_credited` (fixture) | Part D shadowed-owner negative |
-| `issue_18663_pin_of_the_removed_variant_reads_like_a_pin_of_the_new_one` | Part F |
-| `issue_18663_pin_of_a_third_variant_stays_below_exposed` | Part F |
-| `issue_18663_negative_assertion_on_the_removed_variant_keeps_its_reading` | Part F |
-| `issue_18663_removed_variant_still_returned_by_another_exit_stays_below_exposed` | Part F |
-| `issue_18663_removed_variant_still_produced_by_a_called_helper_stays_below_exposed` | Part F |
-| `issue_18663_removed_line_of_another_enum_is_not_the_old_variant` | Part F |
-| `issue_18663_payload_only_change_pinned_on_another_variant_stays_below_exposed` | Part F |
-| `issue_18663_swap_to_a_payload_free_variant_credits_the_removed_payload_variant_pin` | Part F |
-| `issue_18663_removed_variant_reaching_the_pin_through_another_route_stays_below_exposed` | Part F |
-| `issue_18663_pin_where_an_opaque_guard_leaves_the_exit_untaken_stays_below_exposed` | Part F |
-| `issue_18663_pin_is_credited_only_when_the_exit_is_first_and_the_input_enters_it` | Part F |
-| `issue_18663_a_statement_before_the_guard_stays_below_exposed` | Part F |
-| `issue_18663_a_guard_that_is_the_first_statement_of_a_multi_line_owner_is_credited` | Part F |
-| `issue_18663_a_different_variant_that_is_only_a_name_stays_below_exposed` | Part F |
-| `issue_18663_an_inequality_on_the_removed_variant_in_the_same_test_stays_below_exposed` | Part F |
+| `issue_18663_pin_of_the_removed_variant_reads_like_a_pin_of_the_new_one` | Part G |
+| `issue_18663_pin_of_a_third_variant_stays_below_exposed` | Part G |
+| `issue_18663_negative_assertion_on_the_removed_variant_keeps_its_reading` | Part G |
+| `issue_18663_removed_variant_still_returned_by_another_exit_stays_below_exposed` | Part G |
+| `issue_18663_removed_variant_still_produced_by_a_called_helper_stays_below_exposed` | Part G |
+| `issue_18663_removed_line_of_another_enum_is_not_the_old_variant` | Part G |
+| `issue_18663_payload_only_change_pinned_on_another_variant_stays_below_exposed` | Part G |
+| `issue_18663_swap_to_a_payload_free_variant_credits_the_removed_payload_variant_pin` | Part G |
+| `issue_18663_removed_variant_reaching_the_pin_through_another_route_stays_below_exposed` | Part G |
+| `issue_18663_pin_where_an_opaque_guard_leaves_the_exit_untaken_stays_below_exposed` | Part G |
+| `issue_18663_pin_is_credited_only_when_the_exit_is_first_and_the_input_enters_it` | Part G |
+| `issue_18663_a_statement_before_the_guard_stays_below_exposed` | Part G |
+| `issue_18663_a_guard_that_is_the_first_statement_of_a_multi_line_owner_is_credited` | Part G |
+| `issue_18663_a_different_variant_that_is_only_a_name_stays_below_exposed` | Part G |
+| `issue_18663_an_inequality_on_the_removed_variant_in_the_same_test_stays_below_exposed` | Part G |
 
 ## Acceptance Examples
 
@@ -543,7 +560,7 @@ Evidence
 | Part C owner-enclosure gate and error sink | `crates/ripr/src/analysis/classify/flow.rs` |
 | Part C ReturnExpr enclosure for ErrorPath shapes (#6904) | `crates/ripr/src/analysis/syntax/ra.rs` |
 | Part C established witness edge, FFI word check | `crates/ripr/src/analysis/classify/propagation_witness.rs` |
-| Part F removed-variant exit pin | `crates/ripr/src/analysis/classify/reveal.rs`, `crates/ripr/src/analysis/classifier/evidence.rs`, `crates/ripr/src/analysis/classify/arm_selection/guard_entry.rs` |
+| Part G removed-variant exit pin | `crates/ripr/src/analysis/classify/reveal.rs`, `crates/ripr/src/analysis/classifier/evidence.rs`, `crates/ripr/src/analysis/classify/arm_selection/guard_entry.rs` |
 | Spec registration | `policy/doc-artifacts.toml`, `docs/specs/README.md` |
 | Traceability | `.ripr/traceability.toml` |
 
