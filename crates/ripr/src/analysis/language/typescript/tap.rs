@@ -7,6 +7,104 @@
 use super::*;
 use oxc_ast_visit::{Visit, walk};
 
+/// Only a direct call of the public `.test` method registers a test.
+pub(super) fn test_member_receiver<'a>(
+    call: &'a oxc_ast::ast::CallExpression<'_>,
+) -> Option<&'a str> {
+    let Expression::StaticMemberExpression(member) = call.callee.get_inner_expression() else {
+        return None;
+    };
+    let Expression::Identifier(id) = member.object.get_inner_expression() else {
+        return None;
+    };
+    (!call.optional && !member.optional && member.property.name == "test")
+        .then_some(id.name.as_str())
+}
+
+/// A default import exposes a mutable object. Withhold registration if either
+/// import of the shared runner escapes or is used to replace the method.
+pub(super) fn esm_test_receivers(
+    program: &oxc_ast::ast::Program<'_>,
+    esm_imports: &[TypeScriptImport],
+    imports: &[TypeScriptImport],
+) -> std::collections::BTreeSet<String> {
+    let mut names: std::collections::BTreeSet<_> = esm_imports
+        .iter()
+        .filter(|import| {
+            import.source == "tap"
+                && (import.namespace || import.imported.as_deref() == Some("default"))
+        })
+        .map(|import| import.local.clone())
+        .collect();
+    if names.is_empty() {
+        return names;
+    }
+    struct Uses<'n> {
+        names: &'n std::collections::BTreeSet<String>,
+        opaque: bool,
+        registrations: usize,
+        callbacks_confined: bool,
+    }
+    impl<'a> Visit<'a> for Uses<'_> {
+        fn visit_call_expression(&mut self, call: &oxc_ast::ast::CallExpression<'a>) {
+            if test_member_receiver(call).is_some_and(|name| self.names.contains(name)) {
+                self.registrations += 1;
+                self.callbacks_confined &= call.arguments.last().is_some_and(|callback| {
+                    inspect_callback(callback).is_some_and(|(_, calls, _)| calls.confined())
+                });
+                // Only the receiver is accounted for. Arguments, including the
+                // callback, may still escape or overwrite the same object.
+                for argument in &call.arguments {
+                    self.visit_argument(argument);
+                }
+                return;
+            }
+            self.opaque |= matches!(call.callee.get_inner_expression(), Expression::Identifier(id)
+                if id.name == "require")
+                && matches!(call.arguments.first(), Some(Argument::StringLiteral(s)) if s.value == "tap" || s.value.starts_with("tap/"));
+            walk::walk_call_expression(self, call);
+        }
+        fn visit_import_expression(&mut self, import: &oxc_ast::ast::ImportExpression<'a>) {
+            self.opaque |= matches!(import.source.get_inner_expression(), Expression::StringLiteral(s) if s.value == "tap" || s.value.starts_with("tap/"));
+            walk::walk_import_expression(self, import);
+        }
+        fn visit_identifier_reference(&mut self, id: &oxc_ast::ast::IdentifierReference<'a>) {
+            self.opaque |= id.name == "eval" || self.names.contains(id.name.as_str());
+        }
+        fn visit_with_statement(&mut self, _: &oxc_ast::ast::WithStatement<'a>) {
+            self.opaque = true;
+        }
+    }
+    let mut uses = Uses {
+        names: &names,
+        opaque: false,
+        registrations: 0,
+        callbacks_confined: true,
+    };
+    uses.visit_program(program);
+    let other_tap_import = program.body.iter().any(|statement| {
+        matches!(statement,
+        Statement::ImportDeclaration(import) if import.source.value.starts_with("tap/"))
+    }) || esm_imports.iter().any(|import| {
+        import.source == "tap" && !import.namespace && import.imported.as_deref() != Some("default")
+    });
+    // A subtest can reach the runner through its parent, and another import
+    // can expose the same singleton. Emitted CommonJS namespace imports can
+    // also read the mutable runner. Keep this proof valid across module modes.
+    if uses.opaque
+        || other_tap_import
+        || (uses.registrations > 1 && !uses.callbacks_confined)
+        || super::tests_extract::extract_mocks_from_statements(&program.body, imports)
+            .iter()
+            .any(|mock| {
+                mock == "tap" || mock.starts_with("tap/") || mock == UNRESOLVED_MOCK_SPECIFIER
+            })
+    {
+        names.clear();
+    }
+    names
+}
+
 /// Tap interprets objects in any of its three argument slots as options.
 /// A computed title must therefore have an independently established string
 /// identity. Keep only top-level const literals with a unique binding in the
@@ -128,20 +226,43 @@ pub(super) fn callback_has_assertion_authority(
     receiver: Option<&str>,
     source: &SourceText<'_>,
 ) -> bool {
-    let Some(receiver) = receiver else {
+    let Some((statements, calls, asynchronous)) = inspect_callback(callback) else {
         return false;
     };
+    if receiver != Some(calls.receiver) || !calls.confined() || !calls.supported {
+        return false;
+    }
+    let (Some(first), Some(last)) = (statements.first(), statements.last()) else {
+        return false;
+    };
+    let Some(text) = source.get(first.span().start as usize..last.span().end as usize) else {
+        return false;
+    };
+    let masked = super::tests_extract::mask_comments_and_strings_text(text);
+    if super::tests_extract::file_is_opaque(&masked) {
+        return false;
+    }
+    if calls.ends == 0 {
+        return asynchronous;
+    }
+    calls.ends == 1
+        && matches!(last, Statement::ExpressionStatement(statement)
+            if matches!(statement.expression.get_inner_expression(), Expression::CallExpression(call)
+                if is_context_end(call, calls.receiver)))
+}
+
+fn inspect_callback<'b, 'a>(
+    callback: &'b Argument<'a>,
+) -> Option<(&'b [Statement<'a>], ContextCalls<'b>, bool)> {
     let (params, statements, asynchronous) = match callback {
         Argument::ArrowFunctionExpression(arrow) => {
             (&arrow.params, &arrow.body.statements, arrow.r#async)
         }
         Argument::FunctionExpression(function) if !function.generator => {
-            let Some(body) = &function.body else {
-                return false;
-            };
+            let body = function.body.as_ref()?;
             (&function.params, &body.statements, function.r#async)
         }
-        _ => return false,
+        _ => return None,
     };
     // Parameter initializers and destructuring patterns execute before the
     // body and can replace the matcher, leak the context or call eval without
@@ -156,40 +277,24 @@ pub(super) fn callback_has_assertion_authority(
                 )
         })
     {
-        return false;
+        return None;
     }
-    let (Some(first), Some(last)) = (statements.first(), statements.last()) else {
-        return false;
+    let oxc_ast::ast::BindingPattern::BindingIdentifier(receiver) = &params.items.first()?.pattern
+    else {
+        return None;
     };
-    let Some(text) = source.get(first.span().start as usize..last.span().end as usize) else {
-        return false;
-    };
-    let masked = super::tests_extract::mask_comments_and_strings_text(text);
-    if super::tests_extract::file_is_opaque(&masked) {
-        return false;
-    }
     let mut calls = ContextCalls {
-        receiver,
+        receiver: receiver.name.as_str(),
         uses: 0,
         count: 0,
         ends: 0,
         supported: true,
+        may_escape: false,
     };
     for statement in statements {
         calls.visit_statement(statement);
     }
-    // Every use must be a supported method call. Rebinding, aliasing,
-    // matcher replacement and shadow declarations all add another use.
-    if !calls.supported || calls.uses != calls.count {
-        return false;
-    }
-    if calls.ends == 0 {
-        return asynchronous;
-    }
-    calls.ends == 1
-        && matches!(last, Statement::ExpressionStatement(statement)
-            if matches!(statement.expression.get_inner_expression(), Expression::CallExpression(call)
-                if is_context_end(call, receiver)))
+    Some((statements, calls, asynchronous))
 }
 
 struct ContextCalls<'s> {
@@ -198,6 +303,13 @@ struct ContextCalls<'s> {
     count: usize,
     ends: usize,
     supported: bool,
+    may_escape: bool,
+}
+
+impl ContextCalls<'_> {
+    fn confined(&self) -> bool {
+        !self.may_escape && self.uses == self.count
+    }
 }
 
 impl<'a> Visit<'a> for ContextCalls<'_> {
@@ -205,7 +317,11 @@ impl<'a> Visit<'a> for ContextCalls<'_> {
         self.uses += usize::from(id.name == self.receiver);
         // Direct eval can replace a lexical context's matcher without an
         // AST reference to that context, even inside template interpolation.
-        self.supported &= id.name != "eval";
+        self.may_escape |= matches!(id.name.as_str(), "eval" | "arguments");
+    }
+
+    fn visit_this_expression(&mut self, _: &oxc_ast::ast::ThisExpression) {
+        self.may_escape = true;
     }
 
     fn visit_binding_identifier(&mut self, id: &oxc_ast::ast::BindingIdentifier<'a>) {
@@ -214,7 +330,7 @@ impl<'a> Visit<'a> for ContextCalls<'_> {
 
     fn visit_with_statement(&mut self, _statement: &oxc_ast::ast::WithStatement<'a>) {
         // A with object can replace what the callback's receiver resolves to.
-        self.supported = false;
+        self.may_escape = true;
     }
 
     fn visit_call_expression(&mut self, call: &oxc_ast::ast::CallExpression<'a>) {
@@ -224,6 +340,8 @@ impl<'a> Visit<'a> for ContextCalls<'_> {
         {
             self.count += 1;
             let method = member.property.name.as_str();
+            self.may_escape |=
+                !matches!(method, "equal" | "strictEqual" | "same" | "throws" | "end");
             if method == "end" {
                 self.ends += 1;
             }
