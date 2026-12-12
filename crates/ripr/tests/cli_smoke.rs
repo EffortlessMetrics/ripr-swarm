@@ -168,6 +168,11 @@ mod parse_failure_path_outcome;
 mod partial_preview_disclosure;
 #[path = "cli_smoke/root_default_outputs.rs"]
 mod root_default_outputs;
+
+// #17756: kept in its own group so rustfmt keeps it here.
+#[cfg(feature = "lang-rust")]
+#[path = "cli_smoke/pr_target_base.rs"]
+mod pr_target_base;
 // Unix only: the test installs a `#!/bin/sh` git shim with `PermissionsExt`.
 #[cfg(all(unix, feature = "lang-rust"))]
 #[path = "cli_smoke/pilot_timeout_retry.rs"]

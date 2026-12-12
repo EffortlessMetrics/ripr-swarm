@@ -98,6 +98,8 @@ crates/ripr/src/cli/commands/check_json_compact_tests.rs
 crates/ripr/src/cli/commands/check_member_selector_tests.rs
 crates/ripr/src/cli/commands/check_positional_scope.rs
 crates/ripr/src/cli/commands/check_positional_scope_tests.rs
+crates/ripr/src/cli/commands/check_pr_target.rs
+crates/ripr/src/cli/commands/check_pr_target_tests.rs
 crates/ripr/src/cli/commands/check_route_budget_tests.rs
 crates/ripr/src/cli/commands/check_tests.rs
 crates/ripr/src/cli/commands/check_write_artifact_stripped_name_tests.rs
