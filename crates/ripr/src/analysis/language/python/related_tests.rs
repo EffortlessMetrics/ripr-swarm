@@ -493,7 +493,7 @@ fn keyword_pass_order(body_text: &str, names: &[&str], owner_name: &str) -> u8 {
 }
 
 /// Most caller hops followed from a changed helper (#4568, #12955).
-const MAX_HELPER_CALLER_DEPTH: usize = 3;
+pub(super) const MAX_HELPER_CALLER_DEPTH: usize = 3;
 
 /// Most functions of other modules followed as direct callers of one changed
 /// helper (#12955). Each one costs a scan of every test, so an owner a wide

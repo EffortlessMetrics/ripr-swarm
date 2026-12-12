@@ -48,6 +48,8 @@ pub(in crate::analysis::language::python) fn owner_with(
         module_constants: Vec::new(),
         same_class_callees: Vec::new(),
         module_callees: Vec::new(),
+        opaque_callees: Vec::new(),
+        opaque_decorator: None,
         route_scope_callees: Vec::new(),
         route_scope_awaited_callees: Vec::new(),
         class_path: String::new(),

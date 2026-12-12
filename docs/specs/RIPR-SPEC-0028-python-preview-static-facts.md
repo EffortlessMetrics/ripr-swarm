@@ -639,7 +639,16 @@ string text make no edge, nor does a caller wrapped by any decorator
 `click.group` function (decorated only by those and `click.option` /
 `click.argument`, with `import click` in its module) is a caller as well, since
 its decorators build a command that runs the body; an `async def` caller is
-allowed (#4568, #9226).
+allowed (#4568, #9226). An imported `functools` memoization decorator
+(`lru_cache`, `cache`, ...) and a bare module-level wrapper defined once in the
+same file that forwards the call unchanged (the `forwarding_decorator` reading:
+`def logged(fn)` returning an `inner(*args, **kwargs)` that does
+`return fn(*args, **kwargs)`) run the decorated function, so such a caller is
+followed too. A decorator that replaces the function, rewrites its arguments,
+comes from another module or is unreadable is not followed and grants no reach;
+when no test relates to the helper and a test calls such a decorated same-file
+caller of it (through followable callers, at most three hops), the finding names
+a `decorator_indirection` limit instead of `no_static_path` (#19076).
 A test is also related with the weak `helper_owner_call` relation when its
 body bare-calls a same-file value helper whose own body calls the owner by the
 direct-call rules, read with the helper's module imports, where a

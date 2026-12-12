@@ -172,8 +172,143 @@ fn given_a_decorated_caller_then_no_helper_relation_is_made() -> Result<(), Stri
         helper_relations(plain, tests, "helper")?,
         vec!["test_make via make as helper_owner_call".to_string()]
     );
-    let decorated = "import functools\n\n\ndef helper(x):\n    return x > 0\n\n\n@functools.lru_cache\ndef make(x):\n    return helper(x)\n";
-    assert!(helper_relations(decorated, tests, "helper")?.is_empty());
+    // An imported `functools` memoization decorator runs the function, so it
+    // is followed (#19076); a decorator the adapter cannot read is not.
+    let memoized = "import functools\n\n\ndef helper(x):\n    return x > 0\n\n\n@functools.lru_cache\ndef make(x):\n    return helper(x)\n";
+    assert_eq!(
+        helper_relations(memoized, tests, "helper")?,
+        vec!["test_make via make as helper_owner_call".to_string()]
+    );
+    let opaque = "from vendor import validator\n\n\ndef helper(x):\n    return x > 0\n\n\n@validator\ndef make(x):\n    return helper(x)\n";
+    assert!(helper_relations(opaque, tests, "helper")?.is_empty());
+    Ok(())
+}
+
+const LOGGED: &str = "import functools\n\n\ndef logged(fn):\n    @functools.wraps(fn)\n    def inner(*args, **kwargs):\n        return fn(*args, **kwargs)\n    return inner\n\n\ndef helper(x):\n    return x > 0\n\n\n";
+
+#[test]
+fn given_a_forwarding_decorator_on_the_caller_then_the_helper_is_followed() -> Result<(), String> {
+    let tests = "from src.version import make\n\n\ndef test_make():\n    assert make(1)\n";
+    let source = format!("{LOGGED}@logged\ndef make(x):\n    return helper(x)\n");
+    assert_eq!(
+        helper_relations(&source, tests, "helper")?,
+        vec!["test_make via make as helper_owner_call".to_string()]
+    );
+    Ok(())
+}
+
+#[test]
+fn given_a_decorator_that_replaces_or_rewrites_the_call_then_the_helper_is_not_followed()
+-> Result<(), String> {
+    let tests = "from src.version import make\n\n\ndef test_make():\n    assert make(1)\n";
+    for wrapper in [
+        // Returns something other than the wrapped function's result.
+        "def logged(fn):\n    def inner(*args, **kwargs):\n        return True\n    return inner\n",
+        // Changes the arguments.
+        "def logged(fn):\n    def inner(*args, **kwargs):\n        return fn(0)\n    return inner\n",
+        // Returns something other than the wrapper.
+        "def logged(fn):\n    return 3\n",
+        // Comes from another module.
+        "from vendor import logged\n",
+    ] {
+        let source = format!(
+            "{wrapper}\n\ndef helper(x):\n    return x > 0\n\n\n@logged\ndef make(x):\n    return helper(x)\n"
+        );
+        assert!(
+            helper_relations(&source, tests, "helper")?.is_empty(),
+            "{wrapper}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn given_a_helper_reached_only_through_an_opaque_decorated_caller_then_the_limit_is_named()
+-> Result<(), String> {
+    let tests = "from src.version import make\n\n\ndef test_make():\n    assert make(1)\n";
+    let source = "from vendor import validator\n\n\ndef helper(x):\n    return x > 0\n\n\n@validator\ndef make(x):\n    return helper(x)\n";
+    let owners = extract_owners(Path::new("src/version.py"), source);
+    let all_tests = extract_tests(Path::new("tests/test_version.py"), tests);
+    let finding = classify_change(
+        Path::new("src/version.py"),
+        5,
+        "    return x > 0",
+        &owners,
+        &all_tests,
+    )
+    .ok_or_else(|| "expected a finding".to_string())?;
+    assert_eq!(
+        finding.static_limit_kind,
+        Some(StaticLimitKind::DecoratorIndirection)
+    );
+    assert_ne!(finding.class, ExposureClass::NoStaticPath);
+    assert!(
+        finding.related_tests.is_empty(),
+        "an opaque decorator grants no reach"
+    );
+    // No test of the decorated caller: the silent gap stays honest.
+    let no_caller_test = extract_tests(
+        Path::new("tests/test_version.py"),
+        "def test_other():\n    assert 1 == 1\n",
+    );
+    let finding = classify_change(
+        Path::new("src/version.py"),
+        5,
+        "    return x > 0",
+        &owners,
+        &no_caller_test,
+    )
+    .ok_or_else(|| "expected a finding".to_string())?;
+    assert_eq!(finding.class, ExposureClass::NoStaticPath);
+    Ok(())
+}
+
+#[test]
+fn given_a_rebound_memoization_decorator_name_then_the_helper_is_not_followed() -> Result<(), String>
+{
+    let tests = "from src.version import make\n\n\ndef test_make():\n    assert make(1)\n";
+    let body = "def helper(x):\n    return x > 0\n\n\n";
+    let tail = "\ndef make(x):\n    return helper(x)\n";
+    // Genuine spellings are still followed.
+    for (head, decorator) in [
+        ("from functools import cache\n\n\n", "@cache"),
+        (
+            "import functools\n\n\n",
+            "@functools.lru_cache(maxsize=None)",
+        ),
+    ] {
+        let source = format!("{head}{body}{decorator}{tail}");
+        assert_eq!(
+            helper_relations(&source, tests, "helper")?.len(),
+            1,
+            "{decorator}"
+        );
+    }
+    // A later rebinding of the decorator's name replaces the stdlib one.
+    for (head, decorator) in [
+        (
+            "from functools import cache\n\n\ndef cache(fn):\n    return lambda *a, **k: True\n\n\n",
+            "@cache",
+        ),
+        (
+            "import functools\n\nfunctools = FakeFt()\n\n\n",
+            "@functools.cache",
+        ),
+        (
+            "from functools import cache\n\ncache = make_fake()\n\n\n",
+            "@cache",
+        ),
+        (
+            "import functools\n\nfunctools.cache = make_fake()\n\n\n",
+            "@functools.cache",
+        ),
+    ] {
+        let source = format!("{head}{body}{decorator}{tail}");
+        assert!(
+            helper_relations(&source, tests, "helper")?.is_empty(),
+            "{head}{decorator}"
+        );
+    }
     Ok(())
 }
 

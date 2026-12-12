@@ -29,6 +29,18 @@ pub(super) fn is_forwarding_decorator(
     owner: &PythonOwner,
     owner_source: &str,
 ) -> bool {
+    is_forwarding_decorator_in(decorator, !owner.class_path.is_empty(), owner_source)
+}
+
+/// [`is_forwarding_decorator`] for a function defined inside a class body
+/// (`in_class`) or at module scope, from the source alone. Owner extraction
+/// asks it for every decorated function of a file, so a file mentioning no
+/// `def NAME(` of the decorator never parses.
+pub(super) fn is_forwarding_decorator_in(
+    decorator: &str,
+    in_class: bool,
+    owner_source: &str,
+) -> bool {
     // `owner.decorators` names `@logged(arg)` as `logged`; the call form runs
     // the decorator with other arguments, so only the bare spelling counts
     // (`owner.unplain_decorators` also holds every locally defined name, so it
@@ -37,11 +49,78 @@ pub(super) fn is_forwarding_decorator(
     // cannot see.
     if owner_source.is_empty()
         || !is_simple_python_identifier(decorator)
-        || !owner.class_path.is_empty()
+        || in_class
+        || !owner_source.contains(&format!("def {decorator}("))
         || decorated_by_call(owner_source, decorator)
     {
         return false;
     }
+    thread_local! {
+        static MEMO: std::cell::RefCell<std::collections::HashMap<(u64, String), bool>> =
+            std::cell::RefCell::new(std::collections::HashMap::new());
+    }
+    let key = {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        owner_source.hash(&mut hasher);
+        (hasher.finish(), decorator.to_string())
+    };
+    if let Some(known) = MEMO.with(|memo| memo.borrow().get(&key).copied()) {
+        return known;
+    }
+    let forwarding = forwarding_definition_in(decorator, owner_source);
+    MEMO.with(|memo| {
+        let mut memo = memo.borrow_mut();
+        if memo.len() > 256 {
+            memo.clear();
+        }
+        memo.insert(key, forwarding);
+    });
+    forwarding
+}
+
+/// Whether a dotted decorator spelling (`cache`, `functools.cache`) still
+/// names what its import bound: the leading name is bound exactly once at
+/// module scope of `source` and nothing can rebind it, and no later segment
+/// is assigned as an attribute anywhere in the module (`functools.cache =
+/// fake`). An unparsable source fails closed. An import-only read must pass
+/// this before it treats the decorator as the stdlib one.
+pub(super) fn module_name_bound_once(name: &str, source: &str) -> bool {
+    thread_local! {
+        static MEMO: std::cell::RefCell<std::collections::HashMap<(u64, String), bool>> =
+            std::cell::RefCell::new(std::collections::HashMap::new());
+    }
+    let key = {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        source.hash(&mut hasher);
+        (hasher.finish(), name.to_string())
+    };
+    if let Some(known) = MEMO.with(|memo| memo.borrow().get(&key).copied()) {
+        return known;
+    }
+    let bound = match parse_module_result(Path::new("<owner>"), source) {
+        Ok(Mod::Module(module)) => {
+            let facts = ModuleBindingFacts::of(source, &module.body);
+            let mut segments = name.split('.');
+            segments
+                .next()
+                .is_some_and(|leading| facts.bound_once(leading))
+                && segments.all(|segment| !facts.may_assign_attribute(segment))
+        }
+        _ => false,
+    };
+    MEMO.with(|memo| {
+        let mut memo = memo.borrow_mut();
+        if memo.len() > 256 {
+            memo.clear();
+        }
+        memo.insert(key, bound);
+    });
+    bound
+}
+
+fn forwarding_definition_in(decorator: &str, owner_source: &str) -> bool {
     let Ok(Mod::Module(module)) = parse_module_result(Path::new("<owner>"), owner_source) else {
         return false;
     };

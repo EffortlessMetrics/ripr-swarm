@@ -676,6 +676,16 @@ struct PythonOwner {
     /// parameters and names it rebinds. Used only to relate a test that calls
     /// a same-module caller of a changed helper (`helper_owner_call`, #4568).
     module_callees: Vec<String>,
+    /// The bare `name(` calls of a function whose decorators the adapter can
+    /// neither prove transparent nor forwarding, so `module_callees` is empty
+    /// for it. Never an edge: it only lets a helper reached solely through
+    /// such a caller name a `decorator_indirection` limit instead of reading
+    /// as having no test path (#19076).
+    #[serde(default)]
+    opaque_callees: Vec<String>,
+    /// The first decorator of such a function the adapter cannot follow.
+    #[serde(default)]
+    opaque_decorator: Option<String>,
     /// Names a routed handler's own scope calls as bare `name(` calls: the
     /// same reading as `module_callees`, with nested `def` blocks and
     /// `lambda` tails removed. The route-helper relation (#14150) claims the

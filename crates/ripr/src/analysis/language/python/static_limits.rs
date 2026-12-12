@@ -15,10 +15,10 @@ use super::fixtures::{inert_tool_fixture, literal_owner_instance_fixture};
 use super::forwarding_decorator::is_forwarding_decorator;
 use super::literal_patch::{literal_patch_calls, without_calls};
 use super::related_tests::{
-    HelperOwnerCallCandidate, MAX_CROSS_MODULE_CALLERS, PythonRelatedCandidate, PythonRelationKind,
-    body_calls_owner, body_exercises_dunder_protocol, dunder_method_class,
-    import_source_module_matches_owner, is_python_identifier_char,
-    line_prefix_looks_like_comment_or_string, test_imports_owner_module,
+    HelperOwnerCallCandidate, MAX_CROSS_MODULE_CALLERS, MAX_HELPER_CALLER_DEPTH,
+    PythonRelatedCandidate, PythonRelationKind, body_calls_owner, body_exercises_dunder_protocol,
+    dunder_method_class, import_source_module_matches_owner, is_python_identifier_char,
+    line_prefix_looks_like_comment_or_string, related_test_relation, test_imports_owner_module,
     test_may_reach_owner_class, test_references_owner_class,
 };
 use super::sink_alignment::CreditedAssertion;
@@ -2104,6 +2104,82 @@ pub(super) fn cross_module_reach_limit(
             owner.name
         ),
     })
+}
+
+/// A helper no test reaches that a same-file function calls through a
+/// decorator the adapter cannot read as running its function (#19076). Such a
+/// decorator may call, replace or swallow the call, so a test of that caller
+/// neither reaches nor misses the helper: the edit is unresolved, never
+/// `no_static_path`. The walk climbs same-file bare-name callers (followable or
+/// opaque) within the helper-caller depth; only a path that crosses an opaque
+/// edge whose caller some test relates to names the limit. It never grants
+/// reach, so an opaque decorator keeps its row empty and its verdict capped.
+pub(super) fn opaque_decorated_caller_limit(
+    owner: &PythonOwner,
+    owners: &[PythonOwner],
+    all_tests: &[super::PythonTest],
+    related_candidates: &[PythonRelatedCandidate<'_>],
+) -> Option<PythonStaticLimit> {
+    if !related_candidates.is_empty()
+        || owner.is_module_owner()
+        || owner.owner_kind != Some(OwnerKind::Function)
+        || !owner.class_path.is_empty()
+    {
+        return None;
+    }
+    let mut frontier: Vec<&str> = vec![owner.name.as_str()];
+    let mut seen: Vec<&PythonOwner> = Vec::new();
+    for _ in 0..MAX_HELPER_CALLER_DEPTH {
+        let mut next: Vec<&str> = Vec::new();
+        for caller in owners {
+            if caller.is_module_owner()
+                || caller.file != owner.file
+                || caller.owner_kind != Some(OwnerKind::Function)
+                || !caller.class_path.is_empty()
+                || std::ptr::eq(caller, owner)
+                || seen.iter().any(|known| std::ptr::eq(*known, caller))
+            {
+                continue;
+            }
+            let followable = frontier
+                .iter()
+                .any(|name| caller.module_callees.iter().any(|callee| callee == name));
+            let opaque = frontier
+                .iter()
+                .any(|name| caller.opaque_callees.iter().any(|callee| callee == name));
+            if !followable && !opaque {
+                continue;
+            }
+            seen.push(caller);
+            if opaque
+                && all_tests.iter().any(|test| {
+                    related_test_relation(test, caller)
+                        .is_some_and(|relation| relation.uses_oracle())
+                })
+            {
+                let decorator = caller.opaque_decorator.as_deref()?;
+                return Some(PythonStaticLimit {
+                    kind: StaticLimitKind::DecoratorIndirection,
+                    evidence: format!(
+                        "static_limit decorator_indirection: `{}` reaches `{}` through decorator `{decorator}`",
+                        caller.name, owner.name
+                    ),
+                    missing: format!(
+                        "Static limit `decorator_indirection`: `{}` reaches `{}` (directly or through same-file helpers) but is decorated with `{decorator}`, which the preview adapter cannot read as running the function unchanged; a test of `{}` may or may not reach this edit, so static evidence does not grade it as having no test path.",
+                        caller.name, owner.name, caller.name
+                    ),
+                });
+            }
+            if followable {
+                next.push(caller.name.as_str());
+            }
+        }
+        if next.is_empty() {
+            break;
+        }
+        frontier = next;
+    }
+    None
 }
 
 /// Heuristic-only relations that cannot honestly grade a gap (#9421, #9423).
