@@ -1654,10 +1654,13 @@ and writes a member on its prototype (`Cart.prototype.first = ...`, a
 compound assignment, a string-literal bracket key, a literal key of
 `Object.assign(Cart.prototype, { ... })` or of
 `Object.defineProperty(Cart.prototype, 'first', ...)`, at any depth, on a
-receiver chain that starts at a name the module imports) replaces the method
+receiver chain that starts at a name the module imports, including a
+`require` binding declared inside a function) replaces the method
 for every test file that loads it. The loads followed are relative static
 imports, re-exports and literal `require(...)` / `import(...)` calls at any
-depth, four hops and 256 files from the test file. The member name joins the
+depth, four hops and 256 files from the test file, and only into sources
+this analysis read: nothing is resolved or read from disk, so an untracked
+file cannot change a committed-history result. The member name joins the
 test file's replacement names, so the method-replacement guard refuses the
 relation as it does for a write in the test file itself; the method keeps
 its relations to tests of files that do not load the writer. A patch that

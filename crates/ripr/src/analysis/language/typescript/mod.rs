@@ -1215,7 +1215,6 @@ impl TypeScriptAdapter {
         // is replaced for every test of the loading file, exactly like a
         // replacement in the test's own file (#18873).
         loaded_module_prototype_writes::apply_loaded_module_prototype_writes(
-            &options.root,
             &source_cache,
             &mut all_tests,
         );

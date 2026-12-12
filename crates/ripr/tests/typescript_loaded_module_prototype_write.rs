@@ -10,6 +10,10 @@
 
 #![cfg(feature = "lang-typescript")]
 
+#[path = "common/mod.rs"]
+mod common;
+
+use common::fixture_git::fixture_git_ok;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -114,7 +118,8 @@ fn an_unpatched_method_is_exposed() -> Result<(), String> {
 #[test]
 fn a_patch_in_a_loaded_module_withholds_the_relation() -> Result<(), String> {
     let helper = "import '../src/plugin';\nexport const ready = true;\n";
-    let cases: [Case; 5] = [
+    let nested_require = "export function install() {\n  const { Cart } = require('./cart');\n  Cart.prototype.first = () => 'a';\n}\n";
+    let cases: [Case; 6] = [
         (
             "side-effect import",
             test_file("import '../src/plugin';", ""),
@@ -134,6 +139,11 @@ fn a_patch_in_a_loaded_module_withholds_the_relation() -> Result<(), String> {
             "through a helper",
             test_file("import { ready } from './helper';\nvoid ready;", ""),
             vec![("src/plugin.ts", PLUGIN), ("tests/helper.ts", helper)],
+        ),
+        (
+            "class bound by a require inside the patching function",
+            test_file("import '../src/plugin';", ""),
+            vec![("src/plugin.ts", nested_require)],
         ),
         (
             "re-exported by an index",
@@ -215,5 +225,84 @@ fn a_patch_that_cannot_reach_the_call_keeps_the_relation() -> Result<(), String>
         assert_eq!(finding["classification"], "exposed", "{label}: {finding}");
         assert_eq!(related_count(&finding), 1, "{label}: {finding}");
     }
+    Ok(())
+}
+
+/// Committed-history analysis reads the committed snapshot. An untracked
+/// module on disk at the path a committed test loads is not part of it, so
+/// it neither resolves nor is read, and the committed result stands. With
+/// `--worktree` the same file is part of the analyzed tree and withholds.
+#[test]
+fn an_untracked_module_does_not_change_a_committed_history_result() -> Result<(), String> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let root = std::env::temp_dir().join(format!(
+        "ripr-ts-loaded-prototype-untracked-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(&root).map_err(|error| format!("mkdir {}: {error}", root.display()))?;
+    let workspace = Workspace(root);
+    let root = &workspace.0;
+    fixture_git_ok(root, &["init", "-q", "--initial-branch=main"])?;
+    fixture_git_ok(root, &["config", "user.email", "loaded-prototype@t.st"])?;
+    fixture_git_ok(root, &["config", "user.name", "loaded-prototype"])?;
+    fixture_git_ok(root, &["config", "commit.gpgsign", "false"])?;
+    write_file(root, "ripr.toml", "[languages]\nenabled = ['typescript']\n")?;
+    write_file(root, "src/cart.ts", &OWNER.replace("list[1]", "list[0]"))?;
+    // The committed test loads a module that no commit holds.
+    write_file(
+        root,
+        "tests/cart.test.ts",
+        &test_file("import '../src/extra';", ""),
+    )?;
+    // A committed writer of another member, which the test does not load,
+    // keeps the pass past its no-writer early return.
+    write_file(
+        root,
+        "src/plugin.ts",
+        "import { Cart } from './cart';\nCart.prototype.last = () => 'z';\n",
+    )?;
+    fixture_git_ok(root, &["add", "-A"])?;
+    fixture_git_ok(root, &["commit", "-q", "-m", "base"])?;
+    write_file(root, "src/cart.ts", OWNER)?;
+    fixture_git_ok(root, &["commit", "-q", "-a", "-m", "change"])?;
+    write_file(
+        root,
+        "src/extra.ts",
+        "import { Cart } from './cart';\nCart.prototype.first = () => 'a';\n",
+    )?;
+
+    let check = |mode: &str| -> Result<Value, String> {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_ripr"))
+            .current_dir(root)
+            .args(["check", "--quiet", "--format", "json", "--base", "HEAD~1"])
+            .arg(mode)
+            .arg("--root")
+            .arg(root)
+            .output()
+            .map_err(|error| format!("{mode}: run ripr: {error}"))?;
+        if !output.status.success() {
+            return Err(format!(
+                "{mode}: ripr check exited with {}: {}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr)
+            ));
+        }
+        let report: Value = serde_json::from_slice(&output.stdout)
+            .map_err(|error| format!("{mode}: check output is not JSON: {error}"))?;
+        report["findings"]
+            .as_array()
+            .and_then(|findings| findings.first())
+            .cloned()
+            .ok_or_else(|| format!("{mode}: no finding in {report}"))
+    };
+
+    let committed = check("--committed")?;
+    assert_eq!(committed["classification"], "exposed", "{committed}");
+    assert_eq!(related_count(&committed), 1, "{committed}");
+
+    let worktree = check("--worktree")?;
+    assert_ne!(worktree["classification"], "exposed", "{worktree}");
+    assert_eq!(related_count(&worktree), 0, "{worktree}");
     Ok(())
 }

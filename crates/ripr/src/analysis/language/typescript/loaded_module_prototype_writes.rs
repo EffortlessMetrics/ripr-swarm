@@ -25,7 +25,8 @@
 //!
 //! - writers: a workspace source whose text holds `prototype` and a load
 //!   (`import` / `require`). Counted, at any depth, on a receiver chain that
-//!   starts at a name the file imports and ends in `.prototype`: a plain or
+//!   starts at a name the file imports (an import, or a `require` binding
+//!   declared at any depth) and ends in `.prototype`: a plain or
 //!   compound assignment to a dotted or string-literal member, the literal
 //!   keys of `Object.assign(X.prototype, { ... })`, and the literal key of
 //!   `Object.defineProperty(X.prototype, 'key', ...)`. A file that patches a
@@ -34,7 +35,11 @@
 //! - loads: relative static imports, re-exports, `require('...')` and
 //!   `import('...')` with a literal specifier at any depth, followed
 //!   [`MAX_LOAD_HOPS`] hops and [`MAX_LOADED_FILES`] files from the test
-//!   file. A bare, aliased or computed specifier is not followed.
+//!   file. A bare, aliased or computed specifier is not followed;
+//! - files: only sources this analysis read (its snapshot of the workspace).
+//!   A load that names no such source is not followed and nothing is read
+//!   from disk, so an untracked file or one the read budget refused cannot
+//!   change a committed-history result.
 //!
 //! The entry is a member name, as for an in-file replacement, so it can only
 //! withhold a relation, never grant one. A patch that still calls the
@@ -44,13 +49,13 @@
 use super::owners::extract_imports_for_test_file;
 use super::parse::parse_on_worker;
 use super::paths::{is_relative_specifier, normalized_path};
-use super::setup_file_mocks::{join_normalized, parent_dir, resolve_module_file};
+use super::setup_file_mocks::{join_normalized, module_file_candidates, parent_dir};
 use super::source_type_for;
 use super::types::{Shared, TypeScriptTest};
 use oxc_ast::ast::{
     Argument, AssignmentExpression, AssignmentTarget, CallExpression, ExportAllDeclaration,
     ExportNamedDeclaration, Expression, ImportDeclaration, ImportExpression, ObjectPropertyKind,
-    PropertyKey,
+    PropertyKey, VariableDeclarator,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_parser::Parser;
@@ -74,7 +79,6 @@ struct ModuleFacts {
 /// Add the prototype members a loaded module replaces to each test's
 /// `member_replacements_in_file`.
 pub(crate) fn apply_loaded_module_prototype_writes(
-    root: &Path,
     sources: &HashMap<PathBuf, String>,
     tests: &mut [TypeScriptTest],
 ) {
@@ -111,7 +115,7 @@ pub(crate) fn apply_loaded_module_prototype_writes(
             .position(|test| test.file != file)
             .map_or(tests.len(), |offset| start + offset);
         let test_file = normalized_path(&file);
-        let written = loaded_prototype_writes(root, &by_normalized, &mut facts, &test_file);
+        let written = loaded_prototype_writes(&by_normalized, &mut facts, &test_file);
         let mut merged: Vec<String> = tests[start].member_replacements_in_file.to_vec();
         let before = merged.len();
         for name in written {
@@ -142,7 +146,6 @@ fn may_load(source: &str) -> bool {
 /// the hop and file bounds. The test file's own writes are already in its
 /// extraction facts and are not repeated.
 fn loaded_prototype_writes(
-    root: &Path,
     sources: &HashMap<String, &String>,
     facts: &mut HashMap<String, ModuleFacts>,
     test_file: &str,
@@ -153,7 +156,7 @@ fn loaded_prototype_writes(
     for hop in 0..=MAX_LOAD_HOPS {
         let mut next = Vec::new();
         for file in frontier {
-            let found = facts_for(root, sources, facts, &file);
+            let found = facts_for(sources, facts, &file);
             if hop > 0 {
                 written.extend(found.prototype_writes.iter().cloned());
             }
@@ -166,7 +169,7 @@ fn loaded_prototype_writes(
                     break;
                 }
                 if let Some(loaded) = join_normalized(dir, specifier)
-                    .and_then(|path| resolve_module_file(root, sources, &path))
+                    .and_then(|path| resolve_in_snapshot(sources, &path))
                     && seen.insert(loaded.clone())
                 {
                     next.push(loaded);
@@ -178,9 +181,17 @@ fn loaded_prototype_writes(
     written
 }
 
-/// The facts of `file`, read once per analysis.
+/// The source of this analysis that a module path names. A file that is only
+/// on disk (untracked, or refused by the read budget) names nothing.
+fn resolve_in_snapshot(sources: &HashMap<String, &String>, path: &str) -> Option<String> {
+    module_file_candidates(path)
+        .into_iter()
+        .find(|candidate| sources.contains_key(candidate))
+}
+
+/// The facts of `file`, read once per analysis from the sources this
+/// analysis holds.
 fn facts_for(
-    root: &Path,
     sources: &HashMap<String, &String>,
     facts: &mut HashMap<String, ModuleFacts>,
     file: &str,
@@ -188,15 +199,8 @@ fn facts_for(
     if let Some(found) = facts.get(file) {
         return found.clone();
     }
-    let owned;
-    let source: Option<&str> = match sources.get(file) {
-        Some(source) => Some(source),
-        None => {
-            owned = super::bounded_read::read_config_capped(&root.join(file)).ok();
-            owned.as_deref()
-        }
-    };
-    let found = source
+    let found = sources
+        .get(file)
         .map(|source| module_facts(file, source))
         .unwrap_or_default();
     facts.insert(file.to_string(), found.clone());
@@ -216,7 +220,7 @@ fn module_facts(file: &str, source: &str) -> ModuleFacts {
         }
         let imports = extract_imports_for_test_file(&ret.program.body);
         let mut reader = Reader {
-            imported: imports.iter().map(|import| import.local.as_str()).collect(),
+            imported: imports.iter().map(|import| import.local.clone()).collect(),
             facts: ModuleFacts::default(),
         };
         // `const X = require('./x')` binds through the import records.
@@ -229,13 +233,15 @@ fn module_facts(file: &str, source: &str) -> ModuleFacts {
     .unwrap_or_default()
 }
 
-struct Reader<'i> {
-    /// Local names the module binds from an import or a `require`.
-    imported: BTreeSet<&'i str>,
+struct Reader {
+    /// Local names the module binds from an import or a `require`, at any
+    /// depth. A name bound inside one function counts in the whole file:
+    /// scopes are not tracked, and a wider reading can only withhold.
+    imported: BTreeSet<String>,
     facts: ModuleFacts,
 }
 
-impl Reader<'_> {
+impl Reader {
     fn load(&mut self, specifier: &str) {
         if is_relative_specifier(specifier) && !self.facts.loads.iter().any(|s| s == specifier) {
             self.facts.loads.push(specifier.to_string());
@@ -270,7 +276,7 @@ impl Reader<'_> {
     }
 }
 
-impl<'a> Visit<'a> for Reader<'_> {
+impl<'a> Visit<'a> for Reader {
     fn visit_import_declaration(&mut self, import: &ImportDeclaration<'a>) {
         if !import.import_kind.is_type() {
             self.load(import.source.value.as_str());
@@ -297,6 +303,18 @@ impl<'a> Visit<'a> for Reader<'_> {
             self.load(specifier.value.as_str());
         }
         walk::walk_import_expression(self, import);
+    }
+
+    fn visit_variable_declarator(&mut self, declarator: &VariableDeclarator<'a>) {
+        // `const { Cart } = require('./cart')` or `const Cart =
+        // require('./cart').Cart` inside a function: the top-level import
+        // records do not hold it.
+        if declarator.init.as_ref().is_some_and(reads_literal_require) {
+            for identifier in declarator.id.get_binding_identifiers() {
+                self.imported.insert(identifier.name.to_string());
+            }
+        }
+        walk::walk_variable_declarator(self, declarator);
     }
 
     fn visit_assignment_expression(&mut self, assign: &AssignmentExpression<'a>) {
@@ -358,7 +376,7 @@ impl<'a> Visit<'a> for Reader<'_> {
     }
 }
 
-impl Reader<'_> {
+impl Reader {
     /// The static keys of an object-literal argument.
     fn object_literal_keys(&mut self, argument: &Argument<'_>) {
         let Some(Expression::ObjectExpression(object)) = argument
@@ -378,6 +396,25 @@ impl Reader<'_> {
                 PropertyKey::StringLiteral(key) => self.write(key.value.as_str()),
                 _ => {}
             }
+        }
+    }
+}
+
+/// Whether `expression` is `require('<literal>')` or a member read off it.
+fn reads_literal_require(expression: &Expression<'_>) -> bool {
+    let mut current = expression.get_inner_expression();
+    loop {
+        match current {
+            Expression::StaticMemberExpression(member) => {
+                current = member.object.get_inner_expression();
+            }
+            Expression::CallExpression(call) => {
+                return matches!(
+                    call.callee.get_inner_expression(),
+                    Expression::Identifier(callee) if callee.name == "require"
+                ) && matches!(call.arguments.as_slice(), [Argument::StringLiteral(_)]);
+            }
+            _ => return false,
         }
     }
 }

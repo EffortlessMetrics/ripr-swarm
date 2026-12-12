@@ -17,6 +17,19 @@ fn writes_are_counted_on_imported_prototypes_only() {
         writes("const lib = require('./lib');\nlib.Cart.prototype['total'] = () => 1;\n"),
         ["total"]
     );
+    // A `require` binding declared inside a function is imported too.
+    assert_eq!(
+        writes(
+            "function install() {\n  const { Cart } = require('./cart');\n  Cart.prototype.first = () => 1;\n}\ninstall();\n"
+        ),
+        ["first"]
+    );
+    assert_eq!(
+        writes(
+            "function install() {\n  const Cart = require('./cart').Cart;\n  Cart.prototype.last = () => 1;\n}\n"
+        ),
+        ["last"]
+    );
     // A constructor the file declares is the owner-side rule's subject.
     assert!(
         writes("import './cart';\nfunction Cart() {}\nCart.prototype.first = () => 1;\n")
