@@ -988,7 +988,7 @@ fn workflow_settings_choose_the_sarif_baseline_and_comment_lines() -> TestResult
     assert!(sarif.starts_with("- Diff SARIF: generated\n- Repo seam SARIF: generated\n- Badge JSON: generated\n- Badge Shields JSON: missing or skipped\n"), "{sarif}");
     // An uploaded diff SARIF becomes code-scanning review comments that
     // `RIPR_COMMENT_MODE` does not control; the summary says so.
-    const CODE_SCANNING: &str = "- Code scanning shows each uploaded diff finding on a changed line as a review comment from `github-advanced-security[bot]`, including findings ripr could not judge. `RIPR_COMMENT_MODE` does not control them; set `RIPR_UPLOAD_SARIF` to `\"false\"` in the workflow to stop them.\n";
+    const CODE_SCANNING: &str = "- Code scanning shows each uploaded diff finding on a changed line as a review comment from `github-advanced-security[bot]`; findings ripr could not judge are left out of the upload and stay in the `ripr-reports` artifact. `RIPR_COMMENT_MODE` does not control these comments; set `RIPR_UPLOAD_SARIF` to `\"false\"` in the workflow to stop them.\n";
     assert!(sarif.contains(CODE_SCANNING), "{sarif}");
     let disabled = fixture.render_with(&[], "false", "", "plan`x")?;
     let disabled_sarif = block(&disabled, "### SARIF and badge status");

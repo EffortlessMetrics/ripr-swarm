@@ -165,22 +165,23 @@ fn render_body(
         body.push_str("RIPR found no weak-evidence spots in this revision (static, advisory; not a statement that the tests are sufficient).\n");
     }
     if !rows.is_empty() {
+        let spots = if total == 1 {
+            "1 changed-behavior spot".to_string()
+        } else {
+            format!("{total} changed-behavior spots")
+        };
         body.push_str(&format!(
-            "{total} changed-behavior spot(s) where the tests may not notice a wrong result.\n\n"
+            "{spots} where the tests may not notice a wrong result.\n\n"
         ));
-        body.push_str("| Where | Behavior | Missing check |\n| --- | --- | --- |\n");
+        body.push_str("| Where | Changed code | What the tests may miss |\n| --- | --- | --- |\n");
         for row in rows.iter().take(MAX_ROWS) {
             let (file, line) = crate::output::review_comments::digest::row_location(row);
             let place = format!("{}:{line}", clean(&file));
-            let behavior = crate::output::review_comments::digest::row_behavior(row);
-            let discriminator = row["missing_discriminator"]
-                .as_str()
-                .unwrap_or("see the full report");
             body.push_str(&format!(
                 "| {} | {} | {} |\n",
                 code(&place),
-                code(&clean(&behavior)),
-                code(discriminator)
+                changed_code(row),
+                prose(may_miss(row))
             ));
         }
         let hidden = total.saturating_sub(MAX_ROWS);
@@ -214,6 +215,45 @@ fn render_body(
         ));
     }
     body
+}
+
+/// The changed expression and the short name of its owner, or the seam kind
+/// and full owner when the row carries no expression (#17807).
+fn changed_code(row: &Value) -> String {
+    let owner = row["owner"]
+        .as_str()
+        .filter(|owner| !owner.trim().is_empty());
+    let Some(expression) = non_blank(&row["seam"]["expression"]) else {
+        // A gap-ledger card has no seam or owner: its kind alone (#17926).
+        return code(&clean(
+            &crate::output::review_comments::digest::row_behavior(row),
+        ));
+    };
+    let expression = if expression.chars().count() > MAX_CELL_CHARS {
+        let mut cut: String = expression.chars().take(MAX_CELL_CHARS - 1).collect();
+        cut.push('…');
+        cut
+    } else {
+        expression.to_string()
+    };
+    match owner.and_then(|owner| owner.rsplit("::").next()) {
+        Some(short) if !short.trim().is_empty() => {
+            format!("{} in {}", code(&expression), code(short.trim()))
+        }
+        _ => code(&expression),
+    }
+}
+
+/// The missing discriminator, else the row's own reason, else a pointer to
+/// the full report.
+fn may_miss(row: &Value) -> &str {
+    non_blank(&row["missing_discriminator"])
+        .or_else(|| non_blank(&row["reason"]))
+        .unwrap_or("see the full report")
+}
+
+fn non_blank(value: &Value) -> Option<&str> {
+    value.as_str().filter(|value| !value.trim().is_empty())
 }
 
 pub(crate) fn is_plain_command(command: &str) -> bool {
@@ -251,6 +291,23 @@ fn clean(raw: &str) -> String {
 
 fn code(raw: &str) -> String {
     format!("`{}`", clean(raw))
+}
+
+/// Cleaned plain text for a table cell outside a code span: the emphasis,
+/// link and entity markup `clean` leaves alone is escaped as well.
+fn prose(raw: &str) -> String {
+    let mut out = String::new();
+    for ch in clean(raw).chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '\\' | '*' | '_' | '[' | ']' | '~' | '!' | '#' => {
+                out.push('\\');
+                out.push(ch);
+            }
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 /// Only the run URL GitHub gave the workflow: https, no whitespace or
