@@ -9,8 +9,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
-#[path = "../common/fixture_git.rs"]
-mod fixture_git;
+use crate::common::fixture_git;
 
 const GAP: &str = "gap:54c07ec8eeadf203";
 const CURRENT_CORPUS_CACHE_SCHEMA_VERSION: &str = "1.248";

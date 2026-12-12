@@ -9,6 +9,38 @@ use std::time::{Duration, Instant};
 mod common;
 use common::fixture_git::fixture_git_ok;
 
+#[cfg(feature = "lang-typescript")]
+#[path = "support/typescript_related_rows.rs"]
+mod typescript_related_rows;
+
+#[cfg(feature = "lang-typescript")]
+#[test]
+fn typescript_rows_reach_mcp_gap_evidence() -> Result<(), String> {
+    let dir = typescript_related_rows::workspace(false)?;
+    let findings = typescript_related_rows::findings(dir.path())?;
+    let mut session = SequentialStdio::spawn(dir.path())?;
+    let timeout = Duration::from_mins(3);
+    session.call("discover", "server/discover", json!({}), timeout)?;
+    let refresh = session.call_tool("refresh", "ripr_refresh", json!({}), timeout)?;
+    let refreshed = structured_tool_success(&refresh, "TypeScript refresh")?;
+    assert_eq!(refreshed["attempt"]["state"], "completed");
+    for (index, finding) in findings.iter().enumerate() {
+        let id = finding["id"].as_str().ok_or("missing finding id")?;
+        let response = session.call_tool(
+            &format!("finding-{index}"),
+            "ripr_get_gap",
+            json!({"canonical_id": id}),
+            timeout,
+        )?;
+        let gap = structured_tool_success(&response, "TypeScript gap")?;
+        typescript_related_rows::verify_rows(
+            &finding["related_tests"],
+            &gap["item"]["related_tests"],
+        )?;
+    }
+    Ok(())
+}
+
 #[path = "support/mcp_stdio_observation.rs"]
 mod process_observation;
 
