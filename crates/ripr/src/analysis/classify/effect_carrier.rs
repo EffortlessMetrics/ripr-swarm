@@ -901,7 +901,7 @@ impl<'a> EffectStateCarrier<'a> {
     fn establish_inner(
         probe: &Probe,
         owner: &FunctionSummary,
-        index: &RustIndex,
+        index: &'a RustIndex,
         workspace_complete: bool,
         effect_methods: &EffectMethods<'_>,
         relaxed: bool,

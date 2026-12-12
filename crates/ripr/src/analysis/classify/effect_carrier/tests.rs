@@ -1430,25 +1430,28 @@ mod tests {
         STORE.replace("CALL", call).replace("EXTRA", extra)
     }
 
-    /// `(strict carrier, fail-closed carrier)` for `call` in `receive`.
-    fn carriers(
-        call: &str,
-        extra: &str,
-    ) -> (
-        Option<EffectStateCarrier>,
-        Option<EffectStateCarrier>,
-        RustIndex,
-    ) {
+    /// The workspace with `call` in `receive` and `extra` beside it.
+    fn fixture(call: &str, extra: &str) -> RustIndex {
         let lib = source(call, extra);
-        let index = index(&[(LIB, lib.as_str()), ("tests/t.rs", TEST)]);
-        let owner = owner(&index, "receive");
+        index(&[(LIB, lib.as_str()), ("tests/t.rs", TEST)])
+    }
+
+    /// `(strict carrier, fail-closed carrier)` for `call` in `receive`.
+    fn carriers<'i>(
+        index: &'i RustIndex,
+        call: &str,
+    ) -> (
+        Option<EffectStateCarrier<'i>>,
+        Option<EffectStateCarrier<'i>>,
+    ) {
+        let owner = owner(index, "receive");
         let probe = effect_probe(owner, call);
-        let methods = EffectMethods::new(&index);
+        let methods = EffectMethods::new(index);
         let strict =
-            EffectStateCarrier::establish_with_methods(&probe, owner, &index, true, &methods);
+            EffectStateCarrier::establish_with_methods(&probe, owner, index, true, &methods);
         let open =
-            EffectStateCarrier::unbounded_receiver_effect(&probe, owner, &index, true, &methods);
-        (strict, open, index)
+            EffectStateCarrier::unbounded_receiver_effect(&probe, owner, index, true, &methods);
+        (strict, open)
     }
 
     fn projection(text: &str) -> OracleFact {
@@ -1469,7 +1472,8 @@ mod tests {
             ("self::refresh_store(self);", SETTER),
             ("crate::refresh_store(self);", SETTER),
         ] {
-            let (strict, _, index) = carriers(call, extra);
+            let index = fixture(call, extra);
+            let (strict, _) = carriers(&index, call);
             assert!(
                 strict.is_some(),
                 "`{call}` must establish a bounded carrier"
@@ -1489,7 +1493,8 @@ mod tests {
     #[test]
     fn same_named_function_in_another_module_leaves_the_callee_unbounded() {
         let extra = "pub mod a { use super::Store; pub fn refresh_store(s: &mut Store) { s.low = s.stock < 5; } }\npub mod b { use super::Store; pub fn refresh_store(s: &mut Store) { s.low = false; } }";
-        let (strict, open, index) = carriers("a::refresh_store(self);", extra);
+        let index = fixture("a::refresh_store(self);", extra);
+        let (strict, open) = carriers(&index, "a::refresh_store(self);");
         assert!(
             strict.is_none(),
             "two same-named functions are not an identity"
@@ -1509,17 +1514,19 @@ mod tests {
     #[test]
     fn same_named_associated_function_is_not_a_module_function() {
         let extra = "pub mod util { use super::Store; pub fn refresh_store(s: &mut Store) { s.low = s.stock < 5; } }\nimpl Store { pub fn refresh_store(&mut self) {} }";
-        let (strict, open, _) = carriers("util::refresh_store(self);", extra);
+        let fixture_index = fixture("util::refresh_store(self);", extra);
+        let (strict, open) = carriers(&fixture_index, "util::refresh_store(self);");
         assert!(strict.is_none());
         assert!(open.is_some_and(|carrier| carrier.unbounded));
     }
 
     #[test]
     fn field_borrow_is_bounded_by_the_lent_field_and_shadowed_callee_stays_unresolved() {
-        let (strict, open, index) = carriers(
+        let index = fixture(
             "set_low(&mut self.low, self.stock);",
             "pub fn set_low(l: &mut bool, st: u32) { *l = st < 5; }",
         );
+        let (strict, open) = carriers(&index, "set_low(&mut self.low, self.stock);");
         assert!(strict.is_none());
         assert!(
             open.is_some(),
@@ -1553,7 +1560,8 @@ mod tests {
 
     #[test]
     fn unbounded_carrier_keeps_a_whole_receiver_and_refuses_aliased_projections() {
-        let (_, open, _) = carriers("util::elsewhere(self);", "");
+        let fixture_index = fixture("util::elsewhere(self);", "");
+        let (_, open) = carriers(&fixture_index, "util::elsewhere(self);");
         assert!(
             open.is_some(),
             "an unresolved receiver-lending call is unbounded"
@@ -1588,7 +1596,8 @@ mod tests {
 
     #[test]
     fn written_projected_field_keeps_credit_even_when_a_field_type_is_user_defined() {
-        let (strict, open, index) = carriers("refresh_store(&mut *self);", LOG_WRITER);
+        let index = fixture("refresh_store(&mut *self);", LOG_WRITER);
+        let (strict, open) = carriers(&index, "refresh_store(&mut *self);");
         assert!(
             strict.is_none(),
             "a user-typed field keeps the strict gate closed"
@@ -1609,7 +1618,8 @@ mod tests {
         // #6753 review: `std::mem::replace` writes exactly the lent field, so
         // a projection reading it keeps credit and another field's does not.
         let call = "std::mem::replace(&mut self.log, vec![Event::Received { qty: 5 }]);";
-        let (_, open, index) = carriers(call, "");
+        let index = fixture(call, "");
+        let (_, open) = carriers(&index, call);
         assert!(open.is_some(), "a field lend must get a carrier");
         let Some(open) = open else {
             return;
