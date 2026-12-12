@@ -6,8 +6,8 @@ use super::{
     NameScopes,
     name_scope::{
         TreeScopeIndex, every_mention_bound_locally_in_fragment,
-        every_mention_bound_locally_in_tree, name_scopes_for_test_caller,
-        nested_block_renames_in_tree,
+        every_mention_bound_locally_in_tree, name_mentioned_inside_macro_in_tree,
+        name_scopes_for_test_caller, nested_block_renames_in_tree,
     },
     parse_clean_source_file,
     ra::LineIndex,
@@ -489,6 +489,25 @@ impl SourceSnapshot {
         nested_block_renames_in_tree(
             &tree,
             ancestors,
+            &self.lines,
+            caller.start_line,
+            &caller.name,
+            name,
+        )
+    }
+
+    /// Whether the test `caller` spells `name` inside a macro invocation; see
+    /// `name_mentioned_inside_macro_in_tree`. `true` for a macro-generated
+    /// test and an unparsed file, whose mentions cannot be placed.
+    pub(crate) fn name_mentioned_inside_macro(&self, caller: &TestSummary, name: &str) -> bool {
+        if caller.generated.is_some() {
+            return true;
+        }
+        let Some(parse) = self.parse.as_ref() else {
+            return true;
+        };
+        name_mentioned_inside_macro_in_tree(
+            &parse.tree(),
             &self.lines,
             caller.start_line,
             &caller.name,

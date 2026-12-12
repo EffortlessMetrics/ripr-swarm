@@ -256,6 +256,40 @@ fn scoped_function_in_tree(
     Some((function, scopes))
 }
 
+/// Whether the authored function `fn_name` at `fn_line` spells `name` inside
+/// a macro invocation. `true` when the function cannot be placed, so a caller
+/// that only trusts settled macros keeps its prior reading (#14508).
+pub(crate) fn name_mentioned_inside_macro_in_tree(
+    tree: &ast::SourceFile,
+    line_index: &LineIndex,
+    fn_line: usize,
+    fn_name: &str,
+    name: &str,
+) -> bool {
+    let mut functions = tree.syntax().descendants().filter_map(|node| {
+        let function = ast::Fn::cast(node)?;
+        let token = function.fn_token()?;
+        let named = function.name().is_some_and(|ident| ident.text() == fn_name);
+        (named && line_index.line(token.text_range().start()) == fn_line).then_some(function)
+    });
+    let (Some(function), None) = (functions.next(), functions.next()) else {
+        return true;
+    };
+    let Some(body) = function.body() else {
+        return true;
+    };
+    body.syntax()
+        .descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+        .any(|token| {
+            token.kind() == ra_ap_syntax::SyntaxKind::IDENT
+                && unraw(token.text()) == name
+                && token
+                    .parent_ancestors()
+                    .any(|node| ast::MacroCall::can_cast(node.kind()))
+        })
+}
+
 /// For the authored function `fn_name` declared at `fn_line`: when every bare
 /// mention of `name` in its body sits inside a nested block whose own `use`
 /// items bind `name` only by renaming another path (`{ use super::other as

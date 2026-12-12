@@ -585,6 +585,11 @@ impl<'a> CompactGripContext<'a> {
         if alias_lines.is_empty() {
             return false;
         }
+        // An assertion macro a sibling root may redefine can call the
+        // same-named owner itself, so the earlier relation stands there.
+        if crate::analysis::classify::call_sits_in_an_unsettled_macro(self.index, test, call_name) {
+            return false;
+        }
         let mut saw_call = false;
         for call in test.calls.iter().filter(|call| call.name == call_name) {
             saw_call = true;

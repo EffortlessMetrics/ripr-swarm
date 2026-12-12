@@ -4978,6 +4978,26 @@ pub(in crate::analysis) fn test_calls_only_a_renamed_other_function(
             .all(|qualifier| matches!(qualifier, Some(segments) if segments.is_empty()))
 }
 
+/// Whether a call of `name` in `test` sits in a macro whose definition is not
+/// settled: the module chain up to the crate root is not known (a file a
+/// sibling root also mounts, a crate that may export a std-named macro), so
+/// the macro may be redefined and may itself call another function of that
+/// name. The alias reading (#14508) keeps the earlier relation there, by the
+/// rule the nested-block rename reading follows (#16277).
+pub(in crate::analysis) fn call_sits_in_an_unsettled_macro(
+    index: &RustIndex,
+    test: &TestSummary,
+    name: &str,
+) -> bool {
+    macro_scope_ancestors(index, test).is_none()
+        && index
+            .source_syntax
+            .get(index, &test.file)
+            .is_none_or(|snapshot| {
+                snapshot.name_mentioned_inside_macro(test, name.trim_start_matches("r#"))
+            })
+}
+
 /// #14552: whether every mention of the free owner's name in `test` is
 /// bound by a local of the test body (`let dt = |x| x + 1;`, `let dt =
 /// other;`, a closure parameter, a nested `fn dt`), so the test never calls
