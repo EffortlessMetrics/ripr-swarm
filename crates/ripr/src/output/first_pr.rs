@@ -1420,6 +1420,32 @@ impl TopGapSelection {
 }
 
 fn select_from_gap_ledger(gap_ledger: &Value, root: &Path, options: &FirstPrOptions) -> Selection {
+    // #16512: an unsupported stamped schema must not have its status or
+    // records interpreted. Run the shared check before any field is read.
+    if let Err(message) =
+        crate::output::gap_decision_ledger::validate_stamped_gap_ledger_schema(gap_ledger)
+    {
+        return if options.gap_ledger_explicit {
+            Selection::Blocked {
+                state: "malformed_artifact".to_string(),
+                message: format!(
+                    "The gap decision ledger could not be parsed: {message}. Choose a new output path for the regenerated ledger and pass that path with --gap-ledger on your next run. Leave the original file unchanged."
+                ),
+                next_command: None,
+                reason_code: None,
+                withhold_gap_ledger_regeneration: true,
+            }
+        } else {
+            Selection::blocked(
+                "malformed_artifact",
+                format!("The gap decision ledger could not be parsed: {message}"),
+                Some(format!(
+                    "Regenerate the gap ledger with `{}` before assigning repair work.",
+                    regenerate_gap_ledger_command(root, options)
+                )),
+            )
+        };
+    }
     let records = gap_records(gap_ledger);
     // A foreign or unknown producer root cannot authorize a command that
     // overwrites the supplied check artifact, regardless of ledger status or

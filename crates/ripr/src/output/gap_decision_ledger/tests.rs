@@ -5728,3 +5728,35 @@ fn rust_repo_exposure_carries_only_one_complete_drafted_boundary() -> Result<(),
     }
     Ok(())
 }
+
+#[test]
+fn stamped_gap_ledger_schema_version_is_validated() -> Result<(), String> {
+    let future = serde_json::json!({
+        "schema_version": "0.2",
+        "kind": "gap_decision_ledger",
+        "records": [{"gap_id": "gap:future"}]
+    });
+    let error = parse_gap_records_json(&future.to_string())
+        .err()
+        .ok_or("a future ledger schema must be refused")?;
+    assert!(error.contains("[unsupported_schema]"), "{error}");
+    assert!(error.contains("0.2"), "{error}");
+    assert!(error.contains("0.1"), "{error}");
+
+    let missing = serde_json::json!({
+        "kind": "gap_decision_ledger",
+        "records": [{"gap_id": "gap:missing"}]
+    });
+    let error = parse_gap_records_json(&missing.to_string())
+        .err()
+        .ok_or("a ledger without its schema version must be refused")?;
+    assert!(error.contains("[unsupported_schema]"), "{error}");
+
+    // Bare records envelopes and fixture cases are legacy inputs to this
+    // parser, not stamped ledgers; they remain accepted.
+    let legacy = serde_json::json!({"records": [{"gap_id": "gap:legacy"}]});
+    let records = parse_gap_records_json(&legacy.to_string())
+        .map_err(|error| format!("legacy records envelope rejected: {error}"))?;
+    assert_eq!(records.len(), 1);
+    Ok(())
+}

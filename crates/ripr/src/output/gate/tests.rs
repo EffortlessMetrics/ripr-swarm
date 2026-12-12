@@ -510,6 +510,32 @@ fn gate_gap_ledger_that_is_not_a_ledger_names_accepted_sources() -> Result<(), S
 }
 
 #[test]
+fn gate_rejects_a_future_gap_ledger_schema_before_reading_records() -> Result<(), String> {
+    let dir = temp_dir("gate-gap-ledger-schema")?;
+    let ledger = write_temp_json(
+        &dir,
+        "gap-decision-ledger.json",
+        r#"{"schema_version":"0.2","kind":"gap_decision_ledger","records":[{"gap_id":"gap:future"}]}"#,
+    )?;
+    let (_fixture_input, mut input) = fixture_input(GateMode::VisibleOnly)?;
+    input.pr_guidance = None;
+    input.gap_ledger = Some(ledger);
+
+    let report = build_gate_decision_report(&input)?;
+    assert_eq!(report.status, "config_error");
+    let error = report
+        .config_errors
+        .iter()
+        .find(|error| error.contains("gap decision ledger input"))
+        .ok_or("missing gap-ledger schema config error")?;
+    assert!(error.contains("[unsupported_schema]"), "{error}");
+    assert!(error.contains("0.2"), "{error}");
+    assert!(error.contains("supports `0.1`"), "{error}");
+    ignore_remove_dir_all(dir);
+    Ok(())
+}
+
+#[test]
 fn gate_calibrated_mode_requires_explicit_baseline() -> Result<(), String> {
     let (_fixture_input, input) = fixture_input(GateMode::CalibratedGate)?;
     let report = build_gate_decision_report(&input)?;

@@ -21530,7 +21530,12 @@ force; a distinct checkout with identical content is still a wrong root.
 `ripr reports gap-ledger --records <path>` renders a read-only advisory ledger
 from explicit `GapRecord` input. The input may be a `records` array,
 `gap_records` array, raw record array, or the `fixtures/gap-decision-ledger`
-corpus shape where each case contains `expected_gap_record`.
+corpus shape where each case contains `expected_gap_record`. Once the input is
+a stamped ledger (it carries `schema_version` or names
+`kind: "gap_decision_ledger"`), readers accept only the current ledger schema
+`0.1`; a missing, non-string, older, or newer version is rejected as
+`[unsupported_schema]` before any records are read. Unstamped legacy record
+envelopes remain accepted for compatibility (#16512).
 
 `ripr reports gap-ledger --repo-exposure <path>` derives conservative
 repo-scoped Rust `GapRecord` entries from existing

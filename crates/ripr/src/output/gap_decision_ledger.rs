@@ -748,7 +748,19 @@ pub(crate) fn build_gap_decision_ledger_report(
     let mut source_refusal_repair_route = None;
     let mut records = match input.records_json {
         Ok(contents) => {
-            let source_value = serde_json::from_str::<Value>(&contents).ok();
+            let mut source_value = serde_json::from_str::<Value>(&contents).ok();
+            // #16512: validate the stamped schema before any metadata is
+            // snapshotted. An unsupported-version envelope is rejected by the
+            // parse below; its `analysis_outcome`, `run_limitations`, root and
+            // provenance members must not ride into the blocked replacement,
+            // which this binary stamps with its own supported version.
+            if matches!(input.source_kind, GapDecisionLedgerSourceKind::Records)
+                && source_value
+                    .as_ref()
+                    .is_some_and(|value| validate_stamped_gap_ledger_schema(value).is_err())
+            {
+                source_value = None;
+            }
             source_content_committed = source_value
                 .as_ref()
                 .and_then(|value| value.pointer("/artifact/content_sha256"))
@@ -1262,6 +1274,45 @@ pub(crate) fn parse_gap_record_source_json(
     )
 }
 
+/// Validate the stamped ledger envelope before reading any records from it.
+/// Bare `records`/`gap_records` arrays and fixture-case envelopes are legacy
+/// parser inputs, not ledgers, so they keep their compatibility path. Once a
+/// document stamps `schema_version` or names itself `gap_decision_ledger`, a
+/// reader must not silently apply the supported-version contract to bytes it
+/// does not understand (#16512).
+pub(crate) fn validate_stamped_gap_ledger_schema(value: &Value) -> Result<(), String> {
+    let Some(object) = value.as_object() else {
+        return Ok(());
+    };
+    let schema = object.get("schema_version");
+    let names_ledger = object.get("kind").and_then(Value::as_str) == Some(REPORT_KIND);
+    if schema.is_none() && !names_ledger {
+        return Ok(());
+    }
+    if schema.and_then(Value::as_str) == Some(SCHEMA_VERSION) {
+        return Ok(());
+    }
+    let found = match schema {
+        None => "missing".to_string(),
+        Some(Value::String(found)) => format!("`{found}`"),
+        Some(found) => format!("not a string (found {})", json_type_name(found)),
+    };
+    Err(format!(
+        "[unsupported_schema] the gap decision ledger schema_version is {found}, but this binary supports `{SCHEMA_VERSION}`; regenerate the ledger with a compatible ripr or read it with the ripr version that wrote it instead of treating it as `{SCHEMA_VERSION}` records"
+    ))
+}
+
+fn json_type_name(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "null",
+        Value::Bool(_) => "a boolean",
+        Value::Number(_) => "a number",
+        Value::String(_) => "a string",
+        Value::Array(_) => "an array",
+        Value::Object(_) => "an object",
+    }
+}
+
 fn parse_gap_record_source_json_with_root(
     contents: &str,
     selected_root: Option<&Path>,
@@ -1271,6 +1322,7 @@ fn parse_gap_record_source_json_with_root(
             "invalid JSON: {err}; regenerate the input with the command that wrote it, then rerun"
         )
     })?;
+    validate_stamped_gap_ledger_schema(&value)?;
     let root = value
         .as_object()
         .and_then(|object| object.get("root"))

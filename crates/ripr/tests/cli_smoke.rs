@@ -109,6 +109,8 @@ mod findings_byte_budget;
 #[cfg(unix)]
 #[path = "cli_smoke/first_pr_write_failure.rs"]
 mod first_pr_write_failure;
+#[path = "cli_smoke/gap_ledger_schema_version.rs"]
+mod gap_ledger_schema_version;
 #[cfg(feature = "lang-rust")]
 #[path = "cli_smoke/human_full_shared.rs"]
 mod human_full_shared;

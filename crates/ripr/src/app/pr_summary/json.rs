@@ -75,6 +75,11 @@ fn build_summary(
     baseline_value: Option<&Value>,
     attempt_ledger_value: Option<&Value>,
 ) -> PrEvidenceSummaryJson {
+    // #16512: every entry point, the public library builder included, projects
+    // nothing from a gap ledger stamped with an unsupported schema version.
+    let gap_ledger_value = gap_ledger_value.filter(|value| {
+        crate::output::gap_decision_ledger::validate_stamped_gap_ledger_schema(value).is_ok()
+    });
     let analysis_outcome = diff_report_value
         .and_then(|value| value.get("analysis_outcome"))
         .cloned();

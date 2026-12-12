@@ -682,6 +682,19 @@ fn parse_sources(input: &PrEvidenceLedgerInput) -> ParsedSources {
         &input.gap_ledger_json,
         &mut parsed.warnings,
     );
+    // #16512: an unsupported stamped ledger is invalid input; no route or
+    // record is read from it.
+    if let Some(Err(message)) = parsed
+        .gap_ledger
+        .as_ref()
+        .map(crate::output::gap_decision_ledger::validate_stamped_gap_ledger_schema)
+    {
+        let path = input.gap_ledger_path.as_deref().unwrap_or_default();
+        parsed.warnings.push(format!(
+            "optional gap decision ledger input {path} is invalid: {message}"
+        ));
+        parsed.gap_ledger = None;
+    }
     parsed.recommendation_calibration = parse_optional_json(
         "recommendation calibration",
         input.recommendation_calibration_path.as_deref(),

@@ -1395,3 +1395,49 @@ fn is_verify_failure_result_matches_expected_tokens() {
     assert!(!is_verify_failure_result(""));
     assert!(!is_verify_failure_result("unknown"));
 }
+
+/// #16512: the public library builder applies the same schema-version check
+/// as `ripr pr-summary`, so an unsupported stamped ledger projects no counts.
+#[test]
+fn library_builder_projects_nothing_from_an_unsupported_ledger_version() {
+    let ledger = |version: &str| {
+        serde_json::json!({
+            "schema_version": version,
+            "kind": "gap_decision_ledger",
+            "summary": {
+                "repairable_total": 7,
+                "static_limitation_total": 2,
+                "receipt_improved_total": 1,
+                "receipt_unchanged_after_attempt_total": 1
+            },
+            "records": []
+        })
+    };
+    let supported = build_pr_evidence_summary(None, Some(&ledger("0.1")), None, None, None, None);
+    assert!(
+        matches!(supported.gaps.total_actionable, U64OrNotAvailable::Value(7)),
+        "a supported 0.1 ledger projects its repairable count"
+    );
+    let future = build_pr_evidence_summary(None, Some(&ledger("0.2")), None, None, None, None);
+    assert!(
+        matches!(
+            future.gaps.total_actionable,
+            U64OrNotAvailable::NotAvailable
+        ),
+        "an unsupported 0.2 ledger projects no actionable count"
+    );
+    assert!(
+        matches!(
+            future.gaps.total_static_limitation,
+            U64OrNotAvailable::NotAvailable
+        ),
+        "an unsupported 0.2 ledger projects no static-limitation count"
+    );
+    assert!(
+        matches!(
+            future.receipt_status.receipts_present,
+            U64OrNotAvailable::NotAvailable
+        ),
+        "an unsupported 0.2 ledger projects no receipt count"
+    );
+}
