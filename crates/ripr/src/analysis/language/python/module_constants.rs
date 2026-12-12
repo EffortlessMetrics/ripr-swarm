@@ -36,6 +36,7 @@ use super::source_facts::parse_module_result;
 use super::source_utils::{SourceText, line_for_range_start, text_for_range};
 use super::{PythonImport, PythonTest, expr_full_name};
 use rustpython_parser::ast::{self, Expr, Ranged, Stmt};
+use rustpython_parser::text_size::TextRange;
 use rustpython_parser::{Mode, Tok, lexer::lex};
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -1437,6 +1438,7 @@ fn writes_namespace_dynamically(source: &str) -> bool {
             Err(_) => return writes_namespace_in_text(source),
         }
     }
+    let patch_reachable = patch_writer_reachable(&tokens);
     // 0: nothing pending, 1: just read `sys`, 2: just read `sys.`.
     let mut after_sys = 0;
     // An `import` statement binds a name; it writes nothing (#11102).
@@ -1457,7 +1459,8 @@ fn writes_namespace_dynamically(source: &str) -> bool {
             Tok::Name { .. }
                 if in_import && !matches!(tokens.get(index + 1), Some((Tok::As, _))) => {}
             Tok::Name { name } => {
-                if DYNAMIC_NAMESPACE_WRITERS.contains(&name.as_str())
+                if (DYNAMIC_NAMESPACE_WRITERS.contains(&name.as_str())
+                    && (name != "patch" || patch_reachable))
                     || (after_sys == 2 && name == "modules")
                 {
                     return true;
@@ -1480,13 +1483,23 @@ fn writes_namespace_dynamically(source: &str) -> bool {
                     && !value.trim().contains(char::is_whitespace)
                     && value
                         .split(|c: char| !(c.is_alphanumeric() || c == '_'))
-                        .any(|part| DYNAMIC_NAMESPACE_WRITERS.contains(&part)) =>
+                        .any(|part| {
+                            DYNAMIC_NAMESPACE_WRITERS.contains(&part)
+                                && (part != "patch" || patch_reachable)
+                        }) =>
             {
                 return true;
             }
             Tok::String { kind, .. } if kind.is_any_fstring() => {
                 let text = &source[usize::from(range.start())..usize::from(range.end())];
-                if writes_namespace_in_text(text) {
+                // `f"{self.patch}"` reads an attribute; it is a writer only
+                // where `patch` can be mock's.
+                let writes = DYNAMIC_NAMESPACE_WRITERS
+                    .iter()
+                    .filter(|identifier| patch_reachable || **identifier != "patch")
+                    .any(|identifier| mentions_identifier(text, identifier))
+                    || text.contains("sys.modules");
+                if writes {
                     return true;
                 }
             }
@@ -1496,6 +1509,69 @@ fn writes_namespace_dynamically(source: &str) -> bool {
         line_start = false;
     }
     false
+}
+
+/// Whether `patch` can be `unittest.mock.patch` (or a `mock` / pytest-mock
+/// patcher) in this module (#18112): an import binds the name `patch`, a star
+/// import may, or the module names `mock`, `mocker` or a dynamic importer.
+/// Otherwise `patch` is only a module-local name (a parameter, `def`,
+/// attribute or dict key such as `version.patch`) and writes nothing.
+///
+/// A statement can start after a suite colon on the same line
+/// (`if True: from helpers import patch`, `try: import patch`), so a colon
+/// also opens a statement. A colon elsewhere (a dict, slice, annotation or
+/// lambda) cannot be followed by `import` or by a statement-opening `from`,
+/// and a stray match only keeps `patch` a writer (#18337).
+fn patch_writer_reachable(tokens: &[(Tok, TextRange)]) -> bool {
+    let mut in_import = false;
+    let mut line_start = true;
+    for (token, _) in tokens {
+        match token {
+            Tok::Newline | Tok::Semi => {
+                in_import = false;
+                line_start = true;
+                continue;
+            }
+            Tok::Colon if !in_import => {
+                line_start = true;
+                continue;
+            }
+            Tok::Indent | Tok::Dedent => continue,
+            Tok::Import | Tok::From if line_start => in_import = true,
+            Tok::Star if in_import => return true,
+            Tok::Name { name } => {
+                if (in_import && name == "patch") || names_patch_source(name) {
+                    return true;
+                }
+            }
+            // A dotted string (`locate('importlib.import_module')`) and an
+            // f-string's expressions (`f"{__import__('unittest.mock')...}"`)
+            // can name the same sources; a stray word only keeps `patch` a
+            // writer (review on #18337).
+            Tok::String { value, .. }
+                if value
+                    .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                    .any(names_patch_source) =>
+            {
+                return true;
+            }
+            _ => {}
+        }
+        line_start = false;
+    }
+    false
+}
+
+/// A name through which `patch` can be mock's: a mock marker or a dynamic
+/// importer that can load `unittest.mock` or a module re-exporting it.
+fn names_patch_source(name: &str) -> bool {
+    is_mock_marker(name) || matches!(name, "importlib" | "__import__" | "import_module")
+}
+
+/// `mock`, `mocker` or a pytest-mock fixture spelled `*mocker`
+/// (`class_mocker`, `session_mocker`, `module_mocker`, `package_mocker`).
+fn is_mock_marker(name: &str) -> bool {
+    name == "mock" || name.ends_with("mocker")
 }
 
 const DYNAMIC_NAMESPACE_WRITERS: [&str; 11] = [
