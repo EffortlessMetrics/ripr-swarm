@@ -52,6 +52,15 @@ fn write(root: &Path, file: &str, text: &str) -> Result<(), String> {
 /// `qty` boundary of `<project>/pkg/price.py`. `project` is `""` for a
 /// root-level project or a nested directory such as `py`.
 fn materialize(project: &str, extra: &[(&str, &str)]) -> Result<(TempDirGuard, PathBuf), String> {
+    materialize_change(project, extra, PRICE_BASE, PRICE_HEAD)
+}
+
+fn materialize_change(
+    project: &str,
+    extra: &[(&str, &str)],
+    base: &str,
+    head: &str,
+) -> Result<(TempDirGuard, PathBuf), String> {
     let launch = std::env::temp_dir().join(format!(
         "ripr-nested-verify-cwd-{}-{}",
         std::process::id(),
@@ -71,7 +80,7 @@ fn materialize(project: &str, extra: &[(&str, &str)]) -> Result<(TempDirGuard, P
     write(&root, "README.md", "monorepo\n")?;
     write(&root, &at("pyproject.toml"), PYPROJECT)?;
     write(&root, &at("pkg/__init__.py"), "")?;
-    write(&root, &at("pkg/price.py"), PRICE_BASE)?;
+    write(&root, &at("pkg/price.py"), base)?;
     write(&root, &at("tests/test_price.py"), TEST)?;
     for (file, text) in extra {
         write(&root, file, text)?;
@@ -83,7 +92,7 @@ fn materialize(project: &str, extra: &[(&str, &str)]) -> Result<(TempDirGuard, P
     fixture_git_ok(&root, &["config", "user.email", "fixture@example.invalid"])?;
     fixture_git_ok(&root, &["add", "-A"])?;
     fixture_git_ok(&root, &["commit", "-q", "-m", "base"])?;
-    write(&root, &at("pkg/price.py"), PRICE_HEAD)?;
+    write(&root, &at("pkg/price.py"), head)?;
     fixture_git_ok(&root, &["add", "-A"])?;
     fixture_git_ok(&root, &["commit", "-q", "-m", "head"])?;
     Ok((guard, root))
@@ -125,6 +134,78 @@ fn evidence_line<'a>(finding: &'a serde_json::Value, prefix: &str) -> Option<&'a
         .iter()
         .filter_map(serde_json::Value::as_str)
         .find_map(|line| line.strip_prefix(prefix))
+}
+
+#[test]
+fn exposed_related_pytest_evidence_uses_each_tests_own_project_venv() -> Result<(), String> {
+    let exact = "from pkg.price import offset\n\ndef test_offset():\n    assert offset(1) == 3\n";
+    let (_guard, root) = materialize_change(
+        "py",
+        &[
+            ("py/tests/test_price.py", exact),
+            ("py/.venv/bin/python", ""),
+            ("other project/setup.py", ""),
+            ("other project/tests/test_sibling.py", exact),
+            ("other project/venv/bin/python", ""),
+        ],
+        "def offset(value):\n    return value + 1\n",
+        "def offset(value):\n    return value + 2\n",
+    )?;
+    let json = check(&root, "json")?;
+    let document: serde_json::Value = serde_json::from_str(&json).map_err(|e| e.to_string())?;
+    let finding = document["findings"]
+        .as_array()
+        .and_then(|rows| rows.iter().find(|f| f["classification"] == "exposed"))
+        .ok_or_else(|| format!("missing exposed price finding: {json}"))?;
+    let evidence = finding["evidence"].as_array().ok_or("missing evidence")?;
+    for command in [
+        "(cd -P -- ./py && .venv/bin/python -m pytest tests/test_price.py::test_offset)",
+        "(cd -P -- './other project' && venv/bin/python -m pytest tests/test_sibling.py::test_offset)",
+    ] {
+        let expected = format!("test_verify_command: {command} (test_offset)");
+        assert!(
+            evidence
+                .iter()
+                .any(|line| line.as_str() == Some(expected.as_str())),
+            "{json}"
+        );
+    }
+    assert!(finding["repair_placement"].is_null(), "{json}");
+    Ok(())
+}
+
+#[test]
+fn related_pytest_in_a_sibling_project_runs_from_the_repair_cwd() -> Result<(), String> {
+    let (_guard, root) = materialize(
+        "libs/py",
+        &[
+            ("libs/py/.venv/bin/python", ""),
+            ("libs/sibling/setup.py", ""),
+            ("libs/sibling/tests/test_price.py", TEST),
+            ("libs/sibling/venv/bin/python", ""),
+        ],
+    )?;
+    let json = check(&root, "json")?;
+    let finding = weak_python_finding(&json)?;
+    assert_eq!(
+        evidence_line(&finding, "suggested_verify_cwd: "),
+        Some("libs/py"),
+        "{json}"
+    );
+    let evidence = finding["evidence"].as_array().ok_or("missing evidence")?;
+    for command in [
+        ".venv/bin/python -m pytest tests/test_price.py::test_discount",
+        "(cd -P -- ../sibling && venv/bin/python -m pytest tests/test_price.py::test_discount)",
+    ] {
+        let expected = format!("test_verify_command: {command} (test_discount)");
+        assert!(
+            evidence
+                .iter()
+                .any(|line| line.as_str() == Some(expected.as_str())),
+            "{json}"
+        );
+    }
+    Ok(())
 }
 
 #[cfg(not(windows))]

@@ -49,6 +49,7 @@
 
 mod django_settings;
 mod import_scan;
+mod related_routes;
 mod uv_workspace;
 use crate::analysis::python_env::{
     VenvPytest, project_venv_pytest, project_venv_python, project_venv_site_packages,
@@ -131,18 +132,26 @@ fn nested_project_dir(root: &Path, test_file: &str) -> Option<String> {
 ///
 /// The cwd and the interpreter always come from the same directory: a finding
 /// whose commands cannot be moved into its nested project keeps the root
-/// decision and the root-relative route. A `test_verify_command:` line for a
-/// test outside the nested project stays root-relative with PATH `python`,
-/// never this project's venv. When the nested project has no venv but the root
-/// has one, PATH `python` may not hold pytest, so the route drops to `medium`.
-pub(super) fn apply_at(root: &Path, findings: &mut [Finding]) {
+/// decision and the root-relative route. A related pytest test with its own
+/// nested project venv can run from that project even without a suggested
+/// repair. Other foreign tests keep their root-relative PATH commands.
+/// When the nested project has no venv but the root has one, PATH `python`
+/// may not hold pytest, so the route drops to `medium` unless the project
+/// runs in the root venv as a uv workspace member.
+pub(super) fn apply_at(root: &Path, findings: &mut [Finding], tests: &[super::PythonTest]) {
     let mut decisions: BTreeMap<Option<String>, PytestVerifyInterpreter> = BTreeMap::new();
     let root_decision = PytestVerifyInterpreter::at(root);
     let mut uv_members: BTreeMap<String, bool> = BTreeMap::new();
+    let mut related = (!cfg!(windows) && !tests.is_empty() && !findings.is_empty())
+        .then(|| related_routes::Resolver::new(tests));
     for finding in findings
         .iter_mut()
         .filter(|finding| finding.language == Some(LanguageId::Python))
     {
+        let plan = related
+            .as_mut()
+            .map(|resolver| resolver.plan(root, finding))
+            .unwrap_or_default();
         let nested = finding
             .evidence
             .iter()
@@ -157,6 +166,11 @@ pub(super) fn apply_at(root: &Path, findings: &mut [Finding]) {
                 let foreign = relativize_to_project(&dir, &mut finding.evidence)?;
                 Some((dir, foreign))
             });
+        related_routes::apply(
+            &mut finding.evidence,
+            plan,
+            nested.as_ref().map(|(dir, _)| dir.as_str()),
+        );
         let Some((dir, foreign)) = nested else {
             root_decision.rewrite_evidence(&mut finding.evidence, &[]);
             cap_unestablished_src_import(root, None, &mut finding.evidence);
