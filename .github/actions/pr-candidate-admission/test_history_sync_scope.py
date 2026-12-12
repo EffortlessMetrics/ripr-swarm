@@ -430,6 +430,59 @@ class NativeAdmissionTests(WorkflowFixture):
                                False, 'scope is missing or unknown')
 
     def test_h_policy_preflight_is_required_on_h_and_absent_elsewhere(self) -> None:
+        # Execute H's real shell commands with Cargo restricted to the two
+        # product-independent source checks. This proves command/failure wiring,
+        # not native dependency closure or a hosted compilation measurement.
+        job = self.source.split('  admission-policy:\n', 1)[1]
+        job = re.split(r'\n  [a-z][a-z0-9-]*:\n', job, maxsplit=1)[0]
+        self.assertNotIn('continue-on-error:', job)
+        commands = []
+        for step in job.split('\n      - ')[1:]:
+            run = re.search(r'^        run: (.+)$', step, re.MULTILINE)
+            if run is None:
+                continue
+            value = run.group(1)
+            if value == '|':
+                lines = []
+                for line in step[run.end():].lstrip('\n').splitlines():
+                    if line and not line.startswith('          '):
+                        break
+                    lines.append(line[10:] if line else '')
+                commands.append('\n'.join(lines))
+            else:
+                self.assertNotIn(value, ('>', '>-', '|-'))
+                commands.append(value)
+        script = r'''
+RUNNER_TEMP="$PWD"
+GITHUB_ENV="$PWD/environment"
+git() {
+  case "$*" in
+    'rev-parse HEAD') printf '%s\n' "$GITHUB_SHA" ;;
+    'rev-parse HEAD^2') printf '%s\n' "$ADMITTED_HEAD" ;;
+    *) return 87 ;;
+  esac
+}
+cargo() {
+  printf 'admission_cargo=%s\n' "$*"
+  if [ "$*" != 'run --locked -p repo-policy -- preflight' ]; then
+    echo 'product-coupled or additional Cargo work is not H source policy' >&2
+    return 86
+  fi
+  return "$POLICY_EXIT"
+}
+'''
+        for native_exit in (0, 23):
+            with self.subTest(policy_exit=native_exit):
+                rc, _, console = execute(script + '\n'.join(commands),
+                                         dict(GITHUB_SHA='c' * 40, ADMITTED_HEAD=HEAD,
+                                              POLICY_EXIT=str(native_exit)))
+                self.assertEqual(rc, native_exit, console)
+                self.assertEqual(console.count('admission_cargo='), 1, console)
+        # H's source check cannot replace the complete native policy on G.
+        gates = (ROOT / '.github/workflows/rust-gates.yml').read_text()
+        full_policy = step_block(gates, 'Repository policy preflight')
+        self.assertIn('cargo run -p xtask --message-format=json-render-diagnostics -- ci-policy',
+                      full_policy)
         # #17438: H admission needs its repository policy preflight to pass;
         # every qualification needs that H-only job to have been skipped, so
         # a blank, successful or failed row there is refused, not ignored.
