@@ -26,6 +26,7 @@ pub(crate) mod evidence_record;
 pub(crate) mod executed_control;
 pub(crate) mod feedback;
 pub(crate) mod file_write;
+pub(crate) mod finding_severity;
 pub(crate) mod first_pr;
 pub(crate) mod first_run_ledger;
 pub(crate) mod first_useful_action;
