@@ -12,3 +12,16 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — typescript_registration_loop_exit_before_registration (2)
+
+Reason:
+RIPR-SPEC-0001: formatting-only re-bless for main's #17714 limitation recovery wording (check these changes another way)
+
+Command:
+`cargo xtask goldens bless typescript_registration_loop_exit_before_registration --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
