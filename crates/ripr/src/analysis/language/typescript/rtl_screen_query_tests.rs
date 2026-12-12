@@ -632,6 +632,46 @@ fn the_scanner_skips_attribute_expressions_and_screen_reads_members() {
         "// render the badge and check it shows on screen\n/* screen\n   render */\ntest(\"x\", () => {\n  render(<Badge />); // then render again\n  screen.getByText(\"x\");\n});\n"
     ));
     assert_eq!(strip_block_comments("a /* b */ c /* d"), "a   c /* d");
+    // CodeRabbit on #18729 (c5c02a4a): code after an import on the same line
+    // is still scanned, and an unrecognised import form stops the skipping.
+    assert!(testing_library_names_rebound(
+        "import { render, screen } from \"@testing-library/react\"; describe(\"b\", () => { const screen = {};\n});\n"
+    ));
+    assert!(testing_library_names_rebound(
+        "import x = require(\"y\");\nconst screen = {};\n"
+    ));
+    assert!(testing_library_names_rebound(
+        "import \"./setup\"; const render = () => null;\n"
+    ));
+    // Sibling rebinding shapes, each outside the test body.
+    for rebinding in [
+        "export const screen = {};",
+        "let screen = {};",
+        "var render = () => null;",
+        "function screen() {}",
+        "class render {}",
+        "const { screen } = helpers;",
+        "const [render] = helpers;",
+        "try { x(); } catch (screen) {}",
+        "const a = 1; const screen = {};",
+        "screen.getByText = () => document.body;",
+        "screen.getByText ||= () => document.body;",
+        "Object.assign(screen, { getByText: () => document.body });",
+        "vi.mock(\"@testing-library/react\", () => ({}));",
+        "jest.mock('@testing-library/react');",
+    ] {
+        assert!(
+            testing_library_names_rebound(&format!(
+                "import {{ render, screen }} from \"@testing-library/react\";\n{rebinding}\n"
+            )),
+            "{rebinding}"
+        );
+    }
+    assert!(!testing_library_names_rebound(
+        "import { render, screen } from \"@testing-library/react\";\nexpect(screen.getByText(\"x\") == null).toBe(false);\nconst f = () => screen.getByText(\"x\");\n"
+    ));
+    assert_eq!(import_end("} from \"x\"; rest"), Some(11));
+    assert_eq!(import_end("  render,"), None);
     assert!(testing_library_names_rebound(
         "describe(\"badge\", () => {\n  const screen = { getByText: () => document.body };\n});\n"
     ));

@@ -298,20 +298,29 @@ fn rebound_in_body(body: &str, name: &str, use_char: char) -> bool {
 pub(crate) fn testing_library_names_rebound(source: &str) -> bool {
     let mut code = String::with_capacity(source.len());
     let mut in_import = false;
-    for line in source.lines() {
+    for raw in source.lines() {
+        let mut line = raw;
         let trimmed = line.trim_start();
-        if !in_import && (trimmed.starts_with("import ") || trimmed.starts_with("import{")) {
+        if !in_import
+            && trimmed
+                .strip_prefix("import")
+                .is_some_and(|rest| rest.starts_with([' ', '{', '"', '\'', '`']))
+        {
             in_import = true;
         }
         if in_import {
-            let ends = ["from \"", "from '", "from `"]
-                .iter()
-                .any(|from| line.contains(from))
-                || trimmed.trim_end().ends_with(';');
-            if ends {
-                in_import = false;
+            match import_end(line) {
+                // Code after the import on the same line is still scanned
+                // (`import {..} from "x"; describe(.., () => { const screen`).
+                Some(end) => {
+                    in_import = false;
+                    line = &line[end..];
+                }
+                None if import_continuation(trimmed) => continue,
+                // `import x = require("y");` or anything else unrecognised:
+                // stop skipping and scan the line, which can only withhold.
+                None => in_import = false,
             }
-            continue;
         }
         let line = blank_line_strings(line);
         // A `//` comment (`// render the badge`) is not a binding; strings
@@ -323,7 +332,76 @@ pub(crate) fn testing_library_names_rebound(source: &str) -> bool {
         code.push('\n');
     }
     let code = strip_block_comments(&code);
-    rebound_in_body(&code, "screen", '.') || rebound_in_body(&code, "render", '(')
+    // A module mock (`vi.mock("@testing-library/react", ..)`) replaces the
+    // imports themselves; its specifier is a string, so read it raw.
+    mocks_testing_library(source)
+        || rebound_in_body(&code, "screen", '.')
+        || rebound_in_body(&code, "render", '(')
+        || member_written(&code, "screen")
+}
+
+/// Whether a module-mock call names a Testing Library module.
+fn mocks_testing_library(source: &str) -> bool {
+    source.match_indices("ock(").any(|(idx, _)| {
+        source[idx + "ock(".len()..]
+            .trim_start()
+            .trim_start_matches(['"', '\'', '`'])
+            .starts_with("@testing-library/")
+    })
+}
+
+/// Whether `code` assigns a member of `name` (`screen.getByText = () => x`,
+/// `screen.getByText ||= f`): every read still goes through `name.`, but
+/// the query no longer is Testing Library's.
+fn member_written(code: &str, name: &str) -> bool {
+    let is_ident = |ch: char| ch.is_ascii_alphanumeric() || ch == '_' || ch == '$';
+    let pattern = format!("{name}.");
+    code.match_indices(pattern.as_str()).any(|(idx, _)| {
+        if code[..idx]
+            .chars()
+            .next_back()
+            .is_some_and(|ch| is_ident(ch) || ch == '.')
+        {
+            return false;
+        }
+        let member = &code[idx + pattern.len()..];
+        let rest = member.trim_start_matches(is_ident).trim_start();
+        let plain = rest.starts_with('=') && !rest.starts_with("==") && !rest.starts_with("=>");
+        plain
+            || ["+=", "-=", "||=", "&&=", "??="]
+                .iter()
+                .any(|op| rest.starts_with(op))
+    })
+}
+
+/// The byte offset just past the module specifier that closes an import on
+/// `line` (`from "x"`, or a side-effect `import "x"`), and past a following
+/// `;`. `None` when no specifier closes on this line.
+fn import_end(line: &str) -> Option<usize> {
+    let start = ["from", "import"]
+        .iter()
+        .filter_map(|keyword| {
+            line.match_indices(keyword).find_map(|(idx, _)| {
+                let after = line[idx + keyword.len()..].trim_start();
+                after
+                    .starts_with(['"', '\'', '`'])
+                    .then(|| line.len() - after.len())
+            })
+        })
+        .min()?;
+    let quote = line[start..].chars().next()?;
+    let close = start + 1 + line[start + 1..].find(quote)?;
+    let rest = &line[close + 1..];
+    let after_semicolon = rest.trim_start().strip_prefix(';');
+    Some(after_semicolon.map_or(close + 1, |after| line.len() - after.len()))
+}
+
+/// Whether `line` can continue a multi-line import list: names, commas,
+/// braces, `*`, `as` and `type` only.
+fn import_continuation(line: &str) -> bool {
+    line.chars().all(|ch| {
+        ch.is_ascii_alphanumeric() || matches!(ch, ' ' | '\t' | ',' | '{' | '}' | '*' | '_' | '$')
+    })
 }
 
 /// `code` without its `/* ... */` comments; an unclosed one is kept, which

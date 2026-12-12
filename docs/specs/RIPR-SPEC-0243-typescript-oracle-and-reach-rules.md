@@ -1722,7 +1722,9 @@ the old source, the new source and a mutant of the changed line):
 - the query's `screen` is the Testing Library import: code in the test file
   outside its imports, comments and single-line string contents that declares, destructures, takes a parameter named or
   keys a mock with `screen` (a test body, an enclosing `describe`, a
-  `vi.mock` factory) withholds the credit (CodeRabbit on #18729). For either receiver, `render` is Testing
+  `vi.mock` factory, code after an import on the same line), assigns a
+  member of it (`screen.getByText = ..`), or mocks a `@testing-library/*`
+  module withholds the credit (CodeRabbit on #18729). For either receiver, `render` is Testing
   Library's own: imported unaliased from `@testing-library/*` and never
   rebound in the file, with any `rerender` destructured from it. A project
   `render` (`../test-utils`) can wrap the tree in providers that render the
