@@ -1432,6 +1432,29 @@ replacement in such a file is not seen. A receiver the body declares with
 receiver; a block-scoped redeclaration of the name is a shadow and leaves the
 first binding a receiver.
 
+Replaced object-literal method (#17990): an owner whose initializer is an
+object literal (`export const api = { rate(region) { ... } }`) is related on
+the owner name, so the member is read from the changed line: the key of the
+top-level member (a method, or a property holding a function or arrow) whose
+body holds the line. A test whose body replaces that key on a local bound to
+the owner (a named or default import, or `ns.api` under a namespace import)
+is not related to that line: `spyOn(api, "rate")` with a fabricated value
+(chained, or through the variable the spy is bound to), `stub(api, "rate")`,
+or an assignment `api.rate = ...`. The finding carries
+`typescript_spy_fabricated_observer`. A call-through `spyOn(api, "rate")`, a
+replacement of another member, a replacement on another object and a changed
+line outside a function-valued member still relate. The replacement has to
+stand before the first `api.rate(...)` call in the body, and the test stays
+related when the body could still reach the real member: it names a restore
+or reset (`mockRestore`, `mockReset`, `restoreAllMocks`, `resetAllMocks`,
+`.restore(`), a call-through (`callThrough`, `wrappedMethod`), reads
+`api.rate` other than as a call, an assignment target or the argument of
+`expect(...)`, destructures or redeclares `api`, or uses a `*Once` value with
+more than one `api.rate(...)` call. Not read: a replacement
+made in a hook or at file level, `mock.method`, `Object.assign`, a getter,
+setter, computed or quoted key, and an object literal behind a type
+annotation that holds braces.
+
 Replaced owner function (#15939): a function owner is not related through a
 test file that replaces it on its module object, wherever in the file the
 replacement sits (the test body, a hook, the top level, a sibling test). The
