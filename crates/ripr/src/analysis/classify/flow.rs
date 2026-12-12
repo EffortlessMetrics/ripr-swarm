@@ -3,7 +3,9 @@ use super::propagation_witness::{
     PropagationWitnessV1, complete_direct_witness, is_direct_collection_state_write,
     normalize_semantic_text, valid_owner_bound_partial_witness,
 };
-use super::text::{exact_error_variant, question_mark_error_variant, spells_result_err};
+use super::text::{
+    changed_error_variant, exact_error_variant, question_mark_error_variant, spells_result_err,
+};
 use crate::domain::*;
 
 pub(in crate::analysis) fn propagation_evidence(
@@ -2497,6 +2499,28 @@ fn error_path_sink_text(probe: &Probe, owner_fn: Option<&FunctionSummary>) -> St
         return format!("Result::Err({variant})");
     }
     result_error_text(&probe.expression)
+}
+
+/// The error variant a changed line makes its owner return, for repo-mode
+/// seams (#6915): [`changed_error_variant`] gated the way diff mode gates its
+/// error-path sink. A `<expr>.ok_or(Type::Variant)?` line (no `Err(..)`
+/// construction) returns `Type::Variant` only when the owner's declared
+/// `Result<_, E>` names that variant's enum; otherwise `?` converts the error
+/// through `From` and the owner returns another value, so the identity is
+/// opaque (`None`, fail-closed). An `Err(Type::Variant)` construction keeps
+/// its identity unchanged.
+pub(in crate::analysis) fn owner_returned_error_variant(
+    expression: &str,
+    owner: &FunctionSummary,
+) -> Option<String> {
+    let variant = changed_error_variant(expression)?;
+    if exact_error_variant(expression).is_none()
+        && question_mark_error_variant(expression).is_some()
+        && !owner_error_type_names_variant_enum(Some(owner), &variant)
+    {
+        return None;
+    }
+    Some(variant)
 }
 
 /// Whether the owner's declared return type is `Result<_, E>` with `E` the
