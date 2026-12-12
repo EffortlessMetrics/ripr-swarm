@@ -645,18 +645,97 @@ fn rebinding_scan_keeps_reads_and_attributes_readable() {
 
 #[test]
 fn entered_guard_stops_at_the_queried_line() -> Result<(), String> {
+    use super::super::guard_credit::PREFIX_LEXES;
+
     let source = "def quote(x):\n    if x > 0:\n        first = 1\n        a = 1; b = 2\n        next = 2\n        return first\n        late = 3\n";
     let owner = quote_owner(source)?;
+
+    let reads = || PREFIX_LEXES.with(std::cell::Cell::get);
+    let initial = reads();
     let guard = Some(vec![(1, "x > 0".to_owned())]);
     assert_eq!(entered_if_conditions(&owner, source, 3), guard);
     assert_eq!(entered_if_conditions(&owner, source, 4), None);
     assert_eq!(entered_if_conditions(&owner, source, 5), guard);
     assert_eq!(entered_if_conditions(&owner, source, 7), None);
+    assert_eq!(entered_if_conditions(&owner, source, 3), guard);
+    assert_eq!(reads() - initial, 1);
+
     let broken = format!("{source}    '''unterminated\n");
     assert!(
         rustpython_parser::lexer::lex(&broken, rustpython_parser::Mode::Module)
             .any(|token| token.is_err())
     );
     assert_eq!(entered_if_conditions(&owner, &broken, 3), guard);
+    assert_eq!(reads() - initial, 2);
+    Ok(())
+}
+
+#[test]
+fn multiline_binding_is_read_only_through_the_queried_cut() -> Result<(), String> {
+    use super::super::guard_credit::{PREFIX_LEXES, safe_prefix};
+
+    let source = "def quote(x):\n    for (\n        x\n        .field\n    ) in items:\n        pass\n    if x == 2:\n        value = 1\n";
+    let owner = quote_owner(source)?;
+    let reads = || PREFIX_LEXES.with(std::cell::Cell::get);
+    let initial = reads();
+    // A cut immediately after `x` sees a loop target. Once the dot is
+    // visible the complete target is a field, leaving the parameter intact.
+    assert!(safe_prefix(&owner, source, 3).is_none());
+    assert!(safe_prefix(&owner, source, 7).is_some());
+    assert!(safe_prefix(&owner, source, 3).is_none());
+    assert_eq!(reads() - initial, 1);
+
+    let changed = source.replace("x\n        .field", "x\n        ");
+    assert!(safe_prefix(&owner, &changed, 7).is_none());
+    let mut other_parameters = owner.clone();
+    other_parameters.parameters.clear();
+    assert!(safe_prefix(&other_parameters, &changed, 7).is_some());
+    assert!(safe_prefix(&owner, &changed, 7).is_none());
+    assert_eq!(reads() - initial, 2, "the same text reuses the lexer");
+    Ok(())
+}
+
+#[test]
+fn an_unchanged_multiline_statement_reads_each_binding_token_once() -> Result<(), String> {
+    use super::super::guard_credit::{BINDING_TOKENS, safe_prefix};
+
+    let terms = 300;
+    let source = format!(
+        "def quote(x):\n    if x == 2:\n        first = 1\n    values = (\n{}    )\n    return values\n",
+        "        x,\n".repeat(terms)
+    );
+    let owner = quote_owner(&source)?;
+    let reads = || BINDING_TOKENS.with(std::cell::Cell::get);
+    let initial = reads();
+    assert!(safe_prefix(&owner, &source, 2).is_some());
+    let first = reads() - initial;
+    // Each tuple term contributes a receiver and comma. Only the few
+    // surrounding tokens remain, regardless of the number of physical cuts.
+    assert!((2 * terms..2 * terms + 30).contains(&first), "{first}");
+    assert!(safe_prefix(&owner, &source, terms + 4).is_some());
+    assert_eq!(reads() - initial, first);
+    Ok(())
+}
+
+#[test]
+fn refused_guard_prefixes_reuse_the_first_parameter_write() -> Result<(), String> {
+    use super::super::guard_credit::{BINDING_TOKENS, safe_prefix};
+
+    let source = format!(
+        "def quote(x):\n{}    return x\n",
+        "    if x <= 1:\n        x += 2\n".repeat(300)
+    );
+    let owner = quote_owner(&source)?;
+    let reads = || BINDING_TOKENS.with(std::cell::Cell::get);
+    let initial = reads();
+    // The first assignment is the changed line, so its own write is still
+    // outside the prefix. Every subsequent line sees that write.
+    assert!(safe_prefix(&owner, &source, 2).is_some());
+    let first = reads() - initial;
+    assert!(first > 0);
+    for index in 3..owner.end_line {
+        assert!(safe_prefix(&owner, &source, index).is_none(), "{index}");
+    }
+    assert_eq!(reads() - initial, first);
     Ok(())
 }
