@@ -528,3 +528,58 @@ fn batched_macro_delimiter_offsets_match_the_per_offset_scan() {
         }
     }
 }
+
+#[test]
+fn non_ascii_call_name_is_read_whole() {
+    // #18124: `prëis(x)` must record a call to `prëis`, not to its ASCII
+    // tail `is`, so a caller keeps its reach to the owner.
+    let body = "fn price(x: u32) -> u32 {\n    prëis(x) + 日本(x) + is(x)\n}\n";
+    let names = alias_call_names(body);
+    assert!(names.contains(&(2, "prëis".to_string())), "{names:?}");
+    assert!(names.contains(&(2, "日本".to_string())), "{names:?}");
+    assert!(names.contains(&(2, "is".to_string())), "{names:?}");
+    assert_eq!(
+        names.iter().filter(|(_, name)| name == "is").count(),
+        1,
+        "{names:?}"
+    );
+    assert_eq!(
+        call_name_bounds_before_paren("    prëis(x)", "    prëis".len()),
+        Some((4, "    prëis".len()))
+    );
+    // Non-ASCII punctuation glues on and names no real owner: `x→foo(y)`
+    // records no call to `foo`.
+    let names = alias_call_names("fn t() {\n    x→foo(y);\n}\n");
+    assert!(!names.iter().any(|(_, name)| name == "foo"), "{names:?}");
+    // A decomposed identifier (`e` + U+0308 combining diaeresis) is read
+    // whole, never as its ASCII tail `is`.
+    let names = alias_call_names("fn t() {\n    pre\u{308}is(x);\n}\n");
+    assert!(
+        names.contains(&(2, "pre\u{308}is".to_string())),
+        "{names:?}"
+    );
+    assert!(!names.iter().any(|(_, name)| name == "is"), "{names:?}");
+}
+
+#[test]
+fn rust_unicode_whitespace_ends_a_call_name() {
+    // Rust's Pattern_White_Space includes non-ASCII separators (U+0085,
+    // U+200E, U+200F, U+2028, U+2029). A call after one keeps its plain
+    // name, beside a non-ASCII identifier on the same line.
+    for separator in ['\u{85}', '\u{200e}', '\u{200f}', '\u{2028}', '\u{2029}'] {
+        let body = format!("fn t() -> u32 {{\n    return{separator}price(1) + prëis(2)\n}}\n");
+        let names = alias_call_names(&body);
+        assert!(
+            names.contains(&(2, "price".to_string())),
+            "{separator:?}: {names:?}"
+        );
+        assert!(
+            names.contains(&(2, "prëis".to_string())),
+            "{separator:?}: {names:?}"
+        );
+        assert!(
+            !names.iter().any(|(_, name)| name.starts_with("return")),
+            "{separator:?}: {names:?}"
+        );
+    }
+}
