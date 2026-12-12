@@ -2,10 +2,11 @@
 
 use super::*;
 
-#[path = "tests_extract_hook_identity.rs"]
-mod hook_identity;
 #[path = "tests_extract_inline_loader.rs"]
 mod inline_loader;
+
+#[path = "tests_extract_hook_identity.rs"]
+mod hook_identity;
 use hook_identity::HookCalls;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
