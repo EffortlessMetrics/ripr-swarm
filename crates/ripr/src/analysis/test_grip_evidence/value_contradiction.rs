@@ -2221,7 +2221,7 @@ fn fold_function_value_within(
 /// The argument-independent reading of one function text for the fold.
 struct FoldPlan {
     names: Vec<String>,
-    widths: Vec<Option<(i128, i128)>>,
+    widths: BTreeMap<String, (i128, i128)>,
     fold_range: Option<(i128, i128)>,
     block: FoldPlanBlock,
     /// Whether the token block holds a decimal integer literal with a type
@@ -2261,7 +2261,7 @@ impl FoldPlan {
             return None;
         }
         let mut names = Vec::new();
-        let mut widths = Vec::new();
+        let mut widths = BTreeMap::new();
         for param in param_list.params() {
             let ast::Pat::IdentPat(ident) = param.pat()? else {
                 return None;
@@ -2270,13 +2270,16 @@ impl FoldPlan {
             if ident.pat().is_some() {
                 return None;
             }
-            names.push(ident.name()?.text().to_string());
+            let name = ident.name()?.text().to_string();
             // A declared-width parameter bounds the inputs the real function
             // accepts; an argument outside it names a call that cannot compile.
             let width = param
                 .ty()
                 .and_then(|ty| declared_integer_range(&ty.syntax().text().to_string()));
-            widths.push(width);
+            if let Some(width) = width {
+                widths.insert(name.clone(), width);
+            }
+            names.push(name);
         }
         // The fold uses the return type's declared width when it is a
         // recognized integer type: release builds wrap at that width, so a
@@ -2320,8 +2323,8 @@ impl FoldPlan {
         if self.names.len() != arguments.len() {
             return None;
         }
-        for (width, value) in self.widths.iter().zip(arguments.iter().copied()) {
-            if let Some((low, high)) = width
+        for (name, value) in self.names.iter().zip(arguments.iter().copied()) {
+            if let Some((low, high)) = self.widths.get(name)
                 && !(*low..=*high).contains(&value)
             {
                 return None;
@@ -2356,18 +2359,14 @@ impl FoldPlan {
         match &self.block {
             FoldPlanBlock::Tail(tail) if guarded && !tail.is_membership() => None,
             FoldPlanBlock::Tokens(_) if guarded && self.suffixed_literal => None,
-            FoldPlanBlock::Tail(tail) => tail.fold(&environment, self.fold_range),
+            FoldPlanBlock::Tail(tail) => tail.fold(&environment, self.fold_range, &self.widths),
             FoldPlanBlock::Tokens(tokens) => {
-                let uniform = self
-                    .fold_range
-                    .filter(|range| self.widths.iter().all(|width| *width == Some(*range)));
-                let widths: BTreeMap<String, (i128, i128)> = self
-                    .names
-                    .iter()
-                    .zip(&self.widths)
-                    .filter_map(|(name, width)| Some((name.clone(), (*width)?)))
-                    .collect();
-                fold_block(tokens, &environment, range, uniform, &widths)
+                let uniform = self.fold_range.filter(|range| {
+                    self.names
+                        .iter()
+                        .all(|name| self.widths.get(name) == Some(range))
+                });
+                fold_block(tokens, &environment, range, uniform, &self.widths)
             }
         }
     }
@@ -2513,16 +2512,47 @@ impl TailRange {
         })
     }
 
+    /// A count returns `usize` independently of the range's element type.
+    /// A named endpoint or an integer suffix fixes that type. With only
+    /// unsuffixed literal endpoints Rust defaults the elements to `i32`.
+    fn count_element_width(&self, widths: &BTreeMap<String, (i128, i128)>) -> Option<(i128, i128)> {
+        let mut inferred = None;
+        for endpoint in self.start.iter().chain(&self.end) {
+            let text = endpoint.trim();
+            let width = if text.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') {
+                *widths.get(text)?
+            } else if let Some(suffix) = INTEGER_SUFFIXES
+                .iter()
+                .find(|suffix| text.ends_with(**suffix))
+            {
+                declared_integer_range(suffix)?
+            } else {
+                continue;
+            };
+            if inferred
+                .replace(width)
+                .is_some_and(|previous| previous != width)
+            {
+                return None;
+            }
+        }
+        inferred.or_else(|| declared_integer_range("i32"))
+    }
+
     /// The half-open integer interval `[start, stop)` the range covers, with
     /// open sides as `None`.
-    fn bounds(&self, environment: &BTreeMap<String, i128>) -> Option<(Option<i128>, Option<i128>)> {
+    fn bounds(
+        &self,
+        environment: &BTreeMap<String, i128>,
+        width: (i128, i128),
+    ) -> Option<(Option<i128>, Option<i128>)> {
         let start = match &self.start {
-            Some(text) => Some(fold_expression(text, environment)?),
+            Some(text) => Some(range_operand(text, environment, width)?),
             None => None,
         };
         let stop = match &self.end {
             Some(text) => {
-                let end = fold_expression(text, environment)?;
+                let end = range_operand(text, environment, width)?;
                 Some(if self.inclusive {
                     end.checked_add(1)?
                 } else {
@@ -2535,10 +2565,27 @@ impl TailRange {
         Some((start, stop))
     }
 
-    fn contains(&self, value: i128, environment: &BTreeMap<String, i128>) -> Option<bool> {
-        let (start, stop) = self.bounds(environment)?;
+    fn contains(
+        &self,
+        value: i128,
+        environment: &BTreeMap<String, i128>,
+        width: (i128, i128),
+    ) -> Option<bool> {
+        let (start, stop) = self.bounds(environment, width)?;
         Some(start.is_none_or(|start| start <= value) && stop.is_none_or(|stop| value < stop))
     }
+}
+
+/// Range operands are restricted to a literal (optionally negated) or one
+/// parameter. Check the written value before converting an inclusive upper
+/// bound to a half-open stop, which may legitimately be one past the maximum.
+fn range_operand(
+    text: &str,
+    environment: &BTreeMap<String, i128>,
+    width: (i128, i128),
+) -> Option<i128> {
+    let value = fold_expression(text, environment)?;
+    (width.0..=width.1).contains(&value).then_some(value)
 }
 
 impl RangeTail {
@@ -2634,6 +2681,7 @@ impl RangeTail {
         &self,
         environment: &BTreeMap<String, i128>,
         fold_range: Option<(i128, i128)>,
+        widths: &BTreeMap<String, (i128, i128)>,
     ) -> Option<Value> {
         let within = |value: i128, range: Option<(i128, i128)>| match range {
             Some((low, high)) if !(low..=high).contains(&value) => None,
@@ -2645,46 +2693,53 @@ impl RangeTail {
                 reduction,
                 cast,
             } => {
-                let (Some(start), Some(stop)) = range.bounds(environment)? else {
-                    return None;
-                };
                 // A sum or product accumulates in the owner's return type,
                 // so its width must be known: an unresolved alias (`Byte`)
                 // or a cast (whose source width is the inferred element
                 // type) could wrap where the fold sees an unequal value.
                 // `count()` accumulates in `usize`.
-                if !matches!(reduction, Reduction::Count)
-                    && (cast.is_some() || fold_range.is_none())
-                {
+                let element_width = match reduction {
+                    Reduction::Count => range.count_element_width(widths)?,
+                    Reduction::Sum | Reduction::Product if cast.is_none() => fold_range?,
+                    _ => return None,
+                };
+                let (Some(start), Some(stop)) = range.bounds(environment, element_width)? else {
                     return None;
-                }
+                };
                 let value = reduce(*reduction, start, stop)?;
                 let value = within(value, *cast)?;
                 within(value, fold_range).map(Value::Int)
             }
             Self::Contains { range, subject } => {
                 let value = *environment.get(subject)?;
-                range.contains(value, environment).map(Value::Bool)
+                range
+                    .contains(value, environment, *widths.get(subject)?)
+                    .map(Value::Bool)
             }
             Self::Match { subject, arms } => {
                 let value = *environment.get(subject)?;
+                let subject_width = *widths.get(subject)?;
+                let result_width = fold_range?;
+                let mut selected = None;
                 for (patterns, result) in arms {
                     let mut hit = false;
                     for pattern in patterns {
                         hit |= match pattern {
                             ArmPattern::Wildcard => true,
                             ArmPattern::Literal(text) => {
-                                fold_expression(text, environment)? == value
+                                range_operand(text, environment, subject_width)? == value
                             }
-                            ArmPattern::Range(range) => range.contains(value, environment)?,
+                            ArmPattern::Range(range) => {
+                                range.contains(value, environment, subject_width)?
+                            }
                         };
                     }
+                    let result = range_operand(result, environment, result_width)?;
                     if hit {
-                        let value = fold_expression(result, environment)?;
-                        return within(value, fold_range).map(Value::Int);
+                        selected.get_or_insert(result);
                     }
                 }
-                None
+                selected.map(Value::Int)
             }
         }
     }

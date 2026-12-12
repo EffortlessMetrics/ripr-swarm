@@ -608,6 +608,7 @@ case fixtures/evidence-promotion-honesty-corpus/corpus.json#rust_module_reach_su
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#rust_module_reach_super_import_path_remap
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#rust_module_reach_super_import_wrong_module
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#rust_multi_line_dropped_conjunct_not_promoted
+case fixtures/evidence-promotion-honesty-corpus/corpus.json#rust_multi_line_err_payload_sibling_pin
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#rust_nested_use_cfg
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#rust_nested_use_dependency_alias
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#rust_nested_use_dependency_glob
@@ -1478,6 +1479,8 @@ golden fixtures/invisible_change_qualified_owner_call/expected human-full.txt hu
 golden fixtures/invisible_change_relational_sibling/expected human-full.txt human.txt
 golden fixtures/javascript_awaited_registration/expected human.txt
 golden fixtures/javascript_chained_member_function_partial/expected human-full.txt human.txt
+golden fixtures/javascript_commonjs_entered_branch/expected human-full.txt human.txt
+golden fixtures/javascript_commonjs_untaken_branch/expected human-full.txt human.txt
 golden fixtures/javascript_js_preview/expected human.txt
 golden fixtures/javascript_jsx_preview/expected human.txt
 golden fixtures/javascript_mock_count_arguments/expected human-full.txt human.txt
@@ -2003,6 +2006,8 @@ golden fixtures/rust_field_construction_token_coincidence/expected human.txt
 golden fixtures/rust_float_exponent_input_not_boundary/expected human.txt
 golden fixtures/rust_forwarding_wrapper_discriminating_input/expected human-full.txt human.txt
 golden fixtures/rust_forwarding_wrapper_invisible_input/expected human-full.txt human.txt
+golden fixtures/rust_generic_instantiation_owner_receiver/expected human-full.txt human.txt
+golden fixtures/rust_generic_instantiation_sibling_receiver/expected human-full.txt human.txt
 golden fixtures/rust_generic_trait_sibling_impl/expected human-full.txt human.txt
 golden fixtures/rust_generic_trait_sibling_impl_inferred_literal/expected human-full.txt human.txt
 golden fixtures/rust_generic_trait_sibling_impl_named_operator/expected human-full.txt human.txt
@@ -2034,6 +2039,7 @@ golden fixtures/rust_map_overwrite_count/expected human-full.txt human.txt
 golden fixtures/rust_missing_discriminator_evidence/expected human.txt
 golden fixtures/rust_mixed_direct_macro_reach/expected human-full.txt human.txt
 golden fixtures/rust_multi_line_dropped_conjunct/expected human-full.txt human.txt
+golden fixtures/rust_multi_line_err_payload_sibling_pin/expected human-full.txt human.txt
 golden fixtures/rust_multi_site_helper_reach/expected human.txt
 golden fixtures/rust_nested_use_cfg/expected human-full.txt human.txt
 golden fixtures/rust_nested_use_dependency_alias/expected human-full.txt human.txt
@@ -2102,8 +2108,10 @@ golden fixtures/rust_test_written_expected_file_bound/expected human-full.txt hu
 golden fixtures/rust_tolerance_assertion_macro_limitation/expected human.txt
 golden fixtures/rust_tolerance_ne_assertion_macro_limitation/expected human.txt
 golden fixtures/rust_trait_default_import/expected human-full.txt human.txt
+golden fixtures/rust_trait_default_kept_by_receiver/expected human-full.txt human.txt
 golden fixtures/rust_trait_default_overridden/expected human-full.txt human.txt
 golden fixtures/rust_trait_default_shadow/expected human-full.txt human.txt
+golden fixtures/rust_trait_default_test_double_override/expected human-full.txt human.txt
 golden fixtures/rust_trait_impl_import/expected human-full.txt human.txt
 golden fixtures/rust_trait_impl_shadow/expected human-full.txt human.txt
 golden fixtures/rust_trait_inherent_twin/expected human-full.txt human.txt
@@ -2274,12 +2282,14 @@ golden fixtures/typescript_constructor_callback_no_path/expected human.txt
 golden fixtures/typescript_disabled/expected human.txt
 golden fixtures/typescript_dynamic_assertion_unresolved/expected human-full.txt human.txt
 golden fixtures/typescript_effect_owner_alias/expected human-full.txt human.txt
+golden fixtures/typescript_effect_owner_result_derived_values/expected human-full.txt human.txt
 golden fixtures/typescript_effect_owner_result_local_alias/expected human-full.txt human.txt
 golden fixtures/typescript_effect_probe_shapes/expected human.txt
 golden fixtures/typescript_empty_each/expected human-full.txt human.txt
 golden fixtures/typescript_enum_canonical_alias/expected human-full.txt human.txt
 golden fixtures/typescript_enum_wrong_export/expected human-full.txt human.txt
 golden fixtures/typescript_exported_expect_lookalike/expected human-full.txt human.txt
+golden fixtures/typescript_field_comparison_far_input/expected human-full.txt human.txt
 golden fixtures/typescript_finally_completion/expected human-full.txt human.txt
 golden fixtures/typescript_floating_promise_static_unknown/expected human-full.txt human.txt
 golden fixtures/typescript_infection_shapes/expected github.txt human.txt sarif.json
@@ -2316,6 +2326,7 @@ golden fixtures/typescript_probe_facts/expected human.txt
 golden fixtures/typescript_push_argument_length/expected human-full.txt human.txt
 golden fixtures/typescript_push_escaped_nondiscriminator/expected human-full.txt human.txt
 golden fixtures/typescript_reassigned_setup_hook/expected human-full.txt human.txt
+golden fixtures/typescript_recursive_comparison_reached_boundary/expected human-full.txt human.txt
 golden fixtures/typescript_reexport_barrel_other_name/expected human.txt
 golden fixtures/typescript_reexport_class_receiver/expected human.txt
 golden fixtures/typescript_reexport_class_receiver_no_false_credit/expected human.txt

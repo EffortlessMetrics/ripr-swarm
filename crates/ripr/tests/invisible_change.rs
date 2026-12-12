@@ -1456,3 +1456,71 @@ fn a_literal_first_integer_pin_reads_like_a_call_first_one() -> Result<(), Strin
     }
     Ok(())
 }
+
+#[test]
+fn range_tails_refuse_wrapped_literals_and_keep_in_range_agreement() -> Result<(), String> {
+    for (signature, before, after, call, expected, same) in [
+        (
+            "fn f(x: i8) -> Option<bool>",
+            "Some((0..100).contains(&x))",
+            "Some((0..300).contains(&x))",
+            "60",
+            "Some(true)",
+            false,
+        ),
+        (
+            "fn f(x: i8) -> Option<bool>",
+            "Some((0..3).contains(&x))",
+            "Some((0..4).contains(&x))",
+            "1",
+            "Some(true)",
+            true,
+        ),
+        (
+            "fn f(x: i8) -> Option<i16>",
+            "Some(match x { 0 => 1, _ => 0 })",
+            "Some(match x { 128 => 1, _ => 0 })",
+            "-128",
+            "Some(0)",
+            false,
+        ),
+        (
+            "fn f(x: i8) -> Option<i16>",
+            "Some(match x { 0 => 1, _ => 0 })",
+            "Some(match x { 1 => 1, _ => 0 })",
+            "-128",
+            "Some(0)",
+            true,
+        ),
+        (
+            "fn f(x: u8) -> Option<u8>",
+            "Some((0..x).sum())",
+            "Some((260..8).sum())",
+            "0",
+            "Some(0)",
+            false,
+        ),
+        (
+            "fn f(x: u8) -> Option<u8>",
+            "Some((0..x).sum())",
+            "Some((5..3).sum())",
+            "0",
+            "Some(0)",
+            true,
+        ),
+    ] {
+        let lib = format!("#![allow(overflowing_literals)]\npub {signature} {{\n    {after}\n}}\n");
+        let test = format!(
+            "use invisible::f;\n#[test]\nfn witness() {{\n    assert_eq!(f({call}), {expected});\n}}\n"
+        );
+        let findings = findings_at(&lib, 3, &format!("    {before}"), &test)?;
+        let finding = return_value(&findings)?;
+        assert_eq!(
+            reads_same_value(finding),
+            same,
+            "{after}: {:?}",
+            finding.ripr.infect
+        );
+    }
+    Ok(())
+}
