@@ -580,7 +580,11 @@ pub(super) fn finding_diagnostics_by_uri_with_profile(
 ) -> Result<BTreeMap<Uri, Vec<Diagnostic>>, String> {
     let mut grouped = BTreeMap::<Uri, Vec<Diagnostic>>::new();
     for (primary, raw_findings) in canonical_finding_groups(findings) {
-        if !finding_is_visible_in_profile(projection.profile, &primary)
+        // A class configured `off` (only `exposed` can be, #17602) has no
+        // diagnostic: one without a severity reads as an error in clients.
+        if severity.for_exposure_in(&primary.class, &primary.probe.location.file)
+            == crate::config::ConfigSeverity::Off
+            || !finding_is_visible_in_profile(projection.profile, &primary)
             || file_has_parse_failure(
                 root,
                 &primary.probe.location.file,

@@ -31,7 +31,7 @@ fn near_miss_values_name_the_accepted_value() -> Result<(), String> {
         ),
         (
             "[severity.findings]\nexposed = \"WARNING\"\n",
-            "severity.findings.exposed `WARNING` is not supported; expected info, warning, or note (did you mean `warning`?)",
+            "severity.findings.exposed `WARNING` is not supported; expected info, warning, note, or off (did you mean `warning`?)",
         ),
         (
             "[lsp]\ndiagnostic_profile = \"Full\"\n",
@@ -67,7 +67,7 @@ fn near_miss_values_name_the_accepted_value() -> Result<(), String> {
         // spelling clippy and eslint accept, too far from `warning` by edits.
         (
             "[severity.findings]\nexposed = \"warn\"\n",
-            "severity.findings.exposed `warn` is not supported; expected info, warning, or note (did you mean `warning`?)",
+            "severity.findings.exposed `warn` is not supported; expected info, warning, note, or off (did you mean `warning`?)",
         ),
         (
             "[oracles]\nsnapshot_strength = \"med\"\n",
@@ -114,10 +114,14 @@ fn unrelated_values_get_no_hint() -> Result<(), String> {
         let message = error(text)?;
         assert!(!message.contains("did you mean"), "{text}: {message}");
     }
-    // `off` is refused for findings with its own recovery, and a findings typo
-    // must not be steered to a value that table does not accept.
-    let off = error("[severity.findings]\nexposed = \"of\"\n")?;
+    // `off` is refused for findings other than `exposed` with its own
+    // recovery, and a findings typo must not be steered to a value that
+    // field does not accept.
+    let off = error("[severity.findings]\nweakly_exposed = \"of\"\n")?;
     assert!(!off.contains("did you mean `off`"), "{off}");
+    // `exposed` accepts `off` (#17602), so its typo is steered there.
+    let exposed = error("[severity.findings]\nexposed = \"of\"\n")?;
+    assert!(exposed.contains("did you mean `off`"), "{exposed}");
     Ok(())
 }
 

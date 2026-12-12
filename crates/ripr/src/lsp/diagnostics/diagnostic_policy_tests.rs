@@ -2285,3 +2285,41 @@ fn seam_not_enabled_outcome_names_the_enable_route() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// #17602: `exposed = "off"` publishes no diagnostic for an exposed finding
+/// under the full profile; a diagnostic without a severity would read as an
+/// error in editor clients. The default severity still publishes it.
+#[test]
+fn full_profile_omits_an_exposed_finding_configured_off() -> Result<(), String> {
+    let mut finding = policy_finding();
+    finding.class = ExposureClass::Exposed;
+    let publish = |severity: &SeverityConfig| {
+        finding_diagnostics_by_uri_with_profile(
+            Path::new("/workspace"),
+            std::slice::from_ref(&finding),
+            severity,
+            true,
+            FindingDiagnosticProjection::new(
+                LspDiagnosticProfile::Full,
+                &PositionEncodingKind::UTF16,
+                &crate::analysis::diagnostic_origin::RustDiagnosticOrigins::default(),
+            ),
+        )
+    };
+    let default = publish(&SeverityConfig::default())?;
+    let published = default.values().flatten().count();
+    if published != 1 {
+        return Err(format!(
+            "control: default severity published {published} diagnostics"
+        ));
+    }
+    let mut off = SeverityConfig::default();
+    off.findings.exposed = crate::config::ConfigSeverity::Off;
+    let grouped = publish(&off)?;
+    if grouped.values().flatten().count() != 0 {
+        return Err(format!(
+            "exposed configured off still published: {grouped:?}"
+        ));
+    }
+    Ok(())
+}

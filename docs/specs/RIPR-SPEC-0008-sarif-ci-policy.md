@@ -183,7 +183,10 @@ file is absent.
 advisory unless an explicit CI policy command treats new configured-warning
 results as blocking.
 
-Finding severities cannot be `off` in repository config today. Seam severities
+Finding severities cannot be `off` in repository config, except
+`severity.findings.exposed` (#17602): exposed findings are positive evidence,
+and a repository that does not want a code-scanning `note` alert for each can
+set `exposed = "off"`, which omits those results. Seam severities
 can be `off`; the default seam policy omits `strongly_gripped`, `intentional`,
 and `suppressed` from SARIF unless the repository explicitly configures those
 classes to a visible severity.

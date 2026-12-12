@@ -740,7 +740,7 @@ impl BunUbProfileConfig {
 /// A severity value from `[severity.findings]` or `[severity.seams]`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ConfigSeverity {
-    /// `"off"`: not reported. Valid for seams only.
+    /// `"off"`: not reported. Valid for seams and for `exposed` findings (#17602).
     Off,
     /// `"info"`: reported as information; a GitHub `notice` annotation.
     Info,
