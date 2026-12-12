@@ -1504,6 +1504,8 @@ fn node_callees<'n, 'a>(
         let mut masked: Option<String> = None;
         // The code that runs when the function runs, for built values.
         let mut executed: Option<Option<String>> = None;
+        // The enclosing scope masked both ways, at most once per text.
+        let mut scope_masks: Option<ScopeMasks> = None;
         let mut checked: std::collections::HashSet<&str> = std::collections::HashSet::new();
         for token in text
             .calls
@@ -1553,7 +1555,7 @@ fn node_callees<'n, 'a>(
             // Only a declaration of this module the module never reassigns
             // is run by a reference passed to a synchronous array method.
             let stable_here = nodes.contains_key(name) && !reassigned.contains(name);
-            if text_calls_top_level(text, name, stable_here) {
+            if text_calls_top_level(text, name, stable_here, &mut scope_masks) {
                 callees.insert(name);
             }
         }
@@ -1571,10 +1573,41 @@ fn node_callees<'n, 'a>(
 /// nested-callback parameters, an assignment, a `function name` declaration, a
 /// value stored or passed to anything else, such as `setTimeout(name)` or
 /// `promise.then(name)`) may bind, alias or defer it, so no edge is recorded.
-fn text_calls_top_level(text: &CallText<'_>, name: &str, declared_here: bool) -> bool {
-    (contains_call_name(&text.calls, name)
+/// A word inside a comment or a string/template literal body is no mention
+/// (`// see \`name\``, #18983); `${...}` interpolations stay code. The scope
+/// is scanned under both literal masks and each must agree, so a
+/// regex-versus-division misjudgement in one mask cannot hide a real
+/// non-call mention and add an edge.
+fn text_calls_top_level(
+    text: &CallText<'_>,
+    name: &str,
+    declared_here: bool,
+    scope_masks: &mut Option<ScopeMasks>,
+) -> bool {
+    if !(contains_call_name(&text.calls, name)
         || (declared_here && runs_function_reference(&text.calls, name)))
-        && every_mention_is_a_bare_call(text.scope, name)
+    {
+        return false;
+    }
+    let masks = scope_masks.get_or_insert_with(|| ScopeMasks::of(text.scope));
+    every_mention_is_a_bare_call(&masks.regex_aware, name)
+        && every_mention_is_a_bare_call(&masks.division_only, name)
+}
+
+/// A function scope with comments and literal bodies blanked, once with
+/// regex literals recognized and once with every `/` read as division.
+struct ScopeMasks {
+    regex_aware: String,
+    division_only: String,
+}
+
+impl ScopeMasks {
+    fn of(scope: &str) -> Self {
+        Self {
+            regex_aware: ts_mask_literals_and_comments(scope),
+            division_only: super::classifier::ts_mask_literals_and_comments_division_only(scope),
+        }
+    }
 }
 
 /// The raw scan is the cheap filter; the reference counts only when it is

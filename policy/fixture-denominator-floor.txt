@@ -2181,6 +2181,7 @@ golden fixtures/ts_class_getter_factory_rebound/expected human-full.txt human.tx
 golden fixtures/ts_coincident_state_update/expected human.txt
 golden fixtures/ts_cross_language_bridge_limit/expected human.txt
 golden fixtures/ts_cross_module_reach_chain/expected human-full.txt human.txt
+golden fixtures/ts_cross_module_reach_comment_mention/expected human-full.txt human.txt
 golden fixtures/ts_cross_module_reach_shadowed/expected human-full.txt human.txt
 golden fixtures/ts_cross_package_test/expected github.txt human.txt sarif.json
 golden fixtures/ts_dead_assertion_after_return/expected human-full.txt human.txt
