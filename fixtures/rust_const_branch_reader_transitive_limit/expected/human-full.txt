@@ -62,7 +62,7 @@ Limitation detail
   non-claim: named limitation only; ripr cannot confirm or deny that this path observes the change
 
 Next step
-  Tests cannot close this static-analysis limitation: ripr cannot trace entry `parse` -> owner `count` through a transitive Rust helper path. Inspect the named path and existing assertions through the public API; add a test only for an independently confirmed gap. This limitation does not establish a missing test
+  Tests through the public API cannot close this static-analysis limitation: ripr cannot trace entry `parse` -> owner `count` through a transitive Rust helper path. Inspect the named path and existing assertions through the public API; add a test only for an independently confirmed gap. This limitation does not establish a missing test
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/rust_const_branch_reader_transitive_limit/input --diff <cwd>/fixtures/rust_const_branch_reader_transitive_limit/diff.patch --mode fast probe:src_lib.rs:static_unknown:d155b675
