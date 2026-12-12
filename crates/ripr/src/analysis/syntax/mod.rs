@@ -36,13 +36,14 @@ pub(crate) use owner_pin::CORE_PRELUDE_MACROS;
 pub(crate) use owner_pin::LEVELED_LOGGING_MACROS;
 pub(crate) use owner_pin::cfg_if_module_name;
 pub(crate) use owner_pin::debug_assert_eq_calls;
+pub(crate) use owner_pin::dereferenced_identifier;
 pub(crate) use owner_pin::macro_binding_candidates;
 pub(crate) use owner_pin::module_declaration_unestablished_gate;
 pub(crate) use owner_pin::{
     AssertionContextRefusal, HelperLoan, MacroBindingCandidates, MacroBindingKind,
     MacroBindingSite, OwnerPinAssertions, TRUSTED_MACRO_NAMES, attribute_settles_test_outcome,
     constant_table_call_column, constant_table_column, constant_table_column_around,
-    dereferenced_identifier, direct_literal_call_column, empty_local_macro_invocation_ranges,
+    direct_literal_call_column, empty_local_macro_invocation_ranges,
     empty_macro_binding_ambiguities, err_return_guard_key, literal_root_macro_exports,
     local_empty_macro_names, macro_binding_scan, macro_call_is_statement, node_has_macro_escape,
     opaque_row_names, owner_pin_assertions, owner_pin_assertions_with_default_features,
