@@ -18,10 +18,12 @@ pub(crate) use build::out_of_root_member_dirs;
 #[cfg(test)]
 pub(crate) use build::streamed_source_bytes;
 pub(crate) use build::{RUST_SOURCE_NOT_UTF8_REASON, rust_source_text};
+pub(crate) use doctests::NATIVE_HOST_TEST_BUILD;
 pub(crate) use doctests::SYNTHETIC_NAME as DOCTEST_FUNCTION_NAME;
 pub(crate) use doctests::owner_gate_atoms;
 pub(crate) use doctests::test_gate_is_default_enabled;
 pub(crate) use execution_context::ExecutionContext;
+pub(in crate::analysis) use role_composition::resolve_relative as resolve_relative_module_path;
 pub(crate) use role_composition::unindexed_files_in_skipped_targets;
 pub(crate) mod cfg_predicates;
 pub(crate) mod drop_in;
@@ -607,7 +609,9 @@ pub(crate) fn build_index_from_paths_with_cache_and_test_harnesses_and_consumed(
 // by every role surface (diff seeding, seam inventory, LSP scope) so a
 // misdeclared registration degrades identically everywhere.
 pub(crate) use harness_registry::validated_file_wide_harness_targets;
-pub(crate) use test_helpers::{expanded_assertion_view, imported_forwarding_calls};
+pub(crate) use test_helpers::{
+    expanded_assertion_view, imported_forwarding_calls, unread_bound_assertion_macro,
+};
 pub(crate) use test_styles::attributes_define_mutants_skip;
 pub(crate) use test_styles::attributes_define_proof_harness;
 pub(crate) use test_styles::attributes_define_test;
