@@ -75,7 +75,7 @@ fn stage_temp_sibling(path: &Path, body: &str) -> Result<PathBuf, String> {
 /// for a crash mid-publication. A crashed pair self-heals on the next
 /// successful publication, and the generation lock excludes concurrent
 /// publishers.
-pub(super) fn write_report_generation(
+pub(crate) fn write_report_generation(
     json_path: &Path,
     markdown_path: &Path,
     json: &str,

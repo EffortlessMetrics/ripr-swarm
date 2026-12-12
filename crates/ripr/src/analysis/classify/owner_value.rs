@@ -487,6 +487,11 @@ impl ClosedOwner {
     }
 
     fn run(&self, arguments: &[i128]) -> Option<Outcome> {
+        self.run_with_exit(arguments).map(|(_, outcome)| outcome)
+    }
+
+    /// Guard positions identify the returned arm; the tail follows all guards.
+    fn run_with_exit(&self, arguments: &[i128]) -> Option<(usize, Outcome)> {
         if arguments.len() != self.parameters.len()
             || arguments
                 .iter()
@@ -494,12 +499,12 @@ impl ClosedOwner {
         {
             return None;
         }
-        for (cond, ret) in &self.guards {
+        for (exit, (cond, ret)) in self.guards.iter().enumerate() {
             if self.holds(cond, arguments)? {
-                return self.outcome(ret, arguments);
+                return Some((exit, self.outcome(ret, arguments)?));
             }
         }
-        self.outcome(&self.tail, arguments)
+        Some((self.guards.len(), self.outcome(&self.tail, arguments)?))
     }
 
     /// Whether the owner, called as `call` (`name(17, 5)`), provably returns
@@ -677,7 +682,7 @@ impl ClosedChange {
 
     /// #14387: whether an exact pin of `expected` on `call` provably tells the
     /// two versions apart: both run on the call's literal arguments, they
-    /// return different values, and `expected` is one of the two, so the pin
+    /// reach the same exit with different values, and `expected` is one, so the pin
     /// passes on one version and fails on the other. `false` is "no
     /// evidence": an argument or the pinned value outside the subset, an
     /// unevaluated `Err(..)` payload, or versions that agree.
@@ -685,9 +690,9 @@ impl ClosedChange {
         let Some(arguments) = call_arguments(call, name) else {
             return false;
         };
-        let (Some(after), Some(before), Some(pinned)) = (
-            self.after.run(&arguments),
-            self.before.run(&arguments),
+        let (Some((after_exit, after)), Some((before_exit, before)), Some(pinned)) = (
+            self.after.run_with_exit(&arguments),
+            self.before.run_with_exit(&arguments),
             literal_outcome(expected),
         ) else {
             return false;
@@ -697,7 +702,7 @@ impl ClosedChange {
         if [after, before, pinned].contains(&Outcome::Err) {
             return false;
         }
-        after != before && (pinned == after || pinned == before)
+        after_exit == before_exit && after != before && (pinned == after || pinned == before)
     }
 
     /// Whether `expected` is a value neither version provably returns for

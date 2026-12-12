@@ -45,7 +45,7 @@ Policy impact:
 ## Problem
 
 The PR review surface already exists as mechanism: review guidance
-JSON/Markdown (`crates/ripr/src/output/review_comments.rs`) and an
+JSON/Markdown (`crates/ripr/src/output/review_comments/`) and an
 advisory inline-comment publish plan
 (`crates/ripr/src/output/pr_inline_comment_publish_plan.rs`). What is
 missing is the product contract that says what a single review card
@@ -313,23 +313,23 @@ these states as success:
 
 ## Test Mapping
 
-- `crates/ripr/src/output/review_comments.rs::tests::spec0068_reject_seam_id_without_source_location`
+- `crates/ripr/src/output/review_comments/tests.rs::spec0068_reject_seam_id_without_source_location`
   — seam_id always co-occurs with a resolved or unresolved source_location.
-- `crates/ripr/src/output/review_comments.rs::tests::spec0068_reject_seam_id_without_source_location_summary_only`
+- `crates/ripr/src/output/review_comments/tests.rs::spec0068_reject_seam_id_without_source_location_summary_only`
   — same rule on summary-only cards.
-- `crates/ripr/src/output/review_comments.rs::tests::spec0068_actionable_card_carries_verify_and_receipt_commands`
+- `crates/ripr/src/output/review_comments/tests.rs::spec0068_actionable_card_carries_verify_and_receipt_commands`
   — actionable cards carry non-empty verify_command and receipt_command.
-- `crates/ripr/src/output/review_comments.rs::tests::spec0068_every_card_carries_gap_state`
+- `crates/ripr/src/output/review_comments/tests.rs::spec0068_every_card_carries_gap_state`
   — every rendered card (inline, summary-only, cross-language) carries gap_state.
-- `crates/ripr/src/output/review_comments.rs::tests::spec0068_summary_reason_is_closed_vocabulary`
+- `crates/ripr/src/output/review_comments/tests.rs::spec0068_summary_reason_is_closed_vocabulary`
   — every summary_reason value is a member of the closed vocabulary constants.
-- `crates/ripr/src/output/review_comments.rs::tests::review_comments_gap_ledger_renders_only_eligible_repair_cards`
+- `crates/ripr/src/output/review_comments/tests.rs::review_comments_gap_ledger_renders_only_eligible_repair_cards`
   — gap-ledger review guidance carries `analysis_scope.run_status =
   "artifact_scope"` and the named ledger-artifact limitation.
-- `crates/ripr/src/cli/commands/review_comments.rs::tests::review_comments_gap_ledger_writes_repair_cards_without_loading_diff`
+- `crates/ripr/src/cli/commands/review_comments_tests.rs::review_comments_gap_ledger_writes_repair_cards_without_loading_diff`
   — `ripr review-comments --gap-ledger` writes the same ledger-artifact scope
   without loading the diff.
-- `crates/ripr/src/output/pr_inline_comment_publish_plan.rs::tests::inline_comment_publish_plan_uses_spec0068_inline_cap_token`
+- `crates/ripr/src/output/pr_inline_comment_publish_plan/tests.rs::inline_comment_publish_plan_uses_spec0068_inline_cap_token`
   — the publish-plan cap skip reason uses `inline_comment_cap_reached`, not
   the historical `cap_reached` token.
 
@@ -342,12 +342,14 @@ and is `null` only when the domain marks a seam ineligible for canonical identit
 ## Implementation Mapping
 
 - docs/specs/RIPR-SPEC-0068-pr-review-card-use-case.md — this document.
-- `crates/ripr/src/output/review_comments.rs` — primary renderer;
-  all reject-list tests live here.
+- `crates/ripr/src/output/review_comments/mod.rs` assembles each report.
+  `render.rs` projects review-card JSON, `guidance.rs` writes repair and
+  limitation guidance, and `markdown.rs` renders the report as Markdown.
+  The reject-list tests live in `review_comments/tests.rs`.
 - `crates/ripr/src/output/evidence_record.rs` — exports
   `gap_state_for`, `actionability_for`, `canonical_receipt_command_for`,
   `static_limitations_for`, `is_static_limited` as `pub(crate)`;
-  `review_comments.rs` calls these directly so no duplicate logic exists.
+  The review-card JSON projection calls these functions directly.
 - `crates/ripr/src/output/pr_inline_comment_publish_plan.rs` — publish plan.
 - `schemas/ripr/review-comments.schema.json` — schema updated to allow
   `gap_state`, `receipt_command`, `non_claims`, `why_not_actionable`,
