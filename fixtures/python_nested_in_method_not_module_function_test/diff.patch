@@ -1,7 +1,7 @@
 diff --git a/src/pkg/core.py b/src/pkg/core.py
 --- a/src/pkg/core.py
 +++ b/src/pkg/core.py
-@@ -5,7 +5,7 @@ def render(value):
+@@ -5,6 +5,6 @@ def render(value):
  class Box:
      def render(self, value):
          def _name(kind):
@@ -9,4 +9,3 @@ diff --git a/src/pkg/core.py b/src/pkg/core.py
 +            if kind != str:
                  return "string"
              return "other"
- 
