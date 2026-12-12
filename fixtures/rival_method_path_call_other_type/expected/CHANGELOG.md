@@ -33,3 +33,16 @@ Command:
 
 Updated:
 - `expected/check.json`
+
+## Pending — rival_method_path_call_other_type (4)
+
+Reason:
+RIPR-SPEC-0114: #18010 helper-chain stop suffix re-blessed on main's public-API next-step wording (#17789)
+
+Command:
+`cargo xtask goldens bless rival_method_path_call_other_type --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

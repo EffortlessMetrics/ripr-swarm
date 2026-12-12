@@ -269,3 +269,15 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human.txt`
+
+## Pending — inherent_receiver_helper_scope_shadow (24)
+
+Reason:
+RIPR-SPEC-0114: #18010 helper-chain stop suffix re-blessed on main's public-API next-step wording (#17789)
+
+Command:
+`cargo xtask goldens bless inherent_receiver_helper_scope_shadow --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

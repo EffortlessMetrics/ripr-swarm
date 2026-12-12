@@ -55,7 +55,7 @@ Limitation detail
   non-claim: named limitation only; ripr cannot confirm or deny that this path observes the change
 
 Next step
-  Tests cannot close this static-analysis limitation: ripr cannot trace entry `top` -> owner `unit` through a transitive Rust helper path; helper chain from the owner stops at `unit`: callee `unit` is not a unique function in the workspace. Inspect the named path and existing assertions through the public API; add a test only for an independently confirmed gap. This limitation does not establish a missing test
+  Tests through the public API cannot close this static-analysis limitation: ripr cannot trace entry `top` -> owner `unit` through a transitive Rust helper path; helper chain from the owner stops at `unit`: callee `unit` is not a unique function in the workspace. Inspect the named path and existing assertions through the public API; add a test only for an independently confirmed gap. This limitation does not establish a missing test
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/rival_method_generic_param_named_like_type/input --diff <cwd>/fixtures/rival_method_generic_param_named_like_type/diff.patch --mode fast probe:src_lib.rs:return_value:eab322b5
