@@ -2255,11 +2255,20 @@ mutant calibrates the rule; ripr reports only the static shape.
     old side cannot be paired (the restored old source does not parse, or
     its comparisons do not match the new ones), reads `weakly_exposed` the
     same way. Removing `1` while `True` stays alters nothing, so a row
-    passing `1` never hits it. Not engaged, so the existing verdict stands:
+    passing `1` never hits it. A subject that is a local the owner binds
+    once, before the comparison, to `os.environ.get(...)`, `os.getenv(...)`
+    or `os.environ[...]` (optionally followed by a method chain, and with
+    nothing else on the right-hand side) takes the value tests set through
+    `monkeypatch.setenv` or `mock.patch.dict(os.environ, ...)`. Those
+    settings are not read as inputs, so when members are altered and at
+    least one is kept the change reads `weakly_exposed`, naming the first
+    altered member (#17643). Not engaged, so the existing verdict stands:
     a whole-collection replacement (no member kept) with nothing else on the
     line changed, a non-literal or computed display (`TRUTHY + ("t",)`, a
-    named constant), a subject that is not a parameter or one of the
-    transforms above (an alias bound from the parameter, `self.attr`,
+    named constant), a binding whose right-hand side can select a value
+    other than the environment read (`os.getenv("X") if from_env else
+    supplied`, `or`, an operator), a subject that is not a parameter, such an
+    environment-read local, or one of the transforms above (an alias bound from the parameter, `self.attr`,
     `cfg["key"]`), and an owner source that does not parse. The membership
     rule does not govern `match` arm patterns. See RIPR-SPEC-0260 and #15691
     for match-arm evidence.
