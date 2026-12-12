@@ -655,6 +655,39 @@ fn repair_with_changed_non_rust_code_says_rust_only() -> Result<(), String> {
     Ok(())
 }
 
+/// A JavaScript-only change keeps its own output label in the same repair
+/// guidance and still carries the TypeScript-family gap-bound start (#17224).
+/// The positive text is mutation-sensitive: path routing alone would say
+/// TypeScript, while dropping the JavaScript start arm would omit the start.
+#[test]
+#[cfg(feature = "lang-typescript")]
+fn repair_with_changed_javascript_names_javascript_gap_start() -> Result<(), String> {
+    let fixture = Fixture::empty("facade-javascript-repair-guidance")?;
+    let root = &fixture.root;
+    let root_arg = root.to_string_lossy().into_owned();
+    std::fs::write(
+        root.join("ripr.toml"),
+        "[languages]\nenabled = [\"rust\", \"typescript\"]\n",
+    )
+    .map_err(|e| e.to_string())?;
+    std::fs::write(root.join("pricing.js"), "export const t = 10;\n").map_err(|e| e.to_string())?;
+    run_git(root, &["add", "ripr.toml", "pricing.js"])?;
+    git_commit(root, "add javascript source")?;
+    std::fs::write(root.join("pricing.js"), "export const t = 11;\n").map_err(|e| e.to_string())?;
+    let repair = run_ripr(root, &["repair", "--root", &root_arg])?;
+    assert_exit(&repair, 3, "repair with changed JavaScript");
+    let stderr = stderr_text(&repair);
+    assert!(
+        stderr.contains("is JavaScript.\nThe `ripr repair` seam flow is Rust only.")
+            && stderr.contains(
+                "JavaScript preview gaps start with the `ripr agent repair --gap-id ...` command"
+            )
+            && !stderr.contains("is TypeScript."),
+        "must name JavaScript and keep the family start route:\n{stderr}"
+    );
+    Ok(())
+}
+
 /// #13790: a Python project whose committed change edits a two-comparison
 /// predicate (`rate < 0 or rate >= 1`) and a single-boundary one
 /// (`amount >= 100`) in the same function.
@@ -4326,8 +4359,8 @@ fn continue_two_attempts_requires_explicit_selection() -> Result<(), String> {
 }
 
 /// #11111 review: `ripr continue` shares only the retry template with the
-/// repair selection; its choices stay the bare current attempt ids (an
-/// attempt has no separate change description to show). With a root that
+/// repair selection; its choices are the current attempt ids, each with the
+/// changed location it repairs (#15266). With a root that
 /// quotes differently in PowerShell, the retry keeps its `<attempt-id>`
 /// placeholder in both spellings and prints the PowerShell form instead of a
 /// disclosure about the placeholder. No attempt advances without a pick.
@@ -4380,10 +4413,16 @@ fn continue_selection_retry_pairs_powershell_form_for_apostrophe_root() -> Resul
         "must state the bounded choice:\n{stderr}"
     );
     for id in &ids {
+        // #15266: each choice also names the changed code it repairs, read
+        // from the attempt's retained packet, so no `ripr status` is needed.
         assert_eq!(
-            lines.iter().filter(|line| line.trim() == id).count(),
+            lines
+                .iter()
+                .filter(|line| line.trim().starts_with(id.as_str()))
+                .filter(|line| line.contains("repairs src/lib.rs:2"))
+                .count(),
             1,
-            "attempt {id} must be listed once as its own choice:\n{stderr}"
+            "attempt {id} must be listed once with its changed location:\n{stderr}"
         );
     }
     if cfg!(windows) {

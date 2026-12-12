@@ -7,60 +7,50 @@
 //! comment read, in the PR comment's words. It reads only; an absent or
 //! unparsable report prints nothing, so the older sections still tell that
 //! story.
+//!
+//! That report lists Rust seams only. When it says the pull request also
+//! changed Python, TypeScript or JavaScript files, the block is not a clean
+//! result, and it counts those files' findings from the diff check report
+//! the same run wrote (#17884).
 
-use crate::output::gate::discloses_bounded_analysis_document;
 use crate::output::markdown::code_span;
 use crate::output::pr_summary_comment::is_plain_command;
+use crate::output::review_comments::digest::ReviewDigest;
 use serde_json::Value;
 
 const MAX_CELL_CHARS: usize = 160;
 
 /// The block's lines, or none when there is no review-comments report.
-pub(super) fn headline_lines(report: &Value) -> Vec<String> {
+/// `check` is the run's diff check report, when it is readable.
+pub(super) fn headline_lines(report: &Value, check: Option<&Value>) -> Vec<String> {
     if !report.is_object() {
         return Vec::new();
     }
-    // A report without a `comments` array cannot show a clean result.
-    let rows = report.get("comments").and_then(Value::as_array);
-    let listed_rows = rows.map_or(0, |rows| rows.len() as u64);
-    let stated_rows = report["summary"]["comments"].as_u64().unwrap_or(0);
-    // The producer states summary-only items as a count and as an array;
-    // trust the larger so a missing count is never a false clean.
-    let counted = report["summary"]["summary_only"].as_u64().unwrap_or(0);
-    let listed = report
-        .get("summary_only")
-        .and_then(Value::as_array)
-        .map_or(0, |items| items.len() as u64);
-    let total = listed_rows.max(stated_rows) + counted.max(listed);
+    let digest = ReviewDigest::read(report);
     let mut lines = vec!["### What RIPR found in this pull request".to_string()];
-    if discloses_bounded_analysis_document(report) {
-        lines.push("- The producer returned a bounded findings document. Counts cover only the reported subset.".to_string());
+    if let Some(row) = digest.limited.first() {
+        lines.push(format!(
+            "**Changed-line findings requiring manual review: {}.**",
+            digest.limited.len()
+        ));
+        lines.push(format!(
+            "- {}: {}",
+            code_span(&format!("{}:{}", text(&row["file"]), row["line"])),
+            code_span(&clean(
+                &crate::output::review_comments::digest::limitation_label(row)
+            ))
+        ));
+        lines.push(
+            "- Next step: inspect the changed behavior and its tests in the diff check report."
+                .into(),
+        );
     }
-    if total == 0 {
-        let complete = report["analysis_outcome"]["analysis_complete"].as_bool() == Some(true);
-        if complete && rows.is_some() && !discloses_bounded_analysis_document(report) {
-            lines.push("No changed-behavior spot with weak test evidence (static and advisory; not a statement that the tests are sufficient).".to_string());
-        } else if !complete || rows.is_none() {
-            lines.push("The analysis did not complete or its report is unreadable for this revision, so this is not a clean result.".to_string());
-        }
-        return lines;
-    }
-    let spots = if total == 1 {
-        "1 changed-behavior spot where the tests may not notice a wrong result.".to_string()
-    } else {
-        format!("{total} changed-behavior spots where the tests may not notice a wrong result.")
-    };
-    lines.push(format!("**{spots}**"));
-    // The producer writes both a `summary.summary_only` count and a root
-    // `summary_only` array of cards shaped like `comments` rows; a report
-    // with only summary-only items still has a first spot to name.
-    let first = rows.and_then(|rows| rows.first()).or_else(|| {
-        report
-            .get("summary_only")
-            .and_then(Value::as_array)
-            .and_then(|items| items.first())
-    });
-    if let Some(row) = first {
+    let count = digest.changed.len();
+    if let Some(row) = digest.changed.first() {
+        let noun = if count == 1 { "spot" } else { "spots" };
+        lines.push(format!(
+            "**{count} changed-behavior {noun} where the tests may not notice a wrong result.**"
+        ));
         let place = format!(
             "{}:{}",
             text(&row["seam"]["file"]),
@@ -83,9 +73,77 @@ pub(super) fn headline_lines(report: &Value) -> Vec<String> {
         {
             lines.push(format!("- Next step: {}", code_span(command)));
         }
-    } else {
-        lines.push("- The report lists a count without individual spot details.".to_string());
     }
+    let notes = digest.notes();
+    if digest.is_clean() {
+        lines.push("No changed-behavior spot with weak test evidence (static and advisory; not a statement that the tests are sufficient).".into());
+    }
+    lines.extend(notes);
+    if digest.preview_unlisted {
+        lines.extend(preview_lines(check));
+    }
+    lines
+}
+
+/// What the diff check report says about the changed preview-language
+/// files, or where to look when the report is not readable here.
+fn preview_lines(check: Option<&Value>) -> Vec<String> {
+    let listed = check.and_then(|check| check["findings"].as_array());
+    let Some(findings) = listed else {
+        return vec![
+            "- Next step: run `ripr check` on the pull request branch to see their findings."
+                .into(),
+        ];
+    };
+    let preview = |finding: &&Value| {
+        finding["language"]
+            .as_str()
+            .is_some_and(|language| language != "rust")
+    };
+    let class = |finding: &Value| finding["classification"].as_str().unwrap_or("").to_owned();
+    let weak: Vec<&Value> = findings
+        .iter()
+        .filter(preview)
+        .filter(|finding| {
+            matches!(
+                class(finding).as_str(),
+                "weakly_exposed" | "reachable_unrevealed" | "no_static_path"
+            )
+        })
+        .collect();
+    // Anything else that is not `exposed` is a finding ripr could not judge:
+    // counted, never called a weak spot.
+    let unjudged = findings
+        .iter()
+        .filter(preview)
+        .filter(|finding| class(finding) != "exposed")
+        .count()
+        .saturating_sub(weak.len());
+    if weak.is_empty() && unjudged == 0 {
+        return vec!["- The diff check report (`ripr/pr/check.json`) lists no weak spot in those files. That analysis is a preview and may be incomplete.".into()];
+    }
+    let mut lines = Vec::new();
+    if let Some(first) = weak.first() {
+        let noun = if weak.len() == 1 { "spot" } else { "spots" };
+        lines.push(format!(
+            "**{} changed-behavior {noun} in those files where the tests may not notice a wrong result (preview analysis, advisory).**",
+            weak.len()
+        ));
+        lines.push(format!(
+            "- First: {}",
+            code_span(&format!(
+                "{}:{}",
+                text(&first["probe"]["file"]),
+                first["probe"]["line"].as_u64().unwrap_or(0)
+            ))
+        ));
+    }
+    if unjudged > 0 {
+        lines.push(format!(
+            "- Changed behaviors in those files that ripr could not judge: {unjudged}."
+        ));
+    }
+    lines.push("- Next step: open `ripr/pr/check.json` in the `ripr-reports` artifact, or run `ripr check` on the pull request branch, for the reason and the test to add.".into());
     lines
 }
 

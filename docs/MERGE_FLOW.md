@@ -87,9 +87,9 @@ file that is not valid UTF-8 enumerates too. A change that only edits or adds
 valid UTF-8 text cannot alter any listing, so its listings are the already-landed base's, which an
 earlier G enumerated. This is a
 deliberate scope: a selector that is already broken on main is not re-detected
-by a docs-only entry. The first H run without the deferral
-took 19 minutes, 11 of them that build; with it the job is about 6 minutes,
-mostly the xtask build. The Result requires it to succeed on H and to be
+by a docs-only entry. A cold H run without the deferral took
+about 20 minutes, about 12 of them those nested builds; the deferral removes
+them, and the remaining whole-job time is measured on #17438. The Result requires it to succeed on H and to be
 skipped on every qualification. G still runs the full gates, so this job proves
 nothing about G and authorizes nothing.
 

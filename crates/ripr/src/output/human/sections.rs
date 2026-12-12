@@ -40,7 +40,13 @@ const TYPED_STATIC_LIMITATION_PREFIX: &str = "Typed static limitation (";
 /// Only a single terminal period is stripped: a value ending in an ellipsis
 /// ("TypeScript preview advisory: ...") or an abbreviation keeps its dots.
 pub(super) fn trim_field_period(value: &str) -> &str {
-    if value.ends_with('.') && !value.ends_with("..") {
+    // A lone `.` after a space or slash is a path (`typescript_package_root: .`,
+    // the repository root), not a sentence period (#17783).
+    if value.ends_with('.')
+        && !value.ends_with("..")
+        && !value.ends_with(" .")
+        && !value.ends_with("/.")
+    {
         value.strip_suffix('.').unwrap_or(value)
     } else {
         value
@@ -230,6 +236,19 @@ fn digest_missing_entry(finding: &Finding) -> Option<(String, String)> {
             .join(" "),
     )
     .to_string();
+    // A Python limit's producer label already names the limit, so
+    // `Analyzer limit: Analysis limit (imports not followed): ...` would say
+    // it twice; keep the plain words once.
+    let value = if label == "Analyzer limit" {
+        value
+            .strip_prefix("Analysis limit (")
+            .and_then(|rest| rest.split_once("): "))
+            .map_or(value.clone(), |(limit, detail)| {
+                format!("{limit}; {detail}")
+            })
+    } else {
+        value
+    };
     Some((label, value))
 }
 
@@ -1078,7 +1097,7 @@ fn render_finding_block(
         .unwrap_or_else(|| {
             (
                 static_limit_kind.describe_for_family(&finding.probe.family),
-                static_limit_kind.next_step(),
+                static_limit_kind.next_step_for_language(finding.language),
             )
         });
         out.push_str("\nStatic limitation\n");

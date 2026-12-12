@@ -1793,8 +1793,17 @@ fn check_reads_open_reason(finding: &crate::domain::Finding) -> String {
     if super::gap_bound_repair::finding_reads_unreached_or_limited(finding) {
         check_limited_reason(finding).to_string()
     } else {
+        // #18028: only a reach ripr established may be called "reached". A weak
+        // or reachable class whose reach stage is unconfirmed or callee-only
+        // keeps the class label (the reason's machine-visible prefix) but
+        // claims no reaching test.
+        let reading = if crate::output::human::finding_reach_claim_is_unsupported(finding) {
+            "ripr could not confirm that a test reaches it, so it cannot tell whether tests notice it"
+        } else {
+            "tests reach it but do not clearly notice it"
+        };
         format!(
-            "`ripr check` reads this changed code as {} (tests reach it but do not clearly notice it), and the existing tests that grip the spot elsewhere do not close that: write or strengthen the test by hand",
+            "`ripr check` reads this changed code as {} ({reading}), and the existing tests that grip the spot elsewhere do not close that: write or strengthen the test by hand",
             finding.class.plain_label()
         )
     }
@@ -2111,6 +2120,47 @@ fn seam_label(entry: &crate::analysis::ClassifiedSeam) -> String {
     )
 }
 
+/// The crate's existing out-of-line `#[cfg(test)] mod name;` file (for example
+/// `src/tests.rs`), when the crate root next to `seam_file`'s `src/` directory
+/// declares exactly one and that file exists. `None` when it cannot be found
+/// cheaply and unambiguously, so the caller falls back to generic wording.
+fn crate_out_of_line_test_module_file(root: &Path, seam_file: &Path) -> Option<String> {
+    let src_dir = seam_file
+        .ancestors()
+        .find(|dir| dir.file_name().is_some_and(|name| name == "src"))?;
+    // The seam's own module tree: `src/main.rs` (and modules only it
+    // declares) belong to the binary, and a `src/bin/` target is its own
+    // crate, so only a seam under the library tree may name the library's
+    // test module. Anything else falls back to generic wording.
+    let relative = seam_file.strip_prefix(src_dir).ok()?;
+    if relative.starts_with("bin") || relative == Path::new("main.rs") {
+        return None;
+    }
+    let crate_root = src_dir.join("lib.rs");
+    if !root.join(&crate_root).is_file() {
+        return None;
+    }
+    let source = std::fs::read_to_string(root.join(&crate_root)).ok()?;
+    let mut files = crate::analysis::governed_cfg_test_modules(&source)?
+        .into_iter()
+        .filter(|module| {
+            !module.is_inline && module.parent_modules.is_empty() && module.enabled_in_test_build
+        })
+        .filter_map(|module| {
+            [
+                src_dir.join(format!("{}.rs", module.name)),
+                src_dir.join(&module.name).join("mod.rs"),
+            ]
+            .into_iter()
+            .find(|candidate| root.join(candidate).is_file())
+        });
+    let only = files.next()?;
+    files
+        .next()
+        .is_none()
+        .then(|| crate::analysis::stable_path_text(&only))
+}
+
 /// The two-sentence refusal for a seam whose repair has no test file ripr can
 /// edit (#10978): where the change is, why ripr cannot pick a place for the
 /// test, and what to do next, with the stub command pre-filled. `source` is
@@ -2143,7 +2193,32 @@ pub(crate) fn no_test_route_refusal(
         })
         .unwrap_or_default();
     let is_production_rust = file.ends_with(".rs") && !crate::analysis::is_test_surface_path(&file);
+    // #15279: a file in `tests/` links the library from outside, so it cannot
+    // name a private owner. Only a crate-root `pub fn` of a library root can
+    // take the `tests/` advice; every other owner needs a test inside the crate.
+    let in_crate_only = is_production_rust
+        && !source.is_some_and(|text| {
+            crate::analysis::new_test_target::seam_owner_importable_by_integration_tests(
+                root,
+                entry.seam.file(),
+                text,
+                line,
+            )
+        });
     let (why, place) = match inline.as_slice() {
+        [] if in_crate_only && is_production_rust => (
+            format!(
+                "`{file}` has no `#[cfg(test)]` test module and ripr cannot confirm that a file in `tests/` can import its owner"
+            ),
+            match crate_out_of_line_test_module_file(root, entry.seam.file()) {
+                Some(module_file) => format!(
+                    "the crate's existing test module in `{module_file}` (or a new `#[cfg(test)]` module inside the crate)"
+                ),
+                None => format!(
+                    "a `#[cfg(test)]` module inside the crate, for example a new `mod tests` in `{file}`"
+                ),
+            },
+        ),
         [] => (
             format!(
                 "it found no test in `tests/` that it can safely add to and `{file}` has no `#[cfg(test)]` test module"
@@ -2167,7 +2242,11 @@ pub(crate) fn no_test_route_refusal(
                     "`{file}` has {} test modules ({listed}) and ripr cannot tell which one to edit",
                     names.len()
                 ),
-                "one of those modules or in a file in `tests/`".to_string(),
+                if in_crate_only {
+                    "one of those modules".to_string()
+                } else {
+                    "one of those modules or in a file in `tests/`".to_string()
+                },
             )
         }
         _ => (
@@ -3450,7 +3529,9 @@ fn gap_bound_record<'a>(
     }
     let base = output.base.as_deref()?;
     let record = match non_rust_language(&finding.probe.location.file)? {
-        "TypeScript" => super::gap_bound_repair::startable_typescript_gap_record(finding)?,
+        "TypeScript" | "JavaScript" => {
+            super::gap_bound_repair::startable_typescript_gap_record(finding)?
+        }
         "Python" => {
             super::gap_bound_repair::startable_python_gap_record(output, check_config, finding)?
         }
@@ -3521,9 +3602,10 @@ pub(crate) fn selected_gap_bound_route(
 /// The classified seams are derived only from the evidence this check
 /// run already computed: the selected finding's canonical gap names its
 /// file, and its related tests name the files that carry their evidence.
-/// Only that file's seams are classified, with test-grip evidence from
+/// Only that file's seams a join can read are classified
+/// (`seams_a_finding_join_reads`, #18343), with test-grip evidence from
 /// the finding's own related-test files
-/// ([`classify_seams_in_file_with_shared_index`](crate::analysis::classify_seams_in_file_with_shared_index)).
+/// ([`classify_seams_in_file_with_shared_index_where`](crate::analysis::classify_seams_in_file_with_shared_index_where)).
 /// A fresh workspace inventory — full or diff-scoped — is never built
 /// here: on a large workspace either one builds a workspace-wide index
 /// and evidence context, and the full inventory additionally classified
@@ -3637,20 +3719,28 @@ fn repair_route_lookup(
                 language,
                 crate::domain::LanguageId::TypeScript | crate::domain::LanguageId::JavaScript
             )
-        }) && let Some(reason) =
+        }) && let Some((reason, from_static_limit)) =
             crate::output::typescript_packet_projection::typescript_advisory_blocker(finding)
+                .map(|reason| (reason, false))
                 .or_else(|| {
                     crate::output::typescript_packet_projection::typescript_not_actionable_reason(
                         finding,
                     )
+                    .map(|reason| (reason, true))
                 })
         {
             // The reason is the classifier's internal wording ("probe
             // evidence"); the refusal prints in default human text, so it
-            // takes the glossary words the Hidden list uses.
+            // takes the glossary words the Hidden list uses. Only the
+            // preview authority's own reason names the finding's static
+            // limit; a named advisory blocker is a different cause (#17693).
             return CheckRepairRoute::Refused(RepairRouteRefusal::PreviewPacketNotComplete {
                 language: language.display_name().to_string(),
                 reason: crate::output::human::plain_internal_wording(&reason),
+                production_side_limit: from_static_limit
+                    && finding
+                        .static_limit_kind
+                        .is_some_and(|kind| kind.is_production_side_in_typescript()),
             });
         }
         if finding.language == Some(crate::domain::LanguageId::Python)
@@ -3659,6 +3749,7 @@ fn repair_route_lookup(
             return CheckRepairRoute::Refused(RepairRouteRefusal::PreviewPacketNotComplete {
                 language: crate::domain::LanguageId::Python.display_name().to_string(),
                 reason: crate::output::human::plain_internal_wording(&reason),
+                production_side_limit: false,
             });
         }
         return CheckRepairRoute::Refused(RepairRouteRefusal::NoCanonicalGap);
@@ -3692,17 +3783,29 @@ fn repair_route_lookup(
     // `gap.file` is stable path text (`%` escaped as `%25`); the seam
     // classifier opens the file, so it needs the native name.
     let gap_file = crate::analysis::decode_stable_path_text(&gap.file);
-    let Ok(classified) = crate::analysis::classify_seams_in_file_with_shared_index(
-        root,
-        &config,
-        &gap_file,
-        &evidence_files,
-        seam_index,
-    ) else {
+    // Evidence is per seam, and only two kinds of seam are ever read below:
+    // a seam this finding's gap names (only those can bind it, or be named by
+    // the gripped and same-line fallbacks), and a sibling the binding join
+    // compares one against, which some other finding's gap names. So the
+    // evidence pass runs on exactly those (`seams_a_finding_join_reads`):
+    // in a large file the other seams were classified and never read. The
+    // limit and "no seam" counts still read the whole file.
+    let Ok((classified, seams_in_file)) =
+        crate::analysis::classify_seams_in_file_with_shared_index_where(
+            root,
+            &config,
+            &gap_file,
+            &evidence_files,
+            seam_index,
+            &|seams| {
+                super::repair_card_handoff::seams_a_finding_join_reads(gap, &output.findings, seams)
+            },
+        )
+    else {
         return CheckRepairRoute::Refused(RepairRouteRefusal::ClassificationFailed);
     };
     match crate::analysis::repo_exposure_seam_limit() {
-        Ok(Some((limit, _))) if classified.len() > limit => {
+        Ok(Some((limit, _))) if seams_in_file > limit => {
             return CheckRepairRoute::Refused(RepairRouteRefusal::SeamLimit);
         }
         Ok(_) => {}
@@ -3747,9 +3850,7 @@ fn repair_route_lookup(
                     .collect(),
             });
         }
-        return CheckRepairRoute::Refused(RepairRouteRefusal::NoBindingSeam {
-            seams_in_file: classified.len(),
-        });
+        return CheckRepairRoute::Refused(RepairRouteRefusal::NoBindingSeam { seams_in_file });
     };
     if bound.next().is_some() {
         return CheckRepairRoute::Refused(RepairRouteRefusal::SeveralBindingSeams);
@@ -3944,13 +4045,15 @@ fn ineligible_repair_item(root: &Path, item: &str, seam_id: &str, reason: &str) 
     )
 }
 
-/// Display name of the routed non-Rust language a file belongs to, or
+/// Output label of the routed non-Rust language a file belongs to, or
 /// `None` for Rust and for files no adapter routes. Reads the language
-/// router, the same authority the pipeline dispatches on.
+/// router, the same authority the pipeline dispatches on, then keeps the
+/// JavaScript output label the TypeScript-family adapter preserves for JS
+/// suffixes.
 fn non_rust_language(file: &Path) -> Option<&'static str> {
     match crate::analysis::route(file)? {
         crate::domain::LanguageId::Rust => None,
-        language => Some(language.display_name()),
+        language => Some(routed_output_language(language, file)),
     }
 }
 
@@ -4091,7 +4194,7 @@ pub(crate) fn changed_non_rust_languages(
         if id == crate::domain::LanguageId::Rust {
             continue;
         }
-        let language = id.display_name();
+        let language = routed_output_language(id, &file.path);
         let enabled = enabled_languages.as_ref().is_none_or(|set| {
             set.contains(&id)
                 // The TypeScript adapter also analyzes JavaScript files.
@@ -4113,12 +4216,31 @@ pub(crate) fn changed_non_rust_languages(
     found
 }
 
+/// The output label a routed file's own language carries. Routing returns the
+/// TypeScript-family adapter for every TS/JS suffix, while RIPR-SPEC-0026
+/// keeps JavaScript as its own output label; derive that label through the
+/// shared extension identity instead of letting each repair surface re-derive
+/// it from path text.
+fn routed_output_language(id: crate::domain::LanguageId, path: &Path) -> &'static str {
+    if id == crate::domain::LanguageId::TypeScript
+        && path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .and_then(|ext| crate::analysis::ts_js_source_kind(&ext.to_ascii_lowercase()))
+            == Some(crate::analysis::TsJsSourceKind::JavaScript)
+    {
+        crate::domain::LanguageId::JavaScript.display_name()
+    } else {
+        id.display_name()
+    }
+}
+
 /// The `ripr repair` zero-seam message when the changed code is non-Rust
 /// (#10682): the seam inventory behind `ripr repair` covers Rust only, so
 /// "analyze the workspace" would loop through `ripr pilot` and `ripr check`.
-/// Names the gap-bound start for TypeScript and Python (#10373) and the
-/// manual route otherwise. A deletion-only change gets no `check` finding,
-/// so it is not promised one.
+/// Names the gap-bound start for TypeScript-family languages and Python
+/// (#10373) and the manual route otherwise. A deletion-only change gets no
+/// `check` finding, so it is not promised one.
 pub(crate) fn non_rust_repair_guidance(
     root: &Path,
     root_display: &str,
@@ -4233,9 +4355,9 @@ fn render_no_seam_inventory_reason(language: &str, file: &str, plain: bool) -> S
     } else {
         format!("this {language} finding in `{file}`")
     };
-    let verified_route = if language == "TypeScript" {
-        // The check-findings artifact kind makes the manual TypeScript route
-        // verifiable by gap id (#9103, RIPR-SPEC-0310).
+    let verified_route = if matches!(language, "TypeScript" | "JavaScript") {
+        // The check-findings artifact kind makes the manual TypeScript-family
+        // route verifiable by gap id (#9103, RIPR-SPEC-0310).
         "; to verify the repair by gap id, save `ripr check --base <base> --format check-findings-json` before and after the edit, then run `ripr agent verify --before <before> --after <after> --gap-id <canonical gap printed by check> --json`, which reports the gap closed only when it reads exposed in the after snapshot"
     } else {
         ""
@@ -4250,12 +4372,12 @@ fn render_no_seam_inventory_reason(language: &str, file: &str, plain: bool) -> S
     )
 }
 
-/// The pointer a seam-addressed refusal of a TypeScript or Python item adds
-/// (#10373): such a finding can still start the delegated loop by gap, so
+/// The pointer a seam-addressed refusal of a TypeScript-family or Python item
+/// adds (#10373): such a finding can still start the delegated loop by gap, so
 /// "terminal" must not read as "no repair start exists anywhere". Empty for
 /// the other non-Rust languages.
 pub(crate) fn gap_bound_start_pointer(language: &str) -> &'static str {
-    if matches!(language, "TypeScript" | "Python") {
+    if matches!(language, "TypeScript" | "JavaScript" | "Python") {
         ". When the finding's repair packet is complete and the check analysis is complete, `ripr check --base <base>` prints a gap-bound start (`ripr agent repair --gap-id <gap> --base <base> --phase before`) that runs the delegated loop from the gap itself"
     } else {
         ""
@@ -4281,23 +4403,7 @@ pub(crate) fn preview_only_scope_languages(
         if !matches!(id, LanguageId::TypeScript | LanguageId::Python) || !enabled.contains(&id) {
             return Vec::new();
         }
-        // The TypeScript adapter also analyzes JavaScript; name the files'
-        // own language so a JavaScript-only scope is not called TypeScript.
-        let javascript = id == LanguageId::TypeScript
-            && file
-                .extension()
-                .and_then(|ext| ext.to_str())
-                .is_some_and(|ext| {
-                    matches!(
-                        ext.to_ascii_lowercase().as_str(),
-                        "js" | "mjs" | "cjs" | "jsx"
-                    )
-                });
-        let name = if javascript {
-            "JavaScript"
-        } else {
-            id.display_name()
-        };
+        let name = routed_output_language(id, file);
         if !languages.contains(&name) {
             languages.push(name);
         }
@@ -4830,7 +4936,52 @@ pub(crate) enum ContinueSelection {
         trust_bound: usize,
     },
     /// Several current attempts exist: select one explicitly.
-    Ambiguous { candidates: Vec<String> },
+    Ambiguous { candidates: Vec<ContinueCandidate> },
+}
+
+/// One current attempt offered for explicit selection (#15266): its id plus
+/// what it repairs, so the list needs no separate `ripr status` call.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct ContinueCandidate {
+    pub(crate) attempt_id: String,
+    pub(crate) seam_id: String,
+    /// `file:line` of the changed code, read from the attempt's retained
+    /// `agent_packet` artifact; `None` when that packet is missing,
+    /// unreadable or carries no location for the attempt's seam.
+    pub(crate) location: Option<String>,
+}
+
+/// An eligible attempt as tallied, before its location is resolved. The
+/// packet read is deferred until selection is actually ambiguous.
+struct EligibleAttempt {
+    attempt_id: String,
+    seam_id: String,
+    manifest: Box<RepairAttemptManifest>,
+}
+
+/// The `file:line` the retained packet names for `seam_id`, if any.
+/// The packet is read through the store's verified, bounded artifact reader.
+fn retained_packet_location(
+    root: &Path,
+    manifest: &RepairAttemptManifest,
+    seam_id: &str,
+) -> Option<String> {
+    let bytes = crate::app::repair_attempt::read_attempt_artifact_by_role(
+        root,
+        manifest,
+        "agent_packet",
+        crate::app::repair_attempt::ATTEMPT_ARTIFACT_DISPLAY_READ_LIMIT,
+    )?;
+    let value: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    let packet = value.get("packets")?.as_array()?.iter().find(|packet| {
+        packet.get("seam_id").and_then(serde_json::Value::as_str) == Some(seam_id)
+    })?;
+    let file = packet
+        .get("file")?
+        .as_str()
+        .filter(|file| !file.is_empty())?;
+    let line = packet.get("line")?.as_u64()?;
+    Some(format!("{file}:{line}"))
 }
 
 /// Tally of the attempts an implicit `ripr continue` sees. The newest attempt
@@ -4840,7 +4991,7 @@ pub(crate) enum ContinueSelection {
 /// and no prepared or trust-bound attempt exists anywhere in the store.
 #[derive(Default)]
 struct ContinueTally {
-    eligible: Vec<String>,
+    eligible: Vec<EligibleAttempt>,
     prepared: usize,
     terminal: usize,
     trust_bound: usize,
@@ -4883,8 +5034,11 @@ impl ContinueTally {
                     // the attempt is ended, not a continue candidate.
                     self.terminal += 1;
                 } else {
-                    self.eligible
-                        .push(manifest.repair_attempt_id.as_str().to_string());
+                    self.eligible.push(EligibleAttempt {
+                        attempt_id: manifest.repair_attempt_id.as_str().to_string(),
+                        seam_id: manifest.seam_id.clone(),
+                        manifest: Box::new(manifest.clone()),
+                    });
                 }
             }
             RepairAttemptState::Prepared => self.prepared += 1,
@@ -5004,13 +5158,19 @@ pub(crate) fn select_continue_attempt(
         ..
     } = tally;
     if eligible.len() > 1 {
-        return Ok(ContinueSelection::Ambiguous {
-            candidates: eligible,
-        });
+        let candidates = eligible
+            .into_iter()
+            .map(|attempt| ContinueCandidate {
+                location: retained_packet_location(root, &attempt.manifest, &attempt.seam_id),
+                attempt_id: attempt.attempt_id,
+                seam_id: attempt.seam_id,
+            })
+            .collect();
+        return Ok(ContinueSelection::Ambiguous { candidates });
     }
     match eligible.into_iter().next() {
-        Some(id) => Ok(ContinueSelection::Proceed {
-            attempt_id: RepairAttemptId::parse(id)
+        Some(attempt) => Ok(ContinueSelection::Proceed {
+            attempt_id: RepairAttemptId::parse(attempt.attempt_id)
                 .map_err(|error| format!("continue selection: {error}"))?,
         }),
         None => {

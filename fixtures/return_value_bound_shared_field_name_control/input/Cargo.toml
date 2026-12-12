@@ -1,0 +1,8 @@
+[package]
+name = "return_value_bound_shared_field_name_control_fixture"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+name = "return_value_bound_shared_field_name_control_fixture"
+path = "src/lib.rs"

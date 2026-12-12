@@ -132,6 +132,9 @@ entry = {"route": route, "write": not is_read}
 with calls.open("a") as output: output.write(json.dumps(entry) + "\n")
 mode = os.environ.get("OBSERVER_MODE", "")
 if route == "search/issues":
+    if mode == "search_unavailable":
+        print("gh: Server Error (HTTP 502)", file=sys.stderr)
+        raise SystemExit(1)
     print("" if mode == "no_tracker" else "7")
     raise SystemExit(0)
 if "/issues" in route:
@@ -405,6 +408,68 @@ class MainQualificationTests(unittest.TestCase):
             with self.assertRaisesRegex(OBSERVER.Unknown, "^native_read_failed$"):
                 OBSERVER.GitHub().get("git/ref/heads/main")
 
+    def test_transport_retries_transient_faults_inside_the_budget(self):
+        fault = subprocess.CompletedProcess([], 1, b"", b"gh: Server Error (HTTP 502)")
+        ok = subprocess.CompletedProcess([], 0, b'{"ok":true}', b"")
+        with patch.object(OBSERVER.subprocess, "run", side_effect=[fault, ok]) as spawn, \
+             patch.object(OBSERVER.time, "sleep") as pause, patch("sys.stderr", new=io.StringIO()) as log:
+            self.assertEqual({"ok": True}, OBSERVER.GitHub().get("git/ref/heads/main"))
+        self.assertEqual(2, spawn.call_count)
+        self.assertEqual(1, pause.call_count)
+        self.assertIn("HTTP 502", log.getvalue())
+        timeout = subprocess.TimeoutExpired(["gh"], 15)
+        with patch.object(OBSERVER.subprocess, "run", side_effect=[timeout, ok]), \
+             patch.object(OBSERVER.time, "sleep"), patch("sys.stderr", new=io.StringIO()):
+            self.assertEqual({"ok": True}, OBSERVER.GitHub().get("git/ref/heads/main"))
+
+    def test_transport_gives_up_on_persistent_or_non_transient_faults(self):
+        for stderr, calls in ((b"gh: Server Error (HTTP 503)", OBSERVER.ATTEMPTS),
+                              (b"gh: Too Many Requests (HTTP 429)", OBSERVER.ATTEMPTS),
+                              (b"gh: Not Found (HTTP 404)", 1), (b"sensitive token", 1)):
+            with self.subTest(stderr=stderr):
+                fault = subprocess.CompletedProcess([], 1, b"sensitive response", stderr)
+                with patch.object(OBSERVER.subprocess, "run", return_value=fault) as spawn, \
+                     patch.object(OBSERVER.time, "sleep"), patch("sys.stderr", new=io.StringIO()) as log:
+                    with self.assertRaisesRegex(OBSERVER.Unknown, "^native_read_failed$"):
+                        OBSERVER.GitHub().get("git/ref/heads/main")
+                self.assertEqual(calls, spawn.call_count)
+                self.assertNotIn("sensitive", log.getvalue())
+        timeout = subprocess.TimeoutExpired(["gh"], 15)
+        with patch.object(OBSERVER.subprocess, "run", side_effect=timeout) as spawn, \
+             patch.object(OBSERVER.time, "sleep"), patch("sys.stderr", new=io.StringIO()):
+            with self.assertRaisesRegex(OBSERVER.Unknown, "^native_read_unavailable$"):
+                OBSERVER.GitHub().get("git/ref/heads/main")
+        self.assertEqual(OBSERVER.ATTEMPTS, spawn.call_count)
+
+    def test_transport_never_retries_past_the_read_budget(self):
+        fault = subprocess.CompletedProcess([], 1, b"", b"gh: Server Error (HTTP 502)")
+        api = OBSERVER.GitHub()
+        api.deadline = OBSERVER.time.monotonic() + 2
+        with patch.object(OBSERVER.subprocess, "run", return_value=fault) as spawn, \
+             patch.object(OBSERVER.time, "sleep") as pause, patch("sys.stderr", new=io.StringIO()):
+            with self.assertRaisesRegex(OBSERVER.Unknown, "^native_read_failed$"):
+                api.get("git/ref/heads/main")
+        self.assertEqual(1, spawn.call_count)
+        self.assertEqual(0, pause.call_count)
+
+    def test_moved_main_is_distinct_from_an_unreadable_ref(self):
+        facts = fixture()
+        facts[MAIN]["object"]["sha"] = OTHER
+        self.assertEqual("main_moved", self.unknown(facts)["reason"])
+        for broken in ({"object": {"type": "commit", "sha": "short"}}, {"object": None}, []):
+            with self.subTest(broken=broken):
+                facts = fixture()
+                facts[MAIN] = broken if not isinstance(broken, dict) else {**facts[MAIN], **broken}
+                self.assertEqual("main_ref_unreadable", self.unknown(facts)["reason"])
+
+    def test_actual_tracker_search_outage_leaves_the_tracker_and_verdict_alone(self):
+        for verdict in ("green", "red"):
+            with self.subTest(verdict=verdict):
+                result, calls = self.tracker(verdict, "search_unavailable")
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertIn("Tracker search unavailable", result.stdout)
+                self.assertFalse(any(row["write"] for row in calls), calls)
+
     def tracker(self, verdict, mode=""):
         with tempfile.TemporaryDirectory(prefix="main-tracker-") as temporary:
             root = Path(temporary)
@@ -463,6 +528,8 @@ class MainQualificationTests(unittest.TestCase):
     def test_actual_judge_fails_unknown_missing_wrong_subject_and_red(self):
         for payload, expected in ((None, "unknown"), ({"verdict": "green", "sha": OTHER}, "unknown"),
                                   ({"verdict": "unknown", "sha": SHA}, "unknown"),
+                                  ({"verdict": "unknown", "sha": SHA, "reason": "main_ref_unreadable"}, "unknown"),
+                                  ({"verdict": "unknown", "sha": OTHER, "reason": "main_moved"}, "unknown"),
                                   ({"verdict": "red", "sha": SHA}, "red"),
                                   ({"verdict": "green", "sha": SHA}, "green")):
             with tempfile.TemporaryDirectory(prefix="main-judge-") as temporary:
@@ -476,6 +543,21 @@ class MainQualificationTests(unittest.TestCase):
                                         capture_output=True, text=True, timeout=5)
                 self.assertEqual(0 if expected == "green" else 1, result.returncode, result.stderr)
                 self.assertEqual(f"verdict={expected}\n", output.read_text())
+
+    def test_actual_judge_reports_a_moved_main_as_superseded_not_red(self):
+        with tempfile.TemporaryDirectory(prefix="main-judge-") as temporary:
+            root = Path(temporary)
+            (root / "main-health-sentinel").mkdir()
+            (root / "main-health-sentinel/qualification.json").write_text(json.dumps(
+                {"verdict": "unknown", "sha": SHA, "reason": "main_moved"}))
+            output = root / "output"
+            result = subprocess.run(["bash", "-euo", "pipefail", "-c", workflow_step("Judge native observation")],
+                                    env={**os.environ, "RUNNER_TEMP": str(root), "GITHUB_OUTPUT": str(output), "GITHUB_SHA": SHA},
+                                    capture_output=True, text=True, timeout=5)
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertIn("Observed main superseded", result.stdout)
+            # Still unknown, so the reconcile step neither opens nor heals a tracker.
+            self.assertEqual("verdict=unknown\n", output.read_text())
 
 
 

@@ -24,7 +24,7 @@ use crate::analysis::ClassifiedSeam;
 use crate::analysis::repair_route::{
     cross_language_test_target_unresolved, repair_packet_eligibility,
 };
-use crate::analysis::test_grip_evidence::{RelatedTestGrip, RelationConfidence};
+use crate::analysis::test_grip_evidence::{RelatedTestGrip, RelationConfidence, RelationReason};
 use crate::app::repair_attempt::REPAIR_ATTEMPT_DIRECTORY;
 use crate::domain::{EvidenceState, OracleStrength};
 use crate::lsp::gap_artifacts::command_specs_for_projection;
@@ -2769,15 +2769,44 @@ fn open_related_test_action(
 ) -> Option<CodeActionOrCommand> {
     // A code action keeps offering the client-side command to a client that
     // advertised neither route (the integration may register it without
-    // advertising it); a showDocument client whose snapshot cannot bind the
-    // server command gets no action.
+    // advertising it). A showDocument client whose snapshot cannot bind the
+    // server command keeps a visible inert action instead of silently
+    // losing the navigation route: the disabled form names the stale
+    // snapshot as the reason and executes nothing.
     let (command_id, action_name, arguments) =
         match related_test_navigation_route(target.clone(), snapshot, client_features) {
             Some(route) => route,
             None if !client_features.show_document => {
                 (OPEN_RELATED_TEST_COMMAND, "open_related_test", target)
             }
-            None => return None,
+            None => {
+                // The inert form is only for clients that advertised
+                // disabled-code-action support; other clients keep the
+                // fail-closed omission, matching the #1892 pattern.
+                if !client_features.code_action_disabled {
+                    return None;
+                }
+                let mut action = CodeAction {
+                    title: OPEN_RELATED_TEST_TITLE.to_string(),
+                    kind: Some(CodeActionKind::new("quickfix.ripr.navigate")),
+                    diagnostics: Some(vec![diagnostic.clone()]),
+                    command: Some(Command {
+                        title: OPEN_RELATED_TEST_TITLE.to_string(),
+                        command: SHOW_RELATED_TEST_COMMAND.to_string(),
+                        arguments: Some(vec![target]),
+                    }),
+                    data: Some(action_data_payload(
+                        "quickfix.ripr.navigate",
+                        "show_related_test",
+                        SHOW_RELATED_TEST_COMMAND,
+                        Some(diagnostic),
+                        snapshot,
+                    )),
+                    ..CodeAction::default()
+                };
+                disable_action_in_place(&mut action, ActionDisabledReason::StaleSnapshot);
+                return Some(CodeActionOrCommand::CodeAction(action));
+            }
         };
     Some(CodeActionOrCommand::CodeAction(CodeAction {
         title: OPEN_RELATED_TEST_TITLE.to_string(),
@@ -3000,18 +3029,27 @@ fn copy_seam_packet_target(
 /// proximity (same file, same module, a token substring) never runs the
 /// seam, so its oracle belongs to other code, and it is never offered: with
 /// no other related test there is no navigation, matching the witness fix
-/// site (#5354). Tests whose relation runs the owner
-/// (`RelationReason::establishes_reach`) are tried before name, import or
-/// fixture affinities, so a strong name-matched test never wins over a test
-/// that calls the change; within each group a strong oracle comes first, then
-/// the lowest relation-confidence rank.
+/// site (#5354). An assertion-target affinity is token coincidence unless the
+/// evidence pass confirmed the owner is not a function: a doctest asserting
+/// `LevelFilter::Warn` shares the `LevelFilter` token with a changed
+/// `LevelFilter::max` body but never calls it, so it is not offered either
+/// (#18052). Tests whose relation runs the owner
+/// (`RelationReason::establishes_reach`, read with the same owner rule as the
+/// review cards, #15805) are tried before name, import or fixture
+/// affinities, so a strong name-matched test never wins over a test that
+/// calls the change; within each group a strong oracle comes first, then the
+/// lowest relation-confidence rank.
 fn best_related_test_for_editor(seam: &ClassifiedSeam) -> Option<&RelatedTestGrip> {
     let tests = &seam.evidence.related_tests;
     let pick = |reaches: bool| {
         let group = || {
             tests.iter().filter(move |test| {
+                let owner_is_function = test.assertion_targets_non_function != Some(true);
+                let token_coincidence = owner_is_function
+                    && test.relation_reason == RelationReason::AssertionTargetAffinity;
                 !test.relation_reason.is_proximity_only()
-                    && test.relation_reason.establishes_reach(true) == reaches
+                    && !token_coincidence
+                    && test.relation_reason.establishes_reach(owner_is_function) == reaches
             })
         };
         group()

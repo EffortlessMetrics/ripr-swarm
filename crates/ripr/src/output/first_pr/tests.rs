@@ -57,7 +57,11 @@ fn resolve_path_drops_the_roots_own_cur_dir() {
     );
 }
 
+use super::git_support::{command_problem, fetch_base_command, git_rev_exists, run_git_within};
 use super::*;
+use crate::config::{detect_python_project, detect_typescript_project};
+use crate::domain::LanguageId;
+use std::time::Duration;
 
 fn start_here_cli_summary(packet: &Value, json_path: &Path, markdown_path: &Path) -> String {
     super::start_here_cli_summary("first-pr", packet, json_path, markdown_path)
@@ -985,8 +989,17 @@ fn missing_gap_ledger_writes_recovery_packet_after_repo_exposure_exists() -> Res
     cleanup(&repo)
 }
 
-/// A pilot report with the producer identity pilot stamps on a complete run.
-const PILOT_REPORT: &str = r#"{"artifact":{"kind":"repo-exposure"}}"#;
+/// A pilot report with the producer identity pilot stamps on a complete run,
+/// recorded for `head`.
+fn pilot_report_for(head: &str) -> String {
+    json!({"artifact": {"kind": "repo_exposure", "repository": {"head": head}}}).to_string()
+}
+
+/// A pilot report written for the repository's current `HEAD`.
+fn pilot_report(repo: &Path) -> Result<String, String> {
+    let head = run_git(repo, &git_args(&["rev-parse", "HEAD"]))?;
+    Ok(pilot_report_for(head.stdout.trim()))
+}
 
 /// #3905: `ripr pilot` writes its own repo-exposure report, so the
 /// `pilot` then `first-pr` route must not call that input missing. The
@@ -996,7 +1009,7 @@ fn pilot_repo_exposure_satisfies_first_pr_repo_exposure_input() -> Result<(), St
     let repo = temp_repo("first-pr-pilot-repo-exposure")?;
     fs::create_dir_all(repo.join("target/ripr/pilot"))
         .map_err(|err| format!("mkdir pilot dir: {err}"))?;
-    fs::write(repo.join(PILOT_REPO_EXPOSURE), PILOT_REPORT)
+    fs::write(repo.join(PILOT_REPO_EXPOSURE), pilot_report(&repo)?)
         .map_err(|err| format!("write pilot repo exposure: {err}"))?;
     let options = FirstPrOptions::default();
     write_first_pr(&repo, &options)?;
@@ -1034,12 +1047,13 @@ fn default_repo_exposure_wins_and_existing_ledger_keeps_default() -> Result<(), 
     let repo = temp_repo("first-pr-default-over-pilot")?;
     let options = FirstPrOptions::default();
     assert_eq!(available_repo_exposure(&repo, &options), None);
+    let report = pilot_report(&repo)?;
     let write = |path: &str| -> Result<(), String> {
         let file = repo.join(path);
         if let Some(parent) = file.parent() {
             fs::create_dir_all(parent).map_err(|err| format!("mkdir {path}: {err}"))?;
         }
-        fs::write(&file, PILOT_REPORT).map_err(|err| format!("write {path}: {err}"))
+        fs::write(&file, &report).map_err(|err| format!("write {path}: {err}"))
     };
     // A truncated pilot run writes no identity: that snapshot stays missing.
     fs::create_dir_all(repo.join("target/ripr/pilot")).map_err(|err| format!("mkdir: {err}"))?;
@@ -1072,6 +1086,51 @@ fn default_repo_exposure_wins_and_existing_ledger_keeps_default() -> Result<(), 
         command.contains(&format!("--repo-exposure {default_arg}"))
             && !command.contains("pilot/repo-exposure.json"),
         "default report must win: {command}"
+    );
+    cleanup(&repo)
+}
+
+/// #17727: pilot's report describes the commit pilot analyzed. Once `HEAD`
+/// moves (a repair test is committed), that report still lists the repaired
+/// gap as open, so first-pr stops naming it as the ledger input and asks for
+/// a fresh repo-exposure report instead. A report with no recorded commit is
+/// not reused either.
+#[test]
+fn pilot_repo_exposure_from_an_earlier_commit_is_not_reused() -> Result<(), String> {
+    let repo = temp_repo("first-pr-stale-pilot-repo-exposure")?;
+    let options = FirstPrOptions::default();
+    fs::create_dir_all(repo.join("target/ripr/pilot"))
+        .map_err(|err| format!("mkdir pilot dir: {err}"))?;
+    let write = |report: String| {
+        fs::write(repo.join(PILOT_REPO_EXPOSURE), report)
+            .map_err(|err| format!("write pilot repo exposure: {err}"))
+    };
+    // Control: the report for the current commit is the reused input.
+    write(pilot_report(&repo)?)?;
+    assert_eq!(
+        available_repo_exposure(&repo, &options),
+        Some(PILOT_REPO_EXPOSURE)
+    );
+    // A report that records no commit cannot be tied to this tree.
+    write(json!({"artifact": {"kind": "repo_exposure"}}).to_string())?;
+    assert_eq!(available_repo_exposure(&repo, &options), None);
+    // The same report after a commit moves HEAD.
+    write(pilot_report(&repo)?)?;
+    fs::write(repo.join("repair.txt"), "repair\n").map_err(|err| format!("write: {err}"))?;
+    run_git_setup(&repo, &["add", "repair.txt"])?;
+    run_git_setup(&repo, &["commit", "-m", "repair test"])?;
+    assert_eq!(available_repo_exposure(&repo, &options), None);
+
+    write_first_pr(&repo, &options)?;
+    let packet = read_packet(&repo.join(DEFAULT_OUT_DIR).join(START_HERE_JSON))?;
+    assert_eq!(packet["selected"]["state"], "missing_artifact");
+    assert_eq!(packet["selected"]["artifact"]["id"], "repo_exposure");
+    let command = packet["selected"]["regeneration_command"]
+        .as_str()
+        .ok_or_else(|| "regeneration command missing".to_string())?;
+    assert!(
+        command.contains("repo-exposure-json") && !command.contains("pilot/repo-exposure.json"),
+        "a stale pilot report must not be the named input: {command}"
     );
     cleanup(&repo)
 }
@@ -2477,6 +2536,14 @@ fn no_repairable_gap_is_advisory_no_action() -> Result<(), String> {
     assert_eq!(packet["status"], "no_action");
     assert_eq!(packet["selected"]["state"], "no_action");
     assert_eq!(packet["selected"]["output_state"], "no_actionable_gap");
+    // #16230: no-action names the changed-line route instead of reading as
+    // "the change is tested".
+    let reason = packet["selected"]["reason"].as_str().unwrap_or_default();
+    assert!(
+        reason.contains("This is not a statement that the change is tested: `ripr check --root ")
+            && reason.contains("can still list changed-line findings that have no repair start"),
+        "{packet}"
+    );
     cleanup(&repo)
 }
 
@@ -2549,7 +2616,111 @@ fn check_output_no_action_keeps_unavailable_and_source_identity_explicit() -> Re
         "foreign input must not be overwritten: {command}"
     );
 
-    for legacy in [json!(null), json!("."), json!(root.to_string_lossy())] {
+    // #17618: a `.` producer root (a check run without `--root`) stays
+    // refused, under its own reason, with a JSON recovery that writes a fresh
+    // check into first-pr's output directory and passes it back. It never
+    // names the supplied input, and it is not the human-full inspection,
+    // which cannot be passed to `--check-output`.
+    let mut dotted = input.clone();
+    dotted["input_root"] = json!(".");
+    let selected = unbound_no_action_limit(&dotted, &root, &options)
+        .ok_or("check output needs admission")?
+        .to_json();
+    assert_eq!(selected["state"], "blocked_artifact", "{selected}");
+    assert_eq!(selected["reason_code"], "check_output_relative_root");
+    let message = selected["message"].as_str().ok_or("missing message")?;
+    assert!(message.contains("records its root as `.`"), "{message}");
+    let command = selected["next_command"]
+        .as_str()
+        .ok_or("missing recovery")?;
+    assert!(
+        command.starts_with("ripr check --root ")
+            && command.contains(" --json > ")
+            && command.contains("/target/ripr/reports/check.json && ripr first-pr --root ")
+            && command.ends_with("/target/ripr/reports/check.json"),
+        "{command}"
+    );
+    assert!(!command.contains("human-full"), "{command}");
+    assert!(!command.contains("foreign.json"), "{command}");
+    // When the supplied input already is that slot, the recovery writes a
+    // sibling so it never overwrites the file it refuses.
+    let in_slot = FirstPrOptions {
+        check_output: Some(DEFAULT_CHECK_OUTPUT.to_string()),
+        ..options.clone()
+    };
+    let command = unbound_no_action_limit(&dotted, &root, &in_slot)
+        .ok_or("check output needs admission")?
+        .to_json()["next_command"]
+        .as_str()
+        .ok_or("missing recovery")?
+        .to_string();
+    assert!(command.contains("check-rooted.json"), "{command}");
+    assert!(!command.contains("reports/check.json"), "{command}");
+    // The slot is compared as a file, not as a spelling: `..`, a symlink
+    // and a case variant of the supplied input all keep the redirect off it.
+    let reports = root.join("target/ripr/reports");
+    fs::create_dir_all(&reports).map_err(|e| e.to_string())?;
+    fs::create_dir_all(root.join("target/ripr/other")).map_err(|e| e.to_string())?;
+    fs::write(reports.join("check.json"), b"{}").map_err(|e| e.to_string())?;
+    let mut spellings = vec![
+        "target/ripr/other/../reports/check.json".to_string(),
+        "target/ripr/reports/CHECK.json".to_string(),
+    ];
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(reports.join("check.json"), root.join("alias.json"))
+            .map_err(|e| e.to_string())?;
+        spellings.push("alias.json".to_string());
+    }
+    for spelling in spellings {
+        let respelled = FirstPrOptions {
+            check_output: Some(spelling.clone()),
+            ..options.clone()
+        };
+        let command = unbound_no_action_limit(&dotted, &root, &respelled)
+            .ok_or("check output needs admission")?
+            .to_json()["next_command"]
+            .as_str()
+            .ok_or("missing recovery")?
+            .to_string();
+        assert!(
+            command.contains("check-rooted.json"),
+            "{spelling}: {command}"
+        );
+        assert!(
+            !command.contains("reports/check.json"),
+            "{spelling}: {command}"
+        );
+    }
+    // Control: a different file in the same directory keeps the default slot.
+    fs::write(reports.join("mine.json"), b"{}").map_err(|e| e.to_string())?;
+    let elsewhere = FirstPrOptions {
+        check_output: Some("target/ripr/reports/mine.json".to_string()),
+        first_action: "custom/first-action.json".to_string(),
+        receipts_dir: "custom/receipts".to_string(),
+        ..options.clone()
+    };
+    let command = unbound_no_action_limit(&dotted, &root, &elsewhere)
+        .ok_or("check output needs admission")?
+        .to_json()["next_command"]
+        .as_str()
+        .ok_or("missing recovery")?
+        .to_string();
+    assert!(
+        command.ends_with("/target/ripr/reports/check.json"),
+        "{command}"
+    );
+    // The rerun replays the caller's own report locations.
+    assert!(
+        command.contains(" --first-action ")
+            && command.contains("custom/first-action.json")
+            && command.contains(" --receipts-dir ")
+            && command.contains("custom/receipts"),
+        "{command}"
+    );
+    assert!(!command.contains("--review-comments"), "{command}");
+
+    for legacy in [json!(null), json!(root.to_string_lossy())] {
         let mut same = input.clone();
         same["input_root"] = legacy;
         let selected = unbound_no_action_limit(&same, &root, &options)
@@ -2796,9 +2967,10 @@ fn fail_closed_typescript_packet_names_limitation_instead_of_blocked() -> Result
     )?;
     let packet = render_start_here_packet(&repo, &FirstPrOptions::default());
     assert_eq!(packet["status"], "blocked", "{packet}");
+    // The fixture check JSON records a relative root (#17618).
     assert_eq!(
         packet["selected"]["reason_code"],
-        "source_currentness_unavailable"
+        "check_output_relative_root"
     );
     let reason = packet["selected"]["message"].as_str().unwrap_or_default();
     assert!(
@@ -2856,9 +3028,10 @@ fn python_finding_without_repair_card_names_limitation_and_manual_step() -> Resu
     )?;
     let packet = render_start_here_packet(&repo, &FirstPrOptions::default());
     assert_eq!(packet["status"], "blocked", "{packet}");
+    // The fixture check JSON records a relative root (#17618).
     assert_eq!(
         packet["selected"]["reason_code"],
-        "source_currentness_unavailable"
+        "check_output_relative_root"
     );
     let reason = packet["selected"]["message"].as_str().unwrap_or_default();
     assert!(
@@ -2925,6 +3098,7 @@ fn review_card(seam: &str, repair_command: Option<&str>) -> Value {
         "oracle_strength": "strong",
         "owner": format!("pricing::{seam}"),
         "dedupe_key": format!("ripr:{seam}:src/pricing.rs:88"),
+        "placement": {"path": "src/pricing.rs", "line": 88, "mode": "exact_seam_line"},
         "missing_discriminator": format!("{seam} == threshold"),
         "reason": format!("Static evidence names missing discriminator `{seam} == threshold`."),
         "receipt_command": format!("ripr agent receipt --root . --seam-id {seam} --json"),
@@ -3164,6 +3338,12 @@ fn review_card_outside_the_diff_is_not_the_pr_top_gap() -> Result<(), String> {
         "{reason}"
     );
 
+    for mode in ["owner_function_changed_line", "same_file_changed_line"] {
+        let mut anchored = summary_only_card(SUMMARY_REASON_INLINE_CAP_REACHED);
+        anchored["placement"]["mode"] = json!(mode);
+        anchored["placement"]["line"] = json!(90);
+        assert_eq!(packet_for(anchored)?["status"], "no_action");
+    }
     let capped = packet_for(summary_only_card(SUMMARY_REASON_INLINE_CAP_REACHED))?;
     assert_eq!(capped["status"], "actionable", "{capped}");
     assert_eq!(capped["selected"]["repair_command"], CARD_REPAIR_COMMAND);
@@ -3395,8 +3575,9 @@ fn limited_changed_line_card_hands_over_the_check_command() -> Result<(), String
     settled["gap_state"] = json!("already_observed");
     let mut unplaced = limited_card();
     unplaced["placement"] = Value::Null;
-    // Placement kept, so only the navigation-only guard can hold this.
+    // The native navigation-only producer explicitly omits the placement.
     let mut navigation_only = limited_card();
+    navigation_only["placement"] = Value::Null;
     navigation_only["summary_reason"] = json!(SUMMARY_REASON_NAVIGATION_ONLY_CROSS_LANGUAGE);
     for (name, card, options) in [
         (
@@ -3425,12 +3606,76 @@ fn limited_changed_line_card_hands_over_the_check_command() -> Result<(), String
         ),
     ] {
         let control = no_action_for(name, card, &options)?;
+        if name == "first-pr-limited-navigation" {
+            assert_eq!(control["status"], "no_action");
+        } else if name == "first-pr-limited-unplaced" {
+            assert_eq!(control["status"], "blocked");
+        }
         assert_ne!(
             control["selected"]["reason_code"], "changed_gaps_without_repair_start",
             "{name}: {control}"
         );
     }
     Ok(())
+}
+
+#[test]
+fn first_pr_reads_changed_line_limitations_without_promoting_context() -> Result<(), String> {
+    let repo = temp_repo("first-pr-withheld-line")?;
+    write_no_top_gap_ledger(&repo)?;
+    let mut report = review_comments_report(vec![]);
+    report["suppressed"] = json!([{"reason":"static_limitation","on_changed_line":true,
+        "file":"src/pricing.rs", "line":88, "message":"no_static_path for discount"}]);
+    write_json(&repo.join(DEFAULT_REVIEW_COMMENTS), report.clone())?;
+    let packet = render_start_here_packet(&repo, &FirstPrOptions::default());
+    assert_eq!(
+        packet["selected"]["reason_code"],
+        "changed_gaps_without_repair_start"
+    );
+    assert!(
+        packet["selected"]["message"]
+            .as_str()
+            .is_some_and(|s| s.contains("no_static_path for discount"))
+    );
+    assert!(
+        packet["selected"]["next_command"]
+            .as_str()
+            .is_some_and(|s| s.contains("--base origin/main --format human-full"))
+    );
+    report["suppressed"][0]
+        .as_object_mut()
+        .ok_or("expected suppression")?
+        .remove("on_changed_line");
+    write_json(&repo.join(DEFAULT_REVIEW_COMMENTS), report.clone())?;
+    let legacy = render_start_here_packet(&repo, &FirstPrOptions::default());
+    assert_eq!(legacy["selected"]["state"], "blocked_artifact");
+    assert!(
+        legacy["selected"]["next_command"]
+            .as_str()
+            .is_some_and(|cmd| cmd.contains("review-comments"))
+    );
+    report["suppressed"][0]["on_changed_line"] = json!(false);
+    write_json(&repo.join(DEFAULT_REVIEW_COMMENTS), report)?;
+    let context = render_start_here_packet(&repo, &FirstPrOptions::default());
+    assert_eq!(context["status"], "no_action");
+    for partial in [
+        json!({"summary": {"summary_only": 2}}),
+        json!({"analysis_outcome": {"analysis_complete": false}}),
+        json!({"analysis_scope": {"cap_omitted_seams": 1}}),
+    ] {
+        let mut report = review_comments_report(vec![]);
+        report.as_object_mut().ok_or("expected report")?.extend(
+            partial
+                .as_object()
+                .ok_or("expected partial fields")?
+                .clone(),
+        );
+        write_json(&repo.join(DEFAULT_REVIEW_COMMENTS), report)?;
+        let packet = render_start_here_packet(&repo, &FirstPrOptions::default());
+        assert_eq!(packet["status"], "blocked");
+        assert!(packet["selected"]["next_command"].is_string());
+    }
+    cleanup(&repo)
 }
 
 /// #7374: when the review cards were rendered from an empty `base..head`
@@ -4451,9 +4696,10 @@ fn python_wrong_owner_check_output_is_not_selected_for_start_here() -> Result<()
     let packet = read_packet(&repo.join(DEFAULT_OUT_DIR).join(START_HERE_JSON))?;
     assert_eq!(packet["status"], "blocked");
     assert_eq!(packet["selected"]["state"], "blocked_artifact");
+    // The fixture check JSON records a relative root (#17618).
     assert_eq!(
         packet["selected"]["reason_code"],
-        "source_currentness_unavailable"
+        "check_output_relative_root"
     );
     assert!(packet["selected"]["gap_id"].is_null());
     assert!(packet["selected"]["receipt_command"].is_null());
@@ -4933,7 +5179,6 @@ fn ledger_with_repairable_gap() -> Value {
     })
 }
 
-#[cfg(feature = "lang-typescript")]
 fn ledger_with_typescript_repairable_gap() -> Value {
     json!({
         "schema_version": "0.1",

@@ -67,6 +67,22 @@ fn deleted_files_fact(deleted_names: &[String], other_changes: bool) -> Option<S
     Some(format!("diff deleted {count} file(s) ({listed}); {reason}"))
 }
 
+/// The deleted files an empty-scope result must name (#17931): `count` and
+/// the first path, from the run-local changed-line index. `None` when the diff
+/// deleted nothing, so an actually-empty diff keeps its own wording.
+pub(crate) fn deleted_files_scope_fact(
+    outcome: Option<&crate::analysis_outcome::AnalysisOutcome>,
+) -> Option<String> {
+    let index = outcome?.changed_lines.as_ref()?;
+    let mut names = index.deleted_files();
+    let first = names.next()?;
+    let count = 1 + names.count();
+    Some(format!(
+        "the diff deleted {count} file(s), first `{}`; deleted files are not analyzed",
+        terminal_safe(first.to_string())
+    ))
+}
+
 /// The empty-scope cause for a committed snapshot whose diff only deleted
 /// files (no changed file ripr reads), or `None` when nothing was deleted.
 /// A base retry cannot help here: the change exists, but deleted code has no
@@ -137,6 +153,78 @@ pub(crate) fn binary_source_detail(paths: &[String]) -> String {
     format!(
         "{} changed source file(s) were rendered by git as binary, so their changes were not \
          analyzed: {}",
+        paths.len(),
+        bounded_path_listing(&escaped)
+    )
+}
+
+/// True when one diff line is a Git LFS pointer key line: the spec
+/// `version` line or an `oid sha256:<64 lowercase hex>` line (#17383). Git
+/// LFS stores a tracked file as a three-line pointer, so a source edit in an
+/// LFS-tracked file reaches the diff as these lines, never as code.
+pub(crate) fn is_lfs_pointer_line(text: &str) -> bool {
+    let text = text.trim_end_matches('\r');
+    if text == "version https://git-lfs.github.com/spec/v1" {
+        return true;
+    }
+    text.strip_prefix("oid sha256:").is_some_and(|hex| {
+        hex.len() == 64 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    })
+}
+
+/// True when one diff line is any line of a Git LFS pointer: a key line
+/// ([`is_lfs_pointer_line`]), `size <bytes>`, or an
+/// `ext-<n>-<name> sha256:<64 hex>` extension line.
+fn is_any_lfs_pointer_line(text: &str) -> bool {
+    let text = text.trim_end_matches('\r');
+    if is_lfs_pointer_line(text) {
+        return true;
+    }
+    if let Some(size) = text.strip_prefix("size ") {
+        return !size.is_empty() && size.bytes().all(|b| b.is_ascii_digit());
+    }
+    text.strip_prefix("ext-").is_some_and(|rest| {
+        rest.split_once(" sha256:").is_some_and(|(name, hex)| {
+            name.split_once('-').is_some_and(|(priority, label)| {
+                !priority.is_empty()
+                    && priority.bytes().all(|b| b.is_ascii_digit())
+                    && !label.is_empty()
+                    && label
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            }) && hex.len() == 64
+                && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        })
+    })
+}
+
+/// True when `file` routes to a language ripr analyzes and its diff is a Git
+/// LFS pointer change: every changed line is a pointer line and at least one
+/// is a pointer key line (#17383). A source file that merely quotes a pointer
+/// line (an LFS test fixture in a raw string, a docstring) also changes other
+/// lines, so it stays analyzed.
+pub(crate) fn is_lfs_pointer_source(file: &crate::analysis::diff::ChangedFile) -> bool {
+    let mut lines = file.added_lines.iter().chain(&file.removed_lines);
+    route(&file.path).is_some()
+        && lines.clone().any(|line| is_lfs_pointer_line(&line.text))
+        && lines.all(|line| is_any_lfs_pointer_line(&line.text))
+}
+
+/// The recovery text for the typed limitation on LFS pointer sources.
+pub(crate) const LFS_POINTER_SOURCE_RECOVERY: &str = "Git LFS stores these source files as \
+     pointers, so the diff carries pointer lines, not code. Analyze a patch of the source text \
+     instead (for example `git diff --no-index` between two checkouts), or keep source files \
+     out of Git LFS.";
+
+/// The limitation detail naming the LFS pointer source files (#17383).
+pub(crate) fn lfs_pointer_source_detail(paths: &[String]) -> String {
+    let escaped = paths
+        .iter()
+        .map(|path| terminal_safe(path.clone()))
+        .collect::<Vec<_>>();
+    format!(
+        "{} changed source file(s) are stored in Git LFS, so the diff holds their LFS \
+         pointers and their changes were not analyzed: {}",
         paths.len(),
         bounded_path_listing(&escaped)
     )

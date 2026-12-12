@@ -40,10 +40,11 @@ use value_contradiction::{
     exact_value_assertion_verdict_for_test,
 };
 pub(in crate::analysis) use value_contradiction::{
-    InvisibilityReason, PointerReturnChange, RangeChangeVisibility,
-    change_is_invisible_to_every_assertion, every_owner_call_separates, fold_owner_body_at,
-    owner_change_visibility, range_change_visibility, reached_tail_pin_operands,
-    return_seam_tail_reached_by_call, skipped_branch_change, tuple_branch_reached,
+    InvisibilityReason, PointerReturnChange, RangeChangeVisibility, ReceiverDiscriminants,
+    change_is_invisible_at_receiver_discriminants, change_is_invisible_to_every_assertion,
+    every_owner_call_separates, fold_owner_body_at, owner_change_visibility,
+    range_change_visibility, reached_tail_pin_operands, return_seam_tail_reached_by_call,
+    skipped_branch_change, tuple_branch_reached,
 };
 use whole_value_field_pin::WholeValueFieldPin;
 
@@ -407,6 +408,14 @@ pub(crate) fn is_incomplete_stand_in(evidence: &TestGripEvidence) -> bool {
     ]
     .iter()
     .all(|stage| stage.summary == SEAM_EVIDENCE_INCOMPLETE)
+}
+
+/// Whether `evidence` was withdrawn because a file the pass read changed
+/// before the pass finished (#4292). Like the stand-in, that describes one
+/// run's filesystem timing, not the inputs a cache key names, so a result
+/// holding it is never stored or replayed as a later stable run's answer.
+pub(crate) fn is_currentness_withdrawn(evidence: &TestGripEvidence) -> bool {
+    evidence.reach.summary == FILESYSTEM_CURRENTNESS_WITHDRAWN
 }
 
 /// Test-only: arm the shared-table warm panic of every [`EvidencePass`] built
@@ -6262,23 +6271,27 @@ fn oracle_discriminates_seam_in_test(
     {
         return true;
     }
+    if let Some(receiver) = direct_collection_mutation_receiver(seam.expression()) {
+        let Some(owner) = owner else { return false };
+        if !collection_state_write_oracle_kind(&oracle.kind) {
+            return false;
+        }
+        let count_reads = seam.kind() == SeamKind::CallPresence;
+        let direct_read =
+            assertion_observes_direct_collection_for_probe(&oracle.text, receiver, count_reads)
+                && super::classify::direct_collection_call_reaches_read(
+                    test, oracle, receiver, owner, index, pin_syntax,
+                );
+        return direct_read
+            || assertion_observes_collection_argument(
+                receiver, owner, index, test, oracle, pin_syntax,
+            )
+            || (count_reads
+                && assertion_pins_pushed_collection_count(
+                    receiver, owner, index, test, oracle, pin_syntax,
+                ));
+    }
     oracle_discriminates_seam(seam, oracle)
-        || direct_collection_mutation_receiver(seam.expression())
-            .zip(owner)
-            .is_some_and(|(receiver, owner)| {
-                collection_state_write_oracle_kind(&oracle.kind)
-                    && (assertion_observes_collection_argument(
-                        receiver, owner, index, test, oracle, pin_syntax,
-                    )
-                        // #11402: a count read that pins the single push
-                        // notices a deleted push into the passed local, by
-                        // the same rule the diff-side deleted-call probe
-                        // reads; it never notices a changed pushed value.
-                        || (seam.kind() == SeamKind::CallPresence
-                            && assertion_pins_pushed_collection_count(
-                                receiver, owner, index, test, oracle, pin_syntax,
-                            )))
-            })
 }
 
 /// #14496: whether the branch gate withholds credit for this oracle. Shared by
@@ -6551,6 +6564,21 @@ fn pure_if_chain_condition(seam: &RepoSeam, owner: &FunctionSummary) -> bool {
     let (Some(changed), None) = (changed.next(), changed.next()) else {
         return false;
     };
+    // #17276: an operator on a user type can be overloaded and panic, so an
+    // operand must be one the owner's syntax types as primitive.
+    let primitive_params = params
+        .params()
+        .filter_map(|param| {
+            let ast::Pat::IdentPat(pattern) = param.pat()? else {
+                return None;
+            };
+            (pattern.pat().is_none()
+                && pattern.ref_token().is_none()
+                && param.ty().is_some_and(|ty| primitive_type(&ty)))
+            .then(|| pattern.name().map(|name| name.text().to_string()))
+            .flatten()
+        })
+        .collect::<Vec<_>>();
     // #17066 review: a branch value or later condition that can panic
     // (`T[i]`, `100 / (q - 10)`, `q - 11`) is a second channel: the mutant
     // that selects it turns a masked test red. Outside the changed
@@ -6566,16 +6594,72 @@ fn pure_if_chain_condition(seam: &RepoSeam, owner: &FunctionSummary) -> bool {
                 .ancestors()
                 .any(|ancestor| &ancestor == changed.syntax())
         })
-        .all(|expr| panic_free_chain_expr(&expr))
+        .all(|expr| panic_free_chain_expr(&expr, &primitive_params))
+}
+
+/// Whether `ty` is a primitive scalar or string slice (`u32`, `bool`,
+/// `&str`), or a shared reference to one: a type whose operators cannot be
+/// user-overloaded.
+fn primitive_type(ty: &ra_ap_syntax::ast::Type) -> bool {
+    use ra_ap_syntax::{AstNode, ast};
+    const PRIMITIVES: [&str; 17] = [
+        "bool", "char", "str", "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32",
+        "i64", "i128", "isize", "f32", "f64",
+    ];
+    match ty {
+        ast::Type::PathType(path) => {
+            PRIMITIVES.contains(&path.syntax().text().to_string().as_str())
+        }
+        ast::Type::RefType(reference) => {
+            reference.mut_token().is_none() && reference.ty().is_some_and(|ty| primitive_type(&ty))
+        }
+        ast::Type::ParenType(inner) => inner.ty().is_some_and(|ty| primitive_type(&ty)),
+        _ => false,
+    }
+}
+
+/// Whether `expr` has a primitive type the owner's syntax establishes: a
+/// literal, a cast, a parameter in `primitive_params`, or `!`, `%` / `/` by a
+/// positive literal, or a parenthesis over one.
+fn primitive_operand(expr: Option<ra_ap_syntax::ast::Expr>, primitive_params: &[String]) -> bool {
+    use ra_ap_syntax::ast::{self, ArithOp, BinaryOp, HasGenericArgs};
+    match expr {
+        Some(ast::Expr::Literal(_) | ast::Expr::CastExpr(_)) => true,
+        Some(ast::Expr::ParenExpr(inner)) => primitive_operand(inner.expr(), primitive_params),
+        Some(ast::Expr::PathExpr(path)) => path
+            .path()
+            .filter(|path| path.qualifier().is_none())
+            .and_then(|path| path.segment())
+            .filter(|segment| segment.generic_arg_list().is_none())
+            .and_then(|segment| segment.name_ref())
+            .is_some_and(|name| {
+                let name = name.text().to_string();
+                primitive_params.contains(&name)
+            }),
+        Some(ast::Expr::PrefixExpr(prefix)) => {
+            prefix.op_kind() == Some(ast::UnaryOp::Not)
+                && primitive_operand(prefix.expr(), primitive_params)
+        }
+        Some(ast::Expr::BinExpr(binary)) => match binary.op_kind() {
+            Some(BinaryOp::CmpOp(_) | BinaryOp::LogicOp(_)) => true,
+            Some(BinaryOp::ArithOp(ArithOp::Rem | ArithOp::Div)) => {
+                primitive_operand(binary.lhs(), primitive_params)
+                    && matches!(binary.rhs(), Some(ast::Expr::Literal(literal)) if positive_decimal(&literal))
+            }
+            _ => false,
+        },
+        _ => false,
+    }
 }
 
 /// Whether `expr`, one node of a [`pure_if_chain_condition`] chain outside its
 /// changed condition, is a shape that cannot panic on primitive operands:
-/// a literal, path, field, cast, parenthesis, `!`, block or `if`, a
-/// comparison or `&&` / `||`, or `%` / `/` by a positive decimal literal.
-/// Indexing, other arithmetic (overflow, underflow, division by a computed
-/// value), unary minus and deref refuse.
-fn panic_free_chain_expr(expr: &ra_ap_syntax::ast::Expr) -> bool {
+/// a literal, path, field, cast, parenthesis, block or `if`, `&&` / `||`,
+/// and, over [`primitive_operand`]s only (#17276: a user `PartialEq`,
+/// `PartialOrd`, `Not` or `Rem` can panic), a comparison, `!`, or `%` / `/`
+/// by a positive decimal literal. Indexing, other arithmetic (overflow,
+/// underflow, division by a computed value), unary minus and deref refuse.
+fn panic_free_chain_expr(expr: &ra_ap_syntax::ast::Expr, primitive_params: &[String]) -> bool {
     use ra_ap_syntax::ast::{self, ArithOp, BinaryOp};
     match expr {
         ast::Expr::Literal(_)
@@ -6585,11 +6669,15 @@ fn panic_free_chain_expr(expr: &ra_ap_syntax::ast::Expr) -> bool {
         | ast::Expr::CastExpr(_)
         | ast::Expr::BlockExpr(_)
         | ast::Expr::IfExpr(_) => true,
-        ast::Expr::PrefixExpr(prefix) => prefix.op_kind() == Some(ast::UnaryOp::Not),
+        ast::Expr::PrefixExpr(_) => primitive_operand(Some(expr.clone()), primitive_params),
         ast::Expr::BinExpr(binary) => match binary.op_kind() {
-            Some(BinaryOp::LogicOp(_) | BinaryOp::CmpOp(_)) => true,
+            Some(BinaryOp::LogicOp(_)) => true,
+            Some(BinaryOp::CmpOp(_)) => {
+                primitive_operand(binary.lhs(), primitive_params)
+                    && primitive_operand(binary.rhs(), primitive_params)
+            }
             Some(BinaryOp::ArithOp(ArithOp::Rem | ArithOp::Div)) => {
-                matches!(binary.rhs(), Some(ast::Expr::Literal(literal)) if positive_decimal(&literal))
+                primitive_operand(Some(expr.clone()), primitive_params)
             }
             _ => false,
         },
@@ -6612,17 +6700,6 @@ fn positive_decimal(literal: &ra_ap_syntax::ast::Literal) -> bool {
 }
 
 fn oracle_discriminates_seam(seam: &RepoSeam, oracle: &super::facts::OracleFact) -> bool {
-    if let Some(receiver) = direct_collection_mutation_receiver(seam.expression()) {
-        // #6640: a pure count read (`.len()`, `.is_empty()`) notices a
-        // deleted push, not a changed pushed value, so it discriminates
-        // only the call-presence seam.
-        return collection_state_write_oracle_kind(&oracle.kind)
-            && assertion_observes_direct_collection_for_probe(
-                &oracle.text,
-                receiver,
-                seam.kind() == SeamKind::CallPresence,
-            );
-    }
     // #11111: a return-value seam whose changed expression constructs an exact
     // `Err(Type::Variant)` is the same behavior the error-variant seam over
     // that span grades, so an exact error-variant pin naming that variant
@@ -6792,6 +6869,10 @@ fn guarded_result_oracle_matches_seam_variant(
         }
         // The shared identity owner (#6695): an `ok_or(Type::Variant)?`
         // seam compares pins the same way an `Err(Type::Variant)` one does.
+        // The owner error-type gate (#6915) is deliberately not applied
+        // here: pins are typed to the owner's error, so a From-converted
+        // variant can only fail to match, while a `None` would fall through
+        // to the Ok-payload arm below and could credit the error line.
         _ => match changed_error_variant(seam.expression()) {
             Some(seam_variant) => {
                 pins.iter().any(|pin| pin == &seam_variant)

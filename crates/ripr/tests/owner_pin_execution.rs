@@ -12,6 +12,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+#[path = "owner_pin_execution/case_table_budget.rs"]
+mod case_table_budget;
 #[path = "owner_pin_execution/cfg_if_macro_use.rs"]
 mod cfg_if_macro_use;
 
@@ -3867,6 +3869,61 @@ fn fallible_literal_cli_preserves_unrelated_os_bytes_and_refuses_relevant_inputs
             "{name}"
         );
     }
+    Ok(())
+}
+
+/// #14230: a Windows `core.autocrlf` checkout holds CRLF Rust sources while
+/// `git diff` hands ripr LF lines. The receipt's source re-read compared raw
+/// bytes with the LF index reading, so a CRLF checkout was refused and the
+/// same change read `weakly_exposed` there and `exposed` on LF.
+#[test]
+fn fallible_literal_reads_the_same_on_a_crlf_checkout() -> Result<(), String> {
+    let diff = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/owner_return_pin_fallible_literal/diff.patch");
+    let mut classes = Vec::new();
+    for crlf in [false, true] {
+        let subject = fallible_fixture_subject("owner_return_pin_fallible_literal")?;
+        if crlf {
+            for file in ["src/lib.rs", "src/test_support.rs"] {
+                let path = subject.0.join(file);
+                let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+                let converted = text.replace("\r\n", "\n").replace('\n', "\r\n");
+                assert!(converted.contains("\r\n"), "{file}: CRLF bytes written");
+                std::fs::write(&path, converted).map_err(|e| e.to_string())?;
+            }
+        }
+        let output = run(
+            Path::new(env!("CARGO_BIN_EXE_ripr")),
+            &[
+                "check".as_ref(),
+                "--root".as_ref(),
+                subject.0.as_os_str(),
+                "--diff".as_ref(),
+                diff.as_os_str(),
+                "--mode".as_ref(),
+                "ready".as_ref(),
+                "--format".as_ref(),
+                "json".as_ref(),
+            ],
+        )?;
+        assert!(
+            output.status.success(),
+            "crlf={crlf}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let report: serde_json::Value =
+            serde_json::from_slice(&output.stdout).map_err(|e| e.to_string())?;
+        let findings = report["findings"].as_array().ok_or("findings")?;
+        assert_eq!(
+            findings.len(),
+            1,
+            "crlf={crlf}: exact nonempty owner subject"
+        );
+        assert_eq!(findings[0]["probe"]["expression"], "7");
+        classes.push(findings[0]["classification"].clone());
+    }
+    assert_eq!(classes[0], "exposed", "the LF checkout admits the receipt");
+    assert_eq!(classes[1], classes[0], "a CRLF checkout reads the same");
     Ok(())
 }
 

@@ -12,6 +12,7 @@
 //! block merging.
 
 use crate::output::ci_summary::gate_verdict::GateVerdict;
+use crate::output::review_comments::digest::ReviewDigest;
 use serde_json::{Value, json};
 
 /// First line of the comment. Only a comment posted by the workflow's own
@@ -62,30 +63,18 @@ pub(crate) fn summary_request(
     run_url: &str,
     gate: &GateState,
 ) -> Option<SummaryRequest> {
-    let rows = guidance
-        .get("comments")
-        .and_then(Value::as_array)
-        .map_or(&[][..], Vec::as_slice);
-    // The producer states summary-only items as a count and as a top-level
-    // array; trust the larger so a missing count is never a false clean.
-    let counted = guidance["summary"]["summary_only"].as_u64().unwrap_or(0);
-    let listed = guidance
-        .get("summary_only")
-        .and_then(Value::as_array)
-        .map_or(0, |items| items.len() as u64);
-    let summary_only = counted.max(listed);
+    let digest = ReviewDigest::read(guidance);
     let existing = existing_summary_id(pages);
-    let incomplete = !analysis_complete(guidance);
-    // A failing gate is news on its own, even with no finding rows.
-    if rows.is_empty()
-        && summary_only == 0
-        && !incomplete
+    // Changed preview-language files alone add no row this comment could
+    // show, so they do not start a comment; an existing one is still updated
+    // and then carries the digest's note (#17884).
+    if (digest.is_clean() || digest.only_preview_unlisted())
         && existing.is_none()
         && gate.verdict.is_none()
     {
         return None;
     }
-    let body = render_body(rows, summary_only, incomplete, head_sha, run_url, gate);
+    let body = render_body(&digest, head_sha, run_url, gate);
     Some(match existing {
         Some(id) => SummaryRequest {
             method: "PATCH",
@@ -100,11 +89,6 @@ pub(crate) fn summary_request(
             message: "Posted the RIPR summary comment.".to_string(),
         },
     })
-}
-
-/// Missing or false `analysis_complete` is not a clean result.
-fn analysis_complete(guidance: &Value) -> bool {
-    guidance["analysis_outcome"]["analysis_complete"].as_bool() == Some(true)
 }
 
 /// A mismatch between the asserted pull-request head and the head the guidance
@@ -159,9 +143,7 @@ fn existing_summary_id(pages: &Value) -> Option<u64> {
 }
 
 fn render_body(
-    rows: &[Value],
-    summary_only: u64,
-    incomplete: bool,
+    digest: &ReviewDigest<'_>,
     head_sha: &str,
     run_url: &str,
     gate: &GateState,
@@ -171,26 +153,22 @@ fn render_body(
         body.push_str(&verdict.comment_line(code));
         body.push_str("\n\n");
     }
-    if rows.is_empty() && summary_only == 0 {
-        if incomplete {
-            body.push_str(
-                "The analysis did not complete for this revision, so this is not a clean result. See the full report.\n",
-            );
-        } else {
-            body.push_str(
-                "RIPR found no weak-evidence spots in this revision (static, advisory; not a statement that the tests are sufficient).\n",
-            );
-        }
-    } else {
-        let total = rows.len() as u64 + summary_only;
+    let rows = &digest.changed;
+    let total = rows.len();
+    for note in digest.notes() {
+        body.push_str(&format!("{note}\n\n"));
+    }
+    if let Some(row) = digest.limited.first() {
+        body.push_str(&format!("Changed-line findings requiring manual review: {}. First: {} — {}. Inspect the changed behavior and its tests in the diff check report.\n\n", digest.limited.len(), code(&format!("{}:{}", text(&row["file"]), row["line"])), code(&crate::output::review_comments::digest::limitation_label(row))));
+    }
+    if digest.is_clean() {
+        body.push_str("RIPR found no weak-evidence spots in this revision (static, advisory; not a statement that the tests are sufficient).\n");
+    }
+    if !rows.is_empty() {
         body.push_str(&format!(
-            "{total} changed-behavior spot(s) where the tests may not notice a wrong result. Findings on changed lines also appear as check annotations in the Files tab.\n\n"
+            "{total} changed-behavior spot(s) where the tests may not notice a wrong result.\n\n"
         ));
-        if rows.is_empty() {
-            body.push_str("The items are in the full report.\n");
-        } else {
-            body.push_str("| Where | Behavior | Missing check |\n| --- | --- | --- |\n");
-        }
+        body.push_str("| Where | Behavior | Missing check |\n| --- | --- | --- |\n");
         for row in rows.iter().take(MAX_ROWS) {
             let place = format!(
                 "{}:{}",
@@ -208,7 +186,7 @@ fn render_body(
                 code(discriminator)
             ));
         }
-        let hidden = total.saturating_sub(MAX_ROWS.min(rows.len()) as u64);
+        let hidden = total.saturating_sub(MAX_ROWS);
         if hidden > 0 {
             body.push_str(&format!("\n…and {hidden} more in the full report.\n"));
         }

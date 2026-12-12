@@ -85,7 +85,13 @@ pub(super) fn start_here_cli_summary(
     let state = string_path(selected, &["state"]).unwrap_or_else(|| "unknown".to_string());
     let mut out = String::new();
     out.push_str(&format!("Start here: {}\n", display_path(markdown_path)));
-    out.push_str(&format!("State: {}\n", cli_state_label(&state)));
+    let manual_review = selected["reason_code"] == "changed_gaps_without_repair_start";
+    let label = if manual_review {
+        "manual review needed"
+    } else {
+        cli_state_label(&state)
+    };
+    out.push_str(&format!("State: {label}\n"));
     // The snake_case `output_state` token stays in the JSON and Markdown packet
     // (#10696); the `State:` line above already says the same in words.
     if let Some(limit) = cli_evidence_limit(selected) {
@@ -278,6 +284,7 @@ fn cli_safe_next_action(state: &str, selected: &Value, preflight_needs_attention
             "no repair action selected; inspect supporting evidence or rerun after relevant changes"
                 .to_string()
         }
+        "blocked_artifact" if selected["reason_code"] == "changed_gaps_without_repair_start" => "inspect the changed behavior and its tests with the diff check below".to_string(),
         _ => string_path(selected, &["message"]).unwrap_or_else(|| {
             "resolve the blocked start-here state before repair work".to_string()
         }),
@@ -827,6 +834,17 @@ fn render_blocked_markdown(selected: &Value, out: &mut String) {
         } else {
             out.push_str("- Safe next action: establish a checkout at the selected head and inspect its intended analysis; do not infer no action while corpus currentness is unavailable.\n");
         }
+    } else if selected.get("reason_code").and_then(Value::as_str)
+        == Some("check_output_relative_root")
+        && selected
+            .get("next_command")
+            .and_then(Value::as_str)
+            .is_some()
+    {
+        // #17618: the next command is the JSON route first-pr will bind.
+        out.push_str("- Safe next action: run the next command; it writes a check JSON with an absolute root and reruns first-pr on it.\n");
+    } else if selected["reason_code"] == "changed_gaps_without_repair_start" {
+        out.push_str("- Safe next action: inspect the changed behavior and its tests with the diff check below.\n");
     } else {
         out.push_str(
             "- Safe next action: resolve this fail-closed state before assigning repair work.\n",
