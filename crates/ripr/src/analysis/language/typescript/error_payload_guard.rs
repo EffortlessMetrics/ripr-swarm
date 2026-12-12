@@ -509,6 +509,10 @@ pub(crate) struct ErrorChangeFacts {
     /// The old line calls something that may throw its own error: any call
     /// but a pure `Math` method or a built-in construction (#13827).
     old_line_calls_unknown: bool,
+    /// The owner's other `throw` statements and `reject` calls, read from the
+    /// owner source after the change; `None` when the owner is unread
+    /// (#18868).
+    other_throw_sites: Option<Vec<String>>,
 }
 
 impl ErrorChangeFacts {
@@ -628,6 +632,7 @@ impl ErrorChangeFacts {
                 let masked = ts_mask_literals_and_comments(line);
                 calls_unknown_function_except(&format!("{{{masked}"), &[], true)
             }),
+            other_throw_sites: None,
         }
     }
 
@@ -761,7 +766,21 @@ impl ErrorChangeFacts {
             one_throw && !calls_unknown_function(&masked, owner_params)
         });
         self.sole_throw_site_allowing_pure_math = pure_math_sole;
+        self.other_throw_sites = owner_source
+            .and_then(|source| other_throw_sites::other_throw_sites(source, changed_line));
         self
+    }
+
+    /// Whether another throw or reject site of the owner may throw
+    /// `message` (#18868): a test that pins it can then pass on both
+    /// versions by reaching that site instead of the changed one. An unread
+    /// owner may.
+    fn another_site_may_throw(&self, message: &str) -> bool {
+        self.other_throw_sites.as_ref().is_none_or(|sites| {
+            sites
+                .iter()
+                .any(|site| other_throw_sites::site_may_carry(site, message))
+        })
     }
 
     /// On a message-only change, whether a payload that `matches` a message
@@ -1218,7 +1237,10 @@ pub(crate) fn error_payload_credits(
             let Some(message) = object_message_value(&payload.expected) else {
                 return false;
             };
+            // Another site of the owner that throws the pinned message lets
+            // the test pass on both versions without reaching this one.
             facts.separates(|candidate| candidate == message)
+                && !facts.another_site_may_throw(&message)
         }
         Kind::AssertThrowsContainsRegex | Kind::AssertRejectsContainsRegex => {
             let Some(literal) = plain_unanchored_regex_text(&payload.expected) else {
@@ -1392,5 +1414,6 @@ pub(crate) fn plain_anchored_regex_text(text: &str) -> Option<String> {
     Some(literal)
 }
 
+mod other_throw_sites;
 #[cfg(test)]
 mod tests;

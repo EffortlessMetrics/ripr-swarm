@@ -883,7 +883,13 @@ change, a chai string (also the message of a chai class and message
 check) must be a substring of exactly one of the old and new messages (as
 rule 4 assembles them). A chai class and message check on `Error`, the
 ancestor of every thrown class, credits only through its message. An object `message` must equal
-exactly one of them, and an
+exactly one of them, and no other `throw` statement or `reject(...)` call in
+the owner may throw that message: one that holds it as a literal, builds a
+message from a template or a `+` concatenation that could form it, or holds
+no literal at all (a forwarded error, a message read from a name) lets the
+test pass on both versions without reaching the changed line, so it reads
+`broad_error` / weak, as does an owner ripr cannot read (amended
+2026-12-10, #18868). An
 anchored regex credits only when ripr can match it as a plain literal
 (no flags other than `u`, no metacharacters between the anchors other
 than escapes) whose text equals `String(err)` on exactly one side.
