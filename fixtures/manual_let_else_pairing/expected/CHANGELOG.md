@@ -168,3 +168,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — manual_let_else_pairing (16)
+
+Reason:
+RIPR-SPEC-0118: qualify the unresolved-edge next step to tests through the public API (#17789)
+
+Command:
+`cargo xtask goldens bless manual_let_else_pairing --reason "..."`
+
+Updated:
+- `expected/check.json`
