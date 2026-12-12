@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- JavaScript/TypeScript: a `node:test` file that the package's `node --test` script does not select (for example `lib/calc.spec.js` under a bare `node --test`, or a file outside the script's globs) no longer reads `exposed`; the finding reads `static_unknown` and says the file is outside what the script runs. Selected files, and scripts the rule does not read, keep their reading (#17986).

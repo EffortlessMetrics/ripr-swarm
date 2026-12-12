@@ -1,0 +1,340 @@
+//! #17986: a `node:test` file the package's `node --test` script never
+//! selects does not run, so its assertions cannot notice a change.
+//!
+//! `discovery::is_test_file` recognizes test files by convention
+//! (`*.spec.*`, `tests/`, `__tests__/`). `node --test` has its own, narrower
+//! selection: with no positional argument it runs `*.test.*`, `*-test.*`,
+//! `*_test.*`, `test-*.*`, `test.*` and every file under a `test` directory;
+//! with positional arguments it runs what they name. A file outside that
+//! selection is indexed for reach but its tests earn no credit.
+//!
+//! Bounded and withdraw-on-proof only. Every manifest between the test file
+//! and the analysis root that has a `scripts.test` must agree that the file
+//! is not selected, and at least one must say so. A manifest gives no opinion
+//! (the file keeps its reading) unless:
+//!
+//! - `scripts.test` is one `node --test ...` command: no shell operator,
+//!   substitution, redirection or environment prefix;
+//! - its flags are among `--test`, `--test-only`, `--test-name-pattern`,
+//!   `--test-skip-pattern`, `--test-reporter`, `--test-concurrency` and
+//!   `--experimental-strip-types` (the filter flags only narrow further, so
+//!   they cannot make an unselected file run);
+//! - each positional is a plain relative path or a glob of `*`, `**` and `?`;
+//! - no other script of the manifest passes `--test`.
+//!
+//! A positional selects a file it matches as a glob, a file it names, and
+//! every file under a directory it names (older Node versions walk a
+//! directory argument). Only a file that loads `node:test` is withdrawn: a
+//! file written for another runner may be run by a command the manifest does
+//! not show.
+
+use super::bounded_read::read_config_capped;
+use super::paths::normalized_path;
+use crate::analysis::path_glob::{path_glob_matches, segment_glob_matches};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+/// The condition text a test of an unselected file is indexed under.
+pub(crate) const NOT_SELECTED: &str =
+    "the package's `node --test` script does not select this file";
+
+/// What one manifest says about one test file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Opinion {
+    Selected,
+    NotSelected,
+    Unknown,
+}
+
+/// What a manifest's `scripts.test` selects, read once per manifest.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Selection {
+    /// The manifest has no `scripts.test`, or cannot be read as JSON.
+    NoScript,
+    /// A test script this pass does not read.
+    Unreadable,
+    /// `node --test` with no positional: Node's default patterns.
+    Default,
+    /// `node --test <positionals>`.
+    Positionals(Vec<String>),
+}
+
+/// Per-analysis reader: one manifest read per directory.
+#[derive(Default)]
+pub(crate) struct NodeTestSelection {
+    manifests: HashMap<PathBuf, Selection>,
+}
+
+impl NodeTestSelection {
+    /// The withdrawal condition for the tests of `relative` (workspace-relative
+    /// test file with text `source`), when every test script above it that
+    /// can be read leaves the file out.
+    pub(crate) fn unselected(
+        &mut self,
+        root: &Path,
+        relative: &Path,
+        source: &str,
+    ) -> Option<&'static str> {
+        if !loads_node_test(source) {
+            return None;
+        }
+        let normalized = normalized_path(relative);
+        let mut directory = super::setup_file_mocks::parent_dir(&normalized).to_string();
+        let mut withdrawn = false;
+        loop {
+            let selection = self
+                .manifests
+                .entry(root.join(&directory))
+                .or_insert_with_key(|dir| read_selection(dir));
+            let in_package = if directory.is_empty() {
+                normalized.as_str()
+            } else {
+                normalized.get(directory.len() + 1..).unwrap_or_default()
+            };
+            match opinion(selection, in_package) {
+                Some(Opinion::NotSelected) => withdrawn = true,
+                Some(Opinion::Selected | Opinion::Unknown) => return None,
+                None => {}
+            }
+            if directory.is_empty() {
+                break;
+            }
+            directory = super::setup_file_mocks::parent_dir(&directory).to_string();
+        }
+        withdrawn.then_some(NOT_SELECTED)
+    }
+}
+
+/// The limitation text for a test withdrawn by this pass.
+pub(crate) fn why_not_actionable(file: &Path, condition: &str) -> Option<String> {
+    condition.contains(NOT_SELECTED).then(|| {
+        format!(
+            "the recognized test file `{}` is outside what the package's `node --test` script runs, so its tests do not run; they are indexed for reach but their assertions earn no credit",
+            normalized_path(file),
+        )
+    })
+}
+
+fn loads_node_test(source: &str) -> bool {
+    ["'node:test'", "\"node:test\"", "`node:test`"]
+        .iter()
+        .any(|needle| source.contains(needle))
+}
+
+fn opinion(selection: &Selection, in_package: &str) -> Option<Opinion> {
+    match selection {
+        Selection::NoScript => None,
+        Selection::Unreadable => Some(Opinion::Unknown),
+        Selection::Default => Some(if default_selects(in_package) {
+            Opinion::Selected
+        } else {
+            Opinion::NotSelected
+        }),
+        Selection::Positionals(positionals) => Some(
+            if positionals
+                .iter()
+                .any(|positional| positional_selects(positional, in_package))
+            {
+                Opinion::Selected
+            } else {
+                Opinion::NotSelected
+            },
+        ),
+    }
+}
+
+/// Node's default `--test` patterns, for any JavaScript or TypeScript
+/// extension (TypeScript files join them when type stripping is on).
+fn default_selects(in_package: &str) -> bool {
+    let mut segments: Vec<&str> = in_package.split('/').collect();
+    let Some(file_name) = segments.pop() else {
+        return false;
+    };
+    if segments.contains(&"node_modules") {
+        return false;
+    }
+    let Some((stem, extension)) = file_name.rsplit_once('.') else {
+        return false;
+    };
+    if !matches!(extension, "js" | "mjs" | "cjs" | "ts" | "mts" | "cts") {
+        return false;
+    }
+    segments.contains(&"test")
+        || stem == "test"
+        || stem.starts_with("test-")
+        || stem.ends_with(".test")
+        || stem.ends_with("-test")
+        || stem.ends_with("_test")
+}
+
+fn positional_selects(positional: &str, in_package: &str) -> bool {
+    let positional = positional.trim_end_matches('/');
+    path_glob_matches(positional, in_package) || directory_prefix_matches(positional, in_package)
+}
+
+/// Whether `positional` names (as a path or a glob) a directory above the
+/// file.
+fn directory_prefix_matches(positional: &str, in_package: &str) -> bool {
+    let pattern: Vec<&str> = positional
+        .split('/')
+        .filter(|segment| !segment.is_empty() && *segment != ".")
+        .collect();
+    let path: Vec<&str> = in_package.split('/').collect();
+    if pattern.contains(&"**") {
+        // `**` may stand for any depth, so the prefix test is the glob with
+        // the rest of the path left open.
+        return path_glob_matches(&format!("{positional}/**"), in_package);
+    }
+    pattern.len() < path.len()
+        && pattern
+            .iter()
+            .zip(&path)
+            .all(|(pattern, segment)| segment_glob_matches(pattern, segment))
+}
+
+fn read_selection(directory: &Path) -> Selection {
+    let Ok(text) = read_config_capped(&directory.join("package.json")) else {
+        // No manifest here (the common case for a source directory), or one
+        // that cannot be read: nothing to weigh.
+        return if directory.join("package.json").exists() {
+            Selection::Unreadable
+        } else {
+            Selection::NoScript
+        };
+    };
+    selection_of_manifest(&text)
+}
+
+fn selection_of_manifest(text: &str) -> Selection {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(text) else {
+        return Selection::Unreadable;
+    };
+    let Some(scripts) = value.get("scripts").and_then(serde_json::Value::as_object) else {
+        return Selection::NoScript;
+    };
+    let Some(test) = scripts.get("test") else {
+        return Selection::NoScript;
+    };
+    let Some(test) = test.as_str() else {
+        return Selection::Unreadable;
+    };
+    // Another script that passes `--test` may run the files this one leaves
+    // out.
+    let other_runs_tests = scripts.iter().any(|(name, command)| {
+        name != "test"
+            && command
+                .as_str()
+                .is_none_or(|command| command.contains("--test"))
+    });
+    if other_runs_tests {
+        return Selection::Unreadable;
+    }
+    selection_of_script(test)
+}
+
+fn selection_of_script(script: &str) -> Selection {
+    let Some(tokens) = shell_words(script) else {
+        return Selection::Unreadable;
+    };
+    let mut tokens = tokens.into_iter();
+    if tokens.next().as_deref() != Some("node") {
+        return Selection::Unreadable;
+    }
+    let mut runs_tests = false;
+    let mut positionals = Vec::new();
+    let mut expects_value = false;
+    for token in tokens {
+        if expects_value {
+            expects_value = false;
+            continue;
+        }
+        if let Some(flag) = token.strip_prefix("--") {
+            let (name, has_value) = match flag.split_once('=') {
+                Some((name, _)) => (name, true),
+                None => (flag, false),
+            };
+            match name {
+                "test" if !has_value => runs_tests = true,
+                "test-only" | "experimental-strip-types" if !has_value => {}
+                "test-name-pattern" | "test-skip-pattern" | "test-reporter"
+                | "test-concurrency" => expects_value = !has_value,
+                _ => return Selection::Unreadable,
+            }
+            continue;
+        }
+        if token.starts_with('-') || !positional_is_plain(&token) {
+            return Selection::Unreadable;
+        }
+        positionals.push(token.strip_prefix("./").unwrap_or(&token).to_string());
+    }
+    if !runs_tests || expects_value {
+        return Selection::Unreadable;
+    }
+    if positionals.is_empty() {
+        Selection::Default
+    } else {
+        Selection::Positionals(positionals)
+    }
+}
+
+/// A relative path or a glob in the dialect `path_glob_matches` reads.
+fn positional_is_plain(token: &str) -> bool {
+    !token.is_empty()
+        && !token.starts_with('/')
+        && token
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '/' | '-' | '_' | '*' | '?'))
+        && token.split('/').all(|segment| segment != "..")
+        && token
+            .split('/')
+            .all(|segment| segment == "**" || !segment.contains("**"))
+}
+
+/// The words of a one-command script. `None` for anything a shell would do
+/// more with than split: an operator, a substitution, a redirection, an
+/// escape, an assignment prefix or an unclosed quote.
+fn shell_words(script: &str) -> Option<Vec<String>> {
+    let mut words = Vec::new();
+    let mut current = String::new();
+    let mut in_word = false;
+    let mut quote: Option<char> = None;
+    for c in script.chars() {
+        match quote {
+            Some(open) if c == open => quote = None,
+            Some('"') if matches!(c, '$' | '`' | '\\') => return None,
+            Some(_) => current.push(c),
+            None => match c {
+                '\'' | '"' => {
+                    quote = Some(c);
+                    in_word = true;
+                }
+                ' ' | '\t' => {
+                    if in_word {
+                        words.push(std::mem::take(&mut current));
+                        in_word = false;
+                    }
+                }
+                '&' | '|' | ';' | '<' | '>' | '$' | '`' | '\\' | '(' | ')' | '{' | '}' | '['
+                | ']' | '!' | '#' | '~' | '\n' | '\r' => return None,
+                _ => {
+                    current.push(c);
+                    in_word = true;
+                }
+            },
+        }
+    }
+    if quote.is_some() {
+        return None;
+    }
+    if in_word {
+        words.push(current);
+    }
+    // `NAME=value node --test` sets an environment variable first.
+    if words.first().is_some_and(|word| word.contains('=')) {
+        return None;
+    }
+    Some(words)
+}
+
+#[cfg(test)]
+mod tests;

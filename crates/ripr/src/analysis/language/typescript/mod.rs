@@ -168,6 +168,7 @@ mod negated_jest_assertion_tests;
 mod nested_owner_call;
 #[cfg(test)]
 mod new_declaration_tests;
+mod node_test_selection;
 mod nullish_chain_guard;
 mod object_rows;
 pub(crate) use nested_owner_call::{NestedOwnerIdentity, nested_owner_call};
@@ -730,6 +731,7 @@ impl TypeScriptAdapter {
         // Tests registered under an unevaluated `if` (#10438): indexed for
         // reach, never credited; one gap per test file.
         let mut conditional_registration_gaps: Vec<TypeScriptConditionalCreditGap> = Vec::new();
+        let mut node_test_selection = node_test_selection::NodeTestSelection::default();
         // Owner shapes the extractor does not index, detected on CHANGED
         // production files only (#4104-A): their changed lines produce no
         // finding today, so the disclosure is the only honest signal.
@@ -1129,6 +1131,18 @@ impl TypeScriptAdapter {
                 // file, not two).
                 if let Some(gap) = conditional_credit_gap {
                     conditional_credit_gaps.push(gap);
+                }
+                // #17986: tests of a file the package's `node --test` script
+                // does not select do not run; they keep their reach and lose
+                // their credit, like a conditionally registered test.
+                if let Some(condition) =
+                    node_test_selection.unselected(&options.root, relative, source)
+                {
+                    for test in &mut tests {
+                        if test.conditional_registration.is_none() {
+                            test.conditional_registration = Some(condition.to_string());
+                        }
+                    }
                 }
                 // One gap per guarded test, so a finding is marked partial only
                 // by the guarded tests it actually relates to (review on #10456).

@@ -107,6 +107,37 @@ a computed member whose key is not a string literal (`t[key]`,
 `` t[`assert`] ``), another receiver
 (`helper.assert.equal`), or a file without a `node:test` import.
 
+### Files the `node --test` script does not select (#17986)
+
+A `node:test` file runs only when the runner selects it. With no positional
+argument `node --test` runs `*.test.*`, `*-test.*`, `*_test.*`, `test-*.*`,
+`test.*` and every file under a `test` directory (outside `node_modules`);
+with positional arguments it runs what they name. The adapter also recognizes
+`*.spec.*`, `tests/` and `__tests__/` as test files, so a `node:test` file
+there is indexed and can reach an owner without ever running.
+
+When a manifest's `scripts.test` is one literal `node --test` command, the
+tests of a file that loads `node:test` and lies outside its selection are
+read like a conditionally registered test (RIPR-SPEC-0243 rule 20): indexed
+for reach, no assertion kept, and the `typescript_conditional_registration`
+limitation says the file is outside what the script runs. A finding whose
+every related test is such a test reads `static_unknown`.
+
+The reading is withdrawn only on this evidence. Every manifest between the
+file and the analysis root that has a `scripts.test` is weighed; one that
+selects the file, or that this rule does not read, keeps the file's reading.
+A script is read when it is a single `node` command with `--test`, with no
+shell operator, substitution, redirection, escape or environment prefix,
+whose other flags are among `--test-only`, `--test-name-pattern`,
+`--test-skip-pattern`, `--test-reporter`, `--test-concurrency` and
+`--experimental-strip-types`, whose positionals are relative paths or globs
+of `*`, `**` and `?`, and when no other script of that manifest passes
+`--test`. A positional selects a file it matches as a glob, a file it names,
+and every file under a directory it names. The title filters
+(`--test-name-pattern`, `--test-skip-pattern`, `--test-only`) are not
+evaluated: they only narrow what runs, so a selected file keeps its reading.
+A file that does not load `node:test` keeps its reading too.
+
 ### Decisions
 
 The owner delegated these choices on 2026-10-04 ("make reasonable
@@ -201,6 +232,13 @@ documented decisions and proceed"). Recorded on #6654.
    `node:test` binding: read as `t.assert.equal(holdFee(4), 5)`,
    `exact_value` / strong.
 
+8. `package.json` has `"test": "node --test"`; the only test that pins a
+   changed `price` is in `lib/calc.spec.js` and loads `node:test`:
+   `static_unknown`, naming `typescript_conditional_registration`. The same
+   test in `test/calc.js`, or with `"test": "node --test lib/calc.spec.js"`:
+   `exposed`. With a second script `"test:spec": "node --test lib/*.spec.js"`,
+   or `"test": "node --test && node other.js"`: the reading is kept.
+
 ## Test Mapping
 
 - `crates/ripr/src/analysis/language/typescript/assertion_library_tests.rs`:
@@ -214,6 +252,10 @@ documented decisions and proceed"). Recorded on #6654.
   `nodetest-latefee-t-assert` reads `credited`; example 3:
   `nodetest-t-assert-equal-variable` reads `credited`; example 7:
   `nodetest-t-bracket-assert` reads `credited`.
+- `crates/ripr/tests/javascript_node_test_selection.rs` pins example 8
+  through the built binary; the unit tests of
+  `crates/ripr/src/analysis/language/typescript/node_test_selection.rs` pin
+  the selection table.
 
 ## Implementation Mapping
 
@@ -224,6 +266,8 @@ documented decisions and proceed"). Recorded on #6654.
   `TypeScriptAssertionBindings`.
 - `crates/ripr/src/analysis/language/typescript/tests_extract.rs`:
   `test_name_and_assertions_from_call` and `callee_root_name`.
+- `crates/ripr/src/analysis/language/typescript/node_test_selection.rs`:
+  `NodeTestSelection::unselected`, applied in the adapter's test-file pass.
 
 ## Metrics
 

@@ -1,0 +1,22 @@
+# Registers the `node --test` selection reading (#17986) under RIPR-SPEC-0252.
+[[extend]]
+id = "RIPR-SPEC-0252"
+tests = [
+  "crates/ripr/tests/javascript_node_test_selection.rs::a_file_the_script_does_not_select_earns_no_credit",
+  "crates/ripr/tests/javascript_node_test_selection.rs::a_selected_file_keeps_its_credit",
+  "crates/ripr/tests/javascript_node_test_selection.rs::a_script_or_file_this_rule_does_not_read_keeps_its_reading",
+]
+fixtures = [
+  "fixtures/javascript_node_test_unselected_spec_file",
+  "fixtures/javascript_node_test_default_selected_control",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/node_test_selection.rs",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/javascript_node_test_unselected_spec_file",
+  "fixtures/javascript_node_test_default_selected_control",
+]
