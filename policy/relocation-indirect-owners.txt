@@ -91,6 +91,8 @@ crates/ripr/src/cli/commands/check_budget.rs
 crates/ripr/src/cli/commands/check_budget_tests.rs
 crates/ripr/src/cli/commands/check_candidate_tree_tests.rs
 crates/ripr/src/cli/commands/check_closer_config_warning_tests.rs
+crates/ripr/src/cli/commands/check_closer_project.rs
+crates/ripr/src/cli/commands/check_closer_project_tests.rs
 crates/ripr/src/cli/commands/check_fanout.rs
 crates/ripr/src/cli/commands/check_fanout_tests.rs
 crates/ripr/src/cli/commands/check_gap_ledger_legend_tests.rs

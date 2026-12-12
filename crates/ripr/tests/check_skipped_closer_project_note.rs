@@ -1,0 +1,126 @@
+//! #17531: an implicit `ripr check` run from inside a Python package below a
+//! Cargo workspace analyzes the workspace root, where Python is not enabled.
+//! stderr names the package and the `--root` spelling that analyzes it. The
+//! note stays quiet when the root analyzes Python and when `--root` is
+//! explicit.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+#[path = "common/mod.rs"]
+mod common;
+
+use common::fixture_git::fixture_git_ok;
+
+static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+struct TempDirGuard(PathBuf);
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        if let Ok(()) = std::fs::remove_dir_all(&self.0) {}
+    }
+}
+
+fn write(root: &Path, file: &str, text: &str) -> Result<(), String> {
+    let path = root.join(file);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| format!("create {file}: {error}"))?;
+    }
+    std::fs::write(&path, text).map_err(|error| format!("write {file}: {error}"))
+}
+
+/// A Cargo workspace with `py/pkg` as a Python package, committed, plus a
+/// working-tree edit of the package's source.
+fn materialize(extra: &[(&str, &str)]) -> Result<(TempDirGuard, PathBuf), String> {
+    let launch = std::env::temp_dir().join(format!(
+        "ripr-closer-project-{}-{}",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
+    let guard = TempDirGuard(launch.clone());
+    let root = launch.join("repo");
+    write(
+        &root,
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"crates/*\"]\n",
+    )?;
+    write(
+        &root,
+        "crates/core/Cargo.toml",
+        "[package]\nname = \"core\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )?;
+    write(
+        &root,
+        "crates/core/src/lib.rs",
+        "pub fn one() -> i32 {\n    1\n}\n",
+    )?;
+    write(
+        &root,
+        "py/pkg/pyproject.toml",
+        "[project]\nname = \"pkg\"\nversion = \"0.1.0\"\n",
+    )?;
+    write(&root, "py/pkg/src/pkg/__init__.py", "")?;
+    write(
+        &root,
+        "py/pkg/src/pkg/ship.py",
+        "def heavy(weight):\n    return weight > 10\n",
+    )?;
+    for (file, text) in extra {
+        write(&root, file, text)?;
+    }
+    fixture_git_ok(&root, &["init", "-q", "-b", "main"])?;
+    fixture_git_ok(&root, &["config", "core.autocrlf", "false"])?;
+    fixture_git_ok(&root, &["config", "commit.gpgsign", "false"])?;
+    fixture_git_ok(&root, &["config", "user.name", "fixture"])?;
+    fixture_git_ok(&root, &["config", "user.email", "fixture@example.invalid"])?;
+    fixture_git_ok(&root, &["add", "-A"])?;
+    fixture_git_ok(&root, &["commit", "-q", "-m", "base"])?;
+    write(
+        &root,
+        "py/pkg/src/pkg/ship.py",
+        "def heavy(weight):\n    return weight >= 10\n",
+    )?;
+    Ok((guard, root))
+}
+
+fn check_stderr(cwd: &Path, extra_args: &[&str]) -> Result<String, String> {
+    let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
+        .current_dir(cwd)
+        .args(["check", "--base", "HEAD", "--format", "agent"])
+        .args(extra_args)
+        .output()
+        .map_err(|error| format!("spawn ripr: {error}"))?;
+    Ok(String::from_utf8_lossy(&output.stderr).into_owned())
+}
+
+const NOTE: &str = "is a Python project (pyproject.toml)";
+
+#[test]
+fn a_run_inside_a_python_package_below_a_rust_root_names_the_package() -> Result<(), String> {
+    let (_guard, root) = materialize(&[])?;
+    let stderr = check_stderr(&root.join("py/pkg/src/pkg"), &[])?;
+    assert!(stderr.contains("resolved workspace root to"), "{stderr}");
+    assert!(stderr.contains(NOTE), "{stderr}");
+    assert!(stderr.contains("Pass `--root ../..`"), "{stderr}");
+    let stderr = check_stderr(&root.join("py/pkg"), &[])?;
+    assert!(stderr.contains("Pass `--root .`"), "{stderr}");
+    Ok(())
+}
+
+#[test]
+fn the_note_stays_quiet_when_the_root_analyzes_python_or_root_is_explicit() -> Result<(), String> {
+    let (_guard, root) = materialize(&[(
+        "ripr.toml",
+        "[languages]\nenabled = [\"rust\", \"python\"]\n",
+    )])?;
+    let stderr = check_stderr(&root.join("py/pkg"), &[])?;
+    assert!(stderr.contains("resolved workspace root to"), "{stderr}");
+    assert!(!stderr.contains(NOTE), "{stderr}");
+
+    let (_guard, root) = materialize(&[])?;
+    let stderr = check_stderr(&root.join("py/pkg"), &["--root", ".."])?;
+    assert!(!stderr.contains(NOTE), "{stderr}");
+    Ok(())
+}
