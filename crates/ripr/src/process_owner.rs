@@ -919,6 +919,11 @@ const DESCENDANT_SWEEP_ROUNDS: usize = 16;
 /// still running at the snapshot, waits for the round after that parent is
 /// stopped.
 ///
+/// Residual: `SIGSTOP` is delivered asynchronously, so a parent stopped in
+/// one round can finish a wait already in progress before the next
+/// snapshot. That snapshot then no longer lists the reaped child, which is
+/// simply not signalled.
+///
 /// A snapshot that places this process (`owner`), or PID 0 or 1, under the
 /// tree contradicts the fact that `root` is this process's own child (a
 /// recycled PID or a misread listing), so the round yields nothing rather
