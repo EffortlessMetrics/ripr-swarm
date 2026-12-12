@@ -9,7 +9,7 @@ pub(crate) use ripr_contract::analysis_outcome::{
     AnalysisOutcomeCounts, AnalysisOutcomeKind, AnalysisRecovery, AnalysisRecoveryKind,
     AnalysisStage, ChangedLineIndex, CheckFindingsInputs, EmptyScopeDiffAuthority,
     GitCandidateSubjectIdentity, MAX_ANALYSIS_LIMITATION_DETAIL_CHARS, NON_TEXT_ONLY_DETAIL,
-    PYTHON_PARSE_FAILURE_RECOVERY, RUST_NESTING_BUDGET_RECOVERY, RUST_NOT_UTF8_RECOVERY,
-    RUST_PARSE_FAILURE_RECOVERY, TYPESCRIPT_PARSE_FAILURE_RECOVERY,
+    PYTHON_PARSE_FAILURE_RECOVERY, PYTHON_PEP758_EXCEPT_RECOVERY, RUST_NESTING_BUDGET_RECOVERY,
+    RUST_NOT_UTF8_RECOVERY, RUST_PARSE_FAILURE_RECOVERY, TYPESCRIPT_PARSE_FAILURE_RECOVERY,
     normalize_portable_analysis_path,
 };

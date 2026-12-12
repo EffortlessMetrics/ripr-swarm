@@ -1934,6 +1934,26 @@ fn command_payload_accepts_python_test_verify_commands() {
     ));
 }
 
+/// #18098: a Django unittest route runs through the project's own
+/// `manage.py test` with the same dotted label; options, other management
+/// commands and labels outside the workspace stay refused.
+#[test]
+fn command_payload_accepts_only_django_manage_py_test_labels() {
+    let workspace = root();
+    let command = "python manage.py test app.tests.tests_utils.UtilsTestCase.test_parts";
+    assert!(command_payload_is_safe(&workspace, command));
+    assert!(looks_like_command_payload(command));
+    for refused in [
+        "python manage.py test --settings=proj.settings app.tests",
+        "python manage.py runserver",
+        "python manage.py shell -c 'import os'",
+        "python manage.py test ../outside",
+        "python /opt/manage.py test app.tests",
+    ] {
+        assert!(!command_payload_is_safe(&workspace, refused), "{refused}");
+    }
+}
+
 #[test]
 fn command_payload_accepts_typescript_local_runner_verify_commands() {
     let workspace = root();
