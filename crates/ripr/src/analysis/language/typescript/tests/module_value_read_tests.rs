@@ -353,3 +353,18 @@ fn calling_the_value_itself_is_not_a_read() {
     let source = "const RE = /x/g;\nexport function f(s: string) { return RE?.(s); }\n";
     assert!(entry_names(source, "RE").is_empty());
 }
+
+#[test]
+fn template_and_concatenation_mentions_follow_only_real_reads() {
+    // Whitespace inside the interpolation and tight `a+X` are still reads.
+    let spaced = "const X = 'hi';\nexport function f(n: string) { return `${ X }, ${n}`; }\n";
+    assert_eq!(entry_names(spaced, "X"), ["f"], "spaced interpolation");
+    let tight = "const X = 'hi';\nexport function f(n: string) { return n+X; }\n";
+    assert_eq!(entry_names(tight, "X"), ["f"], "tight concatenation");
+    // A parameter of the same name shadows the module value.
+    let shadow = "const X = 'hi';\nexport function f(X: string) { return `${X}`; }\n";
+    assert!(entry_names(shadow, "X").is_empty(), "parameter shadow");
+    // An update writes the binding and is not a read.
+    let update = "const X = 0;\nexport function f() { X++; return 1; }\n";
+    assert!(entry_names(update, "X").is_empty(), "postfix update");
+}
