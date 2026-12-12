@@ -15,4 +15,5 @@ fixtures = [
   "fixtures/python_body_guard_early_return_no_exposed_credit",
   "fixtures/python_body_guard_platform_branch_no_exposed_credit",
   "fixtures/python_body_guard_test_input_branch_control",
+  "fixtures/python_method_result_local_guarded_assert_weak",
 ]
