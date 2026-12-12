@@ -133,6 +133,7 @@ async fn actual_sdk_held_stdout_preserves_serial_request_admission() -> Result<(
             pending_protocol_error: None,
             writer_needs_drain: false,
             held: None,
+            held_next: None,
             attempt_running: Arc::new(AtomicBool::new(false)),
             attempt_cancel: Default::default(),
             input_closed: Arc::new(AtomicBool::new(false)),
@@ -227,6 +228,7 @@ fn direct_transport<W: AsyncWrite + Unpin>(writer: W) -> BoundedTransport<&'stat
         pending_protocol_error: None,
         writer_needs_drain: false,
         held: None,
+        held_next: None,
         attempt_running: Arc::new(AtomicBool::new(false)),
         attempt_cancel: Default::default(),
         input_closed: Arc::new(AtomicBool::new(false)),
@@ -484,8 +486,8 @@ where
 
 /// #15983: while the only admitted request is a `ripr_refresh` call, input is
 /// still read. Status, liveness and a repeated refresh are admitted one at a
-/// time; a request that reads the snapshot is held, with nothing read behind
-/// it, until the refresh reply is flushed.
+/// time; a request that reads the snapshot is held until the refresh reply is
+/// flushed, and input is still read past it (#17790).
 #[tokio::test]
 async fn running_refresh_admits_observers_and_holds_snapshot_readers() -> Result<(), String> {
     let mut transport = refresh_lane_transport(
@@ -532,8 +534,15 @@ async fn running_refresh_admits_observers_and_holds_snapshot_readers() -> Result
         .send(reply(5))
         .await
         .map_err(|error| error.to_string())?;
-    // The snapshot reader is held, and the status call behind it is not read.
+    // The snapshot reader is held, but input is still read past it (#17790):
+    // the status call written behind it is admitted beside the refresh.
+    require_request(&mut transport, 7).await?;
     require_pending(&mut transport).await?;
+    transport
+        .send(reply(7))
+        .await
+        .map_err(|error| error.to_string())?;
+    // EOF follows; the held read still waits for the refresh reply.
     require_pending(&mut transport).await?;
     transport
         .send(reply(1))
@@ -546,8 +555,10 @@ async fn running_refresh_admits_observers_and_holds_snapshot_readers() -> Result
         .send(reply(6))
         .await
         .map_err(|error| error.to_string())?;
-    require_request(&mut transport, 7).await?;
-    require_pending(&mut transport).await
+    match tokio::time::timeout(Duration::from_secs(5), transport.receive()).await {
+        Ok(None) => Ok(()),
+        _ => Err("input did not end once every admitted reply was flushed".into()),
+    }
 }
 
 /// Without a running refresh nothing opens the second slot: a snapshot read
