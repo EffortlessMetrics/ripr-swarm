@@ -1,0 +1,11 @@
+diff --git a/src/url.ts b/src/url.ts
+--- a/src/url.ts
++++ b/src/url.ts
+@@ -2,6 +2,6 @@
+   constructor(private host: string) {}
+ 
+   get origin(): string {
+-    return "https://" + this.host.toLowerCase();
++    return "https://" + this.host;
+   }
+ }
