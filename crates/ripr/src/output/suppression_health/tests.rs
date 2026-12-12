@@ -212,3 +212,46 @@ created_at = "2026/01/01"
             .any(|finding| finding.kind == "config_error")
     );
 }
+
+#[test]
+fn repository_text_cannot_render_links_or_split_the_table() {
+    // #17514: identity, owner and reason come from the repository's
+    // suppression manifest, and `--out-md` is meant to be pasted or rendered.
+    let report = build_suppression_health_report(input(Some(Ok(r#"schema_version = 1
+
+[[suppressions]]
+kind = "test_efficiency"
+test = "t`|`[pwn](https://evil.example)"
+path = "tests/cli.rs"
+owner = "[owner](https://evil.example) | extra"
+reason = "accepted durable policy exception"
+scope = "test:tests/cli.rs::t"
+created_at = "2026-01-01"
+last_seen = "2026-05-01"
+review_by = "2026-12-01"
+expected_visibility = "suppressed_visible"
+language = "rust"
+"#))));
+    let md = render_suppression_health_markdown(&report);
+    let row = md
+        .lines()
+        .find(|line| line.contains("evil.example") && line.starts_with('|'))
+        .unwrap_or_default();
+    assert!(!row.is_empty(), "the record row must render:\n{md}");
+    assert!(
+        !row.contains("[owner](") && row.contains("\\[owner\\]"),
+        "owner must render literally, not as a link: {row}"
+    );
+    assert!(
+        row.contains("``"),
+        "an identity holding a backtick must sit in a longer code fence: {row}"
+    );
+    let unescaped_pipes = row
+        .char_indices()
+        .filter(|(index, ch)| *ch == '|' && (*index == 0 || !row[..*index].ends_with('\\')))
+        .count();
+    assert_eq!(
+        unescaped_pipes, 7,
+        "six columns need seven column bars: {row}"
+    );
+}

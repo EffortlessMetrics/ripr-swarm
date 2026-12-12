@@ -5,8 +5,9 @@ use super::*;
 fn composed_names_survive_an_unpaired_quote_before_the_path_literal() {
     let source =
         b"// it\"s\n#[path = \"../fuzz/parse.rs\"]\nmod shadow;\nconst X: &str = \"other.rs\";\n";
-    let mut names = BTreeSet::new();
-    note_composed_names(source, &mut names);
+    let mut composition = ComposedTargets::default();
+    composition.note(Path::new("src/lib.rs"), source);
+    let names = composition.binary_names;
     assert!(names.contains("parse.rs"), "{names:?}");
     assert!(!names.contains("*"), "{names:?}");
 }

@@ -8,16 +8,26 @@
 //! same-file unique helper whose body is one arithmetic expression is inlined
 //! once; anything else stays unread.
 //!
+//! #17430: a binding that is exactly one element of a tuple-literal tail
+//! (`(high, low)`) is read too. The owner's return is the tuple of its
+//! elements; every other element must be a parameter, a literal, a same-file
+//! byte-string table read through an index, or an earlier single-line
+//! `let` in the function block, and the diff must leave every other line of
+//! the owner and every table it reads unchanged. That shape is evaluated in
+//! the extended grammar of `const_flow::expr`.
+//!
 //! Nothing here approximates. A transform tail, a rebound binding, a
 //! preceding early exit, a foreign same-name import, a renamed binding, a
 //! non-literal expectation or an unreadable helper ends in `None`, and the
 //! caller keeps `static_unknown`.
 
 use super::const_flow::expr::{
-    Machine, Reader, Ty, Value, inline_helpers, parse_assertion, parse_expression, parse_fn_header,
+    Expr, Machine, Reader, Ty, Value, inline_helpers, parse_assertion, parse_assertion_extended,
+    parse_expression, parse_expression_extended, parse_fn_header, parse_fn_header_extended,
     parse_reader,
 };
 use super::const_flow::{mentions_call, module_scopes};
+use crate::analysis::diff::ChangedFile;
 use crate::analysis::facts::{FunctionImplContext, FunctionSourceRole, FunctionSummary};
 use crate::analysis::language::{changed_let_binding, mask_rust_comments_and_strings};
 use crate::analysis::probes::{ReturnFlowKind, resolve_changed_binding_return};
@@ -49,11 +59,26 @@ pub(in crate::analysis) struct BindingReturnFlowDetail {
     pub old_result: String,
     pub new_result: String,
     pub tests_evaluated: usize,
+    /// The binding is one element of a tuple-literal tail (#17430).
+    pub tuple_element: bool,
+}
+
+/// What the tuple-element reading (#17430) needs beyond the owner: the
+/// owner file's text, for its byte-string tables, and the changed file, to
+/// show that the diff changed nothing else the tuple reads.
+#[derive(Clone, Copy)]
+pub(in crate::analysis) struct TupleFlowContext<'a> {
+    pub file_source: &'a str,
+    pub changed_file: &'a ChangedFile,
 }
 
 /// Evaluate the whole-binding return, or `None` when any part of it is
 /// unreadable. `functions_named` counts same-file functions so a helper or
 /// owner whose name is shared is not the function the test's call reaches.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the owner, its tests and helpers, the import context, and the #17430 tuple context"
+)]
 pub(in crate::analysis) fn evaluate_binding_return_flow(
     probe: &Probe,
     owner: &FunctionSummary,
@@ -62,6 +87,7 @@ pub(in crate::analysis) fn evaluate_binding_return_flow(
     functions_named: &dyn Fn(&str) -> usize,
     import_sources: &[&str],
     crate_names: &BTreeSet<String>,
+    tuple_context: Option<TupleFlowContext<'_>>,
 ) -> Option<BindingReturnFlow> {
     if !matches!(owner.impl_context, FunctionImplContext::Free)
         || functions_named(&owner.name) != 1
@@ -70,11 +96,16 @@ pub(in crate::analysis) fn evaluate_binding_return_flow(
     {
         return None;
     }
-    let (header_name, params) = parse_fn_header(&owner.body)?;
+    let flow = evaluated_binding_return(probe, owner)?;
+    let tuple_element = flow.kind == ReturnFlowKind::TupleElement;
+    let (header_name, params) = if tuple_element {
+        parse_fn_header_extended(&owner.body)?
+    } else {
+        parse_fn_header(&owner.body)?
+    };
     if header_name != owner.name {
         return None;
     }
-    let flow = whole_binding_return(probe, owner)?;
     let offset = probe.location.line.checked_sub(owner.start_line)?;
     if preceding_early_exit(&owner.body, offset) {
         return None;
@@ -85,8 +116,21 @@ pub(in crate::analysis) fn evaluate_binding_return_flow(
         return None;
     }
     let helper_readers = helper_readers(owner, helpers, functions_named)?;
-    let old_body = inline_helpers(&parse_expression(old_init)?, &helper_readers)?;
-    let new_body = inline_helpers(&parse_expression(new_init)?, &helper_readers)?;
+    let (old_body, new_body) = if tuple_element {
+        let context = tuple_context?;
+        let old_init = parse_expression_extended(old_init)?;
+        let new_init = parse_expression_extended(new_init)?;
+        let tuple = TupleReturn::read(probe, owner, &params, &flow, context)?;
+        (
+            inline_helpers(&tuple.with_element(old_init), &helper_readers)?,
+            inline_helpers(&tuple.with_element(new_init), &helper_readers)?,
+        )
+    } else {
+        (
+            inline_helpers(&parse_expression(old_init)?, &helper_readers)?,
+            inline_helpers(&parse_expression(new_init)?, &helper_readers)?,
+        )
+    };
     let before = Reader::from_parts(owner.name.clone(), params.clone(), old_body)?;
     let after = Reader::from_parts(owner.name.clone(), params, new_body)?;
     let dummy = Value::Int(0);
@@ -128,7 +172,11 @@ pub(in crate::analysis) fn evaluate_binding_return_flow(
             if !mentions_call(&oracle.text, owner_name) {
                 continue;
             }
-            let assertion = parse_assertion(&oracle.text)?;
+            let assertion = if tuple_element {
+                parse_assertion_extended(&oracle.text)?
+            } else {
+                parse_assertion(&oracle.text)?
+            };
             let names = assertion.call_names();
             if !assertion.has_literal_expectation()
                 || names.is_empty()
@@ -157,6 +205,7 @@ pub(in crate::analysis) fn evaluate_binding_return_flow(
                     .map(|value| value.render())
                     .unwrap_or_default(),
                 tests_evaluated: 0,
+                tuple_element,
             };
             if first_seen.is_none() {
                 first_seen = Some(detail.clone());
@@ -220,7 +269,9 @@ pub(in crate::analysis) fn same_file_binding_helpers<'a>(
     Some(helpers)
 }
 
-fn whole_binding_return(
+/// The relation this module evaluates: the whole binding, or one element of
+/// a tuple-literal tail. A range-bound flow stays disclosure only.
+fn evaluated_binding_return(
     probe: &Probe,
     owner: &FunctionSummary,
 ) -> Option<crate::analysis::probes::ChangedBindingReturnFlow> {
@@ -234,7 +285,11 @@ fn whole_binding_return(
         owner.start_line,
         probe.location.line,
     )?;
-    (flow.kind == ReturnFlowKind::Whole).then_some(flow)
+    matches!(
+        flow.kind,
+        ReturnFlowKind::Whole | ReturnFlowKind::TupleElement
+    )
+    .then_some(flow)
 }
 
 fn initializer_text<'a>(line: &'a str, expected_binding: &str) -> Option<&'a str> {
@@ -260,6 +315,234 @@ fn preceding_early_exit(body: &str, changed_offset: usize) -> bool {
 fn contains_ident(text: &str, ident: &str) -> bool {
     text.split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
         .any(|part| part == ident)
+}
+
+/// The owner's tuple-literal tail with the changed binding's element left
+/// open, every other element already read.
+struct TupleReturn {
+    elements: Vec<Option<Expr>>,
+    tables: Vec<(String, Expr)>,
+}
+
+impl TupleReturn {
+    fn read(
+        probe: &Probe,
+        owner: &FunctionSummary,
+        params: &[(String, Ty)],
+        flow: &crate::analysis::probes::ChangedBindingReturnFlow,
+        context: TupleFlowContext<'_>,
+    ) -> Option<Self> {
+        let changed_line = probe.location.line;
+        let owner_lines = owner.start_line..=owner.end_line;
+        let changed = context.changed_file;
+        // The old owner is the new one with only the changed line swapped:
+        // nothing else in it may differ.
+        if changed
+            .added_lines
+            .iter()
+            .any(|line| owner_lines.contains(&line.line) && line.line != changed_line)
+            || changed.removed_lines.iter().any(|line| {
+                owner_lines.contains(&line.new_side_line) && line.new_side_line != changed_line
+            })
+        {
+            return None;
+        }
+        let masked = mask_rust_comments_and_strings(&owner.body);
+        let block_lets = block_lets(&masked)?;
+        let param_names: BTreeSet<&str> = params.iter().map(|(name, _)| name.as_str()).collect();
+        // A block-level `let` that rebinds a parameter changes what the
+        // parameter's name means below it.
+        if block_lets
+            .iter()
+            .any(|(pattern, _)| param_names.iter().any(|name| contains_ident(pattern, name)))
+        {
+            return None;
+        }
+        let tables = byte_tables(context.file_source, owner, changed)?;
+        let elements = crate::analysis::probes::tuple_literal_elements(&flow.return_expression)?;
+        let mut read = Vec::with_capacity(elements.len());
+        for element in elements {
+            if element == flow.binding {
+                read.push(None);
+                continue;
+            }
+            let expr = if let Some(init) = single_let_initializer(&block_lets, element) {
+                // A `let` element reads only parameters and tables.
+                if !param_names.contains(element) {
+                    parse_expression_extended(init)?
+                } else {
+                    return None;
+                }
+            } else {
+                parse_expression_extended(element)?
+            };
+            read.push(Some(expr));
+        }
+        if read.iter().filter(|element| element.is_none()).count() != 1 {
+            return None;
+        }
+        Some(Self {
+            elements: read,
+            tables,
+        })
+    }
+
+    /// The owner's return with the changed binding's initializer in its
+    /// element, every table name replaced by its bytes.
+    fn with_element(&self, changed: Expr) -> Expr {
+        let tables: BTreeMap<&str, &Expr> = self
+            .tables
+            .iter()
+            .map(|(name, expr)| (name.as_str(), expr))
+            .collect();
+        Expr::Tuple(
+            self.elements
+                .iter()
+                .map(|element| element.as_ref().unwrap_or(&changed).substitute(&tables))
+                .collect(),
+        )
+    }
+}
+
+/// Every `let` statement directly in the function block, as (pattern text,
+/// initializer text when it is a plain single-line `let NAME = INIT;`).
+/// `None` when the block's braces do not balance.
+fn block_lets(masked_body: &str) -> Option<Vec<(String, Option<String>)>> {
+    let mut lets = Vec::new();
+    let mut depth = 0isize;
+    for line in masked_body.lines() {
+        let trimmed = line.trim();
+        if depth == 1
+            && let Some(rest) = trimmed.strip_prefix("let ")
+        {
+            let (pattern, init) = match rest.split_once('=') {
+                Some((pattern, init)) => (pattern.trim(), Some(init.trim())),
+                None => (rest.trim_end_matches(';').trim(), None),
+            };
+            let simple = init
+                .and_then(|init| init.strip_suffix(';'))
+                .filter(|init| {
+                    is_plain_identifier(pattern)
+                        && !init.contains(';')
+                        && init.matches('(').count() == init.matches(')').count()
+                        && init.matches('[').count() == init.matches(']').count()
+                        && !init.contains('{')
+                })
+                .map(|init| init.trim().to_string());
+            lets.push((pattern.to_string(), simple));
+        }
+        depth += isize::try_from(line.matches('{').count()).ok()?;
+        depth -= isize::try_from(line.matches('}').count()).ok()?;
+        if depth < 0 {
+            return None;
+        }
+    }
+    (depth == 0).then_some(lets)
+}
+
+/// The initializer of the one block-level `let` that binds `name`, when it is
+/// a plain single-line `let NAME = INIT;` and no other block-level `let`
+/// pattern mentions the name.
+fn single_let_initializer<'a>(lets: &'a [(String, Option<String>)], name: &str) -> Option<&'a str> {
+    let mut binding = lets
+        .iter()
+        .filter(|(pattern, _)| contains_ident(pattern, name));
+    let (_, init) = binding.next()?;
+    if binding.next().is_some() {
+        return None;
+    }
+    init.as_deref()
+}
+
+fn is_plain_identifier(text: &str) -> bool {
+    text.chars()
+        .next()
+        .is_some_and(|ch| ch.is_ascii_alphabetic() || ch == '_')
+        && text
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+        && text != "mut"
+}
+
+/// The file-level `const NAME: &[u8; N] = b"..";` tables a top-level owner
+/// can read, as byte-string literals. `None` when the owner is not a
+/// top-level item, or a table line is changed by the diff; a name declared
+/// twice, or also bound inside the owner, is left out.
+fn byte_tables(
+    source: &str,
+    owner: &FunctionSummary,
+    changed: &ChangedFile,
+) -> Option<Vec<(String, Expr)>> {
+    let owner_line = source.lines().nth(owner.start_line.checked_sub(1)?)?;
+    if owner_line.starts_with(char::is_whitespace) {
+        return None;
+    }
+    let mut declared: BTreeMap<String, Vec<(usize, Option<Expr>)>> = BTreeMap::new();
+    for (offset, line) in source.lines().enumerate() {
+        let item = line
+            .strip_prefix("pub ")
+            .unwrap_or(line)
+            .strip_prefix("const ")
+            .or_else(|| line.strip_prefix("static "))
+            .or_else(|| line.strip_prefix("pub static "));
+        let Some(item) = item else {
+            continue;
+        };
+        let Some((name, rest)) = item.split_once(':') else {
+            continue;
+        };
+        let name = name.trim();
+        if !is_plain_identifier(name) {
+            continue;
+        }
+        let table = rest.split_once('=').and_then(|(ty, init)| {
+            let ty: String = ty.chars().filter(|ch| !ch.is_whitespace()).collect();
+            let is_byte_array = ty
+                .strip_prefix("&[u8;")
+                .or_else(|| ty.strip_prefix("&'static[u8;"))
+                .and_then(|len| len.strip_suffix(']'))
+                .is_some_and(|len| !len.is_empty() && len.chars().all(|ch| ch.is_ascii_digit()));
+            let init = init.trim().strip_suffix(';')?.trim();
+            (is_byte_array && init.starts_with("b\""))
+                .then(|| parse_expression_extended(init))
+                .flatten()
+                .filter(|expr| matches!(expr, Expr::Literal(Value::Bytes(_))))
+        });
+        declared
+            .entry(name.to_string())
+            .or_default()
+            .push((offset + 1, table));
+    }
+    let masked_owner = mask_rust_comments_and_strings(&owner.body);
+    let mut tables = Vec::new();
+    for (name, declarations) in declared {
+        let [(line, Some(expr))] = declarations.as_slice() else {
+            continue;
+        };
+        if changed
+            .added_lines
+            .iter()
+            .any(|changed_line| changed_line.line == *line)
+            || changed
+                .removed_lines
+                .iter()
+                .any(|changed_line| changed_line.new_side_line == *line)
+        {
+            return None;
+        }
+        // A local item or binding of the same name hides the table.
+        if masked_owner.lines().any(|owner_line| {
+            let trimmed = owner_line.trim_start();
+            (trimmed.starts_with("let ")
+                || trimmed.starts_with("const ")
+                || trimmed.starts_with("static "))
+                && contains_ident(trimmed.split('=').next().unwrap_or(trimmed), &name)
+        }) {
+            continue;
+        }
+        tables.push((name, expr.clone()));
+    }
+    Some(tables)
 }
 
 fn helper_readers(
