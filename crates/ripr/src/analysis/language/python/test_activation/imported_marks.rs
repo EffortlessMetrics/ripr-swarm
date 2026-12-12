@@ -1,5 +1,5 @@
-//! A skip decorator imported from a project module may control collection
-//! (#17963). Only follow a direct import and a single, stable assignment.
+//! A decorator imported from a project module may control collection
+//! (#17963). Only follow a direct import and a single stable binding.
 //! The workspace cannot prove the runner's import path, so this can only
 //! withhold credit. It never establishes that the test cannot run.
 
@@ -38,16 +38,26 @@ pub(in super::super) fn apply_imported_marks(
             let Some(path) = provider(&test.file, &import.source_module, sources) else {
                 continue;
             };
-            let marks = providers
+            let controls = providers
                 .entry(path)
-                .or_insert_with(|| exported_marks(path, &sources[path]));
-            if let Some((_, name)) = marks.iter().find(|(key, _)| *key == import.imported) {
-                test.activation_controls.push(PythonActivationControl {
-                    name: format!("imported {name} from {}", import.source_module),
-                    site: DeclarationSite::Function,
-                });
-                break;
-            }
+                .or_insert_with(|| exported_controls(path, &sources[path]));
+            let Some(control) = controls.get(&import.imported) else {
+                continue;
+            };
+            let name = match control {
+                Export::Mark(name) => name.as_str(),
+                Export::Replacement
+                    if test.decorators.len() == 1 && test.name == test.qualified_name =>
+                {
+                    "decorator returning a no-op function"
+                }
+                Export::Replacement => continue,
+            };
+            test.activation_controls.push(PythonActivationControl {
+                name: format!("imported {name} from {}", import.source_module),
+                site: DeclarationSite::Function,
+            });
+            break;
         }
     }
 }
@@ -88,15 +98,32 @@ fn provider<'a>(
     (path != file && found.next().is_none()).then_some(path)
 }
 
-fn exported_marks(path: &Path, source: &str) -> Vec<(String, String)> {
-    if !source.contains("skip") && !source.contains("xfail") {
-        return Vec::new();
+enum Export {
+    Mark(String),
+    Replacement,
+}
+
+fn exported_controls(path: &Path, source: &str) -> HashMap<String, Export> {
+    let mut controls = HashMap::new();
+    if !source.contains("skip") && !source.contains("xfail") && !source.contains("return") {
+        return controls;
     }
     let Ok(Mod::Module(module)) = parse_module_result(path, source) else {
-        return Vec::new();
+        return controls;
     };
-    let imports = collect_imports_from_statements(path, &module.body);
     let names = module_stable_names(&SourceText::new(source), &module.body);
+    for statement in &module.body {
+        if let Stmt::FunctionDef(function) = statement
+            && super::returns_inert_stub(function)
+            && names.holds(function.name.as_str())
+        {
+            controls.insert(function.name.to_string(), Export::Replacement);
+        }
+    }
+    if !source.contains("skip") && !source.contains("xfail") {
+        return controls;
+    }
+    let imports = collect_imports_from_statements(path, &module.body);
     let runner = |root: &str| {
         names.holds(root)
             && imports.iter().any(|i| {
@@ -108,7 +135,7 @@ fn exported_marks(path: &Path, source: &str) -> Vec<(String, String)> {
     };
     let marked = mark_aliases(&module.body, &imports);
     if marked.is_empty() {
-        return marked;
+        return controls;
     }
     let stable = module
         .body
@@ -124,14 +151,15 @@ fn exported_marks(path: &Path, source: &str) -> Vec<(String, String)> {
             runner(name.split('.').next()?).then_some(target.id.as_str())
         })
         .collect::<std::collections::HashSet<_>>();
-    marked
-        .into_iter()
-        .filter(|(name, control)| {
-            stable.contains(name.as_str())
-                && names.holds(name)
-                && control.starts_with("pytest.mark.")
-        })
-        .collect()
+    for (name, control) in marked {
+        if stable.contains(name.as_str())
+            && names.holds(&name)
+            && control.starts_with("pytest.mark.")
+        {
+            controls.insert(name, Export::Mark(control));
+        }
+    }
+    controls
 }
 
 #[cfg(test)]
@@ -199,6 +227,29 @@ mod tests {
                 "from flags import needs\nneeds = lambda fn: fn\n@needs",
                 &[("flags.py", SKIP)]
             )),
+            None
+        );
+    }
+
+    #[test]
+    fn imported_noop_and_forwarding_decorators_have_different_activation() {
+        let stub =
+            "def disabled(fn):\n    def replacement():\n        pass\n    return replacement\n";
+        let header = "from helpers import disabled as off\n@off";
+        let test = read(header, &[("helpers.py", stub)]);
+        assert_eq!(
+            activation_control(&test),
+            Some("imported decorator returning a no-op function from helpers")
+        );
+        assert_eq!(never_runs(&test), None);
+        let live = stub.replace("pass", "return fn()");
+        assert_eq!(
+            activation_control(&read(header, &[("helpers.py", &live)])),
+            None
+        );
+        let stacked = format!("{header}\n@other");
+        assert_eq!(
+            activation_control(&read(&stacked, &[("helpers.py", stub)])),
             None
         );
     }
