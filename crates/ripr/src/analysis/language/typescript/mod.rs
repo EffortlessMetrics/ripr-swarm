@@ -210,6 +210,10 @@ mod repo;
 mod repo_tests;
 mod returned_state_guard;
 mod rounding_mode_guard;
+mod row_discriminator;
+#[cfg(test)]
+mod row_discriminator_tests;
+mod row_evidence;
 mod row_miss;
 #[cfg(test)]
 mod row_miss_tests;

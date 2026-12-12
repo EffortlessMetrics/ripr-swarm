@@ -562,10 +562,13 @@ fn class_gate_withholds_every_row_miss() -> Result<(), String> {
                     changed_fields: &[],
                     unchanged_shorthand: None,
                 },
-                boundary_fact: None,
+                discriminator: None,
+                error_facts: &ErrorChangeFacts::default(),
             },
-            &candidates,
-            &[TypeScriptPredicateActivation::NotApplicable],
+            &[row_evidence::RowEvidence::new(
+                candidates[0],
+                Some(&shape.family),
+            )],
             &mut rows,
         );
         rows.into_iter().map(|row| row.miss).collect::<Vec<_>>()
@@ -625,10 +628,13 @@ fn missing_input_without_a_boundary_fact_carries_no_support() -> Result<(), Stri
                 changed_fields: &[],
                 unchanged_shorthand: None,
             },
-            boundary_fact: None,
+            discriminator: None,
+            error_facts: &ErrorChangeFacts::default(),
         },
-        &candidates,
-        &[TypeScriptPredicateActivation::MissedBoundary],
+        &[row_evidence::RowEvidence {
+            activation: TypeScriptPredicateActivation::MissedBoundary,
+            ..row_evidence::RowEvidence::new(candidates[0], Some(&shape.family))
+        }],
         &mut rows,
     );
     assert_eq!(rows[0].miss, Some(RelatedTestMiss::MissingInput));

@@ -6641,7 +6641,7 @@ fn heuristic_owner_supported(owner: &TypeScriptOwner) -> bool {
 ///
 /// This entry point has no changed line, so no probe family: it is the
 /// test-only owner-level relation check. The classifier projects rows through
-/// [`related_tests_for_candidates`] with the changed line's family instead.
+/// [`project_row`] with the changed line's family instead.
 ///
 /// `workspace_root` enables package-local ownership filtering when `Some`:
 /// tests in different packages are excluded from the candidate set.
@@ -6683,44 +6683,50 @@ pub(crate) fn find_related_tests(
 ///
 /// A candidate that does not observe an owner-name call keeps an unknown
 /// oracle, exactly as before: its assertions observe something else.
+#[cfg(test)]
 pub(crate) fn related_tests_for_candidates(
     candidates: &[TypeScriptRelatedCandidate<'_>],
     probe_family: Option<&ProbeFamily>,
 ) -> Vec<RelatedTest> {
     candidates
         .iter()
-        .map(|candidate| {
-            let selected = candidate_observes_owner_call(candidate)
-                .then(|| {
-                    select_family_relevant_assertion(&candidate.test.assertions, probe_family)
-                        .assertion()
-                })
-                .flatten();
-            let (oracle_kind, oracle_strength, oracle_text) = match selected {
-                Some(assertion) => (
-                    assertion.oracle_kind.clone(),
-                    assertion.oracle_strength.clone(),
-                    Some(assertion_oracle_text(assertion)),
-                ),
-                None => (OracleKind::Unknown, OracleStrength::Unknown, None),
-            };
-            // Map TypeScriptRelationKind to domain RelationReason for disclosure.
-            let (relation_reason, relation_confidence) = ts_relation_to_domain(candidate.relation);
-            RelatedTest {
-                name: candidate.test.name.clone(),
-                file: candidate.test.file.clone(),
-                line: candidate.test.line,
-                oracle: oracle_text,
-                oracle_kind,
-                oracle_strength,
-                relation_reason,
-                relation_confidence,
-                miss: None,
-                miss_support: None,
-                role: crate::domain::RelatedTestRole::Contributing,
-            }
+        .map(|&candidate| {
+            let evidence = row_evidence::RowEvidence::new(candidate, probe_family);
+            project_row(&evidence)
         })
         .collect()
+}
+
+/// Use the same family selection for the public oracle and its explanation.
+pub(super) fn project_row(evidence: &row_evidence::RowEvidence<'_>) -> RelatedTest {
+    let candidate = &evidence.candidate;
+    let selected = evidence
+        .selection
+        .assertion()
+        .filter(|_| candidate_observes_owner_call(candidate));
+    let (oracle_kind, oracle_strength, oracle_text) = match selected {
+        Some(assertion) => (
+            assertion.oracle_kind.clone(),
+            assertion.oracle_strength.clone(),
+            Some(assertion_oracle_text(assertion)),
+        ),
+        None => (OracleKind::Unknown, OracleStrength::Unknown, None),
+    };
+    // Map TypeScriptRelationKind to domain RelationReason for disclosure.
+    let (relation_reason, relation_confidence) = ts_relation_to_domain(candidate.relation);
+    RelatedTest {
+        name: candidate.test.name.clone(),
+        file: candidate.test.file.clone(),
+        line: candidate.test.line,
+        oracle: oracle_text,
+        oracle_kind,
+        oracle_strength,
+        relation_reason,
+        relation_confidence,
+        miss: None,
+        miss_support: None,
+        role: crate::domain::RelatedTestRole::Contributing,
+    }
 }
 
 /// Whether this candidate's test observes an owner-name call whose assertion

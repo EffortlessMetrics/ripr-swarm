@@ -1,0 +1,190 @@
+//! Exact discriminator coverage on a single TypeScript observation (#5529).
+//! The family comes from the probe. The fact supplies support only after
+//! the owner, the observed expression and the matcher have been checked.
+
+use super::spread_override_guard::literal_value;
+use super::*;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Coverage<'a> {
+    ExactlyDiscriminates,
+    ObservesSurfaceButNotExact(&'a MissingDiscriminatorFact),
+    Unresolved,
+    NotApplicable,
+}
+
+pub(super) fn coverage<'a>(
+    context: &TsRowMissContext<'a>,
+    candidate: &TypeScriptRelatedCandidate<'_>,
+    assertion: &TypeScriptAssertion,
+    observation: TypeScriptChangedSinkObservation,
+) -> Coverage<'a> {
+    use Coverage::*;
+    use TypeScriptChangedSinkObservation as Sink;
+    let family = &context.probe_shape.family;
+    // Match arms have no TypeScript discriminator producer. Predicate
+    // coverage comes from the row's boundary activation instead.
+    if !context.probe_shape.specific
+        || matches!(
+            family,
+            ProbeFamily::Predicate | ProbeFamily::MatchArm | ProbeFamily::StaticUnknown
+        )
+        || observation == Sink::AffirmativelyOtherSink
+        || !ts_oracle_kind_matches_seam(&assertion.oracle_kind, family)
+    {
+        return NotApplicable;
+    }
+    let Some(fact) = context.discriminator else {
+        return NotApplicable;
+    };
+    if candidate.owner_path() != TypeScriptOwnerPathDisposition::TrustedOwnerPath
+        || !candidate.relation.uses_oracle()
+        || candidate.test.assertion_admission != TypeScriptAssertionAdmission::Recognized
+        || assertion.has_dynamic_matcher_arg
+    {
+        return Unresolved;
+    }
+    if matches!(family, ProbeFamily::SideEffect | ProbeFamily::CallDeletion) {
+        // A call count does not by itself pin the arguments of a call.
+        return if observation.confirms()
+            && assertion.mock_payload.as_ref().is_some_and(|payload| {
+                payload.kind == TypeScriptMockPayloadKind::CalledWith
+                    && pins_call_argument(payload, context.line_text)
+                    && context
+                        .credits
+                        .mock_facts
+                        .credits_in_test(payload, candidate.test)
+            }) {
+            ExactlyDiscriminates
+        } else {
+            Unresolved
+        };
+    }
+    let Some(observed) = assertion.observed_expression.as_deref().map(str::trim) else {
+        return Unresolved;
+    };
+    let direct = |text: &str| {
+        ts_owner_call_names(
+            candidate,
+            context.owner,
+            context.alias_map,
+            context.workspace_root,
+        )
+        .iter()
+        .any(|&name| {
+            // Import-alias and default-import relations also list the
+            // declared owner name. It need not be bound to this import.
+            let bound = match candidate.relation {
+                TypeScriptRelationKind::DirectOwnerCall => name == context.owner.name,
+                TypeScriptRelationKind::ImportAliasOwnerCall
+                | TypeScriptRelationKind::ImportedOwnerCall => name != context.owner.name,
+                _ => false,
+            };
+            bound && classifier::observed_is_one_owner_call_spelling(text, name, &[])
+        })
+    };
+    match family {
+        // The strong-value guard deliberately does not classify weak
+        // matchers. A direct comparison still observes the return surface.
+        ProbeFamily::ReturnValue if direct(observed) => {
+            if assertion.oracle_kind == OracleKind::RelationalCheck
+                && assertion.oracle_strength == OracleStrength::Weak
+                && assertion.expected_value_or_variant.is_some()
+            {
+                return ObservesSurfaceButNotExact(fact);
+            }
+            let Some(value) = context.line_text.trim().strip_prefix("return ") else {
+                return Unresolved;
+            };
+            literal_pin(assertion, observation, value.trim_end_matches(';').trim())
+        }
+        ProbeFamily::FieldConstruction => {
+            let Some(field) = context.credits.changed_field else {
+                return Unresolved;
+            };
+            let Some((base, key)) = observed.rsplit_once('.') else {
+                return Unresolved;
+            };
+            if key != field.key || !direct(base) {
+                return Unresolved;
+            }
+            literal_pin(assertion, observation, &field.value)
+        }
+        ProbeFamily::ErrorPath => {
+            // Non-value families have no value-observation guard. Require
+            // the actual thunk to call this owner, and one changed throw.
+            let error = context.error_facts;
+            let Some(call) = observed.strip_prefix("() =>").map(str::trim) else {
+                return Unresolved;
+            };
+            // A nested call in the argument list could throw first.
+            if !error.sole_throw_site
+                || !direct(call)
+                || !probe_shape::typescript_call_parts(call)
+                    .is_some_and(|(_, args)| args.is_empty() || literal_value(&args).is_some())
+            {
+                return Unresolved;
+            }
+            if assertion.oracle_kind == OracleKind::BroadError && assertion.argument_count == 0 {
+                return ObservesSurfaceButNotExact(fact);
+            }
+            let Some(payload) = assertion.error_payload.as_ref() else {
+                return Unresolved;
+            };
+            if payload.kind != TypeScriptErrorPayloadKind::ThrowsClass {
+                return Unresolved;
+            }
+            let pinned = payload.expected.trim();
+            let (Some(old), Some(new)) = (
+                error.old_builtin_class.as_deref(),
+                error.new_builtin_class.as_deref(),
+            ) else {
+                return Unresolved;
+            };
+            if candidate
+                .test
+                .scope_bindings
+                .iter()
+                .any(|binding| binding.name == pinned)
+            {
+                return Unresolved;
+            }
+            if error.builtin_class_only && pinned != "Error" && (pinned == old || pinned == new) {
+                ExactlyDiscriminates
+            } else if error.message_only && old == new && pinned == new {
+                ObservesSurfaceButNotExact(fact)
+            } else {
+                Unresolved
+            }
+        }
+        _ => Unresolved,
+    }
+}
+
+fn pins_call_argument(payload: &TypeScriptMockPayload, line: &str) -> bool {
+    let Some((callee, args)) = probe_shape::typescript_call_parts(line) else {
+        return false;
+    };
+    callee == payload.target
+        && literal_value(&payload.expected)
+            .is_some_and(|expected| Some(expected) == literal_value(&args))
+}
+
+fn literal_pin(
+    assertion: &TypeScriptAssertion,
+    observation: TypeScriptChangedSinkObservation,
+    value: &str,
+) -> Coverage<'static> {
+    if observation.confirms()
+        && assertion.oracle_kind == OracleKind::ExactValue
+        && let Some(expected) = assertion
+            .expected_value_or_variant
+            .as_deref()
+            .and_then(literal_value)
+        && Some(expected) == literal_value(value)
+    {
+        Coverage::ExactlyDiscriminates
+    } else {
+        Coverage::Unresolved
+    }
+}

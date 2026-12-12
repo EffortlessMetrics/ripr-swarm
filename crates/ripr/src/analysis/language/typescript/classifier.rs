@@ -9943,14 +9943,15 @@ pub(crate) fn strongest_family_matching_oracle(
 /// RIPR-SPEC-0247 rule 1: a related row whose test holds a credited mock
 /// payload shows that assertion at its change-specific `mock_expectation` /
 /// strong reading, so the public row agrees with the verdict it supports.
-/// Rows map one-to-one onto `candidates` (`related_tests_for_candidates`).
-fn project_credited_mock_rows(
+/// Keep the credited assertion in the evidence as well as the public row.
+pub(super) fn project_credited_mock_rows(
     related: &mut [RelatedTest],
-    candidates: &[TypeScriptRelatedCandidate<'_>],
+    evidence: &mut [row_evidence::RowEvidence<'_>],
     mock_facts: &MockCallFacts,
 ) {
-    for (row, candidate) in related.iter_mut().zip(candidates) {
-        if !candidate_observes_owner_call(candidate)
+    for (row, record) in related.iter_mut().zip(evidence) {
+        let candidate = record.candidate;
+        if !candidate_observes_owner_call(&candidate)
             || row.oracle_strength.rank() >= OracleStrength::Strong.rank()
         {
             continue;
@@ -9963,9 +9964,7 @@ fn project_credited_mock_rows(
                     .is_some_and(|payload| mock_facts.credits_in_test(payload, candidate.test))
         });
         if let Some(assertion) = credited {
-            row.oracle_kind = OracleKind::MockExpectation;
-            row.oracle_strength = OracleStrength::Strong;
-            row.oracle = Some(assertion_oracle_text(assertion));
+            record.project_credit(row, assertion, OracleKind::MockExpectation);
         }
     }
 }
@@ -9975,10 +9974,11 @@ fn project_credited_mock_rows(
 /// the public row agrees with the verdict it supports.
 fn project_credited_pin_rows(
     related: &mut [RelatedTest],
-    candidates: &[TypeScriptRelatedCandidate<'_>],
+    evidence: &mut [row_evidence::RowEvidence<'_>],
     pin_facts: &PinFacts,
 ) {
-    for (row, candidate) in related.iter_mut().zip(candidates) {
+    for (row, record) in related.iter_mut().zip(evidence) {
+        let candidate = record.candidate;
         if row.oracle_strength.rank() >= OracleStrength::Strong.rank() {
             continue;
         }
@@ -9988,9 +9988,7 @@ fn project_credited_pin_rows(
             .iter()
             .find(|assertion| pin_facts.credits(&candidate.test.file, assertion));
         if let Some(assertion) = credited {
-            row.oracle_kind = OracleKind::ExactValue;
-            row.oracle_strength = OracleStrength::Strong;
-            row.oracle = Some(assertion_oracle_text(assertion));
+            record.project_credit(row, assertion, OracleKind::ExactValue);
         }
     }
 }
@@ -10739,7 +10737,14 @@ fn classify_resolved_owner_once(
     } else {
         probe_shape
     };
-    let mut related = related_tests_for_candidates(related_candidates, Some(&probe_shape.family));
+    let mut row_evidence: Vec<_> = related_candidates
+        .iter()
+        .map(|&candidate| row_evidence::RowEvidence::new(candidate, Some(&probe_shape.family)))
+        .collect();
+    let mut related: Vec<_> = row_evidence
+        .iter()
+        .map(related_tests::project_row)
+        .collect();
     let bun_array_buffer_facts = collect_related_bun_array_buffer_facts(related_candidates);
     let bun_bridge_hints = collect_related_bun_bridge_hints(&bun_array_buffer_facts);
     let mut static_limit = static_limit_for_change(line_text, owner, &context.mock_paths);
@@ -10997,7 +11002,7 @@ fn classify_resolved_owner_once(
         );
     }
     if reads_mock_payload {
-        project_credited_mock_rows(&mut related, related_candidates, &mock_facts);
+        project_credited_mock_rows(&mut related, &mut row_evidence, &mock_facts);
     }
     let mut pin_facts = ts_instance_class_facts(
         &probe_shape.family,
@@ -11047,7 +11052,7 @@ fn classify_resolved_owner_once(
         workspace_root,
     ));
     if !pin_facts.is_empty() {
-        project_credited_pin_rows(&mut related, related_candidates, &pin_facts);
+        project_credited_pin_rows(&mut related, &mut row_evidence, &pin_facts);
     }
     let named_limitations_from_listed_field = ts_match_object_listed_field_limitation(
         &probe_shape.family,
@@ -11133,26 +11138,22 @@ fn classify_resolved_owner_once(
         };
         ts_predicate_boundary_row_activation(&context, candidate)
     };
-    let mut predicate_activations: Vec<TypeScriptPredicateActivation> = related_candidates
-        .iter()
-        .map(|candidate| row_activation(candidate, None))
-        .collect();
+    for row in &mut row_evidence {
+        row.activation = row_activation(&row.candidate, None);
+    }
     let mut boundary_fact: Option<Option<TypeScriptBoundaryFact>> = None;
     // Only an unresolved row on a plain owner call path can change with the
     // fact; heuristic, receiver and module-entry rows never read it.
     let fact_can_change_a_row = matches!(predicate_boundary, TsPredicateBoundary::Parsed { .. })
-        && related_candidates
-            .iter()
-            .zip(&predicate_activations)
-            .any(|(candidate, activation)| {
-                *activation == TypeScriptPredicateActivation::Unresolved
-                    && matches!(
-                        candidate.relation,
-                        TypeScriptRelationKind::DirectOwnerCall
-                            | TypeScriptRelationKind::ImportAliasOwnerCall
-                            | TypeScriptRelationKind::ImportedOwnerCall
-                    )
-            });
+        && row_evidence.iter().any(|row| {
+            row.activation == TypeScriptPredicateActivation::Unresolved
+                && matches!(
+                    row.candidate.relation,
+                    TypeScriptRelationKind::DirectOwnerCall
+                        | TypeScriptRelationKind::ImportAliasOwnerCall
+                        | TypeScriptRelationKind::ImportedOwnerCall
+                )
+        });
     if fact_can_change_a_row {
         // The fact path keeps the full changed source line: its whole-side
         // and verbatim-line module gates (boundary_input.rs) read statement
@@ -11162,15 +11163,15 @@ fn classify_resolved_owner_once(
         let fact =
             ts_boundary_fact_for_change(&probe_shape, line, line_text, owner, workspace_root);
         if let Some(fact) = &fact {
-            for (candidate, activation) in related_candidates.iter().zip(&mut predicate_activations)
-            {
-                if *activation == TypeScriptPredicateActivation::Unresolved {
-                    *activation = row_activation(candidate, Some(fact));
+            for row in &mut row_evidence {
+                if row.activation == TypeScriptPredicateActivation::Unresolved {
+                    row.activation = row_activation(&row.candidate, Some(fact));
                 }
             }
         }
         boundary_fact = Some(fact);
     }
+    let predicate_activations: Vec<_> = row_evidence.iter().map(|row| row.activation).collect();
     // #16325: a conditional that gains a comparison clause names no single
     // boundary, so an exact assertion whose literal call input the old and
     // new `return` evaluate differently is the witness instead.
@@ -11907,10 +11908,10 @@ fn classify_resolved_owner_once(
                 changed_fields: changed_fields.as_deref().unwrap_or(&[]),
                 unchanged_shorthand,
             },
-            boundary_fact: missing_discriminators.first(),
+            discriminator: missing_discriminators.first(),
+            error_facts: &error_facts,
         },
-        related_candidates,
-        &predicate_activations,
+        &row_evidence,
         &mut related,
     );
 
@@ -12351,15 +12352,15 @@ fn classify_resolved_owner_once(
     // reads this disclosure and keeps the finding non-delegatable: its target
     // row and inferred verify command are chosen by row strength, so a moved
     // row must never make a card newly agent-packet eligible (RIPR-SPEC-0224).
-    for candidate in related_candidates
+    for row in row_evidence
         .iter()
-        .filter(|candidate| candidate_observes_owner_call(candidate))
+        .filter(|row| candidate_observes_owner_call(&row.candidate))
     {
-        if let Some(moved) = row_projection_move(&candidate.test.assertions, &probe_shape.family) {
+        if let Some(moved) = row.projection_move {
             evidence.push(format!(
                 "typescript_assertion_selection: {} ({})",
                 moved.evidence_value(&probe_shape.family),
-                candidate.test.name
+                row.candidate.test.name
             ));
         }
     }
