@@ -3,7 +3,7 @@ import * as fs from 'fs';
 import { execFileSync, spawn } from 'child_process';
 import { createHash, randomUUID } from 'crypto';
 import { runTests } from '@vscode/test-electron';
-import { downloadVSCodeWithRetry, requireEditorDisplay, resetEditorSetupEvidence, verifyHostPrerequisites } from './hostPrerequisites';
+import { downloadVSCodeWithRetry, editorDownloadFailure, requireEditorDisplay, resetEditorSetupEvidence, verifyHostPrerequisites } from './hostPrerequisites';
 import { stageGenuineActionableQueue } from './actionableQueueFixture';
 import { fullTitle, PACKAGED_REPAIR_START, REQUIRED_TITLE_SEPARATOR, requiredJourneyTitles } from './requiredJourneys';
 import { finalizeHostRun, resetHostLogDir, resolveUserDataDir } from './hostDiagnostics';
@@ -232,6 +232,7 @@ export async function main(runtime: TestHostRuntime = defaultTestHostRuntime) {
   let userDataPath = resolveUserDataDir(artifactRoot);
   let matrixDiagnostics: { userDataDir: string; receiptPath: string } | undefined;
   let error: unknown;
+  let downloading = false;
   try {
     const repairStartCase = process.env.RIPR_TEST_REPAIR_START_CASE;
     const repairStart = repairStartCase !== undefined;
@@ -305,7 +306,9 @@ export async function main(runtime: TestHostRuntime = defaultTestHostRuntime) {
     // Host acquisition can fail before a test can run. Resolve it before the
     // genuine producer, which may compile the separate xtask test harness.
     runtime.requireEditorDisplay(process.platform, process.env);
+    downloading = true;
     const vscodeExecutablePath = await runtime.downloadVSCode(cachePath, extensionDevelopmentPath);
+    downloading = false;
     await runtime.verifyHostPrerequisites(vscodeExecutablePath, artifactRoot);
     if (!repairStart && workspaceTrustMode === 'trusted' && process.env.RIPR_TEST_MULTIROOT_ONLY !== '1'
       && !process.env.RIPR_TEST_ACTIONABLE_QUEUE_ROOT) {
@@ -438,6 +441,7 @@ export async function main(runtime: TestHostRuntime = defaultTestHostRuntime) {
     userDataDir: userDataPath,
     matrix: matrixDiagnostics,
     error,
+    downloadFailure: downloading ? editorDownloadFailure(error, process.env) : undefined,
   });
   if (exitCode !== 0) {
     runtime.exit(exitCode);
