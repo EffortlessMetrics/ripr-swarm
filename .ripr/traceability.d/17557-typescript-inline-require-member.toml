@@ -1,0 +1,21 @@
+# Registers the inline require member-call tests and fixtures (#17557) under RIPR-SPEC-0243 and the honesty corpus (RIPR-SPEC-0108).
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/inline_require_tests.rs::inline_require_member_becomes_an_appended_namespace_binding",
+  "crates/ripr/src/analysis/language/typescript/inline_require_tests.rs::extracted_test_links_through_the_appended_namespace_import",
+  "crates/ripr/src/analysis/language/typescript/inline_require_tests.rs::one_binding_per_specifier_and_names_stay_clear_of_the_file",
+  "crates/ripr/src/analysis/language/typescript/inline_require_tests.rs::shapes_that_are_not_a_plain_inline_member_read_are_left_alone",
+  "crates/ripr/src/analysis/language/typescript/inline_require_tests.rs::a_file_that_binds_require_or_is_opaque_is_left_alone",
+]
+fixtures = [
+  "fixtures/typescript_inline_require_member",
+  "fixtures/typescript_inline_require_member_weak_oracle",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/typescript_inline_require_member",
+  "fixtures/typescript_inline_require_member_weak_oracle",
+]
