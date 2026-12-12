@@ -35,6 +35,7 @@ fn fixture_refusal_survives_long_repository_relative_path() -> Result<(), String
         foreign_lexes: None,
         star_facts: None,
         derived_bindings: None,
+        route_apps: Default::default(),
     };
     let limitation = parse_budget_limitation(&deep, &facts)?
         .ok_or_else(|| "expected a parse-budget limitation".to_string())?;

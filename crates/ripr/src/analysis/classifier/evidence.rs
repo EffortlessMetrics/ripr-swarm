@@ -918,7 +918,36 @@ impl ClassifiedProbeEvidence {
             }
             _ => None,
         };
+        // #18002: an entry call whose rstest case-by-table expansion passed
+        // the row budget contributes no rows, so the two guards above cannot
+        // see its arguments. What the owner receives is unread, the same as
+        // above.
+        let chain_budget_exhausted = match (context.owner_fn, context.helper_chain.as_ref()) {
+            (Some(owner), Some(chain))
+                if !chain_computed_inputs
+                    && chain_row_stop.is_none()
+                    && !matches!(context.probe.family, ProbeFamily::Predicate)
+                    && matches!(infect.state, StageState::Yes | StageState::Weak)
+                    && helper_only_reach(&context.related_tests) =>
+            {
+                crate::analysis::classify::case_table_budget_exhausted(
+                    owner,
+                    &chain_tests,
+                    Some(chain),
+                    context.index,
+                )
+            }
+            _ => false,
+        };
         let infect = match (context.owner_fn, context.helper_chain.as_ref()) {
+            (Some(_), Some(_)) if chain_budget_exhausted => StageEvidence::new(
+                StageState::Unknown,
+                Confidence::Low,
+                format!(
+                    "Infection unknown: {}",
+                    crate::analysis::classify::case_table_budget_reason()
+                ),
+            ),
             (Some(owner), Some(_))
                 if !matches!(context.probe.family, ProbeFamily::Predicate)
                     && (chain_computed_inputs || chain_row_stop.is_some())
@@ -1075,6 +1104,26 @@ impl ClassifiedProbeEvidence {
                         ),
                     )
                 }
+            }
+            _ => propagate,
+        };
+        // #16041: the related tests reach the owner only through a generic
+        // entry's trait dispatch, whose hops are not shown to hand the
+        // owner's result to the value they assert (fail closed).
+        let propagate = match context.owner_fn {
+            Some(owner)
+                if context.generic_dispatch_only_reach
+                    && helper_only_reach(&context.related_tests)
+                    && matches!(propagate.state, StageState::Yes | StageState::Weak) =>
+            {
+                StageEvidence::new(
+                    StageState::Unknown,
+                    Confidence::Low,
+                    format!(
+                        "Propagation unknown: the related tests reach `{}` only through a generic entry's trait dispatch, which is not shown to forward its result ({HELPER_RESULT_NOT_FORWARDED})",
+                        owner.name
+                    ),
+                )
             }
             _ => propagate,
         };

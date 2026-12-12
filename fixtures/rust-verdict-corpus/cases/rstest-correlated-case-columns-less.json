@@ -1,0 +1,55 @@
+{
+  "case_id": "rstest-correlated-case-columns-less",
+  "subject_id": "authored-18002-rstest-case-table",
+  "diff": "cases/rstest-correlated-case-columns-less.diff",
+  "anchor": {
+    "file": "src/lib.rs",
+    "line": 8
+  },
+  "edit_kind": "behavior_preserving_rewrite",
+  "behavior_family": "predicate_boundary",
+  "test_shape": "rstest_correlated_case_columns",
+  "hard_case": "Columns of one `#[case(a, b, expected)]` row are correlated: the inputs are only (1, 2) and (2, 1). Crossing the columns would invent the equal inputs (1, 1) and (2, 2) and falsely credit the `<` boundary (#7127 negative control, #18002).",
+  "truth": {
+    "state": "partially_discriminated",
+    "method": "runtime_mutant_kill",
+    "test_command": "cargo test",
+    "toolchain": "rustc 1.100.1 (20ddd0171 2026-11-25), x86_64-unknown-linux-gnu",
+    "mutants": [
+      {
+        "replacement": "left <= right",
+        "mutated_line": "left <= right",
+        "outcome": "tests_passed",
+        "failing_test": null,
+        "equivalence_review": "not equivalent: (3, 3) gives true not false; no case has equal inputs"
+      },
+      {
+        "replacement": "left != right",
+        "mutated_line": "left != right",
+        "outcome": "tests_failed",
+        "failing_test": "tests::less_correlated_cases::case_2",
+        "equivalence_review": "not equivalent: (2, 1) gives true not false"
+      }
+    ]
+  },
+  "expected": {
+    "ideal_verdict": "gap",
+    "acceptable_verdicts": [
+      "gap",
+      "limited"
+    ]
+  },
+  "reasoning": "No case row has left == right, so the < to <= boundary mutant survives; only a verdict that keeps each case row's columns together reads the missing equality input.",
+  "labeling_observation": {
+    "ripr_commit": "14219898",
+    "full_checkout_verdict": "gap",
+    "full_checkout_classifications": [
+      "propagation_unknown",
+      "weakly_exposed"
+    ],
+    "excerpt_parity": "matched"
+  },
+  "axes": [
+    "test_library_idiom"
+  ]
+}
