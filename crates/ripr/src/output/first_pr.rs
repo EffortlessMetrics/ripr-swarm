@@ -136,7 +136,10 @@ mod git_support;
 mod ledger_commands;
 mod ledger_selection;
 mod options;
+mod pilot_snapshot;
 mod preflight;
+#[cfg(test)]
+pub(crate) use preflight::preflight_project_check_text;
 mod rendering;
 mod run_chain;
 mod validation;
@@ -1167,7 +1170,12 @@ impl Selection {
 
     fn is_unbound_no_action_limit(&self) -> bool {
         matches!(self, Self::Blocked { reason_code: Some(code), .. }
-            if matches!(code.as_str(), "check_output_wrong_root" | "source_currentness_unavailable"))
+        if matches!(
+            code.as_str(),
+            "check_output_wrong_root"
+                | "check_output_relative_root"
+                | "source_currentness_unavailable"
+        ))
     }
 
     fn agent_packet_command(&self) -> Option<String> {

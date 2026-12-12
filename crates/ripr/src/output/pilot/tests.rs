@@ -4388,6 +4388,24 @@ fn pilot_renderers_disclose_language_routes_with_or_without_rust_seams() -> Resu
         no_rust_terminal.contains("scope: no repository-wide ranking"),
         "a no-Rust route must not claim a Rust inspection: {no_rust_terminal}"
     );
+    // #17401: with a change, the change-first line must not say "gaps in
+    // Rust code ... rank first" for a repository that has no Rust code.
+    let change = changed("pricing.py", 2);
+    let no_rust_changed = PilotSummaryContext {
+        language_routes: Some(&no_rust_required),
+        current_change: Some(&change),
+        ..context
+    };
+    let terminal_changed = render_pilot_terminal(&[], no_rust_changed);
+    let md_changed = render_pilot_summary_md(&[], no_rust_changed);
+    for text in [&terminal_changed, &md_changed] {
+        assert!(
+            text.contains("change-first (no Rust code here for pilot to rank;")
+                && !text.contains("in Rust code on lines changed")
+                && !text.contains("Rust seams on lines changed"),
+            "{text}"
+        );
+    }
     let md = render_pilot_summary_md(&[], context);
     assert!(
         md.contains("## Languages Outside The Rust Seam Scan"),

@@ -493,6 +493,13 @@ fn preflight_diff_check(root: &Path, options: &FirstPrOptions, checks: &mut Vec<
     }
 }
 
+/// The project check's id, label and message, for tests (#17787).
+#[cfg(test)]
+pub(crate) fn preflight_project_check_text(root: &Path) -> (&'static str, &'static str, String) {
+    let check = preflight_project_check(root);
+    (check.id, check.label, check.message)
+}
+
 fn preflight_project_check(root: &Path) -> PreflightCheck {
     let manifest = root.join("Cargo.toml");
     if manifest.is_file() {
@@ -509,6 +516,18 @@ fn preflight_project_check(root: &Path) -> PreflightCheck {
                 "Python project",
                 "Python project markers were found; first-pr can consume Python preview gap-ledger records.",
             ),
+            // #17787: a `package.json` beside JavaScript source only is a
+            // JavaScript project; the check id keeps the adapter name.
+            PreviewProject::TypeScript
+                if crate::config::language_detection::detect_languages(root)
+                    .contains(&crate::domain::LanguageId::JavaScript) =>
+            {
+                (
+                    "typescript_project",
+                    "JavaScript project",
+                    "JavaScript project markers were found; first-pr can consume JavaScript preview gap-ledger records.",
+                )
+            }
             PreviewProject::TypeScript => (
                 "typescript_project",
                 "TypeScript project",

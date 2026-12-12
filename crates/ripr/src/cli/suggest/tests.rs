@@ -186,6 +186,29 @@ fn unknown_argument_never_suggests_a_help_only_modifier() {
     );
 }
 
+/// #17342: one idea, two spellings across commands. The refusal names the
+/// spelling this command documents, and never a pair member it lacks.
+#[test]
+fn unknown_argument_names_this_commands_spelling_of_a_synonym() {
+    assert_eq!(
+        unknown_argument("pr-ledger record", "--pull-request"),
+        "unknown pr-ledger record argument \"--pull-request\". This command spells it `--pr-number`. Run `ripr pr-ledger record --help`."
+    );
+    assert_eq!(
+        unknown_argument("pr-comments summary", "--pr-number=7"),
+        "unknown pr-comments summary argument \"--pr-number=7\". This command spells it `--pull-request`. Run `ripr pr-comments summary --help`."
+    );
+    assert!(
+        unknown_argument("explain", "--finding").contains("This command spells it `--at`."),
+        "explain --finding"
+    );
+    // `check` documents neither --pr-number nor --pull-request.
+    assert!(
+        !unknown_argument("check", "--pull-request").contains("spells it"),
+        "check --pull-request"
+    );
+}
+
 /// #4318: version is a top-level query, so a subcommand rejecting it must
 /// name the spelling that works instead of only pointing at the
 /// subcommand's help.
@@ -574,4 +597,15 @@ fn single_command_help_still_mines_the_full_option_list() {
     };
     assert!(flags.contains(&"--format"), "{flags:?}");
     assert!(flags.contains(&"--worktree"), "{flags:?}");
+}
+
+/// #17342: `explain` has no JSON form; the refusal names the JSON route.
+#[test]
+fn explain_json_refusal_names_the_context_route() {
+    assert_eq!(
+        unknown_argument("explain", "--json"),
+        "unknown explain argument \"--json\". `ripr explain` prints prose; for the same \
+         finding as JSON run `ripr context --at <finding-id>` (output is always JSON). \
+         Run `ripr explain --help`."
+    );
 }
