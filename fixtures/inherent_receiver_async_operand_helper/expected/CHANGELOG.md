@@ -233,3 +233,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — inherent_receiver_async_operand_helper (21)
+
+Reason:
+RIPR-SPEC-0118: qualify the unresolved-edge next step to tests through the public API (#17789)
+
+Command:
+`cargo xtask goldens bless inherent_receiver_async_operand_helper --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

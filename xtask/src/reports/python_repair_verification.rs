@@ -79,15 +79,17 @@ mod validate;
 #[path = "python_repair_verification/tests.rs"]
 mod python_repair_verification_semantics;
 
+pub(crate) use aggregate::check_verification_artifacts;
 pub(crate) use cli::run_check_verification;
+pub(crate) use schema::VerificationReceipt;
 
 // Re-imported at the facade so tests keep reaching the moved items
 // through `super::` exactly as they did when this module was one file.
 #[cfg(test)]
 pub(crate) use super::python_repair_trust::canonical_selection_digest;
 #[cfg(test)]
-pub(crate) use aggregate::{VerificationCheckOutcome, check_verification_artifacts};
+pub(crate) use aggregate::VerificationCheckOutcome;
 #[cfg(test)]
-pub(crate) use schema::{RECEIPT_CLAIM_BOUNDARY, VERIFICATION_NON_CLAIMS, VerificationReceipt};
+pub(crate) use schema::{RECEIPT_CLAIM_BOUNDARY, VERIFICATION_NON_CLAIMS};
 #[cfg(test)]
 pub(crate) use serde_json::{Value, json};
