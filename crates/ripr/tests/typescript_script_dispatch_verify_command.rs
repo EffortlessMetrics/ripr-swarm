@@ -51,10 +51,17 @@ impl Subject {
         Ok(Self(root))
     }
 
+    fn check_command(&self, format: &str) -> std::process::Command {
+        let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_ripr"));
+        command
+            .args(["check", "--quiet", "--format", format, "--root"])
+            .arg(&self.0);
+        command
+    }
+
     fn check_json(&self) -> Result<String, String> {
-        let output = std::process::Command::new(env!("CARGO_BIN_EXE_ripr"))
-            .args(["check", "--quiet", "--format", "json", "--root"])
-            .arg(&self.0)
+        let output = self
+            .check_command("json")
             .arg("--diff")
             .arg(self.0.join("change.diff"))
             .output()
@@ -67,16 +74,10 @@ impl Subject {
         }
         String::from_utf8(output.stdout).map_err(|e| e.to_string())
     }
+
     fn readiness(&self) -> Result<serde_json::Value, String> {
-        let output = std::process::Command::new(env!("CARGO_BIN_EXE_ripr"))
-            .args([
-                "check",
-                "--quiet",
-                "--format",
-                "repo-exposure-json",
-                "--root",
-            ])
-            .arg(&self.0)
+        let output = self
+            .check_command("repo-exposure-json")
             .output()
             .map_err(|error| error.to_string())?;
         if !output.status.success() {
