@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Rust: a function called only from a `Display`/`Debug` (or other foreign trait) method, such as heck's `transform` under `impl Display for AsKebabCase`, no longer reads `no_static_path` when tests reach that method through `.to_string()` or a format macro. Tests that call the one function formatting that type are now related to it, and otherwise reach is reported as undecided instead of ruled out ([#18342](https://github.com/EffortlessMetrics/ripr-swarm/issues/18342)).
