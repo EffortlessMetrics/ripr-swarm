@@ -2147,6 +2147,11 @@ fn python_repair_card_corpus_pins_alignment_inventory() -> Result<(), String> {
     // `python_constant_arithmetic_qualified_import_no_exposed_credit` is the
     // same gap through `import src.lib`; its card aligns through the module
     // and is counted on its own below.
+    // #17760: `python_fstring_sibling_raise_message_no_credit` and
+    // `python_fstring_message_pin_no_exposed_credit` downgrade f-string
+    // message-only raise edits the same way as #16972; each card reads
+    // `no_family_relevant_assertion` and stays packet-ineligible, the sixth
+    // and seventh family-selection cards.
     // #17329: `python_adversarial_buffer_token` and
     // `python_substring_sink_alignment` each lost their one orthogonal
     // `strong_oracle_observes_different_sink` card. Both cards named
@@ -2159,7 +2164,7 @@ fn python_repair_card_corpus_pins_alignment_inventory() -> Result<(), String> {
             "corpus inventory drift: direct_through_module={direct_through_module}"
         ));
     }
-    if (direct, no_strong, orthogonal, family_selection) != (45, 37, 49, 5) {
+    if (direct, no_strong, orthogonal, family_selection) != (45, 37, 49, 7) {
         return Err(format!(
             "corpus inventory drift: direct={direct}, unknown={no_strong}, orthogonal={orthogonal}, family_selection={family_selection}"
         ));
