@@ -4028,9 +4028,12 @@ fn has_only_non_text_changes(diff_text: &str) -> bool {
 /// What a diff of only complete binary or mode-change sections carries.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum NonTextShape {
-    /// At least one section changes binary bytes.
+    /// At least one section changes binary bytes of a path a language
+    /// adapter routes, or of a path the header does not name unambiguously.
     CarriesBinary,
-    /// Every section only changes a file mode; no byte changed (#17359).
+    /// No section changes a source byte: every section only changes a file
+    /// mode (#17359) or the bytes of an asset no adapter routes, such as
+    /// `logo.png` (#17362), exactly as a `.md` edit beside it would be.
     ModeOnly,
 }
 
@@ -4049,9 +4052,14 @@ fn non_text_only_shape(diff_text: &str) -> Option<NonTextShape> {
         if line.starts_with("diff --git ") {
             if let Some(done) = section {
                 all_ok &= done.is_complete();
-                binary |= done.carries_binary();
+                binary |= done.carries_source_binary();
             }
-            section = Some(NonTextSection::default());
+            section = Some(NonTextSection {
+                asset: crate::analysis::diff_intake_disclosure::git_header_names_unrouted_path(
+                    line.trim_start_matches("diff --git "),
+                ),
+                ..NonTextSection::default()
+            });
             sections += 1;
             continue;
         }
@@ -4061,7 +4069,7 @@ fn non_text_only_shape(diff_text: &str) -> Option<NonTextShape> {
     }
     if let Some(done) = section {
         all_ok &= done.is_complete();
-        binary |= done.carries_binary();
+        binary |= done.carries_source_binary();
     }
     (sections > 0 && all_ok).then_some(if binary {
         NonTextShape::CarriesBinary
@@ -4073,6 +4081,9 @@ fn non_text_only_shape(diff_text: &str) -> Option<NonTextShape> {
 /// What one `diff --git` section has shown of a non-text change (#15862).
 #[derive(Clone, Copy, Default)]
 struct NonTextSection {
+    /// #17362: the header names one path no language adapter routes, and no
+    /// rename or copy line names a routed one.
+    asset: bool,
     sentinel: bool,
     old_mode: bool,
     new_mode: bool,
@@ -4081,6 +4092,9 @@ struct NonTextSection {
 
 impl NonTextSection {
     fn read(&mut self, line: &str) {
+        if crate::analysis::diff_intake_disclosure::metadata_line_names_routed_path(line) {
+            self.asset = false;
+        }
         if self.patch == BinaryPatchState::Absent {
             if line == "GIT binary patch" {
                 self.patch = BinaryPatchState::Header;
@@ -4097,6 +4111,11 @@ impl NonTextSection {
     /// A binary sentinel or a started binary patch: the section changes bytes.
     fn carries_binary(self) -> bool {
         self.sentinel || self.patch != BinaryPatchState::Absent
+    }
+
+    /// Binary bytes of a path that is not an unrouted asset (#17362).
+    fn carries_source_binary(self) -> bool {
+        self.carries_binary() && !self.asset
     }
 
     /// A started binary patch must be complete, whatever mode lines precede

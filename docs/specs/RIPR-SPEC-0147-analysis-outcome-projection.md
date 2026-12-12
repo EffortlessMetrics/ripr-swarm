@@ -88,8 +88,14 @@ path without text hunks. The existing deletion, submodule, artifact and
 prior-limitation guard conditions are unchanged. Pure rename-only input without
 content changes retains complete `no_changed_lines`. A diff whose only sections
 are file-mode changes changes no byte, so it is a complete empty scope
-(`no_scope`, exit 0), not `unsupported_input`; a binary section anywhere in the
-diff keeps the refusal (#17359).
+(`no_scope`, exit 0), not `unsupported_input` (#17359). A binary section of an
+asset no language adapter routes (`logo.png`, a font) is the same: its bytes
+are no more unread than a `.md` file's lines, so a diff of only such sections
+and mode changes is a complete empty scope too (#17362). A binary section of a
+routed source path, or one whose header does not name a single path on both
+sides (a rename between two names, an ambiguous or non-`a/`/`b/` prefixed
+header), or one whose `rename`/`copy` line names a routed path, keeps the
+refusal anywhere in the diff.
 
 A `copy from`/`copy to` section is not a rename: its source stays in place,
 so every line of the destination is new code the patch does not carry. When
