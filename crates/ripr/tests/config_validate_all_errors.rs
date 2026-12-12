@@ -101,8 +101,14 @@ fn a_type_error_and_an_unknown_key_in_one_table_are_both_reported() -> Result<()
 #[test]
 fn a_single_error_keeps_its_text() -> Result<(), String> {
     let (code, stderr) = validate("[analysis]\nseam_diagnostics = true\n")?;
-    let expected = "invalid ripr.toml: TOML parse error at line 2, column 1\n  |\n2 | seam_diagnostics = true\n  | ^^^^^^^^^^^^^^^^\nunknown field `seam_diagnostics`, expected one of `mode`, `include_unchanged_tests`, `production_like_targets`, `test_harnesses`\n\n`seam_diagnostics` is a valid key, but it belongs under [lsp]\nFix the error above in ripr.toml and rerun;";
-    if code != Some(2) || !stderr.contains(expected) {
+    // The parser's list of expected fields grows as keys are added, so the
+    // text around it is pinned instead of the list itself.
+    let head = "invalid ripr.toml: TOML parse error at line 2, column 1\n  |\n2 | seam_diagnostics = true\n  | ^^^^^^^^^^^^^^^^\nunknown field `seam_diagnostics`, expected one of `mode`, ";
+    let tail = "`test_harnesses`\n\n`seam_diagnostics` is a valid key, but it belongs under [lsp]\nFix the error above in ripr.toml and rerun;";
+    let ordered = stderr
+        .find(head)
+        .is_some_and(|at| stderr[at + head.len()..].contains(tail));
+    if code != Some(2) || !ordered {
         return Err(format!(
             "single-error text changed (exit {code:?}):\n{stderr}"
         ));
