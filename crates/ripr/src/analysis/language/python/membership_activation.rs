@@ -42,6 +42,19 @@
 //! elements inside a display an `in` comparison owns whose old side cannot be
 //! paired withholds credit the same way.
 //!
+//! A plain `@property` getter that tests `self.<attr>` (`return self.status_code
+//! in (301, 302)`; #15490) reads the attribute from the instance a test
+//! constructs. The class stores one `__init__` parameter in the attribute and
+//! nowhere else; a test that reads the property of `Cls(<literal>)` places
+//! that literal on the attribute. An altered member no such construction
+//! passes is the missing discriminator, which also lifts the getter's
+//! `decorator_indirection` limit so the finding reads `weakly_exposed`; when
+//! every altered member is passed, or any gate fails, nothing changes. The
+//! limit stays when any construction argument is not a literal, when a test of
+//! a related file reads the property on a receiver the rule did not read (a
+//! fixture or helper), or when the class or its module builds the class
+//! elsewhere (`cls(...)`, `type(self)(...)`).
+//!
 //! Not engaged, so the existing verdict stands: a whole-collection
 //! replacement with nothing else changed, a non-literal or computed display,
 //! a subject that is not a parameter or one of the transforms above (an
@@ -104,6 +117,9 @@ enum Transform {
     Upper,
     Strip,
     Str,
+    /// `self.<attr>` in a plain `@property` getter (#15490): read through
+    /// `property_read`, never placed by a call row.
+    SelfAttribute,
 }
 
 /// One `<subject> in|not in <literal display>` comparison in a parsed source.
@@ -150,13 +166,20 @@ enum Rebinding {
 /// Evidence that a changed literal-collection membership comparison is not
 /// discriminated by any strong related call input. The rule only withholds
 /// `exposed`; it never credits. None when the change is not that shape or
-/// when every altered member is hit.
+/// when every altered member is hit. `property_tests` are the workspace tests
+/// that bound a `self.<attr>` property getter's construction evidence (#15490);
+/// without them that shape is not engaged.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the membership inputs plus the workspace tests that bound a property getter's construction evidence"
+)]
 pub(super) fn python_membership_member_gap(
     owner: &PythonOwner,
     owner_source: &str,
     changed_line: usize,
     line_text: &str,
     old_line_text: &str,
+    property_tests: Option<&[super::PythonTest]>,
     related_candidates: &[PythonRelatedCandidate<'_>],
     focus: &PythonAssertionFocus,
 ) -> Option<PythonBoundaryEvidence> {
@@ -184,6 +207,7 @@ pub(super) fn python_membership_member_gap(
         owner_source,
         (old, new),
         extra_edit,
+        property_tests,
         related_candidates,
         focus,
     )
@@ -253,6 +277,7 @@ pub(super) fn python_membership_deleted_gap(
             new_source,
             (old, new),
             false,
+            None,
             related_candidates,
             focus,
         ),
@@ -297,9 +322,20 @@ fn member_gap(
     owner_source: &str,
     (old, new): (&Site, &Site),
     extra_edit: bool,
+    property_tests: Option<&[super::PythonTest]>,
     related_candidates: &[PythonRelatedCandidate<'_>],
     focus: &PythonAssertionFocus,
 ) -> Option<PythonBoundaryEvidence> {
+    if new.transform == Transform::SelfAttribute {
+        return property_member_gap(
+            owner,
+            owner_source,
+            (old, new),
+            extra_edit,
+            property_tests?,
+            related_candidates,
+        );
+    }
     let subject = new.parameter.as_str();
     if !owner
         .parameters
@@ -374,6 +410,150 @@ fn member_gap(
         discriminator: Some(format!("{} == {}", subject_text(new), first.text)),
         observed_values,
         reason,
+    })
+}
+
+/// `self.<attr>`, the attribute name of a direct instance attribute read.
+fn self_attribute(expr: &Expr) -> Option<&str> {
+    let Expr::Attribute(attribute) = expr else {
+        return None;
+    };
+    matches!(attribute.value.as_ref(), Expr::Name(name) if name.id.as_str() == "self")
+        .then_some(attribute.attr.as_str())
+}
+
+/// Evidence for a changed membership over `self.<attr>` inside a plain
+/// `@property` getter (#15490), when the test reads the property of an
+/// instance it constructs with literal arguments. The attribute is the
+/// constructor parameter the class stores once; a construction hits an
+/// altered member when its literal argument equals that member and the old
+/// and new membership results differ. Only a gap is returned: with every
+/// altered member hit the existing verdict stands. None whenever the owner is
+/// not a plain builtin property, no test relates by reading it, or the
+/// attribute is not the one constructor argument.
+fn property_member_gap(
+    owner: &PythonOwner,
+    owner_source: &str,
+    (old, new): (&Site, &Site),
+    extra_edit: bool,
+    all_tests: &[super::PythonTest],
+    related_candidates: &[PythonRelatedCandidate<'_>],
+) -> Option<PythonBoundaryEvidence> {
+    let attr = new.parameter.strip_prefix("self.")?;
+    let changed = owner_source.lines().nth(new.lines.0.checked_sub(1)?)?;
+    if !super::property_read::is_property_owner(owner)
+        || !super::property_read::owner_declares_plain_property(owner, owner_source, changed)
+    {
+        return None;
+    }
+    // The reads the rule saw must be every read of the property in the
+    // related test files, and the class must be built nowhere else.
+    if !super::property_read::property_constructions_complete(
+        owner,
+        owner_source,
+        all_tests,
+        related_candidates,
+    ) {
+        return None;
+    }
+    let constructions =
+        super::property_read::property_read_constructions(owner, related_candidates)?;
+    let parameter = super::property_read::constructor_parameter(owner, owner_source, attr)?;
+    // A construction argument static evidence does not read (a constant, a
+    // `**` expansion) may carry any altered member: the getter keeps its
+    // limit rather than naming a gap.
+    let passed: Vec<Option<Scalar>> = constructions
+        .iter()
+        .map(|construction| construction.literal_for(&parameter).and_then(scalar))
+        .collect();
+    if passed.iter().any(Option::is_none) {
+        return None;
+    }
+    let unreadable = old
+        .members
+        .iter()
+        .chain(&new.members)
+        .any(|member| member.value.is_none());
+    if unreadable || extra_edit {
+        let readable = readable_altered(&old.members, &new.members);
+        return Some(forced_gap(
+            new,
+            readable.first(),
+            if extra_edit {
+                "the changed line also edits code outside the collection, so no input reading can establish the edit is observed"
+            } else {
+                "a member of the collection is not a scalar literal static evidence reads, so no test input is placed on the altered members"
+            },
+        ));
+    }
+    let altered = altered_members(&old.members, &new.members)?;
+    let holds = |side: &Site, value: &Scalar| {
+        side.members
+            .iter()
+            .any(|member| member.value.as_ref() == Some(value))
+    };
+    let unhit: Vec<&Member> = altered
+        .iter()
+        .filter(|member| {
+            !passed.iter().flatten().any(|value| {
+                member.value.as_ref() == Some(value) && holds(old, value) != holds(new, value)
+            })
+        })
+        .collect();
+    let first = unhit.first()?;
+    let shown: Vec<&str> = unhit.iter().map(|member| member.text.as_str()).collect();
+    Some(PythonBoundaryEvidence {
+        activation: BoundaryActivation::Missing,
+        observed_calls: Default::default(),
+        discriminator: Some(format!("{} == {}", subject_text(new), first.text)),
+        observed_values: Vec::new(),
+        reason: format!(
+            "The edit changes `{} {}` for {} only, and no related test constructs `{}` with `{}` such a value before reading `{}`. Add a test case that constructs `{}` with {} and reads `{}`",
+            subject_text(new),
+            if new.negated { "not in" } else { "in" },
+            shown.join(", "),
+            owner.class_path,
+            parameter.name(),
+            owner.name,
+            owner.class_path,
+            first.text,
+            owner.name,
+        ),
+    })
+}
+
+/// A gap for a plain `@property` getter that membership-tests `self.<attr>`
+/// (#15490). Its discriminator names `self.<attr>`; every other shape is
+/// `python_membership_member_gap`'s.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the membership inputs plus the workspace tests that bound the construction evidence"
+)]
+pub(super) fn python_property_member_gap(
+    owner: &PythonOwner,
+    owner_source: &str,
+    changed_line: usize,
+    line_text: &str,
+    old_line_text: &str,
+    all_tests: &[super::PythonTest],
+    related_candidates: &[PythonRelatedCandidate<'_>],
+    focus: &PythonAssertionFocus,
+) -> Option<PythonBoundaryEvidence> {
+    python_membership_member_gap(
+        owner,
+        owner_source,
+        changed_line,
+        line_text,
+        old_line_text,
+        Some(all_tests),
+        related_candidates,
+        focus,
+    )
+    .filter(|evidence| {
+        evidence
+            .discriminator
+            .as_deref()
+            .is_some_and(|text| text.starts_with("self."))
     })
 }
 
@@ -509,7 +689,14 @@ fn site(text: &SourceText<'_>, compare: &ast::ExprCompare) -> Option<Site> {
             }
         })
         .collect::<Vec<_>>();
-    let (parameter, transform) = subject(&compare.left)?;
+    let (parameter, transform) = match subject(&compare.left) {
+        Some(found) => found,
+        // Not a parameter name: only `property_member_gap` reads it.
+        None => (
+            format!("self.{}", self_attribute(&compare.left)?),
+            Transform::SelfAttribute,
+        ),
+    };
     let range = compare.range();
     let subject_source: String = text_for_range(text, compare.left.range())
         .chars()
@@ -833,6 +1020,7 @@ fn leaves_unchanged(transform: Transform, content: &str) -> bool {
             };
             !content.starts_with(space) && !content.ends_with(space)
         }
+        Transform::SelfAttribute => false,
     }
 }
 
