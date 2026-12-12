@@ -864,6 +864,7 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
         source,
         &module.body,
         &imports,
+        &module_values,
         !snapshot.tests.is_empty()
             && super::owners_tests::module_case_ids_unresolved(
                 file,

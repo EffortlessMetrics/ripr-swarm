@@ -5,6 +5,7 @@
 //! except a condition that is itself a boolean literal and so provably inert
 //! (`skipif(False)`), and `importorskip` of a module every interpreter has.
 
+use super::module_constants::PythonModuleNames;
 use super::oracles::iterates_nothing;
 use super::sink_alignment::blank_quoted_strings;
 use super::source_utils::{SourceText, text_for_range};
@@ -990,19 +991,20 @@ pub(super) fn has_collection_error(controls: &[PythonActivationControl]) -> bool
 
 /// Module-level controls skip every test in the file: `pytest.importorskip`,
 /// `pytest.skip(..., allow_module_level=True)` and a `pytestmark` that applies
-/// a recognized skip or xfail mark. Only unconditional top-level statements
-/// count; a guarded call may not run (#9691).
+/// a recognized skip or xfail mark. A skip on optional import failure is
+/// conditional, like importorskip, and cannot prove the module never runs.
 pub(super) fn apply_module_controls(
     source: &str,
     statements: &[Stmt],
     imports: &[PythonImport],
+    names: &PythonModuleNames<'_>,
     unresolved_case_id: bool,
     tests: &mut [PythonTest],
 ) {
     apply_body_importorskip(source, statements, imports, tests);
     let mut controls: Vec<PythonActivationControl> = statements
         .iter()
-        .flat_map(|stmt| module_statement_controls(stmt, imports))
+        .flat_map(|stmt| module_statement_controls(stmt, imports, names))
         .collect();
     if unresolved_case_id {
         controls.push(PythonActivationControl {
@@ -1281,11 +1283,81 @@ fn module_call_controls(value: &Expr, imports: &[PythonImport]) -> Vec<PythonAct
     }
 }
 
+/// A plain optional import with a direct skip in its ImportError handler
+/// has the same uncertainty as pytest.importorskip. Do not feed the bare
+/// "pytest.skip" control to never_runs: the dependency may be installed.
+fn skips_on_missing_import(
+    node: &ast::StmtTry,
+    imports: &[PythonImport],
+    names: &PythonModuleNames<'_>,
+) -> bool {
+    let optional = match node.body.as_slice() {
+        [Stmt::Import(import)] => import.names.iter().any(|alias| {
+            let name = alias.name.as_str();
+            name != "pytest" && !ALWAYS_PRESENT_MODULES.contains(&name)
+        }),
+        // A name may be absent even in an installed module.
+        [Stmt::ImportFrom(_)] => true,
+        _ => false,
+    };
+    let [ast::ExceptHandler::ExceptHandler(handler)] = node.handlers.as_slice() else {
+        return false;
+    };
+    if !optional
+        || !matches!(handler.type_.as_deref(), Some(Expr::Name(name))
+            if matches!(name.id.as_str(), "ImportError" | "ModuleNotFoundError") && !names.binds(name.id.as_str()))
+    {
+        return false;
+    }
+    let Some(Stmt::Expr(statement)) = handler.body.first() else {
+        return false;
+    };
+    let Expr::Call(call) = statement.value.as_ref() else {
+        return false;
+    };
+    if !call.keywords.iter().any(|kw| {
+        kw.arg
+            .as_ref()
+            .is_some_and(|name| name.as_str() == "allow_module_level")
+            && is_literal_true(&kw.value)
+    }) {
+        return false;
+    }
+    let (root, direct) = match call.func.as_ref() {
+        Expr::Name(name) => (name.id.as_str(), true),
+        Expr::Attribute(attr) if attr.attr.as_str() == "skip" => {
+            let Expr::Name(name) = attr.value.as_ref() else {
+                return false;
+            };
+            (name.id.as_str(), false)
+        }
+        _ => return false,
+    };
+    if !names.holds(root) {
+        return false;
+    }
+    let mut bindings = imports.iter().filter(|import| import.alias == root);
+    bindings.next().is_some_and(|binding| {
+        if direct {
+            binding.source_module == "pytest" && binding.imported == "skip"
+        } else {
+            binding.source_module.is_empty() && binding.imported == "pytest"
+        }
+    }) && bindings.next().is_none()
+}
+
 fn module_statement_controls(
     stmt: &Stmt,
     imports: &[PythonImport],
+    names: &PythonModuleNames<'_>,
 ) -> Vec<PythonActivationControl> {
     match stmt {
+        Stmt::Try(node) if skips_on_missing_import(node, imports, names) => {
+            vec![PythonActivationControl {
+                name: "pytest.skip on optional import failure".into(),
+                site: DeclarationSite::Module,
+            }]
+        }
         Stmt::Expr(expr) => module_call_controls(expr.value.as_ref(), imports),
         Stmt::Assign(assign) => {
             let is_pytestmark = assign.targets.iter().any(

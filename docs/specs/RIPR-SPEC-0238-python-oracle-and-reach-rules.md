@@ -1727,7 +1727,15 @@ mutant calibrates the rule; ripr reports only the static shape.
     same way a `@pytest.mark.skip` decorator does (a condition is not
     evaluated, so a `skipif` on a name or comparison that is false on the
     host still abstains): the finding is `static_unknown` with
-    `decorator_indirection`. A control that provably keeps the body from
+    `decorator_indirection`. A module may also skip when its optional
+    dependency is unavailable (#17963). For a module-level `try` containing
+    a single import statement and one `ImportError` or `ModuleNotFoundError`
+    handler, a direct `pytest.skip(..., allow_module_level=True)` at the
+    start of the handler leaves activation unknown. The import can succeed
+    on another host. Require a stable pytest binding and the original
+    exception name. A plain import of a known always-present module,
+    a fallback without a skip or a nested conditional skip adds no control.
+    A control that provably keeps the body from
     running under the default invocation is the exception: an unconditional
     `@pytest.mark.skip` or `@unittest.skip`, a module-level
     `pytest.skip(..., allow_module_level=True)`,
@@ -1771,6 +1779,8 @@ mutant calibrates the rule; ripr reports only the static shape.
     (`def skip(...)`, `skip = ...`, at any block depth) is not counted, nor
     is a module-level `pytest.skip` called through a root the file rebinds
     or patches through an attribute (`pytest.skip = ...`).
+    The following limits apply to local mark aliases. The separate
+    optional-import rule above checks the handler statement itself.
     A skip, skipif or xfail mark reached through a name controls the same
     tests as its inline spelling (#17963): a module-level name bound exactly
     once, by a plain single-target assignment, to a recognized mark
