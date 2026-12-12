@@ -1526,12 +1526,20 @@ fn one_path_does_not_share_a_base_or_a_failed_reconstruction_between_patches() -
 
 #[test]
 fn shifted_origins_and_nested_names_keep_exact_item_extents() -> Result<(), String> {
-    let new = "// café\r\nfn inner() {\r\n    fn inner() -> u8 {\r\n        2\r\n    }\r\n}\r\n";
-    let diff = "--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -0,0 +1 @@\n+// café\n@@ -3 +4 @@\n-        1\n+        2\n";
+    // A separate item shifts the file without editing the enclosing
+    // header. A leading comment can attach to that header in the parser.
+    let new = "const _: &str = \"café\";\r\nfn inner() {\r\n    fn inner() -> u8 {\r\n        2\r\n    }\r\n}\r\n";
+    let diff = "--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -0,0 +1 @@\n+const _: &str = \"café\";\n@@ -3 +4 @@\n-        1\n+        2\n";
     let files = crate::analysis::diff::parse_unified_diff(diff);
     let [file] = files.as_slice() else {
         return Err("expected one patch".into());
     };
+    assert_eq!(file.added_lines.len(), 2);
+    assert_eq!(file.removed_lines.len(), 1);
+    assert_eq!(
+        crate::analysis::diff::reconstruct_old_source(new, file).as_deref(),
+        Some("fn inner() {\n    fn inner() -> u8 {\n        1\n    }\n}")
+    );
     let modules = ModuleDeclarations::read([(file.path.as_path(), new)], [(file, Some(new))]);
     let changes = OwnerChanges::new(file, Some(new));
     let owner = verified_base_owner(&changes, &file.path, &modules, "inner", 4, 4)
@@ -1547,6 +1555,24 @@ fn shifted_origins_and_nested_names_keep_exact_item_extents() -> Result<(), Stri
     assert_eq!(current.owner_text(6, 6).as_deref(), Some("}"));
     assert!(current.owner_text(0, 1).is_none());
     assert!(current.owner_text(6, 7).is_none());
+    Ok(())
+}
+
+#[test]
+fn an_added_doc_comment_on_the_enclosing_function_refuses_the_nested_owner() -> Result<(), String> {
+    let new = "/// changed\nfn outer() {\n    fn inner() -> u8 {\n        2\n    }\n}\n";
+    let diff = "--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -0,0 +1 @@\n+/// changed\n@@ -3 +4 @@\n-        1\n+        2\n";
+    let files = crate::analysis::diff::parse_unified_diff(diff);
+    let [file] = files.as_slice() else {
+        return Err("expected one patch".into());
+    };
+    assert_eq!(
+        crate::analysis::diff::reconstruct_old_source(new, file).as_deref(),
+        Some("fn outer() {\n    fn inner() -> u8 {\n        1\n    }\n}")
+    );
+    let modules = ModuleDeclarations::read([(file.path.as_path(), new)], [(file, Some(new))]);
+    let changes = OwnerChanges::new(file, Some(new));
+    assert!(verified_base_owner(&changes, &file.path, &modules, "inner", 4, 4).is_none());
     Ok(())
 }
 
