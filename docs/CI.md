@@ -2393,6 +2393,15 @@ default-branch detection where the event names no default branch.
 runner's temp directory with `actions/cache` pinned to a commit SHA, so later
 pushes re-analyze only changed files. ripr checks each entry against file
 contents, configuration and its own version, so a stale entry is a miss.
+Restore and save are separate steps: the save runs only after a completed
+check that wrote a cache file (newer than the check's start) and when the
+restore was not an exact hit. A ripr that writes no cache (0.10.0 and
+earlier) adds no `actions/cache` warning, and entries restored from an
+earlier commit that the check left untouched are not stored again (#18041).
+A warm run that only refreshes its `.build-use` retention marker saves
+nothing either. As before, a check that could not complete saves nothing. The
+check waits one second before running ripr so coarse file times still order
+its writes.
 
 Output: the report goes to the job log and to a file. A text report also goes
 to the job summary (cut at 60 KB). Step outputs are `exit-code` and `report`
