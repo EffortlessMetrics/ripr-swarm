@@ -89,15 +89,20 @@ the change set of the admitted preview (`github.sha` against its first parent)
 and maps paths to packages: `crates/ripr-contract` needs `ripr-contract` and
 `ripr`, `crates/ripr` needs `ripr`, `xtask` needs `xtask`, `tools/repo-policy`
 needs `repo-policy`, workspace manifests and toolchain files need all four,
-workflows, `policy` and `tools/ci` need `xtask` and `repo-policy` (plus
-`ripr` or `ripr-contract` when that crate's sources name the file, as with
-`.github/actions/ripr-check/action.yml`), other docs
+workflows, `policy` and `tools/ci` need `xtask` and `repo-policy`, other docs
 need `xtask`, changelog fragments need nothing, and any other path needs `ripr`,
-`xtask` and `repo-policy`. It then requires a successful
-`workflow_dispatch` run of `focused-tests.yml` on the admitted head, on the PR's
-own branch in this repository, whose title shows filter exactly `all()` and
-packages that include every required one. Otherwise it fails and prints the
-dispatch command. The job only reads the Actions API, so it costs seconds; the
+`xtask` and `repo-policy`. A workflow, policy, CI-tool or docs path also needs
+`ripr` or `ripr-contract` when that crate's sources name the file, as with
+`.github/actions/ripr-check/action.yml` and `docs/CI.md`. It then requires a
+successful `workflow_dispatch` run of `focused-tests.yml` on the PR's own branch
+in this repository, whose title shows filter exactly `all()` and packages that
+include every required one. The run must be on the admitted head, or on an
+earlier head of the branch whose own change set is the same: GitHub's comparison
+of that head with the preview's base lists the same paths, statuses and
+resulting blobs as the preview's own diff (renames, copies, more than 300 files
+or an unreadable comparison never count; at most five earlier heads are
+checked). So updating the branch from main does not force a new run while main
+keeps moving. Otherwise it fails and prints the dispatch command. The job only reads the Actions API, so it costs seconds; the
 author's focused run is the real cost, paid once per head instead of once per
 queue ejection. The Result requires the job to succeed on a non-docs H, and to
 be skipped on a docs-only H and on every qualification. A fork head cannot
@@ -277,8 +282,9 @@ file, so a branch cut before it landed merges main first.
 Before applying `merge-ready` to a change that is not docs-only, dispatch it
 once more on the final head with filter `all()` and the packages H requires
 (see [H Focused Tests evidence](#native-h-admission-and-g-qualification)), wait
-for green, then apply the label. A failed H prints the exact command. Any new
-commit needs a new run. This run is admission evidence only: it is not
+for green, then apply the label. A failed H prints the exact command. A commit
+that changes the PR's own files needs a new run; merging main into the branch
+does not. This run is admission evidence only: it is not
 qualification and not merge authority, and the queue's `Ripr Rust Small Result`
 stays the proof of record.
 

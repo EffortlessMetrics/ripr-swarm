@@ -732,7 +732,12 @@ class FocusedEvidenceTests(unittest.TestCase):
             if shutil.which(tool) is None:
                 raise RuntimeError(f'{tool} is required for executed focused-evidence controls')
 
-    def run_step(self, changed: list[str], runs: list[dict], **overrides: str) -> tuple[int, str]:
+    EARLIER = 'e' * 40
+
+    def run_step(self, changed: list[str], runs: list[dict], compare=None,
+                 **overrides: str) -> tuple[int, str]:
+        """`compare(files)` gets the preview's own change set as GitHub-shaped
+        file rows and returns the compare body for EARLIER, or None to fail."""
         with tempfile.TemporaryDirectory(prefix='ripr-focused-') as directory:
             root = Path(directory)
             work, stub = root / 'work', root / 'bin'
@@ -752,7 +757,8 @@ class FocusedEvidenceTests(unittest.TestCase):
             # A product source that pins a repository file, as ripr's tests do.
             pin = work / 'crates/ripr/tests/pin.rs'
             pin.parent.mkdir(parents=True)
-            pin.write_text('const A: &str = include_str!("../../../.github/actions/ripr-check/action.yml");\n')
+            pin.write_text('const A: &str = include_str!("../../../.github/actions/ripr-check/action.yml");\n'
+                           'const B: &str = include_str!("../../../docs/CI.md");\n')
             git('add', '-A')
             git('commit', '-qm', 'base')
             base = git('rev-parse', 'HEAD')
@@ -772,22 +778,33 @@ class FocusedEvidenceTests(unittest.TestCase):
                      'head_branch': self.BRANCH, 'head_repository': {'full_name': self.REPO},
                      **run} for run in runs]
             runs_file.write_text(json.dumps({'workflow_runs': rows}))
+            compare_file = root / 'compare.json'
+            files = [{'filename': path, 'status': 'added', 'sha': git('rev-parse', f'{preview}:{path}')}
+                     for path in changed]
+            body = compare(files) if compare else None
+            if body is not None:
+                compare_file.write_text(json.dumps(body))
             gh = stub / 'gh'
             gh.write_text('#!/usr/bin/env bash\nset -eu\n[ "$1" = api ] && [ "$3" = --jq ] '
                           '|| { echo "unexpected gh call: $*" >&2; exit 9; }\n'
                           'printf "%s\\n" "$2" >> "$GH_CALLS"\n'
-                          'jq -r "$4" "$MOCK_RUNS"\n')
+                          'case "$2" in\n'
+                          f'  */compare/{base}...{self.EARLIER}) [ -f "$MOCK_COMPARE" ] || exit 1; jq -r "$4" "$MOCK_COMPARE" ;;\n'
+                          '  */compare/*) exit 1 ;;\n'
+                          '  *) jq -r "$4" "$MOCK_RUNS" ;;\n'
+                          'esac\n')
             gh.chmod(0o755)
             env.update(GITHUB_SHA=preview, ADMITTED_HEAD=head, REPO=self.REPO,
                        HEAD_REF=self.BRANCH, HEAD_REPO=self.REPO, GH_TOKEN='x',
-                       MOCK_RUNS=str(runs_file), GH_CALLS=str(root / 'calls'))
+                       MOCK_RUNS=str(runs_file), MOCK_COMPARE=str(compare_file),
+                       GH_CALLS=str(root / 'calls'))
             env.update({k: v.replace('{head}', head) for k, v in overrides.items()})
             done = subprocess.run(['bash', '--noprofile', '--norc', '-e', '-c', self.script],
                                   cwd=work, env=env, text=True, capture_output=True,
                                   timeout=20, check=False)
             calls = (root / 'calls').read_text() if (root / 'calls').exists() else ''
             if done.returncode == 0 and 'no package needs' not in done.stdout:
-                self.assertIn(f'head_sha={head}', calls)
+                self.assertIn(f'branch={self.BRANCH}&', calls)
                 self.assertIn('status=success', calls)
             return done.returncode, done.stdout + done.stderr
 
@@ -841,6 +858,47 @@ class FocusedEvidenceTests(unittest.TestCase):
                 self.assertNotEqual(rc, 0, out)
                 self.assertIn('::error::', out)
 
+    def test_earlier_head_with_the_same_change_set_carries_its_evidence(self) -> None:
+        rust = ['crates/ripr/src/lib.rs', 'xtask/src/x.rs']
+        earlier = {**self.title('ripr xtask'), 'head_sha': self.EARLIER}
+
+        def body(files: list[dict], **edits) -> dict:
+            return {'commits': [{'sha': 'f' * 40}, {'sha': self.EARLIER}], 'files': files, **edits}
+
+        rc, out = self.run_step(rust, [earlier], compare=body)
+        self.assertEqual(rc, 0, out)
+        self.assertIn(f'focused evidence carried from {self.EARLIER}', out)
+        refusals = {
+            'comparison unreadable': lambda files: None,
+            'other blob': lambda files: body([{**files[0], 'sha': '0' * 40}, *files[1:]]),
+            'extra file': lambda files: body([*files, {'filename': 'z', 'status': 'added', 'sha': '1' * 40}]),
+            'missing file': lambda files: body(files[1:]),
+            'renamed': lambda files: body([{**files[0], 'status': 'renamed'}, *files[1:]]),
+            'other status': lambda files: body([{**files[0], 'status': 'modified'}, *files[1:]]),
+            'head not last commit': lambda files: body(files, commits=[{'sha': self.EARLIER}, {'sha': 'f' * 40}]),
+            'no commits': lambda files: body(files, commits=[]),
+            'truncated file list': lambda files: body(files * 150),
+        }
+        for name, compare in refusals.items():
+            with self.subTest(refusal=name):
+                rc, out = self.run_step(rust, [earlier], compare=compare)
+                self.assertNotEqual(rc, 0, out)
+                self.assertIn('::error::', out)
+        for name, run in (('narrow title', {**self.title('ripr'), 'head_sha': self.EARLIER}),
+                          ('failed run', {**earlier, 'conclusion': 'failure'}),
+                          ('other branch', {**earlier, 'head_branch': 'main'})):
+            with self.subTest(refusal=name):
+                rc, out = self.run_step(rust, [run], compare=body)
+                self.assertNotEqual(rc, 0, out)
+
+    def test_docs_pinned_by_a_product_crate_need_that_crate(self) -> None:
+        # The fixture's crates/ripr source embeds docs/CI.md but not docs/X.md.
+        rc, out = self.run_step(['docs/X.md'], [self.title('xtask')])
+        self.assertEqual(rc, 0, out)
+        rc, out = self.run_step(['docs/CI.md'], [self.title('xtask')])
+        self.assertNotEqual(rc, 0, out)
+        rc, out = self.run_step(['docs/CI.md'], [self.title('ripr xtask')])
+        self.assertEqual(rc, 0, out)
 
 class DocsGateBaseTests(unittest.TestCase):
     """Execute the identity freeze against real local Git remotes, before Cargo."""

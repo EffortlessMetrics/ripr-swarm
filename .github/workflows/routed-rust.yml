@@ -806,9 +806,8 @@ jobs:
               tools/repo-policy/*) add repo-policy ;;
               Cargo.toml | Cargo.lock | rust-toolchain.toml | .cargo/*) add ripr-contract ripr xtask repo-policy ;;
               changelog.d/*) ;;
-              docs/* | *.md) add xtask ;;
-              .github/* | policy/* | tools/ci/*)
-                add xtask repo-policy
+              docs/* | *.md | .github/* | policy/* | tools/ci/*)
+                case "$path" in docs/* | *.md) add xtask ;; *) add xtask repo-policy ;; esac
                 # A product crate whose sources name the file (include_str!,
                 # pinned paths) also tests it.
                 for crate in ripr ripr-contract; do
@@ -820,17 +819,32 @@ jobs:
           [ "${#required[@]}" -gt 0 ] || { echo "no package needs focused evidence"; exit 0; }
           next="gh api -X POST repos/$REPO/actions/workflows/focused-tests.yml/dispatches -f ref=$HEAD_REF -f 'inputs[packages]=${required[*]}' -f 'inputs[filter]=all()'"
           [ "$HEAD_REPO" = "$REPO" ] || { echo "::error::Focused Tests runs only on this repository's branches; a fork head cannot supply focused evidence"; exit 1; }
-          rows=$(gh api "repos/$REPO/actions/workflows/focused-tests.yml/runs?event=workflow_dispatch&status=success&head_sha=$ADMITTED_HEAD&per_page=100" \
-            --jq '.workflow_runs[] | select(.head_sha == env.ADMITTED_HEAD and .event == "workflow_dispatch" and .conclusion == "success" and .head_repository.full_name == env.REPO and .head_branch == env.HEAD_REF) | .display_title')
           prefix="Focused tests $HEAD_REF ["
-          while IFS= read -r title; do
-            [[ "$title" == "$prefix"*"] all()" ]] || continue
-            packages=${title#"$prefix"}; packages=${packages%"] all()"}
-            missing=0
-            for p in "${required[@]}"; do [[ " $packages " == *" $p "* ]] || missing=1; done
-            [ "$missing" -eq 0 ] && { echo "focused evidence: $title"; exit 0; }
+          covers() {
+            [[ "$1" == "$prefix"*"] all()" ]] || return 1
+            local packages=${1#"$prefix"} p; packages=${packages%"] all()"}
+            for p in "${required[@]}"; do [[ " $packages " == *" $p "* ]] || return 1; done
+          }
+          # Successful same-repository dispatches on the PR branch, newest first, as "<head sha> <title>".
+          rows=$(gh api "repos/$REPO/actions/workflows/focused-tests.yml/runs?event=workflow_dispatch&status=success&branch=$HEAD_REF&per_page=100" \
+            --jq '.workflow_runs[] | select(.event == "workflow_dispatch" and .conclusion == "success" and .head_repository.full_name == env.REPO and .head_branch == env.HEAD_REF and (.head_sha | test("^[0-9a-f]{40}$"))) | "\(.head_sha) \(.display_title)"')
+          while IFS=' ' read -r sha title; do
+            [ "$sha" = "$ADMITTED_HEAD" ] && covers "$title" && { echo "focused evidence: $title"; exit 0; }
           done <<< "$rows"
-          echo "::error::no green Focused Tests run with filter all() covering '${required[*]}' on $ADMITTED_HEAD. Dispatch it, wait for green, then re-apply merge-ready: $next"
+          # #17709: updating the branch from main must not force a new run. An
+          # earlier head's run counts when that head's own change set (against
+          # its merge base with the preview's base) names the same paths with the
+          # same statuses and resulting blobs as the admitted preview's. Renames,
+          # copies, truncated file lists and unreadable comparisons never count.
+          own=$(git diff --raw --no-renames --no-abbrev HEAD^1 HEAD | awk -F '\t' '{split($1, m, " "); st = substr(m[5], 1, 1); print st " " (st == "D" ? "-" : m[4]) " " $2}' | LC_ALL=C sort)
+          checked=0
+          while IFS=' ' read -r sha title; do
+            [ "$sha" != "$ADMITTED_HEAD" ] && covers "$title" && [ "$checked" -lt 5 ] || continue
+            checked=$((checked + 1))
+            theirs=$(SHA=$sha gh api "repos/$REPO/compare/$(git rev-parse HEAD^1)...$sha" --jq 'if (.files | length) >= 300 or (.commits | length) == 0 or .commits[-1].sha != env.SHA then error("unusable comparison") else .files[] | (if .status == "added" then "A" elif .status == "modified" then "M" elif .status == "removed" then "D" else "X" end) + " " + (if .status == "removed" then "-" else .sha end) + " " + .filename end' | LC_ALL=C sort) || continue
+            [ -n "$own" ] && [ "$own" = "$theirs" ] && { echo "focused evidence carried from $sha (same change set): $title"; exit 0; }
+          done <<< "$rows"
+          echo "::error::no green Focused Tests run with filter all() covering '${required[*]}' on $ADMITTED_HEAD or on an earlier head with the same change set. Dispatch it, wait for green, then re-apply merge-ready: $next"
           exit 1
 
   rust-github:
