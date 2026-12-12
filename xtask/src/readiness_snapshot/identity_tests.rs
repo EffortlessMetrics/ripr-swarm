@@ -179,8 +179,8 @@ fn rehearsal_identity_does_not_execute_configured_helpers() -> Result<(), String
             _ => return Err(format!("unknown filter fixture case: {case}")),
         }
         assert_eq!(
-            git_worktree_clean().unwrap_err(),
-            "source inspection refuses clean/process filter helpers applied to tracked files"
+            git_worktree_clean().err().as_deref(),
+            Some("source inspection refuses clean/process filter helpers applied to tracked files")
         );
         return Ok(());
     }
