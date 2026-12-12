@@ -171,8 +171,10 @@ guarded-return refusal stands: its twin `trap-steps-early-return`
 (`if steps(2) < 1000 { return; }` before `assert_eq!(steps(2), 14)`, which
 also returns early for every wrong value below 1000) stays
 `reachable_unrevealed`. A guard that holds at `e` but at no wrong value
-(`== e`) lets every wrong value reach the assertion; it still reads as a
-gap and is a separate, pre-existing case (#7044). A call with a
+(`== e`) lets every wrong value reach the assertion, so it is the same
+analyzer limit (#7044): `AssertionRefusal::ValueGuard` with
+`fires_at_expected`, disclosed as returning only at the value the assertion
+expects rather than as sparing it. A call with a
 string or char literal argument stays out, since matching the guard's
 call ignores whitespace. Both cases' labeled mutants were run (runtime mutant
 kill truth in the verdict corpus). An unconditional `return;` before the
