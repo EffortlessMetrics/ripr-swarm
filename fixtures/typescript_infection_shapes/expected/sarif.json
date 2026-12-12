@@ -180,7 +180,7 @@
               "repair_route": "add probe-specific discriminator extraction for this expression before repair packet projection",
               "source": "check_typescript_preview",
               "static_limits": [],
-              "suggested_assertion_shape": "Add an exact return-value assertion for the changed output.",
+              "suggested_assertion_shape": "No related test call enters `b === 0`: observed `safeDiv` calls: `(4, 2)`. Add a test input that exercises the changed behavior.",
               "verify": {
                 "command": "npx --no-install vitest run tests/safe_div.test.ts"
               },
@@ -675,7 +675,7 @@
             }
           ],
           "message": {
-            "text": "Changed code `return opts?.max ?? 20;` may be reached by tests, but static analysis cannot tell whether their inputs exercise it. Next step: TypeScript preview advisory: infection is not established for this edit shape, so no assertion is requested and no repair packet is emitted; show a test input that changes the behavior first."
+            "text": "Missing check: The calls to `cap` whose whole result ripr could read under a strong assertion supply a non-nullish `max`, which skips the changed fallback at line 27 on tho... Changed code `return opts?.max ?? 20;` may be reached by tests, but static analysis cannot tell whether their inputs exercise it. Next step: To exercise the changed fallback, call `cap` with an object that omits `max` for `opts` and check the `20` fallback."
           },
           "partialFingerprints": {
             "riprFingerprintV1": "ripr.finding.infection_unknown|probe:src_pricing.ts:typescript_preview:1ba7ffcf|probe:src_pricing.ts:typescript_preview:1ba7ffcf|fixtures/typescript_infection_shapes/input/src/pricing.ts"
@@ -696,7 +696,18 @@
             "kind": "finding",
             "language": "typescript",
             "language_status": "preview",
-            "missing_discriminators": [],
+            "missing_discriminators": [
+              {
+                "flow_sink": {
+                  "kind": "return_value",
+                  "line": 27,
+                  "owner": "typescript:src/pricing.ts::cap",
+                  "text": "return opts?.max ?? 20;"
+                },
+                "reason": "The calls to `cap` whose whole result ripr could read under a strong assertion supply a non-nullish `max`, which skips the changed fallback at line 27 on those inputs.",
+                "value": "call `cap` with an object that omits `max` for `opts` and check the `20` fallback"
+              }
+            ],
             "observed_values": [],
             "owner": "typescript:src/pricing.ts::cap",
             "owner_kind": "function",
@@ -727,9 +738,9 @@
                 }
               ],
               "repair_packet_ready": false,
-              "repair_route": "add probe-specific discriminator extraction for this expression before repair packet projection",
+              "repair_route": "To exercise the changed fallback, call `cap` with an object that omits `max` for `opts` and check the `20` fallback.",
               "unlock_condition": null,
-              "why_not_actionable": "TypeScript preview found related test evidence but cannot name a safe target check or observer shape"
+              "why_not_actionable": "The asserted inputs skip the fallback and the effect on other calls is unknown"
             },
             "probe_delta": "value",
             "probe_family": "return_value",
@@ -754,7 +765,7 @@
               "infect": {
                 "confidence": "low",
                 "state": "unknown",
-                "summary": "TypeScript preview adapter does not model infection for this `fallback_literal` edit: the edit changes the literal operand of a `??` / `||` fallback, and the adapter does not model whether any test input takes the fallback."
+                "summary": "The calls to `cap` whose whole result ripr could read under a strong assertion supply a non-nullish `max`, which skips the changed fallback at line 27 on those inputs."
               },
               "observe": {
                 "confidence": "low",
@@ -776,7 +787,7 @@
             "stop_reasons": [
               "infection_evidence_unknown"
             ],
-            "suggested_next_action": "TypeScript preview advisory: infection is not established for this edit shape, so no assertion is requested and no repair packet is emitted; show a test input that changes the behavior first.",
+            "suggested_next_action": "To exercise the changed fallback, call `cap` with an object that omits `max` for `opts` and check the `20` fallback.",
             "tool": "ripr",
             "typescript_preview_card": {
               "authority_boundary": "preview_advisory_only",
@@ -790,7 +801,7 @@
                 "No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.",
                 "This card is advisory and is not a repair packet."
               ],
-              "missing_discriminator": null,
+              "missing_discriminator": "call `cap` with an object that omits `max` for `opts` and check the `20` fallback",
               "oracle_kind": "exact_value",
               "oracle_strength": "strong",
               "owner": "cap",
@@ -802,14 +813,14 @@
                 "name": "pricing cap"
               },
               "repair_packet_ready": false,
-              "repair_route": "add probe-specific discriminator extraction for this expression before repair packet projection",
+              "repair_route": "To exercise the changed fallback, call `cap` with an object that omits `max` for `opts` and check the `20` fallback.",
               "source": "check_typescript_preview",
               "static_limits": [],
-              "suggested_assertion_shape": "Exact-value evidence is present; verify it targets the changed discriminator.",
+              "suggested_assertion_shape": "The calls to `cap` whose whole result ripr could read under a strong assertion supply a non-nullish `max`, which skips the changed fallback at line 27 on those inputs. To exercise the changed fallback, call `cap` with an object that omits `max` for `opts` and check the `20` fallback.",
               "verify": {
                 "command": "npx --no-install vitest run tests/pricing.test.ts"
               },
-              "why_not_actionable": "TypeScript preview found related test evidence but cannot name a safe target check or observer shape"
+              "why_not_actionable": "The asserted inputs skip the fallback and the effect on other calls is unknown"
             }
           },
           "ruleId": "ripr.finding.infection_unknown"
@@ -954,7 +965,7 @@
               "repair_route": "add probe-specific discriminator extraction for this expression before repair packet projection",
               "source": "check_typescript_preview",
               "static_limits": [],
-              "suggested_assertion_shape": "Exact-value evidence is present; verify it targets the changed discriminator.",
+              "suggested_assertion_shape": "No related call lets the default of `loud` apply: observed `say` calls: `(\"a\", true)`. Add a test input that exercises the changed behavior.",
               "verify": {
                 "command": "npx --no-install vitest run tests/pricing.test.ts"
               },

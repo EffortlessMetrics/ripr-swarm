@@ -12,13 +12,13 @@ Analysis outcome: findings below (analysis complete)
 
 Start here:
   State: preview language, advisory only
-  Safe next action: this TypeScript preview finding's repair packet is not ready (TypeScript preview found related test evidence but cannot name a safe target check or observer shape); `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; add or strengthen a test by hand, then rerun `ripr check`
+  Safe next action: this TypeScript preview finding's repair packet is not ready (TypeScript preview found related test evidence but cannot name a safe target check or observer shape); `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; add a test input that exercises the changed behavior, then rerun `ripr check`
   File: src/guard.ts:3
   Language: typescript
   Language status: preview
   Static exposure: unrevealed (severity: warning, confidence 0.40)
   Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; related tests hold no exact-value oracle (weak or smoke assertion). Preview score, not on the same scale as Rust confidence.
-  Why unrevealed: a related test reaches this change, but no assertion tells the old and new behavior apart
+  Why unrevealed: No related test call enters `b === 0`: observed `safeDiv` calls: `(4, 2)`
   Changed behavior: return b;
   Missing check: The change to `safeDiv` sits inside `b === 0`, and no related test call enters it:
     observed `safeDiv` calls: `(4, 2)`. The changed line never runs under the tests, so no assertion
@@ -36,7 +36,7 @@ Next: drill into the top finding:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/typescript_infection_shapes/input --diff <cwd>/fixtures/typescript_infection_shapes/diff.patch --mode fast probe:src_guard.ts:typescript_preview:0e63c99e
   ripr context --root <cwd>/fixtures/typescript_infection_shapes/input --diff <cwd>/fixtures/typescript_infection_shapes/diff.patch --mode fast --at probe:src_guard.ts:typescript_preview:0e63c99e
-  no repair start offered: ripr has no complete repair packet for this TypeScript finding (TypeScript preview found related test evidence but cannot name a safe target check or observer shape); add or strengthen the test by hand as the Next step above says, then rerun `ripr check`
+  no repair start offered: ripr has no complete repair packet for this TypeScript finding (TypeScript preview found related test evidence but cannot name a safe target check or observer shape); add the missing input described in the Next step above, then rerun `ripr check`
   Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
@@ -55,7 +55,7 @@ Hidden:
     - src/guard.ts:9 (weak); kind: return_value; reason: Related test reaches `floorAt` but the strongest extracted oracle is `relational_check`; upgrade by adding an exact-value (`toBe` / `toEqual` / `toStrictEqual`) assertion or a…
     - src/pricing.ts:3 (unknown: infection unclear); kind: return_value; reason: The change to `bulk` is a `literal_return` edit: the edit changes a literal return value, and the adapter does not model whether any test input reaches this return. No assertion…
     - src/pricing.ts:24 (exposed); kind: return_value; reason: Related test reaches `div` with an `exact_value` oracle. Static evidence suggests the changed behavior is observed under an exact-value or exact-error-variant check.
-    - src/pricing.ts:27 (unknown: infection unclear); kind: return_value; reason: The change to `cap` is a `fallback_literal` edit: the edit changes the literal operand of a `??` / `||` fallback, and the adapter does not model whether any test input takes the…
+    - src/pricing.ts:27 (unknown: infection unclear); kind: return_value; reason: call `cap` with an object that omits `max` for `opts` and check the `20` fallback
     - src/pricing.ts:32 (unrevealed); kind: predicate; reason: The change to `say` only moves the default value of `loud`, and every related call passes that argument: observed `say` calls: `("a", true)`. The default never applies under the…
   Hidden classes:
     exposed = tests appear to notice the change

@@ -19,6 +19,7 @@ fn private_member_unknown_maps_to_non_actionable_unknown_state() {
         None,
         false,
         &[],
+        None,
         "related test",
         true,
     );
@@ -38,6 +39,7 @@ fn private_member_unknown_wins_over_incomplete_packet_branch() {
         None,
         true,
         std::slice::from_ref(&fact),
+        None,
         "related test",
         true,
     );
@@ -57,6 +59,7 @@ fn incomplete_repair_packet_when_discriminators_present() {
         None,
         true,
         std::slice::from_ref(&fact),
+        None,
         "related test",
         false,
     );
@@ -89,6 +92,7 @@ fn every_returnable_gap_state_is_an_evidence_state_word() {
                             static_limit,
                             owner_call,
                             missing_discriminators,
+                            None,
                             "related test",
                             private_member,
                         );
@@ -117,4 +121,20 @@ fn every_returnable_gap_state_is_an_evidence_state_word() {
             "drift guard sweep must exercise `{required}`"
         );
     }
+}
+
+#[test]
+fn unknown_boundary_input_does_not_describe_a_property_fallback() {
+    let fact = sample_missing_discriminator();
+    let result = typescript_actionability_for(
+        &ExposureClass::InfectionUnknown,
+        None,
+        true,
+        std::slice::from_ref(&fact),
+        None,
+        "related test",
+        false,
+    );
+    assert_eq!(result.category, "incomplete_repair_packet");
+    assert!(!result.missing_summary().contains("fallback"));
 }

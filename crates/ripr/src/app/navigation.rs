@@ -411,6 +411,8 @@ pub(crate) enum RepairRouteRefusal {
         /// The blocker is a static limit raised from the changed production
         /// code, which no test change clears (#17693).
         production_side_limit: bool,
+        /// A source-backed TypeScript input to try before changing an assertion.
+        input_step: Option<&'static str>,
     },
     /// The finding's file belongs to a language adapter whose findings the
     /// seam inventory behind `ripr repair` cannot bind (#9102). The
@@ -560,24 +562,29 @@ impl RepairRouteRefusal {
                 language,
                 reason,
                 production_side_limit: true,
+                ..
             } => format!(
                 "no repair start offered: ripr has no complete repair packet for this {language} \
                  finding ({reason}); a test change cannot clear that limit, so check the changed \
                  code by hand instead of adding a test (`ripr check --format human-full` prints \
                  the Static limitation guidance)"
             ),
-            Self::PreviewPacketNotComplete { language, reason, .. } if language == "Python" => {
+            Self::PreviewPacketNotComplete {
+                language,
+                reason,
+                input_step,
+                ..
+            } => {
+                let action = if language == "Python" {
+                    "follow the Safe next action above"
+                } else {
+                    input_step.unwrap_or("add or strengthen the test by hand as the Next step above says")
+                };
                 format!(
                     "no repair start offered: ripr has no complete repair packet for this \
-                     {language} finding ({reason}); follow the Safe next action above, then rerun \
-                     `ripr check`"
+                     {language} finding ({reason}); {action}, then rerun `ripr check`"
                 )
             }
-            Self::PreviewPacketNotComplete { language, reason, .. } => format!(
-                "no repair start offered: ripr has no complete repair packet for this {language} \
-                 finding ({reason}); add or strengthen the test by hand as the Next step above \
-                 says, then rerun `ripr check`"
-            ),
             Self::NoSeamInventory { language, file } => format!(
                 "no repair start offered: {}",
                 super::task_first::no_seam_inventory_reason_plain(language, file)

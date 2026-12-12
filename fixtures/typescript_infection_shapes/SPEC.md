@@ -34,6 +34,10 @@ ripr check \
   `typescript_infection: unknown (<shape>)` evidence line, the
   `infection_evidence_unknown` stop reason, no missing discriminator, no
   "assertion too weak" row and `repair_packet_ready = false`;
+- the strong assertion on `cap({ max: 3 })` skips the changed fallback.
+  The finding suggests calling `cap` with an object that omits `max` and
+  checking for `20` (#10705, RIPR-SPEC-0246 rule 5). Infection remains
+  unknown and the repair packet stays closed.
 - the comment-only edit emits no finding under any oracle (#10706); the identity no-op under a strong oracle keeps `exposed`, because the adapter cannot prove `+ 0` neutral for strings or BigInt;
 - the arm no test input enters reads `reachable_unrevealed` (no stop reason: it is a concrete gap, not an unknown) with infection
   `no` (`typescript_infection: no (branch_not_entered)`), never

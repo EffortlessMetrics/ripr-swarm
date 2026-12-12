@@ -361,3 +361,31 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_infection_shapes (31)
+
+Reason:
+RIPR-SPEC-0027: a TypeScript branch skipped by every related test input names the missing input in the safe next action and suggested assertion shape (#10705)
+
+Command:
+`cargo xtask goldens bless typescript_infection_shapes --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/sarif.json`
+- `expected/github.txt`
+
+## Pending — typescript_infection_shapes (32)
+
+Reason:
+RIPR-SPEC-0246 rule 5 (#10705) shows how to exercise the changed fallback in `cap` when the strong assertion supplies `max`. Infection stays unknown and the repair packet stays closed.
+
+Command:
+`ripr check --root fixtures/typescript_infection_shapes/input --diff fixtures/typescript_infection_shapes/diff.patch --mode fast` with the fixture format flags and the Linux xtask output normalizers.
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/sarif.json`
+- `expected/github.txt`

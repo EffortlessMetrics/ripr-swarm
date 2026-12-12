@@ -325,7 +325,9 @@ fn changed_default_names_the_call_that_omits_the_option() -> Result<(), String> 
     assert_eq!(finding.class, ExposureClass::WeaklyExposed);
     assert_eq!(
         omission_facts(&finding),
-        vec!["call `slugify` without `lowercase` and assert the result of the `true` default"]
+        vec![
+            "call `slugify` with an object that omits `lowercase` for `options` and check the `true` fallback"
+        ]
     );
     Ok(())
 }
@@ -410,6 +412,24 @@ fn changed_default_reader_is_closed() {
         )
         .is_none()
     );
+}
+
+#[test]
+fn an_omitted_property_must_distinguish_the_fallback_literals() {
+    let params = vec!["options".to_string()];
+    let omitted = |key: &str, old: &str, new: &str| {
+        NullishChainChange::read(
+            &format!("return options.{key} ?? {old};"),
+            &format!("return options.{key} ?? {new};"),
+            &params,
+        )
+        .map(|change| change.input("{}"))
+    };
+    assert_eq!(omitted("max", "10", "20"), Some(ChainInput::Differs));
+    assert_eq!(omitted("max", "1", "1.0"), Some(ChainInput::Unreached));
+    for key in ["toString", "__lookupGetter__", "__defineSetter__"] {
+        assert_eq!(omitted(key, "10", "20"), Some(ChainInput::Unknown), "{key}");
+    }
 }
 
 // #15357 review: with `p = {}`, an explicit `undefined` binds `{}`, whose
