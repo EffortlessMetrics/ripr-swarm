@@ -26,7 +26,10 @@ fn scratch() -> Result<PathBuf, String> {
     Ok(dir)
 }
 
-fn run_ripr(dir: &PathBuf, args: &[&str]) -> Result<Output, String> {
+fn run_ripr<S: AsRef<std::ffi::OsStr> + std::fmt::Debug>(
+    dir: &PathBuf,
+    args: &[S],
+) -> Result<Output, String> {
     Command::new(env!("CARGO_BIN_EXE_ripr"))
         .args(args)
         .current_dir(dir)
@@ -49,7 +52,7 @@ fn catalog(dir: &PathBuf) -> Result<Vec<Value>, String> {
         .ok_or_else(|| "help --json has no commands array".to_string())
 }
 
-/// The code a row declares for "could not complete". `gate evaluate`,
+/// The code a row declares for "could not complete". `gate`, `gate evaluate`,
 /// `gate check` and `reports ci-packet` name that state `config_error`.
 fn declared_failure_code(row: &Value) -> Option<i64> {
     let exit = &row["exit"];
@@ -226,6 +229,7 @@ fn only_documented_commands_declare_a_decision_exit() -> Result<(), String> {
         "agent verify-execute",
         "continue",
         "doctor",
+        "gate",
         "gate check",
         "gate evaluate",
         "repair",
@@ -237,6 +241,35 @@ fn only_documented_commands_declare_a_decision_exit() -> Result<(), String> {
         return Err(format!(
             "commands declaring exit 3 changed; update docs/EXIT_CODES.md and this list together.\n got: {declares_three:?}\nwant: {expected:?}"
         ));
+    }
+    Ok(())
+}
+
+/// #17735: a non-UTF-8 argument (a legal legacy-encoded file name on Unix)
+/// is refused as ordinary usage with exit 2, never the internal-error panic
+/// report and backtrace `std::env::args()` produced.
+#[cfg(unix)]
+#[test]
+fn a_non_utf8_argument_is_refused_as_usage_not_a_panic() -> Result<(), String> {
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
+    let dir = scratch()?;
+    for args in [
+        vec![
+            OsString::from("check"),
+            OsString::from("--diff"),
+            OsString::from_vec(b"bad\xff.diff".to_vec()),
+        ],
+        vec![OsString::from_vec(b"chec\xff".to_vec())],
+    ] {
+        let output = run_ripr(&dir, &args)?;
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{args:?}: {stderr}");
+        assert!(output.stdout.is_empty(), "{args:?}: stdout must stay empty");
+        assert!(stderr.contains("is not valid UTF-8"), "{stderr}");
+        assert!(stderr.contains("Pass a UTF-8 spelling instead"), "{stderr}");
+        assert!(!stderr.contains("internal error"), "{stderr}");
+        assert!(!stderr.contains("backtrace"), "{stderr}");
     }
     Ok(())
 }

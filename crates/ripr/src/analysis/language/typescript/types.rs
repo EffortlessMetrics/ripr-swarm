@@ -803,8 +803,8 @@ pub(crate) struct TypeScriptOwnerExtractionGap {
     pub(crate) sample_line: usize,
     /// Detected shape, one of `arrow-function class field`,
     /// `class method with unsupported key`, `class static block`,
-    /// `accessor auto-accessor`, `enum declaration`, or
-    /// `module/namespace declaration`.
+    /// `accessor auto-accessor`, `enum declaration`,
+    /// `module/namespace declaration`, or `module-scope loop or branch`.
     pub(crate) shape: &'static str,
     /// Source snippet (single-line, bounded) of the unextracted owner shape.
     pub(crate) snippet: String,
