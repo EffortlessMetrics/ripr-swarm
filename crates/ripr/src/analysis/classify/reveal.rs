@@ -2672,6 +2672,10 @@ fn analyze_related_assertions(
         }
     }
     let override_owner = override_owner.map(|owner| owner.with_setters(&override_setters));
+    // #18866: the operand positions a changed tuple-struct constructor of
+    // the owner's own type moved (`Size(n * 1024, n + 1)` moves `1` only).
+    let tuple_operands = override_owner
+        .and_then(|owner| tuple_operand_read::changed_tuple_operands(probe, owner.impl_type()));
     // RIPR-SPEC-0228: a field-path collection write (`self.log.push(..)`) is
     // observed by a read of that field, never by a shared name alone.
     let field_write = field_collection_write_path(&probe.expression);
@@ -3373,6 +3377,25 @@ fn analyze_related_assertions(
                         owner_bound,
                     )
                     .1;
+            }
+            // #18866: an assertion that reaches the owner's tuple-struct
+            // result only through reads of operands the diff left alone
+            // (`Size::kb(2).0` beside a changed operand `1`) compares a value
+            // both versions share. A token it shares with the changed line
+            // (the type name in `Size::kb`) confirms nothing.
+            if has_token_match
+                && tuple_operands
+                    .as_ref()
+                    .zip(match_context.owner_callee)
+                    .is_some_and(|(operands, owner)| {
+                        tuple_operand_read::reads_only_unchanged_operands(
+                            &assertion.text,
+                            owner,
+                            operands,
+                        )
+                    })
+            {
+                has_token_match = false;
             }
             // #17327: in a test that calls the owner itself, a shared name
             // confirms a value probe only in an assertion that names a call
@@ -4225,6 +4248,8 @@ mod owner_selected_expected;
 
 #[cfg(kani)]
 mod kani_proofs;
+
+mod tuple_operand_read;
 
 /// True when an equality assertion compares one stable value read with a copy
 /// of itself (#13037): both operands are the same place (a binding with
