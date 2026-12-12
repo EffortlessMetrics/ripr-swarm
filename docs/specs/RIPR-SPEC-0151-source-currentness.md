@@ -45,11 +45,13 @@ TypeScript resolve it from the probe delta, and Perl from the rule below.
 
 Perl fact-packet findings (#6586) resolve from what ripr observed, not from
 producer claims: a finding is `candidate_current` only when its source file
-is on disk under the analysis root after resolving symlinks (so ingestion
-verified the packet's
-digest against it) and the diff adds a line inside the packet change's
-range whose text matches the verified source at that line, so a stale diff
-cannot promote a finding. A source that exists but cannot be read rejects the packet at
+is on disk under the analysis root after resolving symlinks, the bytes ripr
+reads for the comparison (once per file, through the bounded input reader)
+still hash to the packet's declared digest, and the diff adds at least one
+line inside the packet change's range with every such line's text matching
+the verified source at that line (#6849). A diff whose in-range added text
+differs from the source on any line, including one where only a trivial line
+such as `}` or `1;` happens to match, cannot promote a finding. A source that exists but cannot be read rejects the packet at
 ingestion, so it never counts as verified. A fixture-only packet, or a change
 the diff does not add a line to, stays `unresolved_subject`. Such a change
 still yields its finding, but its file is not a changed file: the diff-mode
@@ -74,8 +76,11 @@ removed source (#15335). The location coordinate above is shared by every
 line of one removed run, so it cannot tell two removed statements apart;
 `base_line` can. Rust reads it from the diff: the removed line at the probe's
 coordinate whose trimmed text is the probe's `before`. When two removed lines
-of one run have the same text the probe cannot be matched to one of them and
-`base_line` is absent, never guessed. Python and TypeScript deleted-line
+of one run have the same text, the probes of one family are produced in
+removed-line order, so the nth identical-text probe takes the nth identical
+removed line (#18014), but only when the count of those probes equals the
+count of identical removed lines; otherwise the position does not determine
+the pairing and `base_line` is absent, never guessed. Python and TypeScript deleted-line
 records set it from the removed line they were built from. A
 `candidate_current` finding never carries it. `base_line` counts lines in the
 base revision of the file. The finding's path is always the candidate path,
@@ -89,9 +94,20 @@ hover and the agent format's `stop=` reason name the old line too. Removed
 lines of one run share one current-file position, so their diagnostics
 overlap and hover describes one finding: it lists the other removed findings
 at that position under `Other removed code at this position`, each with its
-old line, at most five. The MCP
+old line, at most five. Each listed expression is a CommonMark code span fenced by a backtick
+run longer than any run inside it, so a TypeScript template literal cannot end
+the span early (#18014); code without backticks keeps its single-backtick span. The MCP
 gap document carries `base_line` beside the unchanged `location`, and its
-brief text prints `source: base_deleted (old line N)`. SARIF,
+brief text prints `source: base_deleted (old line N)`. The context
+packet JSON carries `base_line` directly after `source_currentness` under the
+same presence rule, with `probe.line` unchanged (#18014). The agent gap packet
+is projected from the gap decision ledger, which never projects a
+`base_deleted` or `moved_or_renamed` finding into an agent packet (the
+findings path forms no record for one, and `projection_eligible` requires
+`candidate_current` for `agent_packet`; pinned by
+`base_deleted_findings_project_to_no_gap_records` and
+`authority_projections_require_proven_candidate_currentness`), so it never
+has a removed-code finding to carry the field. SARIF,
 GitHub annotations, LSP diagnostics and `--at FILE:LINE` selection keep using
 the location coordinate, which names a line that exists in the candidate.
 
@@ -133,10 +149,13 @@ the location coordinate, which names a line that exists in the candidate.
   evidence-less shape; those stay `unresolved_subject`.
 - Accept: two statements removed together report the same `probe.line` and
   different `base_line` values, each the statement's old-file line.
-- Reject: a `base_line` on a `candidate_current` finding, or on a Rust
-  removed line that shares its text with another line of the same removed
-  run. Python and TypeScript build one record per removed line, so identical
-  removed lines there each keep their own `base_line`.
+- Reject: a `base_line` on a `candidate_current` finding. It is withheld on a
+  Rust removed line that shares its text with another line of the same removed
+  run unless position determines the pairing (the probe count matches the
+  identical-line count). Identical removed lines whose probe count
+  matches each take their own `base_line` by position (#18014). Python and
+  TypeScript build one record per removed line, so identical removed lines
+  there each keep their own `base_line`.
 
 ## Test Mapping
 
@@ -154,12 +173,19 @@ the changed-file count includes only files the diff adds a line to. The
 re-blessed golden corpus (176 fixtures) carries the field on every
 finding with no other behavioral delta.
 
-`removed_probe_base_line_is_the_old_file_line` and
-`base_line_is_withheld_when_it_cannot_be_singled_out` in the same module pin
-the Rust `base_line` rule. `crates/ripr/tests/cli_smoke/removed_base_line.rs`
+`removed_probe_base_line_is_the_old_file_line`,
+`base_line_is_withheld_when_it_cannot_be_singled_out` and
+`identical_removed_lines_are_named_by_position_only_when_it_determines_them`
+in the same module pin the Rust `base_line` rule, and
+`rust_identical_removed_statements_name_their_own_old_lines` and
+`rust_identical_removed_lines_each_report_their_own_old_line` pin the
+identical-text pairing through the binary. `crates/ripr/tests/cli_smoke/removed_base_line.rs`
 drives the real binary over a two-statement removal in Rust, Python and
 TypeScript and reads `base_line` from check JSON, the human rows and the
 `--format human-full` `source:` line.
+`rust_context_packet_carries_the_old_line_of_removed_code` and
+`rust_context_packet_of_added_code_has_no_base_line` in the same file pin the
+context packet's `base_line` and its absence on a candidate-current finding.
 `only_a_candidate_current_finding_is_actionable_and_others_disclose_why`
 (`crates/ripr-contract/src/domain/probe/decision_helper_tests.rs`) pins the
 shared sentence with and without an old line,

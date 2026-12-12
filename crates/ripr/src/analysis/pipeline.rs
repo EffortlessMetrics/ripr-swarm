@@ -425,16 +425,19 @@ pub(crate) fn run_diff_pipeline_with_oracle_policy_and_rust_config(
                 })
             })
         });
+        let from_head = loaded.effective_base.is_some();
         let result = committed_source::with_overlay(overlay.clone(), || {
-            run_pipeline_for_diff_text_with_language_config(
-                options,
-                oracle_policy,
-                languages,
-                rust_config,
-                language_config,
-                intake,
-                &loaded.text,
-            )
+            super::linguist_attributes::with_attributes_from_head(from_head, || {
+                run_pipeline_for_diff_text_with_language_config(
+                    options,
+                    oracle_policy,
+                    languages,
+                    rust_config,
+                    language_config,
+                    intake,
+                    &loaded.text,
+                )
+            })
         });
         let analyzed_revisions = match probes {
             Some(handle) => handle.join().ok(),
@@ -1053,7 +1056,7 @@ fn unanalyzed_source_language_limitation(
             AnalysisLimitationKind::LanguageScopeUnsupported,
             AnalysisStage::LanguageAdapter,
             AnalysisRecovery::new(
-                AnalysisRecoveryKind::InspectFailure,
+                AnalysisRecoveryKind::VerifySeparately,
                 format!(
                     "Not analyzed ({languages}): {listed}. ripr analyzes Rust, plus \
                      TypeScript/JavaScript and Python as previews; review these changes with \
@@ -1650,6 +1653,15 @@ fn run_pipeline_for_diff_text_with_language_config(
     if let Some(note) = letter_case_misses.note() {
         disclose!("{}", terminal_safe(format!("ripr: warning: {note}")));
     }
+    // Files the repository marks `linguist-generated`/`linguist-vendored`
+    // in .gitattributes are requested scope, like `--exclude`: named in a
+    // scope note, never analyzed, never counted as skipped coverage.
+    let linguist = super::linguist_attributes::partition_linguist_marked(
+        &options.root,
+        changed_files,
+        options.git_timeout,
+    )?;
+    let changed_files = linguist.kept;
     // #10796: the scoped intake completed — publish the adapter-facing scoped
     // file count and the out-of-scope count. These are intake quantities, not
     // raw Git path counts and not adapter result counts.
@@ -1680,7 +1692,7 @@ fn run_pipeline_for_diff_text_with_language_config(
                 AnalysisLimitationKind::LanguageScopeUnsupported,
                 AnalysisStage::DiffParse,
                 AnalysisRecovery::new(
-                    AnalysisRecoveryKind::InspectFailure,
+                    AnalysisRecoveryKind::EditSource,
                     LFS_POINTER_SOURCE_RECOVERY,
                 )?,
             )
@@ -1688,6 +1700,8 @@ fn run_pipeline_for_diff_text_with_language_config(
             .with_detail(lfs_pointer_source_detail(&lfs_pointer_sources))?,
         );
     }
+    limitations.extend(linguist.note);
+    configured_exclusions.extend(linguist.exclusions);
     let mut harness_projections: Vec<crate::analysis::harness_projection::TestHarnessProjection> =
         Vec::new();
     let deleted_file_count = parsed_diff.deleted_file_count;
@@ -2611,10 +2625,7 @@ fn run_pipeline_for_diff_text_with_language_config(
             AnalysisLimitation::new(
                 AnalysisLimitationKind::LanguageScopeUnsupported,
                 AnalysisStage::DiffParse,
-                AnalysisRecovery::new(
-                    AnalysisRecoveryKind::InspectFailure,
-                    BINARY_SOURCE_RECOVERY,
-                )?,
+                AnalysisRecovery::new(AnalysisRecoveryKind::EditSource, BINARY_SOURCE_RECOVERY)?,
             )
             .with_affected_items(binary_sources.len() as u64)?
             .with_detail(binary_source_detail(&binary_sources))?,
@@ -4017,9 +4028,12 @@ fn has_only_non_text_changes(diff_text: &str) -> bool {
 /// What a diff of only complete binary or mode-change sections carries.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum NonTextShape {
-    /// At least one section changes binary bytes.
+    /// At least one section changes binary bytes of a path a language
+    /// adapter routes, or of a path the header does not name unambiguously.
     CarriesBinary,
-    /// Every section only changes a file mode; no byte changed (#17359).
+    /// No section changes a source byte: every section only changes a file
+    /// mode (#17359) or the bytes of an asset no adapter routes, such as
+    /// `logo.png` (#17362), exactly as a `.md` edit beside it would be.
     ModeOnly,
 }
 
@@ -4038,9 +4052,14 @@ fn non_text_only_shape(diff_text: &str) -> Option<NonTextShape> {
         if line.starts_with("diff --git ") {
             if let Some(done) = section {
                 all_ok &= done.is_complete();
-                binary |= done.carries_binary();
+                binary |= done.carries_source_binary();
             }
-            section = Some(NonTextSection::default());
+            section = Some(NonTextSection {
+                asset: crate::analysis::diff_intake_disclosure::git_header_names_unrouted_path(
+                    line.trim_start_matches("diff --git "),
+                ),
+                ..NonTextSection::default()
+            });
             sections += 1;
             continue;
         }
@@ -4050,7 +4069,7 @@ fn non_text_only_shape(diff_text: &str) -> Option<NonTextShape> {
     }
     if let Some(done) = section {
         all_ok &= done.is_complete();
-        binary |= done.carries_binary();
+        binary |= done.carries_source_binary();
     }
     (sections > 0 && all_ok).then_some(if binary {
         NonTextShape::CarriesBinary
@@ -4062,6 +4081,9 @@ fn non_text_only_shape(diff_text: &str) -> Option<NonTextShape> {
 /// What one `diff --git` section has shown of a non-text change (#15862).
 #[derive(Clone, Copy, Default)]
 struct NonTextSection {
+    /// #17362: the header names one path no language adapter routes, and no
+    /// rename or copy line names a routed one.
+    asset: bool,
     sentinel: bool,
     old_mode: bool,
     new_mode: bool,
@@ -4070,6 +4092,9 @@ struct NonTextSection {
 
 impl NonTextSection {
     fn read(&mut self, line: &str) {
+        if crate::analysis::diff_intake_disclosure::metadata_line_names_routed_path(line) {
+            self.asset = false;
+        }
         if self.patch == BinaryPatchState::Absent {
             if line == "GIT binary patch" {
                 self.patch = BinaryPatchState::Header;
@@ -4086,6 +4111,11 @@ impl NonTextSection {
     /// A binary sentinel or a started binary patch: the section changes bytes.
     fn carries_binary(self) -> bool {
         self.sentinel || self.patch != BinaryPatchState::Absent
+    }
+
+    /// Binary bytes of a path that is not an unrouted asset (#17362).
+    fn carries_source_binary(self) -> bool {
+        self.carries_binary() && !self.asset
     }
 
     /// A started binary patch must be complete, whatever mode lines precede

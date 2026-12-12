@@ -85,6 +85,9 @@ and if the check failed — why, and how do I reproduce it locally?
 
 ### Posture: advisory by default
 
+[RIPR-SPEC-0009](RIPR-SPEC-0009-defaults-first-adoption.md) defines the opt-in blocking default. This gate contract
+adds mode-specific evidence and rollback requirements.
+
 Generated workflows leave `RIPR_GATE_MODE` unset; no gate decision is
 evaluated and nothing from RIPR fails CI. Blocking happens only when a
 repository explicitly configures a mode AND the policy-readiness
@@ -313,8 +316,9 @@ gap-ledger producer now carries an optional typed `GapRecord.seam_id` and an
 optional exact `repair_route.inspection_command` through the normalized gate
 route. Rows that omit either producer-owned fact remain visibly
 `incomplete_repair_route`; duplicate or conflicting seam identities fail closed
-as a named ledger configuration error. Gate-mode enforcement remains the next
-slice under #1933.
+as a named ledger configuration error. Configured acknowledgeable mode can
+block a complete route with typed seam identity. A ledger row missing that
+identity stays advisory in baseline-check mode (#1933, #2249).
 
 ### Human and check-summary projection
 
@@ -534,17 +538,17 @@ disclosed and fails closed; it is never treated as a complete causal comparison.
   the generated-CI `RIPR_GATE_MODE` / `RIPR_GATE_BASELINE` wiring,
   and `fixtures/boundary_gap/expected/calibrated-gate/`.
 - #1440 PR A owns the shared model and JSON contract; PR B projects that object
-  into human and CI summaries. #1933 now sequences the remaining trust work:
-  B1 defines this repair-route eligibility contract, B2 carries producer-owned
-  seam identity through the gap ledger, and B3 enforces configured gate modes.
+  into human and CI summaries. #1933 records the eligibility contract, the producer-owned seam identity
+  and the configured-mode blocking and fail-closed controls.
   B2 is represented by `issue:1962` and
   `.allow/spec-system/slices/gap-ledger-seam-identity.v1.toml`; its complete,
   legacy, round-trip, conflict, Markdown, and review-card identity controls
   are in the gate, ledger, and review-card tests.
   The CLI dogfood receipt proves the complete failure surface for a supported
-  threshold route, but does not make the gap-ledger path blocking. PR C remains
-  open until a real policy-eligible call-observation producer can drive the
-  same round trip. No slice adds a classifier.
+  threshold route. The gate tests separately cover a blocking gap-ledger
+  route with typed seam identity and an advisory legacy row. A real
+  policy-eligible call-observation producer is still required to prove
+  that specific round trip. No slice adds a classifier.
 
 ## Metrics
 
