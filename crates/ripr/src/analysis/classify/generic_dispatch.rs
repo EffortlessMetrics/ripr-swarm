@@ -308,13 +308,18 @@ impl Model {
                 .and_then(|rule| expand_flat_ident_macro(rule, &arguments));
             match expansion.as_deref().and_then(parse_clean_source_file) {
                 Some(parse) => {
+                    // The expansion runs only where the call and the
+                    // definition do: a `cfg` on either, or on a module that
+                    // holds either, makes every impl it spells unusable.
+                    let gated = item_is_cfg_gated(call.syntax())
+                        || same_file.is_some_and(|rule| item_is_cfg_gated(rule.syntax()));
                     for item in parse
                         .tree()
                         .syntax()
                         .descendants()
                         .filter_map(ast::Impl::cast)
                     {
-                        self.push_spelled_impl(&item, path);
+                        self.push_spelled_impl(&item, path, gated);
                     }
                 }
                 None => {
@@ -345,18 +350,15 @@ impl Model {
         }
     }
 
-    fn push_spelled_impl(&mut self, item: &ast::Impl, path: &std::path::Path) {
+    fn push_spelled_impl(&mut self, item: &ast::Impl, path: &std::path::Path, gated: bool) {
         let (Some(trait_ty), Some(self_ty), Some(items)) =
             (item.trait_(), item.self_ty(), item.assoc_item_list())
         else {
             return;
         };
-        let usable = !has_cfg(
-            item.attrs()
-                .map(|attr| attr.syntax().text().to_string())
-                .collect::<Vec<_>>()
-                .iter(),
-        );
+        // The transcribed impl, a module it sits in and each method carry
+        // their own gates: read them the same way as the call's.
+        let usable = !gated && !item_is_cfg_gated(item.syntax());
         for function in items.assoc_items().filter_map(|assoc| match assoc {
             ast::AssocItem::Fn(function) => Some(function),
             _ => None,
@@ -371,14 +373,7 @@ impl Model {
                 text: function.syntax().text().to_string(),
                 indexed: None,
                 file: path.to_path_buf(),
-                usable: usable
-                    && !has_cfg(
-                        function
-                            .attrs()
-                            .map(|attr| attr.syntax().text().to_string())
-                            .collect::<Vec<_>>()
-                            .iter(),
-                    ),
+                usable: usable && !item_is_cfg_gated(function.syntax()),
             });
         }
     }
@@ -1019,6 +1014,30 @@ fn binds_name(node: &SyntaxNode, name: &str) -> bool {
             .descendants()
             .filter_map(ast::Fn::cast)
             .any(|nested| nested.name().is_some_and(|bound| bound.text() == name))
+}
+
+/// Whether `node` (a macro call or definition), a module holding it or its
+/// file carries a `cfg` attribute, directly or as one a `cfg_attr` may inject
+/// (`#[cfg_attr(all(), cfg(any()))]`). A `cfg_attr` that injects no `cfg`
+/// (`no_std`, `derive`, `doc(cfg(..))`) does not gate the item.
+fn item_is_cfg_gated(node: &SyntaxNode) -> bool {
+    node.ancestors()
+        .filter_map(ast::AnyHasAttrs::cast)
+        .flat_map(|item| item.attrs().collect::<Vec<_>>())
+        .any(|attr| attr.meta().is_some_and(|meta| meta_gates(&meta)))
+}
+
+/// Whether an attribute's parsed meta gates its item: a `cfg(..)`, or a
+/// `cfg_attr(predicate, ..)` that injects one (nested `cfg_attr` included).
+/// The parser has already split `cfg_attr` into its predicate and injected
+/// metas, so a comma or quote inside a (raw) string literal is never a
+/// boundary. `doc(cfg(..))` only annotates the docs, so it does not gate.
+fn meta_gates(meta: &ast::Meta) -> bool {
+    match meta {
+        ast::Meta::CfgMeta(_) => true,
+        ast::Meta::CfgAttrMeta(cfg_attr) => cfg_attr.metas().any(|injected| meta_gates(&injected)),
+        _ => false,
+    }
 }
 
 fn has_cfg<'a>(attrs: impl Iterator<Item = &'a String>) -> bool {
