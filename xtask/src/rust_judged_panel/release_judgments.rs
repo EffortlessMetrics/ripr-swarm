@@ -14,8 +14,8 @@
 use std::fs;
 use std::path::Path;
 
+use crate::corpus_identity::sha256_bytes as selection_digest;
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
 
 use super::{
     RELEASE_SELECTION_PATH, RustJudgedPanelManifest, check_release_selection_at,
@@ -172,10 +172,6 @@ pub(crate) fn check_release_judgments_at(
             violations.join("\n- ")
         ))
     }
-}
-
-fn selection_digest(selection_bytes: &[u8]) -> String {
-    format!("sha256:{:x}", Sha256::digest(selection_bytes))
 }
 
 fn stale_selection(bound: &str, actual: &str) -> String {
