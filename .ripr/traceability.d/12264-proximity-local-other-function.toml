@@ -1,0 +1,3 @@
+[[extend]]
+id = "RIPR-SPEC-0094"
+fixtures = ["fixtures/evidence-promotion-honesty-corpus/repo-exposure-subjects/proximity-local-other-function", "fixtures/evidence-promotion-honesty-corpus/corpus.json"]
