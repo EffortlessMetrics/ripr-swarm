@@ -275,7 +275,7 @@ fn a_named_literal_true_skipif_skips_a_parameter_but_false_still_runs() {
 }
 
 #[test]
-fn an_inline_literal_true_skipif_needs_a_verified_pytest_import() {
+fn an_inline_constant_true_skipif_needs_a_verified_pytest_import() {
     let read = |bindings: &str, marks: &str, extra: &str| {
         first(&format!(
             "import pytest\n{bindings}\n@pytest.mark.parametrize('n', [pytest.param(2, marks={marks}){extra}])\ndef test_price(n):\n    assert price(n) == 6\n"
@@ -283,6 +283,9 @@ fn an_inline_literal_true_skipif_needs_a_verified_pytest_import() {
     };
     for (bindings, marks) in [
         ("", "pytest.mark.skipif(True, reason='backend')"),
+        ("", "[pytest.mark.skipif(1, reason='integer')]"),
+        ("", "pytest.mark.skipif('True', reason='expression')"),
+        ("skip = pytest.mark.skipif(2, reason='named')", "(skip,)"),
         (
             "from pytest import mark as m",
             "[m.skipif(True, reason='backend')]",
@@ -308,8 +311,9 @@ fn an_inline_literal_true_skipif_needs_a_verified_pytest_import() {
     }
     for (bindings, marks) in [
         ("", "pytest.mark.skipif(False, reason='active')"),
-        ("", "[pytest.mark.skipif(1, reason='integer')]"),
-        ("", "pytest.mark.skipif('True', reason='expression')"),
+        ("", "[pytest.mark.skipif(0, reason='integer')]"),
+        ("", "pytest.mark.skipif('False', reason='expression')"),
+        ("", "pytest.mark.skipif('not True', reason='expression')"),
         ("why = 'backend'", "pytest.mark.skipif(True, reason=why)"),
         ("mark = other", "mark.skipif(True, reason='unknown')"),
         (

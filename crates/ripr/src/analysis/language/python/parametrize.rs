@@ -720,7 +720,7 @@ fn row_values<'a>(
 
 /// How a `pytest.param(..., marks=...)` value always keeps the case from
 /// passing on its assertions: a bare or reason-only `pytest.mark.skip`, an
-/// inline or assigned `skipif(True, reason="...")`, or a condition-free
+/// inline or assigned constant-true `skipif`, or a condition-free
 /// `pytest.mark.xfail` without `raises=` (its failures are
 /// tolerated, or under `strict` only an unexpected pass fails). One such mark
 /// in a list decides the row, and a skip wins over an xfail because the body
@@ -759,8 +759,8 @@ enum RowFate {
 }
 
 /// Both inline and assigned skipif calls need a real pytest import (#17963).
-/// The only condition read here is the boolean literal True with a string
-/// reason. Pytest skips it on every run, independent of the environment.
+/// A nonzero integer is truthy. Pytest evaluates string conditions as
+/// Python expressions, so only the exact token "True" is admitted here.
 fn called_skip(mark: &Expr, scope: ParametrizeScope<'_>) -> bool {
     let resolved @ Expr::Call(call) = scope.resolve(mark) else {
         return false;
@@ -783,7 +783,13 @@ fn called_skip(mark: &Expr, scope: ParametrizeScope<'_>) -> bool {
     let Expr::Constant(value) = &reason.value else {
         return false;
     };
-    matches!(condition.value, ast::Constant::Bool(true))
+    let always_skips = match &condition.value {
+        ast::Constant::Bool(value) => *value,
+        ast::Constant::Int(value) => value != &0.into(),
+        ast::Constant::Str(expr) => expr == "True",
+        _ => false,
+    };
+    always_skips
         && reason.arg.as_ref().map(|arg| arg.as_str()) == Some("reason")
         && matches!(value.value, ast::Constant::Str(_))
         && scope.pytest_kind(&call.func, "pytest.mark.skipif", "mark.skipif")

@@ -1653,8 +1653,11 @@ mutant calibrates the rule; ripr reports only the static shape.
     list or tuple in `marks=` can name a module-level call to
     `pytest.mark.skip` with an optional reason (#17963). These sequences
     and a single mark also recognize an inline or locally assigned
-    `pytest.mark.skipif(True, reason="disabled")` with the literal boolean
-    `True` and a literal string reason. The pytest import must resolve.
+    `pytest.mark.skipif(True, reason="disabled")` with one positional
+    condition and a literal string reason. The condition must be `True`,
+    a nonzero integer literal or the exact string `"True"`. Pytest treats
+    strings as expressions, so a nonempty string alone does not imply a
+    skip. The pytest import must resolve.
     For an assigned mark the binding must precede the decorator and remain
     unshadowed. In a mixed table only the skipped rows drop out. No condition
     expressions are evaluated and named containers gain no new reading.
