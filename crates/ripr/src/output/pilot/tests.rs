@@ -2652,7 +2652,7 @@ fn pilot_offers_no_gap_or_repair_while_an_unreadable_path_was_skipped() -> Resul
     // The closing guidance must not offer the snapshot pair either (JSON nulls it).
     for (name, text) in [("terminal", &terminal), ("markdown", &md)] {
         assert!(
-            text.contains("Restore read access to the Rust path"),
+            text.contains("Restore read access to the skipped workspace paths"),
             "{name}\n{text}"
         );
         assert!(
