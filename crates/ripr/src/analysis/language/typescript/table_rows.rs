@@ -712,10 +712,74 @@ fn literal_table_rows(
     literal_array_rows(table, source)
 }
 
+/// Expand flat string-array inputs only for the join-separator witness. The ordinary
+/// table rule still refuses positional container cells. Reuse its callback guards,
+/// including the single direct read of each container in a single expect statement.
+pub(super) fn join_tuple_assertions(test: &TypeScriptTest) -> Vec<TypeScriptAssertion> {
+    let [assertion] = test.assertions.as_slice() else {
+        return Vec::new();
+    };
+    if assertion.oracle_kind != OracleKind::ExactValue
+        || !assertion.has_dynamic_matcher_arg
+        || !matches!(
+            assertion.matcher.as_str(),
+            "toBe" | "toEqual" | "toStrictEqual"
+        )
+        || !test.body_text.contains(".each")
+    {
+        return Vec::new();
+    }
+    let matcher = assertion.matcher.clone();
+    parse_on_worker(&test.file, &test.body_text, move |file, text, allocator| {
+        if !row_text_is_inert(text) {
+            return None;
+        }
+        let expression = Parser::new(allocator, text, source_type_for(file)).parse_expression().ok()?;
+        let Expression::CallExpression(call) = expression else {
+            return None;
+        };
+        let Expression::CallExpression(each) = &call.callee else {
+            return None;
+        };
+        let Expression::StaticMemberExpression(member) = &each.callee else {
+            return None;
+        };
+        if member.property.name != "each" || each.optional || member.optional {
+            return None;
+        }
+        let [Argument::ArrayExpression(table)] = each.arguments.as_slice() else {
+            return None;
+        };
+        let [Argument::StringLiteral(_), callback] = call.arguments.as_slice() else {
+            return None;
+        };
+        let source = SourceText::new(text);
+        let rows = array_rows_with(table, &source, |cell| {
+            is_literal_cell(cell) || matches!(cell, Expression::ArrayExpression(array)
+                if array.elements.iter().all(|item| matches!(item.as_expression(), Some(Expression::StringLiteral(_)))))
+        })?;
+        let assertions = callback_case_assertions(
+            callback, &rows, &source, &TypeScriptAssertionBindings::default(), true,
+        )?;
+        assertions.iter().all(|a| a.matcher == matcher).then_some(assertions)
+    })
+    .ok()
+    .flatten()
+    .unwrap_or_default()
+}
+
 /// The cell texts of an inline array of arrays of one-line literals.
 pub(crate) fn literal_array_rows(
     table: &oxc_ast::ast::ArrayExpression<'_>,
     source: &SourceText<'_>,
+) -> Option<Vec<Vec<String>>> {
+    array_rows_with(table, source, is_literal_cell)
+}
+
+fn array_rows_with(
+    table: &oxc_ast::ast::ArrayExpression<'_>,
+    source: &SourceText<'_>,
+    accepts: impl Fn(&Expression<'_>) -> bool,
 ) -> Option<Vec<Vec<String>>> {
     if table.elements.is_empty() || table.elements.len() > MAX_TABLE_ROWS {
         return None;
@@ -729,7 +793,7 @@ pub(crate) fn literal_array_rows(
         let mut cells = Vec::new();
         for cell in &row.elements {
             let cell = cell.as_expression()?;
-            if !is_literal_cell(cell) {
+            if !accepts(cell) {
                 return None;
             }
             let span = cell.span();

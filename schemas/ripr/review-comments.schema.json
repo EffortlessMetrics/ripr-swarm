@@ -566,7 +566,9 @@
             "inspect_failure",
             "declare_handwritten_files",
             "declare_preview_excluded_patterns",
-            "rename_generated_marked_source"
+            "rename_generated_marked_source",
+            "verify_separately",
+            "edit_source"
           ]
         },
         "detail": { "type": "string", "minLength": 1 }
@@ -705,6 +707,11 @@
         },
         "static_limited_omitted_seams": {
           "description": "The part of omitted_by_policy withheld because static evidence is opaque or unknown at a stage: seams whose class is itself a static limitation (the *_unknown classes and opaque, unless configured off), gap-class seams with a limited stage, and seams naming an unresolved panic outcome or framework oracle. ripr could not judge these changed seams, so their absence from this document is not a clean result; the gate adds a warning and never reports pass. Present only when at least one such seam was withheld.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "strongly_gripped_omitted_seams": {
+          "description": "The part of omitted_by_policy whose class is strongly_gripped (configured off, the default, or visible but not a gap). ripr evaluated these seams and found a discriminating test, so baseline diff does not count them as dropped: when they are the only policy omissions, an absent baseline entry in an analyzed file reads as resolved (#18050). Present only when at least one such seam was omitted.",
           "type": "integer",
           "minimum": 1
         },

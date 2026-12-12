@@ -1,0 +1,20 @@
+{
+  "id": "python_raises_later_guard_control",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_raises_later_guard_control",
+  "vector": "message_pin_on_a_raise_after_the_changed_line_keeps_exposed",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    },
+    {
+      "type": "must_not_report_clean"
+    }
+  ]
+}
