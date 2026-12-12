@@ -22,3 +22,15 @@ Command:
 
 Updated:
 - `expected/check.json`
+
+## Pending — python_bool_method_bare_assert_exposed (3)
+
+Reason:
+RIPR-SPEC-0028: the positive fixture's method proves bool by a comparison body, not a -> bool annotation (#18687 review)
+
+Command:
+`cargo xtask goldens bless python_bool_method_bare_assert_exposed --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

@@ -18,8 +18,8 @@ Start here:
   Language status: preview
   Static exposure: exposed (severity: info, confidence 0.60)
   Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution. Preview score, not on the same scale as Rust confidence.
-  Gap ID (for scripts): gap:python:rules.py:P.is_dir:return_value:return_value:self.at.endswith/
-  Changed behavior: return self.at.endswith("/")
+  Gap ID (for scripts): gap:python:rules.py:P.is_dir:return_value:return_value:self.at==/
+  Changed behavior: return self.at == "/"
   Check (observed, advisory): Related Python test reaches `is_dir` with an `exact_value` oracle.
     Static evidence suggests the changed behavior is observed under an exact-value check
   Related test: tests/test_rules.py:4 test_root_is_dir
@@ -27,13 +27,13 @@ Start here:
   Evidence: reach yes · infection yes · propagation yes · observation yes · assertion yes
     Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 1 related Python test(s) found for owner `is_dir`
-    - infection yes: Changed Python return expression can alter the owner return value: `return self.at.endswith("/")`
+    - infection yes: Changed Python return expression can alter the owner return value: `return self.at == "/"`
     - 5 more detail line(s) in --format human-full
 
 Next: drill into the top finding:
   (finding id, for explain/context)
-  ripr explain --root <cwd>/fixtures/python_bool_method_bare_assert_exposed/input --diff <cwd>/fixtures/python_bool_method_bare_assert_exposed/diff.patch --mode fast probe:rules.py:python_preview:78523993
-  ripr context --root <cwd>/fixtures/python_bool_method_bare_assert_exposed/input --diff <cwd>/fixtures/python_bool_method_bare_assert_exposed/diff.patch --mode fast --at probe:rules.py:python_preview:78523993
+  ripr explain --root <cwd>/fixtures/python_bool_method_bare_assert_exposed/input --diff <cwd>/fixtures/python_bool_method_bare_assert_exposed/diff.patch --mode fast probe:rules.py:python_preview:0bc68396
+  ripr context --root <cwd>/fixtures/python_bool_method_bare_assert_exposed/input --diff <cwd>/fixtures/python_bool_method_bare_assert_exposed/diff.patch --mode fast --at probe:rules.py:python_preview:0bc68396
   no repair start offered: nothing to repair here; the related tests already notice this change (exposed)
   Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;

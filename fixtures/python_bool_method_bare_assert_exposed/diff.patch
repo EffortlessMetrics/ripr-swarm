@@ -3,6 +3,6 @@
 @@ -3,4 +3,4 @@
          self.at = at
  
-     def is_dir(self) -> bool:
--        return not self.at or self.at.endswith("/")
-+        return self.at.endswith("/")
+     def is_dir(self):
+-        return self.at == "" or self.at == "/"
++        return self.at == "/"

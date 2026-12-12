@@ -5,9 +5,9 @@ Spec: RIPR-SPEC-0238
 
 ## Given
 
-A class method annotated `-> bool` (a string predicate on `self.at` is not read as `bool`,
-so the annotation is the proof), changed from
-`not self.at or self.at.endswith("/")` to `self.at.endswith("/")`. The only test is
+A class method with no annotation whose one `return` is a comparison, so its body alone
+proves the `bool`, changed from `self.at == "" or self.at == "/"` to `self.at == "/"`.
+The only test is
 `assert P("").is_dir()`: the receiver is an inline constructor of the owning class with a
 literal argument, so the bare assert reads as `P("").is_dir() == True`.
 
@@ -26,4 +26,5 @@ Credit a bare method assert whose receiver is a fixture, parameter, rebound loca
 non-literal constructor argument, whose class has a base or a replaced method, or whose method
 is not provably `bool`; see the neighbors `python_bool_method_non_bool_weak` and
 `python_bool_method_unsettled_receiver_weak` and the unit tests in
-`bool_oracle_tests/method_receivers.rs`. Residual: a lying `-> bool` annotation.
+`bool_oracle_tests/method_receivers.rs`. This fixture does not rest on a `-> bool`
+annotation, which stays a documented residual when it lies.

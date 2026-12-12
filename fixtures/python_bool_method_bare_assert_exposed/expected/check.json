@@ -7,21 +7,21 @@
   "summary": {"changed_rust_files":0,"probes":1,"findings":1,"exposed":1,"weakly_exposed":0,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":0,"changed_files_by_language":[{"language":"python","files":1}]},
   "analysis_outcome": {
     "analysis_complete": true,
-    "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":"fnv1a64:22d926b58d6300e8","base_revision":null,"input_identity":"sha256:24aaabf35e8262b704b41ad5083a68a2a2f758d8626c0e3dda300e04c9314a9c","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":2,"candidate_line_count":1,"probe_count":1,"finding_count":1},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
+    "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":"fnv1a64:22d926b58d6300e8","base_revision":null,"input_identity":"sha256:5f1215de736e4f97e00b2db9dee76e9a5a4468afc3cbd37c7ef5143a0e354205","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":2,"candidate_line_count":1,"probe_count":1,"finding_count":1},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
   },
   "findings": [
     {
-      "id": "probe:rules.py:python_preview:78523993",
-      "canonical_gap_id": "gap:python:rules.py:P.is_dir:return_value:return_value:self.at.endswith/",
+      "id": "probe:rules.py:python_preview:0bc68396",
+      "canonical_gap_id": "gap:python:rules.py:P.is_dir:return_value:return_value:self.at==/",
       "canonical_gap_group_size": 1,
       "canonical_gap": {
-        "id": "gap:python:rules.py:P.is_dir:return_value:return_value:self.at.endswith/",
+        "id": "gap:python:rules.py:P.is_dir:return_value:return_value:self.at==/",
         "language": "python",
         "file": "rules.py",
         "owner": "P.is_dir",
         "behavior_kind": "return_value",
         "probe_kind": "return_value",
-        "normalized_discriminator": "self.at.endswith/"
+        "normalized_discriminator": "self.at==/"
 
       },
       "classification": "exposed",
@@ -33,17 +33,17 @@
       ],
       "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution. Preview score, not on the same scale as Rust confidence.",
       "probe": {
-        "id": "probe:rules.py:python_preview:78523993",
+        "id": "probe:rules.py:python_preview:0bc68396",
         "family": "return_value",
         "delta": "value",
         "file": "rules.py",
         "line": 6,
-        "expression": "        return self.at.endswith(\"/\")",
+        "expression": "        return self.at == \"/\"",
         "owner": "python:rules.py::P.is_dir"
        },
       "ripr": {
         "reach": {"state":"yes","confidence":"low","summary":"1 related Python test(s) found for owner `is_dir`"},
-        "infect": {"state":"yes","confidence":"low","summary":"Changed Python return expression can alter the owner return value: `return self.at.endswith(\"/\")`"},
+        "infect": {"state":"yes","confidence":"low","summary":"Changed Python return expression can alter the owner return value: `return self.at == \"/\"`"},
         "propagate": {"state":"yes","confidence":"low","summary":"Changed Python return value is already at the owner output boundary."},
         "observe": {"state":"yes","confidence":"low","summary":"Strongest extracted Python oracle kind: `exact_value` (rank 5)"},
         "discriminate": {"state":"yes","confidence":"low","summary":"Related Python test uses an `exact_value` oracle; static evidence suggests the changed behavior is discriminated."}
@@ -55,9 +55,9 @@
         {"stage":"observe","state":"yes","confidence":"low"},
         {"stage":"discriminate","state":"yes","confidence":"low"}
       ],
-      "evidence_path": ["reach yes: 1 related Python test(s) found for owner `is_dir`", "infection yes: Changed Python return expression can alter the owner return value: `return self.at.endswith(\"/\")`", "propagation yes: Changed Python return value is already at the owner output boundary.", "observation yes: Strongest extracted Python oracle kind: `exact_value` (rank 5)", "discriminator yes: Related Python test uses an `exact_value` oracle; static evidence suggests the changed behavior is discriminated.", "local flow reaches returned value: return self.at.endswith(\"/\") (line 6)", "related test tests/test_rules.py:4 test_root_is_dir uses strong exact value oracle: assert P(\"\").is_dir()"],
+      "evidence_path": ["reach yes: 1 related Python test(s) found for owner `is_dir`", "infection yes: Changed Python return expression can alter the owner return value: `return self.at == \"/\"`", "propagation yes: Changed Python return value is already at the owner output boundary.", "observation yes: Strongest extracted Python oracle kind: `exact_value` (rank 5)", "discriminator yes: Related Python test uses an `exact_value` oracle; static evidence suggests the changed behavior is discriminated.", "local flow reaches returned value: return self.at == \"/\" (line 6)", "related test tests/test_rules.py:4 test_root_is_dir uses strong exact value oracle: assert P(\"\").is_dir()"],
       "flow_sinks": [
-        {"kind":"return_value","text":"return self.at.endswith(\"/\")","line":6}
+        {"kind":"return_value","text":"return self.at == \"/\"","line":6}
       ],
       "evidence": ["owner: P.is_dir", "owner_kind: method", "test_framework: pytest (test_root_is_dir)", "test_verify_command: python -m pytest tests/test_rules.py::test_root_is_dir (test_root_is_dir)", "related_test_relation: syntactic_call (test_root_is_dir)", "test_oracle: exact_value strong (test_root_is_dir)"],
       "missing": ["Related Python test reaches `is_dir` with an `exact_value` oracle. Static evidence suggests the changed behavior is observed under an exact-value check."],
@@ -92,7 +92,6 @@
       "language": "python",
       "language_status": "preview",
       "owner_kind": "method",
-      "changed_sink": "endswith",
       "observed_sink": "assert P(\"\").is_dir()",
       "oracle_alignment": "direct",
       "alignment_reason": "strong_oracle_observes_owner_method_on_bound_receiver",
@@ -110,5 +109,5 @@
       "why": "preview adapter; advisory; may be incomplete; empty result is not Rust-grade clean"
     }
   ],
-  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"rules.py","digest":"sha256:1f2f2f3713de00c37f3f0f208df4b0fb4837ddb4efb6a86ee664c32fedff3c4d"}]}
+  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"rules.py","digest":"sha256:61d1c5499934dd0be8b1e76d0aa43c6d7e9411e8362ca62f50a2aceec375941e"}]}
 }
