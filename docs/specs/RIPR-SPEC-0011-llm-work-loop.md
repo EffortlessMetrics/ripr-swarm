@@ -1628,7 +1628,6 @@ is not decided here.
 - `crates/ripr/tests/cli_smoke.rs::agent_start_unknown_seam_id_exits_3_while_other_failures_exit_2`
 - `crates/ripr/tests/cli_smoke.rs::agent_start_config_hidden_known_seam_is_a_policy_refusal`
 - `crates/ripr/tests/cli_smoke.rs::agent_packet_rejects_configured_off_seam`
-- `crates/ripr/src/lsp/tests.rs::agent_loop_command_payloads_stay_workspace_relative_for_platform_roots`
 - `xtask/src/reports/operator.rs::tests::operator_cockpit_matches_editor_agent_loop_fixture`
 - `crates/ripr/tests/task_first_facade.rs::repair_json_prints_the_packet_with_the_attempt_id` (#11584)
 - `crates/ripr/tests/task_first_facade.rs::continue_json_prints_its_after_phase_document` (#11584)

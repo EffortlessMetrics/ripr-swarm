@@ -948,27 +948,27 @@ targeting-call, sibling-type, unknown-context, receiver, module-path and type-al
 
 ## Implementation Mapping
 
-- `analysis/classify/propagation_witness.rs` — bounded literal `concat!`
+- `crates/ripr/src/analysis/classify/propagation_witness.rs` — bounded literal `concat!`
   return evaluation and direct witness; `analysis/classifier/finding.rs`
   removes the macro opacity reason only for the admitted return.
 
-- `analysis/classify/helper_transfer.rs` — the authority.
-- `analysis/classify/related_tests.rs` — the relation branch.
-- `analysis/classify/helper_transfer/qualified_hop.rs` — the module-qualified
+- `crates/ripr/src/analysis/classify/helper_transfer.rs` — the authority.
+- `crates/ripr/src/analysis/classify/related_tests.rs` — the relation branch.
+- `crates/ripr/src/analysis/classify/helper_transfer/qualified_hop.rs` — the module-qualified
   hop (#8999); `analysis/classify/related_tests.rs` `method_entry_hops` and
   `calls_helper_method_entry` — the inherent method entry (#8999).
-- `analysis/classify/helper_transfer/own_crate_test_hop.rs` — the own-library
+- `crates/ripr/src/analysis/classify/helper_transfer/own_crate_test_hop.rs` — the own-library
   hop from an integration-test helper (#8387).
-- `analysis/classify/activation.rs` — transferred rows, call operands.
-- `analysis/classify/context.rs` — the chain on `ProbeContext`.
-- `analysis/classifier/evidence.rs` — the hop-propagation stop
+- `crates/ripr/src/analysis/classify/activation.rs` — transferred rows, call operands.
+- `crates/ripr/src/analysis/classify/context.rs` — the chain on `ProbeContext`.
+- `crates/ripr/src/analysis/classifier/evidence.rs` — the hop-propagation stop
   (`helper_result_not_forwarded`) and the chain-edge infection abstention,
   with `analysis/classify/activation.rs` (`chain_row_transfer_stop`).
-- `analysis/classifier.rs` (`withhold_helper_uniqueness_as_unknown`) —
+- `crates/ripr/src/analysis/classifier.rs` (`withhold_helper_uniqueness_as_unknown`) —
   uniqueness-only class rewrite, reach identity stage, and
   `helper_identity_unresolved` (#7080 / #7272).
-- `domain/probe.rs` — `StopReason::HelperIdentityUnresolved`.
-- `output/human/explain.rs` — ADR 0019 gloss via `describe()`.
+- `crates/ripr-contract/src/domain/probe.rs` — `StopReason::HelperIdentityUnresolved`.
+- `crates/ripr/src/output/human/explain.rs` — ADR 0019 gloss via `describe()`.
 
 ## Metrics
 

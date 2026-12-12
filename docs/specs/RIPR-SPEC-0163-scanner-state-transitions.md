@@ -144,10 +144,10 @@ local-with-call-initializer operand jump); fixtures
 
 ## Implementation Mapping
 
-- `analysis/classify/scanner_transfer.rs` — the scanner authority.
-- `analysis/classify/helper_transfer.rs` — the scanner branch precedes
+- `crates/ripr/src/analysis/classify/scanner_transfer.rs` — the scanner authority.
+- `crates/ripr/src/analysis/classify/helper_transfer.rs` — the scanner branch precedes
   the let-chain evaluator in `helper_return_value`.
-- `analysis/classify/activation.rs` — the operand jump through the
+- `crates/ripr/src/analysis/classify/activation.rs` — the operand jump through the
   shared direct-call decomposition.
 
 ## Metrics

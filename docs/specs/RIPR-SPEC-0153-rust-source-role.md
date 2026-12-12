@@ -686,30 +686,30 @@ verbatim scan instead of a second lexical authority.
 
 ## Implementation Mapping
 
-- `analysis/facts/quickcheck_generator.rs` and `test_styles.rs` — bounded
+- `crates/ripr/src/analysis/facts/quickcheck_generator.rs` and `test_styles.rs` — bounded
   provider identity and the generator item role (#11545).
-- `analysis/facts/role_composition.rs` — out-of-line `#[cfg(test)]` module
+- `crates/ripr/src/analysis/facts/role_composition.rs` — out-of-line `#[cfg(test)]` module
   grants override the generator role.
-- `analysis/probes/diff.rs` and `analysis/classifier/test_input_generator.rs`
+- `crates/ripr/src/analysis/probes/diff.rs` and `analysis/classifier/test_input_generator.rs`
   — retained generator subjects and explicit stimulus uncertainty.
-- `analysis/language/rust/mod.rs` — preserves the generator canonical-gap
+- `crates/ripr/src/analysis/language/rust/mod.rs` — preserves the generator canonical-gap
   refusal after public-pipeline classification.
 
-- `analysis/workspace/source_role.rs` — the typed file-role model.
+- `crates/ripr/src/analysis/workspace/source_role.rs` — the typed file-role model.
 - `analysis/facts/` — item-role producers: the facts builders, the
   cfg-predicate authority (`cfg_predicates.rs`), the harness registry
   (`harness_registry.rs`, #3532), role composition
   (`role_composition.rs`, #3533), and the test-style normalizers.
-- `analysis/source_role_corpus.rs` — the conformance corpus driver.
-- `analysis/harness_projection.rs` — the typed harness projection.
-- `analysis/workspace/cargo_targets.rs` — manifest enumeration,
+- `crates/ripr/src/analysis/source_role_corpus.rs` — the conformance corpus driver.
+- `crates/ripr/src/analysis/harness_projection.rs` — the typed harness projection.
+- `crates/ripr/src/analysis/workspace/cargo_targets.rs` — manifest enumeration,
   workspace-root-anchored.
-- `analysis/syntax/module_tree.rs` and
+- `crates/ripr/src/analysis/syntax/module_tree.rs` and
   `analysis/workspace/module_graph.rs` — module-tree edges and the
   target-root walk behind the orphan and external-root evidence (#4435).
-- `analysis/language/rust/mod.rs` — diff seeding and repo production set.
-- `analysis/seam_inventory.rs` — inventory and count production sets.
-- `config.rs` + `config/model.rs` — the opt-in, its identity role, and
+- `crates/ripr/src/analysis/language/rust/mod.rs` — diff seeding and repo production set.
+- `crates/ripr/src/analysis/seam_inventory.rs` — inventory and count production sets.
+- `crates/ripr/src/config.rs` + `config/model.rs` — the opt-in, its identity role, and
   the consumed-config list.
 
 ## Metrics
