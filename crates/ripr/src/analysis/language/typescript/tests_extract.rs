@@ -3888,6 +3888,8 @@ fn follows_test_title(before: &str) -> bool {
     matches!(root, "test" | "it")
 }
 
+mod erased_signature;
+
 pub(crate) fn test_from_statement<'s, 'a>(
     stmt: &Statement<'_>,
     file: &Path,
@@ -3906,7 +3908,7 @@ pub(crate) fn test_from_statement<'s, 'a>(
         bindings,
         registration,
     )?;
-    Some(TypeScriptTest {
+    let mut test = TypeScriptTest {
         name: qualified_test_name(describe_stack, &name),
         local_name: name,
         describe_names: describe_stack.to_vec(),
@@ -3954,7 +3956,11 @@ pub(crate) fn test_from_statement<'s, 'a>(
         factory_call_line: None,
         setup_hook_bodies: Vec::new(),
         conditional_registration: None,
-    })
+    };
+    if source_type_for(file).is_typescript() {
+        erased_signature::filter(&mut test, call, referenced);
+    }
+    Some(test)
 }
 
 /// The shared masker preserves characters, but not byte widths of masked
