@@ -7891,7 +7891,7 @@ pub(crate) fn run_cached_config_directory(
     )
 }
 
-/// A linked checkout's enclosing Git index only needs one probe per run.
+/// A checkout's enclosing Git repository only needs one probe per run.
 pub(crate) fn run_cached_snapshot_superproject(
     root: &Path,
     compute: impl FnOnce() -> bool,

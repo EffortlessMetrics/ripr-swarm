@@ -116,9 +116,9 @@ runner's entry for it can be named and is committed:
   rewrites snapshots no longer fails on a changed value. The walk continues
   above the analysis root, starting from the canonicalized root so a
   symlinked root climbs its real parents, up to the first directory holding
-  a repository marker (at most 16 levels; a submodule's `.git` file, whose
-  pointer identifies the superproject's module directory, does not end the
-  walk, so the reader continues to the superproject's marker), or to the
+  a repository marker (at most 16 levels). A submodule pointer or a gitlink
+  recorded by the enclosing index or HEAD makes the walk continue to the
+  superproject's marker. Without a marker the walk continues to the
   filesystem root when that is within 16 levels and no marker is found (nothing above is a
   repository, and any config there is still read). When 16 levels pass with
   neither a marker nor the filesystem root, the repository boundary is
@@ -326,11 +326,9 @@ existing rules and limits.
   earlier line (`config. // c` then `projects = ...`), do not hide the
   member write. The AST check also covers this spelling when an earlier
   division expression makes the legacy text scan retain unnormalized text.
-- A `.git` directory nested in a larger repository (a vendored clone) cannot
-  be told from the repository top, so it ends the walk and a config above it
-  is not read. A worktree `gitdir:` pointer and a `.git` file with no
-  readable pointer end the walk the same way; only a submodule pointer (a
-  `gitdir:` target with a `modules` path component) is skipped. A submodule
+- A nested clone with its own `.git` directory ends the walk unless the
+  enclosing repository records it as a gitlink. Old-form submodules retain
+  this directory. An unreadable `.git` pointer ends the walk. A submodule
   may itself be named `worktrees`, and a worktree of a submodule cannot be told
   from a nested submodule path, so an ambiguous `modules` target reads as
   a submodule. A target ending in `.git/worktrees/<id>` identifies a linked
@@ -339,8 +337,9 @@ existing rules and limits.
   backlink and `commondir` record can also identify a linked checkout. A
   linked checkout can itself occupy a submodule path. When an enclosing
   repository may track it, Git checks the checkout’s literal name in the
-  enclosing index. The walk continues for a direct gitlink or an unreadable
-  index. A gitlink beneath the checkout does not establish ownership.
+  enclosing index and checks for a staged removal of a gitlink from HEAD.
+  The walk continues for a direct gitlink or an unreadable index. A gitlink
+  beneath the checkout does not establish ownership.
 - The analysis root itself may be a symlink (it is the user's own checkout
   path and is canonicalized), but every directory below it, and the
   `__snapshots__` directory, must not be; the asymmetry is deliberate.

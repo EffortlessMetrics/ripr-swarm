@@ -1506,6 +1506,56 @@ fn registered_worktree_reads_the_superproject_config_after_becoming_a_gitlink() 
     Ok(())
 }
 
+/// An old-form submodule retains its own .git directory. A nested clone
+/// without a gitlink remains independent even when its parent has a config.
+#[test]
+fn nested_clone_reads_the_superproject_while_the_gitlink_is_recorded() -> Result<(), String> {
+    if git_selector_env_present() {
+        return Ok(());
+    }
+    let commit = |root: &Path| {
+        fixture_git(
+            root,
+            &[
+                "-c",
+                "user.name=fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-qm",
+                "snapshot",
+            ],
+        )
+    };
+    let outer = ts_unique_tempdir("snap-vendored")?;
+    fixture_git(&outer, &["init"])?;
+    ts_write_file(&outer.join("jest.config.js"), RESOLVER_CONFIG)?;
+    fixture_git(&outer, &["add", "jest.config.js"])?;
+    let checkout = outer.join("vendor/app");
+    std::fs::create_dir_all(outer.join("vendor")).map_err(|e| e.to_string())?;
+    let source = snapshot_repo("snap-vendored-source", true, false)?;
+    commit(&source)?;
+    std::fs::rename(&source, &checkout).map_err(|e| e.to_string())?;
+    let standalone = strengths_at(&checkout);
+    fixture_git(&outer, &["add", "vendor/app"])?;
+    let staged = strengths_at(&checkout);
+    commit(&outer)?;
+    let recorded = strengths_at(&checkout);
+    fixture_git(&outer, &["rm", "--cached", "vendor/app"])?;
+    let staged_removal = strengths_at(&checkout);
+    commit(&outer)?;
+    let independent = strengths_at(&checkout);
+    let _ = std::fs::remove_dir_all(&outer);
+    assert_eq!(standalone, vec![OracleStrength::Strong]);
+    assert_eq!(staged, vec![OracleStrength::Medium]);
+    assert_eq!(recorded, vec![OracleStrength::Medium]);
+    assert_eq!(staged_removal, vec![OracleStrength::Medium]);
+    assert_eq!(independent, vec![OracleStrength::Strong]);
+    Ok(())
+}
+
 /// #8768 review: a comment between a key and its `:` / `=`, and the compound
 /// member assignments (`||=`, `??=`, `&&=`, `+=`), still name the key, so the
 /// config reads medium. Comparisons and unrelated keys keep the credit.
