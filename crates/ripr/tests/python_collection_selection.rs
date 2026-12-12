@@ -62,6 +62,13 @@ const COPY_REBIND_HOOK: &str = "import pytest\n\n\ndef pytest_collection_modifyi
 const SORTED_SLICE_HOOK: &str = "import pytest\n\n\ndef pytest_collection_modifyitems(config, items):\n    items[:] = sorted(items, key=lambda item: item.name)\n";
 const ALIAS_CLEAR_HOOK: &str = "import pytest\n\n\ndef pytest_collection_modifyitems(config, items):\n    keep = items\n    keep[:] = []\n";
 const HELPER_PRUNE_HOOK: &str = "def prune(found):\n    found[:] = []\n\n\ndef pytest_collection_modifyitems(config, items):\n    prune(items)\n";
+const MATCH_WRITE_HOOK: &str = "import pytest\n\n\ndef pytest_collection_modifyitems(config, items):\n    match config.option.verbose:\n        case _:\n            items[:] = [i for i in items if i.name == \"test_a\"]\n";
+const NESTED_DEF_WRITE_HOOK: &str = "import pytest\n\n\ndef pytest_collection_modifyitems(config, items):\n    def drop():\n        items[:] = [i for i in items if i.name == \"test_a\"]\n\n    drop()\n";
+const TUPLE_ALIAS_HOOK: &str = "import pytest\n\n\ndef pytest_collection_modifyitems(config, items):\n    keep, _ = items, None\n    keep[:] = [i for i in items if i.name == \"test_a\"]\n";
+const OR_ALIAS_HOOK: &str = "import pytest\n\n\ndef pytest_collection_modifyitems(config, items):\n    keep = items or []\n    keep[:] = [i for i in items if i.name == \"test_a\"]\n";
+const LOOP_ALIAS_HOOK: &str = "import pytest\n\n\ndef pytest_collection_modifyitems(config, items):\n    for keep in [items]:\n        keep[:] = [i for i in items if i.name == \"test_a\"]\n";
+const LAMBDA_SETITEM_HOOK: &str = "import pytest\n\n\ndef pytest_collection_modifyitems(config, items):\n    f = lambda: items.__setitem__(slice(None), [i for i in items if i.name == \"test_a\"])\n    f()\n";
+const SESSION_ITEMS_HOOK: &str = "def pytest_collection_modifyitems(session, config):\n    session.items[:] = [i for i in session.items if i.name == \"test_a\"]\n";
 const MIXED_PYTESTMARK: &str = "import pytest\nfrom m import price\n\nEXTRA = pytest.mark.slow\npytestmark = [pytest.mark.fast, EXTRA]\n\n\ndef test_p():\n    assert price(2) == 6\n";
 const REASSIGNED_PYTESTMARK: &str = "import pytest\nfrom m import price\n\npytestmark = pytest.mark.slow\npytestmark = []\n\n\ndef test_p():\n    assert price(2) == 6\n";
 const REBOUND_BASE: &str = "import pytest\nfrom m import price\n\n\n@pytest.mark.slow\nclass Base:\n    pass\n\n\nclass Plain:\n    pass\n\n\nBase = Plain\n\n\nclass TestP(Base):\n    def test_p(self):\n        assert price(2) == 6\n";
@@ -70,6 +77,7 @@ const NAMED_ROW_MARK: &str = "import pytest\nfrom m import price\n\nROW = pytest
 const PLAIN_ROWS: &str = "import pytest\nfrom m import price\n\n\n@pytest.mark.parametrize(\"n\", [2, pytest.param(2, id=\"two\")])\ndef test_p(n):\n    assert price(n) == 6\n";
 const LOCAL_DECORATOR: &str = "from m import price\n\n\ndef slow(f):\n    return f\n\n\n@slow\ndef test_p():\n    assert price(2) == 6\n";
 const MARKING_DECORATOR: &str = "import pytest\nfrom m import price\n\n\ndef heavy(f):\n    return pytest.mark.slow(f)\n\n\n@heavy\ndef test_p():\n    assert price(2) == 6\n";
+const SHADOWED_INERT_DECORATOR: &str = "import pytest\nfrom m import price\n\n\ndef dict(f):\n    return pytest.mark.slow(f)\n\n\n@dict\ndef test_p():\n    assert price(2) == 6\n";
 const ALIAS_DECORATOR: &str = "import pytest\nfrom m import price\n\nslow = pytest.mark.slow\n\n\n@slow\ndef test_p():\n    assert price(2) == 6\n";
 const FUNCTION_ATTRIBUTE: &str =
     "from m import price\n\n\ndef test_p():\n    assert price(2) == 6\n\n\ntest_p.billing = True\n";
@@ -238,6 +246,25 @@ fn a_test_the_default_invocation_deselects_is_not_credited() -> Result<(), Strin
         // The list written through another name or by a helper.
         case("alias-clear-hook", None, PLAIN, Some(ALIAS_CLEAR_HOOK)),
         case("helper-prune-hook", None, PLAIN, Some(HELPER_PRUNE_HOOK)),
+        // The list written in a scope or through an alias the write walk
+        // does not follow (reviewer kill matrix, PR comment 7645652843).
+        case("match-write-hook", None, PLAIN, Some(MATCH_WRITE_HOOK)),
+        case(
+            "nested-def-write-hook",
+            None,
+            PLAIN,
+            Some(NESTED_DEF_WRITE_HOOK),
+        ),
+        case("tuple-alias-hook", None, PLAIN, Some(TUPLE_ALIAS_HOOK)),
+        case("or-alias-hook", None, PLAIN, Some(OR_ALIAS_HOOK)),
+        case("loop-alias-hook", None, PLAIN, Some(LOOP_ALIAS_HOOK)),
+        case(
+            "lambda-setitem-hook",
+            None,
+            PLAIN,
+            Some(LAMBDA_SETITEM_HOOK),
+        ),
+        case("session-items-hook", None, PLAIN, Some(SESSION_ITEMS_HOOK)),
         // Marks this reader once read wrong (CodeRabbit review on #18887).
         case(
             "mixed-pytestmark",
@@ -264,6 +291,13 @@ fn a_test_the_default_invocation_deselects_is_not_credited() -> Result<(), Strin
             "marking-decorator",
             Some("-m 'not slow'"),
             MARKING_DECORATOR,
+            None,
+        ),
+        // A local function named like an inert decorator is the file's own.
+        case(
+            "shadowed-inert-decorator",
+            Some("-m 'not slow'"),
+            SHADOWED_INERT_DECORATOR,
             None,
         ),
         case(

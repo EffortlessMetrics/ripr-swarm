@@ -215,6 +215,9 @@ pub(super) struct FileMarks {
     /// Names the file binds more than once or other than by one `class`
     /// statement: a base spelled with one may not be the class read under it.
     rebound: BTreeSet<String>,
+    /// Names the file binds other than by one import: a decorator spelled
+    /// with one (`def dict(f): ...`) is the file's own, never inert.
+    own_names: BTreeSet<String>,
     /// Module names bound once to a literal mark (`slow = pytest.mark.slow`).
     aliases: BTreeMap<String, String>,
     /// Attribute names assigned onto a function (`test_p.billing = True`),
@@ -272,7 +275,18 @@ impl FileMarks {
         };
         let mut found = Self::default();
         let mut bindings = BTreeMap::new();
-        count_bindings(&module.body, &mut bindings, &mut found.attributes);
+        let mut imported = BTreeSet::new();
+        count_bindings(
+            &module.body,
+            &mut bindings,
+            &mut found.attributes,
+            &mut imported,
+        );
+        found.own_names = bindings
+            .iter()
+            .filter(|(name, count)| **count > 1 || !imported.contains(*name))
+            .map(|(name, _)| name.clone())
+            .collect();
         found.rebound = bindings
             .into_iter()
             .filter(|(_, count)| *count > 1)
@@ -433,7 +447,9 @@ impl FileMarks {
                 marks.computed = true;
             }
             match name.rsplit('.').next().filter(|last| !last.is_empty()) {
-                Some(last) if INERT_DECORATORS.contains(&last) => {}
+                Some(last)
+                    if INERT_DECORATORS.contains(&last)
+                        && !name.split('.').any(|part| self.own_names.contains(part)) => {}
                 Some(last) => push_unique(&mut marks.other_decorators, last.to_string()),
                 None => marks.computed = true,
             }
@@ -511,6 +527,7 @@ fn count_bindings(
     body: &[Stmt],
     counts: &mut BTreeMap<String, usize>,
     attributes: &mut BTreeMap<String, Vec<String>>,
+    imported: &mut BTreeSet<String>,
 ) {
     fn bind(target: &Expr, counts: &mut BTreeMap<String, usize>, weight: usize) {
         match target {
@@ -563,11 +580,14 @@ fn count_bindings(
                     let name = alias.asname.as_ref().unwrap_or(&alias.name);
                     let first = name.split('.').next().unwrap_or_default();
                     bind_name(first, counts, 1);
+                    imported.insert(first.to_string());
                 }
             }
             Stmt::ImportFrom(node) => {
                 for alias in &node.names {
-                    bind_name(alias.asname.as_ref().unwrap_or(&alias.name), counts, 1);
+                    let name = alias.asname.as_ref().unwrap_or(&alias.name);
+                    bind_name(name, counts, 1);
+                    imported.insert(name.to_string());
                 }
             }
             Stmt::Global(node) => node.names.iter().for_each(|n| bind_name(n, counts, 2)),
@@ -615,7 +635,7 @@ fn count_bindings(
             _ => {}
         }
         for inner in bodies {
-            count_bindings(inner, counts, attributes);
+            count_bindings(inner, counts, attributes, imported);
         }
     }
 }
@@ -817,17 +837,16 @@ impl ModifyItems {
         };
         let text = slice(source, *range);
         let compact: String = text.chars().filter(|ch| !ch.is_whitespace()).collect();
-        let list_name = arguments
+        // pluggy passes hook arguments by name: the list is `items`.
+        let has_list = arguments
             .args
             .iter()
-            .map(|argument| argument.def.arg.to_string())
-            .find(|name| name == "items")
-            .unwrap_or_else(|| "items".to_string());
+            .any(|argument| argument.def.arg.as_str() == "items");
         if !ITEM_MUTATIONS
             .iter()
             .any(|spelling| compact.contains(spelling))
             && !adds_unread_mark(text)
-            && !writes_list(body, &list_name)
+            && !writes_list(text, body, has_list)
         {
             return None;
         }
@@ -871,92 +890,184 @@ impl ModifyItems {
     }
 }
 
-/// Whether a hook body writes the collected list: an assignment, augmented
-/// assignment or `del` through it (`items [:] = ...`), or a call of a method
-/// of it other than one that only reorders or reads it.
-fn writes_list(body: &[Stmt], list: &str) -> bool {
-    fn on_list(expr: &Expr, list: &str) -> bool {
-        match expr {
-            Expr::Name(name) => name.id.as_str() == list,
-            Expr::Subscript(node) => on_list(&node.value, list),
-            Expr::Attribute(node) => on_list(&node.value, list),
-            _ => false,
-        }
+/// Whether a hook body may write the collected list. It is read as
+/// read-only only when every mention of the list's name in the hook text is
+/// one this pass accounts for: the hook's own parameter, the iterable of a
+/// `for` loop, a direct argument of a builtin that only reads it (`len`,
+/// `sorted`, ...), the receiver of `sort`/`reverse`/`index`/`count`, a write
+/// back of every item in a new order (`items[:] = sorted(items)`), or a local
+/// copy (`items = items[:]`). A mention anywhere else (an alias such as
+/// `keep = items`, `keep, _ = items, None` or `for keep in [items]`, a nested
+/// `def` or `lambda`, a `match`, `with` or `try` body, a dunder call) or in a
+/// statement kind this walk does not enter counts as a write (reviewer kill
+/// matrix on #18887, PR comment 7645652843).
+fn writes_list(hook_text: &str, body: &[Stmt], has_list: bool) -> bool {
+    let list = "items";
+    let mentions = word_mentions(hook_text, list);
+    let mut accounted = usize::from(has_list); // the hook's own parameter
+    for stmt in body {
+        accounted += read_only_mentions(stmt, list, 0);
     }
-    fn calls(expr: &Expr, list: &str) -> bool {
-        match expr {
-            Expr::Call(call) => {
-                let mutating = matches!(call.func.as_ref(), Expr::Attribute(attribute)
-                    if on_list(&attribute.value, list)
-                        && !LIST_READS.contains(&attribute.attr.as_str()));
-                // A function handed the list itself (`prune(items)`) may
-                // change it; the builtins that only read it may not.
-                let reader = expr_full_name(&call.func)
-                    .is_some_and(|name| LIST_READERS.contains(&name.as_str()));
-                let handed = !reader
-                    && call
-                        .args
-                        .iter()
-                        .chain(call.keywords.iter().map(|keyword| &keyword.value))
-                        .any(|arg| matches!(arg, Expr::Name(name) if name.id.as_str() == list));
-                mutating
-                    || handed
-                    || calls(&call.func, list)
-                    || call.args.iter().any(|arg| calls(arg, list))
-                    || call
-                        .keywords
-                        .iter()
-                        .any(|keyword| calls(&keyword.value, list))
-            }
-            Expr::Attribute(node) => calls(&node.value, list),
-            _ => false,
-        }
+    mentions != accounted
+}
+
+/// Occurrences of `name` as a whole word. An attribute of that name counts
+/// too (`session.items` is the same list), except a call such as
+/// `mapping.items()`.
+fn word_mentions(text: &str, name: &str) -> usize {
+    let is_word = |ch: char| ch.is_alphanumeric() || ch == '_';
+    text.match_indices(name)
+        .filter(|(at, _)| {
+            let before = text[..*at].chars().next_back();
+            let rest = &text[at + name.len()..];
+            let method_call = before == Some('.') && rest.trim_start().starts_with('(');
+            !before.is_some_and(is_word)
+                && !rest.chars().next().is_some_and(is_word)
+                && !method_call
+        })
+        .count()
+}
+
+/// The mentions of `list` in `stmt` that only read it, for the statement
+/// kinds this walk enters. Mentions it does not count stay unaccounted.
+fn read_only_mentions(stmt: &Stmt, list: &str, depth: usize) -> usize {
+    if depth > MAX_HOOK_DEPTH {
+        return 0;
     }
-    // `sorted(items, ...)` or `reversed(items)` holds every item: writing it
-    // back (`items[:] = sorted(items)`) only reorders.
-    fn reordered(expr: &Expr, list: &str) -> bool {
-        match expr {
-            Expr::Call(call) => {
-                let name = expr_full_name(&call.func).unwrap_or_default();
-                match (name.as_str(), call.args.as_slice()) {
-                    ("sorted" | "reversed", [Expr::Name(arg)]) => arg.id.as_str() == list,
-                    ("list", [inner]) => reordered(inner, list),
-                    _ => false,
-                }
-            }
-            _ => false,
+    let next = depth + 1;
+    let body = |stmts: &[Stmt]| -> usize {
+        stmts
+            .iter()
+            .map(|inner| read_only_mentions(inner, list, next))
+            .sum()
+    };
+    let is_list = |expr: &Expr| matches!(expr, Expr::Name(name) if name.id.as_str() == list);
+    match stmt {
+        Stmt::For(node) => {
+            let iter = if is_list(&node.iter) {
+                1
+            } else {
+                expression_reads(&node.iter, list, next)
+            };
+            iter + body(&node.body) + body(&node.orelse)
         }
-    }
-    body.iter().any(|stmt| match stmt {
+        Stmt::If(node) => {
+            expression_reads(&node.test, list, next) + body(&node.body) + body(&node.orelse)
+        }
+        Stmt::Expr(node) => expression_reads(&node.value, list, next),
+        Stmt::Return(node) => node
+            .value
+            .as_ref()
+            .map_or(0, |value| expression_reads(value, list, next)),
         Stmt::Assign(node) => {
-            let reorder = reordered(&node.value, list);
-            // `keep = items` aliases the list under another name.
-            let aliased =
-                matches!(node.value.as_ref(), Expr::Name(name) if name.id.as_str() == list);
-            aliased
-                || node.targets.iter().any(|target| {
-                    !matches!(target, Expr::Name(_)) && on_list(target, list) && !reorder
-                })
-                || calls(&node.value, list)
+            let [target] = node.targets.as_slice() else {
+                return 0;
+            };
+            // `items[:] = sorted(items, ...)`: every item, reordered.
+            if let Expr::Subscript(subscript) = target
+                && is_list(&subscript.value)
+                && full_slice(&subscript.slice)
+                && reordered(&node.value, list)
+            {
+                return 2;
+            }
+            // `items = items[:]`: a local copy.
+            if is_list(target)
+                && let Expr::Subscript(subscript) = node.value.as_ref()
+                && is_list(&subscript.value)
+                && full_slice(&subscript.slice)
+            {
+                return 2;
+            }
+            if matches!(target, Expr::Name(_)) && !is_list(target) {
+                expression_reads(&node.value, list, next)
+            } else {
+                0
+            }
         }
-        Stmt::AugAssign(node) => on_list(&node.target, list) || calls(&node.value, list),
-        Stmt::Delete(node) => node.targets.iter().any(|target| on_list(target, list)),
-        Stmt::Expr(node) => calls(&node.value, list),
-        Stmt::For(node) => writes_list(&node.body, list) || writes_list(&node.orelse, list),
-        Stmt::While(node) => writes_list(&node.body, list) || writes_list(&node.orelse, list),
-        Stmt::If(node) => writes_list(&node.body, list) || writes_list(&node.orelse, list),
-        Stmt::With(node) => writes_list(&node.body, list),
-        Stmt::Try(node) => {
-            writes_list(&node.body, list)
-                || writes_list(&node.orelse, list)
-                || writes_list(&node.finalbody, list)
-                || node.handlers.iter().any(|handler| {
-                    let ast::ExceptHandler::ExceptHandler(handler) = handler;
-                    writes_list(&handler.body, list)
-                })
+        _ => 0,
+    }
+}
+
+fn full_slice(expr: &Expr) -> bool {
+    matches!(expr, Expr::Slice(slice)
+        if slice.lower.is_none() && slice.upper.is_none() && slice.step.is_none())
+}
+
+/// `sorted(items, ...)` or `reversed(items)`, optionally inside `list(...)`:
+/// every item, reordered.
+fn reordered(expr: &Expr, list: &str) -> bool {
+    let Expr::Call(call) = expr else {
+        return false;
+    };
+    let name = expr_full_name(&call.func).unwrap_or_default();
+    match (name.as_str(), call.args.as_slice()) {
+        ("sorted" | "reversed", [Expr::Name(arg), ..]) => {
+            arg.id.as_str() == list && (name == "sorted" || call.args.len() == 1)
         }
+        ("list", [inner]) => reordered(inner, list),
         _ => false,
-    })
+    }
+}
+
+/// The mentions of `list` in `expr` that only read it: a direct argument of
+/// a reading builtin, or the receiver of a reading method. Every other
+/// mention, and every mention inside an expression kind this walk does not
+/// enter (a lambda, a comprehension), stays unaccounted.
+fn expression_reads(expr: &Expr, list: &str, depth: usize) -> usize {
+    if depth > MAX_HOOK_DEPTH {
+        return 0;
+    }
+    let next = depth + 1;
+    let is_list = |expr: &Expr| matches!(expr, Expr::Name(name) if name.id.as_str() == list);
+    let all = |exprs: &[Expr]| -> usize {
+        exprs
+            .iter()
+            .map(|inner| expression_reads(inner, list, next))
+            .sum()
+    };
+    match expr {
+        Expr::Call(call) => {
+            let func = match call.func.as_ref() {
+                Expr::Attribute(attribute)
+                    if is_list(&attribute.value)
+                        && LIST_READS.contains(&attribute.attr.as_str()) =>
+                {
+                    1
+                }
+                other => expression_reads(other, list, next),
+            };
+            let reader = expr_full_name(&call.func)
+                .is_some_and(|name| LIST_READERS.contains(&name.as_str()));
+            let arguments: usize = call
+                .args
+                .iter()
+                .map(|arg| {
+                    if reader && is_list(arg) {
+                        1
+                    } else {
+                        expression_reads(arg, list, next)
+                    }
+                })
+                .sum();
+            let keywords: usize = call
+                .keywords
+                .iter()
+                .map(|keyword| expression_reads(&keyword.value, list, next))
+                .sum();
+            func + arguments + keywords
+        }
+        Expr::Attribute(node) if !is_list(&node.value) => expression_reads(&node.value, list, next),
+        Expr::Compare(node) => expression_reads(&node.left, list, next) + all(&node.comparators),
+        Expr::BoolOp(node) => all(&node.values),
+        Expr::UnaryOp(node) => expression_reads(&node.operand, list, next),
+        Expr::BinOp(node) => {
+            expression_reads(&node.left, list, next) + expression_reads(&node.right, list, next)
+        }
+        Expr::Tuple(node) if !node.elts.iter().any(is_list) => all(&node.elts),
+        Expr::List(node) if !node.elts.iter().any(is_list) => all(&node.elts),
+        _ => 0,
+    }
 }
 
 /// Whether a hook adds a mark this reader cannot name: an `add_marker` or
