@@ -333,7 +333,7 @@ fn indexed_singleton_result_is_pinned_by_a_scalar_assertion() -> Result<(), Stri
             "{label}"
         );
     }
-    let explicit = PINNED.replace("lookup()", "lookup(None)");
+    let explicit = PINNED.replace("assert lookup()", "assert lookup(None)");
     assert_eq!(
         classify("explicit", INDEXED, &explicit, "'before'", "'change'")?,
         "exposed"
