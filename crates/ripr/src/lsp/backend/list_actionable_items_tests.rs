@@ -30,6 +30,7 @@ fn collect_context_packet_witness_command_replays_the_worktree_session() -> Resu
             harness
                 .service
                 .inner()
+                .commands()
                 .collect_context_packet(&[args_value]),
         )
         .ok_or_else(|| "expected context packet for the session finding".to_string())?;
@@ -1130,12 +1131,18 @@ fn collect_context_gap_id_resolves_the_published_canonical_gap_id() -> Result<()
 
     let by_gap = harness
         .runtime
-        .block_on(backend.collect_context_packet(&[serde_json::json!({ "gap_id": published })]))
+        .block_on(
+            backend
+                .commands()
+                .collect_context_packet(&[serde_json::json!({ "gap_id": published })]),
+        )
         .ok_or_else(|| format!("published canonical gap id {published} must resolve"))?;
     let by_finding = harness
         .runtime
         .block_on(
-            backend.collect_context_packet(&[serde_json::json!({ "finding_id": finding_id })]),
+            backend
+                .commands()
+                .collect_context_packet(&[serde_json::json!({ "finding_id": finding_id })]),
         )
         .ok_or_else(|| "finding_id route must resolve".to_string())?;
     assert_eq!(
@@ -1161,12 +1168,18 @@ fn collect_context_gap_id_refuses_ambiguous_ids_and_explicit_ledgers() -> Result
     install_snapshot(&harness, single)?;
     if harness
         .runtime
-        .block_on(backend.collect_context_packet(&[serde_json::json!({ "gap_id": published })]))
+        .block_on(
+            backend
+                .commands()
+                .collect_context_packet(&[serde_json::json!({ "gap_id": published })]),
+        )
         .is_none()
     {
         return Err("control: a unique canonical gap id must resolve".to_string());
     }
-    let explicit = harness.runtime.block_on(backend.collect_context_packet(&[
+    let explicit = harness
+        .runtime
+        .block_on(backend.commands().collect_context_packet(&[
         serde_json::json!({ "gap_id": published, "gap_ledger": "target/ripr/reports/other.json" }),
     ]));
     assert_eq!(
@@ -1177,9 +1190,11 @@ fn collect_context_gap_id_refuses_ambiguous_ids_and_explicit_ledgers() -> Result
     let mut ambiguous = snapshot_with_selection(None);
     ambiguous.findings = vec![finding, twin];
     install_snapshot(&harness, ambiguous)?;
-    let shared = harness
-        .runtime
-        .block_on(backend.collect_context_packet(&[serde_json::json!({ "gap_id": published })]));
+    let shared = harness.runtime.block_on(
+        backend
+            .commands()
+            .collect_context_packet(&[serde_json::json!({ "gap_id": published })]),
+    );
     assert_eq!(
         shared, None,
         "a canonical gap id two findings share must not pick one of them"

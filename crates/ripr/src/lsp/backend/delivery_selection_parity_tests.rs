@@ -598,6 +598,7 @@ fn workspace_status_discloses_withheld_owner_opt_out_findings() -> Result<(), St
         diagnostics.snapshot.owner_opt_out_findings = withheld;
         commit(backend, diagnostics)?;
         let status = backend
+            .commands()
             .collect_workspace_status()
             .ok_or_else(|| "expected workspace status".to_string())?;
         let section = &status["diagnostics"];
@@ -684,6 +685,7 @@ fn pull_after_budget_limits_discloses_the_push_overflow_state_and_route() -> Res
     // The workspace-status projection mirrors the same stored overflow
     // state and retrieval route.
     let status = backend
+        .commands()
         .collect_workspace_status()
         .ok_or_else(|| "expected workspace status".to_string())?;
     if status["diagnostic_budget"]["overflowed"] != serde_json::json!(true)

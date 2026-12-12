@@ -261,11 +261,15 @@ No-snapshot sentinel (no analysis run yet):
 
 - `crates/ripr/src/lsp.rs` — `COLLECT_RECEIPT_STATUS_COMMAND` constant.
 - `crates/ripr/src/lsp/capabilities.rs` — command registered (7 total).
-- `crates/ripr/src/lsp/backend.rs` — `collect_receipt_status`,
+- `crates/ripr/src/lsp/backend/command_handler/dispatch.rs` —
+  `CommandHandler::collect_receipt_status`.
+- `crates/ripr/src/lsp/backend/command_handler.rs` —
   `collect_receipt_status_fields`, `receipt_status_from_ledger`,
   `read_latest_attempt_outcome`, `read_route_quality_summary`,
-  `workspace_receipt_status_report_paths`,
-  `workspace_status_receipt_summary` (augments `collect_workspace_status`).
+  `workspace_receipt_status_report_paths`.
+- `crates/ripr/src/lsp/backend.rs` — `workspace_status_receipt_summary`
+  augments `CommandHandler::collect_workspace_status` in
+  `crates/ripr/src/lsp/backend/command_handler/workspace_status.rs`.
 
 ## CI Proof
 

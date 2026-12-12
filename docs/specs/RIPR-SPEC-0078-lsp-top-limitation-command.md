@@ -213,7 +213,9 @@ Current complete scope with no active limitation:
 
 - `crates/ripr/src/lsp.rs` — `COLLECT_TOP_LIMITATION_COMMAND` constant.
 - `crates/ripr/src/lsp/capabilities.rs` — command registered (7 total after RIPR-SPEC-0081).
-- `crates/ripr/src/lsp/backend.rs` — `collect_top_limitation`,
+- `crates/ripr/src/lsp/backend/command_handler/dispatch.rs` —
+  `CommandHandler::collect_top_limitation`.
+- `crates/ripr/src/lsp/backend/command_handler.rs` —
   `limitation_sample_sources`, `limitation_non_claims`.
 
 ## CI Proof
