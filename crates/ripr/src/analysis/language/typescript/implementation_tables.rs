@@ -15,7 +15,11 @@
 //! writes out. Without this the loop binding only shadows, and no test calls
 //! the export or anything it reaches.
 //!
-//! Admitted, and nothing else:
+//! A direct namespace destructure and a literal tag choosing between two
+//! namespaces can supply the same binding (#18985, ai/nanoid). See
+//! `namespace_picks` for their stricter write and selector checks.
+//!
+//! For the table form, admit only the following shapes:
 //! - the table is a file-level `const` bound to an object literal whose
 //!   property values (`{ js: cryptoJS }` or `{ cryptoJS }`), or an array
 //!   literal whose elements, are identifiers; at least one names a namespace
@@ -315,6 +319,7 @@ fn namespace_picks(
                     || names.iter().any(|name| name == selector)
                     || !registers_unconditionally(body, true)
                     || test_bodies_mention(body, source, &[selector])
+                    || picked_member_guards_registration(body, source, &names)
                 {
                     continue;
                 }
@@ -530,6 +535,54 @@ fn test_bodies_mention(statements: &[Statement<'_>], source: &str, names: &[&str
         }
         _ => false,
     })
+}
+
+/// `if (!supported) return; digest(...)` can skip just one implementation.
+/// Permit two members in the same test (nanoid checks the generated ID
+/// against urlAlphabet), but refuse a branch controlled by one of them.
+fn picked_member_guards_registration(
+    statements: &[Statement<'_>],
+    source: &str,
+    picks: &[String],
+) -> bool {
+    if picks.len() < 2 {
+        return false;
+    }
+    struct Guards<'s> {
+        picks: &'s [String],
+        source: &'s str,
+        found: bool,
+    }
+    impl<'a> oxc_ast_visit::Visit<'a> for Guards<'_> {
+        fn enter_node(&mut self, kind: oxc_ast::ast_kind::AstKind<'a>) {
+            use oxc_ast::ast_kind::AstKind;
+            let condition = match kind {
+                AstKind::IfStatement(node) => &node.test,
+                AstKind::ConditionalExpression(node) => &node.test,
+                AstKind::LogicalExpression(node) => &node.left,
+                AstKind::SwitchStatement(node) => &node.discriminant,
+                _ => return,
+            };
+            let span = condition.span();
+            let text = self
+                .source
+                .get(span.start as usize..span.end as usize)
+                .unwrap_or("");
+            self.found |= self
+                .picks
+                .iter()
+                .any(|name| mentions_identifier(text, name));
+        }
+    }
+    let mut guards = Guards {
+        picks,
+        source,
+        found: false,
+    };
+    for statement in statements {
+        oxc_ast_visit::Visit::visit_statement(&mut guards, statement);
+    }
+    guards.found
 }
 
 fn mentions_identifier(text: &str, name: &str) -> bool {

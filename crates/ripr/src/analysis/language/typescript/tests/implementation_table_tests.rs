@@ -12,13 +12,12 @@ use super::*;
 
 type Files<'a> = Vec<(&'a str, String)>;
 
-const JS: &str = "function pad(s: string): string {\n  return s + \"=\";\n}\n\nexport function digest(message: string): string {\n  return pad(message);\n}\n";
-const NODE: &str =
-    "export function digest(message: string): string {\n  return message + \"=\";\n}\n";
+const JS: &str = "function pad(s: string): string {\n  return s + \"=\";\n}\n\nexport function digest(message: string): string {\n  return pad(message);\n}\nexport const enabled = false;\n";
+const NODE: &str = "export function digest(message: string): string {\n  return message + \"=\";\n}\nexport const enabled = true;\n";
 const PAD_LINE: &str = "  return s + \"=\";";
 const DIGEST_LINE: &str = "  return pad(message);";
 
-const HEADER: &str = "import { describe, expect, it } from \"vitest\";\nimport * as cryptoJS from \"../src/crypto/js\";\nimport * as cryptoNode from \"../src/crypto/node\";\n\n";
+const HEADER: &str = "import { beforeEach, describe, expect, it } from \"vitest\";\nimport * as cryptoJS from \"../src/crypto/js\";\nimport * as cryptoNode from \"../src/crypto/node\";\n\n";
 
 /// ohash's shape: an object table, `Object.entries`, `[name, { digest }]`.
 fn entries_test(table: &str, body: &str) -> String {
@@ -407,9 +406,11 @@ fn namespace_picks_follow_a_stable_import_or_both_literal_tags() -> Result<(), S
         ),
         (
             "tagged",
-            format!(
-                "for (let type of ['js', 'node']) {{ let {{ digest }} = type === 'js' ? cryptoJS : cryptoNode; it(type + ' digest', () => {{ expect(digest('a')).toBe('a='); }}); }}"
-            ),
+            "for (let type of ['js', 'node']) { let { digest } = type === 'js' ? cryptoJS : cryptoNode; it(type + ' digest', () => { expect(digest('a')).toBe('a='); }); }".to_string(),
+        ),
+        (
+            "tagged-with-value",
+            "for (let type of ['js', 'node']) { let { digest, enabled } = type === 'js' ? cryptoJS : cryptoNode; it(type + ' digest', () => { expect(digest('a')).toBe('a='); expect(typeof enabled).toBe('boolean'); }); }".to_string(),
         ),
         (
             "tagged-suite",
@@ -468,6 +469,24 @@ fn namespace_picks_refuse_a_replaced_or_unselected_implementation() -> Result<()
         (
             "body",
             format!("{tagged} it('x', () => {{ if (type === 'js') return; {call} }}); }}"),
+        ),
+        (
+            "guarded-registration",
+            format!("{tagged} if (type === 'node') {{ {test} }} }}"),
+        ),
+        (
+            "guarded-member",
+            format!(
+                "{} it('x', () => {{ if (!enabled) return; {call} }}); }}",
+                tagged.replace("{ digest }", "{ digest, enabled }")
+            ),
+        ),
+        (
+            "conditional-member",
+            format!(
+                "{} it('x', () => {{ expect(enabled ? digest('a') : 'a=').toBe('a='); }}); }}",
+                tagged.replace("{ digest }", "{ digest, enabled }")
+            ),
         ),
         (
             "ambiguous",
