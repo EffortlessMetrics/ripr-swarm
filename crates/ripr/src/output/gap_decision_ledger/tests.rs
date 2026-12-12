@@ -2154,12 +2154,17 @@ fn python_repair_card_corpus_pins_alignment_inventory() -> Result<(), String> {
     // reader no longer drops the call, so no boundary input is named and
     // neither finding carries a card. Both findings stay `weakly_exposed`
     // with their evidence, two fewer orthogonal cards.
+    // #17412: `python_local_receiver_other_branch_weak` (honesty pair for
+    // #17495) keeps a changed `pre = "0"` weakly exposed because every
+    // strong call leaves the guarding arm `token == ""`; its card names that
+    // arm on the bound receiver's owner method and stays direct-aligned,
+    // one more direct card. Its exposed twin carries no card.
     if direct_through_module != 1 {
         return Err(format!(
             "corpus inventory drift: direct_through_module={direct_through_module}"
         ));
     }
-    if (direct, no_strong, orthogonal, family_selection) != (45, 37, 49, 5) {
+    if (direct, no_strong, orthogonal, family_selection) != (46, 37, 49, 5) {
         return Err(format!(
             "corpus inventory drift: direct={direct}, unknown={no_strong}, orthogonal={orthogonal}, family_selection={family_selection}"
         ));
