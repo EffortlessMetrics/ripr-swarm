@@ -300,3 +300,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_conditional_assertion_credit (26)
+
+Reason:
+RIPR-SPEC-0147: a scope ripr does not analyze by design, where nothing failed, carries recovery verify_separately instead of inspect_failure (#17623)
+
+Command:
+`cargo xtask goldens bless typescript_conditional_assertion_credit --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
