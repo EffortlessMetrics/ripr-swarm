@@ -143,7 +143,7 @@ fn spy_on_an_exported_module_object_the_changed_line_calls_is_credited() -> Resu
                 OWNER,
                 LINE,
                 format!(
-                    "import {{ expect, test, vi }} from \"vitest\";\n{IMPORT}\ntest(\"first\", () => {{\n  const cb = vi.fn();\n  cb(1);\n  expect(announceMail(1)).toBeUndefined();\n  expect(cb).toHaveBeenCalledWith(1);\n}});\ntest(\"announceMail\", () => {{\n  const send = vi.spyOn(mailer, 'send');\n  announceMail(7);\n  expect(send).toHaveBeenCalledWith(\"order 7\");\n}});\ntest(\"last\", () => {{\n  expect(`${{1}}`).toBe(\"1\");\n}});\n"
+                    "import {{ expect, test, vi }} from \"vitest\";\n{IMPORT}\ntest(\"first\", () => {{\n  const cb = vi.fn();\n  cb(1);\n  const words = [\"a\", \"b\"];\n  expect(words[0]).toBe(\"a\");\n  expect(announceMail(1)).toBeUndefined();\n  expect(cb).toHaveBeenCalledWith(1);\n}});\ntest(\"announceMail\", () => {{\n  const send = vi.spyOn(mailer, 'send');\n  announceMail(7);\n  expect(send).toHaveBeenCalledWith(\"order 7\");\n}});\ntest(\"last\", () => {{\n  expect(`${{1}}`).toBe(\"1\");\n}});\n"
                 ),
             ),
         ],
@@ -481,6 +481,13 @@ fn spy_on_a_module_object_refuses_every_other_path_to_the_spy() -> Result<(), St
             "file-earlier-test-quoted-builtin-key",
             format!(
                 "{IMPORT}\ntest(\"first\", () => {{\n  [][\"filter\"][\"call\"]([], () => true);\n}});\n{SPY_TEST}"
+            ),
+        ),
+        (
+            // Fourth review of #19430: a parenthesized quoted key.
+            "file-earlier-test-parenthesized-quoted-key",
+            format!(
+                "{IMPORT}\ntest(\"first\", () => {{\n  [][(\"filter\")][(\"call\")]([], () => true);\n}});\n{SPY_TEST}"
             ),
         ),
         (

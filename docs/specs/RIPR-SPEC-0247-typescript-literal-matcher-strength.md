@@ -270,10 +270,11 @@ payload reads `mock_expectation` / strong when all of these hold:
   `Function`, nor spell `prototype`, `__proto__`, `constructor`,
   `defineProperty`, `setPrototypeOf`, `getPrototypeOf`,
   `getOwnPropertyDescriptor(s)` or `extend` even as a member, nor hold a
-  spread (`...`) or a quoted computed key (`x["k"]`); it
+  spread (`...`) or a computed member key holding a string or template
+  (`x["k"]`, `x[("k")]`; an array literal such as `["a"]` is fine); it
   uses `jest`, `vi` and every other framework import (renamed or
-  namespace ones included) only as `x.fn(`, and `expect`, `test` and
-  `it` only as calls (each other route loads a live module instance
+  namespace ones included) only as `x.fn(`, and `expect` and imported
+  `test` and `it` only as calls (each other route loads a live module instance
   without naming `o`, or replaces what the spy or its matcher reads:
   `vi.importActual`, `v["importActual"]` through `vi as v`,
   `module.children`, the CommonJS wrapper's `arguments[1]`,
@@ -306,7 +307,8 @@ left calls on the spy. Known limit: code ripr does not read, a Jest `automock` o
 still satisfy the assertion. The sibling-test words above close the
 in-file routes ripr can read; deliberately obscured global patching in
 a sibling test (a builtin reached through a key held in a variable,
-`x[k]`) is out of scope, as it is for every static rule.
+`x[k]`, or a builtin static reassigned, `Object.is = ...`) is out of
+scope, as it is for every static rule.
 No module mock, reset or isolation means the test's `o` and the owner's
 `o` are one object. A spy that keeps the method's implementation records
 the call either way. A different spied method, a spy on an object

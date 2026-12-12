@@ -473,19 +473,37 @@ fn siblings_of_spy_test_name_none(masked: &str, siblings: &SiblingNames<'_>) -> 
             .all(|group| {
                 // A spread reads as a member access to the word checks
                 // (`[...arguments]`), and a quoted key hides its name
-                // from the mask (`Object["defineProperty"]`).
+                // from the mask (`Object["defineProperty"]`,
+                // `Object[("defineProperty")]`).
                 !group.contains("...")
-                    && !group.match_indices('[').any(|(at, _)| {
-                        group[at + 1..].trim_start().starts_with(['"', '\'', '`'])
-                    })
+                    && !group
+                        .match_indices('[')
+                        .any(|(at, _)| quoted_computed_key(group, at))
                     && words_outside_members(group).all(|word| {
-                    !siblings.reserved.contains(&word) && !SIBLING_RESERVED_WORDS.contains(&word)
-                }) && SIBLING_RESERVED_MEMBERS
-                    .iter()
-                    .all(|word| identifier_or_member_offsets(group, word) == 0)
+                        !siblings.reserved.contains(&word)
+                            && !SIBLING_RESERVED_WORDS.contains(&word)
+                    })
+                    && SIBLING_RESERVED_MEMBERS
+                        .iter()
+                        .all(|word| identifier_or_member_offsets(group, word) == 0)
                     && only_followed_by(group, &fn_only, ".fn(")
                     && only_followed_by(group, &call_only, "(")
             })
+}
+
+/// `true` when the `[` at `at` in masked `text` opens a computed member
+/// access (it follows a name, `)`, `]` or `?.`) whose key holds a quote or
+/// template, or whose closing `]` cannot be found. An array literal
+/// (`toEqual(["a"])`) follows `(`, `,`, `=` or an operator and is not one.
+fn quoted_computed_key(text: &str, at: usize) -> bool {
+    let member = text[..at]
+        .trim_end()
+        .chars()
+        .next_back()
+        .is_some_and(|c| is_identifier_part(c) || matches!(c, ')' | ']' | '.'));
+    member
+        && closing_offset(&text[at..], '[', ']')
+            .is_none_or(|end| text[at..at + end].contains(['"', '\'', '`']))
 }
 
 /// Words no sibling test may name: each reaches a module instance, the
