@@ -16,6 +16,8 @@
 
 use super::{ts_mask_literals_and_comments, ts_parameter_is_stable};
 
+pub(crate) mod jsx_prop_arm;
+
 /// One condition an enclosing block needs (`want == true`) or needs to be
 /// false (`want == false`, an `else` arm) for the changed line to run.
 #[derive(Clone, Debug, PartialEq, Eq)]
