@@ -257,6 +257,18 @@ fn digest_missing_entry(finding: &Finding) -> Option<(String, String)> {
 /// reason in the same words. `None` when no hint applies or the digest's own
 /// `Analyzer limit` line already states the reason.
 pub(super) fn why_class_line(finding: &Finding) -> Option<String> {
+    if finding.class == ExposureClass::StaticUnknown
+        && finding.static_limit_kind
+            == Some(crate::domain::StaticLimitKind::TypescriptWorkspaceDiscoveryTruncated)
+    {
+        let reach = &finding.ripr.reach;
+        let reason = if reach.state == StageState::Unknown && !reach.summary.is_empty() {
+            reach.summary.as_str()
+        } else {
+            "TypeScript workspace discovery stopped at its scan limit before it finished looking for tests"
+        };
+        return Some(format!("Why {}: {reason}", finding.class.plain_label()));
+    }
     let refused_macro = refused_assertion_macro(finding);
     // #11519: an owner reached without a placeable call prints an `Analyzer
     // limit` line and a Next step that already say why ripr could not
