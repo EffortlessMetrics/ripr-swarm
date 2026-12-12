@@ -9831,6 +9831,9 @@ tests = [
   "crates/ripr/tests/typescript_subpath_imports.rs::unpinnable_subpath_imports_stay_unresolved",
   "crates/ripr/tests/typescript_subpath_imports.rs::the_nearest_manifest_owns_the_imports_map",
   "crates/ripr/tests/typescript_subpath_imports.rs::a_tsconfig_paths_key_takes_precedence_over_imports",
+  "crates/ripr/tests/typescript_subpath_imports.rs::every_target_wildcard_takes_the_capture",
+  "crates/ripr/tests/typescript_subpath_imports.rs::a_target_escaping_the_importers_package_stays_unresolved",
+  "crates/ripr/tests/typescript_subpath_imports.rs::workspace_exports_rank_equal_prefix_patterns_like_node",
 ]
 code = [
   "crates/ripr/src/analysis/language/typescript/tsconfig.rs",
