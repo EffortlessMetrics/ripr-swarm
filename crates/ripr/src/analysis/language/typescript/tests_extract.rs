@@ -6242,9 +6242,23 @@ impl UnextractedTestFinder<'_> {
                 ));
                 return;
             }
+            // An adapter may call an imported runner under a local name (for
+            // example Pathe's vIt). The nested call is still missing from the
+            // test index. Preserve the callback-parameter, skip and option
+            // fences, and use the lexical runner binding for the alias.
+            let runner_alias = matches!(&call.callee, Expression::Identifier(_))
+                && matches!(
+                    call.arguments.get(declaration_callback_index(call)),
+                    Some(Argument::ArrowFunctionExpression(_) | Argument::FunctionExpression(_))
+                )
+                && self
+                    .bindings
+                    .active(&call.callee, TestDeclarationRoot::Test)
+                && declaration_options_are_active_with_undefined(call, self.unshadowed_undefined());
             if !self.extracted_starts.contains(&(call.span.start as usize))
                 && !self.title_less_call_of_local_helper(call)
-                && (self.call_is_active_declaration(call, TestDeclarationRoot::Test)
+                && (runner_alias
+                    || self.call_is_active_declaration(call, TestDeclarationRoot::Test)
                     || self.call_is_active_each_declaration(call, TestDeclarationRoot::Test)
                     || self.call_is_active_for_declaration(call, TestDeclarationRoot::Test))
             {

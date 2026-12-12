@@ -2303,6 +2303,11 @@ fn packet_closed_preview_safe_action(finding: &Finding, why_not_actionable: &str
         | ExposureClass::StaticUnknown
         | ExposureClass::InfectionUnknown
         | ExposureClass::PropagationUnknown => "check by hand whether a test observes this change",
+        _ if crate::output::typescript_preview_card::unactivated_typescript_input(finding)
+            .is_some() =>
+        {
+            "add a test input that exercises the changed behavior"
+        }
         _ => "add or strengthen a test by hand",
     };
     // Only the quoted reason is bounded; the routing and manual-step parts

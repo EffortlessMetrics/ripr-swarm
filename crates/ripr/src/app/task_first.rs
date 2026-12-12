@@ -3874,6 +3874,10 @@ fn repair_route_lookup(
             // preview authority's own reason names the finding's static
             // limit; a named advisory blocker is a different cause (#17693).
             return CheckRepairRoute::Refused(RepairRouteRefusal::PreviewPacketNotComplete {
+                missed_input: crate::output::typescript_preview_card::unactivated_typescript_input(
+                    finding,
+                )
+                .is_some(),
                 language: language.display_name().to_string(),
                 reason: crate::output::human::plain_internal_wording(&reason),
                 production_side_limit: from_static_limit
@@ -3886,6 +3890,7 @@ fn repair_route_lookup(
             && let Some(reason) = crate::output::human::python_no_repair_packet_reason(finding)
         {
             return CheckRepairRoute::Refused(RepairRouteRefusal::PreviewPacketNotComplete {
+                missed_input: false,
                 language: crate::domain::LanguageId::Python.display_name().to_string(),
                 reason: crate::output::human::plain_internal_wording(&reason),
                 production_side_limit: false,
