@@ -1088,6 +1088,21 @@ This order is the existing behavior and is normative:
      non-literal `return_value`, another mock name in the body, or an
      edit to the patched call's arguments keeps the limit. The substituted
      calls are not read as unresolved imports (`time.time()`).
+   - `mocked_module` also applies to a test whose body replaces the changed
+     owner itself, so its assertions read the stand-in (#17969): a
+     statement that assigns an attribute spelled like the owner
+     (`a.make = ...`, `A.make = ...`; for a module function only through a
+     name the test imports, `m.price = ...`, since `item.price = 3` on a
+     data object replaces nothing); a `setattr(` or `__setattr__(` call on any receiver
+     (builtin, a `monkeypatch` fixture under another name,
+     `MonkeyPatch.context()`) whose arguments spell the owner's name as a
+     string; a store into `__dict__["<owner>"]`; and a call of `patch`
+     imported from a mock module under another name. An owner decorated
+     `@property`, `@<name>.setter` or `@<name>.deleter` is excluded from
+     the three store forms, because the store runs the owner. The literal
+     stand-in reading above does not apply to such a test. Not read: a
+     helper that performs the substitution for the test, and a store whose
+     attribute name is computed.
    - `mocked_module` also applies when code the test does not spell runs
      around it and substitutes: an autouse fixture in the test's module,
      its class or a `conftest.py` up the directory chain; a fixture the

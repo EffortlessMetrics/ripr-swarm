@@ -340,6 +340,8 @@ case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_module_reader
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_module_same_line_prior_assert
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_module_test_reader_replacement
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_nested_result_discarded
+case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_owner_attribute_stand_in
+case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_owner_other_attribute_assigned
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_package_alias_attribute_write
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_package_alias_nested_root
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_patched_callee_reachable_unrevealed
@@ -1852,7 +1854,9 @@ golden fixtures/python_noop_trailing_comment/expected human.txt
 golden fixtures/python_noop_trailing_whitespace/expected human.txt
 golden fixtures/python_one_line_def_body_fixture/expected human-full.txt human.txt
 golden fixtures/python_opaque_custom_helper_limit/expected human.txt
+golden fixtures/python_owner_attribute_stand_in/expected human-full.txt human.txt
 golden fixtures/python_owner_file_match/expected human.txt
+golden fixtures/python_owner_other_attribute_assigned/expected human-full.txt human.txt
 golden fixtures/python_package_alias_attribute_write/expected human-full.txt human.txt
 golden fixtures/python_package_alias_nested_root/expected human-full.txt human.txt
 golden fixtures/python_parametrize_basic/expected human.txt

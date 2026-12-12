@@ -3,7 +3,7 @@ mode: fast
 root: fixtures/python_assertion_helper_method_rebinding/input
 config: <cwd>/fixtures/python_assertion_helper_method_rebinding/input/ripr.toml
 
-Summary: 1 changed behavior(s) checked: 0 exposed, 1 weakly_exposed, 0 reachable_unrevealed, 0 no_static_path, 0 infection_unknown, 0 propagation_unknown, 0 static_unknown; 1 of 1 finding(s) unsuppressed
+Summary: 1 changed behavior(s) checked: 0 exposed, 0 weakly_exposed, 0 reachable_unrevealed, 0 no_static_path, 0 infection_unknown, 0 propagation_unknown, 1 static_unknown; 1 of 1 finding(s) unsuppressed
 Terms: exposed = tests appear to notice the change; weakly_exposed = linked to a test, but checked
   only loosely; reachable_unrevealed = linked to a test, but nothing appears to notice a change
   (both can rest on a test link ripr could not confirm; the reach stage says which); no_static_path
@@ -16,7 +16,7 @@ Changed file(s) by language: python = 1
 Analysis outcome: findings below (analysis complete; complete_with_findings)
   Counts: 1 changed file(s), 2 changed line(s), 1 candidate line(s), 1 changed behavior(s) checked, 1 finding(s)
 
-WARNING src/stats.py:7
+NOTE src/stats.py:7
   id: probe:src_stats.py:python_preview:1fd9a5f2
 
 Changed
@@ -27,7 +27,6 @@ Change type
   family: predicate
   delta:  control (changes which code path runs)
   owner:  python:src/stats.py::Stats.record_write
-  gap id (for scripts): gap:python:src/stats.py:Stats.record_write:predicate_boundary:predicate:self.writes+=1
 
 Language
   language: python
@@ -35,26 +34,27 @@ Language
   owner kind: method
 
 Static exposure
-  weakly_exposed (warning, confidence 0.40)
-  Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; the assertion is not confirmed to observe the changed value. Preview score, not on the same scale as Rust confidence.
+  static_unknown (note, confidence 0.20)
+  Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; whether a test checks this behavior is not established. Preview score, not on the same scale as Rust confidence.
 
 Evidence
   - reach yes: 1 related Python test(s) found for owner `record_write`
-  - infection yes: Changed Python expression can alter preview-classified predicate behavior: `self.writes += 1`
-  - propagation weak: Changed Python fallback expression can propagate through selected behavior; preview evidence does not prove the concrete downstream sink
-  - observation weak: Strongest extracted Python oracle kind: `exact_value` (rank 5)
-  - discriminator weak: Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior
-  - local flow reaches unknown sink: self.writes += 1 (line 7) — ripr could not classify where the changed value ends up; propagation confidence is limited
-  - related test tests/test_stats.py:9 test_writes uses strong exact value oracle: check_writes(stats, 0); unconfirmed: ripr could not confirm that this assertion observes the changed behavior
+  - infection unknown: Analysis limit (a test mocks or replaces the module) prevents a safe Python infection claim
+  - propagation unknown: Analysis limit (a test mocks or replaces the module) prevents a safe Python propagation claim
+  - observation yes: Strongest extracted Python oracle kind: `exact_value` (rank 5)
+  - discriminator unknown: Analysis limit (a test mocks or replaces the module) prevents a safe Python discriminator claim
+  - related test tests/test_stats.py:9 test_writes uses strong exact value oracle: check_writes(stats, 0)
 
 Weakness
-  - A strong Python oracle reaches `record_write`, but its assertion does not observe the changed owner's output; static evidence cannot confirm the changed behavior is discriminated. Add an assertion on the changed owner's output
+  - Analysis limit (a test mocks or replaces the module): a related Python test uses patch/mock/monkeypatch module syntax; the preview adapter does not resolve runtime substitution semantics
 
-Repair placement
-  suggested file: tests/test_stats.py
-  suggested test: test_writes
-  pytest node: tests/test_stats.py::test_writes
-  verify (Bash): (cd -P -- <cwd>/fixtures/python_assertion_helper_method_rebinding/input && python -m pytest tests/test_stats.py::test_writes) (high)
+Stop reasons:
+  - ripr could not model this change well enough to classify it (static_probe_unknown)
+    Next: Add a test that calls the changed code and asserts an exact result.
+
+Static limitation
+  mocked_module — A mocked module replaces the real implementation, so a passing test may not observe the actual changed behavior.
+  Next: Add a test that runs the real implementation, with no mock replacing the changed module, and assert on its result.
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/python_assertion_helper_method_rebinding/input --diff <cwd>/fixtures/python_assertion_helper_method_rebinding/diff.patch --mode fast probe:src_stats.py:python_preview:1fd9a5f2

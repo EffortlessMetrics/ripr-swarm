@@ -3104,6 +3104,34 @@
       ]
     },
     {
+      "id": "python_owner_attribute_stand_in",
+      "language": "python",
+      "tier": "pure",
+      "source_fixture": "fixtures/python_owner_attribute_stand_in",
+      "vector": "test_body_assigns_a_stand_in_over_the_changed_method_does_not_promote",
+      "probe_family": "return_value",
+      "assertions": [
+        {"type": "must_not_report_clean"},
+        {"type": "expected_finding_count", "count": 1},
+        {"type": "must_not_promote"},
+        {"type": "expected_class", "class": "static_unknown"}
+      ]
+    },
+    {
+      "id": "python_owner_other_attribute_assigned",
+      "language": "python",
+      "tier": "pure",
+      "source_fixture": "fixtures/python_owner_other_attribute_assigned",
+      "vector": "assignment_to_another_attribute_keeps_credit",
+      "control": "must_stay_exposed",
+      "probe_family": "return_value",
+      "assertions": [
+        {"type": "expected_finding_count", "count": 1},
+        {"type": "must_promote"},
+        {"type": "expected_class", "class": "exposed"}
+      ]
+    },
+    {
       "id": "python_patched_callee_reachable_unrevealed",
       "language": "python",
       "tier": "pure",
@@ -21606,7 +21634,7 @@
         },
         {
           "type": "expected_class",
-          "class": "weakly_exposed"
+          "class": "static_unknown"
         },
         {
           "type": "must_not_promote"
