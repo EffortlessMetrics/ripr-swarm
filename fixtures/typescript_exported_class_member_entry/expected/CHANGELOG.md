@@ -12,3 +12,14 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — typescript_exported_class_member_entry (2)
+
+Reason:
+RIPR-SPEC-0243: drop the blank context line at the end of diff.patch so git diff --check passes; only the input identity hash moves
+
+Command:
+`cargo xtask goldens bless typescript_exported_class_member_entry --reason "..."`
+
+Updated:
+- `expected/check.json`

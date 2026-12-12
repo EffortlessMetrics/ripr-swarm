@@ -14,11 +14,10 @@ diff --git a/src/queue.ts b/src/queue.ts
 index 3d61281..7279cd4 100644
 --- a/src/queue.ts
 +++ b/src/queue.ts
-@@ -1,6 +1,6 @@
+@@ -1,5 +1,5 @@
  const validate = (interval: number, strict: boolean): void => {
      if (strict && interval === 0) {
 -        throw new TypeError('strict requires a non-zero interval');
 +        throw new TypeError('strict requires a nonzero interval');
      }
  };
- 
