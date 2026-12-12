@@ -2159,7 +2159,11 @@ fn python_repair_card_corpus_pins_alignment_inventory() -> Result<(), String> {
             "corpus inventory drift: direct_through_module={direct_through_module}"
         ));
     }
-    if (direct, no_strong, orthogonal, family_selection) != (45, 37, 49, 5) {
+    // #18849: `python_method_result_value_insensitive_input_no_exposed_credit`
+    // changes `self.v + 1` to `self.v * 2` at the one input both map alike;
+    // its strong assertion observes the method's result, not the changed
+    // value, one more orthogonal card.
+    if (direct, no_strong, orthogonal, family_selection) != (45, 37, 50, 5) {
         return Err(format!(
             "corpus inventory drift: direct={direct}, unknown={no_strong}, orthogonal={orthogonal}, family_selection={family_selection}"
         ));

@@ -22171,6 +22171,51 @@
       ]
     },
     {
+      "id": "python_predicate_parameter_token_passthrough_field_no_exposed_credit",
+      "language": "python",
+      "tier": "pure",
+      "source_fixture": "fixtures/python_predicate_parameter_token_passthrough_field_no_exposed_credit",
+      "vector": "owner_parameter_name_matched_by_a_test_local_or_pass_through_field_cannot_credit_a_changed_predicate",
+      "probe_family": "predicate",
+      "assertions": [
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "weakly_exposed"
+        }
+      ]
+    },
+    {
+      "id": "python_predicate_parameter_token_owner_call_control",
+      "language": "python",
+      "tier": "pure",
+      "source_fixture": "fixtures/python_predicate_parameter_token_owner_call_control",
+      "vector": "owner_call_exact_check_at_the_boundary_keeps_credit_beside_a_parameter_named_local",
+      "control": "must_stay_exposed",
+      "assertions": [
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "exposed"
+        }
+      ]
+    },
+    {
       "id": "rust_match_arm_result_method_tail",
       "language": "rust",
       "tier": "pure",

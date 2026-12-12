@@ -91,6 +91,9 @@ pub(super) struct RowMissChange<'a> {
     /// Every strong related call provably enters the guards around the line
     /// (#9833), so a guarded write is read as run, as the finding read it.
     pub(super) guard_entered: bool,
+    /// The changed line can decide the owner's returned value
+    /// (`owner_method_result::changed_line_feeds_return`, #18849).
+    pub(super) feeds_return: bool,
     /// The joined enclosing literal (new, old) of a multi-line literal element
     /// change, so a row is rechecked against the same element gate as the finding.
     pub(super) literal_pair: Option<&'a (String, String)>,
@@ -274,6 +277,7 @@ fn strong_row_miss(
         AlignmentSite {
             literal_pair: change.literal_pair,
             result_selectors: change.result_selectors,
+            feeds_return: change.feeds_return,
         },
     );
     if alignment.observes() {
@@ -301,6 +305,7 @@ fn strong_row_miss(
         AlignmentSite {
             literal_pair: change.literal_pair,
             result_selectors: change.result_selectors,
+            feeds_return: change.feeds_return,
         },
     );
     match row_states.first().map(|state| state.state) {

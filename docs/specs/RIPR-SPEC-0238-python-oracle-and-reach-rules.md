@@ -1112,13 +1112,39 @@ module-qualified call or a result local that is an asserted operand
 (RIPR-SPEC-0028, #4567; for a coroutine owner the local may bind
 `await f(..)` or `await(f(..))`, which hands back the value its body returned.
 Balanced parentheses also preserve a synchronous result, as in
-`result = (f(..))`; tuple construction and boolean fallbacks do not, #14803 and #14846); `changed_sink_token` from the changed-line token
+`result = (f(..))`; tuple construction and boolean fallbacks do not, #14803 and #14846); `direct` through a method owner's result
+(`strong_oracle_observes_owner_method_result`, #17883): an exact equality
+(`assert a == b` or a two-operand `assert*Equal` call) with exactly one side
+that is, directly or under a sole-argument `list`, `tuple` or `str` (not
+`set`, `frozenset` or `sorted`, which erase order or repeats, #18849), a call of the owner on a receiver bound to
+the owner's class or a local whose every binding in the test is such a call.
+A receiver is bound when it is a construction of the class as the test
+imports it, also by calling a subscripted generic alias (`Cls[int]`); a call
+of one of the class's own alternate constructors (`Cls.parse(..)`, a method
+decorated with exactly `@classmethod` whose every `return` is `cls(..)` on
+its unrebound first parameter); a local bound exactly once to either; or a
+receiver the bound-receiver branch already accepts. The rest of the
+assertion must not name the method or a result local again, so the expected
+side is never the owner's own output. A receiver from any other function or
+classmethod, a chained call on another call's result, an attribute of the
+result, a dunder, coroutine or otherwise decorated owner, and a test that
+rebinds the method, names it in a string or carries a `patch` decorator
+grant no credit through this branch. The branch credits only a changed
+predicate (an `if`, `elif` or `while` header whose arms return a value or bind
+a name a `return` reads, a returned comparison, or a conditional assignment
+to such a name) with no write effect, since the boundary and arm-activation
+rules check its input: a dead local, a field write, output, a call on a
+parameter and a changed value expression, which has no input check here,
+grant none (#18849); `changed_sink_token` from the changed-line token
 delta; `direct` through the channel a changed write reaches (rule 17);
 else `orthogonal`. When the token delta is empty and the changed line is
-control flow, the delta falls back to the line's tokens without the plain name
-a function or method owner's line assigns (`code = 200 if ok else 503`): that
-name is the owner's local, which no test reads, so `response.code` in an
-assertion is another object's field (#17644). A free-function owner's identity, delta-token and
+control flow, the delta falls back to the line's tokens without the owner's
+parameter names and without the plain name a function or method owner's line
+assigns (`code = 200 if ok else 503`). A test local or a pass-through field
+such as `e.doc` for `self.doc = doc` matches a parameter name without
+observing which branch ran (#17434), and the assigned name is the owner's
+local, which no test reads, so `response.code` in an assertion is another
+object's field (#17644). A free-function owner's identity, delta-token and
 effect-channel credit need module identity. An empty owner or changed-sink token
 set does not itself establish observation. All owners, including `<module>` and
 one-letter free functions, require an assertion that satisfies a credit branch
@@ -1173,7 +1199,9 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
    `assert_valid(r)` and `obj.len(r)` withhold, and a body that does not
    parse counts every call argument; and the assertion must follow the bind at the same
    indentation, inside nothing but `with` blocks that cannot skip their
-   body, #17865), through
+   body, #17865; the assertion must name exactly one such local and must
+   not call the method itself, since `first == second` or
+   `out == v.m(..)` compares two outputs of the same change, #18849), through
    `changed_sink_token` as today, or
    through rule 17 when the test calls the method on a local bound to its
    class. A method owner has no `alias` tokens: a class import alias is

@@ -1,0 +1,14 @@
+# Golden Output Changes
+
+## Pending — python_method_result_alternate_constructor_exposed (1)
+
+Reason:
+RIPR-SPEC-0238: #17883 an exact equality on a method owner's result through a bound receiver observes the owner's output
+
+Command:
+`cargo xtask goldens bless python_method_result_alternate_constructor_exposed --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

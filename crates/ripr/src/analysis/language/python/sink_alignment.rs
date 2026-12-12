@@ -807,12 +807,14 @@ pub(super) fn oracle_is_pure_len_aggregate(oracle: &str, changed_literals: &str)
 /// index covers every test, not one owner, so a run shares one across all of
 /// its owners and only the alias tokens are per owner.
 /// What the owner source says about the changed line beyond its text: the
-/// enclosing literal pair, and the keys and attributes it writes into the
-/// owner's result (#17865).
+/// enclosing literal pair, the keys and attributes it writes into the
+/// owner's result (#17865), and whether it can decide the owner's returned
+/// value (`owner_method_result::changed_line_feeds_return`, #18849).
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct AlignmentSite<'a> {
     pub(super) literal_pair: Option<&'a (String, String)>,
     pub(super) result_selectors: Option<&'a [String]>,
+    pub(super) feeds_return: bool,
 }
 
 pub(super) struct AlignmentPrep<'a> {
@@ -1191,6 +1193,7 @@ pub(super) fn sink_alignment_and_rows(
     let AlignmentSite {
         literal_pair,
         result_selectors,
+        feeds_return,
     } = site;
     let changed_line_is_control_flow = is_control_flow_change_line(line_text);
     // `changed_sink` describes the changed line; deduped, joined for display.
@@ -1241,6 +1244,7 @@ pub(super) fn sink_alignment_and_rows(
     // `exact_error_variant` assertion that itself credits a branch; a strong
     // value assertion never runs the changed raise.
     let family = classify_probe_shape(line_text).0;
+    let changed_predicate = matches!(family, ProbeFamily::Predicate);
     let error_path = matches!(family, ProbeFamily::ErrorPath);
     // RIPR-SPEC-0238 rule 4: every strong assertion of every strong related
     // test is read, and each credit branch must hold on one assertion. The
@@ -1365,6 +1369,12 @@ pub(super) fn sink_alignment_and_rows(
             // `changed_sink_token` on an input operand there is the false-`exposed`
             // (e.g. `return count + 1` -> `count - 1` with `assert count == 5`), so
             // for non-control empty deltas we credit nothing rather than the operands.
+            //
+            // An owner parameter is an input operand even on a control-flow line:
+            // the test's own local of that name (`doc = "v=1"`) or a field the
+            // owner stores straight from it (`self.doc = doc`, read as `e.doc`)
+            // matches the token without observing which branch ran (#17434), so
+            // parameter names are left out of the fallback.
             if delta.is_empty() {
                 if changed_line_is_control_flow {
                     // A conditional expression assigned to a function local
@@ -1375,6 +1385,12 @@ pub(super) fn sink_alignment_and_rows(
                     change_only
                         .iter()
                         .filter(|token| local_target != Some(token.as_str()))
+                        .filter(|token| {
+                            !owner
+                                .parameters
+                                .iter()
+                                .any(|parameter| parameter.name == **token)
+                        })
                         .cloned()
                         .collect()
                 } else {
@@ -1478,14 +1494,22 @@ pub(super) fn sink_alignment_and_rows(
         method_name_token.as_ref(),
     ) {
         (Some(test), Some(class), Some(method)) => {
+            let locals = owner_method_result_locals(test, owner, class, method);
+            // Both sides holding the owner's output (`first == second`, or
+            // `out == v.m(..)`) change together, so the comparison cannot
+            // notice a changed result (#18849).
+            let owner_operands = locals
+                .iter()
+                .filter(|local| oracle_operand_names(&unit.text, local))
+                .count();
             matches!(unit.kind, OracleKind::ExactValue)
-                && owner_method_result_locals(test, owner, class, method)
-                    .iter()
-                    .any(|local| {
-                        oracle_operand_names(&unit.text, local)
-                            && oracle_reads_result_local(&unit.text, local, result_selectors)
-                            && assertion_runs_after_bind(test, local, unit.line)
-                    })
+                && owner_operands == 1
+                && !blank_quoted_strings(&unit.text).contains(&format!(".{method}("))
+                && locals.iter().any(|local| {
+                    oracle_operand_names(&unit.text, local)
+                        && oracle_reads_result_local(&unit.text, local, result_selectors)
+                        && assertion_runs_after_bind(test, local, unit.line)
+                })
         }
         _ => false,
     };
@@ -1799,7 +1823,44 @@ pub(super) fn sink_alignment_and_rows(
             })
             && gates_ok(unit)
     };
-    let branches: [CreditBranch<'_, '_>; 8] = [
+    // A method owner's result read through a bound receiver or a result
+    // local (#17883): the assertion need not spell the method or a changed
+    // token. Receiver identity is the test's own binding of the owner class.
+    let method_result_reads = per_related_test(|unit: &AlignmentUnit<'_>| {
+        Rc::new(
+            match (
+                unit.test,
+                owner_class_token.as_ref(),
+                method_name_token.as_ref(),
+            ) {
+                (Some(test), Some(class), Some(method)) => {
+                    super::owner_method_result::MethodResultReads::of(test, owner, class, method)
+                }
+                _ => None,
+            },
+        )
+    });
+    // The branch credits only a changed predicate whose arms decide the
+    // returned value (#18849): a changed write (`self.total += ..`, output, a
+    // call on a parameter) or a dead local need not reach the result, and a
+    // changed value expression has no input check here, so `self.v + 1` to
+    // `self.v * 2` at `v == 1` would read alike. The boundary and arm
+    // activation layers keep the input check for a predicate.
+    let method_result_observed = |unit: &AlignmentUnit<'_>| {
+        is_method_owner
+            && effect.is_none()
+            && feeds_return
+            && changed_predicate
+            && unit.kind == OracleKind::ExactValue
+            && !unit.helper_origin.is_helper()
+            && method_owner_identity(unit)
+            && result_gates_ok(unit)
+            && method_result_reads(unit)
+                .as_ref()
+                .as_ref()
+                .is_some_and(|reads| reads.observed_by(&unit.text))
+    };
+    let branches: [CreditBranch<'_, '_>; 9] = [
         ("direct", "strong_oracle_observes_owner_name", &|unit| {
             observes_imported_owner_body_scoped(unit, &identity_tokens)
                 && (method_owner_identity(unit) || free_fn_module_identity(unit))
@@ -1846,6 +1907,11 @@ pub(super) fn sink_alignment_and_rows(
             "direct",
             "strong_oracle_observes_route_response",
             &route_response_observed,
+        ),
+        (
+            "direct",
+            "strong_oracle_observes_owner_method_result",
+            &method_result_observed,
         ),
         // Gate the changed-sink-token path with the same free-function module
         // identity as the direct/alias paths: a same-named free function from a

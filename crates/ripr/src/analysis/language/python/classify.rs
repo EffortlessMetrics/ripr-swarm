@@ -968,6 +968,9 @@ fn classify_change_for_owner_inner<'a>(
     });
     let literal_pair = owner_source
         .and_then(|source| enclosing_literal_pair(source, line, line_text, old_line_text));
+    let feeds_return = owner_source.is_some_and(|source| {
+        super::owner_method_result::changed_line_feeds_return(source, owner, line)
+    });
     let result_selectors = super::method_result_local::changed_result_selectors(
         owner_source,
         owner,
@@ -995,6 +998,7 @@ fn classify_change_for_owner_inner<'a>(
         AlignmentSite {
             literal_pair: literal_pair.as_ref(),
             result_selectors: result_selectors.as_deref(),
+            feeds_return,
         },
     );
     // The credit retains the original assertion and its parsed context;
@@ -2487,6 +2491,7 @@ fn classify_change_for_owner_inner<'a>(
             AlignmentSite {
                 literal_pair: literal_pair.as_ref(),
                 result_selectors: result_selectors.as_deref(),
+                feeds_return,
             },
         );
         let reason = strength_only.alignment_reason;
@@ -3108,6 +3113,7 @@ fn classify_change_for_owner_inner<'a>(
             line_text,
             old_line_text,
             guard_entered,
+            feeds_return,
             literal_pair: literal_pair.as_ref(),
             result_selectors: result_selectors.as_deref(),
             focus: &focus,
