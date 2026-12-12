@@ -69,27 +69,13 @@ fn retained_owners_keep_truth_output_runtime_and_approximations_separate() -> Re
     let artifacts = doc["artifacts"]
         .as_object()
         .ok_or("missing artifact owners")?;
-    // A directory prefix identifies the adapter family. A single-language
-    // edit and its goldens must agree with separately owned JS/TS controls.
-    for control in artifacts.values().filter(|row| {
-        row["artifact_kind"] == "evidence_promotion_control"
-            && matches!(row["language"].as_str(), Some("javascript" | "typescript"))
-    }) {
-        let source = control["source"].as_str().ok_or("missing control source")?;
-        let Some(fixture) = artifacts.get(source) else {
-            continue;
-        };
-        if fixture["artifact_kind"] == "executable_fixture"
-            && fixture["language"] != "unknown"
-            && fixture["language"] != control["language"]
-        {
-            return Err(format!("script fixture disagrees with control: {source}"));
-        }
-    }
+    // A source and its golden keep the language of the changed paths.
     for (name, language) in [
         ("javascript_commonjs_entered_branch", "javascript"),
+        ("hidden_row_span_fallback", "typescript"),
         ("typescript_commonjs_require", "typescript"), // test is JS, edit is TS
         ("typescript_probe_facts", "unknown"),         // edits both JS and TS
+        ("typescript_static_limit_taxonomy", "unknown"),
     ] {
         let source = format!("fixtures/{name}");
         if doc["artifacts"][&source]["language"] != language

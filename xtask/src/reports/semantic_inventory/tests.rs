@@ -52,6 +52,28 @@ fn citations_preserve_each_truth_owner_and_sort_independently_of_discovery() -> 
 }
 
 #[test]
+fn script_edits_have_one_language_or_stay_unresolved() -> Checked<()> {
+    let edit = |file: &str| format!("--- a/{file}\n+++ b/{file}\n@@ -1 +1 @@\n-old\n+new\n");
+    let js = edit("src/utils.js");
+    let ts = edit("src/utils.ts");
+    for (patch, expected) in [
+        (js.clone(), "javascript"),
+        (format!("{js}{}", edit("test/utils.cjs")), "javascript"),
+        (format!("{ts}{}", edit("src/view.tsx")), "typescript"),
+        (format!("{ts}{js}"), UNKNOWN),
+        (format!("{js}{ts}"), UNKNOWN),
+        (format!("{js}{}", edit("README.md")), UNKNOWN),
+        (js.replace("@@ -1 +1 @@", "@@ -1 +1,2 @@"), UNKNOWN),
+        (String::new(), UNKNOWN),
+    ] {
+        if fixtures::script_language(&patch) != expected {
+            return Err(format!("expected {expected} for patch {patch:?}"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn absent_moved_duplicate_and_noncanonical_paths_have_distinct_stable_errors() -> Checked<()> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut collector = Collector::new(root);
