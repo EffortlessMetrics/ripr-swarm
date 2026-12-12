@@ -17012,6 +17012,26 @@ fn doctor_mixed_repo_credits_the_crate_over_its_cargo_fuzz_harness() -> Result<(
              [workspace]\nmembers = [\".\"]\n",
             "Cargo.toml found at core/fuzz/Cargo.toml via workspace root core/fuzz",
         ),
+        // Cargo builds `src/bin/tool.rs` without a `[[bin]]` entry, so the
+        // package has production code although its only explicit target is
+        // a test: it keeps the credit.
+        (
+            "auto-discovered-bin",
+            "[package]\nname = \"fuzz\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n\
+             [workspace]\nmembers = [\".\"]\n\n\
+             [[test]]\nname = \"smoke\"\npath = \"tests/smoke.rs\"\n",
+            "Cargo.toml found at core/fuzz/Cargo.toml via workspace root core/fuzz",
+        ),
+        // With `autobins = false` Cargo does not build `src/bin/tool.rs`, so
+        // only the test remains and the crate beside it is credited.
+        (
+            "autobins-off",
+            "[package]\nname = \"fuzz\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\
+             autobins = false\n\n\
+             [workspace]\nmembers = [\".\"]\n\n\
+             [[test]]\nname = \"smoke\"\npath = \"tests/smoke.rs\"\n",
+            "Cargo.toml found at core/Cargo.toml via package root core",
+        ),
     ];
     let mut failures = Vec::new();
     for (label, nested, expected) in cases {
@@ -17020,7 +17040,8 @@ fn doctor_mixed_repo_credits_the_crate_over_its_cargo_fuzz_harness() -> Result<(
             for dir in [
                 "core/src",
                 "core/fuzz/fuzz_targets",
-                "core/fuzz/src",
+                "core/fuzz/src/bin",
+                "core/fuzz/tests",
                 "scripts",
             ] {
                 std::fs::create_dir_all(workspace.join(dir))
@@ -17035,13 +17056,24 @@ fn doctor_mixed_repo_credits_the_crate_over_its_cargo_fuzz_harness() -> Result<(
                 ("core/fuzz/Cargo.toml", nested),
                 ("scripts/tool.py", "def f():\n    return 1\n"),
             ];
-            if label == "cargo-fuzz-harness" {
-                files.push((
+            match label {
+                "cargo-fuzz-harness" => files.push((
                     "core/fuzz/fuzz_targets/fuzz_target_1.rs",
                     "#![no_main]\nfn main() {}\n",
-                ));
-            } else {
-                files.push(("core/fuzz/src/lib.rs", "pub fn g() -> u8 { 2 }\n"));
+                )),
+                "production-workspace-named-fuzz" => {
+                    files.push(("core/fuzz/src/lib.rs", "pub fn g() -> u8 { 2 }\n"));
+                }
+                _ => {
+                    files.push((
+                        "core/fuzz/src/bin/tool.rs",
+                        "fn main() {\n    println!(\"{}\", 2);\n}\n",
+                    ));
+                    files.push((
+                        "core/fuzz/tests/smoke.rs",
+                        "#[test]\nfn smoke() {\n    assert_eq!(2, 2);\n}\n",
+                    ));
+                }
             }
             for (path, body) in files {
                 std::fs::write(workspace.join(path), body)
