@@ -8779,6 +8779,189 @@ fn bare_bool_credit_requires_a_proven_bool_target_in_both_modes() -> Result<(), 
     Ok(())
 }
 
+#[test]
+fn library_equality_uses_the_same_evidence_in_diff_and_repo() -> Result<(), String> {
+    for (label, imports, call, exact) in [
+        (
+            "numpy",
+            "import numpy as np",
+            "np.testing.assert_array_equal(parse(1), [2])",
+            true,
+        ),
+        (
+            "assertpy",
+            "from assertpy import assert_that",
+            "assert_that(parse(1)).is_equal_to([2])",
+            true,
+        ),
+        (
+            "lookalike",
+            "from helpers import assert_that",
+            "assert_that(parse(1)).is_equal_to([2])",
+            false,
+        ),
+        (
+            "rebound",
+            "import numpy as np\nfrom helpers import mock_numpy as np",
+            "np.testing.assert_array_equal(parse(1), [2])",
+            false,
+        ),
+        (
+            "numpy-derived",
+            "import numpy as np",
+            "np.testing.assert_array_equal(parse(1), parse(1))",
+            false,
+        ),
+        (
+            "assertpy-derived",
+            "from assertpy import assert_that",
+            "assert_that(parse(1)).is_equal_to(parse(1))",
+            false,
+        ),
+    ] {
+        let root = unique_repo_test_root(label);
+        let line = "    return [value + 1]";
+        write_repo_file(
+            &root.join("arrays.py"),
+            &format!("def parse(value):\n{line}\n"),
+        )?;
+        write_repo_file(
+            &root.join("tests/test_arrays.py"),
+            &format!("{imports}\nfrom arrays import parse\n\ndef test_parse():\n    {call}\n"),
+        )?;
+        let change = ChangedFile {
+            path: PathBuf::from("arrays.py"),
+            added_lines: vec![ChangedLine {
+                line: 2,
+                new_side_line: 2,
+                text: line.to_owned(),
+            }],
+            removed_lines: Vec::new(),
+        };
+        let options = repo_options(&root);
+        let policy = OraclePolicy::default();
+        let diff = PythonAdapter.analyze_diff(&options, &policy, &[change])?;
+        let repo = PythonAdapter.analyze_repo(&options, &policy)?;
+        assert!(repo.partial_reason.is_none(), "{label}");
+        std::fs::remove_dir_all(&root).map_err(|err| err.to_string())?;
+        let mut observations = Vec::new();
+        for (mode, findings) in [("diff", diff.findings), ("repo", repo.findings)] {
+            let finding = findings
+                .into_iter()
+                .find(|f| {
+                    f.probe.location.file == Path::new("arrays.py") && f.probe.location.line == 2
+                })
+                .ok_or_else(|| format!("{label}/{mode}: missing arrays.py:2"))?;
+            let [test] = finding.related_tests.as_slice() else {
+                return Err(format!("{label}/{mode}: expected one related test"));
+            };
+            assert_eq!(test.name, "test_parse");
+            assert_eq!(test.file, Path::new("tests/test_arrays.py"));
+            assert_eq!(
+                test.oracle_strength == OracleStrength::Strong,
+                exact,
+                "{label}/{mode}"
+            );
+            assert_eq!(
+                finding.class == ExposureClass::Exposed,
+                exact,
+                "{label}/{mode}"
+            );
+            observations.push((
+                test.oracle_kind.clone(),
+                test.oracle_strength.clone(),
+                finding.class,
+            ));
+        }
+        assert_eq!(observations[0], observations[1], "{label}");
+    }
+    Ok(())
+}
+
+#[test]
+fn library_helper_requires_the_workspace_import_to_reach_the_external_library() -> Result<(), String>
+{
+    let root = unique_repo_test_root("library-helper-import-location");
+    let source = "import numpy as np\nfrom arrays import parse\n\ndef test_parse():\n    np.testing.assert_array_equal(parse(1), [2])\n";
+    let file = Path::new("tests/test_arrays.py");
+    write_repo_file(&root.join(file), source)?;
+    let line = "    return [value + 1]";
+    write_repo_file(
+        &root.join("arrays.py"),
+        &format!("def parse(value):\n{line}\n"),
+    )?;
+    let change = ChangedFile {
+        path: PathBuf::from("arrays.py"),
+        added_lines: vec![ChangedLine {
+            line: 2,
+            new_side_line: 2,
+            text: line.to_owned(),
+        }],
+        removed_lines: Vec::new(),
+    };
+    let options = repo_options(&root);
+    let policy = OraclePolicy::default();
+    let stored = serde_json::to_vec(&source_facts::extract_workspace_source_facts(file, source))
+        .map_err(|err| err.to_string())?;
+    let observe = |exact: bool| -> Result<(), String> {
+        // Reuse the same serialized per-file proof while changing only the workspace.
+        let mut facts: source_facts::PythonSourceFacts =
+            serde_json::from_slice(&stored).map_err(|err| err.to_string())?;
+        assert_eq!(
+            facts.tests[0].assertions[0]
+                .known_equality_helper
+                .as_ref()
+                .and_then(|h| h.established),
+            Some(true)
+        );
+        known_equality_helpers::credit_known_equality_helpers(
+            &mut facts.tests,
+            |_| Some(source),
+            known_equality_helpers::workspace_libraries(&root),
+        );
+        assert_eq!(
+            facts.tests[0].assertions[0].oracle_strength == OracleStrength::Strong,
+            exact
+        );
+        let diff = PythonAdapter.analyze_diff(&options, &policy, std::slice::from_ref(&change))?;
+        let repo = PythonAdapter.analyze_repo(&options, &policy)?;
+        for (mode, findings) in [("diff", diff.findings), ("repo", repo.findings)] {
+            let finding = findings
+                .iter()
+                .find(|f| {
+                    f.probe.location.file == Path::new("arrays.py") && f.probe.location.line == 2
+                })
+                .ok_or_else(|| format!("{mode}: missing return"))?;
+            let test = finding
+                .related_tests
+                .iter()
+                .find(|t| t.file == file && t.name == "test_parse")
+                .ok_or_else(|| format!("{mode}: missing helper test"))?;
+            assert_eq!(
+                test.oracle_strength == OracleStrength::Strong,
+                exact,
+                "{mode}"
+            );
+        }
+        Ok(())
+    };
+    write_repo_file(&root.join("extras/example/numpy.py"), "testing = None\n")?;
+    observe(true)?;
+    write_repo_file(&root.join("tests/numpy.py"), "testing = None\n")?;
+    observe(false)?;
+    // Once tests is a regular package, pytest prepends its parent instead.
+    write_repo_file(&root.join("tests/__init__.py"), "")?;
+    observe(true)?;
+    write_repo_file(&root.join("vendor/numpy/__init__.py"), "testing = None\n")?;
+    write_repo_file(
+        &root.join("pyproject.toml"),
+        "[tool.pytest.ini_options]\npythonpath = [\"vendor\"]\n",
+    )?;
+    observe(false)?;
+    std::fs::remove_dir_all(root).map_err(|err| err.to_string())?;
+    Ok(())
+}
+
 fn fnv1a64(bytes: &[u8]) -> u64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for byte in bytes {

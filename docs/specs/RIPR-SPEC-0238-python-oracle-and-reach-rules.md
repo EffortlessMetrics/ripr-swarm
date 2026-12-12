@@ -2028,7 +2028,13 @@ mutant calibrates the rule; ripr reports only the static shape.
     run.** `numpy.testing.assert_array_equal(a, b)`,
     `numpy.testing.assert_equal(a, b)` and
     `assertpy.assert_that(a).is_equal_to(b)` fail exactly when the two
-    operands differ, like `assert a == b`. Extraction still assigns them
+    operands differ, like `assert a == b`. Diff analysis and complete native repo
+    analysis use the same helper proof. Comparing a result to another value derived
+    from the same owner remains a relational observation (rule 25). This includes
+    a local alias of the callable, a value written to the expected container
+    entry, and a forwarder that imports the owner under an alias. In a literal
+    tuple or list assignment, each target takes its corresponding value.
+    Extraction still assigns these helpers
     `unknown`, `unknown_custom_helper` (rule 3), because the name alone does
     not say whose helper it is. A pass over the test file then reads such a
     call as `assert a == b`, `exact_value` / strong, only when all of these
@@ -2040,7 +2046,11 @@ mutant calibrates the rule; ripr reports only the static shape.
     `from numpy.testing import` / `from assertpy import` of the same file,
     to that library's function, and is bound exactly once in the file;
     relative and star imports and a second import of the name resolve
-    nothing. No name after the head (`np.testing = fake`) and no
+    nothing. Both analysis modes also check the project, test collection and
+    configured pytest import roots. A local module or package that could supply
+    the library leaves this helper unknown, including when the test file's facts
+    were cached before the local module appeared. No name after the head
+    (`np.testing = fake`) and no
     `is_equal_to` is bound anywhere in the file. The head is otherwise used
     only as `head.` (a module alias) or `head(` (an imported callable), so
     it is never stored or passed along, and `np.testing` is only dotted

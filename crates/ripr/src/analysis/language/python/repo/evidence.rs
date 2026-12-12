@@ -292,7 +292,8 @@ pub(in crate::analysis::language::python) fn build_repo_evidence(
     let mut failed = 0usize;
     let mut analyzed = 0usize;
     let mut all_tests: Vec<PythonTest> = Vec::new();
-    let mut bare_bool_sources = BTreeMap::new();
+    let mut oracle_sources = BTreeMap::new();
+    let mut derived_bindings = BTreeMap::new();
     // Conftests with implicit setup, and every conftest actually read
     // (#6657): a chain conftest that was not read cannot be ruled out.
     let mut implicit_conftests: BTreeSet<PathBuf> = BTreeSet::new();
@@ -318,14 +319,16 @@ pub(in crate::analysis::language::python) fn build_repo_evidence(
     ] {
         for relative in selected {
             match load_facts_with_source(root, relative) {
-                Ok((facts, source)) => {
-                    if facts
-                        .tests
-                        .iter()
-                        .flat_map(|test| &test.assertions)
-                        .any(|assertion| assertion.bare_bool_call.is_some())
-                    {
-                        bare_bool_sources.insert(relative.as_path(), source);
+                Ok((mut facts, source)) => {
+                    if facts.tests.iter().any(|test| {
+                        test.assertions.iter().any(|a| {
+                            a.bare_bool_call.is_some() || a.known_equality_helper.is_some()
+                        }) || super::super::derived_expectation::needs_owner_check(test)
+                    }) {
+                        oracle_sources.insert(relative.as_path(), source);
+                        if let Some(bindings) = facts.derived_bindings.take() {
+                            derived_bindings.insert(relative.as_path(), bindings);
+                        }
                     }
                     analyzed += 1;
                     if relative.file_name().and_then(|name| name.to_str()) == Some("conftest.py") {
@@ -543,7 +546,7 @@ pub(in crate::analysis::language::python) fn build_repo_evidence(
     // the complete inventory and the same source bytes used to project the findings.
     // Without a candidate or with a known discovery gap, keep streaming per file.
     let mut staged = Vec::new();
-    if !bare_bool_sources.is_empty()
+    if !oracle_sources.is_empty()
         && discovery_complete
         && failed == 0
         && input.ambiguous_files.is_empty()
@@ -557,15 +560,17 @@ pub(in crate::analysis::language::python) fn build_repo_evidence(
                 .clone()
                 .map(|(path, file)| (path, file.source.as_str()))
                 .collect();
-            super::super::bool_oracle::credit_bare_bool_asserts(
+            super::super::credit_extracted_oracles(
+                root,
                 &mut all_tests,
                 files.flat_map(|(_, file)| &file.owners),
                 |path| {
-                    bare_bool_sources
+                    oracle_sources
                         .get(path)
                         .map(String::as_str)
                         .or_else(|| sources.get(path).copied())
                 },
+                |path| derived_bindings.get(path),
             );
         }
     }
