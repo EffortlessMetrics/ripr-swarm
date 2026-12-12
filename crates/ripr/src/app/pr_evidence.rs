@@ -152,9 +152,17 @@ fn write_workspace_delta(
         .into_iter()
         .filter_map(|path| path.strip_prefix(prefix).map(str::to_owned))
         .collect();
+    let member = prefix.trim_end_matches('/');
     let snapshot = |revision: &str, label: &str| {
-        let tree = format!("{revision}:{}", prefix.trim_end_matches('/'));
-        let oid = run_git_output_bytes(&git_root, &["rev-parse", "--verify", &tree])?;
+        // The selected root must exist at this revision.
+        let selected = format!("{revision}:{member}");
+        run_git_output_bytes(&git_root, &["rev-parse", "--verify", &selected])?;
+        // Materialize the whole revision, not only the selected member
+        // (#19196): a committed `ripr.toml` or workspace manifest above the
+        // member governs it in the checkout, and in the source-repository
+        // driver's worktree, so the snapshot must see it too.
+        let whole = format!("{revision}^{{tree}}");
+        let oid = run_git_output_bytes(&git_root, &["rev-parse", "--verify", &whole])?;
         let tree_oid = std::str::from_utf8(&oid)
             .map_err(|err| format!("decode tree ID: {err}"))?
             .trim();
@@ -174,8 +182,13 @@ fn write_workspace_delta(
         // current change as unavailable, as it does outside a repository.
         fs::write(tree.join(".git"), "")
             .map_err(|err| format!("bound {label} snapshot tree: {err}"))?;
+        let selected_root = if member.is_empty() {
+            tree.clone()
+        } else {
+            tree.join(member)
+        };
         let output = tree.with_file_name("pilot-output");
-        pilot(&tree, &output).map_err(|err| format!("{label} snapshot failed: {err}; address the reported error and rerun `ripr pr-evidence --canonical-delta`"))?;
+        pilot(&selected_root, &output).map_err(|err| format!("{label} snapshot failed: {err}; address the reported error and rerun `ripr pr-evidence --canonical-delta`"))?;
         let text = fs::read_to_string(output.join("repo-exposure.json"))
             .map_err(|err| format!("read {label} snapshot: {err}"))?;
         parse_snapshot(&text, label)
