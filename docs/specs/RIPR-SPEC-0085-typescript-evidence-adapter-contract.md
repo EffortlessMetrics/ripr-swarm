@@ -55,24 +55,15 @@ RIPR already ships a TypeScript adapter. It is **not** greenfield and it is
 0008), and it already performs *preview-grade* test discovery, oracle
 extraction (`toBe` / `toEqual` / `toThrow` / `rejects.toThrow`), owner and
 related-test inference, a Bun cross-language bridge, static limits, and
-actionability classification. Today every TypeScript finding is emitted as
-`preview_advisory_only` with `repair_packet_ready: false` — that is, the
-adapter is already fail-closed, but it cannot yet produce an *actionable*
-result.
+actionability classification. A complete native packet can carry
+`repair_packet_ready: true` while its authority remains
+`preview_advisory_only`. Incomplete evidence requires a named limitation.
+RIPR-SPEC-0087 and RIPR-SPEC-0088 govern validation and projection. The
+configured Bun cross-language route has its own advisory limits under
+RIPR-SPEC-0071.
 
-What is missing is not a parser and not a from-scratch analyzer. What is
-missing is a **single contract** that says, for any TypeScript/JavaScript
-test surface a diff touches:
-
-> Produce exactly one of two things — a bounded repair packet that is safe
-> to delegate, or a named limitation that explains precisely why it is not
-> — and never anything in between.
-
-Without that contract, the capability work (runner inference, package-root
-discovery, the limitation taxonomy, the preview→actionable jump) has no
-shared acceptance bar, and each surface is free to invent its own notion of
-"actionable", which is how fake authority leaks in. This spec is the
-umbrella contract the downstream capability PRs each implement a slice of.
+This umbrella contract defines the shared acceptance criteria for runner
+inference, package ownership, limitations and packet readiness.
 It complements, and does not duplicate:
 
 - [RIPR-SPEC-0027](RIPR-SPEC-0027-typescript-preview-static-facts.md) — the
@@ -139,7 +130,7 @@ oracle extraction: expect toBe/toEqual/toStrictEqual/toThrow, rejects.toThrow (p
 ownership:         owner + related-test inference (preview)
 cross-language:    Bun bridge states (preview)
 limits:            generic StaticLimitKind buckets
-actionability:     always preview_advisory_only + repair_packet_ready=false
+actionability:     preview_advisory_only, with readiness subject to packet validation
 ```
 
 ### Repair-packet field contract
@@ -419,13 +410,14 @@ output: limitation typescript_test_runner_unresolved (NOT a packet, NOT an inven
 
 ## Test Mapping
 
-This is a proposed contract spec; its acceptance is realized incrementally
-by the downstream capability PRs, each of which adds its own fixtures and
-tests under this contract. The current preview behavior the contract
-extends is already covered by the adapter's in-tree tests
-(`crates/ripr/src/analysis/language/typescript/tests.rs`) and the
-TypeScript fixtures under `fixtures/`. No new tests are introduced by this
-spec itself.
+- `crates/ripr/src/output/gap_decision_ledger/tests.rs::check_output_typescript_repair_packet_becomes_agent_packet_gap_record`
+  checks the complete native route.
+- `crates/ripr/src/output/agent_seam_packets_tests.rs::typescript_gap_repair_packet_stays_fail_closed`
+  checks the refusal boundary. The
+  [complete packet fixture](../../fixtures/ts_repair_packet_complete/SPEC.md)
+  records the advisory authority carried through public output.
+- Real downstream attempts and TypeScript route-quality measurements
+  remain separate acceptance conditions.
 
 ## Implementation Mapping
 

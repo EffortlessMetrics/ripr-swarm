@@ -1,0 +1,16 @@
+schema_version = "1"
+producer = "xtask specs close"
+spec_id = "RIPR-SPEC-0085"
+spec_path = "docs/specs/RIPR-SPEC-0085-typescript-evidence-adapter-contract.md"
+content_digest = "sha256:0a7fccb9f8f9bc0c3df70f910a2d071d121f934b08d916540a81bfcfbc70200c"
+status_observed = "proposed"
+observed_at = "2026-12-11"
+reviewed_by = "OpenAI Codex review for #2708 (verified by landing PR review)"
+disposition = "retain_proposed_named_evidence_gap"
+disposition_detail = "A complete native TypeScript packet carried repair_packet_ready together with preview_advisory_only in the real check output. The mapped projection controls distinguish it from an incomplete packet. Real downstream attempts and route-quality data remain outside the fixture evidence."
+reasons_inspected = []
+evidence_refs = []
+limitations = []
+receipt_id = "sha256:97a52a9afa17e72ad3e4995103a228b83eb18600bf153d987c858d9a22883504"
+claim_boundary = "An asserted, content-bound record that this exact spec content was observed by the named reviewer and reached the labeled advisory maintenance disposition; the PR review that lands the receipt is the verification act."
+non_claims = ["specification correctness or completeness", "normative document status, requirement lifecycle, implementation, evidence, or support state", "acceptance, deprecation, supersession, migration, merge eligibility, or branch protection"]
