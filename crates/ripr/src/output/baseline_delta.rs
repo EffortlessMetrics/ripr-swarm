@@ -1730,6 +1730,47 @@ pub(super) fn absence_not_evaluated_reason(
     analysis_scope: &PreparedAnalysisScope<'_>,
     entry_path: Option<&str>,
 ) -> Option<String> {
+    absence_reason(analysis_scope, entry_path, PolicyOmissions::Refuse)
+}
+
+/// [`absence_not_evaluated_reason`] for a posted inline comment whose gap the
+/// review guidance no longer lists (#17596). Returns `Some(reason)` when the
+/// comment may not be called no longer reported.
+///
+/// It differs in one place. A baseline entry can be any seam, so any policy
+/// omission leaves its absence unexplained. A posted comment was an
+/// actionable gap on a changed line, and the moment its test is added the
+/// seam is judged, found not actionable, and counted in `omitted_by_policy`;
+/// refusing on that count would refuse every fixed gap. So the count must be
+/// disclosed but may be above zero, provided none of those omissions is one
+/// ripr could not judge (`static_limited_omitted_seams`, #14082). Every other
+/// condition is shared.
+pub(super) fn reported_gap_absence_not_evaluated_reason(
+    analysis_scope: &PreparedAnalysisScope<'_>,
+    comment_path: &str,
+) -> Option<String> {
+    absence_reason(
+        analysis_scope,
+        Some(comment_path),
+        PolicyOmissions::AllowJudged,
+    )
+}
+
+/// How [`absence_reason`] reads `analysis_scope.omitted_by_policy`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PolicyOmissions {
+    /// Any policy omission leaves absence unexplained.
+    Refuse,
+    /// Omissions ripr judged (configured off, not a gap) are allowed; ones it
+    /// could not judge are not.
+    AllowJudged,
+}
+
+fn absence_reason(
+    analysis_scope: &PreparedAnalysisScope<'_>,
+    entry_path: Option<&str>,
+    policy_omissions: PolicyOmissions,
+) -> Option<String> {
     let Some(scope) = analysis_scope.scope.filter(|scope| scope.is_object()) else {
         return Some(
             "the current gate decision discloses no analysis_scope, so it is not established that this entry's file was analyzed; regenerate the gate decision with a current build"
@@ -1822,6 +1863,9 @@ pub(super) fn absence_not_evaluated_reason(
                     "the current gate decision's analysis scope reports more `strongly_gripped_omitted_seams` than `{key}`, so coverage is not established"
                 ));
             }
+            Some(Some(_))
+                if key == "omitted_by_policy"
+                    && policy_omissions == PolicyOmissions::AllowJudged => {}
             Some(Some(_)) => {
                 return Some(format!(
                     "the current analysis dropped seams (`{key}` > 0), so absence is not evidence of resolution"
@@ -1836,6 +1880,18 @@ pub(super) fn absence_not_evaluated_reason(
                 return Some(format!(
                     "the current gate decision's analysis scope does not disclose `{key}` (produced by an older build), so dropped seams cannot be ruled out; regenerate it"
                 ));
+            }
+        }
+    }
+    // Emitted only when above zero (#14082), so absent means none.
+    if policy_omissions == PolicyOmissions::AllowJudged {
+        match scope.get("static_limited_omitted_seams").map(Value::as_u64) {
+            None | Some(Some(0)) => {}
+            Some(_) => {
+                return Some(
+                    "the current analysis withheld changed seams it could not judge (`static_limited_omitted_seams`), so absence is not evidence of resolution"
+                        .to_string(),
+                );
             }
         }
     }

@@ -57,7 +57,7 @@ Plan options:
 
 The PR comments plan is a read-only advisory projection over existing
 `ripr review-comments` output and optional existing-comment metadata. It emits
-create/update/keep/delete/skip/blocked operations for a later explicit
+create/update/keep/delete/resolve/skip/blocked operations for a later explicit
 publisher, but it never posts comments, calls GitHub, edits source, generates
 tests, runs mutation testing, changes gate authority, or makes CI blocking by
 default.

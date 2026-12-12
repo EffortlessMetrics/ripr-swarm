@@ -988,8 +988,36 @@ fn validate_pr_inline_comment_publisher_operations(
                 "pr-inline-comment-publisher case {case_id} operations must not publish summary_only guidance"
             ));
         }
+        // #17596: a comment whose gap is no longer reported is rewritten
+        // (`resolve`) or, once rewritten, kept. Both come from the existing
+        // comment, never from guidance.
+        let resolved_existing = operation.pointer("/placement/mode").and_then(Value::as_str)
+            == Some("resolved_existing");
+        let source_collection = json_string_field(operation, "source_collection");
+        if resolved_existing
+            && (!matches!(operation_name.as_str(), "resolve" | "keep")
+                || source_collection.as_deref() != Some("existing_comments"))
+        {
+            violations.push(format!(
+                "pr-inline-comment-publisher case {case_id} resolved_existing placement must be a resolve or keep from existing_comments"
+            ));
+        }
+        if operation_name == "resolve" && !resolved_existing {
+            violations.push(format!(
+                "pr-inline-comment-publisher case {case_id} resolve operations must use resolved_existing placement"
+            ));
+        }
+        if operation_name == "resolve"
+            && !json_string_field(operation, "body")
+                .is_some_and(|body| body.ends_with("No longer reported."))
+        {
+            violations.push(format!(
+                "pr-inline-comment-publisher case {case_id} resolve operations must carry the no-longer-reported body"
+            ));
+        }
         if matches!(operation_name.as_str(), "create" | "update" | "keep")
-            && json_string_field(operation, "source_collection").as_deref() != Some("comments")
+            && !resolved_existing
+            && source_collection.as_deref() != Some("comments")
         {
             violations.push(format!(
                 "pr-inline-comment-publisher case {case_id} publishable operations must come from comments"
@@ -997,7 +1025,7 @@ fn validate_pr_inline_comment_publisher_operations(
         }
         if matches!(
             operation_name.as_str(),
-            "create" | "update" | "keep" | "delete"
+            "create" | "update" | "keep" | "delete" | "resolve"
         ) && json_string_field(operation, "dedupe_key").is_none()
         {
             violations.push(format!(
@@ -1063,8 +1091,10 @@ fn validate_pr_inline_comment_publisher_reasons(
     }
 }
 
-fn known_pr_inline_comment_operations() -> [&'static str; 6] {
-    ["create", "update", "keep", "delete", "skip", "blocked"]
+fn known_pr_inline_comment_operations() -> [&'static str; 7] {
+    [
+        "create", "update", "keep", "delete", "resolve", "skip", "blocked",
+    ]
 }
 
 fn known_pr_inline_comment_skip_reasons() -> [&'static str; 7] {

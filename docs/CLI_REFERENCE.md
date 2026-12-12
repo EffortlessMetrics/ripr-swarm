@@ -132,7 +132,7 @@ reports no runtime outcomes; a real mutation runner confirms later.
 | [`ripr policy waiver-aging`](#policy-waiver-aging) | Project waiver-aging health from the PR evidence ledger. | public |
 | [`ripr pr-comments`](#pr-comments) | Show the PR comments surface. | public |
 | [`ripr pr-comments existing`](#pr-comments-existing) | Turn a pull request's paginated review comments into existing RIPR comment metadata. | public |
-| [`ripr pr-comments plan`](#pr-comments-plan) | Plan create/update/keep/delete operations for PR comments. | public |
+| [`ripr pr-comments plan`](#pr-comments-plan) | Plan create/update/keep/delete/resolve operations for PR comments. | public |
 | [`ripr pr-comments requests`](#pr-comments-requests) | Write the GitHub API requests that publish a safe inline-comment plan. | public |
 | [`ripr pr-comments summary`](#pr-comments-summary) | Write the request that posts or updates the one PR summary comment. | public |
 | [`ripr pr-evidence`](#pr-evidence) | Write the diff-scoped PR evidence packet for one base and head. | public |
@@ -3467,7 +3467,7 @@ Plan options:
 
 The PR comments plan is a read-only advisory projection over existing
 `ripr review-comments` output and optional existing-comment metadata. It emits
-create/update/keep/delete/skip/blocked operations for a later explicit
+create/update/keep/delete/resolve/skip/blocked operations for a later explicit
 publisher, but it never posts comments, calls GitHub, edits source, generates
 tests, runs mutation testing, changes gate authority, or makes CI blocking by
 default.
@@ -3553,7 +3553,7 @@ Run `ripr help pr-comments` for every pr-comments subcommand.
 `ripr help pr-comments plan`
 
 ```text
-Plan create/update/keep/delete operations for PR comments.
+Plan create/update/keep/delete/resolve operations for PR comments.
 
 Usage:
   ripr pr-comments plan [--root PATH] [--pr-guidance PATH] [--existing-comments PATH] [--mode off|plan|inline] [--pull-request N] [--event-name NAME] [--head-repo OWNER/REPO] [--base-repo OWNER/REPO] [--token-available | --no-token] [--write-permission | --no-write-permission] [--max-inline-comments N] [--out PATH] [--out-md PATH]
@@ -3577,7 +3577,7 @@ Plan options:
 
 The PR comments plan is a read-only advisory projection over existing
 `ripr review-comments` output and optional existing-comment metadata. It emits
-create/update/keep/delete/skip/blocked operations for a later explicit
+create/update/keep/delete/resolve/skip/blocked operations for a later explicit
 publisher, but it never posts comments, calls GitHub, edits source, generates
 tests, runs mutation testing, changes gate authority, or makes CI blocking by
 default.

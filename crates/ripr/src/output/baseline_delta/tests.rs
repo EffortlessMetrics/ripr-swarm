@@ -14,6 +14,7 @@ fn canonical_identity_divergence_matrix_is_pinned_for_gate_and_delta() {
 use super::{
     BaselineDeltaInput, PreparedAnalysisScope, absence_not_evaluated_reason,
     build_baseline_delta_report, render_baseline_delta_json, render_baseline_delta_markdown,
+    reported_gap_absence_not_evaluated_reason,
 };
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -2491,4 +2492,56 @@ fn fixture_path(repo_root: &Path, path: &Path) -> String {
         Ok(relative) => relative.to_string_lossy().replace('\\', "/"),
         Err(_) => path.to_string_lossy().replace('\\', "/"),
     }
+}
+
+#[test]
+fn a_reported_gap_reads_judged_policy_omissions_as_evaluated_and_nothing_else() {
+    // #17596: the two forms of the predicate differ only on policy omissions
+    // ripr judged.
+    let scope = |edit: fn(&mut Value)| {
+        let mut scope = json!({
+            "scope": "diff_scoped_changed_files",
+            "cap_omitted_seams": 0,
+            "omitted_by_policy": 1,
+            "changed_files": ["src/a.rs"],
+            "changed_production_files": ["src/a.rs"]
+        });
+        edit(&mut scope);
+        scope
+    };
+    let baseline = |scope: &Value| {
+        absence_not_evaluated_reason(&PreparedAnalysisScope::new(Some(scope)), Some("src/a.rs"))
+    };
+    let reported = |scope: &Value| {
+        reported_gap_absence_not_evaluated_reason(
+            &PreparedAnalysisScope::new(Some(scope)),
+            "src/a.rs",
+        )
+    };
+    let judged = scope(|_| {});
+    assert!(baseline(&judged).is_some());
+    assert_eq!(reported(&judged), None);
+
+    let refused: [fn(&mut Value); 7] = [
+        |scope| scope["static_limited_omitted_seams"] = json!(1),
+        |scope| scope["static_limited_omitted_seams"] = json!("1"),
+        |scope| scope["omitted_by_policy"] = json!("1"),
+        |scope| scope["cap_omitted_seams"] = json!(1),
+        |scope| scope["unevaluated_seams"] = json!(1),
+        |scope| scope["parser_declined_files"] = json!(["src/a.rs"]),
+        |scope| scope["changed_production_files"] = json!(["src/b.rs"]),
+    ];
+    for (index, edit) in refused.into_iter().enumerate() {
+        let scope = scope(edit);
+        assert!(reported(&scope).is_some(), "case {index}: {scope}");
+    }
+    let mut undisclosed = scope(|_| {});
+    if let Some(object) = undisclosed.as_object_mut() {
+        object.remove("omitted_by_policy");
+    }
+    assert!(reported(&undisclosed).is_some());
+    assert!(
+        reported_gap_absence_not_evaluated_reason(&PreparedAnalysisScope::new(None), "src/a.rs")
+            .is_some()
+    );
 }

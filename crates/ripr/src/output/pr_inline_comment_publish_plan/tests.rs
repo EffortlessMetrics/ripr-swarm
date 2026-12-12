@@ -850,7 +850,8 @@ fn a_comment_github_moved_with_the_code_is_updated_not_duplicated() {
 fn an_outdated_or_differently_placed_comment_is_not_taken_over() {
     // GitHub could not follow comment 42's line (outdated), and comment 43
     // sits on another line, so neither is the same comment moved: the
-    // recommendation is created and both stay stale.
+    // recommendation is created and all three stay stale. This guidance
+    // discloses no analysis scope, so none is called no longer reported.
     let guidance = r#"{"comments":[
             {"id":"new","gap_state":"actionable","dedupe_key":"ripr:new:src/a.rs:5","missing_discriminator":"90","placement":{"path":"src/a.rs","line":5}}
         ],"summary_only":[],"suppressed":[]}"#;
@@ -868,6 +869,359 @@ fn an_outdated_or_differently_placed_comment_is_not_taken_over() {
             ("delete", "ripr:old:src/a.rs:3", Some(42)),
             ("delete", "ripr:other:src/a.rs:9", Some(43)),
         ]
+    );
+}
+
+const FIXED_GAP_CARD: &str = "### ripr gap: missing boundary assertion\n\nChanged behavior:\n`200`\n\nWhy this matters:\nw\n\nRepair:\nr\n\nVerify:\n`ripr agent verify`";
+
+/// `guidance` with the scope disclosure a complete diff-scoped
+/// `review-comments` run writes for a change to `src/lib.rs`.
+fn scoped(guidance: &str) -> String {
+    scoped_with(guidance, |_| {})
+}
+
+fn scoped_with(guidance: &str, edit: impl FnOnce(&mut Value)) -> String {
+    let mut value: Value = serde_json::from_str(guidance).unwrap_or(Value::Null);
+    value["analysis_scope"] = serde_json::json!({
+        "scope": "diff_scoped_changed_files",
+        "cap_omitted_seams": 0,
+        "omitted_by_policy": 0,
+        "changed_files": ["src/lib.rs"],
+        "changed_production_files": ["src/lib.rs"]
+    });
+    edit(&mut value["analysis_scope"]);
+    value.to_string()
+}
+
+const NOTHING_REPORTED: &str = r#"{"comments":[],"summary_only":[],"suppressed":[]}"#;
+
+fn existing_fixed_gap(resolved: bool) -> String {
+    let mut comment = serde_json::json!({
+        "comment_id": 42, "dedupe_key": "ripr:gone:src/lib.rs:16", "path": "src/lib.rs",
+        "line": 16, "side": "RIGHT", "body": FIXED_GAP_CARD, "outdated": false
+    });
+    if resolved {
+        comment["resolved"] = serde_json::json!(true);
+    }
+    serde_json::json!({ "comments": [comment] }).to_string()
+}
+
+#[test]
+fn a_comment_whose_gap_was_fixed_is_rewritten_in_place_not_left_standing() {
+    // #17596, seen on scratch PR #17581: push 2 added the test the comment
+    // asked for, the guidance no longer lists the gap, and the comment stayed
+    // on the PR unchanged because stale cleanup was a review-only delete.
+    let report = plan_for_guidance(&scoped(NOTHING_REPORTED), Some(&existing_fixed_gap(false)));
+    assert_eq!(
+        planned(&report),
+        [("resolve", "ripr:gone:src/lib.rs:16", Some(42))]
+    );
+    let operation = &report.operations[0];
+    assert_eq!(
+        operation.body.as_deref(),
+        Some("~~**ripr: missing boundary assertion**~~ No longer reported.")
+    );
+    assert_eq!(operation.placement.mode, "resolved_existing");
+    assert_eq!(operation.source_collection, "existing_comments");
+    assert!(operation.safe_to_publish);
+    assert_eq!(report.summary.planned_resolve, 1);
+    assert_eq!(report.summary.planned_delete, 0);
+    assert_eq!(report.summary.publishable, 0);
+    // Nothing to create, yet the plan must reach the publish step.
+    assert!(report.summary.safe_to_publish);
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    let markdown = render_comment_publish_plan_markdown(&report);
+    assert!(
+        markdown.contains(
+            "- mark as no longer reported: existing RIPR comment `ripr:gone:src/lib.rs:16`\n"
+        ),
+        "{markdown}"
+    );
+}
+
+#[test]
+fn the_fixed_seam_counted_as_a_policy_omission_does_not_hold_its_comment() {
+    // What a real run writes once the test is added: the seam on the changed
+    // line is judged, found not actionable, and counted in
+    // `omitted_by_policy`. That count is the fixed gap, not a missing one.
+    let guidance = scoped_with(NOTHING_REPORTED, |scope| {
+        scope["omitted_by_policy"] = serde_json::json!(1);
+    });
+    let report = plan_for_guidance(&guidance, Some(&existing_fixed_gap(false)));
+    assert_eq!(
+        planned(&report),
+        [("resolve", "ripr:gone:src/lib.rs:16", Some(42))]
+    );
+}
+
+#[test]
+fn a_comment_already_marked_as_no_longer_reported_is_kept_not_rewritten_again() {
+    let report = plan_for_guidance(&scoped(NOTHING_REPORTED), Some(&existing_fixed_gap(true)));
+    assert_eq!(
+        planned(&report),
+        [("keep", "ripr:gone:src/lib.rs:16", Some(42))]
+    );
+    assert_eq!(report.operations[0].body, None);
+    assert!(!report.operations[0].safe_to_publish);
+    assert_eq!(report.summary.planned_resolve, 0);
+    assert_eq!(report.summary.planned_keep, 1);
+    assert!(!report.summary.safe_to_publish);
+    let markdown = render_comment_publish_plan_markdown(&report);
+    assert!(
+        markdown.contains("- keep (already marked as no longer reported): existing RIPR comment"),
+        "{markdown}"
+    );
+}
+
+#[test]
+fn a_gap_that_comes_back_rewrites_the_marked_comment_with_its_card() {
+    let guidance = r#"{"comments":[
+            {"id":"back","gap_state":"actionable","dedupe_key":"ripr:gone:src/lib.rs:16","missing_discriminator":"200","placement":{"path":"src/lib.rs","line":16}}
+        ],"summary_only":[],"suppressed":[]}"#;
+    let existing = r#"{"comments":[{"comment_id":42,"dedupe_key":"ripr:gone:src/lib.rs:16","path":"src/lib.rs","line":16,"side":"RIGHT","body":"__ripr_resolved_presentation__","outdated":false,"resolved":true}]}"#;
+    let report = plan_for_guidance(&scoped(guidance), Some(existing));
+    assert_eq!(
+        planned(&report),
+        [("update", "ripr:gone:src/lib.rs:16", Some(42))]
+    );
+    assert!(
+        report.operations[0]
+            .body
+            .as_deref()
+            .is_some_and(|body| body.starts_with("### ripr gap: ")),
+    );
+}
+
+#[test]
+fn a_comment_is_not_called_no_longer_reported_while_ripr_still_lists_its_gap() {
+    // The rewrite is a statement about what RIPR reports, so each of these
+    // keeps today's review-only delete.
+    let existing = existing_fixed_gap(false);
+    let with_scope = |edit: fn(&mut Value)| scoped_with(NOTHING_REPORTED, edit);
+    let cases = [
+        (
+            "incomplete analysis",
+            scoped(r#"{"status":"incomplete","comments":[],"summary_only":[],"suppressed":[]}"#),
+        ),
+        (
+            "listed as summary-only",
+            scoped(
+                r#"{"comments":[],"summary_only":[{"id":"s","dedupe_key":"ripr:gone:src/lib.rs:16","placement":null}],"suppressed":[]}"#,
+            ),
+        ),
+        (
+            "suppressed",
+            scoped(
+                r#"{"comments":[],"summary_only":[],"suppressed":[{"id":"s","dedupe_key":"ripr:gone:src/lib.rs:16"}]}"#,
+            ),
+        ),
+        (
+            "no test to suggest",
+            scoped(
+                r#"{"comments":[{"id":"a","gap_state":"static_limitation","dedupe_key":"ripr:gone:src/lib.rs:16","placement":{"path":"src/lib.rs","line":16}}],"summary_only":[],"suppressed":[]}"#,
+            ),
+        ),
+        (
+            "moved with the code, then not posted",
+            scoped(
+                r#"{"comments":[{"id":"a","gap_state":"static_limitation","dedupe_key":"ripr:new:src/lib.rs:16","placement":{"path":"src/lib.rs","line":16}}],"summary_only":[],"suppressed":[]}"#,
+            ),
+        ),
+        (
+            "listed without a placement under a new seam id on the same line",
+            scoped(
+                r#"{"comments":[],"summary_only":[{"id":"s","dedupe_key":"ripr:renamed:src/lib.rs:16","placement":null}],"suppressed":[]}"#,
+            ),
+        ),
+        // The gap may be among seams this run left out of the document.
+        ("no scope disclosure", NOTHING_REPORTED.to_string()),
+        (
+            "seams dropped by the cap",
+            with_scope(|scope| scope["cap_omitted_seams"] = serde_json::json!(1)),
+        ),
+        (
+            "changed seams ripr could not judge",
+            with_scope(|scope| {
+                scope["omitted_by_policy"] = serde_json::json!(1);
+                scope["static_limited_omitted_seams"] = serde_json::json!(1);
+            }),
+        ),
+        (
+            "an undisclosed policy omission count",
+            with_scope(|scope| {
+                if let Some(scope) = scope.as_object_mut() {
+                    scope.remove("omitted_by_policy");
+                }
+            }),
+        ),
+        (
+            "a producer that predates the omission counts",
+            with_scope(|scope| {
+                if let Some(scope) = scope.as_object_mut() {
+                    scope.remove("cap_omitted_seams");
+                }
+            }),
+        ),
+        (
+            "seams the staged scope skipped",
+            with_scope(|scope| scope["unevaluated_seams"] = serde_json::json!(2)),
+        ),
+        (
+            "seams the review budget stopped",
+            with_scope(|scope| scope["budget_stopped_seams"] = serde_json::json!(2)),
+        ),
+        (
+            "the file was not parsed",
+            with_scope(|scope| scope["parser_declined_files"] = serde_json::json!(["src/lib.rs"])),
+        ),
+        (
+            "the file is outside the analyzed files",
+            with_scope(|scope| {
+                scope["changed_production_files"] = serde_json::json!(["src/other.rs"])
+            }),
+        ),
+        (
+            "a working-set scope",
+            with_scope(|scope| scope["scope"] = serde_json::json!("working_set")),
+        ),
+    ];
+    for (name, guidance) in cases {
+        let report = plan_for_guidance(&guidance, Some(&existing));
+        let stale: Vec<_> = planned(&report)
+            .into_iter()
+            .filter(|(_, key, _)| *key == "ripr:gone:src/lib.rs:16")
+            .collect();
+        assert_eq!(
+            stale,
+            [("delete", "ripr:gone:src/lib.rs:16", Some(42))],
+            "{name}"
+        );
+        assert_eq!(report.summary.planned_resolve, 0, "{name}");
+        assert!(!report.summary.safe_to_publish, "{name}");
+    }
+}
+
+#[test]
+fn over_the_cap_recommendation_keeps_its_comment_out_of_the_no_longer_reported_rewrite() {
+    // Four actionable gaps, cap 3: the fourth is still reported but not
+    // posted this run, so its earlier comment is not rewritten.
+    let item = |n: u32| {
+        format!(
+            r#"{{"id":"g{n}","gap_state":"actionable","dedupe_key":"ripr:g{n}:src/a.rs:{n}","missing_discriminator":"{n}","placement":{{"path":"src/a.rs","line":{n}}}}}"#
+        )
+    };
+    let guidance = format!(
+        r#"{{"comments":[{},{},{},{}],"summary_only":[],"suppressed":[]}}"#,
+        item(1),
+        item(2),
+        item(3),
+        item(4)
+    );
+    let existing = r#"{"comments":[{"comment_id":9,"dedupe_key":"ripr:g4:src/a.rs:4","path":"src/a.rs","line":4,"side":"RIGHT","outdated":false}]}"#;
+    let guidance = scoped_with(&guidance, |scope| {
+        scope["changed_production_files"] = serde_json::json!(["src/a.rs"]);
+    });
+    let report = plan_for_guidance(&guidance, Some(existing));
+    assert!(
+        planned(&report).contains(&("delete", "ripr:g4:src/a.rs:4", Some(9))),
+        "{:?}",
+        planned(&report)
+    );
+    assert_eq!(report.summary.planned_resolve, 0);
+}
+
+#[test]
+fn a_no_longer_reported_rewrite_is_dry_outside_a_safe_inline_context() {
+    let guidance = scoped(NOTHING_REPORTED);
+    let existing = existing_fixed_gap(false);
+    let mut input = CommentPublishPlanInput {
+        root: ".".to_string(),
+        generated_at: "2026-05-10T12:00:00Z".to_string(),
+        mode: CommentMode::Plan,
+        max_inline_comments: 3,
+        pr_guidance_path: Some("comments.json".to_string()),
+        pr_guidance_json: Some(Ok(guidance)),
+        existing_comments_path: Some("existing.json".to_string()),
+        existing_comments_json: Some(Ok(existing)),
+        permission: CommentPermissionContext {
+            pull_request: Some(7),
+            event_name: Some("pull_request".to_string()),
+            head_repo: Some("o/r".to_string()),
+            base_repo: Some("o/r".to_string()),
+            token_available: true,
+            write_permission: true,
+        },
+    };
+    let plan_mode = build_comment_publish_plan_report(input.clone());
+    assert_eq!(plan_mode.operations[0].operation, "resolve");
+    assert!(!plan_mode.operations[0].safe_to_publish);
+    assert!(!plan_mode.summary.safe_to_publish);
+
+    // Inline mode on a fork pull request: planned, never sent.
+    input.mode = CommentMode::Inline;
+    input.permission.head_repo = Some("fork/r".to_string());
+    let fork = build_comment_publish_plan_report(input);
+    assert_eq!(fork.operations[0].operation, "resolve");
+    assert!(!fork.operations[0].safe_to_publish);
+    assert!(!fork.summary.safe_to_publish);
+}
+
+#[test]
+fn a_marked_comment_whose_gap_is_listed_again_but_not_posted_is_flagged_not_kept() {
+    // The comment says "No longer reported"; the summary lists the gap
+    // again. It cannot be restored inline this run, so the plan shows it as
+    // stale for review instead of keeping it as current.
+    let guidance = scoped(
+        r#"{"comments":[],"summary_only":[{"id":"s","dedupe_key":"ripr:gone:src/lib.rs:16","placement":null}],"suppressed":[]}"#,
+    );
+    let report = plan_for_guidance(&guidance, Some(&existing_fixed_gap(true)));
+    assert_eq!(
+        planned(&report),
+        [("delete", "ripr:gone:src/lib.rs:16", Some(42))]
+    );
+    assert_eq!(report.warnings.len(), 1, "{:?}", report.warnings);
+}
+
+#[test]
+fn a_returning_gap_under_a_new_key_on_the_same_line_restores_the_marked_comment() {
+    let guidance = scoped(
+        r#"{"comments":[
+            {"id":"back","gap_state":"actionable","dedupe_key":"ripr:other:src/lib.rs:16","missing_discriminator":"200","placement":{"path":"src/lib.rs","line":16}}
+        ],"summary_only":[],"suppressed":[]}"#,
+    );
+    let report = plan_for_guidance(&guidance, Some(&existing_fixed_gap(true)));
+    assert_eq!(
+        planned(&report),
+        [("update", "ripr:other:src/lib.rs:16", Some(42))]
+    );
+}
+
+#[test]
+fn markup_in_an_earlier_gap_title_stays_literal_in_the_no_longer_reported_line() {
+    let existing = serde_json::json!({"comments":[{
+        "comment_id": 42, "dedupe_key": "ripr:gone:src/lib.rs:16", "path": "src/lib.rs",
+        "line": 16, "side": "RIGHT", "outdated": false,
+        "body": "### ripr gap: a ** b [x](https://example.invalid) @team <b>\n\nRepair:\nr"
+    }]})
+    .to_string();
+    let report = plan_for_guidance(&scoped(NOTHING_REPORTED), Some(&existing));
+    let body = report.operations[0].body.clone().unwrap_or_default();
+    assert!(body.starts_with("~~**ripr: "), "{body}");
+    assert!(body.ends_with("**~~ No longer reported."), "{body}");
+    let title = &body["~~**ripr: ".len()..body.len() - "**~~ No longer reported.".len()];
+    assert!(!title.contains("**"), "{title}");
+    assert!(!title.contains("[x](https"), "{title}");
+    assert!(!title.contains("<b>"), "{title}");
+    assert!(!title.contains(" @team"), "{title}");
+}
+
+#[test]
+fn a_comment_without_a_readable_card_gets_the_generic_no_longer_reported_line() {
+    let existing = r#"{"comments":[{"comment_id":42,"dedupe_key":"ripr:gone:src/lib.rs:16","path":"src/lib.rs","line":16,"side":"RIGHT","body":"__ripr_legacy_presentation__","outdated":false}]}"#;
+    let report = plan_for_guidance(&scoped(NOTHING_REPORTED), Some(existing));
+    assert_eq!(
+        report.operations[0].body.as_deref(),
+        Some("~~**ripr gap**~~ No longer reported.")
     );
 }
 
@@ -1236,6 +1590,7 @@ fn inline_comment_publish_plan_helper_edges_remain_explicit() {
         body_hash: None,
         body: Some("body".to_string()),
         outdated: false,
+        resolved: false,
     };
     assert!(existing_comment_matches_body(&exact, "body"));
 
@@ -1246,6 +1601,7 @@ fn inline_comment_publish_plan_helper_edges_remain_explicit() {
         body_hash: Some("sha256:same".to_string()),
         body: None,
         outdated: true,
+        resolved: false,
     };
     assert!(!existing_comment_matches_body(&outdated, "body"));
 
@@ -1256,6 +1612,7 @@ fn inline_comment_publish_plan_helper_edges_remain_explicit() {
         body_hash: None,
         body: None,
         outdated: false,
+        resolved: false,
     };
     assert!(!existing_comment_matches_body(&missing_hash, "body"));
     assert_eq!(

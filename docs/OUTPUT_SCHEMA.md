@@ -11827,7 +11827,7 @@ comment metadata, explicit comment mode, and permission context. The producer
 does not post comments, call GitHub, rerun analysis, edit source files,
 generate tests, run mutation testing, or change gate authority. Generated CI
 keeps inline comments disabled by default, writes the plan in opt-in `plan` or
-`inline` mode, and publishes only safe create/update operations in explicit
+`inline` mode, and publishes only safe create/update/resolve operations in explicit
 `inline` mode.
 
 Producer:
@@ -11874,6 +11874,7 @@ JSON shape:
     "planned_update": 1,
     "planned_keep": 0,
     "planned_delete": 0,
+    "planned_resolve": 0,
     "skipped": 2,
     "blocked": 0,
     "safe_to_publish": false
@@ -11934,13 +11935,36 @@ Field contract:
   planned publishing operation satisfies the permission boundary.
 - `operations[]` records publishable operations sourced from `comments[]` and
   stale existing-comment cleanup candidates.
-- `operations[].operation` is `create`, `update`, `keep`, or `delete`.
-- `operations[].source_collection` must be `comments` for publishable
-  operations.
-- `operations[].dedupe_key` is required for `create`, `update`, `keep`, and
-  `delete`.
-- `operations[].placement` is copied from the source `comments[]` item; the
-  plan must not invent placement.
+- `operations[].operation` is `create`, `update`, `keep`, `delete`, or
+  `resolve`. `resolve` (#17596) rewrites an existing RIPR comment that is not
+  outdated and whose gap this run no longer reports: `body` is the one-line
+  note ending `No longer reported.`, `source_collection` is
+  `existing_comments` and `placement.mode` is `resolved_existing`. It is
+  planned only when the guidance `status` is not `incomplete`, no
+  `comments[]`, `summary_only[]` or `suppressed[]` item names the comment's
+  `dedupe_key` or its path, line and side, and the guidance `analysis_scope`
+  lets absence be read as resolved for the comment's file (the baseline
+  delta's rule in its form for a reported gap: `cap_omitted_seams` disclosed
+  as 0, `omitted_by_policy` disclosed, no `static_limited_omitted_seams`,
+  `unevaluated_seams` or `budget_stopped_seams`, the file in
+  `changed_production_files` and neither parser-declined nor absent);
+  otherwise the comment stays a `delete`. A comment already rewritten (`resolved: true` in the
+  existing-comment metadata, set when the comment's last line is the
+  `presentation=resolved-v1` marker) gets a `keep` with the same source
+  collection and placement mode, `body` null and `safe_to_publish` false,
+  unless the guidance lists its key or line again without posting it inline,
+  in which case it is a review-only `delete`.
+- `summary.planned_resolve` counts `resolve` operations. A safe `resolve`
+  makes `summary.safe_to_publish` true in `inline` mode even when
+  `publishable` is 0.
+- `operations[].source_collection` must be `comments` for `create`, `update`
+  and `keep` of a current card, and is `existing_comments` for `delete`,
+  `resolve` and the `keep` of an already rewritten comment.
+- `operations[].dedupe_key` is required for `create`, `update`, `keep`,
+  `delete`, and `resolve`.
+- `operations[].placement` is copied from the source `comments[]` item, or
+  from the existing comment for `delete`, `resolve` and a rewritten `keep`;
+  the plan must not invent placement.
 - `operations[].body` preserves advisory static-evidence language and must not
   claim runtime mutation results.
 - `skipped[]` records capped, summary-only, suppressed, disabled, and
