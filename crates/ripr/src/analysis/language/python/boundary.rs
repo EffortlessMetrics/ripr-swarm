@@ -594,6 +594,110 @@ pub(super) fn python_boundary_evidence(
                 .iter()
                 .any(|operand| call_bound(operand) && unresolved(operand, row))
         });
+    // A moved constant (`score >= 70` -> `score >= 71`) differs on the
+    // inputs between the two constants, not where the operands are equal
+    // (#18250).
+    let moved = (!equality_gate)
+        .then(|| {
+            let old_condition = predicate_condition(old_line_text?);
+            let old_operators = relational_operators(&old_condition);
+            let [(old_start, old_len)] = old_operators.as_slice() else {
+                return None;
+            };
+            let [(start, len)] = operators.as_slice() else {
+                return None;
+            };
+            let (old_left, old_right) =
+                simple_comparison_operands(&old_condition, *old_start, *old_len)?;
+            moved_bound::MovedBound::read(
+                condition.get(*start..start + len)?,
+                (&left, &right),
+                old_condition.get(*old_start..old_start + old_len)?,
+                (&old_left, &old_right),
+            )
+        })
+        .flatten()
+        // `amount >= 100` -> `amount > 99` gives every integer the same
+        // result, so no integer input separates the two versions and the
+        // equality rule keeps reading whether the tests pin the boundary the
+        // new line draws. A call between the bounds (`99.5`) still does.
+        .filter(|moved| {
+            !moved.same_on_integers()
+                || rows.iter().any(|row| {
+                    candidates(&moved.variable, row)
+                        .iter()
+                        .any(|value| moved.splits(value) == Some(true))
+                })
+        });
+    if let Some(moved) = moved {
+        let (old_comparison, new_comparison) = (moved.comparison(false), moved.comparison(true));
+        let mut separating_calls = std::collections::BTreeSet::new();
+        let mut values = Vec::new();
+        let mut unread = gaps;
+        let mut observed = false;
+        for row in &rows {
+            let found = candidates(&moved.variable, row);
+            unread |= found.is_empty();
+            for value in &found {
+                match moved.splits(value) {
+                    Some(true) => {
+                        observed = true;
+                        if call_counts.get(&(&row.file, row.line)) == Some(&1) {
+                            separating_calls.insert((
+                                row.file.clone(),
+                                row.line,
+                                row.text.trim().to_string(),
+                            ));
+                        }
+                        observed_values.push(ValueFact {
+                            file: Some(row.file.clone()),
+                            line: row.line,
+                            text: format!(
+                                "{} | {}",
+                                row.text,
+                                operand_provenance(&moved.variable, value, &constants)
+                            ),
+                            value: format!("{} == {value}", moved.variable),
+                            context: ValueContext::FunctionArgument,
+                        });
+                    }
+                    Some(false) => {}
+                    None => unread = true,
+                }
+            }
+            values.extend(found);
+        }
+        crate::analysis::classify::sort_value_facts(&mut observed_values);
+        let reason = if observed {
+            format!(
+                "A strong related test call places {} where `{old_comparison}` and `{new_comparison}` give different results",
+                moved.variable
+            )
+        } else if unread {
+            format!(
+                "Some strong related calls have unresolved inputs, so static evidence cannot determine whether they reach the changed boundary of `{condition}`"
+            )
+        } else {
+            format!(
+                "No strong related test call places {variable} where `{old_comparison}` and `{new_comparison}` give different results, as {variable} equal to {bound} does; observed {variable} values: {observed}",
+                variable = moved.variable,
+                bound = moved.separating_bound(),
+                observed = list_or_unresolved(values),
+            )
+        };
+        return Some(PythonBoundaryEvidence {
+            observed_calls: separating_calls,
+            activation: if observed {
+                BoundaryActivation::Observed
+            } else {
+                BoundaryActivation::Missing
+            },
+            discriminator: (observed || !unread)
+                .then(|| format!("{} == {}", moved.variable, moved.separating_bound())),
+            observed_values,
+            reason,
+        });
+    }
     let mut same_result = false;
     for row in &rows {
         let left_candidates = candidates(&left, row);
@@ -2940,6 +3044,8 @@ fn test_body_after_header(text: &str) -> Option<&str> {
     let colon = close + text[close..].find(':')?;
     text.get(colon + 1..)
 }
+
+mod moved_bound;
 
 #[cfg(test)]
 mod numeric_coercion_tests;

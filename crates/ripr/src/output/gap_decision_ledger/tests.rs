@@ -2154,12 +2154,16 @@ fn python_repair_card_corpus_pins_alignment_inventory() -> Result<(), String> {
     // reader no longer drops the call, so no boundary input is named and
     // neither finding carries a card. Both findings stay `weakly_exposed`
     // with their evidence, two fewer orthogonal cards.
+    // #18250: `python_moved_bound_new_constant_input` adds one direct-aligned
+    // boundary card: its test sits at the new constant, where the old and
+    // the new comparison agree. The control at the separating input stays
+    // exposed and carries no card.
     if direct_through_module != 1 {
         return Err(format!(
             "corpus inventory drift: direct_through_module={direct_through_module}"
         ));
     }
-    if (direct, no_strong, orthogonal, family_selection) != (45, 37, 49, 5) {
+    if (direct, no_strong, orthogonal, family_selection) != (46, 37, 49, 5) {
         return Err(format!(
             "corpus inventory drift: direct={direct}, unknown={no_strong}, orthogonal={orthogonal}, family_selection={family_selection}"
         ));

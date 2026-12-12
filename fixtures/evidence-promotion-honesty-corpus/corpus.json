@@ -534,6 +534,34 @@
       ]
     },
     {
+      "id": "python_moved_bound_new_constant_input",
+      "language": "python",
+      "tier": "pure",
+      "source_fixture": "fixtures/python_moved_bound_new_constant_input",
+      "vector": "moved_constant_input_at_the_new_bound_does_not_promote",
+      "probe_family": "predicate",
+      "assertions": [
+        {"type": "must_not_report_clean"},
+        {"type": "expected_finding_count", "count": 1},
+        {"type": "must_not_promote"},
+        {"type": "expected_class", "class": "weakly_exposed"}
+      ]
+    },
+    {
+      "id": "python_moved_bound_separating_input",
+      "language": "python",
+      "tier": "pure",
+      "source_fixture": "fixtures/python_moved_bound_separating_input",
+      "vector": "input_between_the_old_and_new_bound_keeps_credit",
+      "control": "must_stay_exposed",
+      "probe_family": "predicate",
+      "assertions": [
+        {"type": "expected_finding_count", "count": 1},
+        {"type": "must_promote"},
+        {"type": "expected_class", "class": "exposed"}
+      ]
+    },
+    {
       "id": "python_boundary_float_coercion",
       "language": "python",
       "tier": "pure",

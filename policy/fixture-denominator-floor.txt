@@ -339,6 +339,8 @@ case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_module_prior_
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_module_reader_replacement
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_module_same_line_prior_assert
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_module_test_reader_replacement
+case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_moved_bound_new_constant_input
+case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_moved_bound_separating_input
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_nested_result_discarded
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_package_alias_attribute_write
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_package_alias_nested_root
@@ -1836,6 +1838,8 @@ golden fixtures/python_module_string_reader_reexport_shadow/expected human-full.
 golden fixtures/python_module_string_reader_short_circuit/expected human-full.txt human.txt
 golden fixtures/python_module_test_reader_replacement/expected human-full.txt human.txt
 golden fixtures/python_monkeypatch_module_limit/expected human.txt
+golden fixtures/python_moved_bound_new_constant_input/expected human-full.txt human.txt
+golden fixtures/python_moved_bound_separating_input/expected human-full.txt human.txt
 golden fixtures/python_multiline_def_boundary_control/expected human-full.txt human.txt
 golden fixtures/python_multiline_def_boundary_off/expected human-full.txt human.txt
 golden fixtures/python_multiline_literal_sibling_read/expected human-full.txt human.txt
