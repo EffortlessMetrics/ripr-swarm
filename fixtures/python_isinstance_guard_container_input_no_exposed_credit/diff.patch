@@ -1,0 +1,11 @@
+diff --git a/src/convert.py b/src/convert.py
+--- a/src/convert.py
++++ b/src/convert.py
+@@ -1,6 +1,6 @@
+ def to_bool(val):
+     if isinstance(val, str):
+-        val = val.lower()
++        val = val.casefold()
+ 
+     if val in (True, "true", "t", "yes", "y", "on", "1", 1):
+         return True
