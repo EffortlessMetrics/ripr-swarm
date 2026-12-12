@@ -12,3 +12,14 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — javascript_module_value_loaded_module_mocked (2)
+
+Reason:
+RIPR-SPEC-0243: diff.patch drops its trailing blank context line (git diff --check); only input_identity changes
+
+Command:
+`cargo xtask goldens bless javascript_module_value_loaded_module_mocked --reason "..."`
+
+Updated:
+- `expected/check.json`
