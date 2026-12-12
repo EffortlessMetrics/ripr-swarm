@@ -770,8 +770,8 @@ Relations, first match wins (rank, oracle-eligible):
   (2, reach only, never an oracle) and reads as the static limit
   `missing_import_graph`, not as a gap or a credit (#10110). When the
   edited line is the handler's `return` of a changed dict literal, an
-  `api_client_route_call` test can observe it through the response: the
-  test binds one name once, to a call of an accepted verb on a client over
+  `api_client_route_call` test can observe it through the response: one form
+  binds a name once, to a call of an accepted verb on a client over
   the owner's own application with a first argument the route accepts, and
   an exact assertion (`assert` with one `==`, or `self.assertEqual` with two
   plain arguments) compares that name's `.json()` with one quoted key
@@ -829,10 +829,13 @@ Relations, first match wins (rank, oracle-eligible):
   whose keys are distinct string literals (no `**` unpack), and no `yield`
   or `raise` (a raised error answers with its own body). A
   changed `detail` key never earns this credit, because `detail` is the key
-  of FastAPI's `HTTPException` and validation (422) error bodies. A
-  whole-body comparison (which can match an error body the
-  changed `return` never produced), another key, a rebound or inline
-  response, an expression around the read, another route or verb, an
+  of FastAPI's `HTTPException` and validation (422) error bodies. A plain
+  pytest equality can also read the identified request inline when its only argument is a literal path. An exact whole-body comparison
+  must match the returned mapping on one side of the edit and include a
+  changed key (#14149). An exact JSON assertion on an identified route whose
+  changed return is a call, model or returned local can carry an
+  `unsupported_syntax` limit for the unresolved response mapping. An error envelope,
+  another key, a rebound response, an expression around the read, another route or verb, an
   unidentified or rival application, or an inequality grants no credit
   (`strong_oracle_observes_route_response`, #13869).
   A handler annotated `-> dict` keeps the credit only while no read

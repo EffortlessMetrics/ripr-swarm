@@ -29,6 +29,7 @@ use std::path::Path;
 use std::rc::Rc;
 
 mod route_json;
+pub(super) use route_json::asserts_literal_response;
 use route_json::{json_equivalent_keys, reads_response_json};
 /// The visible read-out of the sink-alignment decision. `ripr`'s value over
 /// coverage is that a strong oracle credits `exposed` only when it *observes the
@@ -1789,13 +1790,25 @@ pub(super) fn sink_alignment_and_rows(
                 .iter()
                 .any(|key| key.trim_matches(|c| c == '"' || c == '\'') == "detail")
         });
+    let bodies = std::cell::LazyCell::new(|| {
+        let body = |line: &str| route_json::literal_body(line.trim().strip_prefix("return ")?);
+        Some((body(gate_old?)?, body(gate_new)?))
+    });
     let route_response_observed = |unit: &AlignmentUnit<'_>| {
         returns_changed_dict
             && unit.kind == OracleKind::ExactValue
             && unit.test.is_some_and(|test| {
-                super::related_tests::identified_route_response_names(test, owner)
-                    .iter()
-                    .any(|name| reads_response_json(&unit.text, name, &changed_response_keys))
+                (!unit.helper_origin.is_helper()
+                    && route_json::exact_route_json(
+                        &unit.reported,
+                        test,
+                        owner,
+                        &changed_response_keys,
+                        bodies.as_ref(),
+                    ))
+                    || super::related_tests::identified_route_response_names(test, owner)
+                        .iter()
+                        .any(|name| reads_response_json(&unit.text, name, &changed_response_keys))
             })
             && gates_ok(unit)
     };

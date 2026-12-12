@@ -2,6 +2,49 @@
 
 use super::*;
 
+/// Resolve the request actually used as the response operand. A matching call
+/// elsewhere in the test establishes reach, but cannot identify this response.
+pub(in super::super) fn identified_response_call(
+    test: &PythonTest,
+    owner: &PythonOwner,
+    request: &rustpython_parser::ast::ExprCall,
+) -> bool {
+    use rustpython_parser::ast::{Constant, Expr};
+    let Expr::Attribute(method) = request.func.as_ref() else {
+        return false;
+    };
+    let Expr::Name(receiver) = method.value.as_ref() else {
+        return false;
+    };
+    let [Expr::Constant(path)] = request.args.as_slice() else {
+        return false;
+    };
+    let Constant::Str(path) = &path.value else {
+        return false;
+    };
+    let receiver = receiver.id.as_str();
+    let verb = method.attr.as_str();
+    request.keywords.is_empty()
+        && !response_read_may_be_rebound(&test.body_text)
+        && ["get", "post", "put", "patch", "delete", "options", "head"].contains(&verb)
+        && super::super::route_client::client_receivers(&test.body_text)
+            .iter()
+            .any(|name| name == receiver)
+        && owner.route_paths.iter().enumerate().any(|(index, route)| {
+            python_route_matches_call_path(route, path)
+                && owner
+                    .route_methods
+                    .get(index)
+                    .is_some_and(|verbs| verbs.iter().any(|v| v == verb))
+                && client_app_identity(
+                    test,
+                    owner,
+                    receiver,
+                    owner.route_receivers.get(index).map(String::as_str),
+                ) == ClientApp::Own
+        })
+}
+
 /// Local names that hold the response of a call to one of the owner's routes
 /// through a client built over the owner's own application (#13869): the
 /// name is bound once, to that call, in the test body. Only these names let a
@@ -12,7 +55,7 @@ pub(in super::super) fn identified_route_response_names(
     test: &PythonTest,
     owner: &PythonOwner,
 ) -> Vec<String> {
-    if owner.route_paths.is_empty() {
+    if owner.route_paths.is_empty() || response_read_may_be_rebound(&test.body_text) {
         return Vec::new();
     }
     let receivers = super::super::route_client::client_receivers(&test.body_text);
@@ -117,6 +160,27 @@ fn name_only_read_through(body: &str, name: &str) -> bool {
     assignments == 1
 }
 
+fn response_read_may_be_rebound(body: &str) -> bool {
+    // A `match` capture or a walrus rebinds a name without an assignment
+    // statement, which the bound-once count does not read, and an assignment
+    // to `.json` (any `.json` not called at once, as in a tuple target, or any
+    // `setattr`) replaces the method the read calls, so each refuses the read
+    // (fail closed).
+    let compact: String = body.chars().filter(|ch| !ch.is_whitespace()).collect();
+    body.contains(":=")
+        || compact
+            .match_indices(".json")
+            .any(|(at, _)| !compact[at + ".json".len()..].starts_with('('))
+        || compact.contains("setattr")
+        || compact.contains("._content")
+        || compact.contains("\"json\"")
+        || compact.contains("'json'")
+        || body.lines().any(|line| {
+            let line = line.trim_start();
+            line.starts_with("match ") || line.starts_with("match(") || line.starts_with("case ")
+        })
+}
+
 /// `(name, verb, path)` of each top-level statement of the test function
 /// that assigns one plain name to `receiver.<verb>("<path>", ...)`, read from
 /// the parsed body so text inside strings or comments cannot pose as the
@@ -133,31 +197,6 @@ fn route_response_assignments(test: &PythonTest, receiver: &str) -> Vec<(String,
         [Stmt::AsyncFunctionDef(function)] => &function.body,
         _ => return Vec::new(),
     };
-    // A `match` capture or a walrus rebinds a name without an assignment
-    // statement, which the bound-once count does not read, and an assignment
-    // to `.json` (any `.json` not called at once, as in a tuple target, or any
-    // `setattr`) replaces the method the read calls, so each refuses the read
-    // (fail closed).
-    let compact: String = test
-        .body_text
-        .chars()
-        .filter(|ch| !ch.is_whitespace())
-        .collect();
-    if test.body_text.contains(":=")
-        || compact
-            .match_indices(".json")
-            .any(|(at, _)| !compact[at + ".json".len()..].starts_with('('))
-        || compact.contains("setattr")
-        || compact.contains("._content")
-        || compact.contains("\"json\"")
-        || compact.contains("'json'")
-        || test.body_text.lines().any(|line| {
-            let line = line.trim_start();
-            line.starts_with("match ") || line.starts_with("match(") || line.starts_with("case ")
-        })
-    {
-        return Vec::new();
-    }
     body.iter()
         .filter_map(|statement| {
             let (target, value) = match statement {

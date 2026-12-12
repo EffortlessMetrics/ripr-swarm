@@ -43,7 +43,9 @@ pub(super) use route_response::{
     withdraw_dict_annotated_routes, workspace_registers_routes_indirectly,
     workspace_reshapes_responses,
 };
-pub(super) use route_response_bindings::identified_route_response_names;
+pub(super) use route_response_bindings::{
+    identified_response_call, identified_route_response_names,
+};
 use test_local_shadow::test_local_module_shadows;
 pub(super) use test_local_shadow::{
     TestLocalShadow, TestLocalShadowIndex, apply_test_local_shadows,
