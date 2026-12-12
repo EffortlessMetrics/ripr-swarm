@@ -7,15 +7,27 @@ use ripr::domain::{LanguageId, OracleKind};
 use ripr::{CheckInput, ExposureClass, Finding, ProbeFamily};
 
 fn check(import: &str, body: &str) -> Result<Finding, String> {
-    check_change(import, body, "a + 1", "a + 2")
+    check_change(
+        import,
+        "type T = (a: number) => number;\n",
+        body,
+        "a + 1",
+        "a + 2",
+    )
 }
 
-fn check_change(import: &str, body: &str, before: &str, after: &str) -> Result<Finding, String> {
+fn check_change(
+    import: &str,
+    declarations: &str,
+    body: &str,
+    before: &str,
+    after: &str,
+) -> Result<Finding, String> {
     let scratch = tempfile::tempdir().map_err(|error| error.to_string())?;
     let root = scratch.path();
     let test = format!(
         "import {{ expect, it }} from 'vitest';\nimport {{ {import} }} from '../src/f';\n\
-         type T = (a: number) => number;\nit('x', () => {{\n  {body}\n}});\n"
+         {declarations}it('x', () => {{\n  {body}\n}});\n"
     );
     // Different file stems prevent filename proximity from hiding a lost call.
     for dir in ["src", "test"] {
@@ -132,10 +144,10 @@ fn direct_callee_wrappers_still_require_an_independent_observation() -> Result<(
 fn wrapped_calls_preserve_registration_identity_for_rounding_checks() -> Result<(), String> {
     for body in [
         "const g = (n: number) => n; (g)(1); expect(f(4)).toBe(2);",
-        "expect((f as T)(4)).toBe(2);",
-        "const unused = () => (f as T)(3); expect(f(4)).toBe(2);",
+        "expect((f as typeof f)(4)).toBe(2);",
+        "const unused = () => (f as typeof f)(3); expect(f(4)).toBe(2);",
     ] {
-        let finding = check_change("f", body, "Math.round(a / 2)", "Math.floor(a / 2)")?;
+        let finding = check_change("f", "", body, "Math.round(a / 2)", "Math.floor(a / 2)")?;
         assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{body}");
         assert!(
             finding
@@ -147,7 +159,8 @@ fn wrapped_calls_preserve_registration_identity_for_rounding_checks() -> Result<
     }
     let different = check_change(
         "f",
-        "expect((f as T)(3)).toBe(1);",
+        "",
+        "expect((f as typeof f)(3)).toBe(1);",
         "Math.round(a / 2)",
         "Math.floor(a / 2)",
     )?;
