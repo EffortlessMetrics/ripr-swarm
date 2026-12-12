@@ -97,6 +97,43 @@ fn a_type_error_and_an_unknown_key_in_one_table_are_both_reported() -> Result<()
     Ok(())
 }
 
+#[test]
+fn a_bad_python_pattern_keeps_the_other_elements_and_their_spans() -> Result<(), String> {
+    let (code, stderr) = validate(
+        "[languages.python]\nexcluded_file_patterns = [\n \"generated.py\",\n 3,\n false,\n]\n[analysis]\nmdoe = \"draft\"\n",
+    )?;
+    let integer = position(&stderr, "TOML parse error at line 4, column 2")?;
+    let boolean = position(&stderr, "TOML parse error at line 5, column 2")?;
+    let typo = position(&stderr, "unknown field `mdoe`")?;
+    if code != Some(2) || !(integer < boolean && boolean < typo) {
+        return Err(format!(
+            "expected exit 2 and errors in file order:\n{stderr}"
+        ));
+    }
+    position(
+        &stderr,
+        "ripr.toml has 3 errors, listed above in file order",
+    )?;
+    Ok(())
+}
+
+#[test]
+fn a_mistyped_override_keeps_later_table_errors() -> Result<(), String> {
+    let (code, stderr) = validate("overrides = [3, {path = false}, {crate = 4}]\n")?;
+    if code != Some(2) {
+        return Err(format!("expected exit 2, got {code:?}:\n{stderr}"));
+    }
+    for needle in [
+        "invalid type: integer `3`, expected a table",
+        "invalid type: boolean `false`, expected a quoted string",
+        "invalid type: integer `4`, expected a quoted string",
+        "ripr.toml has 3 errors",
+    ] {
+        position(&stderr, needle)?;
+    }
+    Ok(())
+}
+
 /// One mistake keeps today's text exactly: no count line, no extra block.
 #[test]
 fn a_single_error_keeps_its_text() -> Result<(), String> {

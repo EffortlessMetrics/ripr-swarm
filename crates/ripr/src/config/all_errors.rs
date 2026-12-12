@@ -113,10 +113,21 @@ fn remove_by_key_span(table: &mut DeTable<'_>, span: &Range<usize>) -> bool {
 fn remove_by_value_span(table: &mut DeTable<'_>, span: &Range<usize>) -> bool {
     let nested = table.iter_mut().any(|(_, value)| match value.get_mut() {
         DeValue::Table(inner) => remove_by_value_span(inner, span),
-        DeValue::Array(items) => items.iter_mut().any(|item| match item.get_mut() {
-            DeValue::Table(inner) => remove_by_value_span(inner, span),
-            _ => false,
-        }),
+        DeValue::Array(items) => {
+            // Keep the other elements so they can each report their own type error.
+            if items.iter().any(|item| item.span() == *span) {
+                let original = std::mem::replace(items, toml::de::DeArray::new());
+                *items = original
+                    .into_iter()
+                    .filter(|item| item.span() != *span)
+                    .collect();
+                return true;
+            }
+            items.iter_mut().any(|item| match item.get_mut() {
+                DeValue::Table(inner) => remove_by_value_span(inner, span),
+                _ => false,
+            })
+        }
         _ => false,
     });
     if nested {
