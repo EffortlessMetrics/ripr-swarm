@@ -863,22 +863,6 @@ under `rust_indirect_owner_call_unresolved`:
   keeps the limit, as does any scan containing `include!` or a `#[path]` module,
   whose unseen text may invoke the macro. This is not general name resolution or
   macro expansion (#10162).
-- **generated owner**: the changed line lies in no function of its file and the
-  changed expression is an item-position macro invocation
-  (`def_add!(add_five, 2 + 3);`). The definition the macro emits is not source
-  ripr reads, so a related test's assertion cannot be paired with the changed
-  value.
-- **executor-wrapped call**: the owner is an `async fn`, and a related
-  `direct_owner_call` test passes the owner call as the only argument of
-  `block_on(..)`, written as a path (`futures::executor::block_on`) or as a
-  method (`rt.block_on(..)`), or of a helper in the test's file whose
-  signature mentions `Future`. A synchronous owner (its bare call is its
-  value, whatever the helper returns), a second argument, or a same-file
-  helper that does not take a `Future` keeps the gap; a literal expectation
-  through a same-file helper is also read by the local-executor rule. The
-  assertion reads the helper's result, and only a helper RIPR-SPEC-0197
-  verifies as a poll-to-completion loop is followed to the future's output
-  (#9478); every other helper leaves the finding limited rather than credited.
 - **blanket impl hop** (#6732): the owner is a trait-impl method
   (`impl Render for f64 { fn render .. }`), and a related test that never
   spells the owner's name calls a blanket entry (`impl<T: Render> ToText for
@@ -902,6 +886,22 @@ under `rust_indirect_owner_call_unresolved`:
   a test that calls the owner by name: that direct assertion can be weak while
   the blanket test discriminates, so it cannot establish a gap for the
   combined test set; a direct-only test set keeps its gap.
+- **generated owner**: the changed line lies in no function of its file and the
+  changed expression is an item-position macro invocation
+  (`def_add!(add_five, 2 + 3);`). The definition the macro emits is not source
+  ripr reads, so a related test's assertion cannot be paired with the changed
+  value.
+- **executor-wrapped call**: the owner is an `async fn`, and a related
+  `direct_owner_call` test passes the owner call as the only argument of
+  `block_on(..)`, written as a path (`futures::executor::block_on`) or as a
+  method (`rt.block_on(..)`), or of a helper in the test's file whose
+  signature mentions `Future`. A synchronous owner (its bare call is its
+  value, whatever the helper returns), a second argument, or a same-file
+  helper that does not take a `Future` keeps the gap; a literal expectation
+  through a same-file helper is also read by the local-executor rule. The
+  assertion reads the helper's result, and only a helper RIPR-SPEC-0197
+  verifies as a poll-to-completion loop is followed to the future's output
+  (#9478); every other helper leaves the finding limited rather than credited.
 
 These forms are limited, not credited: crediting an unresolved iterator path,
 an executor's return evaluated without a verified poll loop, or a macro-generated
@@ -1694,11 +1694,14 @@ precedence over a competing field-snapshot witness. The existing genuine
 selection remain unchanged, including its all-concrete-stage case.
 
 `crates/ripr/tests/indirect_owner_limit.rs` (function value, pointer binding,
-local and known executors, item macro, inert-macro, `cfg_attr`,
-trailing-comment and blanket-impl-hop controls; the blanket identity unit
-controls are in `classify/transitive_reach.rs` tests) and `cfg_predicates::tests::cfg_attr_introduces_test_only_under_a_predicate_known_true`.
+local and known executors, item macro, inert-macro, `cfg_attr` and
+trailing-comment controls) and `cfg_predicates::tests::cfg_attr_introduces_test_only_under_a_predicate_known_true`.
 
 Fixtures: `gap_withheld_feature_gated_test`, `gap_kept_ignored_test`.
+
+The blanket-impl-hop controls (#6732) are also in
+`crates/ripr/tests/indirect_owner_limit.rs`; the blanket identity unit
+controls are in `classify/transitive_reach.rs` tests.
 
 `crates/ripr/tests/typescript_truncated_discovery.rs` (a finished walk keeps
 `no_static_path`; a truncated walk withholds it, names the cap, keeps the changed
