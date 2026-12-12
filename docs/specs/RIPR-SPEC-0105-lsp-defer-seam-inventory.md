@@ -22,9 +22,11 @@ Support-tier impact:
   are always produced on open/save. The seam inventory runs only on the explicit
   `ripr.refreshDiagnostics` command.
 - Deferred runs are disclosed via a new `run_status` value `"seams_deferred"`.
-  The limited policy (severity downgrade WARNING→INFORMATION, gap-diagnostic
-  suppression) applies to `seams_deferred` snapshots. Nothing partial is ever
-  presented as authoritative.
+  The limited policy (gap-diagnostic suppression) applies to
+  `seams_deferred` snapshots. Nothing partial is ever presented as
+  authoritative. Finding severity is not downgraded by the deferral
+  (#17338): the diff-scoped findings are complete, so the same finding keeps
+  one severity before and after the explicit refresh.
 - No classification change. No `schema_version` bump (additive enum value).
   No version bump.
   Claim boundaries and tier labels remain governed by the canonical ledger in
@@ -82,8 +84,11 @@ The snapshot records `seams_deferred: true`.
 
 The existing limited policy (`is_full_run = run_status == "full"`) applies:
 
-- Finding WARNINGs downgrade to INFORMATION (not authoritative without full evidence).
 - Gap-record diagnostics are suppressed (not emitted when not full).
+- Finding severity is not downgraded by the deferral alone (#17338). Finding
+  diagnostics come from the complete diff-scoped pass, so their severity reads
+  the run status without the seam-inventory component and its deferral; any
+  other limitation still downgrades finding WARNINGs to INFORMATION.
 - `collect_workspace_status` returns `run_status: "seams_deferred"` with the
   `refresh_command: "ripr.refresh"` affordance so the cockpit can
   show "run refresh for full seam evidence."
@@ -120,7 +125,7 @@ When `refresh_diagnostics(defer_seam_inventory: bool)` is called:
   - `classified_seams = []` (no seam walk ran)
   - Complete diff-scoped findings (`findings.len()` may be 0 — honest empty, not aborted)
   - `run_status` = `"seams_deferred"` (from `snapshot_run_status` and `workspace_status_run_status`)
-  - Severity downgrade policy applies: finding WARNINGs → INFORMATION
+  - Finding severity is the same as after an explicit refresh (#17338)
   - Gap-record diagnostics suppressed (not emitted when `!is_full_run`)
 
 - If `defer_seam_inventory = false` (explicit refresh path): both passes run.

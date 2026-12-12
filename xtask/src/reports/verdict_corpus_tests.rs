@@ -3432,3 +3432,61 @@ fn corpus_child_failure_is_not_promoted_to_a_report() {
     let result = run_case_output(program, &args, "failure-case-cache");
     assert!(matches!(result, Err(ref message) if message.contains("37")));
 }
+
+/// #6618: a fresh run names the build it ran, in `report.json` and
+/// `report.md`; the report committed rows describe is not a run and names
+/// none, so the public receipt copied from it stays byte-stable while the
+/// analyzer moves without moving a row.
+#[test]
+fn only_a_run_names_the_analyzer_build() -> Result<(), String> {
+    let mut report = expected_report(&repo_corpus_dir())?;
+    assert_eq!(report.analyzer_version, None);
+    let unnamed = render_report_json(&report)?;
+    assert!(!unnamed.contains("analyzer_version"), "{unnamed}");
+    assert!(!render_report_markdown(&report, "rust").contains("Analyzer:"));
+
+    report.analyzer_version =
+        run_analyzer_version(BTreeSet::from(["ripr 0.11.0 (abc1234)".to_string()]));
+    let named: Value =
+        serde_json::from_str(&render_report_json(&report)?).map_err(|err| err.to_string())?;
+    assert_eq!(named["analyzer_version"], json!("ripr 0.11.0 (abc1234)"));
+    assert!(render_report_markdown(&report, "rust").contains("Analyzer: ripr 0.11.0 (abc1234)."));
+    Ok(())
+}
+
+/// The default and Perl fixture builds normally report one identity and
+/// collapse to it; two different builds are both named, never one picked.
+#[test]
+fn run_analyzer_version_names_every_distinct_build() {
+    assert_eq!(run_analyzer_version(BTreeSet::new()), None);
+    assert_eq!(
+        run_analyzer_version(BTreeSet::from(["ripr 0.11.0 (abc)".to_string()])),
+        Some("ripr 0.11.0 (abc)".to_string())
+    );
+    assert_eq!(
+        run_analyzer_version(BTreeSet::from([
+            "ripr 0.11.0 (abc)".to_string(),
+            "ripr 0.11.0 (def-dirty)".to_string(),
+        ])),
+        Some("ripr 0.11.0 (abc); ripr 0.11.0 (def-dirty)".to_string())
+    );
+}
+
+/// The live producer path: `run_corpus` records the `--version` of the
+/// fixture build that ran the case. Removing the assignment in `run_corpus`
+/// fails it. Run it as
+/// `CARGO_TARGET_DIR=$PWD/target cargo test -p xtask -- --ignored run_corpus_names`.
+#[test]
+#[ignore = "builds and runs the ripr binary; needs CARGO_TARGET_DIR at the workspace target"]
+fn run_corpus_names_the_build_that_ran_it() -> Result<(), String> {
+    let dir = repo_corpus_dir();
+    let mut corpus = load_corpus(&dir)?;
+    let case = first_case(&dir)?;
+    select_cases(&mut corpus, std::slice::from_ref(&case.case_id))?;
+    let work = crate::tests::temp_dir("verdict-run-corpus-analyzer");
+    let report = run_corpus(&dir, &corpus, &work)?;
+    let built = analyzer_version(Path::new(&ripr_fixture_binary()?))?;
+    assert!(built.starts_with("ripr "), "{built}");
+    assert_eq!(report.analyzer_version, Some(built));
+    Ok(())
+}

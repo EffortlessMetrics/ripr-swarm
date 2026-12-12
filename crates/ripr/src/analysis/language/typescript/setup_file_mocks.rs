@@ -416,7 +416,7 @@ fn bare_require<'a>(expression: &'a Expression<'_>) -> Option<&'a str> {
     }
 }
 
-fn is_runner_config_source(file: &Path) -> bool {
+pub(super) fn is_runner_config_source(file: &Path) -> bool {
     let Some(name) = file.file_name().and_then(|name| name.to_str()) else {
         return false;
     };
@@ -487,7 +487,7 @@ impl<'a> oxc_ast_visit::Visit<'a> for ConfigReader {
     }
 }
 
-fn literal_text(expression: &Expression<'_>) -> Option<String> {
+pub(super) fn literal_text(expression: &Expression<'_>) -> Option<String> {
     match expression.get_inner_expression() {
         Expression::StringLiteral(literal) => Some(literal.value.to_string()),
         Expression::TemplateLiteral(template) => {
@@ -573,7 +573,7 @@ pub(super) fn parent_dir(path: &str) -> &str {
 }
 
 /// Whether the normalized `file` sits under `dir` (`""` holds every file).
-fn dir_contains(dir: &str, file: &str) -> bool {
+pub(super) fn dir_contains(dir: &str, file: &str) -> bool {
     dir.is_empty()
         || file
             .strip_prefix(dir)

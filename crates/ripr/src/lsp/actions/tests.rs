@@ -894,3 +894,77 @@ fn nested_python_skeleton_shows_the_rooted_verify_or_nothing() -> Result<(), Str
     }
     Ok(())
 }
+
+#[test]
+fn two_findings_on_one_line_each_get_an_inspect_action() -> Result<(), String> {
+    // #18817: a changed comparison in a `return` is a predicate and a
+    // return_value finding on one line. The editor sends both diagnostics,
+    // and each finding needs its own Inspect action, told apart by family.
+    let finding = |id: &str, family: &str| Diagnostic {
+        source: Some("ripr".to_string()),
+        code: Some(tower_lsp_server::ls_types::NumberOrString::String(
+            "no_static_path".to_string(),
+        )),
+        data: Some(serde_json::json!({
+            "finding_id": id,
+            "probe_id": id,
+            "probe_family": family,
+        })),
+        ..Default::default()
+    };
+    let predicate = finding("probe:src_eval.rs:predicate:a3120ca3", "predicate");
+    let return_value = finding("probe:src_eval.rs:return_value:12c954c4", "return_value");
+    let mut features = ClientFeatureProfile::unsupported();
+    features.ripr_editor = Some(
+        super::super::client_features::RiprEditorClientCapabilities {
+            version: "test".to_string(),
+            commands: vec![COPY_CONTEXT_COMMAND.to_string()],
+            guarded_test_edit: false,
+        },
+    );
+    let params = code_action_params(vec![predicate.clone(), return_value, predicate.clone()])?;
+    let actions = code_action_response(&params, None, &features);
+    let predicate_title = format!("{INSPECT_FINDING_CONTEXT_TITLE} (predicate)");
+    let return_title = format!("{INSPECT_FINDING_CONTEXT_TITLE} (return_value)");
+    assert_eq!(
+        action_titles(&actions),
+        vec![
+            predicate_title.as_str(),
+            return_title.as_str(),
+            REFRESH_ANALYSIS_TITLE
+        ],
+        "one action per finding id, in request order; the repeated id collapses"
+    );
+    let targets: Vec<Option<String>> = actions
+        .iter()
+        .filter_map(|action| match action {
+            CodeActionOrCommand::CodeAction(action) => action.command.as_ref(),
+            CodeActionOrCommand::Command(_) => None,
+        })
+        .filter(|command| command.command == COPY_CONTEXT_COMMAND)
+        .map(|command| {
+            command
+                .arguments
+                .as_ref()
+                .and_then(|arguments| arguments.first())
+                .and_then(|target| target.get("finding_id"))
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_string)
+        })
+        .collect();
+    assert_eq!(
+        targets,
+        vec![
+            Some("probe:src_eval.rs:predicate:a3120ca3".to_string()),
+            Some("probe:src_eval.rs:return_value:12c954c4".to_string()),
+        ]
+    );
+
+    // One finding keeps the plain title.
+    let single = code_action_response(&code_action_params(vec![predicate])?, None, &features);
+    assert_eq!(
+        action_titles(&single),
+        vec![INSPECT_FINDING_CONTEXT_TITLE, REFRESH_ANALYSIS_TITLE]
+    );
+    Ok(())
+}
