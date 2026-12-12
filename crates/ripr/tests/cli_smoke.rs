@@ -4487,8 +4487,27 @@ fn emitted_delta_repair_writes_committed_comparison_in_user_repo()
     )?);
     assert_eq!(
         String::from_utf8(std::fs::read(&delta)?)?,
-        String::from_utf8(uncapped)?,
+        String::from_utf8(uncapped.clone())?,
         "inherited seam caps changed the canonical comparison",
+    );
+    // #19196: neither snapshot reads configuration above its materialized
+    // revision. A broken `ripr.toml` over the temporary directory is not this
+    // repository's policy.
+    let outer = tempfile::tempdir()?;
+    std::fs::write(outer.path().join("ripr.toml"), "not toml [")?;
+    let scratch = outer.path().join("tmp");
+    std::fs::create_dir(&scratch)?;
+    let scratch = scratch.to_str().ok_or("temporary path is not UTF-8")?;
+    assert_success(&run_command_with_env(
+        env!("CARGO_BIN_EXE_ripr"),
+        root,
+        &args,
+        &[("TMPDIR", scratch), ("TEMP", scratch), ("TMP", scratch)],
+    )?);
+    assert_eq!(
+        String::from_utf8(std::fs::read(&delta)?)?,
+        String::from_utf8(uncapped)?,
+        "configuration above the temporary directory changed the canonical comparison",
     );
     let repaired = cli(&["pilot", "--out", "target/pilot"])?;
     assert_success(&repaired);
