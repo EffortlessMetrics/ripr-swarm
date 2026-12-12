@@ -840,7 +840,7 @@ fn finding_hover_markdown(diagnostic: &Diagnostic, finding: &Finding) -> String 
         lines.push(String::new());
         lines.push(format!(
             "**Fix instruction:** {}",
-            fix_instruction_label(&summary)
+            fix_instruction_label(&summary, finding)
         ));
     }
 
@@ -905,7 +905,10 @@ fn finding_hover_markdown(diagnostic: &Diagnostic, finding: &Finding) -> String 
     lines.join("\n")
 }
 
-fn fix_instruction_label(summary: &crate::domain::FixInstructionSummary) -> String {
+fn fix_instruction_label(
+    summary: &crate::domain::FixInstructionSummary,
+    finding: &Finding,
+) -> String {
     use crate::domain::FixInstructionState;
     match summary.state {
         // #17835: plain words. These lines are read by editor users, so they
@@ -913,8 +916,26 @@ fn fix_instruction_label(summary: &crate::domain::FixInstructionSummary) -> Stri
         FixInstructionState::FixSiteReady => {
             "test location found — open the related test and check what it asserts"
         }
-        FixInstructionState::StaticLimitation => {
+        // `from_witness` also files an unresolved missing discriminator under
+        // this state, which keeps repair actions fail-closed. Only a finding
+        // that names a static limit is one; calling the rest a limit of
+        // static analysis contradicted the fix site and related tests the
+        // same hover lists (#17414, a Python weakly_exposed finding). A
+        // finding that is not a candidate edit target (base-side or
+        // unresolved source) keeps the limitation label: pointing it at
+        // related tests would offer a repair route the other surfaces
+        // withhold (#11821).
+        FixInstructionState::StaticLimitation
+            if finding.static_limit_kind.is_some() || !finding.is_candidate_actionable() =>
+        {
             "none — this is a limit of static analysis, so ripr offers no repair step"
+        }
+        FixInstructionState::StaticLimitation if finding.related_tests.is_empty() => {
+            "none — ripr could not work out exactly which check is missing"
+        }
+        FixInstructionState::StaticLimitation => {
+            "none — ripr could not work out exactly which check is missing; \
+             compare the related tests below with the changed behavior"
         }
         FixInstructionState::Stale => "out of date — refresh the analysis before acting",
         FixInstructionState::InspectOnly => "nothing to fix — this is for information only",
