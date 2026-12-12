@@ -2193,6 +2193,13 @@ pub(super) fn withheld_unknown_marker_findings(
         .collect()
 }
 
+/// The recovery every withheld-findings marker names (#18817): the profile
+/// option as LSP clients spell it, the VS Code setting and the `ripr.toml`
+/// key, plus the CLI route.
+pub(super) const WITHHELD_FINDINGS_RECOVERY: &str = "to show them, set diagnosticProfile to full \
+     (VS Code setting `ripr.diagnosticProfile`, or `[lsp] diagnostic_profile = \"full\"` in \
+     ripr.toml) or run `ripr check`";
+
 /// Most withheld-gap markers one analysis snapshot publishes (files in
 /// path order). The budget exempts the marker, so the producer bounds it; the
 /// status `withheld_findings` counts still disclose every withheld finding.
@@ -2266,7 +2273,10 @@ fn append_withheld_preview_diagnostics(
         );
         let language = first.language.map(|language| language.as_str());
         let count = members.len();
-        let recovery = "set diagnosticProfile: full or run `ripr check`";
+        // #18817: name the setting each client actually has, in the words
+        // the analysis-complete log already uses; `diagnosticProfile: full`
+        // read as a VS Code setting that does not exist.
+        let recovery = WITHHELD_FINDINGS_RECOVERY;
         let path = display_repo_path(root, &file).to_string();
         let marker = if finding_is_withheld_preview_profile_finding(first) {
             withheld_preview_diagnostic(anchor.range, language, count, recovery, &path)
@@ -2491,7 +2501,7 @@ pub(super) fn withheld_static_gap_diagnostic(
         )),
         source: Some("ripr".to_string()),
         message: format!(
-            "ripr: {count} changed-behavior finding(s) {subject} not shown under the actionable \
+            "ripr: {count} changed-behavior finding(s) {subject}, hidden by the actionable \
              profile; {recovery}"
         ),
         // Deliberately no `delivery_eligible`, `finding_id`, repair, witness
