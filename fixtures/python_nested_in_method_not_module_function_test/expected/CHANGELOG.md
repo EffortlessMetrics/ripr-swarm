@@ -22,3 +22,14 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — python_nested_in_method_not_module_function_test (3)
+
+Reason:
+RIPR-SPEC-0238: fixture diff.patch trailing blank context line dropped for git diff --check; only the input identity hash changes
+
+Command:
+`cargo xtask goldens bless python_nested_in_method_not_module_function_test --reason "..."`
+
+Updated:
+- `expected/check.json`
