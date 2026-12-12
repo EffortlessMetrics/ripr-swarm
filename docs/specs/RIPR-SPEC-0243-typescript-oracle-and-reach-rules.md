@@ -207,6 +207,12 @@ A top-level immutable result of a named Vitest/Playwright `test` import's
 has no other uses that could replace or expose its mutable extension method.
 Arbitrary factory results and mutable bindings are not treated as runners.
 
+Method signatures in interfaces and type literals are erased (#19312).
+Their names supply neither execution nor observation evidence. For example,
+`expect(0 as unknown as { f(n: number): number }).toBe(0)` cannot observe
+the result of a separate `f(1)`. An actual call in the received expression
+still counts, even when its type annotation contains a method signature.
+
 A plain `const` function value with no reference outside its declaration
 does not execute its body. Relation discovery masks that initializer in a
 separate reach view, including heuristic fallbacks and supported named
