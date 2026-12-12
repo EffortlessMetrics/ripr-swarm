@@ -1,0 +1,21 @@
+{
+  "id": "python_ternary_local_target_owner_result",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_ternary_local_target_owner_result",
+  "vector": "owner_result_on_bound_receiver_keeps_credit",
+  "control": "must_stay_exposed",
+  "assertions": [
+    {
+      "type": "must_promote"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    }
+  ]
+}

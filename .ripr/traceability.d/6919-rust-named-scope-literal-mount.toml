@@ -1,0 +1,5 @@
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/rust_named_scope_literal_mount.rs::named_scope_matches_full_for_the_mounted_library_only",
+]
