@@ -1,0 +1,260 @@
+//! Members of an exported class as module entries (#17560): a module-private
+//! helper that only the constructor, a plain method or a getter of an
+//! exported class calls is reached by tests that construct the class, call
+//! the method or read the getter, as the bounded `static_unknown` entry
+//! relation, never `exposed`. A member no test runs leaves the helper
+//! `no_static_path`.
+
+use super::*;
+
+const SRC: &str = "const validate = (interval: number): void => {\n  if (interval === 0) {\n    throw new TypeError('zero interval');\n  }\n};\nfunction label(name: string): string {\n  return name.toUpperCase();\n}\nfunction drainLimit(size: number): number {\n  return size > 10 ? 10 : size;\n}\nfunction checkSize(size: number): void {\n  if (size < 0) {\n    throw new RangeError('negative');\n  }\n}\nfunction clamp(value: number): number {\n  return value < 1 ? 1 : value;\n}\nexport default class Queue {\n  interval: number;\n  name = 'q';\n  constructor(interval: number) {\n    validate(interval);\n    this.interval = interval;\n  }\n  get title(): string {\n    return label(this.name);\n  }\n  drain(): number {\n    return drainLimit(this.interval);\n  }\n  static make(size: number): Queue {\n    checkSize(size);\n    return new Queue(size);\n  }\n  set limit(value: number) {\n    this.interval = clamp(value);\n  }\n}\n";
+
+const VALIDATE_LINE: usize = 3;
+const LABEL_LINE: usize = 7;
+const DRAIN_LINE: usize = 10;
+const CHECK_LINE: usize = 13;
+const CLAMP_LINE: usize = 18;
+
+/// `(entry name, class name, method kind)` of the owner's class member
+/// entries.
+fn class_entries(source: &str, owner: &str) -> Vec<(String, String, TypeScriptMethodKind)> {
+    extract_owners(Path::new("src/q.ts"), source)
+        .into_iter()
+        .find(|candidate| candidate.name == owner)
+        .map(|candidate| {
+            candidate
+                .module_entries
+                .into_iter()
+                .filter_map(|entry| {
+                    let member = entry.exported_class?;
+                    Some((entry.name, member.class_name, member.method_kind))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn finding_for(
+    label: &str,
+    source: &str,
+    test: &str,
+    line: usize,
+    owner: &str,
+) -> Result<Finding, String> {
+    let text = source
+        .lines()
+        .nth(line - 1)
+        .ok_or_else(|| format!("{label}: no line {line}"))?;
+    let root = ts_unique_tempdir(label)?;
+    ts_write_file(&root.join("src/q.ts"), source)?;
+    ts_write_file(&root.join("tests/q.test.ts"), test)?;
+    let result = TypeScriptAdapter.analyze_diff(
+        &ts_analysis_options(root.clone()),
+        &OraclePolicy::default(),
+        &[changed_with_lines("src/q.ts", &[(line, text)])],
+    )?;
+    let _ = std::fs::remove_dir_all(&root);
+    let suffix = format!("::{owner}");
+    result
+        .findings
+        .into_iter()
+        .find(|finding| {
+            finding
+                .probe
+                .owner
+                .as_ref()
+                .is_some_and(|candidate| candidate.0.ends_with(&suffix))
+        })
+        .ok_or_else(|| format!("{label}: expected a finding for `{owner}`"))
+}
+
+fn test_source(body: &str) -> String {
+    format!(
+        "import {{ it, expect, vi }} from 'vitest';\nimport * as mod from '../src/q';\nimport Queue from '../src/q';\n\nit('runs', () => {{\n{body}\n}});\n"
+    )
+}
+
+fn assert_reached(label: &str, line: usize, owner: &str, body: &str) -> Result<(), String> {
+    let finding = finding_for(label, SRC, &test_source(body), line, owner)?;
+    assert_eq!(finding.ripr.reach.state, StageState::Yes, "{label}");
+    assert_eq!(finding.class, ExposureClass::StaticUnknown, "{label}");
+    assert!(
+        finding
+            .missing
+            .iter()
+            .any(|line| line.contains("only through same-module callers (`Queue.")),
+        "{label}: missing: {:?}",
+        finding.missing
+    );
+    Ok(())
+}
+
+fn assert_not_reached(label: &str, line: usize, owner: &str, body: &str) -> Result<(), String> {
+    let finding = finding_for(label, SRC, &test_source(body), line, owner)?;
+    assert_eq!(finding.class, ExposureClass::NoStaticPath, "{label}");
+    Ok(())
+}
+
+#[test]
+fn fixture_parses_the_intended_owners() {
+    let owners = extract_owners(Path::new("src/q.ts"), SRC);
+    for expected in ["validate", "label", "drainLimit", "checkSize", "clamp"] {
+        assert!(
+            owners
+                .iter()
+                .any(|owner| owner.name == expected && owner.class_name.is_none()),
+            "missing top-level owner {expected}"
+        );
+    }
+    for (line, text) in [
+        (VALIDATE_LINE, "zero interval"),
+        (LABEL_LINE, "toUpperCase"),
+        (DRAIN_LINE, "size > 10"),
+        (CHECK_LINE, "size < 0"),
+        (CLAMP_LINE, "value < 1"),
+    ] {
+        assert!(
+            SRC.lines().nth(line - 1).is_some_and(|l| l.contains(text)),
+            "line {line} is not `{text}`"
+        );
+    }
+}
+
+#[test]
+fn constructor_method_and_getter_are_entries_of_their_helpers() {
+    let queue = |name: &str, kind| (name.to_string(), "Queue".to_string(), kind);
+    assert_eq!(
+        class_entries(SRC, "validate"),
+        [queue("constructor", TypeScriptMethodKind::Constructor)]
+    );
+    assert_eq!(
+        class_entries(SRC, "label"),
+        [queue("title", TypeScriptMethodKind::Getter)]
+    );
+    assert_eq!(
+        class_entries(SRC, "drainLimit"),
+        [queue("drain", TypeScriptMethodKind::Ordinary)]
+    );
+}
+
+#[test]
+fn static_method_and_setter_are_no_entries() {
+    assert!(class_entries(SRC, "checkSize").is_empty());
+    assert!(class_entries(SRC, "clamp").is_empty());
+}
+
+#[test]
+fn an_extends_class_still_gives_entries() {
+    let source = format!(
+        "class Base {{}}\n{}",
+        SRC.replacen(
+            "export default class Queue {",
+            "export default class Queue extends Base {",
+            1,
+        )
+    );
+    assert_eq!(
+        class_entries(&source, "validate"),
+        [(
+            "constructor".to_string(),
+            "Queue".to_string(),
+            TypeScriptMethodKind::Constructor
+        )]
+    );
+}
+
+#[test]
+fn a_decorated_or_reassigned_class_gives_no_entries() {
+    let decorated = SRC.replacen("  drain(): number {", "  @log\n  drain(): number {", 1);
+    assert_ne!(decorated, SRC);
+    assert!(class_entries(&decorated, "drainLimit").is_empty());
+    let replaced = format!("{SRC}Queue.prototype.drain = () => 0;\n");
+    assert!(class_entries(&replaced, "drainLimit").is_empty());
+    // The constructor still runs on `new Queue(...)`.
+    assert_eq!(class_entries(&replaced, "validate").len(), 1);
+}
+
+#[test]
+fn constructing_the_class_reaches_the_constructor_helper() -> Result<(), String> {
+    assert_reached(
+        "exported-class-ctor",
+        VALIDATE_LINE,
+        "validate",
+        "  expect(() => new Queue(0)).toThrow('zero interval');",
+    )
+}
+
+#[test]
+fn calling_the_method_reaches_its_helper() -> Result<(), String> {
+    assert_reached(
+        "exported-class-method",
+        DRAIN_LINE,
+        "drainLimit",
+        "  expect(new Queue(12).drain()).toBe(10);",
+    )
+}
+
+#[test]
+fn reading_the_getter_reaches_its_helper() -> Result<(), String> {
+    assert_reached(
+        "exported-class-getter",
+        LABEL_LINE,
+        "label",
+        "  expect(new Queue(1).title).toBe('Q');",
+    )
+}
+
+#[test]
+fn a_method_no_test_calls_leaves_its_helper_without_a_path() -> Result<(), String> {
+    assert_not_reached(
+        "exported-class-uncalled-method",
+        DRAIN_LINE,
+        "drainLimit",
+        "  expect(new Queue(12).interval).toBe(12);",
+    )
+}
+
+#[test]
+fn static_method_and_setter_helpers_stay_without_a_path() -> Result<(), String> {
+    assert_not_reached(
+        "exported-class-static",
+        CHECK_LINE,
+        "checkSize",
+        "  expect(() => Queue.make(-1)).toThrow('negative');",
+    )?;
+    assert_not_reached(
+        "exported-class-setter",
+        CLAMP_LINE,
+        "clamp",
+        "  const q = new Queue(1);\n  q.limit = 0;\n  expect(q.interval).toBe(1);",
+    )
+}
+
+#[test]
+fn a_fabricated_class_or_method_is_not_related() -> Result<(), String> {
+    assert_not_reached(
+        "exported-class-fabricated",
+        VALIDATE_LINE,
+        "validate",
+        "  vi.spyOn(mod, 'default').mockImplementation(() => ({}) as any);\n  expect(() => new Queue(0)).toThrow('zero interval');",
+    )?;
+    assert_not_reached(
+        "exported-class-replaced-method",
+        DRAIN_LINE,
+        "drainLimit",
+        "  const q = new Queue(12);\n  vi.spyOn(q, 'drain').mockReturnValue(10);\n  expect(q.drain()).toBe(10);",
+    )
+}
+
+#[test]
+fn a_weak_oracle_behind_the_entry_is_never_exposed() -> Result<(), String> {
+    let finding = finding_for(
+        "exported-class-weak",
+        SRC,
+        &test_source("  expect(() => new Queue(0)).toThrow();"),
+        VALIDATE_LINE,
+        "validate",
+    )?;
+    assert_ne!(finding.class, ExposureClass::Exposed);
+    Ok(())
+}

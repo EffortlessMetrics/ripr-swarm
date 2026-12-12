@@ -15954,7 +15954,7 @@ fn module_entry_reach_summary(
     called_entries.dedup();
     let called: Vec<String> = called_entries
         .iter()
-        .map(|entry| format!("`{}`", entry.name))
+        .map(|entry| format!("`{}`", entry.display_name()))
         .collect();
     let entries = if called.is_empty() {
         "an exported caller".to_string()

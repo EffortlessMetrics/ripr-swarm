@@ -1211,6 +1211,31 @@ Candidates come from the first non-empty tier:
    under a spelling the scan cannot see; and a mention after `.` reads as
    another binding only when the `.` does not follow a digit, which may end a
    numeric literal before a line break (`1.\nX.prototype.m = f`).
+   **Members of an exported class (#17560).** The constructor, each plain
+   instance method and each getter of an `export class X` or
+   `export default class X` declaration is an exported entry `X::member` of
+   the same graph: it calls what its text bare-calls, the methods it runs on
+   a module-private class it constructs, and the imported bindings it
+   bare-calls, under the same hop bound. Its stand-in is the class member
+   itself, so a test relates only when it constructs `X` (constructor), calls
+   the method on a receiver it built, or reads the getter, through the
+   receiver relation and its import, shadow, mock and replacement gates; a
+   test that fabricates the class or the member with a `spyOn` replacement
+   is not related through it. The finding names the entry `X.member`. Over an
+   import the chain ends at the member: a class member is no binding another
+   module imports. Fail-closed: the class is named, not `abstract` or
+   `declare`, has no decorator and no `@` in its code, and the module never
+   reassigns its name; a member is an entry only when it is non-static and
+   not computed, has a body, is not a generator, its plain identifier key is
+   shared by no other member of the class (quoted keys included), and, for a
+   method or getter, the class never rebinds it on `this`, the module never
+   assigns a member of that name on any receiver and never names it as a
+   literal bracket key. An `extends` clause does not refuse the class: the
+   test runs the member this class declares, the premise of the direct
+   method-owner relation. Limits: a static method, a setter, a field arrow,
+   a `#private` method, a member reached only through `this.other(...)`, an
+   anonymous default class and a class exported by a separate
+   `export { X }` add no entry.
    **Cross-module continuation (#13592).** The same chain continues across an
    import: an exported function of module X that bare-calls a binding it
    imported from module Y reaches the owner Y declares (or the owner Y's own
@@ -3381,6 +3406,15 @@ keys); do not take the next number.
   `static_unknown` and `no_static_path` readings;
   `fixtures/typescript_built_class_entry_reach` pins the rendered check.
 
+- #17560 (members of an exported class): `tests/exported_class_entry_tests.rs`
+  pins the constructor, method and getter entries, the `extends` class, the
+  method no test calls, the static method, the setter, the replaced member and
+  the fabricated class;
+  `fixtures/typescript_exported_class_member_entry` pins the same-module
+  constructor and cross-module getter readings (`static_unknown`) and
+  `fixtures/typescript_exported_class_member_unreached` the uncalled method,
+  static method and setter (`no_static_path`).
+
 - #15928 (methods of a module-private class): `tests/plain_class_entry_tests.rs`
   pins the constructed method, the sibling called on `this`, the function only
   a method calls, the hop bound, the method off the call path, the parameter,
@@ -4179,6 +4213,12 @@ keys); do not take the next number.
   against each refusal (a parameter, local, inner function, nested callback
   parameter, reassignment and type-position reference; the hop bounds; a test
   of an export that reaches nothing; a mocked module).
+- #17560: `exported_class_members.rs` (`exported_class_members`) admits the
+  members of an exported class; `module_entries.rs` makes each an entry node
+  carrying `TypeScriptModuleEntry::exported_class`; `related_tests.rs`
+  `module_entry_owner` builds the class member stand-in, and
+  `cross_module_entries` keys the member under its class and ends the chain
+  there.
 - #13592: `module_entries.rs` (`module_entries_and_outbound`) records, from the
   same module graph as the entries, the imported bindings each export's code
   bare-calls (`OutboundImportCall`, persisted in `ModuleExportFacts`);

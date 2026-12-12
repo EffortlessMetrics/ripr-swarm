@@ -1,0 +1,23 @@
+diff --git a/src/parse.ts b/src/parse.ts
+index 197f33b..dfb3d43 100644
+--- a/src/parse.ts
++++ b/src/parse.ts
+@@ -4,6 +4,6 @@ export interface ParsedAuth {
+ }
+ 
+ export function parseAuth(input = ''): ParsedAuth {
+-    const [username, password] = input.split(':');
++    const [username, password] = input.split(';');
+     return { username: username ?? '', password: password ?? '' };
+ }
+diff --git a/src/queue.ts b/src/queue.ts
+index 3d61281..7279cd4 100644
+--- a/src/queue.ts
++++ b/src/queue.ts
+@@ -1,5 +1,5 @@
+ const validate = (interval: number, strict: boolean): void => {
+     if (strict && interval === 0) {
+-        throw new TypeError('strict requires a non-zero interval');
++        throw new TypeError('strict requires a nonzero interval');
+     }
+ };

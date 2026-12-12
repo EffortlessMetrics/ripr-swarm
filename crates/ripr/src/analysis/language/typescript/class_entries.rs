@@ -201,6 +201,7 @@ fn class_entries_for(
                 cross_module: None,
                 closure: false,
                 commonjs_whole: false,
+                exported_class: None,
             })
             .collect();
         entries.sort();

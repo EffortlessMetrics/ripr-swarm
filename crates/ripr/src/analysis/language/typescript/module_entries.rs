@@ -30,6 +30,7 @@
 //! the importer's exports as entries of the imported module's owners, under
 //! the same three-hop total bound and the same weaker-than-direct contract.
 
+use super::exported_class_members::{ExportedClass, ExportedClassMember, exported_class_members};
 use super::module_class_nodes::{
     ModuleClass, constructed_method_calls, method_nodes, module_class, this_method_calls,
 };
@@ -113,6 +114,34 @@ pub(crate) struct TypeScriptModuleEntry {
     /// named function is the whole export.
     #[serde(default)]
     pub(crate) commonjs_whole: bool,
+    /// `Some` when the entry is a constructor, plain method or getter of an
+    /// exported class whose code reaches the owner (#17560). `name` is the
+    /// member name (`constructor` for a constructor); a test reaches it
+    /// through a receiver it constructs, like any member of that class.
+    #[serde(default)]
+    pub(crate) exported_class: Option<TypeScriptExportedClassMember>,
+}
+
+impl TypeScriptModuleEntry {
+    /// The entry as finding text names it: `Class.member` for a member of an
+    /// exported class, the exported name otherwise.
+    pub(crate) fn display_name(&self) -> String {
+        match self.exported_class.as_ref() {
+            Some(member) => format!("{}.{}", member.class_name, self.name),
+            None => self.name.clone(),
+        }
+    }
+}
+
+/// The exported class a member entry belongs to (#17560).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+pub(crate) struct TypeScriptExportedClassMember {
+    pub(crate) class_name: String,
+    /// The class is its module's `export default class`, so a test names it
+    /// through a default import under any local name.
+    pub(crate) default_export: bool,
+    /// Constructor, ordinary method or getter.
+    pub(crate) method_kind: TypeScriptMethodKind,
 }
 
 /// What an `instance_factory` entry names (#15924).
@@ -230,6 +259,8 @@ struct ModuleValues<'s> {
     built: BTreeMap<&'s str, BuiltValue<'s>>,
     /// Top-level class declarations whose methods may be nodes (#15928).
     classes: Vec<ModuleClass<'s>>,
+    /// Exported class declarations whose members may be entries (#17560).
+    exported_classes: Vec<ExportedClass<'s>>,
 }
 
 /// `const X = (function () { ... })()`: the function that builds the value.
@@ -292,6 +323,7 @@ pub(crate) fn module_entries_and_outbound<'a>(
         decl_starts,
         built,
         classes,
+        exported_classes,
     } = module_values;
     // A value is followable only while nothing in the file writes it; a name
     // that is also a function/factory node keeps its bare-call edges only.
@@ -305,6 +337,7 @@ pub(crate) fn module_entries_and_outbound<'a>(
         // A building function and a module-private class read values too.
         .chain(built.values().map(|value| value.text))
         .chain(classes.iter().map(|class| class.text))
+        .chain(exported_classes.iter().map(ExportedClass::text))
         .flat_map(|text| {
             text.split(|ch: char| !is_javascript_identifier_char(ch))
                 .filter(|token| !token.is_empty())
@@ -352,6 +385,17 @@ pub(crate) fn module_entries_and_outbound<'a>(
         });
     }
     let method_nodes_of_classes = method_nodes_of_classes;
+    // Members of exported classes as entries (#17560). A name the module
+    // reassigns may hold another class.
+    let reassigned = reassigned_names(statements);
+    let exported_members: Vec<ExportedClassMember<'a>> = if exported_classes.is_empty() {
+        Vec::new()
+    } else {
+        let masked_source = byte_preserving_mask(source, &ts_mask_literals_and_comments(source));
+        exported_class_members(&exported_classes, source, &masked_source, |name| {
+            reassigned.contains(name)
+        })
+    };
     // Imported bindings a node may bare-call: named, value, bound once, and
     // not also a top-level declaration of this module.
     let bindings: BTreeMap<&str, &TypeScriptImport> = imports
@@ -373,10 +417,9 @@ pub(crate) fn module_entries_and_outbound<'a>(
         .copied()
         .chain(bindings.keys().copied())
         .collect();
-    // A name the module ever reassigns may hold some other value: a
-    // reference to it (`keys.sort(compare)`) is no call edge, and no closure
-    // edge targets it.
-    let reassigned = reassigned_names(statements);
+    // A name the module ever reassigns (`reassigned`, above) may hold some
+    // other value: a reference to it (`keys.sort(compare)`) is no call edge,
+    // and no closure edge targets it.
     let built_names: BTreeSet<&str> = built.keys().copied().collect();
     let mut callees: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
     let mut import_callees: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
@@ -438,6 +481,38 @@ pub(crate) fn module_entries_and_outbound<'a>(
             &method_nodes_of_classes,
         ));
         callees.insert(method.key.as_str(), edges);
+    }
+    // A member of an exported class is an entry node `Class::member`
+    // (#17560): it calls what its text bare-calls, any method it runs on a
+    // module-private class it constructs, and the imported bindings it
+    // bare-calls, like an exported function.
+    for member in &exported_members {
+        let node = ModuleNode {
+            call_texts: vec![CallText {
+                calls: std::borrow::Cow::Borrowed(member.text),
+                scope: member.text,
+            }],
+            ..ModuleNode::default()
+        };
+        let (top_level, imported): (BTreeSet<&str>, BTreeSet<&str>) =
+            node_callees(&node, &nodes, &names, &values, &reassigned, &built_names)
+                .into_iter()
+                .filter(|callee| !declares_member_named(member.text, callee))
+                .partition(|callee| nodes.contains_key(callee) || values.contains(callee));
+        let mut edges = top_level;
+        edges.extend(constructed_method_calls(
+            member.text,
+            member.text,
+            &method_nodes_of_classes,
+        ));
+        callees.insert(member.key.as_str(), edges);
+        if !imported.is_empty() {
+            import_callees.insert(member.key.as_str(), imported);
+        }
+        exports
+            .entry(member.key.clone())
+            .or_default()
+            .insert(member.entry.clone());
     }
     if !method_nodes_of_classes.is_empty() {
         for (name, node) in &nodes {
@@ -514,7 +589,7 @@ pub(crate) fn module_entries_and_outbound<'a>(
                         ..entry.clone()
                     };
                     by_name
-                        .entry(entry.name.clone())
+                        .entry(entry.display_name())
                         .and_modify(|seen| {
                             if entry.hops < seen.hops {
                                 *seen = entry.clone();
@@ -588,8 +663,9 @@ fn collect_statement<'a>(
         Statement::VariableDeclaration(decl) => {
             collect_variables(decl, source, nodes, values);
         }
-        // An exported class is constructed by tests directly; only a
-        // module-private one needs the entry graph.
+        // A module-private class is reached through the exported entries
+        // that construct it (#15928); an exported class's own members are
+        // entries (#17560).
         Statement::ClassDeclaration(class) => {
             values.classes.extend(module_class(class, source));
         }
@@ -614,6 +690,11 @@ fn collect_statement<'a>(
                             exported_values.insert(name);
                         }
                     }
+                }
+                Some(Declaration::ClassDeclaration(class)) => {
+                    values
+                        .exported_classes
+                        .push(ExportedClass::new(class, source, false));
                 }
                 Some(_) => {}
                 // `export { local as exported }` without a source names local
@@ -651,6 +732,11 @@ fn collect_statement<'a>(
             }
             ExportDefaultDeclarationKind::Identifier(ident) => {
                 record_export(exports, ident.name.as_str(), "default");
+            }
+            ExportDefaultDeclarationKind::ClassDeclaration(class) => {
+                values
+                    .exported_classes
+                    .push(ExportedClass::new(class, source, true));
             }
             _ => {}
         },
@@ -766,6 +852,7 @@ fn export_entry(exported: &str) -> TypeScriptModuleEntry {
         cross_module: None,
         closure: false,
         commonjs_whole: false,
+        exported_class: None,
     }
 }
 
