@@ -1,24 +1,42 @@
-# Recorded public API surface of the `ripr` crate.
+# Recorded public API surface of the `ripr` crate, with a stability
+# classification for every entry.
 #
-# This is a RECORDING of the surface that already exists, not an endorsement
-# of it. Widening the gate to the transitive surface (#3052) made ~200 items
-# visible that the previous lib.rs-only collector never saw; nothing here was
-# newly exposed by that change. Narrowing any of it is separate work.
+# Every entry line ends in exactly one tag:
+#
+#   `# stable`    the endorsed-stable subset docs/SEMVER.md names (the
+#                 crate-root integration surface); removing or incompatibly
+#                 changing it needs the semver bump docs/SEMVER.md requires.
+#   `# unstable`  recorded, not endorsed. It is reachable today, but it may be
+#                 narrowed or removed in a minor release with a changelog
+#                 note. Narrowing is tracked in #19053. Promoting an item to
+#                 `# stable` needs a maintainer decision recorded in
+#                 docs/SEMVER.md first.
+#
+# `cargo xtask check-public-api` fails when an entry has no tag or an unknown
+# tag, when a collected public item is not listed (a new public item must be
+# added with an explicit classification), and when a listed item is no longer
+# reachable. Widening the gate to the transitive surface (#3052) made ~200
+# items visible that the previous lib.rs-only collector never saw; nothing
+# here was newly exposed by that change.
+#
+# The owner/reason/covered_by notes below record why an item is exposed. A
+# note is not an endorsement: noted items stay `# unstable` until
+# docs/SEMVER.md promotes them (#19053 lists the candidates).
 #
 # A `#[macro_export]` macro appears as `pub macro ripr::<name>` even when its
 # declaring module is private: Rust exports it at the crate root regardless of
 # that module's visibility, so it is part of this surface.
 #
 # One line per module-level item reachable from `crates/ripr/src/lib.rs`
-# through `pub mod`, in the form `<kind> <path>`. The collector lives in
-# `xtask/src/public_api_surface.rs`.
+# through `pub mod`, in the form `<kind> <path> # <stable|unstable>`. The
+# collector lives in `xtask/src/public_api_surface.rs`.
 #
 # Not covered by this recording: public struct fields, enum variants, trait
 # items, and associated functions in `impl` blocks. A `pub use` is recorded as
-# the name it binds, not as the item it resolves to.
+# the name it binds, not as the item it resolves to. See docs/SEMVER.md.
 #
-# Adding a line means accepting a public compatibility expectation. Removing
-# an item without removing its line fails the gate in the other direction.
+# Adding a line means classifying a public item. Removing an item without
+# removing its line fails the gate in the other direction.
 
 # PR #3298: owner ripr/provider-contract; reason: intentional versioned
 # read-only provider DTO and validator contract; covered_by:
@@ -29,116 +47,116 @@
 # covered_by: cargo test -p ripr --lib app::repair_card_usability,
 # cargo xtask repair-card-usability-report, cargo xtask check-public-api.
 
-pub const ripr::app::repair_card_usability::REPAIR_CARD_USABILITY_SCHEMA_VERSION
-pub const ripr::domain::guarded_edit::EXACT_TEST_EDIT_PRECONDITION_SCHEMA_VERSION
-pub const ripr::domain::guarded_edit::GUARDED_EDIT_CLAIM_BOUNDARY
-pub const ripr::domain::guarded_edit::GUARDED_EDIT_NON_CLAIMS
-pub const ripr::lsp::diagnostic_budget::DEFAULT_MAX_INLINE_DETAIL_BYTES
-pub const ripr::lsp::diagnostic_budget::DEFAULT_MAX_ITEMS_PER_DOCUMENT
-pub const ripr::lsp::diagnostic_budget::DEFAULT_MAX_ITEMS_PER_WORKSPACE_RESPONSE
-pub const ripr::lsp::diagnostic_budget::DEFAULT_MAX_SERIALIZED_BYTES
-pub const ripr::lsp::diagnostic_budget::DIAGNOSTIC_BUDGET_SCHEMA_VERSION
-pub const ripr::lsp::diagnostic_budget::DIAGNOSTIC_BUDGET_SELECTION_VERSION
-pub const ripr::output::receipt_lifecycle::RECEIPT_FOUND
-pub const ripr::output::receipt_lifecycle::RECEIPT_GAP_MISMATCH
-pub const ripr::output::receipt_lifecycle::RECEIPT_MISSING
-pub const ripr::output::receipt_lifecycle::RECEIPT_MOVEMENT_IMPROVED
-pub const ripr::output::receipt_lifecycle::RECEIPT_MOVEMENT_UNCHANGED
-pub const ripr::output::receipt_lifecycle::RECEIPT_NOT_APPLICABLE
-pub const ripr::output::receipt_lifecycle::RECEIPT_STALE
-pub const ripr::output::start_here_state::START_HERE_ACTIONABLE_GAP
-pub const ripr::output::start_here_state::START_HERE_ADAPTER_UNAVAILABLE
-pub const ripr::output::start_here_state::START_HERE_CLEAN
-pub const ripr::output::start_here_state::START_HERE_LANGUAGE_DISABLED
-pub const ripr::output::start_here_state::START_HERE_MALFORMED_ARTIFACT
-pub const ripr::output::start_here_state::START_HERE_MISSING_ARTIFACTS
-pub const ripr::output::start_here_state::START_HERE_NO_ACTIONABLE_GAP
-pub const ripr::output::start_here_state::START_HERE_OUTPUT_STATES
-pub const ripr::output::start_here_state::START_HERE_PREVIEW_DISABLED
-pub const ripr::output::start_here_state::START_HERE_PREVIEW_LIMITED
-pub const ripr::output::start_here_state::START_HERE_SERVER_UNAVAILABLE
-pub const ripr::output::start_here_state::START_HERE_STALE_EVIDENCE
-pub const ripr::output::start_here_state::START_HERE_TIMEOUT_PARTIAL
-pub const ripr::output::start_here_state::START_HERE_UNSAFE_COMMAND
-pub const ripr::output::start_here_state::START_HERE_UNSAFE_PATH
-pub const ripr::output::start_here_state::START_HERE_UNSUPPORTED_SCHEMA
-pub const ripr::output::start_here_state::START_HERE_WRONG_ROOT
-pub enum ripr::analysis::AnalysisMode
-pub enum ripr::app::Mode
-pub enum ripr::domain::language_availability::AutoDetectionPolicy
-pub enum ripr::domain::language_availability::AvailabilityState
-pub enum ripr::domain::language_availability::ConfiguredIntent
-pub enum ripr::domain::language_availability::SupportTier
-pub enum ripr::lsp::diagnostic_budget::DiagnosticBudgetEligibility
-pub enum ripr::lsp::diagnostic_budget::DiagnosticBudgetError
-pub enum ripr::lsp::diagnostic_budget::DiagnosticOverflowReason
-pub enum ripr::lsp::diagnostic_budget::OmittedDiagnosticReason
+pub const ripr::app::repair_card_usability::REPAIR_CARD_USABILITY_SCHEMA_VERSION # unstable
+pub const ripr::domain::guarded_edit::EXACT_TEST_EDIT_PRECONDITION_SCHEMA_VERSION # unstable
+pub const ripr::domain::guarded_edit::GUARDED_EDIT_CLAIM_BOUNDARY # unstable
+pub const ripr::domain::guarded_edit::GUARDED_EDIT_NON_CLAIMS # unstable
+pub const ripr::lsp::diagnostic_budget::DEFAULT_MAX_INLINE_DETAIL_BYTES # unstable
+pub const ripr::lsp::diagnostic_budget::DEFAULT_MAX_ITEMS_PER_DOCUMENT # unstable
+pub const ripr::lsp::diagnostic_budget::DEFAULT_MAX_ITEMS_PER_WORKSPACE_RESPONSE # unstable
+pub const ripr::lsp::diagnostic_budget::DEFAULT_MAX_SERIALIZED_BYTES # unstable
+pub const ripr::lsp::diagnostic_budget::DIAGNOSTIC_BUDGET_SCHEMA_VERSION # unstable
+pub const ripr::lsp::diagnostic_budget::DIAGNOSTIC_BUDGET_SELECTION_VERSION # unstable
+pub const ripr::output::receipt_lifecycle::RECEIPT_FOUND # unstable
+pub const ripr::output::receipt_lifecycle::RECEIPT_GAP_MISMATCH # unstable
+pub const ripr::output::receipt_lifecycle::RECEIPT_MISSING # unstable
+pub const ripr::output::receipt_lifecycle::RECEIPT_MOVEMENT_IMPROVED # unstable
+pub const ripr::output::receipt_lifecycle::RECEIPT_MOVEMENT_UNCHANGED # unstable
+pub const ripr::output::receipt_lifecycle::RECEIPT_NOT_APPLICABLE # unstable
+pub const ripr::output::receipt_lifecycle::RECEIPT_STALE # unstable
+pub const ripr::output::start_here_state::START_HERE_ACTIONABLE_GAP # unstable
+pub const ripr::output::start_here_state::START_HERE_ADAPTER_UNAVAILABLE # unstable
+pub const ripr::output::start_here_state::START_HERE_CLEAN # unstable
+pub const ripr::output::start_here_state::START_HERE_LANGUAGE_DISABLED # unstable
+pub const ripr::output::start_here_state::START_HERE_MALFORMED_ARTIFACT # unstable
+pub const ripr::output::start_here_state::START_HERE_MISSING_ARTIFACTS # unstable
+pub const ripr::output::start_here_state::START_HERE_NO_ACTIONABLE_GAP # unstable
+pub const ripr::output::start_here_state::START_HERE_OUTPUT_STATES # unstable
+pub const ripr::output::start_here_state::START_HERE_PREVIEW_DISABLED # unstable
+pub const ripr::output::start_here_state::START_HERE_PREVIEW_LIMITED # unstable
+pub const ripr::output::start_here_state::START_HERE_SERVER_UNAVAILABLE # unstable
+pub const ripr::output::start_here_state::START_HERE_STALE_EVIDENCE # unstable
+pub const ripr::output::start_here_state::START_HERE_TIMEOUT_PARTIAL # unstable
+pub const ripr::output::start_here_state::START_HERE_UNSAFE_COMMAND # unstable
+pub const ripr::output::start_here_state::START_HERE_UNSAFE_PATH # unstable
+pub const ripr::output::start_here_state::START_HERE_UNSUPPORTED_SCHEMA # unstable
+pub const ripr::output::start_here_state::START_HERE_WRONG_ROOT # unstable
+pub enum ripr::analysis::AnalysisMode # unstable
+pub enum ripr::app::Mode # unstable
+pub enum ripr::domain::language_availability::AutoDetectionPolicy # unstable
+pub enum ripr::domain::language_availability::AvailabilityState # unstable
+pub enum ripr::domain::language_availability::ConfiguredIntent # unstable
+pub enum ripr::domain::language_availability::SupportTier # unstable
+pub enum ripr::lsp::diagnostic_budget::DiagnosticBudgetEligibility # unstable
+pub enum ripr::lsp::diagnostic_budget::DiagnosticBudgetError # unstable
+pub enum ripr::lsp::diagnostic_budget::DiagnosticOverflowReason # unstable
+pub enum ripr::lsp::diagnostic_budget::OmittedDiagnosticReason # unstable
 
 # CLI exit-code contract (swarm/q3-exit-codes): owner cli; reason:
 # intentional public error type returned by `ripr::cli::run`; carries the
 # exit-code contract (Failure -> 2, Decision -> 3, Interrupted -> 130) documented in
 # docs/EXIT_CODES.md; covered_by: cargo test -p ripr --lib cli,
 # cargo xtask check-public-api.
-pub enum ripr::cli::CommandError
-pub enum ripr::domain::guarded_edit::EditInstructionIdParseError
-pub enum ripr::domain::guarded_edit::GuardedEditUnavailableReason
-pub enum ripr::domain::guarded_edit::GuardedEditValidationStatus
-pub fn ripr::analysis::run_analysis
-pub fn ripr::analysis::run_repo_analysis
-pub fn ripr::app::pr_evidence::reject_pr_evidence_error_packet
-pub fn ripr::app::qualify_legacy_ripr_plus_receipt
-pub fn ripr::app::repair_card_usability::repair_card_usability_report
-pub fn ripr::app::render_check
-pub fn ripr::cli::run
+pub enum ripr::cli::CommandError # unstable
+pub enum ripr::domain::guarded_edit::EditInstructionIdParseError # unstable
+pub enum ripr::domain::guarded_edit::GuardedEditUnavailableReason # unstable
+pub enum ripr::domain::guarded_edit::GuardedEditValidationStatus # unstable
+pub fn ripr::analysis::run_analysis # unstable
+pub fn ripr::analysis::run_repo_analysis # unstable
+pub fn ripr::app::pr_evidence::reject_pr_evidence_error_packet # unstable
+pub fn ripr::app::qualify_legacy_ripr_plus_receipt # unstable
+pub fn ripr::app::repair_card_usability::repair_card_usability_report # unstable
+pub fn ripr::app::render_check # unstable
+pub fn ripr::cli::run # unstable
 # Explicit once-per-process standalone signal ownership (#7618); ordinary run preserves caller policy.
-pub fn ripr::cli::run_with_interrupt_handling
-pub fn ripr::domain::guarded_edit::client_supports_guarded_edit
-pub fn ripr::domain::guarded_edit::is_recognized_rust_test_source_file
-pub fn ripr::domain::guarded_edit::sha256_digest
-pub fn ripr::domain::guarded_edit::try_build_exact_test_edit_precondition
-pub fn ripr::domain::guarded_edit::verify_document_version
-pub fn ripr::domain::guarded_edit::verify_source_text
+pub fn ripr::cli::run_with_interrupt_handling # unstable
+pub fn ripr::domain::guarded_edit::client_supports_guarded_edit # unstable
+pub fn ripr::domain::guarded_edit::is_recognized_rust_test_source_file # unstable
+pub fn ripr::domain::guarded_edit::sha256_digest # unstable
+pub fn ripr::domain::guarded_edit::try_build_exact_test_edit_precondition # unstable
+pub fn ripr::domain::guarded_edit::verify_document_version # unstable
+pub fn ripr::domain::guarded_edit::verify_source_text # unstable
 # Global verbose stripping owner (#5009): owner cli; reason: the binary
 # startup route strips the global flag before MCP routing and must call the
 # same single-pass extraction as `ripr::cli::run`, so the owner is
 # re-exported at the cli boundary; covered_by: cargo test -p ripr --lib cli,
 # cargo test -p ripr --bin ripr, cargo xtask check-public-api.
-pub use ripr::cli::extract_global_verbose
+pub use ripr::cli::extract_global_verbose # unstable
 # `--name=value` argv normalizer (#14292): owner cli; reason: the binary
 # startup route normalizes argv before MCP routing and must apply the same
 # rewrite as `ripr::cli::run`, so the owner is re-exported at the cli
 # boundary; covered_by: cargo test -p ripr --lib cli,
 # cargo test -p ripr --bin ripr, cargo xtask check-public-api.
-pub use ripr::cli::split_long_flag_values
+pub use ripr::cli::split_long_flag_values # unstable
 # RIPR_VERBOSE environment twin of the global verbose flag: owner cli;
 # reason: the binary startup route enables verbose before MCP routing and
 # must read the same switch as `ripr::cli::run`; covered_by: cargo test -p
 # ripr --lib cli::progress, cargo xtask check-public-api.
-pub fn ripr::cli::verbose_requested_by_env
+pub fn ripr::cli::verbose_requested_by_env # unstable
 # Closed-stdout classifier (#17037): owner cli; reason: the binary's exit
 # route and `ripr check`'s progress sink must agree on which stdout write
 # errors mean the reader closed the pipe, so the one owner is re-exported at
 # the cli boundary instead of kept as a second copy in main.rs; covered_by:
 # cargo test -p ripr --bin ripr, cargo test -p ripr --test cli_smoke
 # closed_stdout, cargo xtask check-public-api.
-pub use ripr::cli::CLOSED_PIPE_MARKERS
-pub use ripr::cli::is_closed_stdout_error
-pub fn ripr::domain::language_availability::resolve_language_availability
-pub fn ripr::domain::language_availability::resolve_language_availability_all
-pub fn ripr::domain::language_availability::unavailable_recovery
-pub fn ripr::lsp::diagnostic_budget::build_budget_items_from_diagnostics
-pub fn ripr::lsp::diagnostic_budget::evaluate_diagnostic_budget
-pub fn ripr::lsp::serve
-pub fn ripr::mcp::run
-pub fn ripr::output::github::render
-pub fn ripr::output::human::render
-pub fn ripr::output::human::render_finding
-pub fn ripr::output::receipt_lifecycle::normalize_receipt_lifecycle_state
-pub fn ripr::output::receipt_lifecycle::receipt_lifecycle_state
-pub fn ripr::output::receipt_lifecycle::receipt_lifecycle_state_from_movement
-pub fn ripr::output::receipt_lifecycle::receipt_lifecycle_state_from_presence
-pub fn ripr::output::receipt_lifecycle::receipt_lifecycle_state_from_receipt_value
-pub fn ripr::output::receipt_lifecycle::receipt_lifecycle_state_is_present
+pub use ripr::cli::CLOSED_PIPE_MARKERS # unstable
+pub use ripr::cli::is_closed_stdout_error # unstable
+pub fn ripr::domain::language_availability::resolve_language_availability # unstable
+pub fn ripr::domain::language_availability::resolve_language_availability_all # unstable
+pub fn ripr::domain::language_availability::unavailable_recovery # unstable
+pub fn ripr::lsp::diagnostic_budget::build_budget_items_from_diagnostics # unstable
+pub fn ripr::lsp::diagnostic_budget::evaluate_diagnostic_budget # unstable
+pub fn ripr::lsp::serve # unstable
+pub fn ripr::mcp::run # unstable
+pub fn ripr::output::github::render # unstable
+pub fn ripr::output::human::render # unstable
+pub fn ripr::output::human::render_finding # unstable
+pub fn ripr::output::receipt_lifecycle::normalize_receipt_lifecycle_state # unstable
+pub fn ripr::output::receipt_lifecycle::receipt_lifecycle_state # unstable
+pub fn ripr::output::receipt_lifecycle::receipt_lifecycle_state_from_movement # unstable
+pub fn ripr::output::receipt_lifecycle::receipt_lifecycle_state_from_presence # unstable
+pub fn ripr::output::receipt_lifecycle::receipt_lifecycle_state_from_receipt_value # unstable
+pub fn ripr::output::receipt_lifecycle::receipt_lifecycle_state_is_present # unstable
 # Issue #5374: owner output/mutation-calibration; reason: one cargo-mutants
 # importer shared by `ripr calibrate cargo-mutants` and
 # `cargo xtask mutation-calibration` so the xtask copy cannot drift on
@@ -152,189 +170,189 @@ pub fn ripr::output::receipt_lifecycle::receipt_lifecycle_state_is_present
 # cargo test -p ripr --lib output::mutation_calibration,
 # cargo test -p xtask reports::mutation,
 # cargo xtask check-public-api.
-pub use ripr::output::CargoMutantsLocationJoin
-pub use ripr::output::CargoMutantsOutcomeRecord
-pub use ripr::output::CargoMutantsRuntimeSpan
-pub use ripr::output::CargoMutantsSeamLocation
-pub use ripr::output::join_cargo_mutants_location
-pub use ripr::output::parse_cargo_mutants_outcomes_json
-pub fn ripr::output::start_here_state::normalize_start_here_output_state
-pub fn ripr::output::start_here_state::start_here_output_state_is_known
-pub fn ripr::process_owner::bind_process_lifetime
-pub fn ripr::set_verbose
+pub use ripr::output::CargoMutantsLocationJoin # unstable
+pub use ripr::output::CargoMutantsOutcomeRecord # unstable
+pub use ripr::output::CargoMutantsRuntimeSpan # unstable
+pub use ripr::output::CargoMutantsSeamLocation # unstable
+pub use ripr::output::join_cargo_mutants_location # unstable
+pub use ripr::output::parse_cargo_mutants_outcomes_json # unstable
+pub fn ripr::output::start_here_state::normalize_start_here_output_state # unstable
+pub fn ripr::output::start_here_state::start_here_output_state_is_known # unstable
+pub fn ripr::process_owner::bind_process_lifetime # unstable
+pub fn ripr::set_verbose # unstable
 # Stderr-only verbose level for RIPR_VERBOSE: owner lib; reason: the binary
 # MCP route turns on stderr diagnostics without the stdout-widening `-v`
 # contract; covered_by: cargo test -p ripr --test cli_progress,
 # cargo xtask check-public-api.
-pub fn ripr::set_stderr_diagnostics
-pub mod ripr::analysis
-pub mod ripr::app
-pub mod ripr::app::pr_evidence
-pub mod ripr::app::pr_summary
-pub mod ripr::app::repair_card_usability
-pub mod ripr::cli
-pub mod ripr::config
-pub mod ripr::domain
-pub mod ripr::domain::context_packet
-pub mod ripr::domain::guarded_edit
-pub mod ripr::domain::language_availability
-pub mod ripr::lsp
-pub mod ripr::lsp::diagnostic_budget
-pub mod ripr::mcp
+pub fn ripr::set_stderr_diagnostics # unstable
+pub mod ripr::analysis # unstable
+pub mod ripr::app # unstable
+pub mod ripr::app::pr_evidence # unstable
+pub mod ripr::app::pr_summary # unstable
+pub mod ripr::app::repair_card_usability # unstable
+pub mod ripr::cli # unstable
+pub mod ripr::config # unstable
+pub mod ripr::domain # unstable
+pub mod ripr::domain::context_packet # unstable
+pub mod ripr::domain::guarded_edit # unstable
+pub mod ripr::domain::language_availability # unstable
+pub mod ripr::lsp # unstable
+pub mod ripr::lsp::diagnostic_budget # unstable
+pub mod ripr::mcp # unstable
 # PR #3803 lane: owner process-ownership-3803; reason: intentional shared
 # owned-subprocess authority consumed by the `xtask` bounded runners so there
 # is exactly one Job Object process-owner implementation; covered_by:
 # cargo test -p ripr --lib process_owner, cargo xtask check-public-api.
 
-pub mod ripr::process_owner
-pub struct ripr::process_owner::OwnedProcess
-pub mod ripr::output
-pub mod ripr::output::github
-pub mod ripr::output::human
-pub mod ripr::output::json
-pub mod ripr::output::receipt_lifecycle
-pub mod ripr::output::start_here_state
-pub mod ripr::provider_contract
-pub struct ripr::analysis::AnalysisOptions
-pub struct ripr::analysis::AnalysisResult
-pub struct ripr::analysis::PreviewLanguageAdvisory
-pub struct ripr::app::CheckInput
-pub struct ripr::app::CheckOutput
-pub struct ripr::domain::context_packet::ContextPacket
-pub struct ripr::domain::context_packet::ContextPacketProbe
-pub struct ripr::domain::context_packet::ContextPacketRipr
-pub struct ripr::domain::guarded_edit::EditInstructionId
-pub struct ripr::domain::guarded_edit::ExactTestEditPrecondition
-pub struct ripr::domain::guarded_edit::GuardedEditBuildInput
-pub struct ripr::domain::guarded_edit::GuardedEditIdentity
-pub struct ripr::domain::guarded_edit::GuardedEditUnavailable
-pub struct ripr::domain::guarded_edit::NegotiatedSourceRange
-pub struct ripr::domain::guarded_edit::RequiredClientCapability
-pub struct ripr::domain::language_availability::LanguageAvailabilityInput
-pub struct ripr::domain::language_availability::LanguageAvailabilityReport
-pub struct ripr::lsp::diagnostic_budget::DiagnosticBudget
-pub struct ripr::lsp::diagnostic_budget::DiagnosticBudgetItem
-pub struct ripr::lsp::diagnostic_budget::DiagnosticBudgetResult
-pub struct ripr::lsp::diagnostic_budget::DiagnosticSelectionKey
-pub struct ripr::lsp::diagnostic_budget::OmittedDiagnosticItem
-pub struct ripr::lsp::diagnostic_budget::SelectedDiagnosticItem
-pub use ripr::AnalysisScope
-pub use ripr::CheckInput
-pub use ripr::CheckOutput
-pub use ripr::CheckSuppressionOutcome
-pub use ripr::DiffScopeFilter
-pub use ripr::ExposureClass
-pub use ripr::Finding
-pub use ripr::GitCandidateBase
-pub use ripr::GitCandidateDiffSemantics
-pub use ripr::GitCandidateSubject
-pub use ripr::GitCandidateSubjectError
-pub use ripr::GitHashFormat
-pub use ripr::GitObjectId
-pub use ripr::GitTreeish
-pub use ripr::LanguageFileCount
-pub use ripr::LanguageRun
-pub use ripr::LanguageRunStatus
-pub use ripr::Mode
-pub use ripr::OutputFormat
-pub use ripr::PartialDiffScope
-pub use ripr::PartialDiffStopReason
-pub use ripr::PreviewLanguageAdvisory
-pub use ripr::Probe
-pub use ripr::ProbeFamily
-pub use ripr::RIPR_ANALYSIS_RECEIPT_SCHEMA_VERSION
-pub use ripr::RIPR_ANALYSIS_REQUEST_SCHEMA_VERSION
-pub use ripr::RIPR_PROVIDER_CAPABILITY_SCHEMA_VERSION
-pub use ripr::RIPR_PROVIDER_CLAIM_BOUNDARY
-pub use ripr::RIPR_REQUIRED_EXCLUDED_CLAIMS
-pub use ripr::provider_contract::RIPR_CROSS_LANGUAGE_EDGE_REGISTRY_SCHEMA_VERSION
-pub use ripr::provider_contract::RIPR_ADAPTER_SUBSTRATE_QUALIFICATION_SCHEMA_VERSION
-pub use ripr::RiprAnalysisReceiptV1
-pub use ripr::RiprAnalysisRequestV1
-pub use ripr::RiprEvidence
-pub use ripr::RiprEvidenceSubjectV1
-pub use ripr::RiprProviderCapabilityDescriptorV1
-pub use ripr::RiprProviderCapabilitySetV1
-pub use ripr::RiprProviderCapabilityV1
-pub use ripr::RiprProviderContractErrorCodeV1
-pub use ripr::RiprProviderContractErrorV1
-pub use ripr::RiprProviderDiagnosticV1
-pub use ripr::RiprProviderEvidenceEntryV1
-pub use ripr::RiprProviderEvidenceSummaryV1
-pub use ripr::RiprProviderNativeStatusV1
-pub use ripr::RiprProviderResultClassV1
-pub use ripr::RiprError
-pub use ripr::RiprErrorCategory
-pub use ripr::RiprRepositorySnapshotV1
-pub use ripr::RiprSourceViewV1
-pub use ripr::provider_contract::AdapterSubstrateAuthorityRefKindV1
-pub use ripr::provider_contract::AdapterSubstrateAuthorityRefV1
-pub use ripr::provider_contract::AdapterSubstrateClassV1
-pub use ripr::provider_contract::AdapterSubstrateDependencyRefV1
-pub use ripr::provider_contract::AdapterSubstrateLayerClassV1
-pub use ripr::provider_contract::AdapterSubstrateLayerV1
-pub use ripr::provider_contract::AdapterSubstrateQualificationErrorCodeV1
-pub use ripr::provider_contract::AdapterSubstrateQualificationErrorV1
-pub use ripr::provider_contract::AdapterSubstrateQualificationV1
-pub use ripr::provider_contract::AdapterSubstrateSafetyRefV1
-pub use ripr::provider_contract::AuthorityCurrentnessV1
-pub use ripr::provider_contract::BoundaryFamilyV1
-pub use ripr::provider_contract::CrossLanguageEdgeDirectionV1
-pub use ripr::provider_contract::CrossLanguageEdgeEffectiveRecordV1
-pub use ripr::provider_contract::CrossLanguageEdgeMovementKindV1
-pub use ripr::provider_contract::CrossLanguageEdgeMovementRecordV1
-pub use ripr::provider_contract::CrossLanguageEdgeRegistryAnomalyKindV1
-pub use ripr::provider_contract::CrossLanguageEdgeRegistryAnomalyV1
-pub use ripr::provider_contract::CrossLanguageEdgeRegistryCurrentnessReportV1
-pub use ripr::provider_contract::CrossLanguageEdgeRegistryErrorCodeV1
-pub use ripr::provider_contract::CrossLanguageEdgeRegistryErrorV1
-pub use ripr::provider_contract::CrossLanguageEdgeRegistryMovementReportV1
-pub use ripr::provider_contract::CrossLanguageEdgeRegistryV1
-pub use ripr::provider_contract::CrossLanguageEdgeV1
-pub use ripr::provider_contract::CrossLanguageGeneratedArtifactV1
-pub use ripr::provider_contract::CrossLanguageProjectIdentityV1
-pub use ripr::provider_contract::CrossLanguageSubjectV1
-pub use ripr::provider_contract::EdgeCurrentnessV1
-pub use ripr::provider_contract::EdgeDispositionV1
-pub use ripr::provider_contract::EdgeExactnessV1
-pub use ripr::provider_contract::EdgeLimitationV1
-pub use ripr::provider_contract::EdgeNonClaimV1
-pub use ripr::provider_contract::EdgeObligationV1
-pub use ripr::provider_contract::EdgeProducerBasisV1
-pub use ripr::provider_contract::EdgeStrengthV1
-pub use ripr::provider_contract::LoadedCrossLanguageEdgeRegistryV1
-pub use ripr::provider_contract::PackageInclusionDispositionV1
-pub use ripr::provider_contract::SemanticClaimCeilingV1
-pub use ripr::provider_contract::SubstrateClaimCeilingV1
-pub use ripr::provider_contract::SubstrateInputBehaviorProfileV1
-pub use ripr::provider_contract::SubstrateLimitationV1
-pub use ripr::provider_contract::SubstrateNonClaimV1
-pub use ripr::provider_contract::SubstratePackagingImplicationsV1
-pub use ripr::provider_contract::SubstrateSupersessionRecordV1
-pub use ripr::provider_contract::adapter_substrate_qualification_semantic_digest
-pub use ripr::provider_contract::analyze_cross_language_edge_registry_currentness
-pub use ripr::provider_contract::compare_cross_language_edge_registries
-pub use ripr::provider_contract::cross_language_edge_content_digest
-pub use ripr::provider_contract::cross_language_edge_registry_semantic_digest
-pub use ripr::provider_contract::cross_language_edge_semantic_key
-pub use ripr::provider_contract::edge_connects_subjects
-pub use ripr::provider_contract::load_cross_language_edge_registry_from_json
-pub use ripr::provider_contract::subjects_related_by_effective_registered_edge
-pub use ripr::provider_contract::subjects_related_by_registered_edge
-pub use ripr::provider_contract::substrate_classes_compatible
-pub use ripr::SourceCurrentness
-pub use ripr::Summary
-pub use ripr::SuppressedCheckFinding
-pub use ripr::TestEvidenceEntry
-pub use ripr::TestEvidenceSummary
-pub use ripr::analysis::DiffScopeFilter
-pub use ripr::analysis::LanguageRun
-pub use ripr::analysis::LanguageRunStatus
-pub use ripr::analysis::OverLimitFile
-pub use ripr::analysis::PARTIAL_DIFF_LANGUAGE_TIER_VERSION
-pub use ripr::analysis::PARTIAL_DIFF_SELECTION_VERSION
-pub use ripr::analysis::PartialDiffScope
-pub use ripr::analysis::PartialDiffStopReason
+pub mod ripr::process_owner # unstable
+pub struct ripr::process_owner::OwnedProcess # unstable
+pub mod ripr::output # unstable
+pub mod ripr::output::github # unstable
+pub mod ripr::output::human # unstable
+pub mod ripr::output::json # unstable
+pub mod ripr::output::receipt_lifecycle # unstable
+pub mod ripr::output::start_here_state # unstable
+pub mod ripr::provider_contract # unstable
+pub struct ripr::analysis::AnalysisOptions # unstable
+pub struct ripr::analysis::AnalysisResult # unstable
+pub struct ripr::analysis::PreviewLanguageAdvisory # unstable
+pub struct ripr::app::CheckInput # unstable
+pub struct ripr::app::CheckOutput # unstable
+pub struct ripr::domain::context_packet::ContextPacket # unstable
+pub struct ripr::domain::context_packet::ContextPacketProbe # unstable
+pub struct ripr::domain::context_packet::ContextPacketRipr # unstable
+pub struct ripr::domain::guarded_edit::EditInstructionId # unstable
+pub struct ripr::domain::guarded_edit::ExactTestEditPrecondition # unstable
+pub struct ripr::domain::guarded_edit::GuardedEditBuildInput # unstable
+pub struct ripr::domain::guarded_edit::GuardedEditIdentity # unstable
+pub struct ripr::domain::guarded_edit::GuardedEditUnavailable # unstable
+pub struct ripr::domain::guarded_edit::NegotiatedSourceRange # unstable
+pub struct ripr::domain::guarded_edit::RequiredClientCapability # unstable
+pub struct ripr::domain::language_availability::LanguageAvailabilityInput # unstable
+pub struct ripr::domain::language_availability::LanguageAvailabilityReport # unstable
+pub struct ripr::lsp::diagnostic_budget::DiagnosticBudget # unstable
+pub struct ripr::lsp::diagnostic_budget::DiagnosticBudgetItem # unstable
+pub struct ripr::lsp::diagnostic_budget::DiagnosticBudgetResult # unstable
+pub struct ripr::lsp::diagnostic_budget::DiagnosticSelectionKey # unstable
+pub struct ripr::lsp::diagnostic_budget::OmittedDiagnosticItem # unstable
+pub struct ripr::lsp::diagnostic_budget::SelectedDiagnosticItem # unstable
+pub use ripr::AnalysisScope # stable
+pub use ripr::CheckInput # stable
+pub use ripr::CheckOutput # stable
+pub use ripr::CheckSuppressionOutcome # stable
+pub use ripr::DiffScopeFilter # stable
+pub use ripr::ExposureClass # stable
+pub use ripr::Finding # stable
+pub use ripr::GitCandidateBase # stable
+pub use ripr::GitCandidateDiffSemantics # stable
+pub use ripr::GitCandidateSubject # stable
+pub use ripr::GitCandidateSubjectError # stable
+pub use ripr::GitHashFormat # stable
+pub use ripr::GitObjectId # stable
+pub use ripr::GitTreeish # stable
+pub use ripr::LanguageFileCount # stable
+pub use ripr::LanguageRun # stable
+pub use ripr::LanguageRunStatus # stable
+pub use ripr::Mode # stable
+pub use ripr::OutputFormat # stable
+pub use ripr::PartialDiffScope # stable
+pub use ripr::PartialDiffStopReason # stable
+pub use ripr::PreviewLanguageAdvisory # stable
+pub use ripr::Probe # stable
+pub use ripr::ProbeFamily # stable
+pub use ripr::RIPR_ANALYSIS_RECEIPT_SCHEMA_VERSION # unstable
+pub use ripr::RIPR_ANALYSIS_REQUEST_SCHEMA_VERSION # unstable
+pub use ripr::RIPR_PROVIDER_CAPABILITY_SCHEMA_VERSION # unstable
+pub use ripr::RIPR_PROVIDER_CLAIM_BOUNDARY # unstable
+pub use ripr::RIPR_REQUIRED_EXCLUDED_CLAIMS # unstable
+pub use ripr::provider_contract::RIPR_CROSS_LANGUAGE_EDGE_REGISTRY_SCHEMA_VERSION # unstable
+pub use ripr::provider_contract::RIPR_ADAPTER_SUBSTRATE_QUALIFICATION_SCHEMA_VERSION # unstable
+pub use ripr::RiprAnalysisReceiptV1 # unstable
+pub use ripr::RiprAnalysisRequestV1 # unstable
+pub use ripr::RiprEvidence # stable
+pub use ripr::RiprEvidenceSubjectV1 # unstable
+pub use ripr::RiprProviderCapabilityDescriptorV1 # unstable
+pub use ripr::RiprProviderCapabilitySetV1 # unstable
+pub use ripr::RiprProviderCapabilityV1 # unstable
+pub use ripr::RiprProviderContractErrorCodeV1 # unstable
+pub use ripr::RiprProviderContractErrorV1 # unstable
+pub use ripr::RiprProviderDiagnosticV1 # unstable
+pub use ripr::RiprProviderEvidenceEntryV1 # unstable
+pub use ripr::RiprProviderEvidenceSummaryV1 # unstable
+pub use ripr::RiprProviderNativeStatusV1 # unstable
+pub use ripr::RiprProviderResultClassV1 # unstable
+pub use ripr::RiprError # stable
+pub use ripr::RiprErrorCategory # stable
+pub use ripr::RiprRepositorySnapshotV1 # unstable
+pub use ripr::RiprSourceViewV1 # unstable
+pub use ripr::provider_contract::AdapterSubstrateAuthorityRefKindV1 # unstable
+pub use ripr::provider_contract::AdapterSubstrateAuthorityRefV1 # unstable
+pub use ripr::provider_contract::AdapterSubstrateClassV1 # unstable
+pub use ripr::provider_contract::AdapterSubstrateDependencyRefV1 # unstable
+pub use ripr::provider_contract::AdapterSubstrateLayerClassV1 # unstable
+pub use ripr::provider_contract::AdapterSubstrateLayerV1 # unstable
+pub use ripr::provider_contract::AdapterSubstrateQualificationErrorCodeV1 # unstable
+pub use ripr::provider_contract::AdapterSubstrateQualificationErrorV1 # unstable
+pub use ripr::provider_contract::AdapterSubstrateQualificationV1 # unstable
+pub use ripr::provider_contract::AdapterSubstrateSafetyRefV1 # unstable
+pub use ripr::provider_contract::AuthorityCurrentnessV1 # unstable
+pub use ripr::provider_contract::BoundaryFamilyV1 # unstable
+pub use ripr::provider_contract::CrossLanguageEdgeDirectionV1 # unstable
+pub use ripr::provider_contract::CrossLanguageEdgeEffectiveRecordV1 # unstable
+pub use ripr::provider_contract::CrossLanguageEdgeMovementKindV1 # unstable
+pub use ripr::provider_contract::CrossLanguageEdgeMovementRecordV1 # unstable
+pub use ripr::provider_contract::CrossLanguageEdgeRegistryAnomalyKindV1 # unstable
+pub use ripr::provider_contract::CrossLanguageEdgeRegistryAnomalyV1 # unstable
+pub use ripr::provider_contract::CrossLanguageEdgeRegistryCurrentnessReportV1 # unstable
+pub use ripr::provider_contract::CrossLanguageEdgeRegistryErrorCodeV1 # unstable
+pub use ripr::provider_contract::CrossLanguageEdgeRegistryErrorV1 # unstable
+pub use ripr::provider_contract::CrossLanguageEdgeRegistryMovementReportV1 # unstable
+pub use ripr::provider_contract::CrossLanguageEdgeRegistryV1 # unstable
+pub use ripr::provider_contract::CrossLanguageEdgeV1 # unstable
+pub use ripr::provider_contract::CrossLanguageGeneratedArtifactV1 # unstable
+pub use ripr::provider_contract::CrossLanguageProjectIdentityV1 # unstable
+pub use ripr::provider_contract::CrossLanguageSubjectV1 # unstable
+pub use ripr::provider_contract::EdgeCurrentnessV1 # unstable
+pub use ripr::provider_contract::EdgeDispositionV1 # unstable
+pub use ripr::provider_contract::EdgeExactnessV1 # unstable
+pub use ripr::provider_contract::EdgeLimitationV1 # unstable
+pub use ripr::provider_contract::EdgeNonClaimV1 # unstable
+pub use ripr::provider_contract::EdgeObligationV1 # unstable
+pub use ripr::provider_contract::EdgeProducerBasisV1 # unstable
+pub use ripr::provider_contract::EdgeStrengthV1 # unstable
+pub use ripr::provider_contract::LoadedCrossLanguageEdgeRegistryV1 # unstable
+pub use ripr::provider_contract::PackageInclusionDispositionV1 # unstable
+pub use ripr::provider_contract::SemanticClaimCeilingV1 # unstable
+pub use ripr::provider_contract::SubstrateClaimCeilingV1 # unstable
+pub use ripr::provider_contract::SubstrateInputBehaviorProfileV1 # unstable
+pub use ripr::provider_contract::SubstrateLimitationV1 # unstable
+pub use ripr::provider_contract::SubstrateNonClaimV1 # unstable
+pub use ripr::provider_contract::SubstratePackagingImplicationsV1 # unstable
+pub use ripr::provider_contract::SubstrateSupersessionRecordV1 # unstable
+pub use ripr::provider_contract::adapter_substrate_qualification_semantic_digest # unstable
+pub use ripr::provider_contract::analyze_cross_language_edge_registry_currentness # unstable
+pub use ripr::provider_contract::compare_cross_language_edge_registries # unstable
+pub use ripr::provider_contract::cross_language_edge_content_digest # unstable
+pub use ripr::provider_contract::cross_language_edge_registry_semantic_digest # unstable
+pub use ripr::provider_contract::cross_language_edge_semantic_key # unstable
+pub use ripr::provider_contract::edge_connects_subjects # unstable
+pub use ripr::provider_contract::load_cross_language_edge_registry_from_json # unstable
+pub use ripr::provider_contract::subjects_related_by_effective_registered_edge # unstable
+pub use ripr::provider_contract::subjects_related_by_registered_edge # unstable
+pub use ripr::provider_contract::substrate_classes_compatible # unstable
+pub use ripr::SourceCurrentness # stable
+pub use ripr::Summary # stable
+pub use ripr::SuppressedCheckFinding # stable
+pub use ripr::TestEvidenceEntry # stable
+pub use ripr::TestEvidenceSummary # stable
+pub use ripr::analysis::DiffScopeFilter # unstable
+pub use ripr::analysis::LanguageRun # unstable
+pub use ripr::analysis::LanguageRunStatus # unstable
+pub use ripr::analysis::OverLimitFile # unstable
+pub use ripr::analysis::PARTIAL_DIFF_LANGUAGE_TIER_VERSION # unstable
+pub use ripr::analysis::PARTIAL_DIFF_SELECTION_VERSION # unstable
+pub use ripr::analysis::PartialDiffScope # unstable
+pub use ripr::analysis::PartialDiffStopReason # unstable
 # PR #4035: owner ripr/analysis/diff; reason: intentional shared NUL
 # path-record authority for #4006, consumed by the product and xtask routes;
 # Issue #4004: same owner; reason: intentional shared pinned PR-evidence
@@ -347,213 +365,213 @@ pub use ripr::analysis::PartialDiffStopReason
 # producer cannot hardcode origin/main or rebuild the diff argv inline;
 # covered_by:
 # cargo test -p xtask badge_diff_reader, cargo xtask check-public-api.
-pub use ripr::analysis::PathRecordError
-pub use ripr::analysis::StatusRecord
+pub use ripr::analysis::PathRecordError # unstable
+pub use ripr::analysis::StatusRecord # unstable
 # PR #4192: owner analysis/seam_cache; reason: share the producer-owned cache
 # layer inventory with the xtask cache reporter without a second name list;
 # covered_by: cargo test -p ripr --lib producer_directories_match_the_maintenance_inventory,
 # cargo xtask check-public-api.
-pub use ripr::analysis::cache_layer_names
-pub use ripr::analysis::load_diff_range
-pub use ripr::analysis::load_pr_evidence_diff_range
-pub use ripr::analysis::parse_git_path_records
-pub use ripr::analysis::parse_git_status_records
-pub use ripr::analysis::resolve_default_base_commit
-pub use ripr::app::OutputFormat
-pub use ripr::app::check_workspace
-pub use ripr::app::check_workspace_repo
-pub use ripr::app::check_workspace_repo_with_config
-pub use ripr::app::check_workspace_with_config
-pub use ripr::app::check_workspace_worktree_with_config
-pub use ripr::app::try_check_workspace
-pub use ripr::app::try_check_workspace_with_config
-pub use ripr::app::collect_context
-pub use ripr::app::collect_context_with_config
-pub use ripr::app::collect_context_with_input
-pub use ripr::app::explain_finding
-pub use ripr::app::explain_finding_with_config
-pub use ripr::app::explain_finding_with_input
-pub use ripr::app::pr_summary::PrEvidenceSummaryJson
-pub use ripr::app::pr_summary::build_pr_evidence_summary
-pub use ripr::app::pr_summary::render_evidence_summary_md
-pub use ripr::app::pr_summary::render_pr_evidence_summary_json
-pub use ripr::app::reject_pr_evidence_error_packet
-pub use ripr::app::repo_seam_inventory_input
-pub use ripr::cli::run_impacted_evidence_at
-pub use ripr::check_workspace
-pub use ripr::check_workspace_with_config
-pub use ripr::collect_context
-pub use ripr::config::CHECK_ARTIFACT_CONFIG_IDENTITY_VERSION
-pub use ripr::config::CheckInputExplicit
-pub use ripr::config::ConfigIdentityRole
-pub use ripr::config::ConfigSeverity
-pub use ripr::config::LspDiagnosticProfile
-pub use ripr::config::OraclePolicy
-pub use ripr::config::PerlConfig
-pub use ripr::config::RiprConfig
-pub use ripr::config::SeverityConfig
-pub use ripr::config::TestHarnessAdapter
-pub use ripr::config::TestHarnessKind
-pub use ripr::config::TestHarnessRegistration
-pub use ripr::config::TypescriptConfig
-pub use ripr::domain::ActivationEvidence
-pub use ripr::domain::AgentCardRefusalKind
-pub use ripr::domain::AnalysisScope
-pub use ripr::domain::AttributionBasis
-pub use ripr::domain::CancellationPolicy
-pub use ripr::domain::CandidateRelation
-pub use ripr::domain::CanonicalDelta
-pub use ripr::domain::CanonicalEvidenceState
-pub use ripr::domain::CanonicalNextActionV1
-pub use ripr::domain::CanonicalItemId
-pub use ripr::domain::CanonicalItemParseError
-pub use ripr::domain::CardCurrentnessGoal
-pub use ripr::domain::CommandAuthorityBoundary
-pub use ripr::domain::CommandCostClass
-pub use ripr::domain::CommandExecutionMode
-pub use ripr::domain::CommandPlatform
-pub use ripr::domain::CommandRole
-pub use ripr::domain::CommandSpec
-pub use ripr::domain::CommandSpecValidationError
-pub use ripr::domain::ComparisonConfidence
-pub use ripr::domain::ComparisonCoverage
-pub use ripr::domain::Confidence
-pub use ripr::domain::ConfidenceCap
-pub use ripr::domain::DEFAULT_REPAIR_CARD_MAX_DETAIL_ITEMS
-pub use ripr::domain::DEFAULT_REPAIR_CARD_MAX_INLINE_DETAIL_BYTES
-pub use ripr::domain::DEFAULT_REPAIR_CARD_MAX_SERIALIZED_BYTES
-pub use ripr::domain::DeltaAttribution
-pub use ripr::domain::DeltaKind
-pub use ripr::domain::DiagnosticConfidence
-pub use ripr::domain::DiagnosticFixSite
-pub use ripr::domain::DiagnosticSourceLocation
-pub use ripr::domain::DiagnosticWitness
-pub use ripr::domain::DiagnosticWitnessLimitation
-pub use ripr::domain::DraftedBoundaryAssertion
-pub use ripr::domain::EditCageGoal
-pub use ripr::domain::EnvironmentAssignment
-pub use ripr::domain::EnvironmentPolicy
-pub use ripr::domain::ExpectedResultParser
-pub use ripr::domain::ExposureClass
-pub use ripr::domain::Finding
-pub use ripr::domain::FindingCanonicalGap
-pub use ripr::domain::FixInstructionIdentityContext
-pub use ripr::domain::FixInstructionState
-pub use ripr::domain::FixInstructionSummary
-pub use ripr::domain::FlowSinkFact
-pub use ripr::domain::FlowSinkKind
-pub use ripr::domain::FocusedExecutionGoal
-pub use ripr::domain::GOVERNED_IDENTITY_SURFACES
-pub use ripr::domain::GapState
-pub use ripr::domain::GitCandidateBase
-pub use ripr::domain::GitCandidateDiffSemantics
-pub use ripr::domain::GitCandidateSubject
-pub use ripr::domain::GitCandidateSubjectError
-pub use ripr::domain::GitHashFormat
-pub use ripr::domain::GitObjectId
-pub use ripr::domain::GitTreeish
-pub use ripr::domain::IDENTITY_REGISTRY_JSON_PATH
-pub use ripr::domain::IDENTITY_REGISTRY_MARKDOWN_PATH
-pub use ripr::domain::InstructionIdentityParseError
-pub use ripr::domain::InstructionInstanceId
-pub use ripr::domain::InstructionSemanticId
-pub use ripr::domain::InstructionSnapshotCurrentness
-pub use ripr::domain::DiscriminatorShape
-pub use ripr::domain::LanguageFileCount
-pub use ripr::domain::LanguageId
-pub use ripr::domain::LanguageStatus
-pub use ripr::domain::MAX_REPAIR_CARD_REJECTED_ALTERNATIVES
-pub use ripr::domain::MissingDiscriminatorFact
-pub use ripr::domain::MutationConfirmationGoal
-pub use ripr::domain::NetworkPolicy
-pub use ripr::domain::NextActionAlternative
-pub use ripr::domain::NextActionCheckCase
-pub use ripr::domain::NextActionClass
-pub use ripr::domain::NextActionCommandRef
-pub use ripr::domain::NextActionCurrentness
-pub use ripr::domain::NextActionDiffSource
-pub use ripr::domain::NextActionProducer
-pub use ripr::domain::NextActionStop
-pub use ripr::domain::NextActionSubject
-pub use ripr::domain::NextActionTransition
-pub use ripr::domain::ORACLE_ALIGNMENT_VALUES
-pub use ripr::domain::OracleKind
-pub use ripr::domain::OracleStrength
-pub use ripr::domain::OwnerKind
-pub use ripr::domain::Probe
-pub use ripr::domain::ProbeFamily
-pub use ripr::domain::ProbeId
-pub use ripr::domain::REQUIRED_TAXONOMY_KINDS
-pub use ripr::domain::RelatedTest
-pub use ripr::domain::RelatedTestMiss
-pub use ripr::domain::RelatedTestMissSupport
-pub use ripr::domain::RelatedTestRole
-pub use ripr::domain::RelationConfidence
-pub use ripr::domain::RelationReason
-pub use ripr::domain::REPAIR_CARD_BUDGET_VERSION
-pub use ripr::domain::REPAIR_CARD_CLAIM_BOUNDARY
-pub use ripr::domain::REPAIR_CARD_SCHEMA_VERSION
-pub use ripr::domain::RepairCardAssertionGoal
-pub use ripr::domain::RepairCardAttempt
-pub use ripr::domain::RepairCardBudget
-pub use ripr::domain::RepairCardCommandRef
-pub use ripr::domain::RepairCardDetailFamily
-pub use ripr::domain::RepairCardDetailRef
-pub use ripr::domain::RepairCardDetailState
-pub use ripr::domain::RepairCardDetailSummary
-pub use ripr::domain::RepairCardDoneWhen
-pub use ripr::domain::RepairCardOmissionClass
-pub use ripr::domain::RepairCardProposedTestKind
-pub use ripr::domain::RepairCardReadinessFacts
-pub use ripr::domain::RepairCardRejectedAlternative
-pub use ripr::domain::repair_card_route_exposable
-pub use ripr::domain::RepairCardSnapshot
-pub use ripr::domain::RepairCardSnapshotCurrentness
-pub use ripr::domain::RepairCardSubject
-pub use ripr::domain::RepairCardTarget
-pub use ripr::domain::RepairCardTestKind
-pub use ripr::domain::RepairCardV1
-pub use ripr::domain::RevealEvidence
-pub use ripr::domain::RiprEvidence
-pub use ripr::domain::SOURCE_CURRENTNESS_VALUES
-pub use ripr::domain::SourceCurrentness
-pub use ripr::domain::SourceLocation
-pub use ripr::domain::StageEvidence
-pub use ripr::domain::StageState
-pub use ripr::domain::StaticLimitKind
-pub use ripr::domain::StaticMovementGoal
-pub use ripr::domain::StdinPolicy
-pub use ripr::domain::StopReason
-pub use ripr::domain::Summary
-pub use ripr::domain::SymbolId
-pub use ripr::domain::TestCandidateNextRoute
-pub use ripr::domain::TestCandidateRow
-pub use ripr::domain::TestCandidateSet
-pub use ripr::domain::TestEvidenceEntry
-pub use ripr::domain::TestEvidenceSummary
-pub use ripr::domain::VERIFICATION_EXECUTION_RESULT_SCHEMA_VERSION
-pub use ripr::domain::ValueContext
-pub use ripr::domain::ValueFact
-pub use ripr::domain::VerificationCurrentnessV1
-pub use ripr::domain::VerificationExecutionResultV1
-pub use ripr::domain::VerificationExecutionResultValidationError
-pub use ripr::domain::VerificationProcessDispositionV1
-pub use ripr::domain::actionable_verify_source_is_supported
-pub use ripr::domain::command_spec_sha256
-pub use ripr::domain::compare_fixture_delta
-pub use ripr::domain::identity_field_disposition
-pub use ripr::domain::identity_registry_canonical_json
-pub use ripr::domain::identity_registry_markdown
-pub use ripr::domain::identity_registry_violations
-pub use ripr::domain::verify_command_is_unbounded_repo_exposure_snapshot_compare
-pub use ripr::try_check_workspace
-pub use ripr::try_check_workspace_with_config
-pub use ripr::explain_finding
-pub use ripr::explain_finding_with_input
-pub use ripr::lsp::DiagnosticBatch
-pub use ripr::lsp::workspace_diagnostic_batches
-pub use ripr::output::json::render
-pub use ripr::output::json::render_context_packet
-pub use ripr::provider_contract::*
-pub use ripr::reject_pr_evidence_error_packet
-pub use ripr::render_check
+pub use ripr::analysis::cache_layer_names # unstable
+pub use ripr::analysis::load_diff_range # unstable
+pub use ripr::analysis::load_pr_evidence_diff_range # unstable
+pub use ripr::analysis::parse_git_path_records # unstable
+pub use ripr::analysis::parse_git_status_records # unstable
+pub use ripr::analysis::resolve_default_base_commit # unstable
+pub use ripr::app::OutputFormat # unstable
+pub use ripr::app::check_workspace # unstable
+pub use ripr::app::check_workspace_repo # unstable
+pub use ripr::app::check_workspace_repo_with_config # unstable
+pub use ripr::app::check_workspace_with_config # unstable
+pub use ripr::app::check_workspace_worktree_with_config # unstable
+pub use ripr::app::try_check_workspace # unstable
+pub use ripr::app::try_check_workspace_with_config # unstable
+pub use ripr::app::collect_context # unstable
+pub use ripr::app::collect_context_with_config # unstable
+pub use ripr::app::collect_context_with_input # unstable
+pub use ripr::app::explain_finding # unstable
+pub use ripr::app::explain_finding_with_config # unstable
+pub use ripr::app::explain_finding_with_input # unstable
+pub use ripr::app::pr_summary::PrEvidenceSummaryJson # unstable
+pub use ripr::app::pr_summary::build_pr_evidence_summary # unstable
+pub use ripr::app::pr_summary::render_evidence_summary_md # unstable
+pub use ripr::app::pr_summary::render_pr_evidence_summary_json # unstable
+pub use ripr::app::reject_pr_evidence_error_packet # unstable
+pub use ripr::app::repo_seam_inventory_input # unstable
+pub use ripr::cli::run_impacted_evidence_at # unstable
+pub use ripr::check_workspace # stable
+pub use ripr::check_workspace_with_config # unstable
+pub use ripr::collect_context # stable
+pub use ripr::config::CHECK_ARTIFACT_CONFIG_IDENTITY_VERSION # unstable
+pub use ripr::config::CheckInputExplicit # unstable
+pub use ripr::config::ConfigIdentityRole # unstable
+pub use ripr::config::ConfigSeverity # unstable
+pub use ripr::config::LspDiagnosticProfile # unstable
+pub use ripr::config::OraclePolicy # unstable
+pub use ripr::config::PerlConfig # unstable
+pub use ripr::config::RiprConfig # unstable
+pub use ripr::config::SeverityConfig # unstable
+pub use ripr::config::TestHarnessAdapter # unstable
+pub use ripr::config::TestHarnessKind # unstable
+pub use ripr::config::TestHarnessRegistration # unstable
+pub use ripr::config::TypescriptConfig # unstable
+pub use ripr::domain::ActivationEvidence # unstable
+pub use ripr::domain::AgentCardRefusalKind # unstable
+pub use ripr::domain::AnalysisScope # unstable
+pub use ripr::domain::AttributionBasis # unstable
+pub use ripr::domain::CancellationPolicy # unstable
+pub use ripr::domain::CandidateRelation # unstable
+pub use ripr::domain::CanonicalDelta # unstable
+pub use ripr::domain::CanonicalEvidenceState # unstable
+pub use ripr::domain::CanonicalNextActionV1 # unstable
+pub use ripr::domain::CanonicalItemId # unstable
+pub use ripr::domain::CanonicalItemParseError # unstable
+pub use ripr::domain::CardCurrentnessGoal # unstable
+pub use ripr::domain::CommandAuthorityBoundary # unstable
+pub use ripr::domain::CommandCostClass # unstable
+pub use ripr::domain::CommandExecutionMode # unstable
+pub use ripr::domain::CommandPlatform # unstable
+pub use ripr::domain::CommandRole # unstable
+pub use ripr::domain::CommandSpec # unstable
+pub use ripr::domain::CommandSpecValidationError # unstable
+pub use ripr::domain::ComparisonConfidence # unstable
+pub use ripr::domain::ComparisonCoverage # unstable
+pub use ripr::domain::Confidence # unstable
+pub use ripr::domain::ConfidenceCap # unstable
+pub use ripr::domain::DEFAULT_REPAIR_CARD_MAX_DETAIL_ITEMS # unstable
+pub use ripr::domain::DEFAULT_REPAIR_CARD_MAX_INLINE_DETAIL_BYTES # unstable
+pub use ripr::domain::DEFAULT_REPAIR_CARD_MAX_SERIALIZED_BYTES # unstable
+pub use ripr::domain::DeltaAttribution # unstable
+pub use ripr::domain::DeltaKind # unstable
+pub use ripr::domain::DiagnosticConfidence # unstable
+pub use ripr::domain::DiagnosticFixSite # unstable
+pub use ripr::domain::DiagnosticSourceLocation # unstable
+pub use ripr::domain::DiagnosticWitness # unstable
+pub use ripr::domain::DiagnosticWitnessLimitation # unstable
+pub use ripr::domain::DraftedBoundaryAssertion # unstable
+pub use ripr::domain::EditCageGoal # unstable
+pub use ripr::domain::EnvironmentAssignment # unstable
+pub use ripr::domain::EnvironmentPolicy # unstable
+pub use ripr::domain::ExpectedResultParser # unstable
+pub use ripr::domain::ExposureClass # unstable
+pub use ripr::domain::Finding # unstable
+pub use ripr::domain::FindingCanonicalGap # unstable
+pub use ripr::domain::FixInstructionIdentityContext # unstable
+pub use ripr::domain::FixInstructionState # unstable
+pub use ripr::domain::FixInstructionSummary # unstable
+pub use ripr::domain::FlowSinkFact # unstable
+pub use ripr::domain::FlowSinkKind # unstable
+pub use ripr::domain::FocusedExecutionGoal # unstable
+pub use ripr::domain::GOVERNED_IDENTITY_SURFACES # unstable
+pub use ripr::domain::GapState # unstable
+pub use ripr::domain::GitCandidateBase # unstable
+pub use ripr::domain::GitCandidateDiffSemantics # unstable
+pub use ripr::domain::GitCandidateSubject # unstable
+pub use ripr::domain::GitCandidateSubjectError # unstable
+pub use ripr::domain::GitHashFormat # unstable
+pub use ripr::domain::GitObjectId # unstable
+pub use ripr::domain::GitTreeish # unstable
+pub use ripr::domain::IDENTITY_REGISTRY_JSON_PATH # unstable
+pub use ripr::domain::IDENTITY_REGISTRY_MARKDOWN_PATH # unstable
+pub use ripr::domain::InstructionIdentityParseError # unstable
+pub use ripr::domain::InstructionInstanceId # unstable
+pub use ripr::domain::InstructionSemanticId # unstable
+pub use ripr::domain::InstructionSnapshotCurrentness # unstable
+pub use ripr::domain::DiscriminatorShape # unstable
+pub use ripr::domain::LanguageFileCount # unstable
+pub use ripr::domain::LanguageId # unstable
+pub use ripr::domain::LanguageStatus # unstable
+pub use ripr::domain::MAX_REPAIR_CARD_REJECTED_ALTERNATIVES # unstable
+pub use ripr::domain::MissingDiscriminatorFact # unstable
+pub use ripr::domain::MutationConfirmationGoal # unstable
+pub use ripr::domain::NetworkPolicy # unstable
+pub use ripr::domain::NextActionAlternative # unstable
+pub use ripr::domain::NextActionCheckCase # unstable
+pub use ripr::domain::NextActionClass # unstable
+pub use ripr::domain::NextActionCommandRef # unstable
+pub use ripr::domain::NextActionCurrentness # unstable
+pub use ripr::domain::NextActionDiffSource # unstable
+pub use ripr::domain::NextActionProducer # unstable
+pub use ripr::domain::NextActionStop # unstable
+pub use ripr::domain::NextActionSubject # unstable
+pub use ripr::domain::NextActionTransition # unstable
+pub use ripr::domain::ORACLE_ALIGNMENT_VALUES # unstable
+pub use ripr::domain::OracleKind # unstable
+pub use ripr::domain::OracleStrength # unstable
+pub use ripr::domain::OwnerKind # unstable
+pub use ripr::domain::Probe # unstable
+pub use ripr::domain::ProbeFamily # unstable
+pub use ripr::domain::ProbeId # unstable
+pub use ripr::domain::REQUIRED_TAXONOMY_KINDS # unstable
+pub use ripr::domain::RelatedTest # unstable
+pub use ripr::domain::RelatedTestMiss # unstable
+pub use ripr::domain::RelatedTestMissSupport # unstable
+pub use ripr::domain::RelatedTestRole # unstable
+pub use ripr::domain::RelationConfidence # unstable
+pub use ripr::domain::RelationReason # unstable
+pub use ripr::domain::REPAIR_CARD_BUDGET_VERSION # unstable
+pub use ripr::domain::REPAIR_CARD_CLAIM_BOUNDARY # unstable
+pub use ripr::domain::REPAIR_CARD_SCHEMA_VERSION # unstable
+pub use ripr::domain::RepairCardAssertionGoal # unstable
+pub use ripr::domain::RepairCardAttempt # unstable
+pub use ripr::domain::RepairCardBudget # unstable
+pub use ripr::domain::RepairCardCommandRef # unstable
+pub use ripr::domain::RepairCardDetailFamily # unstable
+pub use ripr::domain::RepairCardDetailRef # unstable
+pub use ripr::domain::RepairCardDetailState # unstable
+pub use ripr::domain::RepairCardDetailSummary # unstable
+pub use ripr::domain::RepairCardDoneWhen # unstable
+pub use ripr::domain::RepairCardOmissionClass # unstable
+pub use ripr::domain::RepairCardProposedTestKind # unstable
+pub use ripr::domain::RepairCardReadinessFacts # unstable
+pub use ripr::domain::RepairCardRejectedAlternative # unstable
+pub use ripr::domain::repair_card_route_exposable # unstable
+pub use ripr::domain::RepairCardSnapshot # unstable
+pub use ripr::domain::RepairCardSnapshotCurrentness # unstable
+pub use ripr::domain::RepairCardSubject # unstable
+pub use ripr::domain::RepairCardTarget # unstable
+pub use ripr::domain::RepairCardTestKind # unstable
+pub use ripr::domain::RepairCardV1 # unstable
+pub use ripr::domain::RevealEvidence # unstable
+pub use ripr::domain::RiprEvidence # unstable
+pub use ripr::domain::SOURCE_CURRENTNESS_VALUES # unstable
+pub use ripr::domain::SourceCurrentness # unstable
+pub use ripr::domain::SourceLocation # unstable
+pub use ripr::domain::StageEvidence # unstable
+pub use ripr::domain::StageState # unstable
+pub use ripr::domain::StaticLimitKind # unstable
+pub use ripr::domain::StaticMovementGoal # unstable
+pub use ripr::domain::StdinPolicy # unstable
+pub use ripr::domain::StopReason # unstable
+pub use ripr::domain::Summary # unstable
+pub use ripr::domain::SymbolId # unstable
+pub use ripr::domain::TestCandidateNextRoute # unstable
+pub use ripr::domain::TestCandidateRow # unstable
+pub use ripr::domain::TestCandidateSet # unstable
+pub use ripr::domain::TestEvidenceEntry # unstable
+pub use ripr::domain::TestEvidenceSummary # unstable
+pub use ripr::domain::VERIFICATION_EXECUTION_RESULT_SCHEMA_VERSION # unstable
+pub use ripr::domain::ValueContext # unstable
+pub use ripr::domain::ValueFact # unstable
+pub use ripr::domain::VerificationCurrentnessV1 # unstable
+pub use ripr::domain::VerificationExecutionResultV1 # unstable
+pub use ripr::domain::VerificationExecutionResultValidationError # unstable
+pub use ripr::domain::VerificationProcessDispositionV1 # unstable
+pub use ripr::domain::actionable_verify_source_is_supported # unstable
+pub use ripr::domain::command_spec_sha256 # unstable
+pub use ripr::domain::compare_fixture_delta # unstable
+pub use ripr::domain::identity_field_disposition # unstable
+pub use ripr::domain::identity_registry_canonical_json # unstable
+pub use ripr::domain::identity_registry_markdown # unstable
+pub use ripr::domain::identity_registry_violations # unstable
+pub use ripr::domain::verify_command_is_unbounded_repo_exposure_snapshot_compare # unstable
+pub use ripr::try_check_workspace # unstable
+pub use ripr::try_check_workspace_with_config # unstable
+pub use ripr::explain_finding # stable
+pub use ripr::explain_finding_with_input # unstable
+pub use ripr::lsp::DiagnosticBatch # unstable
+pub use ripr::lsp::workspace_diagnostic_batches # unstable
+pub use ripr::output::json::render # unstable
+pub use ripr::output::json::render_context_packet # unstable
+pub use ripr::provider_contract::* # unstable
+pub use ripr::reject_pr_evidence_error_packet # unstable
+pub use ripr::render_check # unstable
