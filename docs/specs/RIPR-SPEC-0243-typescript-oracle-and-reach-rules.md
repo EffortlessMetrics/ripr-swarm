@@ -277,6 +277,18 @@ change. An unguarded related test decides the finding as before. The finding and
 outcome name `typescript_conditional_registration` with the guard and its line.
 A constant condition keeps its existing reading.
 
+Amended 2026-12-11 (#17986, focused registration): Jest, Vitest, mocha, AVA
+and Playwright run only the focused tests of a file that holds a focused
+registration (`it.only`, `test.only.each`, `describe.only`,
+`test.describe.only`). A test of such a file that is not itself focused and
+has no focused enclosing suite is read under this rule, with the focused
+registration as its guard: indexed for reach, no assertion kept, and the
+limitation says the runner skips the file's other tests. A test inside a
+focused suite keeps its reading, also beside a focused sibling, where the
+runners disagree. A file that imports `node:test` keeps its reading: that
+runner honours `only` just under `--test-only`. A member named `only` on
+any other object is not a focus.
+
 **Rule 21. A test registered in a loop over data static analysis cannot enumerate is reached, never credited (#10501).**
 A `test` / `it` call (or a `describe` holding them) inside a `for...of`,
 `for...in` or `.forEach` callback whose iterable is not a known non-empty

@@ -133,6 +133,7 @@ mod fact_prefetch_tests;
 mod fact_store_tests;
 mod field_update_guard;
 mod fixture_receivers;
+mod focused_registration;
 #[cfg(test)]
 mod free_function_whole_call_tests;
 mod function_replacement;
