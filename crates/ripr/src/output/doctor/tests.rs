@@ -371,6 +371,7 @@ fn segments_serialize_when_present_and_are_absent_when_empty() -> Result<(), Str
             cache_dir: "target/ripr/cache".to_string(),
             relocated_by_env: false,
             size_bytes: 0,
+            size_partial: false,
             size_display: "0 B".to_string(),
             artifact_ignore: DoctorArtifactIgnore::NoArtifacts,
             artifact_tracking: DoctorArtifactTracking::Untracked,
@@ -2441,6 +2442,38 @@ fn unloadable_config_keeps_rust_toolchain_required() {
 }
 
 #[test]
+fn partial_detection_without_rust_evidence_does_not_require_cargo() {
+    // #17168 review: a marker scan that stopped at its entry budget proves no
+    // language absent, so an empty or Rust-free detection must not turn into
+    // "run `cargo init`". Positive Rust evidence keeps the requirement, and a
+    // complete scan keeps the existing verdict.
+    let required = || RustToolchainScope::Required;
+    for detected in [vec![], vec![LanguageId::Perl]] {
+        assert!(matches!(
+            rust_scope_after_partial_detection(required(), true, &detected, false),
+            RustToolchainScope::NotInScope(reason) if reason.contains("entry budget")
+        ));
+        assert_eq!(
+            rust_scope_after_partial_detection(required(), false, &detected, false),
+            RustToolchainScope::Required
+        );
+    }
+    assert_eq!(
+        rust_scope_after_partial_detection(required(), true, &[LanguageId::Rust], false),
+        RustToolchainScope::Required
+    );
+    assert_eq!(
+        rust_scope_after_partial_detection(required(), true, &[], true),
+        RustToolchainScope::Required
+    );
+    let skipped = RustToolchainScope::NotInScope("Rust is not enabled".to_string());
+    assert_eq!(
+        rust_scope_after_partial_detection(skipped.clone(), true, &[], false),
+        skipped
+    );
+}
+
+#[test]
 fn unloadable_config_falls_back_to_detected_non_rust_languages() {
     // #16957: a TypeScript- or Python-only root must not demand `cargo init`
     // just because ripr.toml could not be read.
@@ -2572,6 +2605,7 @@ fn the_dead_sections_array_is_gone_from_the_serialized_report() -> Result<(), St
             cache_dir: "target/ripr/cache".to_string(),
             relocated_by_env: false,
             size_bytes: 0,
+            size_partial: false,
             size_display: "0 B".to_string(),
             artifact_ignore: DoctorArtifactIgnore::NoArtifacts,
             artifact_tracking: DoctorArtifactTracking::Untracked,
@@ -2635,6 +2669,7 @@ fn typed_environment_fields_serialize_the_human_values() -> Result<(), String> {
             cache_dir: "target/ripr/cache".to_string(),
             relocated_by_env: true,
             size_bytes: 1024,
+            size_partial: false,
             size_display: "1.00 KB".to_string(),
             artifact_ignore: DoctorArtifactIgnore::Ignored,
             artifact_tracking: DoctorArtifactTracking::Tracked {

@@ -2157,7 +2157,7 @@ Examples:
 ```text
 Diagnose the local ripr setup (workspace, config, toolchains, paths).
 
-Usage: ripr doctor [--root PATH] [--json] [--timings] [--profile analysis|source-build]
+Usage: ripr doctor [--root PATH] [--json] [--timings] [--quiet] [--profile analysis|source-build]
 
 Options:
   --root PATH   Workspace to diagnose. Defaults to the root `ripr check` would
@@ -2169,6 +2169,8 @@ Options:
                 that changed nothing: timing fields are omitted. The human
                 screen always prints its run-time summary; --timings only
                 affects --json.
+  --quiet       Suppress stderr progress lines (same as RIPR_QUIET=1). Does not
+                change stdout or exit status.
   --profile NAME  Select the doctor profile: analysis (default; checks the
                   installed binary) or source-build (prerequisites for
                   building RIPR from source).

@@ -664,6 +664,7 @@ fn command_specific_help_usage_lines_are_stable() {
     // #9807: help names the volatile timing fields, the byte-stable
     // default, and the opt-in that restores them.
     assert!(DOCTOR_HELP.contains("--timings"));
+    assert!(DOCTOR_HELP.contains("--quiet"));
     assert!(DOCTOR_HELP.contains("byte-stable"));
     assert!(DOCTOR_HELP.contains("elapsed_ms"));
     assert!(DOCTOR_HELP.contains("Cargo.toml"));
@@ -1868,7 +1869,11 @@ fn help_flags_are_consistent_for_key_commands() {
             ],
         ),
         ("gate", GATE_HELP, &["--pr-guidance", "--mode"]),
-        ("doctor", DOCTOR_HELP, &["--root", "--json", "--profile"]),
+        (
+            "doctor",
+            DOCTOR_HELP,
+            &["--root", "--json", "--quiet", "--profile"],
+        ),
         (
             "capabilities",
             CAPABILITIES_HELP,

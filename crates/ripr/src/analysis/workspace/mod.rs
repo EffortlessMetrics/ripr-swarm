@@ -58,7 +58,7 @@ pub use discover::discover_rust_files;
 pub(crate) use discover::{
     changed_source_files_absent_from_worktree, discover_preview_language_files,
     discover_python_test_files, discover_readable_rust_files, discover_routed_language_files,
-    discover_rust_files_tolerating_unreadable, discover_unanalyzed_source_files,
+    discover_rust_files_tolerating_unreadable, discover_unanalyzed_source_files_bounded,
     has_inspectable_source_file, limitations_for_absent_changed_files,
     limitations_for_unreadable_unchanged_paths, refuse_unreadable_dir_over_changed_path,
     split_unreadable_unchanged_files, supplement_absent_file_limitations,
