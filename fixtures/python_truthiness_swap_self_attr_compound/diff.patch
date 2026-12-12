@@ -1,0 +1,11 @@
+diff --git a/src/addr.py b/src/addr.py
+--- a/src/addr.py
++++ b/src/addr.py
+@@ -5,6 +5,6 @@
+ 
+     def authority(self):
+         out = self.host
+-        if self.port and self.port != 80:
++        if self.port is not None and self.port != 80:
+             out += ":" + str(self.port)
+         return out
