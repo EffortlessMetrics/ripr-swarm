@@ -265,7 +265,13 @@ payload reads `mock_expectation` / strong when all of these hold:
   only the test holding `spyOn` may name `o`, any namespace or default
   import, or any binding imported from outside the owner's module and
   the test framework; every other test may name the owner's other
-  exports and framework words. Owner-module code names `o` only in the
+  exports and framework words, but not `import`, `module`, `exports`,
+  `arguments`, `globalThis`, `global`, `window`, `self` or `process`,
+  and `jest` or `vi` only as `jest.fn(` / `vi.fn(` (each other route
+  loads a live module instance without naming `o`: `vi.importActual`,
+  `module.children`, the CommonJS wrapper's `arguments[1]`); the file
+  also has no `importActual`, `importMock`, `requireMock`, `setMock` or
+  `createMockFromModule`. Owner-module code names `o` only in the
   owner's call, so a test that cannot name `o` cannot make `o.m` a mock
   with calls, whichever order the tests run in. Before this amendment
   one unrelated sibling test (`expect(1 + 1).toBe(2)`) withheld the
@@ -283,8 +289,8 @@ could come from elsewhere: the owner makes no other call, the test makes
 no call but the spy, the one owner call and its assertion, and with no
 word but those the test runs no helper, getter, constructor or `await`
 (which would let other queued work run) between installing the spy and
-asserting. Tests after the imports that cannot name `o`, one `spyOn`
-in the file and no repeated test (`each`, `concurrent`, `retryTimes`) means no earlier code
+asserting. Tests after the imports that cannot reach `o`, one
+`spyOn` in the file and no repeated test (`each`, `concurrent`, `retryTimes`) means no earlier code
 left calls on the spy. Known limit: code ripr does not read, a Jest `automock` or
 `restoreMocks` setting, a Jest
 `setupFiles` / `setupFilesAfterEnv` module or a Vitest run with
@@ -646,7 +652,9 @@ gap.
     `jest.retryTimes(...)`, a hook (`beforeEach`), another test that
     names `mailer` (a `mailer.send = jest.fn()` write, a
     `mockRestore()`, a later `mailer.send("x")`, inside a template
-    included) or a namespace or default import of the module, a
+    included), a namespace or default import of the module, or a
+    framework or wrapper route to the module (`vi.importActual(...)`,
+    `module.children`, `arguments[1]`, `const m = jest`), a
     `describe` wrapper, a top-level statement, a side-effect, empty or
     `type` import, or an import from any other module.
 

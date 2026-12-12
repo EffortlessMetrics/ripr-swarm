@@ -306,7 +306,8 @@ fn words_outside_members(text: &str) -> impl Iterator<Item = &str> {
 /// (so a commented copy cannot stand in for the real one) and no `\u`
 /// escape could spell another, and the file holds no `each`,
 /// `concurrent`, `retryTimes`, `mock`, `doMock`, module reset or
-/// isolation, `require`, dynamic `import(` or `eval`.
+/// isolation, `require`, dynamic `import(`, `eval` or a framework call
+/// that loads a live or mocked module (`importActual`, `requireMock`).
 ///
 /// The file may hold other top-level tests besides the one that installs
 /// the spy (#19430), as long as none of them names a `reserved` word: the
@@ -320,7 +321,12 @@ pub(super) fn spy_safe_test_file(
     source_type: SourceType,
     reserved: &[&str],
 ) -> bool {
-    const RUNS_OR_REPLACES: [&str; 12] = [
+    const RUNS_OR_REPLACES: [&str; 17] = [
+        "importActual",
+        "importMock",
+        "requireMock",
+        "setMock",
+        "createMockFromModule",
         "each",
         "concurrent",
         "retryTimes",
@@ -434,8 +440,34 @@ fn siblings_of_spy_test_name_none(masked: &str, reserved: &[&str]) -> bool {
         && groups
             .iter()
             .filter(|group| identifier_or_member_offsets(group, "spyOn") == 0)
-            .all(|group| words_outside_members(group).all(|word| !reserved.contains(&word)))
+            .all(|group| {
+                words_outside_members(group).all(|word| {
+                    !reserved.contains(&word) && !SIBLING_RESERVED_WORDS.contains(&word)
+                }) && ["jest", "vi"].iter().all(|framework| {
+                    identifier_offsets(group, framework)
+                        .into_iter()
+                        .all(|at| group[at + framework.len()..].starts_with(".fn("))
+                })
+            })
 }
+
+/// Words no sibling test may name: each reaches a module instance, the
+/// module registry or the CommonJS wrapper's `require` without naming the
+/// spied object (`module.children`, `arguments[1]` in an arrow callback,
+/// `import.meta.glob`). A sibling may use `jest` or `vi` only as
+/// `jest.fn(` / `vi.fn(`: the framework objects also load live module
+/// instances (`vi.importActual`, `jest.requireMock`).
+const SIBLING_RESERVED_WORDS: [&str; 9] = [
+    "import",
+    "module",
+    "exports",
+    "arguments",
+    "globalThis",
+    "global",
+    "window",
+    "self",
+    "process",
+];
 
 /// `true` when every import clause of the masked file binds a name that is
 /// not a `type` one: `import {} from "x"` and `import { type T } from "x"`

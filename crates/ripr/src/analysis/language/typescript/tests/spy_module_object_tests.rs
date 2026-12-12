@@ -143,7 +143,7 @@ fn spy_on_an_exported_module_object_the_changed_line_calls_is_credited() -> Resu
                 OWNER,
                 LINE,
                 format!(
-                    "import {{ expect, test, vi }} from \"vitest\";\n{IMPORT}\ntest(\"first\", () => {{\n  expect(announceMail(1)).toBeUndefined();\n}});\ntest(\"announceMail\", () => {{\n  const send = vi.spyOn(mailer, 'send');\n  announceMail(7);\n  expect(send).toHaveBeenCalledWith(\"order 7\");\n}});\ntest(\"last\", () => {{\n  expect(`${{1}}`).toBe(\"1\");\n}});\n"
+                    "import {{ expect, test, vi }} from \"vitest\";\n{IMPORT}\ntest(\"first\", () => {{\n  const cb = vi.fn();\n  cb(1);\n  expect(announceMail(1)).toBeUndefined();\n  expect(cb).toHaveBeenCalledWith(1);\n}});\ntest(\"announceMail\", () => {{\n  const send = vi.spyOn(mailer, 'send');\n  announceMail(7);\n  expect(send).toHaveBeenCalledWith(\"order 7\");\n}});\ntest(\"last\", () => {{\n  expect(`${{1}}`).toBe(\"1\");\n}});\n"
                 ),
             ),
         ],
@@ -427,6 +427,32 @@ fn spy_on_a_module_object_refuses_every_other_path_to_the_spy() -> Result<(), St
             "file-earlier-test-names-default-import",
             format!(
                 "{IMPORT}import mail from \"../src/mail\";\ntest(\"first\", () => {{\n  mail.send(\"order 7\");\n}});\n{SPY_TEST}"
+            ),
+        ),
+        (
+            // Review of #19430: the framework loads the live module
+            // instance without the test naming the spied object.
+            "file-earlier-test-imports-actual-module",
+            format!(
+                "import {{ expect, test, vi }} from \"vitest\";\n{IMPORT}test(\"poison\", async () => {{\n  const m: any = await vi.importActual(\"../src/mail\");\n  m.mailer.send = vi.fn();\n  m.mailer.send(\"order 7\");\n}});\ntest(\"announceMail\", () => {{\n  const send = vi.spyOn(mailer, 'send');\n  announceMail(7);\n  expect(send).toHaveBeenCalledWith(\"order 7\");\n}});\n"
+            ),
+        ),
+        (
+            "file-earlier-test-reads-module-children",
+            format!(
+                "{IMPORT}\ntest(\"first\", () => {{\n  const m: any = module.children[0].exports;\n  m.mailer.send = jest.fn();\n  m.mailer.send(\"order 7\");\n}});\n{SPY_TEST}"
+            ),
+        ),
+        (
+            "file-earlier-test-reads-wrapper-arguments",
+            format!(
+                "{IMPORT}\ntest(\"first\", () => {{\n  const m: any = arguments[1](\"../src/mail\");\n  m.mailer.send = jest.fn();\n  m.mailer.send(\"order 7\");\n}});\n{SPY_TEST}"
+            ),
+        ),
+        (
+            "file-earlier-test-uses-framework-object",
+            format!(
+                "{IMPORT}\ntest(\"first\", () => {{\n  const m = jest;\n  m.restoreAllMocks();\n}});\n{SPY_TEST}"
             ),
         ),
         (
