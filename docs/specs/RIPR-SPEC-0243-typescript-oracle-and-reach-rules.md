@@ -1225,7 +1225,10 @@ Candidates come from the first non-empty tier:
    and a name that is only mentioned (module level, string, comment) all add no
    edge. The whole chain (X's calls to the call site, the import, and Y's calls
    to the owner) is at most 3 call edges, counted once across modules, and
-   chains through further importers within the same total. A test that mocks
+   chains through further importers within the same total. A test in another
+   workspace package can reach the owner through that resolved caller when its
+   own import and call identify the caller. Sharing a package, filename or
+   function name alone supplies no such edge (#12955). A test that mocks
    any module the chain imports through (the helper module, a barrel, the
    importer), or fabricates any binding on it with a `spyOn` replacement, is
    not related through it; the owner-module mock gate still covers the
@@ -3704,6 +3707,8 @@ keys); do not take the next number.
   reads `weakly_exposed`, and every unreadable shape (spread, defaulted or
   rebound parameter, helper or member call, file-level call, CRLF, deleted
   line) keeps the ladder verdict.
+  A renamed default import can identify the owner in this check when export,
+  module path and local binding resolve to that owner (#18256).
   For a single literal message edit in a final `throw new Error(...)`, a
   one-parameter function can also exclude the throw with a preceding
   `if (b !== 0) return b;`. When every related call supplies a numeric
@@ -3869,7 +3874,11 @@ keys); do not take the next number.
   line (an arrow after `export const dir =` starts one line later), and the
   text must hold the changed line there. Argument slots skip commas inside comments; an unterminated comment
   or string leaves them unreadable. A `return undefined` with an `undefined`
-  binding in scope, and a BigInt literal (`5n !== 5`), are refused.
+  binding in scope, and a BigInt literal (`5n !== 5`), are refused. A catch
+  parameter that binds `undefined` is in scope only inside its own clause: an
+  explicit `return undefined` there is refused, while a bare `return;` there
+  and a `return undefined` after the clause read the global and keep the rule
+  (`a_catch_bound_undefined_withholds_only_inside_its_clause`).
   When every strong assertion on a direct owner call expects another arm's
   readable literal, the change is not observed: the existing literal-return reading makes it
   `infection_unknown`, with a line naming the unpinned arm result.

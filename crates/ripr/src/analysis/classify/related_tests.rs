@@ -33,6 +33,7 @@ use std::path::Path;
 
 mod dependent_test_hosts;
 mod dispatch_target;
+mod doctest_method;
 pub(in crate::analysis::classify) use dispatch_target::{
     declared_unrestricted_pub, path_may_be_alias,
 };
@@ -261,6 +262,9 @@ pub(in crate::analysis) struct RelatedTestCandidateIndex {
     /// changes to them, for the shared base-owner identity. Unread (every
     /// owner refuses) unless the run read them.
     module_declarations: Option<crate::analysis::diff::ModuleDeclarations>,
+    /// #16041: the tests that reach each indexed function through a generic
+    /// entry's trait dispatch, built on the first owner no relation reaches.
+    generic_dispatch: std::sync::OnceLock<super::GenericDispatchReach>,
 }
 
 impl RelatedTestCandidateIndex {
@@ -357,6 +361,16 @@ impl RelatedTestCandidateIndex {
     /// queued.
     pub(in crate::analysis) fn prime_workspace_macro_scan(&self, index: &RustIndex) {
         self.owner_pin_syntax.prime_workspace_macro_scan(index);
+    }
+
+    /// The run-scoped generic-dispatch reach over `index` (#16041).
+    pub(in crate::analysis) fn generic_dispatch(
+        &self,
+        index: &RustIndex,
+        workspace_complete: bool,
+    ) -> &super::GenericDispatchReach {
+        self.generic_dispatch
+            .get_or_init(|| super::GenericDispatchReach::build(index, workspace_complete))
     }
 
     pub(in crate::analysis) fn unseen_reach_names(&self) -> &super::UnseenReachNames {
@@ -1523,8 +1537,16 @@ fn find_related_tests_with_candidates<'a>(
             });
         // A doctest compiles as a separate crate. Its file and the spelling
         // of a free call cannot establish that it calls the library owner.
+        // An inherent method needs a receiver of its own type, imported from
+        // the library (#17427); that admission is its whole call identity.
+        let doctest_calls_inherent_owner = calls_owner_by_name
+            && index.doctest_source(test).is_some()
+            && owner_fn.is_some_and(|owner| {
+                doctest_method::doctest_calls_inherent_owner(index, owner, test)
+            });
         if calls_owner_by_name
             && index.doctest_source(test).is_some()
+            && !doctest_calls_inherent_owner
             && owner_fn.is_none_or(|owner| {
                 owner.item.container != crate::analysis::facts::FunctionContainer::Free
                     || !super::call_identity::doctest_calls_free_owner(
@@ -1995,7 +2017,7 @@ fn find_related_tests_with_candidates<'a>(
         // Determine the single highest-priority reason for the match so the
         // emitted `RelatedTest` can carry `relation_reason` /
         // `relation_confidence` tags for consumer filtering.
-        let reason = if equality_asserts_owner {
+        let reason = if equality_asserts_owner || (calls_owner && doctest_calls_inherent_owner) {
             RelationReason::DirectOwnerCall
         } else if calls_owner {
             // A unique owner name, or a receiver resolved to this impl, is a
@@ -3907,7 +3929,11 @@ thread_local! {
 /// a direct call of `name`: only such a binding can shadow the imported entry.
 /// A binding whose scope holds no call (`let _u = |name: u32| name + 1;`) does
 /// not. An unparsable body refuses.
-fn body_pattern_shadows_a_call(body: &str, name: &str, call_line_in_body: Option<usize>) -> bool {
+pub(in crate::analysis::classify) fn body_pattern_shadows_a_call(
+    body: &str,
+    name: &str,
+    call_line_in_body: Option<usize>,
+) -> bool {
     use ra_ap_syntax::{AstNode, TextRange, ast, ast::HasName};
     let name = name.strip_prefix("r#").unwrap_or(name);
     let wrapped = format!("fn __ripr_test_body() {{\n{body}\n}}\n");
@@ -8437,7 +8463,11 @@ fn owner_impl_is_root_item_of(index: &RustIndex, owner: &FunctionSummary, file: 
 /// last segment) is `name` and whose path is rooted at a crate that is neither
 /// `crate`/`self`/`super`, a workspace member, nor a module or type declared in
 /// `file` itself.
-fn file_imports_name_from_external_crate(index: &RustIndex, file: &Path, name: &str) -> bool {
+pub(in crate::analysis::classify) fn file_imports_name_from_external_crate(
+    index: &RustIndex,
+    file: &Path,
+    name: &str,
+) -> bool {
     let Some(tree) = index.source_syntax.get(index, file).and_then(|s| s.tree()) else {
         return false;
     };

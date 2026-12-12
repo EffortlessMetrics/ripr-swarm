@@ -1224,17 +1224,31 @@ pub fn parse(value: &str) -> Result<i32, String> {
     Ok(())
 }
 
+/// The one indexed function of `source`, standing in for a seam's owner.
+fn owner_of(source: &str) -> Result<rust_index::FunctionSummary, String> {
+    let path = PathBuf::from("src/owner.rs");
+    let index = index_from_files(&[(path, source)])?;
+    index
+        .functions()
+        .first()
+        .cloned()
+        .ok_or_else(|| "premise: the owner source indexes one function".to_string())
+}
+
 #[test]
-fn error_variant_discriminator_stores_exact_variant_identity() {
+fn error_variant_discriminator_stores_exact_variant_identity() -> Result<(), String> {
+    let owner = owner_of("pub fn check() -> Result<(), AuthError> { Ok(()) }\n")?;
     assert_eq!(
         required_discriminator_for(
             SeamKind::ErrorVariant,
             "return Err(AuthError::RevokedToken);",
+            &owner,
         ),
         RequiredDiscriminator::ErrorVariant {
             variant: "AuthError::RevokedToken".to_string(),
         }
     );
+    Ok(())
 }
 
 #[test]
@@ -1290,8 +1304,9 @@ pub fn last_code(slot: Option<Result<u32, E>>) -> Result<u32, E> {
     // A closure-local `?` names no owner-level variant: the text stays
     // opaque and downstream variant checks stay fail-closed.
     let closure = "return |c| digit(c).ok_or(CodeError::NotDigit)?";
+    let owner = owner_of("pub fn code() -> Result<u32, CodeError> { Ok(0) }\n")?;
     assert_eq!(
-        required_discriminator_for(SeamKind::ErrorVariant, closure),
+        required_discriminator_for(SeamKind::ErrorVariant, closure, &owner),
         RequiredDiscriminator::ErrorVariant {
             variant: closure.to_string(),
         }
@@ -1300,14 +1315,105 @@ pub fn last_code(slot: Option<Result<u32, E>>) -> Result<u32, E> {
 }
 
 #[test]
-fn unparseable_error_variant_discriminator_stays_fail_closed() {
+fn unparseable_error_variant_discriminator_stays_fail_closed() -> Result<(), String> {
     let expression = "return Err(format!(\"failed: {reason}\"));";
+    let owner = owner_of("pub fn fail() -> Result<(), String> { Ok(()) }\n")?;
     assert_eq!(
-        required_discriminator_for(SeamKind::ErrorVariant, expression),
+        required_discriminator_for(SeamKind::ErrorVariant, expression, &owner),
         RequiredDiscriminator::ErrorVariant {
             variant: expression.to_string(),
         }
     );
+    Ok(())
+}
+
+/// #6915: `?` converts the `ok_or` variant through `From` when the owner
+/// returns another error type, so the variant is not what the owner returns
+/// and the seam's identity stays opaque, as diff mode's error-path sink does.
+/// An enum of the same name in another module is another type too.
+#[test]
+fn ok_or_question_mark_variant_of_another_error_type_stays_opaque() -> Result<(), String> {
+    let path = PathBuf::from("src/conv.rs");
+    let source = r#"
+pub enum Inner {
+    Bad,
+}
+
+pub enum Outer {
+    Missing,
+}
+
+impl From<Inner> for Outer {
+    fn from(_: Inner) -> Self {
+        Outer::Missing
+    }
+}
+
+pub mod other {
+    pub enum Outer {
+        Missing,
+    }
+}
+
+pub fn converted(slot: Option<Result<u32, Outer>>) -> Result<u32, Outer> {
+    slot.ok_or(Inner::Bad)?
+}
+
+pub fn same(slot: Option<Result<u32, Outer>>) -> Result<u32, Outer> {
+    slot.ok_or(Outer::Missing)?
+}
+
+pub fn elsewhere(slot: Option<Result<u32, Outer>>) -> Result<u32, Outer> {
+    slot.ok_or(other::Outer::Missing)?
+}
+"#;
+    let index = index_from_files(&[(path.clone(), source)])?;
+    let seams = inventory_seams_from_index(&[path], &index);
+    let variant_of = |owner: &str| -> Result<RequiredDiscriminator, String> {
+        seams
+            .iter()
+            .find(|seam| {
+                seam.kind() == SeamKind::ErrorVariant
+                    && seam.owner().ends_with(&format!("::{owner}"))
+            })
+            .map(|seam| seam.required_discriminator().clone())
+            .ok_or_else(|| {
+                format!(
+                    "premise: an ok_or ErrorVariant seam in `{owner}`, got {:?}",
+                    seams
+                        .iter()
+                        .map(|seam| format!(
+                            "{}:{}:{}",
+                            seam.owner(),
+                            seam.kind().as_str(),
+                            seam.expression()
+                        ))
+                        .collect::<Vec<_>>()
+                )
+            })
+    };
+    assert_eq!(
+        variant_of("converted")?,
+        RequiredDiscriminator::ErrorVariant {
+            variant: "slot.ok_or(Inner::Bad)?".to_string(),
+        },
+        "a From-converted variant is not the owner's returned error"
+    );
+    assert_eq!(
+        variant_of("same")?,
+        RequiredDiscriminator::ErrorVariant {
+            variant: "Outer::Missing".to_string(),
+        },
+        "the owner's own error enum keeps the variant identity"
+    );
+    assert_eq!(
+        variant_of("elsewhere")?,
+        RequiredDiscriminator::ErrorVariant {
+            variant: "slot.ok_or(other::Outer::Missing)?".to_string(),
+        },
+        "a same-named enum in another module is another type"
+    );
+    Ok(())
 }
 
 #[test]
