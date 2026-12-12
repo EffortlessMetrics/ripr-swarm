@@ -1771,6 +1771,26 @@ mutant calibrates the rule; ripr reports only the static shape.
     its `__test__` binding is unseen. A space-separated value of a known
     value-taking option (`--junitxml`, `--html`, `--log-file`,
     `--basetemp`, ...) is not treated as a positional path.
+
+    A decorator can use a runner alias imported earlier in the chosen arm of
+    a literal boolean `if`, or in a `try` whose handlers consist solely of a
+    bare `raise`. To establish the alias, the suite must contain only imports.
+    An import in a mixed suite still shadows an earlier binding of the
+    same name. A two-import `try` can also bind `pytest` or `pytest.mark`
+    before an optional import of a different name. A pass-only handler
+    leaves that earlier binding in place when the second import fails.
+    A handler that supplies a fallback, an unreadable condition, or an assignment
+    in the suite cannot establish the alias through this rule (#6344).
+    Later writes can shadow the alias before decorator evaluation. A direct
+    assignment back to an imported runner name or attribute restores its identity.
+    A top-level test whose first executable statement calls an imported
+    `pytest.importorskip` is activation-controlled when module availability
+    is unknown. An import of pytest itself or an always-present standard
+    library module with a literal diagnostic reason leaves the test active.
+    A minimum version can still skip an installed module. An optional
+    import after an assertion or inside a conditional does not establish
+    that all assertions in the test are gated.
+
 25. **A property check pins no value.** A single `==` in an `assert`
     statement is a weak relational check, as a tautology is (rule 1), when
     one side is a call and the other side is either a call that appears in
