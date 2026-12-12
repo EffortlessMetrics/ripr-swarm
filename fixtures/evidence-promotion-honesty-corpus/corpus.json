@@ -24793,6 +24793,30 @@
       ]
     },
     {
+      "id": "rust_owner_return_pin_shadowed_vec_macro",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/rust_owner_return_pin_shadowed_vec_macro",
+      "vector": "a_crate_shadow_of_a_trusted_owner_body_macro_leaves_the_return_pin_unconfirmed",
+      "probe_family": "return_value",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "weakly_exposed"
+        }
+      ]
+    },
+    {
       "id": "rust_return_value_inline_tail_if_arm_operator_branch_not_driven",
       "language": "rust",
       "tier": "pure",
