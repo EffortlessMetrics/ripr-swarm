@@ -353,12 +353,31 @@ pub(super) fn python_guard_entered_by_every_call(
     related_candidates: &[PythonRelatedCandidate<'_>],
     focus: &PythonAssertionFocus,
 ) -> bool {
+    guarded_channel_retained(owner, owner_source, changed_line, related_candidates, focus)
+        && python_line_entered_by_every_call(
+            owner,
+            owner_source,
+            changed_line,
+            related_candidates,
+            focus,
+        )
+}
+
+/// Whether every strong related call provably enters every plain `if` guard
+/// around a changed line, without the effect-channel retention requirement of
+/// [`python_guard_entered_by_every_call`]. This answers only line reach; it is
+/// strict in the same way and returns `false` for unguarded, unreadable or
+/// potentially intercepted control flow.
+pub(super) fn python_line_entered_by_every_call(
+    owner: &PythonOwner,
+    owner_source: &str,
+    changed_line: usize,
+    related_candidates: &[PythonRelatedCandidate<'_>],
+    focus: &PythonAssertionFocus,
+) -> bool {
     let Some(conditions) = entered_if_conditions(owner, owner_source, changed_line) else {
         return false;
     };
-    if !guarded_channel_retained(owner, owner_source, changed_line, related_candidates, focus) {
-        return false;
-    }
     let constants = unrebound_constants(owner, related_candidates);
     let (rows, gaps) =
         strong_owner_call_rows_with_gaps(owner, &constants, related_candidates, focus);

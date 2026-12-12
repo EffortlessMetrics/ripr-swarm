@@ -4752,6 +4752,71 @@ fn message_only_change_stays_exposed_when_a_pattern_pins_the_changed_raise() -> 
     Ok(())
 }
 
+// #17016: when the unchanged sibling raise carries the same OLD message, a
+// stale pattern can pass on that sibling without executing the edited raise.
+const SAME_MESSAGE_SIBLING_SOURCE: &str = "def check(x):\n    if x < 0:\n        raise ValueError(\"negative value: must be at most zero\")\n    if x > 9:\n        raise ValueError(\"negative value: must be at least zero\")\n    return x\n";
+
+#[test]
+fn same_message_sibling_pattern_without_raise_reach_is_weakly_exposed() -> Result<(), String> {
+    for tests in [
+        // The input intentionally cannot be read: static evidence knows the
+        // assertion may hit either raise, so the stale pattern must not credit
+        // the edited one.
+        "import unittest\nfrom src.subject import check\n\nclass T(unittest.TestCase):\n    def test_large(self):\n        self.assertRaisesRegex(ValueError, \"at least zero\", lambda: check(int(\"10\")))\n",
+        "import pytest\nfrom src.subject import check\n\ndef test_large():\n    with pytest.raises(ValueError, match=\"at least zero\"):\n        check(int(\"10\"))\n",
+        // A local alias row is not resolved by the call-row reader. Withhold
+        // credit rather than letting a later direct call that the first raise
+        // may prevent from running prove reach.
+        "import pytest\nfrom src.subject import check\n\ndef test_large():\n    with pytest.raises(ValueError, match=\"at least zero\"):\n        runner = check\n        runner(int(\"10\"))\n        check(-1)\n",
+    ] {
+        let finding = classify_message_change(SAME_MESSAGE_SIBLING_SOURCE, tests)?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::WeaklyExposed,
+            "{tests}: {finding:?}"
+        );
+        let reason = missing_boundary(&finding, "message \"negative value: must be at most zero\"")
+            .ok_or_else(|| format!("missing discriminator absent: {finding:?}"))?;
+        assert!(reason.contains("unchanged sibling raise"), "{reason}");
+        assert!(reason.contains("`at least zero`"), "{reason}");
+    }
+    Ok(())
+}
+
+#[test]
+fn chained_same_message_sibling_without_raise_reach_is_weakly_exposed() -> Result<(), String> {
+    // #17016 review: `from None` only changes the traceback; the unchanged
+    // sibling still raises `ValueError` with the old message.
+    let source = SAME_MESSAGE_SIBLING_SOURCE.replace(
+        "raise ValueError(\"negative value: must be at least zero\")",
+        "raise ValueError(\"negative value: must be at least zero\") from None",
+    );
+    if !source.contains("from None") {
+        return Err("fixture rewrite did not apply".to_string());
+    }
+    let finding = classify_message_change(
+        &source,
+        "import pytest\nfrom src.subject import check\n\ndef test_large():\n    with pytest.raises(ValueError, match=\"at least zero\"):\n        check(int(\"10\"))\n",
+    )?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    let reason = missing_boundary(&finding, "message \"negative value: must be at most zero\"")
+        .ok_or_else(|| format!("missing discriminator absent: {finding:?}"))?;
+    assert!(reason.contains("unchanged sibling raise"), "{reason}");
+    Ok(())
+}
+
+#[test]
+fn same_message_sibling_pattern_reaching_the_changed_raise_stays_exposed() -> Result<(), String> {
+    // `check(-1)` provably enters the edited `x < 0` arm, so the stale pattern
+    // really does discriminate the message edit even though the sibling exists.
+    let finding = classify_message_change(
+        SAME_MESSAGE_SIBLING_SOURCE,
+        "import pytest\nfrom src.subject import check\n\ndef test_negative():\n    with pytest.raises(ValueError, match=\"at least zero\"):\n        check(-1)\n",
+    )?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
 #[test]
 fn sibling_raise_pattern_fails_open_when_str_may_not_be_the_message() -> Result<(), String> {
     // A custom class may define `__str__`, `KeyError` quotes its argument, and
