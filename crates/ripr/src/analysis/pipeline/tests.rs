@@ -748,6 +748,12 @@ fn unsupported_language_diff_is_a_non_claim_not_a_complete_analysis() -> Result<
         detail.contains("Go: 1") && detail.contains("pkg/calc.go"),
         "{detail}"
     );
+    // #17623: nothing failed, so the recovery names another check rather
+    // than `inspect_failure`.
+    assert_eq!(
+        limitation.recovery.kind,
+        crate::analysis_outcome::AnalysisRecoveryKind::VerifySeparately
+    );
     Ok(())
 }
 
@@ -7739,6 +7745,65 @@ fn a_long_pattern_list_is_bounded_in_the_limitation_instead_of_aborting() -> Res
     assert!(
         format!("{recovery} {bounded}").contains("pattern(s) in total"),
         "{recovery} / {bounded}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_scope_that_misses_only_by_letter_case_names_the_file_it_meant() -> Result<(), String> {
+    // #17936: `SRC/LIB.RS` and `src/lib.rs` are one file to a Windows or
+    // macOS shell. Matching stays exact; the refusal says which file was
+    // meant instead of leaving the miss unexplained.
+    let refusal = run_scoped("scope-letter-case", &["SRC/LIB.RS"], &[], SAMPLE_RUST_DIFF)?
+        .err()
+        .ok_or("a wrong-case scope must still match nothing")?;
+    assert!(
+        refusal.starts_with("scope_filter_matched_nothing:")
+            && refusal.contains("`--path SRC/LIB.RS` differs only in letter case from src/lib.rs;"),
+        "{refusal}"
+    );
+    // Control: a pattern that is simply wrong gets no letter-case clause.
+    let plain = run_scoped(
+        "scope-letter-case-plain",
+        &["nowhere"],
+        &[],
+        SAMPLE_RUST_DIFF,
+    )?
+    .err()
+    .ok_or("a scope matching nothing must be refused")?;
+    assert!(!plain.contains("letter case"), "{plain}");
+
+    // A wrong-case `--exclude` removes nothing and the run goes on, so the
+    // warning on stderr is the only signal that the file was analyzed.
+    let (result, disclosed) = crate::analysis::capture_disclosures(|| {
+        run_scoped(
+            "scope-letter-case-exclude",
+            &[],
+            &["SRC/**"],
+            SAMPLE_RUST_DIFF,
+        )
+    });
+    result??;
+    assert!(
+        disclosed.iter().any(|message| message
+            == "ripr: warning: `--exclude SRC/**` differs only in letter case from src/lib.rs; patterns match letter case exactly, so spell the path as Git lists it"),
+        "{disclosed:?}"
+    );
+    // Control: an exclude that names another file exactly warns about nothing.
+    let (result, disclosed) = crate::analysis::capture_disclosures(|| {
+        run_scoped(
+            "scope-letter-case-exclude-exact",
+            &[],
+            &["vendor"],
+            SAMPLE_RUST_DIFF,
+        )
+    });
+    result??;
+    assert!(
+        !disclosed
+            .iter()
+            .any(|message| message.contains("letter case")),
+        "{disclosed:?}"
     );
     Ok(())
 }

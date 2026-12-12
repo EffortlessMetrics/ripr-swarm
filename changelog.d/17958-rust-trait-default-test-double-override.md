@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Rust: a change to a trait's default method no longer reads `exposed` when the test only calls it on a type that overrides the method. This now covers a test double declared in the test's own `#[cfg(test)]` module, a local bound to an overriding unit struct (`let s = Fake;`), and a local that borrows a value built by the overriding type's constructor (`let b = B::new(); let s = &b;`). Those findings read `reachable_unrevealed` (#17958).
