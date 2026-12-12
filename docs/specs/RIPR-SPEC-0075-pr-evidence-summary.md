@@ -298,15 +298,15 @@ integer values computed from the before/after snapshots.
 
 ## Test Mapping
 
-- `xtask/src/reports/pr_evidence_summary/json.rs::tests::missing_all_artifacts_yields_unknown_run_status`
-- `xtask/src/reports/pr_evidence_summary/json.rs::tests::present_top_gap_populates_top_repair`
-- `xtask/src/reports/pr_evidence_summary/json.rs::tests::gap_ledger_counts_are_surfaced`
-- `xtask/src/reports/pr_evidence_summary/json.rs::tests::repo_exposure_limitations_are_aggregated`
+- `crates/ripr/src/app/pr_summary/json/tests.rs::missing_all_artifacts_yields_unknown_run_status`
+- `crates/ripr/src/app/pr_summary/json/tests.rs::present_top_gap_populates_top_repair`
+- `crates/ripr/src/app/pr_summary/json/tests.rs::gap_ledger_counts_are_surfaced`
+- `crates/ripr/src/app/pr_summary/json/tests.rs::repo_exposure_limitations_are_aggregated`
 - `xtask/src/reports/pr_evidence_summary/json.rs::tests::compatibility_route_does_not_promote_repo_status_without_diff_artifact`
-- `xtask/src/reports/pr_evidence_summary::tests::parse_accepts_baseline_path`
-- `xtask/src/reports/pr_evidence_summary::tests::parse_rejects_baseline_without_path`
-- `xtask/src/reports/pr_evidence_summary::tests::evidence_summary_pair_missing_all_shows_explicit_states`
-- `xtask/src/reports/pr_evidence_summary::tests::evidence_summary_pair_present_top_gap_is_copyable`
+- `xtask/src/reports/pr_evidence_summary.rs::parse_accepts_baseline_path`
+- `xtask/src/reports/pr_evidence_summary.rs::parse_rejects_baseline_without_path`
+- `xtask/src/reports/pr_evidence_summary.rs::evidence_summary_pair_missing_all_shows_explicit_states`
+- `xtask/src/reports/pr_evidence_summary.rs::evidence_summary_pair_present_top_gap_is_copyable`
 
 ## Implementation Mapping
 

@@ -500,12 +500,12 @@ Follow-up implementation should include:
   payload disclosure of the typed routes.
 
 Rooted regeneration routes (#3999, #4287) are pinned by
-`crates/ripr/src/agent/command_specs.rs::tests::anchored_gap_ledger_displays_recover_root_relative_argv`
+`crates/ripr/src/agent/command_specs/tests.rs::anchored_gap_ledger_displays_recover_root_relative_argv`
 (anchored paths recover root-relative argv; paths outside the selected root
 stay legacy-string-only),
-`crates/ripr/src/output/gap_decision_ledger.rs::tests::parse_keeps_a_display_bound_to_a_foreign_root_legacy_string_only`
+`crates/ripr/src/output/gap_decision_ledger/tests.rs::parse_keeps_a_display_bound_to_a_foreign_root_legacy_string_only`
 (a display bound to another root gains no typed spec), and
-`crates/ripr/src/lsp/diagnostics.rs::seam_diagnostic_tests::load_gap_ledger_records_binds_typed_routes_to_the_workspace_root`
+`crates/ripr/src/lsp/diagnostics/seam_diagnostic_tests.rs::load_gap_ledger_records_binds_typed_routes_to_the_workspace_root`
 (the LSP binds recovery to its workspace root, not the server's working
 directory, and the legacy-only path recovers nothing).
 
@@ -513,7 +513,7 @@ directory, and the legacy-only path recovers nothing).
 not that source kind's shape writes the `blocked` ledger to `--out` (replacing
 any earlier ledger) and then exits `2`, naming the flag, path, cause and the
 command that produces a valid input (#14311). Pinned by
-`crates/ripr/src/cli/commands/reports.rs::tests::reports_gap_ledger_refuses_a_malformed_source_after_writing_blocked`,
+`crates/ripr/src/cli/commands/reports_tests.rs::reports_gap_ledger_refuses_a_malformed_source_after_writing_blocked`,
 whose valid `[]` control stays `no_records` with exit `0`.
 
 A source that parses but is a producer refusal (`downstream_consumable:
@@ -527,7 +527,7 @@ with a marker-only entry, so its error says to re-run the producing check
 instead.
 Findings-bounded, partial-scope and incomplete-outcome sources keep their own
 typed handling and exit `0`. Pinned by
-`crates/ripr/src/cli/commands/reports.rs::tests::reports_gap_ledger_refuses_a_producer_refusal_source_after_writing_blocked`,
+`crates/ripr/src/cli/commands/reports_tests.rs::reports_gap_ledger_refuses_a_producer_refusal_source_after_writing_blocked`,
 whose bounded and complete controls exit `0` (the complete one as
 `no_records`).
 
@@ -535,7 +535,10 @@ This spec PR does not add production code or public output fields.
 
 ## Implementation Mapping
 
-Planned slices:
+The CLI reads the requested artifacts in
+`crates/ripr/src/cli/commands/reports.rs`. The report model and projections
+live in `crates/ripr/src/output/gap_decision_ledger.rs`. The slice names below
+identify the implementation sequence.
 
 - `docs/spec-gap-decision-ledger` defines this behavior contract.
 - `fixtures/gap-decision-ledger-corpus` pins the record vocabulary and edge

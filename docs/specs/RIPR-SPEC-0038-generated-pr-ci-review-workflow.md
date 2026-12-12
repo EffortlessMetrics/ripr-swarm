@@ -332,38 +332,45 @@ that generated CI can create tests, edit source, or run provider-backed repair.
 Existing generated-workflow tests cover advisory defaults, artifact upload, and
 non-blocking workflow generation:
 
-- `crates/ripr/src/cli/commands.rs::tests::init_generated_github_workflow_is_advisory`;
-- `crates/ripr/src/cli/commands.rs::tests::init_generated_github_workflow_never_auto_refreshes_baseline`;
-- `crates/ripr/src/cli/commands.rs::tests::init_generated_github_workflow_uploads_reports_and_makes_sarif_optional`;
-- `crates/ripr/src/cli/commands.rs::tests::init_generated_github_workflow_matches_smoke_fixture`;
-- `crates/ripr/tests/cli_smoke.rs::init_ci_github_dry_run_prints_config_and_workflow_without_writing`;
+- `crates/ripr/src/cli/commands/tests.rs::init_generated_github_workflow_is_advisory`.
+- `crates/ripr/src/cli/commands/tests.rs::init_generated_github_workflow_never_auto_refreshes_baseline`.
+- `crates/ripr/src/cli/commands/tests.rs::init_generated_github_workflow_uploads_reports_and_makes_sarif_optional`.
+- `crates/ripr/src/cli/commands/tests.rs::init_generated_github_workflow_matches_smoke_fixture`.
+- `crates/ripr/tests/cli_smoke.rs::init_ci_github_dry_run_prints_config_and_workflow_without_writing`.
 - `crates/ripr/tests/cli_smoke.rs::init_ci_github_writes_non_blocking_report_workflow`.
 
-Follow-up implementation should add focused tests for:
+Additional workflow controls cover regeneration commands, preview grouping
+and the summary entry point.
 
-- front-panel and packet-index summary placement;
-- missing-artifact warnings and regeneration commands;
-- gate-decision authority text;
-- Rust-only output staying unchanged;
+- `crates/ripr/src/cli/commands/tests.rs::init_generated_github_workflow_names_cockpit_repair_commands`
+- `crates/ripr/src/cli/commands/tests.rs::init_generated_github_workflow_groups_preview_languages_only_when_configured`
+- `crates/ripr/src/cli/commands/tests.rs::init_generated_github_workflow_renders_the_summary_with_one_command`
+
+Review the generated artifacts for the following behavior.
+
+- front-panel and packet-index summary placement.
+- missing-artifact warnings and regeneration commands.
+- gate-decision authority text.
+- Rust-only output staying unchanged.
 - configured preview-language grouping, including TypeScript-family JavaScript
   grouping and actionability/gate-impact fields.
 
 ## Implementation Mapping
 
-Existing implementation surfaces:
+Three files own the workflow and its verification.
 
-- `crates/ripr/src/cli/commands.rs` generates GitHub workflow YAML;
+- `crates/ripr/src/cli/commands/init_workflow.rs` generates GitHub workflow YAML.
 - `crates/ripr/tests/cli_smoke.rs` exercises public `ripr init --ci github`
-  behavior;
+  behavior.
 - `docs/PR_AUTOMATION.md` documents shape/check/report packet automation.
 
 Follow-up Lane 4 implementation should:
 
-- audit current generated workflow behavior against this spec;
+- audit current generated workflow behavior against this spec.
 - add or adjust generated summary text only where it improves cockpit
-  readability without changing gate defaults;
+  readability without changing gate defaults.
 - wire language-aware grouping only after preview-language evidence is ready
-  and explicitly configured;
+  and explicitly configured.
 - add dogfood receipts for missing-proof, blocked-gate, improved, unchanged,
   and preview-language packet cases.
 
