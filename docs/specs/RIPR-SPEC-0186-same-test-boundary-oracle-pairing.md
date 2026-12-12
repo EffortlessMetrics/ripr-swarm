@@ -192,6 +192,26 @@ and joins each one. An rstest `#[case]` column still contributes only its
 first value to the call's input row: it drops the cases it cannot read, so its
 slots do not line up with another column's.
 
+An equality-boundary input credits a changed comparison only when the edit
+changes the comparison's result at equality. `left == right` edited to
+`left <= right` (or `<` to `!=`, `>=` to `==`, any two operators that both hold
+or both fail when the operands are equal) differs only off equality, so an
+input with `left == right` does not reach it (#18641). When both operands are
+parameters or integer literals and the edit keeps them, the owner-call input
+rows (literals, constant-row tables, rstest cases) decide it: a row on which
+the old and new comparison differ keeps the credit, and otherwise infection
+reads `infection_unknown`, naming both comparisons. A literal-input baseline
+that shows every asserted call agrees still reads weak. Operands computed
+from locals, a row ripr cannot read in full (a constant or call argument),
+swapped operands (`right >= left`), method owners and path-qualified calls
+(`mylib::same(1, 2)`) keep the existing reading; those shapes are not yet
+decided by rows. Two limits lean conservative: rstest cases the row reader
+drops (see above) are not counted, and a qualified call is not read as a row,
+so a separating input written that way leaves the reading `infection_unknown`
+rather than credited. Rows come only from direct calls of the owner, so a
+separating input that reaches it through a wrapper function is not counted
+either.
+
 An assertion RIPR-SPEC-0197 rule 7 borrows from a test-local check helper
 (#6482, including a top-level helper in a crate-root `tests/<name>.rs`
 integration target relative to the owning manifest whose body has

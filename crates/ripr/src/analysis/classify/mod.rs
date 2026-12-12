@@ -198,6 +198,7 @@ pub(in crate::analysis) use indirect_owner::{
 };
 pub(in crate::analysis) use infection::{
     OwnerInputs, exercised_bool_chain_return_sink, infection_evidence_for_owner,
+    is_operator_edit_agreeing_at_equality,
 };
 pub(in crate::analysis) use literal_condition::{LiteralConditionChange, literal_condition_change};
 pub(in crate::analysis) use literal_length_boundary::refine_literal_length_boundary;

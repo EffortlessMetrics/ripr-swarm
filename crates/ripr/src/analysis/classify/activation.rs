@@ -2916,6 +2916,161 @@ fn name_rebound_in_owner(owner: &FunctionSummary, name: &str) -> bool {
     })
 }
 
+/// What the related tests' input rows say about an operator edit whose two
+/// operators agree when the operands are equal (#18641).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::analysis) enum OperatorEditRows {
+    /// A row evaluates the old and the new comparison differently; the text
+    /// names its operand values.
+    Separates(String),
+    /// No readable row tells the two comparisons apart.
+    Unseparated,
+}
+
+/// A single comparison `left OP right` with exactly one comparison operator
+/// and no `&&`/`||`, as (operator, left, right).
+fn single_comparison(expression: &str) -> Option<(&'static str, String, String)> {
+    let text = expression.trim();
+    if text.contains("&&") || text.contains("||") {
+        return None;
+    }
+    let operators = [">=", "<=", "==", "!=", ">", "<"];
+    let mut found = None;
+    let bytes = text.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        let rest = &text[index..];
+        if let Some(operator) = operators
+            .iter()
+            .find(|operator| rest.starts_with(**operator))
+        {
+            // `->`, `=>`, `<<`, `>>` and generics are not comparisons; any of
+            // them makes the shape unreadable.
+            let previous = index.checked_sub(1).map(|at| bytes[at]);
+            let next = bytes.get(index + operator.len()).copied();
+            if matches!(previous, Some(b'-' | b'=' | b'<' | b'>' | b'!'))
+                || matches!(next, Some(b'=' | b'<' | b'>'))
+                || found.is_some()
+            {
+                return None;
+            }
+            found = Some((index, *operator));
+            index += operator.len();
+            continue;
+        }
+        index += rest.chars().next().map_or(1, char::len_utf8);
+    }
+    let (at, operator) = found?;
+    let left = clean_operand(&text[..at]);
+    let right = clean_operand(&text[at + operator.len()..]);
+    if left.is_empty() || right.is_empty() {
+        return None;
+    }
+    Some((operator, left, right))
+}
+
+/// #18641: `left == right` edited to `left <= right` changes the result only
+/// where `left < right`; both operators hold when the operands are equal, so
+/// an input at equality does not reach the edit. When the edit keeps both
+/// operands and swaps between two operators that agree at equality, read the
+/// owner-call input rows (rstest case rows, constant-row tables, literals)
+/// and report whether any row evaluates the old and new comparison
+/// differently. `None` for every other shape, which keeps the existing
+/// boundary reading.
+pub(in crate::analysis) fn operator_edit_rows_at_equality(
+    view: &Probe,
+    owner: &FunctionSummary,
+    related_tests: &[&TestSummary],
+) -> Option<OperatorEditRows> {
+    fn integer(text: &str) -> Option<i128> {
+        let digits = text.trim().replace('_', "");
+        let unsigned = digits.strip_prefix('-').unwrap_or(&digits);
+        if unsigned.is_empty() || !unsigned.chars().all(|ch| ch.is_ascii_digit()) {
+            return None;
+        }
+        digits.parse().ok()
+    }
+    fn holds(operator: &str, left: i128, right: i128) -> bool {
+        match operator {
+            ">=" => left >= right,
+            "<=" => left <= right,
+            "==" => left == right,
+            "!=" => left != right,
+            ">" => left > right,
+            _ => left < right,
+        }
+    }
+    let (old_operator, old_left, old_right) = single_comparison(view.before.as_deref()?)?;
+    let (new_operator, new_left, new_right) = single_comparison(&view.expression)?;
+    if old_operator == new_operator || old_left != new_left || old_right != new_right {
+        return None;
+    }
+    let at_equality = |operator: &str| matches!(operator, ">=" | "<=" | "==");
+    if at_equality(old_operator) != at_equality(new_operator) {
+        return None;
+    }
+    let parameters = function_parameters(owner);
+    // An operand that is neither a parameter nor an integer literal (a local
+    // computed from the inputs) is not read row by row here; such a shape
+    // keeps the existing reading.
+    let readable_operand = |operand: &str| {
+        parameters.iter().any(|parameter| parameter == operand) || integer(operand).is_some()
+    };
+    if !readable_operand(&new_left) || !readable_operand(&new_right) {
+        return None;
+    }
+    let operand_value = |row: &[ParameterValue], operand: &str| {
+        if parameters.iter().any(|parameter| parameter == operand) {
+            if parameter_may_be_rebound(owner, operand, view.location.line) {
+                return None;
+            }
+            return parameter_value(row, operand).and_then(|cell| integer(&cell.value));
+        }
+        integer(operand)
+    };
+    let call_pattern = format!("{}(", owner.name);
+    let rows = owner_call_parameter_values_where(
+        related_tests,
+        &owner.name,
+        is_free(owner),
+        &parameters,
+        |_, call| {
+            call.text.match_indices(&call_pattern).all(|(start, _)| {
+                !call.text[..start]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|ch| ch == ':' || ch == '.')
+            })
+        },
+        &ReceiverParameters::none(),
+    );
+    let readable_rows = rows
+        .iter()
+        .filter_map(|row| {
+            Some((
+                operand_value(row, &new_left)?,
+                operand_value(row, &new_right)?,
+            ))
+        })
+        .collect::<Vec<_>>();
+    // Every row must be read in full: an unread row (a constant, a call)
+    // might be the one that separates, and with no rows the boundary fact
+    // came from elsewhere. Either way this reader has nothing to say.
+    if readable_rows.is_empty() || readable_rows.len() < rows.len() {
+        return None;
+    }
+    Some(
+        readable_rows
+            .into_iter()
+            .find(|&(left, right)| {
+                holds(old_operator, left, right) != holds(new_operator, left, right)
+            })
+            .map_or(OperatorEditRows::Unseparated, |(left, right)| {
+                OperatorEditRows::Separates(format!("{new_left} = {left}, {new_right} = {right}"))
+            }),
+    )
+}
+
 /// Whether an observed exact input of the compared parameter separates the old
 /// and new returned comparison when only its integer-literal threshold moved
 /// (`x > 100` to `x > 102`: `thr(101)` is true before and false after). Such an

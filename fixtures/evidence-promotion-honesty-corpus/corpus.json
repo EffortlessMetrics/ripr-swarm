@@ -18677,6 +18677,30 @@
       ]
     },
     {
+      "id": "rust_equality_operator_edit_table_rows_not_reached_not_exposed",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/equality_operator_edit_table_rows_not_reached",
+      "vector": "equality_boundary_input_cannot_activate_an_operator_edit_that_agrees_at_equality",
+      "probe_family": "predicate",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "infection_unknown"
+        }
+      ]
+    },
+    {
       "id": "rust_atomic_ordering_swap_strong_object_oracle_not_exposed",
       "language": "rust",
       "tier": "pure",

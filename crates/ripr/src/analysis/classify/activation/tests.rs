@@ -6782,3 +6782,61 @@ fn rebound_memo_keeps_binding_detection_behavior() {
     assert!(!macro_names_rebound(&index, &["assert"]));
     assert_eq!(index.call_identity_memos.rebound_scan_count(), 1);
 }
+
+#[test]
+fn single_comparison_reads_one_operator_and_its_operands() {
+    // #18641: the operator-edit reader takes exactly one comparison; a
+    // chain, a shift, an arrow or a second comparison is not one.
+    assert_eq!(
+        single_comparison("left <= right"),
+        Some(("<=", "left".to_string(), "right".to_string()))
+    );
+    assert_eq!(
+        single_comparison("x == 10"),
+        Some(("==", "x".to_string(), "10".to_string()))
+    );
+    assert_eq!(single_comparison("a < b && b < c"), None);
+    assert_eq!(single_comparison("a == b || a == c"), None);
+    assert_eq!(single_comparison("a << 2 == b"), None);
+    assert_eq!(single_comparison("a < b < c"), None);
+    assert_eq!(single_comparison("left + right"), None);
+}
+
+#[test]
+fn operator_edit_rows_at_equality_needs_a_row_off_equality() {
+    // #18641: `left == right` to `left <= right` differs only where
+    // `left < right`. Inputs at equality leave it unseparated; one row off
+    // equality separates; a path-qualified call is not read as a row.
+    let owner = function("pub fn score(left: u32, right: u32) -> bool {\n    left <= right\n}");
+    let mut view = probe(ProbeFamily::Predicate, "left <= right");
+    view.before = Some("left == right".to_string());
+    let read = |calls: &[(usize, &str)]| {
+        let body = calls
+            .iter()
+            .map(|(_, text)| format!("    assert!({text});"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let test = test_with_body_calls(&format!("fn t() {{\n{body}\n}}"), calls);
+        operator_edit_rows_at_equality(&view, &owner, &[&test])
+    };
+    assert_eq!(
+        read(&[(11, "score(2, 2)"), (12, "score(7, 7)")]),
+        Some(OperatorEditRows::Unseparated)
+    );
+    assert!(matches!(
+        read(&[(11, "score(2, 2)"), (12, "score(1, 2)")]),
+        Some(OperatorEditRows::Separates(_))
+    ));
+    assert_eq!(read(&[(11, "mylib::score(1, 2)")]), None);
+    // `<` to `<=` disagrees at equality, so this reader has nothing to say.
+    let mut strict = view.clone();
+    strict.before = Some("left < right".to_string());
+    let test = test_with_body_calls(
+        "fn t() {\n    assert!(score(2, 2));\n}",
+        &[(11, "score(2, 2)")],
+    );
+    assert_eq!(
+        operator_edit_rows_at_equality(&strict, &owner, &[&test]),
+        None
+    );
+}
