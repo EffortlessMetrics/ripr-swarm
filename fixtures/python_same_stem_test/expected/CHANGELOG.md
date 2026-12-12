@@ -800,3 +800,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_same_stem_test (41)
+
+Reason:
+RIPR-SPEC-0152: #17794 check JSON severity is the effective finding severity (unconfirmed reach or base-side warning reads note)
+
+Command:
+`cargo xtask goldens bless python_same_stem_test --reason "..."`
+
+Updated:
+- `expected/check.json`

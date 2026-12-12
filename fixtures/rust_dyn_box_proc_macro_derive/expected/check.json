@@ -24,7 +24,7 @@
 
       },
       "classification": "reachable_unrevealed",
-      "severity": "warning",
+      "severity": "note",
       "confidence": 0.66,
       "probe": {
         "id": "probe:app_src_lib.rs:return_value:66d53e3b",

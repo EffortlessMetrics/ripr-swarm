@@ -1908,3 +1908,93 @@ fn sample_finding(file: &str, line: usize) -> Finding {
         base_line: None,
     }
 }
+
+/// #17794: one finding has one severity on every surface. A `weakly_exposed`
+/// finding whose reach is not established reads `note` in human-full, check
+/// JSON, GitHub and SARIF alike, while a reach-`yes` control in the same class
+/// keeps the configured `warning` everywhere.
+#[test]
+fn unconfirmed_reach_severity_agrees_across_human_json_github_and_sarif() -> Result<(), String> {
+    let confirmed = sample_finding("src/lib.rs", 10);
+    let mut unconfirmed = sample_finding("src/other.rs", 20);
+    unconfirmed.id = "probe:src_other_rs:20:error_path".to_string();
+    unconfirmed.probe.id = ProbeId(unconfirmed.id.clone());
+    unconfirmed.ripr.reach = StageEvidence::new(
+        StageState::Weak,
+        Confidence::Low,
+        "No test is seen calling sample_owner; tests share only a name token",
+    );
+    assert_eq!(
+        confirmed.class,
+        ExposureClass::WeaklyExposed,
+        "fixture subject"
+    );
+    assert_eq!(
+        confirmed.ripr.reach.state,
+        StageState::Yes,
+        "fixture subject"
+    );
+    let output = check_output_with(vec![confirmed.clone(), unconfirmed.clone()]);
+    let config = RiprConfig::default();
+
+    let human = render_check_with_config(&output, &OutputFormat::HumanFull, &config)?;
+    let header = |location: &str| {
+        human
+            .lines()
+            .find(|line| line.ends_with(location) && !line.starts_with(' '))
+            .map(str::to_string)
+    };
+    let confirmed_header = header("src/lib.rs:10").unwrap_or_default();
+    let unconfirmed_header = header("src/other.rs:20").unwrap_or_default();
+    assert!(confirmed_header.contains("WARNING "), "{human}");
+    assert!(unconfirmed_header.contains("NOTE "), "{human}");
+
+    let json: serde_json::Value = serde_json::from_str(&render_check_with_config(
+        &output,
+        &OutputFormat::Json,
+        &config,
+    )?)
+    .map_err(|error| error.to_string())?;
+    let json_severity = |id: &str| {
+        json["findings"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|finding| finding["id"] == id)
+            .and_then(|finding| finding["severity"].as_str())
+            .map(str::to_string)
+    };
+    assert_eq!(json_severity(&confirmed.id).as_deref(), Some("warning"));
+    assert_eq!(json_severity(&unconfirmed.id).as_deref(), Some("note"));
+
+    let github = render_check_with_config(&output, &OutputFormat::Github, &config)?;
+    assert!(
+        github.contains("::warning file=src/lib.rs,line=10"),
+        "{github}"
+    );
+    assert!(
+        github.contains("::notice file=src/other.rs,line=20"),
+        "{github}"
+    );
+
+    let sarif: serde_json::Value = serde_json::from_str(&render_check_with_config(
+        &output,
+        &OutputFormat::Sarif,
+        &config,
+    )?)
+    .map_err(|error| error.to_string())?;
+    let sarif_level = |uri: &str| {
+        sarif["runs"][0]["results"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|result| {
+                result["locations"][0]["physicalLocation"]["artifactLocation"]["uri"] == uri
+            })
+            .and_then(|result| result["level"].as_str())
+            .map(str::to_string)
+    };
+    assert_eq!(sarif_level("src/lib.rs").as_deref(), Some("warning"));
+    assert_eq!(sarif_level("src/other.rs").as_deref(), Some("note"));
+    Ok(())
+}

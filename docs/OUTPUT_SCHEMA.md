@@ -1150,9 +1150,16 @@ Schema changes that remove fields, rename fields, or change field meanings
 should bump `schema_version`.
 
 Repository config in `ripr.toml` does not add a new field to the `check`
-schema. It can change the rendered `mode` and configured `severity` values,
-because those fields already describe the effective analysis mode and reporting
-policy for the current run. See [Configuration](CONFIGURATION.md).
+schema. It can change the rendered `mode` and `severity` values, because those
+fields already describe the effective analysis mode and reporting policy for the
+current run. A finding's `severity` is the configured value, except that a
+configured `warning` reads `note` for base-side evidence and for a
+`weakly_exposed`/`reachable_unrevealed` finding whose test reach is not
+established; human, GitHub, SARIF, `ripr context` and LSP diagnostics show the
+same effective value (#17794). That narrows which value a finding carries
+under the existing field meaning (the run's reporting level for the finding),
+so `schema_version` and the context packet `version` are unchanged. See
+[Configuration](CONFIGURATION.md).
 
 SARIF output is governed by
 [RIPR-SPEC-0008](specs/RIPR-SPEC-0008-sarif-ci-policy.md). SARIF uses the
@@ -5443,6 +5450,13 @@ Configured severity maps into SARIF as:
 | `note` | emit `level: "note"` |
 | `off` | omit the result |
 
+A finding result uses the same effective severity as human output: a
+configured `warning` on base-side evidence, or on a `weakly_exposed` or
+`reachable_unrevealed` finding whose reach is not established (reach not
+`yes`, or callee-only), emits `level: "note"` and `properties.severity:
+"note"` (#17756), the same value check JSON `severity` carries (#17794).
+Seam results are unchanged.
+
 SARIF v1 does not emit `level: "error"`. CI blocking is a separate opt-in
 policy decision, not a property of the static SARIF renderer.
 
@@ -5684,7 +5698,8 @@ Since packet version 1.1 (#8743), `classification`, `severity`, and
 the `ripr check --json` finding fields of the same names; consumers must not
 derive the class from the `ripr` stage states, which are underdetermined on
 their own. `severity` resolves through the run's `ripr.toml` severity config,
-so a user override applies here exactly as it does on the check surface.
+so a user override applies here exactly as it does on the check surface; it is
+the same effective severity as the check finding (#17794).
 
 `witness.explain_command` names the resolved repository root, not the spelling
 typed on the command line, so it analyzes the same repository when pasted from

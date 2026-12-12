@@ -146,7 +146,7 @@
 
       },
       "classification": "reachable_unrevealed",
-      "severity": "warning",
+      "severity": "note",
       "confidence": 0.66,
       "probe": {
         "id": "probe:src_traits.rs:return_value:4101ba45",

@@ -82,11 +82,10 @@ pub(crate) fn render_selected_context_packet(
     // #8743: resolve severity through the caller's config so the packet
     // matches `ripr check --json` exactly, including user overrides. The
     // DTO's `from_finding` seed is the class profile default for callers
-    // that hold no config.
-    packet.severity = config
-        .severity_for_file(&finding.probe.location.file)
-        .for_exposure(&finding.class)
-        .as_str();
+    // that hold no config. #17794: the shared effective severity, so the
+    // packet also matches the human card, GitHub and SARIF.
+    packet.severity =
+        crate::output::finding_severity::effective_finding_severity(finding, config).as_str();
     if let (Some(witness), Some(command)) = (packet.witness.as_mut(), explain_command) {
         witness.explain_command = command;
     }

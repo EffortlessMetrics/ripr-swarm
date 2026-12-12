@@ -113,3 +113,14 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human.txt`
+
+## Pending — error_path_removed_variant_shadowed_not_credited (11)
+
+Reason:
+RIPR-SPEC-0152: #17794 check JSON severity is the effective finding severity (unconfirmed reach or base-side warning reads note)
+
+Command:
+`cargo xtask goldens bless error_path_removed_variant_shadowed_not_credited --reason "..."`
+
+Updated:
+- `expected/check.json`

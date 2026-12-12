@@ -421,3 +421,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — field_match_unexecuted_assertion (34)
+
+Reason:
+RIPR-SPEC-0152: #17794 check JSON severity is the effective finding severity (unconfirmed reach or base-side warning reads note)
+
+Command:
+`cargo xtask goldens bless field_match_unexecuted_assertion --reason "..."`
+
+Updated:
+- `expected/check.json`

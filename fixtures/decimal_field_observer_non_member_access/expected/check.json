@@ -24,7 +24,7 @@
 
       },
       "classification": "reachable_unrevealed",
-      "severity": "warning",
+      "severity": "note",
       "confidence": 0.79,
       "probe": {
         "id": "probe:src_lib.rs:field_construction:66b24106",

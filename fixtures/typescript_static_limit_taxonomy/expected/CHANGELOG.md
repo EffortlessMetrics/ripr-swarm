@@ -988,3 +988,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_static_limit_taxonomy (47)
+
+Reason:
+RIPR-SPEC-0152: #17794 check JSON severity is the effective finding severity (unconfirmed reach or base-side warning reads note)
+
+Command:
+`cargo xtask goldens bless typescript_static_limit_taxonomy --reason "..."`
+
+Updated:
+- `expected/check.json`

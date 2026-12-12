@@ -929,3 +929,14 @@ Command:
 
 Updated:
 - `expected/check.json`
+
+## Pending — javascript_jsx_preview (48)
+
+Reason:
+RIPR-SPEC-0152: #17794 check JSON severity is the effective finding severity (unconfirmed reach or base-side warning reads note)
+
+Command:
+`cargo xtask goldens bless javascript_jsx_preview --reason "..."`
+
+Updated:
+- `expected/check.json`

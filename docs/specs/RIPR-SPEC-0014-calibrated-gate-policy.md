@@ -151,7 +151,10 @@ The policy vocabulary is:
   materially stronger than an explicitly supplied baseline.
 - `calibrated-gate` - can fail only on new, policy-eligible, high-confidence
   gaps after recommendation calibration and optional mutation calibration
-  evidence are applied.
+  evidence are applied, and only when the source finding's `severity` is
+  `warning`. That is the effective severity check JSON carries: a base-side
+  finding, or a `weakly_exposed`/`reachable_unrevealed` finding whose test
+  reach is not established, reads `note` and does not block (#17794).
 
 Every mode writes the same JSON and Markdown surfaces. Failing modes still
 preserve all evidence so reviewers can see what blocked, what was
@@ -467,7 +470,8 @@ The gate decision JSON uses schema version `0.1`:
 - `decisions[].gate_reason` - short policy explanation for human summaries.
 - `decisions[].static_class` - source static class copied without rewriting
   seam-grip classes into finding classes.
-- `decisions[].severity` - configured severity from the source surface.
+- `decisions[].severity` - severity from the source surface (for a finding,
+  the effective severity check JSON carries, #17794).
 - `decisions[].policy` - mode, threshold, acknowledgement, and baseline facts
   that affected the candidate.
 - `decisions[].evidence` - static evidence and optional calibration confidence

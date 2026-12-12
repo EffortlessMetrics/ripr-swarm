@@ -10518,6 +10518,26 @@ fn diagnostic_for_finding_preserves_lsp_payload_shape() -> Result<(), String> {
 }
 
 #[test]
+fn diagnostic_for_finding_reads_unconfirmed_reach_as_information() {
+    // #17794: the editor shows the same effective severity as check JSON and
+    // the human card: a configured `warning` on a weakly_exposed finding
+    // whose reach is not established is a note, an Information diagnostic.
+    let mut finding = sample_finding();
+    assert_eq!(
+        finding.class,
+        ExposureClass::WeaklyExposed,
+        "fixture subject"
+    );
+    finding.ripr.reach = StageEvidence::new(
+        StageState::Weak,
+        Confidence::Low,
+        "No test is seen calling the owner; tests share only a name token",
+    );
+    let diagnostic = diagnostic_for_finding(Path::new("/workspace"), &finding);
+    assert_eq!(diagnostic.severity, Some(DiagnosticSeverity::INFORMATION));
+}
+
+#[test]
 fn diagnostic_for_finding_uses_probe_column_and_expression_width() {
     let mut finding = sample_finding();
     finding.probe.location.column = 5;

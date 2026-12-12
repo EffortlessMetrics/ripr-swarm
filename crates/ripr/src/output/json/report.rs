@@ -1025,10 +1025,9 @@ fn finding_json_with_config_and_counts(
         out,
         indent + 1,
         "severity",
-        config
-            .severity_for_file(&finding.probe.location.file)
-            .for_exposure(&finding.class)
-            .as_str(),
+        // #17794: the shared effective severity, the same value human, GitHub
+        // and SARIF render for this finding.
+        crate::output::finding_severity::effective_finding_severity(finding, config).as_str(),
         true,
     );
     float_field(out, indent + 1, "confidence", finding.confidence, true);

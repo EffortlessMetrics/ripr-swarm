@@ -104,3 +104,14 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human-full.txt`
+
+## Pending — rust_deref_receiver_wrapper_method (10)
+
+Reason:
+RIPR-SPEC-0152: #17794 check JSON severity is the effective finding severity (unconfirmed reach or base-side warning reads note)
+
+Command:
+`cargo xtask goldens bless rust_deref_receiver_wrapper_method --reason "..."`
+
+Updated:
+- `expected/check.json`

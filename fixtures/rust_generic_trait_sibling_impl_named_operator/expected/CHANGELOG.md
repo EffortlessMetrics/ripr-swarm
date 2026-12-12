@@ -92,3 +92,14 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human-full.txt`
+
+## Pending — rust_generic_trait_sibling_impl_named_operator (9)
+
+Reason:
+RIPR-SPEC-0152: #17794 check JSON severity is the effective finding severity (unconfirmed reach or base-side warning reads note)
+
+Command:
+`cargo xtask goldens bless rust_generic_trait_sibling_impl_named_operator --reason "..."`
+
+Updated:
+- `expected/check.json`

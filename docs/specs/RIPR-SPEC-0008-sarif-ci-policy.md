@@ -179,6 +179,14 @@ file is absent.
 | `note` | emit result with `level: "note"` |
 | `off` | omit result |
 
+A finding result uses the effective severity the human report prints
+(`output::finding_severity`): a configured `warning` on base-side evidence, or
+on a `weakly_exposed` or `reachable_unrevealed` finding whose reach is not
+established (reach not `yes`, or callee-only), emits `level: "note"`. That is a
+possible gap the static evidence cannot confirm, not a configured-warning test
+gap. GitHub annotations apply the same rule (`notice`). A finding with
+established reach keeps its configured level (#17756).
+
 `ripr` SARIF does not emit `level: "error"` in v1. Static exposure evidence is
 advisory unless an explicit CI policy command treats new configured-warning
 results as blocking.
@@ -193,7 +201,7 @@ classes to a visible severity.
 Every SARIF result should include:
 
 - `ruleId` matching the tables above;
-- `level` from configured severity;
+- `level` from the effective severity above;
 - one primary physical location when file and line are known;
 - a short, single-line, plain-language message, because code scanning shows `message.text` verbatim (#11219, #15374). Finding results lead with the first missing check when one exists (bounded to 160 characters), then quote the changed code whitespace-collapsed and bounded to 120 characters with what the static evidence suggests in the human summary's words (for example "Changed code `amount >= limit` is only partly noticed by tests."); a class whose plain words claim a reaching test says reach is not established when the reach stage does not establish it, and says no test input appears to exercise the change when tests call the owner but infection is `no`, then the reconciled next step whole per RIPR-SPEC-0088 (which carries no internal analyzer route, #15309), with only line breaks joined so a quoted literal keeps its spacing. Seam results use the seam rule title and the same bounded changed-code quote. A cut ends in a single `...`, never `....`. Class and probe-family tokens stay in `ruleId` and `properties`, and full evidence stays in `properties`. Message text never feeds a fingerprint;
 - `partialFingerprints.riprFingerprintV1`;
@@ -394,7 +402,9 @@ This spec does not require:
 ```text
 Given ripr.toml configures weakly_exposed findings as warning,
 when a weakly_exposed Finding is rendered as SARIF,
+and its reach stage is `yes` (not callee-only),
 then the result uses ruleId ripr.finding.weakly_exposed and level warning.
+When the reach is not established, the result uses level note (#17756).
 ```
 
 ### Seam SARIF omits off severity

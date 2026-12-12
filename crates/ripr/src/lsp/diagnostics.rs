@@ -4665,8 +4665,13 @@ fn diagnostic_for_finding_with_causal(
     }
     Diagnostic {
         range: diagnostic_range_for_finding(root, finding, position_encoding, origins),
+        // #17794: the same effective severity check, JSON, GitHub and SARIF
+        // render, so the editor never shows a warning the CLI shows as a note.
         severity: lsp_severity(
-            config.for_exposure_in(&finding.class, &finding.probe.location.file),
+            crate::output::finding_severity::finding_severity_from_configured(
+                finding,
+                config.for_exposure_in(&finding.class, &finding.probe.location.file),
+            ),
         ),
         code: Some(NumberOrString::String(
             super::diagnostic_catalog::finding_code(&finding.class),

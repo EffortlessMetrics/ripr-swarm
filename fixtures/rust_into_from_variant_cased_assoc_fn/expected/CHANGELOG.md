@@ -58,3 +58,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_into_from_variant_cased_assoc_fn (6)
+
+Reason:
+RIPR-SPEC-0152: #17794 check JSON severity is the effective finding severity (unconfirmed reach or base-side warning reads note)
+
+Command:
+`cargo xtask goldens bless rust_into_from_variant_cased_assoc_fn --reason "..."`
+
+Updated:
+- `expected/check.json`

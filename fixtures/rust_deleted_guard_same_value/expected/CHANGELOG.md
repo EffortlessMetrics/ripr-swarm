@@ -100,3 +100,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_deleted_guard_same_value (10)
+
+Reason:
+RIPR-SPEC-0152: #17794 check JSON severity is the effective finding severity (unconfirmed reach or base-side warning reads note)
+
+Command:
+`cargo xtask goldens bless rust_deleted_guard_same_value --reason "..."`
+
+Updated:
+- `expected/check.json`

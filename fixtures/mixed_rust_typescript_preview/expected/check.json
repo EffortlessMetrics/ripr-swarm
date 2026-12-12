@@ -178,7 +178,7 @@
       "id": "probe:web_discount.ts:typescript_preview:55f72c10",
       "canonical_gap_id": "gap:typescript:typescript_preview:55f72c10",
       "classification": "weakly_exposed",
-      "severity": "warning",
+      "severity": "note",
       "confidence": 0.40,
       "confidence_basis": [
         {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (TypeScript)"},
