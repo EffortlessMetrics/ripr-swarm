@@ -625,18 +625,27 @@ pub(super) fn helper_owner_call_candidates_indexed<'a>(
             // `__lt__`, which calls `self.compare`, which calls `_cmp`
             // (#17472). Its same-class dunder entries are callers on the
             // same path, after every direct caller.
-            let mut dunders: Vec<(&PythonOwner, bool)> = Vec::new();
-            for (caller, crossed) in &callers {
+            // The dunder reaches the owner through the method, then the
+            // method's own path (#17855).
+            let mut dunders: Vec<HelperCaller<'_>> = Vec::new();
+            for (caller, crossed, via) in &callers {
                 for dunder in dunder_entry_callers(caller, owners, by_class).unwrap_or_default() {
-                    if !callers.iter().any(|(seen, _)| std::ptr::eq(*seen, dunder))
-                        && !dunders.iter().any(|(seen, _)| std::ptr::eq(*seen, dunder))
+                    if !callers
+                        .iter()
+                        .any(|(seen, _, _)| std::ptr::eq(*seen, dunder))
+                        && !dunders
+                            .iter()
+                            .any(|(seen, _, _)| std::ptr::eq(*seen, dunder))
                     {
-                        dunders.push((dunder, *crossed));
+                        let through = std::iter::once(caller.name.clone())
+                            .chain(via.iter().cloned())
+                            .collect();
+                        dunders.push((dunder, *crossed, through));
                     }
                 }
             }
             callers.extend(dunders);
-            callers.sort_by_key(|(_, crossed)| *crossed);
+            callers.sort_by_key(|(_, crossed, _)| *crossed);
             (callers, true)
         };
     let mut found =

@@ -815,7 +815,10 @@ fn given_operator_reaches_module_helper_through_a_method_then_weakly_reached() -
         finding
             .evidence
             .iter()
-            .any(|line| line.starts_with("helper_owner_call: Version.__lt__ calls _cmp")),
+            // #17855: the reach names the method between the operator and
+            // the helper.
+            .any(|line| line
+                .starts_with("helper_owner_call: Version.__lt__ calls _cmp through compare (")),
         "{:?}",
         finding.evidence
     );
