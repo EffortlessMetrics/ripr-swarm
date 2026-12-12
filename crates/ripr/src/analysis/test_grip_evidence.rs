@@ -34,6 +34,8 @@ use oracle_summary_reading::{BRANCH_WITHHELD_NOTE, STRONGEST_ORACLE_SUMMARY_PREF
 mod value_contradiction;
 mod whole_body_match;
 
+pub(in crate::analysis) use value_contradiction::fold_integer_payload;
+
 use boolean_boundary_pin::BooleanBoundaryPin;
 pub(in crate::analysis) use both_diff_versions::test_fails_on_both_diff_versions;
 use local_operand_alias::boundary_local_operand_parameter_index;
@@ -45,7 +47,7 @@ use value_contradiction::{
 pub(in crate::analysis) use value_contradiction::{
     InvisibilityReason, PointerReturnChange, RangeChangeVisibility, ReceiverDiscriminants,
     change_is_invisible_at_receiver_discriminants, change_is_invisible_to_every_assertion,
-    every_owner_call_separates, fold_integer_payload, fold_owner_body_at, owner_change_visibility,
+    every_owner_call_separates, fold_owner_body_at, owner_change_visibility,
     range_change_visibility, reached_tail_pin_operands, return_seam_tail_reached_by_call,
     skipped_branch_change, tuple_branch_reached,
 };

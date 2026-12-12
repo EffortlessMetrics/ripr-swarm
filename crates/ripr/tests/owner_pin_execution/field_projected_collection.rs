@@ -109,105 +109,6 @@ fn field_projected_collection_public_check_pins_exact_observation() -> Result<()
     Ok(())
 }
 
-#[test]
-fn field_projected_collection_compiling_behavioral_mutants() -> Result<(), String> {
-    for &(case, _, catches_wrong_value, catches_deleted_push) in CASES {
-        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
-            "../../fixtures/collection_argument_{case}/input/src/lib.rs"
-        ));
-        let original = std::fs::read_to_string(&fixture).map_err(|error| error.to_string())?;
-        assert_eq!(original.matches("v.push(x * 1);").count(), 1, "{case}");
-        for (version, replacement, expected_success) in [
-            ("neutral", "v.push(x * 1);", true),
-            ("wrong_value", "v.push(x + 1);", !catches_wrong_value),
-            ("deleted_push", "let _ = x;", !catches_deleted_push),
-        ] {
-            let scratch = Scratch::create()?;
-            let source = scratch.0.join("lib.rs");
-            for companion in std::fs::read_dir(fixture.parent().ok_or("fixture parent missing")?)
-                .map_err(|error| error.to_string())?
-            {
-                let companion = companion.map_err(|error| error.to_string())?;
-                if companion.path().extension() == Some("rs".as_ref())
-                    && companion.file_name() != "lib.rs"
-                {
-                    std::fs::copy(companion.path(), scratch.0.join(companion.file_name()))
-                        .map_err(|error| error.to_string())?;
-                }
-            }
-            let executable = scratch
-                .0
-                .join(format!("control{}", std::env::consts::EXE_SUFFIX));
-            std::fs::write(&source, original.replace("v.push(x * 1);", replacement))
-                .map_err(|error| error.to_string())?;
-            let mut arguments = vec![
-                "--edition=2024".into(),
-                "--test".into(),
-                source.clone().into_os_string(),
-                "-o".into(),
-                executable.clone().into_os_string(),
-            ];
-            if case == "proc_constructor" {
-                let factory_source = fixture
-                    .parent()
-                    .and_then(Path::parent)
-                    .ok_or("fixture input missing")?
-                    .join("factory/src/lib.rs");
-                let library = scratch.0.join(format!(
-                    "{}factory{}",
-                    std::env::consts::DLL_PREFIX,
-                    std::env::consts::DLL_SUFFIX
-                ));
-                compiles(
-                    run(
-                        Path::new("rustc"),
-                        &[
-                            "--edition=2024".as_ref(),
-                            "--crate-type=proc-macro".as_ref(),
-                            "--crate-name=factory".as_ref(),
-                            factory_source.as_os_str(),
-                            "-o".as_ref(),
-                            library.as_os_str(),
-                        ],
-                    )?,
-                    &format!("{case}/{version}/factory"),
-                )?;
-                arguments.push("--extern".into());
-                arguments.push(format!("factory={}", library.display()).into());
-            }
-            let arguments: Vec<_> = arguments
-                .iter()
-                .map(std::ffi::OsString::as_os_str)
-                .collect();
-            compiles(
-                run(Path::new("rustc"), &arguments)?,
-                &format!("{case}/{version}"),
-            )?;
-            let result = run(&executable, &["--nocapture".as_ref()])?;
-            let stdout = String::from_utf8_lossy(&result.stdout);
-            let stderr = String::from_utf8_lossy(&result.stderr);
-            assert!(
-                stdout.contains("running 1 test") && stdout.contains("records_into_the_bag"),
-                "{case}/{version}: intended test must execute: {stdout}"
-            );
-            assert!(stdout.contains("0 ignored"), "{case}/{version}: {stdout}");
-            assert_eq!(
-                result.status.success(),
-                expected_success,
-                "{case}/{version}: {stdout} {stderr}"
-            );
-            if !expected_success {
-                assert!(
-                    stderr.contains("assertion `left == right` failed"),
-                    "{case}/{version}: intended behavioral failure: {stderr}"
-                );
-                assert!(stdout.contains("1 failed"), "{case}/{version}: {stdout}");
-            }
-        }
-    }
-    Ok(())
-}
-
 /// The payload and deletion probes describe different edits. A zero input
 /// hides a factor change while still detecting a missing push.
 #[test]
@@ -509,6 +410,105 @@ fn field_projected_collection_distinguishes_payload_infection_from_deletion() ->
                 finding.probe.family == ProbeFamily::CallDeletion || exposed,
                 "{assertion}"
             );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn field_projected_collection_compiling_behavioral_mutants() -> Result<(), String> {
+    for &(case, _, catches_wrong_value, catches_deleted_push) in CASES {
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
+            "../../fixtures/collection_argument_{case}/input/src/lib.rs"
+        ));
+        let original = std::fs::read_to_string(&fixture).map_err(|error| error.to_string())?;
+        assert_eq!(original.matches("v.push(x * 1);").count(), 1, "{case}");
+        for (version, replacement, expected_success) in [
+            ("neutral", "v.push(x * 1);", true),
+            ("wrong_value", "v.push(x + 1);", !catches_wrong_value),
+            ("deleted_push", "let _ = x;", !catches_deleted_push),
+        ] {
+            let scratch = Scratch::create()?;
+            let source = scratch.0.join("lib.rs");
+            for companion in std::fs::read_dir(fixture.parent().ok_or("fixture parent missing")?)
+                .map_err(|error| error.to_string())?
+            {
+                let companion = companion.map_err(|error| error.to_string())?;
+                if companion.path().extension() == Some("rs".as_ref())
+                    && companion.file_name() != "lib.rs"
+                {
+                    std::fs::copy(companion.path(), scratch.0.join(companion.file_name()))
+                        .map_err(|error| error.to_string())?;
+                }
+            }
+            let executable = scratch
+                .0
+                .join(format!("control{}", std::env::consts::EXE_SUFFIX));
+            std::fs::write(&source, original.replace("v.push(x * 1);", replacement))
+                .map_err(|error| error.to_string())?;
+            let mut arguments = vec![
+                "--edition=2024".into(),
+                "--test".into(),
+                source.clone().into_os_string(),
+                "-o".into(),
+                executable.clone().into_os_string(),
+            ];
+            if case == "proc_constructor" {
+                let factory_source = fixture
+                    .parent()
+                    .and_then(Path::parent)
+                    .ok_or("fixture input missing")?
+                    .join("factory/src/lib.rs");
+                let library = scratch.0.join(format!(
+                    "{}factory{}",
+                    std::env::consts::DLL_PREFIX,
+                    std::env::consts::DLL_SUFFIX
+                ));
+                compiles(
+                    run(
+                        Path::new("rustc"),
+                        &[
+                            "--edition=2024".as_ref(),
+                            "--crate-type=proc-macro".as_ref(),
+                            "--crate-name=factory".as_ref(),
+                            factory_source.as_os_str(),
+                            "-o".as_ref(),
+                            library.as_os_str(),
+                        ],
+                    )?,
+                    &format!("{case}/{version}/factory"),
+                )?;
+                arguments.push("--extern".into());
+                arguments.push(format!("factory={}", library.display()).into());
+            }
+            let arguments: Vec<_> = arguments
+                .iter()
+                .map(std::ffi::OsString::as_os_str)
+                .collect();
+            compiles(
+                run(Path::new("rustc"), &arguments)?,
+                &format!("{case}/{version}"),
+            )?;
+            let result = run(&executable, &["--nocapture".as_ref()])?;
+            let stdout = String::from_utf8_lossy(&result.stdout);
+            let stderr = String::from_utf8_lossy(&result.stderr);
+            assert!(
+                stdout.contains("running 1 test") && stdout.contains("records_into_the_bag"),
+                "{case}/{version}: intended test must execute: {stdout}"
+            );
+            assert!(stdout.contains("0 ignored"), "{case}/{version}: {stdout}");
+            assert_eq!(
+                result.status.success(),
+                expected_success,
+                "{case}/{version}: {stdout} {stderr}"
+            );
+            if !expected_success {
+                assert!(
+                    stderr.contains("assertion `left == right` failed"),
+                    "{case}/{version}: intended behavioral failure: {stderr}"
+                );
+                assert!(stdout.contains("1 failed"), "{case}/{version}: {stdout}");
+            }
         }
     }
     Ok(())
