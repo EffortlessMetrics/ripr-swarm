@@ -774,10 +774,7 @@ fn flat_python_init_doctor_check_first_use() -> TestResult {
             toml::from_str(&std::fs::read_to_string(root.join("ripr.toml"))?)?;
         assert_eq!(
             config["languages"]["enabled"].as_array(),
-            Some(&vec![
-                toml::Value::String("rust".into()),
-                toml::Value::String("python".into())
-            ])
+            Some(&vec![toml::Value::String("python".into())])
         );
         let doctor = run_command(
             env!("CARGO_BIN_EXE_ripr"),

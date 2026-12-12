@@ -409,14 +409,11 @@ fn generated_config_enables_a_detected_python_project() -> Result<(), String> {
     let root = temp_root("python-markers")?;
     write(&root.join("pyproject.toml"), "[project]\nname = \"demo\"\n")?;
     let body = generated_init_config_for_root(&root);
-    assert!(body.contains("enabled = [\"rust\", \"python\"]"), "{body}");
+    assert!(body.contains("\nenabled = [\"python\"]\n"), "{body}");
     assert!(!body.contains("enabled = [\"rust\"]\n"), "{body}");
     let parsed = crate::config::parse_config_diagnostic(&body)
         .map_err(|err| format!("generated config must parse: {err:?}"))?;
-    assert_eq!(
-        parsed.languages().enabled(),
-        [LanguageId::Rust, LanguageId::Python]
-    );
+    assert_eq!(parsed.languages().enabled(), [LanguageId::Python]);
     let plan = vec![InitTarget {
         path: root.join(CONFIG_FILE_NAME),
         action: InitAction::Create,
@@ -458,8 +455,10 @@ fn generated_config_handles_flat_python_layout() -> Result<(), String> {
         let body = generated_init_config_for_root(&root);
         let parsed = crate::config::parse_config_diagnostic(&body)
             .map_err(|err| format!("generated config must parse: {err:?}"))?;
-        let expected = if cfg!(feature = "lang-python") {
+        let expected = if cfg!(feature = "lang-python") && mixed {
             vec![LanguageId::Rust, LanguageId::Python]
+        } else if cfg!(feature = "lang-python") {
+            vec![LanguageId::Python]
         } else {
             vec![LanguageId::Rust]
         };
@@ -488,16 +487,10 @@ fn generated_config_enables_a_detected_typescript_project() -> Result<(), String
     let root = temp_root("typescript-markers")?;
     write(&root.join("tsconfig.json"), "{}\n")?;
     let body = generated_init_config_for_root(&root);
-    assert!(
-        body.contains("enabled = [\"rust\", \"typescript\"]"),
-        "{body}"
-    );
+    assert!(body.contains("\nenabled = [\"typescript\"]\n"), "{body}");
     let parsed = crate::config::parse_config_diagnostic(&body)
         .map_err(|err| format!("generated config must parse: {err:?}"))?;
-    assert_eq!(
-        parsed.languages().enabled(),
-        [LanguageId::Rust, LanguageId::TypeScript]
-    );
+    assert_eq!(parsed.languages().enabled(), [LanguageId::TypeScript]);
     std::fs::remove_dir_all(&root).map_err(|err| format!("cleanup: {err}"))?;
     Ok(())
 }
@@ -593,10 +586,66 @@ fn generated_config_enables_both_detected_languages() -> Result<(), String> {
     write(&root.join("tsconfig.json"), "{}\n")?;
     let body = generated_init_config_for_root(&root);
     assert!(
-        body.contains("enabled = [\"rust\", \"python\", \"typescript\"]"),
+        body.contains("\nenabled = [\"python\", \"typescript\"]\n"),
+        "{body}"
+    );
+    write(&root.join("Cargo.toml"), "[package]\nname = \"demo\"\n")?;
+    let body = generated_init_config_for_root(&root);
+    assert!(
+        body.contains("\nenabled = [\"rust\", \"python\", \"typescript\"]\n"),
         "{body}"
     );
     std::fs::remove_dir_all(&root).map_err(|err| format!("cleanup: {err}"))?;
+    Ok(())
+}
+
+/// #17751: `rust` stays first only when Rust is detected; a Rust-free
+/// repository lists just what was detected, and an empty one keeps `["rust"]`.
+#[cfg(all(feature = "lang-python", feature = "lang-typescript"))]
+#[test]
+fn generated_config_lists_rust_only_when_rust_is_detected() -> Result<(), String> {
+    type Case<'a> = (&'a str, &'a [(&'a str, &'a str)], &'a str);
+    let cases: [Case<'_>; 5] = [
+        (
+            "ts-only",
+            &[("tsconfig.json", "{}\n"), ("package.json", "{}\n")],
+            "[\"typescript\"]",
+        ),
+        (
+            "py-only",
+            &[("pyproject.toml", "[project]\nname = \"d\"\n")],
+            "[\"python\"]",
+        ),
+        (
+            "rust-py",
+            &[
+                ("Cargo.toml", "[package]\nname = \"d\"\n"),
+                ("pyproject.toml", "[project]\nname = \"d\"\n"),
+            ],
+            "[\"rust\", \"python\"]",
+        ),
+        (
+            "nested-rust-ts",
+            &[
+                ("backend/Cargo.toml", "[package]\nname = \"d\"\n"),
+                ("tsconfig.json", "{}\n"),
+            ],
+            "[\"rust\", \"typescript\"]",
+        ),
+        ("empty", &[], "[\"rust\"]"),
+    ];
+    for (label, files, expected) in cases {
+        let root = temp_root(label)?;
+        for (name, text) in files {
+            write_nested(&root.join(name), text)?;
+        }
+        let body = generated_init_config_for_root(&root);
+        assert!(
+            body.contains(&format!("\nenabled = {expected}\n")),
+            "{label}: {body}"
+        );
+        std::fs::remove_dir_all(&root).map_err(|err| format!("cleanup: {err}"))?;
+    }
     Ok(())
 }
 
@@ -631,7 +680,7 @@ fn warning_describes_the_generated_list_when_only_typescript_is_available() -> R
     let root = temp_root("python-ts-no-python")?;
     write(&root.join("pyproject.toml"), "[project]\nname = \"demo\"\n")?;
     write(&root.join("tsconfig.json"), "{}\n")?;
-    assert!(generated_init_config_for_root(&root).contains("enabled = [\"rust\", \"typescript\"]"));
+    assert!(generated_init_config_for_root(&root).contains("\nenabled = [\"typescript\"]\n"));
     let plan = vec![InitTarget {
         path: root.join(CONFIG_FILE_NAME),
         action: InitAction::Create,
@@ -640,7 +689,7 @@ fn warning_describes_the_generated_list_when_only_typescript_is_available() -> R
     let warning = detected_preview_language_warning(&root, &plan)
         .ok_or_else(|| "must warn about missing Python".to_string())?;
     assert!(
-        warning.contains("`languages.enabled = [\"rust\", \"typescript\"]`"),
+        warning.contains("`languages.enabled = [\"typescript\"]`"),
         "{warning}"
     );
     std::fs::remove_dir_all(&root).map_err(|err| format!("cleanup: {err}"))?;
