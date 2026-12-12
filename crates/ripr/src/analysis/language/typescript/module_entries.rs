@@ -706,7 +706,7 @@ fn record_commonjs_exports<'a>(
     exported_values: &mut BTreeSet<&'a str>,
 ) -> BTreeSet<&'a str> {
     use super::commonjs_entries::{InlineWhole, commonjs_exports};
-    let (commonjs, inline) = commonjs_exports(statements, source);
+    let (commonjs, inline, inline_named) = commonjs_exports(statements, source);
     // An inline function whose key a declaration already holds is not a node
     // of its own, so it is no entry either.
     let inline_key = match inline {
@@ -746,6 +746,34 @@ fn record_commonjs_exports<'a>(
                 name,
                 exported_as_default: whole,
                 commonjs_whole: whole,
+                ..export_entry("")
+            });
+    }
+    // #17783: `exports.parse = function parse(s) {...}` is a node keyed by the
+    // property it is written to, and an entry under that name, unless a
+    // declaration already holds the key.
+    for inline in inline_named {
+        let key = inline.property;
+        if nodes.contains_key(key) || reassigned.contains(key) || inline_key == Some(key) {
+            continue;
+        }
+        let collected = match inline.value {
+            InlineWhole::Function(func, _) => collect_function_as(func, key, source, nodes),
+            InlineWhole::Arrow(arrow) => {
+                collect_arrow_as(arrow, key, source, nodes);
+                true
+            }
+        };
+        if !collected {
+            continue;
+        }
+        exported_values.insert(key);
+        locals.insert(key);
+        exports
+            .entry(key.to_string())
+            .or_default()
+            .insert(TypeScriptModuleEntry {
+                name: key.to_string(),
                 ..export_entry("")
             });
     }
@@ -1008,11 +1036,12 @@ fn collect_variables<'a>(
             BindingPattern::BindingIdentifier(identifier) => identifier.span.start as usize,
             _ => continue,
         };
+        // A `let`/`var` value is followed like a `const` (#17783): the
+        // whole-module scan below drops any binding that some other mention
+        // (an assignment, a second declaration, an update) can rebind.
         let add_value = |values: &mut ModuleValues<'a>| {
-            if is_const {
-                values.names.insert(name);
-                values.decl_starts.insert(name, start);
-            }
+            values.names.insert(name);
+            values.decl_starts.insert(name, start);
         };
         match unwrap_type_wrappers(init) {
             Expression::ArrowFunctionExpression(arrow) => {
