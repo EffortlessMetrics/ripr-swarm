@@ -14,14 +14,15 @@
     "state": "discriminated",
     "method": "runtime_mutant_kill",
     "test_command": "npx jest --ci --runInBand",
-    "toolchain": "node 22.22.0; jest 30.5.2, ts-jest 29.4.14, typescript 5.9.3; edit applied by hand and the test command run on the whole package",
+    "toolchain": "node 24.22.1; jest 30.5.2, ts-jest 29.4.14, typescript 5.9.3; the full subject was run before and after each edit",
     "mutants": [
       {
         "replacement": "return amount - 20;",
         "mutated_line": null,
         "outcome": "tests_failed",
-        "failing_test": "(no named test: process exit from an unhandled rejection raised in the `tickPrice` test callback)",
-        "equivalence_review": "not equivalent: `tickPrice(150)` returns 130 instead of 140. No test reports a failure: the discarded callback's failing `expect` becomes an unhandled promise rejection raised from the `tickPrice` test's callback, which ends the jest process with exit code 1 and no results, so the test command fails"
+        "failing_test": null,
+        "equivalence_review": "not equivalent: `tickPrice(150)` returns 130 instead of 140. No test reports a failure: the discarded callback's failing `expect` becomes an unhandled promise rejection raised from the `tickPrice` test's callback, which ends the jest process with exit code 1 and no results, so the test command fails",
+        "kill_kind": "process"
       }
     ]
   },

@@ -99,8 +99,13 @@ the edit keeps tests green and each listed mutant of the edited expression
 was applied on top; for a `behavior_change` the edit is its own single
 mutant. A mutant counts as detected (`tests_failed`) when the test command
 fails after compiling.
-Each mutant carries a written equivalence review and the one test that
-failed, named exactly (other failing tests go in the review). A mutant of a
+Each mutant carries a written equivalence review. A test kill names the
+failing test exactly (other failing tests go in the review). Existing
+`tests_failed` labels default to this kind. A compiled test command that
+exits on an unhandled failure before the runner reports a failing test may
+instead record `kill_kind: "process"`, a null `failing_test`, and the
+observed process failure in the review. It counts as command-level
+discrimination. A compiler diagnostic supplies no runtime outcome. A mutant of a
 `behavior_preserving_rewrite` also carries `mutated_line`: the trimmed anchor
 line with the mutant applied, empty when the mutant removes the statement.
 `replacement` stays the human-readable description; `mutated_line` is what a
