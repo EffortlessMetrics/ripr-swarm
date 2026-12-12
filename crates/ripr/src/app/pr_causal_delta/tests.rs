@@ -20,6 +20,7 @@ fn item(
         file: file.to_string(),
         line: 10,
         seam_id: format!("seam-{gap_id}"),
+        strength_truncated: false,
     }
 }
 
@@ -485,6 +486,62 @@ fn duplicates_across_conflicting_owners_are_withheld_in_either_order() -> Result
     }
     if first != second {
         return Err(format!("row order changed the result: {first} vs {second}"));
+    }
+    Ok(())
+}
+
+fn seam_json_rows(gap_id: &str, strengths: &[&str], total: usize) -> Value {
+    let mut seam = seam_json(gap_id, "weak");
+    seam["related_tests"] = strengths
+        .iter()
+        .map(|strength| json!({"oracle_strength": strength}))
+        .collect();
+    seam["related_tests_total"] = json!(total);
+    seam
+}
+
+// #19196: `related_tests` is a capped prefix. A strong row past the cap is
+// not in the snapshot, so eight weaker visible rows do not show that the
+// seam's strongest oracle fell.
+#[test]
+fn a_capped_related_test_list_without_a_strong_row_decides_no_strength_relation()
+-> Result<(), String> {
+    let base = snapshot_text(&[seam_json_rows("gap:fixture", &["strong"], 1)]);
+    let capped = snapshot_text(&[seam_json_rows("gap:fixture", &["medium"; 8], 9)]);
+    for (label, value) in [
+        ("capped head", compare_text(&base, &capped)?),
+        ("capped base", compare_text(&capped, &base)?),
+        ("capped both", compare_text(&capped, &capped)?),
+    ] {
+        let delta = &value["deltas"][0];
+        if delta["delta_attribution"] != "comparison_unknown"
+            || delta["comparison_confidence"] != "unknown"
+            || value["coverage"]["unknown_items"] != 1
+            || value["coverage"]["complete"] != false
+        {
+            return Err(format!(
+                "{label}: a capped list decided a relation: {value}"
+            ));
+        }
+    }
+
+    // Controls. The whole list is present, so the fall is real.
+    let complete = snapshot_text(&[seam_json_rows("gap:fixture", &["medium"; 8], 8)]);
+    let value = compare_text(&base, &complete)?;
+    if value["deltas"][0]["delta_attribution"] != "weakened_by_change" {
+        return Err(format!("a complete list lost its relation: {value}"));
+    }
+    // A visible strong row is already the maximum, capped or not.
+    let mut rows = vec!["medium"; 7];
+    rows.push("strong");
+    let capped_strong = snapshot_text(&[seam_json_rows("gap:fixture", &rows, 12)]);
+    let value = compare_text(&base, &capped_strong)?;
+    if value["deltas"][0]["delta_attribution"] != "changed_surface_existing"
+        && value["deltas"][0]["delta_attribution"] != "baseline_existing"
+    {
+        return Err(format!(
+            "a capped list with a strong row was withheld: {value}"
+        ));
     }
     Ok(())
 }

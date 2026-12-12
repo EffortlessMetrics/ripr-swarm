@@ -44,6 +44,10 @@ pub(super) struct SnapshotItem {
     file: String,
     line: usize,
     seam_id: String,
+    /// The emitted related-test rows are a capped prefix and none of them is
+    /// strong, so a stronger row may sit past the cap: the seam's strongest
+    /// oracle is not known from this snapshot.
+    strength_truncated: bool,
 }
 
 /// Decode one pilot repo-exposure report using the canonical identity rules.
@@ -175,7 +179,23 @@ fn snapshot_item(value: &Value) -> Option<SnapshotItem> {
             .and_then(Value::as_str)
             .unwrap_or("<unknown>")
             .to_string(),
+        strength_truncated: related_tests_truncated_below_strong(value),
     })
+}
+
+/// Whether `related_tests_total` exceeds the emitted rows while no emitted
+/// row is strong. A visible strong row already is the maximum, so only then
+/// can the omitted rows change the strongest strength.
+fn related_tests_truncated_below_strong(value: &Value) -> bool {
+    let emitted = value
+        .get("related_tests")
+        .and_then(Value::as_array)
+        .map_or(0, Vec::len);
+    let total = value
+        .get("related_tests_total")
+        .and_then(Value::as_u64)
+        .unwrap_or(emitted as u64);
+    total > emitted as u64 && strongest_oracle_strength(value) != OracleStrength::Strong
 }
 
 fn discriminator_identity(value: &Value, canonical: &Value, evidence_class: &str) -> String {
@@ -318,6 +338,30 @@ pub(super) fn compare_snapshots(
             Some(base_item.state.clone()),
             Some(head_item.state.clone()),
         );
+        // A strength relation read from a capped list is not a relation
+        // between the seams' strongest oracles: a strong row past the cap
+        // on either side reverses or cancels it.
+        if (base_item.strength_truncated || head_item.strength_truncated)
+            && delta.attribution_basis.iter().any(|basis| {
+                matches!(
+                    basis,
+                    AttributionBasis::OracleStrengthDecreased
+                        | AttributionBasis::OracleStrengthIncreased
+                        | AttributionBasis::UnchangedEvidence
+                )
+            })
+        {
+            delta.delta_attribution = DeltaAttribution::ComparisonUnknown;
+            delta.comparison_confidence = ComparisonConfidence::Unknown;
+            delta.attribution_basis.retain(|basis| {
+                !matches!(
+                    basis,
+                    AttributionBasis::OracleStrengthDecreased
+                        | AttributionBasis::OracleStrengthIncreased
+                        | AttributionBasis::UnchangedEvidence
+                )
+            });
+        }
         if mapped || base_item.file != head_item.file || base_item.line != head_item.line {
             delta
                 .attribution_basis
