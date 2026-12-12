@@ -16,7 +16,6 @@ Start here:
   Changed behavior: n >= 100
   Related test: src/lib.rs:13 sizes
   Evidence: reach yes · infection yes · propagation yes · observation yes · assertion yes
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: Related tests appear to reach size: sizes
     - infection yes: Detected related test input at the changed boundary
     - 8 more detail line(s) in --format human-full

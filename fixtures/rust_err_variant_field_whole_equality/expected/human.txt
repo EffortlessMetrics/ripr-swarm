@@ -16,7 +16,6 @@ Start here:
   Changed behavior: index: idx + 2
   Related test: src/lib.rs:22 invalid_second_char_reports_its_index
   Evidence: reach yes · infection yes · propagation yes · observation yes · assertion yes
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: Related tests appear to reach check_pair: invalid_second_char_reports_its_index
     - infection yes: Reachable tests can plausibly activate this changed behavior
     - 10 more detail line(s) in --format human-full

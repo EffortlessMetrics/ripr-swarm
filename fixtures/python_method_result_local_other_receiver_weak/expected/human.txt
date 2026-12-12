@@ -30,7 +30,6 @@ Start here:
   Test node: tests/test_cache.py::test_patch_cache_headers
   Verify command (Bash): (cd -P -- <cwd>/fixtures/python_method_result_local_other_receiver_weak/input && python -m pytest tests/test_cache.py::test_patch_cache_headers) (high)
   Evidence: reach yes · infection yes · propagation weak · observation weak · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 1 related Python test(s) found for owner `patch_cache_headers`
     - infection yes: Changed Python expression can alter preview-classified predicate behavior: `cacheable = response.status_code in (200,) and self.max_age`
     - 5 more detail line(s) in --format human-full

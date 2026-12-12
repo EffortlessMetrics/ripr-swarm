@@ -27,7 +27,6 @@ Start here:
     same-module caller, so that evidence cannot show whether a new assertion is needed; check that
     path by hand. No repair packet is emitted
   Evidence: reach yes · infection unknown · propagation unknown · observation unknown · assertion unknown
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 1 related test(s) found for owner `UNITS`
     - infection unknown: JavaScript preview adapter does not yet model infection
     - 4 more detail line(s) in --format human-full

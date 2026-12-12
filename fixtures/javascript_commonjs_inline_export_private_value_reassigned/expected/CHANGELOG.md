@@ -12,3 +12,14 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — javascript_commonjs_inline_export_private_value_reassigned (2)
+
+Reason:
+RIPR-SPEC-0243: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless javascript_commonjs_inline_export_private_value_reassigned --reason "..."`
+
+Updated:
+- `expected/human.txt`

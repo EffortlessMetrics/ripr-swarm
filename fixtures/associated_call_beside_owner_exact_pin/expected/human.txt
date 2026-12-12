@@ -16,7 +16,6 @@ Start here:
   Changed behavior: n * 1024
   Related test: src/lib.rs:14 two_kb_is_2048
   Evidence: reach yes · infection yes · propagation yes · observation yes · assertion yes
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: Related tests appear to reach kb: two_kb_is_2048
     - infection yes: Reachable tests can plausibly activate this changed behavior
     - 7 more detail line(s) in --format human-full

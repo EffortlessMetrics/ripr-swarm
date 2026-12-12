@@ -25,7 +25,6 @@ Start here:
     it cannot tell whether the edit changes the output. Run the doctest to check
   No discriminating test identified: the retained rows do not identify an observer (2 matched before the display limit).
   Evidence: reach yes · infection unknown · propagation unknown · observation yes · assertion unknown
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 2 related Python test(s) found for owner `double`
     - infection unknown: Analysis limit (a custom assertion helper ripr cannot read) prevents a safe Python infection claim
     - 5 more detail line(s) in --format human-full
