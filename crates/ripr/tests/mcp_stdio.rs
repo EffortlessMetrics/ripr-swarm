@@ -4108,7 +4108,8 @@ fn structured_tool_success(reply: &Value, context: &str) -> Result<Value, String
     // be true exactly then (#11571). Every other success must be isError:false.
     let failed_refresh = result.pointer("/structuredContent/attempt/state")
         == Some(&json!("failed"))
-        && result.pointer("/structuredContent/verify").is_some();
+        && result.pointer("/structuredContent/schema_version")
+            == Some(&json!("ripr-mcp-refresh-v1"));
     let is_error = result
         .pointer("/isError")
         .and_then(Value::as_bool)
@@ -8647,8 +8648,10 @@ fn prepare_repair_refuses_source_changed_after_the_snapshot() -> Result<(), Stri
             {
                 return Err(format!("stale first prepare must refuse: {stale}"));
             }
-            require_no_attempt(&mut session, "first-mint-after")?;
+            // The gap read refuses the changed bytes too (#17439), so the
+            // attempt link is re-read once the bytes are restored.
             std::fs::write(&path, &original).map_err(|error| error.to_string())?;
+            require_no_attempt(&mut session, "first-mint-after")?;
         }
         // Negative control: the unchanged tree still prepares.
         let control = session.call_tool(
@@ -8692,9 +8695,14 @@ fn prepare_repair_refuses_source_changed_after_the_snapshot() -> Result<(), Stri
             }
             None => std::fs::remove_file(&path).map_err(|error| error.to_string())?,
         }
+        // #17439: the evidence reads refuse the same drift, so an agent that
+        // edited a test and skipped the refresh is never served the old
+        // "missing discriminator" evidence as current.
         for (tool, call_id) in [
             ("ripr_get_repair_card", "card"),
             ("ripr_prepare_repair", "prepare"),
+            ("ripr_get_gap", "gap"),
+            ("ripr_get_top_limitation", "limitation"),
         ] {
             let reply = session.call_tool(
                 &format!("{label}-{call_id}"),

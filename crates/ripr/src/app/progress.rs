@@ -135,6 +135,13 @@ pub(crate) struct ProgressRun<'a> {
 }
 
 impl<'a> ProgressRun<'a> {
+    /// Whether this run reports to a user-facing progress sink. The CLI
+    /// installs one only for a human-format run without `--quiet`, so
+    /// default-screen stderr notes follow the same switch (#17615).
+    pub(crate) fn reports_to_user(&self) -> bool {
+        self.sink.is_some()
+    }
+
     pub(crate) fn new(
         sink: Option<&'a dyn AnalysisProgressSink>,
         scope: AnalysisProgressScope,

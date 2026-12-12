@@ -103,6 +103,7 @@ pub(super) fn python_band_reading(
 ) -> PythonBandReading {
     let mut banded = Vec::new();
     let mut unbanded_strong = false;
+    let mut only_default_bands = true;
     for candidate in related_candidates
         .iter()
         .filter(|candidate| candidate.relation.uses_oracle())
@@ -117,6 +118,9 @@ pub(super) fn python_band_reading(
         }
         if super::static_limits::approx_call_has_band(&assertion.gate_text) {
             banded.push((candidate.test, assertion));
+            only_default_bands = false;
+        } else if approx_call_has_default_band(&assertion.gate_text) {
+            banded.push((candidate.test, assertion));
         } else {
             unbanded_strong = true;
         }
@@ -124,17 +128,28 @@ pub(super) fn python_band_reading(
     if banded.is_empty() {
         return PythonBandReading::NotBanded;
     }
+    // pytest's default band (`rel=1e-6`, `abs=1e-12`) is narrow, so an edit
+    // this bounded evaluation cannot read keeps the exact-value reading unless
+    // it only nudges a numeric literal by a margin that band could absorb
+    // (#17641): `+ 1e-9`, `3.14159265` -> `3.14159266`.
+    let unread = if only_default_bands
+        && !old_line.is_some_and(|old_line| sub_tolerance_literal_edit(old_line, new_line))
+    {
+        PythonBandReading::NotBanded
+    } else {
+        PythonBandReading::Unread
+    };
     let Some(old_line) = old_line else {
-        return PythonBandReading::Unread;
+        return unread;
     };
     let Some(edit) = ReturnEdit::read(old_line, new_line, owner, source) else {
-        return PythonBandReading::Unread;
+        return unread;
     };
     let mut outcomes = Vec::new();
     for (test, assertion) in banded {
         match edit.evaluate(test, assertion, owner) {
             Some(outcome) => outcomes.push(outcome),
-            None => return PythonBandReading::Unread,
+            None => return unread,
         }
     }
     let verdict = if outcomes.iter().any(|outcome| outcome.rejects) {
@@ -144,7 +159,7 @@ pub(super) fn python_band_reading(
         // edit, so only an all-banded set proves a gap.
         PythonBandVerdict::Absorbs
     } else {
-        return PythonBandReading::Unread;
+        return unread;
     };
     let matching: Vec<&Outcome> = outcomes
         .iter()
@@ -413,9 +428,7 @@ impl Band {
                 _ => {}
             }
         }
-        if rel.is_none() && abs.is_none() {
-            return None;
-        }
+        // With neither given, pytest's defaults apply (`tolerance`, #17641).
         if rel.is_some_and(|value| value < 0.0) || abs.is_some_and(|value| value < 0.0) {
             return None;
         }
@@ -433,6 +446,106 @@ impl Band {
             }
         }
     }
+}
+
+/// Whether the assertion compares through a bare `approx(<expected>)`: one
+/// non-spread argument, so pytest's default band applies (#17641).
+fn approx_call_has_default_band(assertion: &str) -> bool {
+    [false, true]
+        .into_iter()
+        .flat_map(|attribute| {
+            super::no_behavior::call_arglists_with_offsets(assertion, "approx", attribute)
+        })
+        .any(|(_, arglist)| {
+            let arguments = super::no_behavior::split_top_level_args(arglist);
+            matches!(arguments.as_slice(), [only] if {
+                let only = only.trim();
+                !only.is_empty() && !only.starts_with('*') && !only.contains('=')
+            })
+        })
+}
+
+/// The relative change, and the absolute change, below which a numeric
+/// literal edit may sit inside pytest's default `approx` band, and the
+/// magnitude below which an added or removed literal may. Deliberately far above `rel=1e-6`: the literal's
+/// effect on the result is not evaluated, so this only names edits that
+/// could plausibly be absorbed.
+const SUB_TOLERANCE_LITERAL: f64 = 1e-3;
+
+/// Whether the edit from `old_line` to `new_line` changes, adds or removes
+/// a numeric literal by an amount pytest's default `approx` band could
+/// absorb (#17641).
+fn sub_tolerance_literal_edit(old_line: &str, new_line: &str) -> bool {
+    let old = numeric_literals(old_line);
+    let new = numeric_literals(new_line);
+    if old.len() == new.len() {
+        return old.iter().zip(&new).any(|(before, after)| {
+            before.to_bits() != after.to_bits() && {
+                let scale = before.abs().max(after.abs());
+                let delta = (before - after).abs();
+                scale <= 0.0
+                    || delta <= SUB_TOLERANCE_LITERAL * scale
+                    || delta <= SUB_TOLERANCE_LITERAL
+            }
+        });
+    }
+    let mut unmatched_old = old.clone();
+    let mut unmatched = Vec::new();
+    for value in new {
+        if let Some(index) = unmatched_old
+            .iter()
+            .position(|old| old.to_bits() == value.to_bits())
+        {
+            unmatched_old.swap_remove(index);
+        } else {
+            unmatched.push(value);
+        }
+    }
+    unmatched
+        .into_iter()
+        .chain(unmatched_old)
+        .any(|value| value.abs() <= SUB_TOLERANCE_LITERAL)
+}
+
+/// The decimal numeric literals of a line, in order (`1`, `2.5`, `.5`,
+/// `1e-9`, `1_000`). Digits inside an identifier are not literals; a hex,
+/// octal or binary literal, and anything that does not parse, is skipped.
+pub(super) fn numeric_literals(line: &str) -> Vec<f64> {
+    let bytes = line.as_bytes();
+    let mut values = Vec::new();
+    let mut index = 0;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        let starts_number = byte.is_ascii_digit()
+            || (byte == b'.' && bytes.get(index + 1).is_some_and(u8::is_ascii_digit));
+        let inside_identifier = index > 0
+            && (bytes[index - 1].is_ascii_alphanumeric()
+                || bytes[index - 1] == b'_'
+                || (byte != b'.' && bytes[index - 1] == b'.'));
+        if !starts_number || inside_identifier {
+            index += 1;
+            continue;
+        }
+        let start = index;
+        while index < bytes.len() {
+            let current = bytes[index];
+            let exponent_sign = matches!(current, b'+' | b'-')
+                && index > start
+                && matches!(bytes[index - 1], b'e' | b'E');
+            if current.is_ascii_alphanumeric() || matches!(current, b'.' | b'_') || exponent_sign {
+                index += 1;
+            } else {
+                break;
+            }
+        }
+        let text = line[start..index].replace('_', "");
+        if let Ok(value) = text.parse::<f64>()
+            && value.is_finite()
+        {
+            values.push(value);
+        }
+    }
+    values
 }
 
 fn near_edge(distance: f64, tolerance: f64) -> bool {

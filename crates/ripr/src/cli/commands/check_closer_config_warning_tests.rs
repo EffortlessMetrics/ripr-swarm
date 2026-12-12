@@ -153,3 +153,28 @@ fn skipped_closer_config_warning_names_the_member_entry_when_it_is_a_symlink_to_
     );
     Ok(())
 }
+
+/// #17530: from below the directory that holds the closer file, the recovery
+/// names that directory (`--root ..`), not the invocation directory, and says
+/// that tests outside it are then not read.
+#[test]
+fn skipped_closer_config_warning_names_the_config_directory_from_below_it() -> Result<(), String> {
+    let (workspace, member) = closer_config_fixture("check-closer-deeper")?;
+    let source = member.join("src");
+    std::fs::create_dir_all(&source).map_err(|err| format!("mkdir src: {err}"))?;
+    std::fs::write(
+        member.join(crate::config::CONFIG_FILE_NAME),
+        "[analysis]\nmode = \"instant\"\n",
+    )
+    .map_err(|err| format!("write member config: {err}"))?;
+    let warning = skipped_closer_config_warning(&source, &workspace)
+        .ok_or_else(|| "a member file found from below the member must warn".to_string())?;
+    std::fs::remove_dir_all(&workspace).map_err(|err| format!("cleanup: {err}"))?;
+    assert!(warning.contains("Pass `--root ..`"), "{warning}");
+    assert!(!warning.contains("Pass `--root .`"), "{warning}");
+    assert!(
+        warning.contains("tests outside it are then not read"),
+        "{warning}"
+    );
+    Ok(())
+}
