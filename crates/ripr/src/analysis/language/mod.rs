@@ -53,7 +53,8 @@ pub(crate) use perl::{
 pub(crate) use perl::{PERL_PRODUCER_FAILURE_REASON_PREFIX, PerlAdapter};
 #[cfg(feature = "lang-python")]
 pub(crate) use python::{
-    PythonAdapter, PythonFileFactStore, detect_python_test_framework, detect_python_test_frameworks,
+    PythonAdapter, PythonDoctestInputs, PythonFileFactStore, detect_python_test_framework,
+    detect_python_test_frameworks,
 };
 #[cfg(all(test, feature = "lang-python"))]
 pub(crate) use python::{
