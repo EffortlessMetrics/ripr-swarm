@@ -192,7 +192,10 @@ no longer has them. Re-run where Git can reach that remote, or
 analyze a full clone (in GitHub Actions, remove `filter:` from
 actions/checkout). ripr's Git calls never prompt on the terminal or open a
 Git Credential Manager window, so an unreachable or unauthenticated remote
-fails at once (a `GIT_ASKPASS` helper you configured still runs).
+fails at once (a `GIT_ASKPASS` helper you configured still runs). Only the
+`https`, `http` and `ssh` transports may fetch during ripr's Git calls, so a
+clone whose promisor remote is a local `file://` path gets this message too:
+analyze a full clone instead.
 
 ### The directory is not a Git repository
 
@@ -323,6 +326,31 @@ exists, but this run has no finding anywhere in it
   (the changed lines are listed); or the line changed and has no finding, as
   a comment or test code does. When the analysis was incomplete, the message
   says so instead, because the file may not have been analyzed at all.
+
+## A printed command does not run
+
+### `python: command not found` from a Python verify command
+
+A verify command that uses Python on PATH starts with `python -m pytest`
+or `python -m unittest`. On a host that has `python3` but
+no `python` on `PATH` (a plain Debian, Ubuntu or macOS shell outside a virtual
+environment), the shell stops with `python: command not found`.
+
+- If the project has a virtual environment, activate it and run the command
+  again: an active environment provides `python`. When the environment is a
+  `.venv` or `venv` directory at the project root, `ripr check` on Linux and
+  macOS can print the pytest command with `.venv/bin/python` or
+  `venv/bin/python`, which needs no activation.
+- Otherwise run the same command once with `python3` in place of `python`.
+- Run `ripr doctor --root <project-dir>` to check the pytest runtime. Use the
+  verify command's working directory here, including for a nested project.
+  The pytest line reports the project environment or the PATH `python -m pytest`
+  probe for that directory.
+
+RIPR spells the PATH interpreter `python` on every host, including Windows.
+Your shell resolves that name when you run the suggested command. The confidence
+printed beside the command says how sure `ripr` is that it names the right
+test from the right directory; it does not say the interpreter is installed.
 
 ## The editor shows nothing
 

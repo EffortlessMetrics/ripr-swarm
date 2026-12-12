@@ -58,10 +58,24 @@ The two phases use the same required context and native Actions job lifetime:
 
 | Subject | Phase | Required work |
 | --- | --- | --- |
-| Ordinary labelled H, with protected-base `native-h-admission-v1` | `admission` | Exact-head candidate/cut/scope admission, current source review, live PR/review/thread checks and same-run/attempt/succession checks. No Rust, docs-gate or extension product jobs. |
+| Ordinary labelled H, with protected-base `native-h-admission-v1` | `admission` | Exact-head candidate/cut/scope admission, current source review, live PR/review/thread checks and same-run/attempt/succession checks, then the gates' repository policy preflight (`xtask ci-policy`) on the admitted PR preview. No product build, test, docs-gate or extension jobs. |
 | H based on a trusted bundle without the capability | `qualification` | Existing full selected PR qualification. This includes the enabling PR itself. |
 | Actual native G | `qualification` | Existing selected hosted gates and both test shards, or the docs gate, plus applicable extension proof and final constituent currentness checks. |
 | History-sync H or allowed manual main request | `qualification` | Existing full qualification and all route-specific authorization/composition checks. |
+
+**H policy preflight (#17438).** A policy finding is PR-local and
+deterministic, but before this job it was first found in the queue. There,
+every deeper composition that contained the PR failed the same way while GitHub
+held the failed entry behind a still-running front. From 2026-12-07 22:00Z to
+2026-12-08 22:00Z, 17 of 66 failed or cancelled merge-group runs stopped in
+`Repository policy preflight`, and 12 of those were one PR's `check-file-policy`
+finding ([measurement](https://github.com/EffortlessMetrics/ripr-swarm/issues/17438#issuecomment-7532659307)).
+The H request therefore runs the same `cargo run -p xtask -- ci-policy` on the
+admitted preview (`github.sha`, whose second parent must be the admitted head)
+in the separate `Repository policy preflight for the admitted head` job. It
+costs one hosted job of about 11 minutes per request. The Result requires it to
+succeed on H and to be skipped on every qualification. G still runs the full
+gates, so this job proves nothing about G and authorizes nothing.
 
 The capability is an output of the existing hash-verified admission action,
 checked out from P's immutable first parent for PRs and G's base for queue runs.
@@ -212,6 +226,30 @@ request for tests. All expected source changes and material review dispositions
 belong before it. The owner still handles ejection, new findings and final
 readback. No resident polling worker is needed while native CI owns the wait.
 
+### Focused tests before enqueue
+
+The `ripr` lib test does not build in a 15 GB cloud session container, so a
+change that touches it can otherwise reach the merge queue with its unit tests
+never run. A failing test there ejects the entry and rebuilds every entry behind
+it. Before the final review and enqueue, run the tests the change touches on a
+GitHub-hosted runner with the manual `Focused Tests` workflow
+(`focused-tests.yml`) on the pushed branch:
+
+```bash
+gh api -X POST repos/EffortlessMetrics/ripr-swarm/actions/workflows/focused-tests.yml/dispatches \
+  -f ref=<branch> -f 'inputs[packages]=ripr' -f 'inputs[filter]=test(/lsp::/)'
+```
+
+`packages` is a space-separated list of workspace packages (default `ripr`), and
+`filter` is a nextest filterset (default `all()`). A filter that matches no test
+fails rather than passing. Read the run with
+`actions/workflows/focused-tests.yml/runs?branch=<branch>` and check that its
+`head_sha` is the head you will enqueue. The branch must contain the workflow
+file, so a branch cut before it landed merges main first. This run is
+development evidence only: it is not qualification, not a required check and not
+merge authority, and the queue's `Ripr Rust Small Result` stays the proof of
+record.
+
 Keep H (reviewed head), P (historical PR synthetic merge), G (native queue
 composition) and M (actual landed commit/tree) distinct. A green P does not prove
 compatibility with a later base. Bind G to its base, ordered constituent heads,
@@ -336,6 +374,27 @@ exact reviewed head immediately before issuing it:
    `merge-ready` for a fresh run on the unchanged head. On November 27 and 28, 2026 the wording changes #16429 and #16460 left
    about 29 open PRs with out-of-date goldens; #15496 entered the queue on a run
    from before them, and six groups of one wave reported its drift.
+5. The bot reviewers have finished on that head. On December 10, 2026 two of
+   them each published a check run on the head: `CodeRabbit` and
+   `Graphite / AI Reviews`. Read them on every page (the filter also prints
+   Graphite's `mergeability_check` run, which is not a review):
+
+   ```bash
+   gh api --paginate -X GET "repos/EffortlessMetrics/ripr-swarm/commits/<full reviewed head sha>/check-runs" -f per_page=100 --jq '.check_runs[] | select(.app.slug == "coderabbitai" or .app.slug == "graphite-app") | [.name, .status, .conclusion, .output.title] | @tsv'
+   ```
+
+   Wait while either is `queued` or `in_progress`, then read the review
+   threads again and disposition and resolve any that are open. A `CodeRabbit`
+   run that completed `neutral` with the title `Review rate limited` (#18846)
+   did not review the head. That review can still arrive later, so it is not a
+   clean result: read the threads again before the entry reaches the front.
+
+Admission re-reads the live threads in every queue run, so a thread opened
+after the entry exists refuses that entry's composition until it is resolved
+(#17438). The repository's `.coderabbit.yaml` asks for that review earlier: it
+includes Drafts, and it excludes a PR that carries `merge-ready` from automatic
+review. Open the Draft early, let the review finish there, and apply the label
+only after its threads are settled.
 
 With every requirement already met, GitHub places the PR in the queue at once.
 Do not issue the call while a required result is pending so that the PR lands
@@ -472,9 +531,11 @@ attempt binding alone does not make every rerun fail. The current review, head,
 thread and request-succession checks still apply. For normal recovery, use the
 fresh-request procedure above.
 
-To prevent it: after publishing or pushing, give the bot reviewers about five
-minutes, disposition and resolve their threads, and only then apply
-`merge-ready`. `Admit PR Candidate` reads the live threads when its step runs,
+To prevent it: after publishing or pushing, wait for the bot reviewers' check
+runs on the head to complete (about five minutes; see the
+[enqueue interface](#enqueue-interface) readbacks), disposition and resolve
+their threads, and only then apply `merge-ready`. `Admit PR Candidate` reads
+the live threads when its step runs,
 shortly after the request, and refuses the run there if any is unresolved,
 naming them; if that read fails it only warns and leaves the decision to the
 recheck. A thread opened after that read is not seen until Result, so resolve

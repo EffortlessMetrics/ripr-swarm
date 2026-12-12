@@ -258,7 +258,7 @@
             "Off: report only gaps in the code you changed"
           ],
           "default": "inherit",
-          "description": "Also report gaps found elsewhere in the saved workspace, not only in the code you changed. 'inherit' uses ripr.toml, or on when ripr.toml sets none.",
+          "description": "Also report gaps found elsewhere in the saved workspace, not only in the code you changed. 'inherit' uses ripr.toml, or on when ripr.toml sets none. Takes effect only when ripr.diagnosticProfile is set to full, and runs on \"ripr: Refresh Full Analysis\" rather than on open or save.",
           "scope": "resource"
         },
         "ripr.diagnosticProfile": {

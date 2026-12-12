@@ -129,7 +129,7 @@ with the defaults.
 | `ripr.check.mode` | Choose editor analysis mode. | `inherit`: `ripr.toml`, else `draft` |
 | `ripr.baseRef` | Select the Git comparison base. Empty resolves the repository default branch; set it when that fails. | `""` |
 | `ripr.includeUnchangedTests` | Include unchanged tests as evidence. | `inherit`: `ripr.toml`, else on |
-| `ripr.seamDiagnostics` | Include repository-scoped diagnostics. | `inherit`: `ripr.toml`, else on |
+| `ripr.seamDiagnostics` | Include repository-scoped diagnostics. Needs `ripr.diagnosticProfile` set to `full`. | `inherit`: `ripr.toml`, else on |
 | `ripr.diagnosticProfile` | Show actionable routes or full audit output. | `inherit`: `ripr.toml`, else `actionable` |
 | `ripr.gitTimeoutMs` | Bound each Git invocation. | `30000` |
 | `ripr.refreshDeadlineMs` | Bound one refresh attempt. | `600000` |
