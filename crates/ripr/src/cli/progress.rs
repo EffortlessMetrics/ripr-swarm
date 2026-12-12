@@ -478,15 +478,43 @@ impl CliProgressSink {
     }
 
     fn install_as_stderr_notice_owner(&self) {
+        #[cfg(test)]
+        {
+            ACTIVE_STDERR_OWNER_TEST_SERIAL_GUARD.with(|holder| {
+                let mut slot = holder.borrow_mut();
+                assert!(
+                    slot.is_none(),
+                    "stderr owner serial lock already held on this thread"
+                );
+                *slot = Some(
+                    ACTIVE_STDERR_OWNER_TEST_SERIAL
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner()),
+                );
+            });
+        }
         *lock_active_stderr_sink() = Some(Arc::downgrade(&self.inner));
     }
 
     fn uninstall_as_stderr_notice_owner(&self) {
         let mut slot = lock_active_stderr_sink();
-        if let Some(current) = slot.as_ref().and_then(Weak::upgrade)
-            && Arc::ptr_eq(&current, &self.inner)
-        {
+        let was_active = slot
+            .as_ref()
+            .and_then(Weak::upgrade)
+            .is_some_and(|current| Arc::ptr_eq(&current, &self.inner));
+        if was_active {
             *slot = None;
+        }
+        #[cfg(test)]
+        if was_active {
+            ACTIVE_STDERR_OWNER_TEST_SERIAL_GUARD.with(|holder| {
+                let mut guard_slot = holder.borrow_mut();
+                assert!(
+                    guard_slot.is_some(),
+                    "active stderr owner dropped serial lock early"
+                );
+                *guard_slot = None;
+            });
         }
     }
 
@@ -965,6 +993,20 @@ pub(crate) fn try_emit_notice(message: &str) -> bool {
     };
     CliProgressSink::write_notice(&mut CliProgressSink::lock_state(&inner), message);
     true
+}
+
+/// Serializes stderr-owner registration in test builds. Parallel lib tests that
+/// install or drop an owner shared the process-global `ACTIVE_STDERR_SINK` slot
+/// and could steal it between another test's install and a shadowed `eprintln!`
+/// (#16463).
+#[cfg(test)]
+static ACTIVE_STDERR_OWNER_TEST_SERIAL: Mutex<()> = Mutex::new(());
+
+#[cfg(test)]
+thread_local! {
+    static ACTIVE_STDERR_OWNER_TEST_SERIAL_GUARD: std::cell::RefCell<
+        Option<std::sync::MutexGuard<'static, ()>>,
+    > = const { std::cell::RefCell::new(None) };
 }
 
 #[cfg(test)]
