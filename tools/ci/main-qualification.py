@@ -30,6 +30,8 @@ VERIFY = f"{TESTS} / Rust test shards verify"
 DOCS = "Ripr Docs Gate"
 CORE = {"Detect Docs-Only Surface", "Admit PR Candidate", "vscode surface"}
 FAILURE_STOPS = {"Stop the merge group after a hosted gate failure", "Stop the merge group after a hosted test failure"}
+# #17438: the H-only policy preflight is a skipped row in every main run.
+ADMISSION_POLICY = "Repository policy preflight for the admitted head"
 LEGACY_ROUTE = "Route Ripr Rust Small"
 UNSELECTED = {f"Ripr Rust Small on {runner}" for runner in ("CX43", "CPX42", "CX53")}
 RESULT_STEPS = {
@@ -254,6 +256,11 @@ def judge(run, jobs, result):
     if not FAILURE_STOPS.isdisjoint(jobs):
         require(not legacy, "failure_stops_on_retired_execution_route")
         skipped.update(FAILURE_STOPS)
+    # It only runs on an H merge-ready request, so a main run carries it skipped
+    # or, before its generation, not at all; it is never proof here.
+    if ADMISSION_POLICY in jobs:
+        require(not legacy, "admission_policy_on_retired_execution_route")
+        skipped.add(ADMISSION_POLICY)
     require(all(name in jobs and jobs[name].get("conclusion") == "success" for name in required)
             and all(name in jobs and jobs[name].get("conclusion") == "skipped" for name in skipped),
             "incomplete_or_unsupported_producer_layout")

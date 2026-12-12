@@ -16,7 +16,6 @@
 //!
 //! Both contracts are pinned by tests in this file.
 
-use super::classify::changed_error_variant;
 use super::generated_rust_corpus::{
     AnalyzableRustCorpus, absent_changed_rust_file_limitations, discover_analyzable_rust_corpus,
     discover_analyzable_rust_corpus_for_changed_paths,
@@ -5766,7 +5765,7 @@ fn build_seam_from_shape(
     let expression = shape.text.clone();
     let required_discriminator = match written_field {
         Some(field) => RequiredDiscriminator::FieldValue { field },
-        None => required_discriminator_for(kind, &expression),
+        None => required_discriminator_for(kind, &expression, owner_fact),
     };
     let expected_sink = if kind == SeamKind::PredicateBoundary
         && crate::analysis::classify::predicate_branch_side_effect_only_in_body(
@@ -5946,7 +5945,11 @@ fn seam_kind_from_probe_shape(kind: ProbeShapeKind) -> Option<SeamKind> {
     }
 }
 
-fn required_discriminator_for(kind: SeamKind, expression: &str) -> RequiredDiscriminator {
+fn required_discriminator_for(
+    kind: SeamKind,
+    expression: &str,
+    owner: &rust_index::FunctionSummary,
+) -> RequiredDiscriminator {
     match kind {
         SeamKind::PredicateBoundary => RequiredDiscriminator::BoundaryValue {
             description: expression.to_string(),
@@ -5956,10 +5959,13 @@ fn required_discriminator_for(kind: SeamKind, expression: &str) -> RequiredDiscr
             // expression. Activation evidence and route compatibility both
             // speak in terms of the exact error variant. Preserve an
             // unparseable expression so downstream checks remain fail-closed.
-            // `changed_error_variant` is the shared diff/repo identity owner,
-            // so an `ok_or(Type::Variant)?` line (#6695) is variant-gated here
-            // exactly as the diff-mode reveal gate gates it.
-            variant: changed_error_variant(expression).unwrap_or_else(|| expression.to_string()),
+            // `owner_returned_error_variant` is the shared diff/repo identity
+            // owner, so an `ok_or(Type::Variant)?` line (#6695) is
+            // variant-gated here exactly as the diff-mode sink is: when `?`
+            // converts the variant into another error type the owner
+            // returns, the identity stays opaque (#6915).
+            variant: crate::analysis::classify::owner_returned_error_variant(expression, owner)
+                .unwrap_or_else(|| expression.to_string()),
         },
         SeamKind::ReturnValue => RequiredDiscriminator::ReturnValue {
             description: expression.to_string(),
