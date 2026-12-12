@@ -128,6 +128,21 @@ fn match_arm_binding_rebinds_the_name() -> Result<(), String> {
     )
 }
 
+/// A plain read of the owner-bound name in an unbraced arm body is not a
+/// binding of the next arm's pattern, with or without a guard on that arm, so
+/// the later assertion on the name is still the owner's result.
+#[test]
+fn read_in_an_unbraced_match_arm_body_keeps_the_owner_binding() -> Result<(), String> {
+    assert_credited(
+        "unbraced arm body",
+        "        let amount = tax(100);\n        match Some(90) {\n            Some(_) => assert_ne!(amount, 0),\n            None => {}\n        }\n        assert_eq!(amount, 90);",
+    )?;
+    assert_credited(
+        "unbraced arm body before a guarded arm",
+        "        let amount = tax(100);\n        match Some(90) {\n            Some(_) => assert_ne!(amount, 0),\n            None if amount > 1 => {}\n            None => {}\n        }\n        assert_eq!(amount, 90);",
+    )
+}
+
 #[test]
 fn closure_parameter_rebinds_the_name() -> Result<(), String> {
     assert_not_credited(

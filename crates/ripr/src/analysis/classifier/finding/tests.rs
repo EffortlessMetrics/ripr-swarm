@@ -1,8 +1,8 @@
 use super::{
     ActivationEvidence, Unconfirmed, annotate_related_test_misses,
     bound_identifiers_from_owner_calls, closure_parameter_at, exact_oracle_aligns_with_sink,
-    mark_ok_only_pins_not_observing, oracle_binds_sink_identity, oracle_text_aligns_with_sink,
-    sink_kind_corresponds, swaps_one_error_variant_for_another,
+    mark_ok_only_pins_not_observing, match_arm_pattern_at, oracle_binds_sink_identity,
+    oracle_text_aligns_with_sink, sink_kind_corresponds, swaps_one_error_variant_for_another,
 };
 use crate::analysis::classifier::evidence::ClassifiedProbeEvidence;
 use crate::analysis::rust_index::TestSummary;
@@ -1586,4 +1586,46 @@ fn closure_parameter_at_rejects_bitwise_or_operands() {
     assert!(!locate("a | amount | b"));
     assert!(!locate("let x = a | amount | b;"));
     assert!(!locate("a || amount || b"));
+}
+
+/// A name is a match-arm binding only in the pattern its own arrow ends. A
+/// plain read in an unbraced arm body must not reach across the arm
+/// separator into the next arm's `=>` (#17998).
+#[test]
+fn match_arm_pattern_at_stops_at_an_arm_separator() {
+    let locate = |text: &str| {
+        text.find("amount")
+            .is_some_and(|at| match_arm_pattern_at(text, at + "amount".len()))
+    };
+    for pattern in [
+        "Some(amount) => 1,",
+        "Some(amount) if amount > 1 => 1,",
+        "(amount, _) => 1,",
+        "(amount, _) if flag => 1,",
+        "A | amount => 1,",
+    ] {
+        assert!(locate(pattern), "{pattern}");
+    }
+    for body in [
+        "Some(_) => assert_eq!(amount, 90),\n None => {}",
+        "Some(_) => assert_eq!(amount, 90),\n None if flag > 1 => {}",
+        "Some(_) => check(amount),\n None if flag => {}",
+        "Some(_) => amount,\n None => 0",
+        "Some(_) => record(amount, 1),\n (a, b) => {}",
+    ] {
+        assert!(!locate(body), "{body}");
+    }
+    let bound = |body: &str| bound_identifiers_from_owner_calls(body, "tax", false);
+    for body in [
+        "let amount = tax(100); match x { Some(_) => assert_eq!(amount, 90),\n None => {} }",
+        "let amount = tax(100); match x { Some(_) => assert_eq!(amount, 90),\n None if flag > 1 => {} }",
+    ] {
+        assert_eq!(bound(body), vec!["amount".to_string()], "{body}");
+    }
+    for body in [
+        "let amount = tax(100); match x { Some(amount) => assert_eq!(amount, 0),\n None => {} }",
+        "let amount = tax(100); match x { Some(amount) if amount > 1 => assert_eq!(amount, 0),\n None => {} }",
+    ] {
+        assert!(bound(body).is_empty(), "{body}");
+    }
 }

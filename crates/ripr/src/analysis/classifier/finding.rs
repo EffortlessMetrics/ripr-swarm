@@ -1455,19 +1455,47 @@ fn closure_parameter_at(text: &str, at: usize, from: usize) -> bool {
 fn match_arm_pattern_at(text: &str, from: usize) -> bool {
     let pattern_byte = |byte: u8| is_ident_byte(byte) || b" \t\r\n,()[]:&|@.".contains(&byte);
     let end = run_end(text, from, pattern_byte);
+    let run = &text[from..end];
     if text[end..].starts_with("=>") {
-        return true;
+        return !crosses_arm_separator(run);
     }
     // A guard (`Some(name) if name > 1 =>`) ends the pattern run early; the
     // arrow follows within the same arm head.
-    let run = &text[from..end];
-    let guarded = run
-        .split(|character: char| !character.is_ascii_alphanumeric() && character != '_')
-        .any(|word| word == "if");
-    guarded
+    let guard = word_start(run, "if");
+    guard.is_some_and(|guard| !crosses_arm_separator(&run[..guard]))
         && text[from..]
             .find(['{', ';', '='])
             .is_some_and(|stop| text[from + stop..].starts_with("=>"))
+}
+
+/// Byte offset of the first whole word `word` in `text`.
+fn word_start(text: &str, word: &str) -> Option<usize> {
+    text.match_indices(word).map(|(at, _)| at).find(|&at| {
+        let bytes = text.as_bytes();
+        (at == 0 || !is_ident_byte(bytes[at - 1]))
+            && bytes
+                .get(at + word.len())
+                .is_none_or(|&byte| !is_ident_byte(byte))
+    })
+}
+
+/// The pattern-looking run after an occurrence holds a comma at the arm's own
+/// top level, so it crossed an arm separator: the occurrence sits in the
+/// previous arm's body (`Some(_) => assert_eq!(name, 90),\n None =>`), not in
+/// the pattern the arrow ends. A comma inside the pattern's own brackets
+/// (`(name, other) =>`) is deeper than the arrow and does not count.
+fn crosses_arm_separator(run: &str) -> bool {
+    let mut depth = 0_i32;
+    let mut comma_depths = Vec::new();
+    for byte in run.bytes() {
+        match byte {
+            b'(' | b'[' => depth += 1,
+            b')' | b']' => depth -= 1,
+            b',' => comma_depths.push(depth),
+            _ => {}
+        }
+    }
+    comma_depths.iter().any(|&comma| comma <= depth)
 }
 
 /// The occurrence ending at `from` is a target of a destructuring assignment
