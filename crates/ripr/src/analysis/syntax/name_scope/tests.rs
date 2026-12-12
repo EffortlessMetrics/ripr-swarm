@@ -450,3 +450,54 @@ fn function_type_parameters_refuse_module_name_borrowing() {
             .is_some_and(|scope| scope.defines.contains("helpers") && !scope.defines.contains("N"))
     }));
 }
+
+/// #14087 shape C: an item-position macro invocation records the names its
+/// definition or input may declare or import; a std expression macro, an
+/// expression-position call and an unrelated definition record nothing.
+#[test]
+fn item_position_macros_record_the_names_they_may_emit() {
+    let source = "\
+mod tests {
+    macro_rules! def { () => { fn render() {} use crate::b::fast; } }
+    macro_rules! quiet { () => { fn other() {} } }
+    macro_rules! local { ($name:ident) => { fn $name() { use crate::b::inner; fn nested() {} } } }
+    macro_rules! matched { (fn $name:ident) => { use crate::b::lifted; } }
+    macro_rules! shaped { () => { fn a(x: impl Iterator<Item = u8>) -> [u8; 3] { use crate::b::sig; } type F = fn(); use crate::b::kept; fn b() -> impl Iterator<Item = u8> where u8: Copy { use crate::b::ret; } use crate::b::after; } }
+    shaped!();
+    macro_rules! grouped { (fn $n:ident) => { use crate::b::{ga, gb}; } }
+    grouped!(fn y);
+    macro_rules! pointer { () => { type G = fn() -> u8; use crate::b::{pa, pb}; extern \"C\" { fn ffi(); } } }
+    pointer!();
+    macro_rules! meta { ($fn:item) => { $fn extern \"C\" { fn mffi(); } } }
+    meta!(struct Z;);
+    matched!(fn ignored);
+    def!();
+    quiet!();
+    local!(made);
+    handed!(slow);
+    fn probe() {
+        assert_eq!(render(1), 1);
+        let n = len!(render);
+        empty!();
+    }
+}
+";
+    let found = scopes(source, 19, "probe");
+    let module = &found.scopes[1];
+    for name in [
+        "render", "fast", "other", "slow", "made", "lifted", "kept", "after", "ga", "gb", "pa",
+        "pb", "ffi", "mffi",
+    ] {
+        assert!(module.macro_binds.contains(name), "{name}");
+    }
+    // Items inside a generated function's body stay local to that body.
+    for name in ["inner", "nested", "sig", "ret"] {
+        assert!(!module.macro_binds.contains(name), "{name}");
+    }
+    assert!(!module.macro_binds_any);
+    // The body's macros: `assert_eq!` is std, `len!(..)` is an expression, and
+    // `empty!()` is an unseen macro with no input.
+    let body = &found.scopes[0];
+    assert!(body.macro_binds_any);
+    assert!(!body.macro_binds.contains("render"));
+}

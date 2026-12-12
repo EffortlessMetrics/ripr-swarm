@@ -191,6 +191,43 @@ share one rule in `analysis/classify/call_identity.rs`:
   binds `render`, as do a raw rename, a raw path segment and a raw item or
   module name (#14087). A call spelled `r#render(..)` in the test body is
   still not read and stays unsettled;
+- an item-position macro invocation (an item, or a statement in a test body)
+  in a scope the bare name can see may emit a `fn` or a `use` of that name,
+  so a bare call of it no longer names the owner by the name-only admission
+  (#14087 shape C). The expansion is not read; the scan records the names a
+  same-file `macro_rules!` definition (and any local macro it invokes) and
+  the invocation's input declare or import: a name after `fn`, `const`,
+  `static`, `struct`, `enum`, `union`, `trait`, `type`, `mod` or `as`, any
+  name in a `use` item, and a name handed over as a sole argument
+  (`def!(render)`). Items inside a definition's generated `fn` body are
+  local to that body and bind nothing at the invocation. A `*` in a macro's `use` item, an `include!`, and a macro
+  that is not defined in the file and has no input (its fixed expansion is
+  unseen) may bind any name, except in a scope that itself declares the
+  name: a macro cannot also emit it there (a duplicate definition does not
+  compile), so such a scope is not unsettled by a macro. A std expression
+  macro (`assert_eq!`, `vec!`, ..) not redefined in the file, a call used as
+  an expression, and a macro that never spells the name bind nothing here.
+  The residual of this syntax scan is a non-local macro with non-empty input
+  defined in another file (`#[macro_use]`, an imported or third-party macro)
+  that emits an item the invocation does not spell (`paste!`), and a macro
+  reached only through a glob of another module. A macro invocation read by
+  its input like any other unseen macro (`proptest!`, `thread_local!`) binds
+  only a name its input declares after an item keyword, in a `use`, or hands
+  over as a sole argument, and an empty input binds any name; an attribute
+  macro (`#[rstest]`) is an attribute, not an invocation, and this scan does
+  not read it. A `#[test]` declared inside `proptest!` is not read by this
+  scan: the existing macro-generated-test handling already reads a call in it
+  `static_unknown`, unchanged. The reading follows the scopes a bare name
+  sees (the body, the first module, then each module a `use super::*;`
+  reaches). It covers the families that credit a test by a bare call of the
+  owner's name: the unsettled name-only admission of a bare call (boundary
+  and related-test credit for an owner with no same-named rival) and the
+  same-name-rival resolution, where a macro-bound name resolves to no single
+  definition. Path-qualified calls, method calls and the other
+  `NameScope::block_binds` consumers (framework recognition, helper
+  transfer, crate-name rebinding) are unchanged: the macro reading is a
+  separate predicate (`macro_may_bind`), so an unrelated `include!` or
+  `use x::*` in a macro cannot unsettle them;
 - a test whose every call of the name settles on another definition is not
   related to the owner through any signal (direct call, file, module or
   name affinity), so it supplies neither reach nor confirming tokens;

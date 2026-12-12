@@ -1386,7 +1386,7 @@ impl OwnerCallIdentity {
         for scope in &scopes.scopes {
             let base = file_segments.map(|file| join(file, &scope.modules));
             let base = base.as_deref();
-            if scope.block_binds(name) {
+            if scope.block_binds(name) || scope.macro_may_bind(name) {
                 return Matches::Any;
             }
             let imports: Vec<&UseBinding> = scope.imports_of(name).collect();
@@ -4255,6 +4255,33 @@ pub(super) fn test_calls_only_name_other_crates(
     })
 }
 
+/// Whether an item-position macro invocation in a scope a bare `name` can
+/// see may emit or import an item of that name (#14087 shape C): the
+/// function body, then the first module, then each module a `use super::*;`
+/// reaches. The macro's expansion is not read, so the call may run the
+/// macro's item and not the owner even with no other definition indexed; the
+/// name-only admission of an unsettled call does not apply.
+fn macro_may_bind_bare_name(scopes: &[Arc<NameScope>], name: &str) -> bool {
+    let name = name.trim_start_matches("r#");
+    for scope in scopes {
+        if scope.macro_may_bind(name) {
+            return true;
+        }
+        if scope.defines.contains(name) {
+            return false;
+        }
+        if !scope.fn_body
+            && !scope
+                .globs
+                .iter()
+                .any(|glob| matches!(glob.as_deref(), Some([only]) if only == "super"))
+        {
+            return false;
+        }
+    }
+    false
+}
+
 /// Whether a bare call of the owner's name may supply a boundary input.
 /// With same-named rivals the call must settle on the owner; without rivals
 /// only a settled-away (`Other`) reading declines, while an unsettled
@@ -4278,11 +4305,16 @@ fn bare_owner_call_names_owner(
     }
     if let Some(identity) = shared_solo_owner_call_identity(index, owner) {
         let scope = identity.test_scope(test, index);
+        let scope_chain: &[Arc<NameScope>] = scope
+            .scopes
+            .as_deref()
+            .map_or(&[], |scopes| scopes.scopes.as_slice());
         match identity.target_of(&identity.resolve_spelled(&[], &scope)) {
             CallTarget::Owner => true,
             CallTarget::Other => false,
             CallTarget::Unsettled => {
-                !name_bound_outside_owner_crate(index, owner, test)
+                !macro_may_bind_bare_name(scope_chain, &owner.name)
+                    && !name_bound_outside_owner_crate(index, owner, test)
                     && !bare_name_renames_another_function(index, owner, test)
                     && !bare_name_renamed_in_nested_blocks(index, owner, test)
                     && !super::helper_transfer::test_body_shadows_name(
