@@ -460,6 +460,7 @@ pub(in crate::analysis::language) use source_utils::is_test_file as is_python_te
 use source_utils::{is_test_file, normalized_path};
 mod callee_patch;
 mod collection_config;
+mod decorator_guidance;
 mod fixture_substitution;
 mod fixtures;
 mod forwarding_decorator;
@@ -468,6 +469,7 @@ mod literal_patch;
 mod module_callees;
 mod same_class_callees;
 mod static_limits;
+mod template_registration;
 mod term_activation;
 mod test_activation;
 mod truthiness_swap;
@@ -754,6 +756,13 @@ struct PythonOwner {
     /// workspace pass fills it, which leaves such clients unidentified.
     #[serde(default)]
     route_app_aliases: Vec<route_apps::RouteAppAlias>,
+    /// A class-method owner decorated with a pydantic validator whose
+    /// decorator resolves to a `pydantic` import and whose class derives,
+    /// within its own module, from `pydantic.BaseModel`
+    /// (`decorator_guidance.rs`, #18099). Building the model then runs it.
+    /// `false` for every lookalike, which keeps construction reach closed.
+    #[serde(default)]
+    pydantic_validator: bool,
 }
 
 /// One declared parameter of a Python function owner.
