@@ -1,0 +1,17 @@
+# A clamp on an enum receiver's cast is read at each asserted variant's discriminant (#17347).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/enum_cast_receiver/tests.rs::variants_below_the_clamp_cannot_see_it",
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/enum_cast_receiver/tests.rs::a_variant_above_the_clamp_keeps_the_reading",
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/enum_cast_receiver/tests.rs::a_clamp_no_variant_reaches_is_not_reported",
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/enum_cast_receiver/tests.rs::a_receiver_that_is_not_a_spelled_variant_keeps_the_reading",
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/enum_cast_receiver/tests.rs::an_enum_that_is_not_plainly_fieldless_is_not_read",
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/enum_cast_receiver/tests.rs::any_other_use_of_the_receiver_is_not_read",
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/enum_cast_receiver/tests.rs::a_discriminant_the_cast_type_cannot_hold_is_not_read",
+]
+fixtures = [
+  "fixtures/invisible_change_enum_cast_clamp",
+  "fixtures/enum_cast_clamp_separating_variant_exposed",
+]
+code = ["crates/ripr/src/analysis/test_grip_evidence/value_contradiction/enum_cast_receiver.rs"]

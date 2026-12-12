@@ -6783,6 +6783,79 @@ fn pilot_terminal_asks_an_unreached_effect_gap_to_observe_the_effect() {
     assert!(!terminal.contains("asserts the exact value"), "{terminal}");
 }
 
+/// #16230: the top pick is on the change, while `ripr check` reads another
+/// changed spot that pilot counts as gripped as a gap. Check's Start here can
+/// then name that other gap, so the current-change line says so and binds the
+/// check command; it stays silent when check's reading agrees (`Some(0)`) and
+/// never reads a check that could not run as agreement (`None`).
+#[test]
+fn pilot_change_label_names_check_reading_of_another_changed_spot() {
+    let entries = [
+        classified_with(
+            SeamGripClass::WeaklyGripped,
+            "src/lib.rs",
+            10,
+            vec![missing()],
+            vec![related_test()],
+        ),
+        classified_with(
+            SeamGripClass::StronglyGripped,
+            "src/lib.rs",
+            3,
+            vec![],
+            vec![],
+        ),
+    ];
+    let artifacts = pilot_artifacts();
+    let cases = [
+        (
+            Some(1),
+            Some(
+                ". `ripr check` reads 1 other changed spot as a gap or cannot tell, though pilot's whole-spot reading sees a test notice it (check reads only your changed lines), so check's Start here can name a different gap: run ",
+            ),
+        ),
+        (
+            None,
+            Some(
+                ". ripr could not confirm what `ripr check` reads on the other changed spots pilot's whole-spot reading sees a test notice (check reads only your changed lines), so check's Start here can name a different gap: run ",
+            ),
+        ),
+        (Some(0), None),
+    ];
+    for (reading, expected) in cases {
+        let change = changed_lines(&[("src/lib.rs", 3), ("src/lib.rs", 10)])
+            .with_seams_counted(&entries, None)
+            .with_check_reads_open(reading);
+        let mut context = pilot_context(&artifacts);
+        context.current_change = Some(&change);
+        let terminal = render_pilot_terminal(&entries, context);
+        let md = render_pilot_summary_md(&entries, context);
+        let label = "current change: part of it (this gap is on a line changed since origin/main)";
+        assert!(terminal.contains(label), "{reading:?}:\n{terminal}");
+        match expected {
+            Some(clause) => {
+                assert!(
+                    terminal.contains(&format!("{label}{clause}ripr check --root ")),
+                    "{reading:?}:\n{terminal}"
+                );
+                assert!(
+                    md.contains(&format!(
+                        "- Current change: part of it (this gap is on a line changed since `origin/main`){clause}`ripr check --root "
+                    )),
+                    "{reading:?}:\n{md}"
+                );
+            }
+            None => {
+                assert!(
+                    terminal.contains(&format!("{label}\n")),
+                    "{reading:?}:\n{terminal}"
+                );
+                assert!(!md.contains("Start here can name"), "{reading:?}:\n{md}");
+            }
+        }
+    }
+}
+
 /// #15278 review: with nothing ranked, pilot's closing line follows what
 /// `ripr check` read on a gripped changed spot, binds the printed command to
 /// pilot's root, and never reads a check that could not run as agreement.

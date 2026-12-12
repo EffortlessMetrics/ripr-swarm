@@ -10,7 +10,7 @@ use registry::eligible_json_root;
 pub(crate) use registry::locked_at_audited_version;
 #[cfg(test)]
 pub(crate) use registry::verified_bolero_identity;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 use registry::verified_json_identity;
 #[cfg(test)]
 use registry::{JSON_MEMBER_BUDGET, json_manifest_digests};
