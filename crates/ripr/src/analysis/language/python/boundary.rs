@@ -161,13 +161,41 @@ pub(super) enum BoundaryActivation {
     UnplacedSplat,
 }
 
+/// Only unique call sites are witnesses. Keep ambiguous observations out of
+/// the iterator so a consumer matching by file and line cannot credit one.
+/// The headline still distinguishes ambiguity from a reader without locations.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct ObservedCalls {
+    located: std::collections::BTreeSet<(std::path::PathBuf, usize, String)>,
+    ambiguous: bool,
+}
+
+impl ObservedCalls {
+    fn record(&mut self, file: &std::path::Path, line: usize, statement: Option<&str>) {
+        if let Some(statement) = statement {
+            self.located
+                .insert((file.to_owned(), line, statement.trim().to_owned()));
+        } else {
+            self.ambiguous = true;
+        }
+    }
+
+    pub(super) fn iter(&self) -> impl Iterator<Item = &(std::path::PathBuf, usize, String)> {
+        self.located.iter()
+    }
+
+    fn has_locations(&self) -> bool {
+        self.ambiguous || !self.located.is_empty()
+    }
+}
+
 /// Boundary activation evidence for one changed relational predicate.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct PythonBoundaryEvidence {
     pub(super) activation: BoundaryActivation,
     /// Literal owner calls at the edited boundary. Keys retain the source statement
     /// so a separate observation in the same test cannot inherit activation.
-    pub(super) observed_calls: std::collections::BTreeSet<(std::path::PathBuf, usize, String)>,
+    pub(super) observed_calls: ObservedCalls,
     /// The equality discriminator that pins the changed boundary
     /// (`qty == item.on_hand`), named only when both operands are simple
     /// names or literals.
@@ -182,22 +210,58 @@ pub(super) struct PythonBoundaryEvidence {
 impl PythonBoundaryEvidence {
     fn assertion_is_witnessed(
         &self,
-        file: &std::path::Path,
+        owner: &PythonOwner,
+        test: &PythonTest,
         assertion: &super::PythonAssertion,
     ) -> bool {
-        self.observed_calls.contains(&(
-            file.to_owned(),
-            assertion.line,
-            assertion.text.trim().to_string(),
-        ))
+        use super::related_tests::{oracle_operand_names, owner_result_locals};
+        use super::truthiness_swap::strip_trailing_comment;
+
+        self.observed_calls.iter().any(|(file, line, statement)| {
+            if *file != test.file || *line < test.line || *line > assertion.line {
+                return false;
+            }
+            // Call rows retain the first physical line. The assertion can
+            // span lines and does not include a trailing comment.
+            if *line == assertion.line {
+                return assertion.text.trim() == statement
+                    || assertion.text.lines().next().is_some_and(|first| {
+                        strip_trailing_comment(first).trim()
+                            == strip_trailing_comment(statement).trim()
+                    });
+            }
+            // An earlier call can supply the compared value through a local
+            // only if this very assignment bound it once (#4567).
+            let Some((target, _)) = statement.split_once('=') else {
+                return false;
+            };
+            let local = target.trim();
+            super::static_limits::is_simple_python_identifier(local)
+                && oracle_operand_names(&assertion.text, local)
+                && owner_result_locals(
+                    test,
+                    &owner_module_callees(test, owner),
+                    owner.decorators.iter().any(|name| name == "async_def"),
+                )
+                .iter()
+                .any(|name| name == local)
+        })
     }
 
     pub(super) fn headline_observers(
         &self,
+        owner: &PythonOwner,
         rows: &[crate::domain::RelatedTest],
         alignments: &[super::sink_alignment::PythonRowSinkAlignment],
         candidates: &[PythonRelatedCandidate<'_>],
     ) -> Vec<String> {
+        // A lone boundary witness needs no ranking evidence, but a split
+        // call still needs an explicit abstention. Preserve the original
+        // behavior for readers that supply no statement location.
+        let singleton = rows.len() == 1;
+        if singleton && !self.observed_calls.has_locations() {
+            return Vec::new();
+        }
         let mut observers = Vec::new();
         for ((row, state), candidate) in rows.iter().zip(alignments).zip(candidates) {
             if state.state
@@ -214,10 +278,13 @@ impl PythonBoundaryEvidence {
                     && test.line == row.line
                     && test.assertions.iter().any(|assertion| {
                         assertion.text == credit.text
-                            && self.assertion_is_witnessed(&row.file, assertion)
+                            && self.assertion_is_witnessed(owner, test, assertion)
                     })
             });
             if matched {
+                if singleton {
+                    return Vec::new();
+                }
                 observers.push(row.headline_observer_evidence());
             }
         }
@@ -559,15 +626,22 @@ pub(super) fn python_boundary_evidence(
         });
     };
 
-    let mut observed_calls = std::collections::BTreeSet::new();
+    let mut observed_calls = ObservedCalls::default();
     let mut call_counts = BTreeMap::new();
     for row in &rows {
+        // Each source call contributes one row or one run of parametrized
+        // cases. Two distinct calls on a line must stay ambiguous (#17225).
+        if row.expansion.is_some_and(|case| !case.first) {
+            continue;
+        }
         *call_counts.entry((&row.file, row.line)).or_insert(0usize) += 1;
     }
     let mut record_observed = |row: &CallRow| {
-        if call_counts.get(&(&row.file, row.line)) == Some(&1) {
-            observed_calls.insert((row.file.clone(), row.line, row.text.trim().to_string()));
-        }
+        let statement = (call_counts.get(&(&row.file, row.line)) == Some(&1)).then(|| {
+            row.expansion
+                .map_or(row.text.as_str(), |case| &row.text[..case.statement_len])
+        });
+        observed_calls.record(&row.file, row.line, statement);
     };
     let mut observed_new = false;
     let mut observed_old = false;
@@ -2028,9 +2102,18 @@ pub(super) struct Binding {
     pub(super) from_default: bool,
 }
 
+/// Preserve the original statement boundary independently of display labels.
+/// A parameter value can itself contain the label delimiter.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct CaseExpansion {
+    first: bool,
+    statement_len: usize,
+}
+
 /// One analyzable call to the owner from a strong related test.
 #[derive(Clone, Debug)]
 pub(super) struct CallRow {
+    pub(super) expansion: Option<CaseExpansion>,
     /// Test file the call was read from (#8389).
     pub(super) file: std::path::PathBuf,
     pub(super) line: usize,
@@ -2226,7 +2309,7 @@ fn candidate_call_rows(
                                 })
                             })
                         });
-                        rows.extend(parametrize.cases.iter().map(|case| {
+                        rows.extend(parametrize.cases.iter().enumerate().map(|(index, case)| {
                             parametrize_case_row(
                                 &candidate.test.file,
                                 line,
@@ -2234,12 +2317,13 @@ fn candidate_call_rows(
                                 &bindings,
                                 (&elements, &dict_keys),
                                 &case_arguments,
-                                case,
+                                (index, case),
                             )
                         }));
                     }
                     _ => rows.push(CallRow {
                         file: candidate.test.file.clone(),
+                        expansion: None,
                         line,
                         text,
                         bindings,
@@ -2527,7 +2611,7 @@ fn parametrize_case_row(
     bindings: &BTreeMap<String, Binding>,
     (elements, dict_keys): ArgumentDisplays<'_>,
     case_arguments: &[(String, String)],
-    case: &BTreeMap<String, String>,
+    (index, case): (usize, &BTreeMap<String, String>),
 ) -> CallRow {
     let mut bindings = bindings.clone();
     let mut elements = elements.clone();
@@ -2555,6 +2639,10 @@ fn parametrize_case_row(
         }
     }
     CallRow {
+        expansion: Some(CaseExpansion {
+            first: index == 0,
+            statement_len: text.len(),
+        }),
         file: file.to_path_buf(),
         line,
         text: format!("{text}{PARAMETRIZE_ROW_MARKER}{}]", shown.join(", ")),
