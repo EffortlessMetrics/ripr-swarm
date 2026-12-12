@@ -218,6 +218,9 @@ Test discovery:
   statically lacks pytest, and `medium` when its layout cannot be read
   statically (system site-packages included, ambiguous `lib/python3.X`); the
   fact rides as `suggested_verify_venv_pytest: present|missing|unknown`.
+  On Windows, a project `.venv/Scripts/python.exe` or `venv/Scripts/python.exe`
+  caps the suggested PATH pytest command at `medium` because PATH may select
+  a different interpreter from the project venv (#17657).
   With no project venv the command keeps PATH `python` at its existing
   confidence: a static producer cannot know whether system Python has pytest,
   and a runtime probe would make reports and goldens host-dependent, so
@@ -281,7 +284,10 @@ Test discovery:
   import list, a `case` pattern, an augmented, tuple, annotated, `for` or
   `with ... as` target, a parameter, `global`, `del`, a keyword argument)
   leaves the name unread, as does the name's spelling inside any string
-  literal. A module that names `globals`, `vars`, `locals`, `setattr`,
+  literal. A local module import between the binding and use of a path name
+  can replace that binding in the conftest module. Such a use does not
+  establish the path, while a completed edit or a later binding can still
+  establish it (#17424). A module that names `globals`, `vars`, `locals`, `setattr`,
   `delattr`, `getattr`, `exec`, `eval`, `__dict__`, `modules`, `_getframe`,
   `f_globals`, `f_locals`, `builtins`, `__builtins__`, `__import__` or
   `import_module`, or star-imports, trusts no name. A list, set, dict or tuple value is not
@@ -312,6 +318,20 @@ Test discovery:
   such as `runtests.py`, and a test that reaches Django only through a
   project helper module are not seen, so the route keeps its command and
   the cap only lowers confidence
+- a Django project's own runner is `python manage.py test <label>` (#18098).
+  When the route would be `python -m unittest <label>`, the test module
+  imports `django`, and the directory the command runs from (the root, or a
+  nested project's directory) holds a `manage.py` whose code imports
+  `django` and holds the string literal `"DJANGO_SETTINGS_MODULE"`, the
+  command becomes `python manage.py test <label>` with the same
+  shell-quoted label, as do the per-test lines for the same module. The
+  route is `medium`, never `high`, and gains
+  `suggested_verify_django_settings: manage_py`: the settings module's
+  imports and database are not established statically, and a project that
+  tests under another settings module needs `--settings`, which is left to
+  the user. A pytest route (pytest-django) is unchanged. The editor command
+  validator accepts `python manage.py test` with workspace-local labels
+  only; options and other management commands stay refused
 
 The default name prefix is case-sensitive and does not require an underscore:
 `test`, `testCamelCase`, and `test_with_underscore` all qualify. `_test_private`,
@@ -606,7 +626,11 @@ A top-level helper function that no test calls itself is related, with the
 weak `helper_owner_call` relation, to a test that calls a same-module caller of
 it (`Version.__init__` reaching `_validate_epoch`), following bare-name calls
 for at most three hops in the helper's file. The relation is uncertain,
-carries no oracle, and never reaches `exposed`; a duplicate helper name, a
+carries no graded oracle, and never reaches `exposed`. In a `weakly_exposed`
+finding the row still shows its test's family-selected assertion and kind,
+with `oracle_strength: unknown` and miss `observation_unconfirmed`, and the
+evidence names the functions between the caller and the helper
+(`slugify calls _truncate through _modern`, #17855); a duplicate helper name, a
 parameter or local rebinding of the name, an attribute call, and comment or
 string text make no edge, nor does a caller wrapped by any decorator
 (including one whose name cannot be read, or a call form such as
@@ -678,7 +702,7 @@ name, keeps the helper out of the textual list of a handler's callees
 without keeping it out of the handler's own scope, so a test that
 requests the route is related and a test that calls the handler itself
 keeps the reading of that textual list. The
-relation is uncertain, carries no oracle, and never reaches `exposed`. For a
+relation is uncertain, carries no graded oracle, and never reaches `exposed`. For a
 route that
 another route can answer as well it is withheld, and so is a generic caller
 relation that rests on that request alone, whether the handler shares the
@@ -786,7 +810,7 @@ is not attached. Not covered: module-level or class-body
 import parametrize`), fixtures defined inside a class, `mock` or rebinding
 inside the fixture body, parameters with defaults or supplied by `@patch`,
 `autouse` fixtures and fixtures of fixtures. The relation is uncertain,
-carries no oracle, and never reaches `exposed`.
+carries no graded oracle, and never reaches `exposed`.
 
 A Python test is related to an owner only when the test references the owner.
 Same-stem file, test-name, and fixture-name proximity only rank a test that
@@ -1535,6 +1559,20 @@ the call's literal is the compared value (#15287). An operand the owner
 rebinds in any other way still keeps the limitation, unless the tests also
 pass unread inputs as above, which fail closed.
 
+For a changed `if` or `elif len(sequence) == N` threshold, a single
+`assert owner(*args) == expected` (either operand order) can establish an
+observed boundary (#16974). A direct pytest row must supply exactly one
+list or tuple argument inside the starred list or tuple, and a separate
+literal expected string. The single-parameter function may test the sequence
+directly, copy it with `list(items)`, or build `[str(item) for item in items]`.
+The reader follows empty and exact-length guards to the selected return on
+each side. A literal, index, plain f-string, concatenation or joined slice
+can establish a result. One row whose expectation accepts exactly one side
+is enough, including in a table with unresolved sibling values. Equal results
+or an expectation that rejects both sides provide no witness. When only an
+unresolved starred row or return could distinguish the change, the finding
+records an unsupported-syntax limit.
+
 A changed equality or inequality comparison (`n == 11` -> `n == 10`,
 `n != 11` -> `n != 10`, the operator unchanged) follows the same rule with a
 different witness: a strong related call counts only when the old and the new
@@ -1619,7 +1657,11 @@ as `"a" "b"` is conservatively not one either).
 Otherwise it is the `<expected value>` placeholder
 (`return value == <expected value>`, `self.total == <expected value>`,
 `result.total == <expected value>`), and no concrete expected value is
-claimed. These facts are evidence only until a later
+claimed. A signature line names no equality boundary (#17857): a `def` or
+`async def` header, or a continuation line carrying the `->` return
+annotation arrow, compares nothing, so a changed default such as
+`fast: bool = True) -> None` yields no `True == None` discriminator and no
+boundary repair card. These facts are evidence only until a later
 repair-card contract supplies the test shape, verify command, receipt command,
 and edit boundaries. Heuristic-only links, no related-test paths, and static
 limits must not emit repair guidance. "Repair guidance" here means an
@@ -2273,7 +2315,7 @@ module boundary only top-level functions are callers. A method of another
 module is never followed, because a test's bare call of its name is not shown
 to reach it. Such a
 test is related with the reach-only `cross_module_caller_call` relation: it
-carries no oracle, and when every related test is reached that way the finding
+carries no graded oracle, and when every related test is reached that way the finding
 is `static_unknown` with no repair card. Its limit is `missing_import_graph`,
 naming the caller and its file, unless a limit read from the changed line itself
 (for example `dynamic_dispatch`) applies first; either way the finding stays
@@ -2628,6 +2670,60 @@ Tests: `route_identity_tests.rs::a_nested_fixture_client_over_the_owners_app_is_
 `literal_fixture_tests.rs::a_positional_only_test_parameter_is_not_a_fixture_request`,
 `route_identity_tests.rs::an_exit_whose_value_starts_with_punctuation_fails_the_chain_closed` and
 `route_identity_tests.rs::an_exit_the_reader_cannot_use_fails_the_chain_closed`.
+
+## Route Factory and Router Inclusion Amendment (#14144, #14145)
+
+A route client may name the route's application indirectly. Two module-level
+shapes are read, each as a fact of the module that writes it, and tied to a
+route owner's decorator receiver by a workspace pass (`route_apps.rs`):
+
+- A factory: a plain, undecorated, synchronous module-level `def NAME():`
+  with no parameters and no `yield`, whose every `return` is the same name,
+  which the function does not rebind and the module binds exactly once (by
+  assignment, or by `from M import X`). A client built over a no-argument
+  call of that factory (`TestClient(build_app())`, `TestClient(app=build_app())`),
+  in the test body or in the client fixture, is the factory's application
+  when the test or fixture imports the factory from the factory's module
+  under its own symbol and does not rebind the name. A factory that is a
+  fixture parameter, a method, a call with arguments, or a factory whose
+  returned application is not the owner's (another module's `app`) leaves the
+  client unidentified.
+- An inclusion: a module-level statement `APP.include_router(ROUTER)` whose
+  router is a plain name the module binds once and whose application is a
+  name bound once. It identifies a client over `APP`, imported from that
+  module under its own symbol, as the owner's own only when the router is
+  defined in the owner's module by a call of FastAPI's `APIRouter` (the
+  unaliased `from fastapi import APIRouter`, or `fastapi.APIRouter` under
+  `import fastapi`) with no prefix (no `prefix` or `url_prefix` keyword, no
+  positional or `*`/`**` argument); any other constructor or factory
+  (`router = build_router()`) may return a router that already carries a
+  prefix, the workspace includes that router exactly once, and no module
+  spells `include_router` anywhere this read does not bind (inside a
+  function or a conditional, over a dotted or computed router, with a
+  computed prefix or a `**` argument, or as a string a `getattr` may read; a
+  `def include_router` is not an inclusion). A literal `prefix="/v1"` moves the
+  route: only a request to `prefix + path` is identified, and a request to
+  the decorator's own path through that application stays unidentified.
+  Other keywords (`tags=`, `dependencies=`) leave the path alone. Nested
+  router-in-router inclusion and Flask's `register_blueprint` are not read.
+
+Either alias only widens identity from unidentified to own; it never
+overrides a rival reading. Route-response credit is unchanged: the
+workspace's `include_router(` marker still withdraws it, so an exact
+response assertion through an included router reads `weakly_exposed`.
+
+Tests: `route_apps/tests.rs::a_client_over_the_routes_own_factory_is_identified`,
+`route_apps/tests.rs::a_client_fixture_over_the_factory_is_identified`,
+`route_apps/tests.rs::a_factory_the_reader_cannot_settle_leaves_the_client_unidentified`,
+`route_apps/tests.rs::a_rebound_or_foreign_factory_is_not_identified`,
+`route_apps/tests.rs::a_factory_in_another_module_returning_the_imported_app_is_identified`,
+`route_apps/tests.rs::a_client_over_the_application_that_includes_the_router_is_identified`,
+`route_apps/tests.rs::an_application_that_does_not_include_the_router_earns_no_credit`,
+`route_apps/tests.rs::a_prefixed_inclusion_matches_only_the_prefixed_path`,
+`route_apps/tests.rs::an_inclusion_the_reader_cannot_settle_fails_closed`,
+`route_apps/tests.rs::a_definition_of_include_router_is_not_an_inclusion`,
+`route_apps/tests.rs::a_router_from_an_unknown_constructor_or_factory_is_not_read_as_unprefixed` and
+`route_apps/tests.rs::the_alias_pass_records_each_kind_for_its_receiver`.
 
 ## Metrics
 

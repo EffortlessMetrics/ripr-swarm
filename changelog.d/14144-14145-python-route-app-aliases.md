@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Python route clients built over a factory call (`TestClient(build_app())`) or over an application that includes the route's router (`app.include_router(router)`, with a literal `prefix=` matched against the request path) are now identified as the route's own application instead of reading `static_unknown`; unreadable factories and inclusions stay unidentified (#14144, #14145).
