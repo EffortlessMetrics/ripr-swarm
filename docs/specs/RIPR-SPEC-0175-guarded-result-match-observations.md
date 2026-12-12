@@ -584,7 +584,9 @@ the #13162 `expect_response` comparison shape.
 - `crates/ripr/src/analysis/classify/related_tests/tests.rs::given_lexical_fallback_file_when_wrapper_probe_then_lexical_scanners_still_defeats`
 - `crates/ripr/src/analysis/classify/related_tests/tests.rs::given_parser_backed_file_with_no_shadow_facts_then_seam_callee_call_stays_related`
 - `crates/ripr/src/analysis/classify/reveal.rs::tests::guarded_result_match_*`
-- `crates/ripr/src/analysis/test_grip_evidence/tests.rs::guarded_result_match_*`
+- `crates/ripr/src/analysis/test_grip_evidence/tests.rs::guarded_result_match_discrimination_follows_the_exact_variant`
+- `crates/ripr/src/analysis/test_grip_evidence/tests.rs::guarded_result_match_on_return_value_seam_compares_the_changed_variant`
+- `crates/ripr/src/analysis/test_grip_evidence/tests.rs::guarded_result_match_on_success_payload_return_value_seam_requires_ok_observation`
 - `crates/ripr/src/output/agent_seam_packets_tests.rs::kind_gate_error_variant_seam_with_guarded_result_match_strong_test_is_nominated`
 - `fixtures/guarded_result_match_owner_observation`
 - `fixtures/guarded_result_match_positive`

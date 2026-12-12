@@ -420,11 +420,12 @@ Integration smoke tests — `crates/ripr/tests/cli_smoke.rs`:
 - `receipt_check_gap_prefers_the_current_file_over_a_0_10_receipt`
 - `receipt_check_gap_names_the_file_it_looked_for_and_the_path_route`
 
-Emitter-alignment tests (PR 2):
+The packet, report and LSP controls below cover missing commands and
+output paths. The CLI tests check the generated TypeScript command.
 
-- `crates/ripr/src/output/tests.rs::agent_seam_packet_receipt_command_is_canonical`
-- `crates/ripr/src/output/tests.rs::first_pr_packet_receipt_command_is_canonical`
-- `crates/ripr/src/lsp/tests.rs::backend_repair_packet_receipt_command_is_canonical`
+- `crates/ripr/src/output/agent_seam_packets_tests.rs::gap_record_packet_rejects_missing_receipt_command`
+- `crates/ripr/src/output/first_pr/tests.rs::receipt_path_is_the_out_path_the_printed_receipt_command_writes`
+- `crates/ripr/src/lsp/tests.rs::gap_code_actions_suppress_first_repair_packet_without_verify_or_receipt_command`
 - `crates/ripr/src/cli/commands/tests.rs::typescript_preview_receipt_command_parses_as_receipt_write`
 - `crates/ripr/src/cli/commands/tests.rs::typescript_preview_receipt_command_is_not_ripr_outcome`
 
