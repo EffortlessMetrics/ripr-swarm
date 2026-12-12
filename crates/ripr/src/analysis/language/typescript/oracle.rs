@@ -1642,6 +1642,7 @@ pub(crate) fn expect_assertion_from_expression(
         oracle_confidence,
         rendered_call,
         loose_number_expected: false,
+        loose_literal_pin: false,
         compares_reference_identity,
         expected_object_const: None,
     })
@@ -1830,6 +1831,7 @@ pub(crate) fn ava_assertion_from_expression(
         oracle_confidence,
         rendered_call: Some(format!("{receiver}.{method}(...)")),
         loose_number_expected: false,
+        loose_literal_pin: false,
         expected_object_const: None,
         compares_reference_identity: TypeScriptAssertion::ava_compares_reference_identity(method),
     })
@@ -2601,6 +2603,9 @@ fn assert_call_assertion(
     let loose_equality = matches!(method, "equal" | "deepEqual")
         && matches!(oracle_kind, OracleKind::RelationalCheck);
     let deep = method == "deepEqual";
+    // Set where rule 2 fires; `ts_loose_literal_demotions` reads the pin
+    // weak again for a change that may alter the value's type (#17991).
+    let mut loose_literal_pin = false;
     let resolved_const = call
         .arguments
         .get(1)
@@ -2617,6 +2622,7 @@ fn assert_call_assertion(
     {
         oracle_kind = OracleKind::ExactValue;
         oracle_strength = OracleStrength::Strong;
+        loose_literal_pin = true;
     }
     // Rule 2's typed amendment: `0` and `1` stay weak here, and the
     // classifier credits them against an owner declared to return `number`.
@@ -2684,6 +2690,7 @@ fn assert_call_assertion(
         oracle_confidence,
         rendered_call: Some(rendered_call),
         loose_number_expected,
+        loose_literal_pin,
         expected_object_const: None,
         compares_reference_identity: TypeScriptAssertion::node_assert_compares_reference_identity(
             method,
@@ -3029,6 +3036,7 @@ pub(crate) fn chai_expect_assertion_from_expression(
         oracle_confidence,
         rendered_call: Some(rendered),
         loose_number_expected: false,
+        loose_literal_pin: false,
         expected_object_const: None,
         compares_reference_identity: false,
     })

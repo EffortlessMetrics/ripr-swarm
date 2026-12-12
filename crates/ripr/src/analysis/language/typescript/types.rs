@@ -1100,6 +1100,12 @@ pub(crate) struct TypeScriptRelatedCandidate<'a> {
 }
 
 impl<'a> TypeScriptRelatedCandidate<'a> {
+    /// The same relation read against `test`, a per-change copy of this
+    /// candidate's test (`ts_loose_literal_demotions`).
+    pub(crate) fn with_test(self, test: &'a TypeScriptTest) -> Self {
+        Self { test, ..self }
+    }
+
     pub(super) fn with_owner_path(
         test: &'a TypeScriptTest,
         relation: TypeScriptRelationKind,
@@ -1189,6 +1195,13 @@ pub(crate) struct TypeScriptAssertion {
     /// credits it against an owner declared to return `number`
     /// (`ts_typed_loose_number_facts`).
     pub(crate) loose_number_expected: bool,
+    /// RIPR-SPEC-0247 rule 2: this `exact_value` / strong reading comes from
+    /// loose `==` equality (`equal`, legacy `deepEqual`) against a literal
+    /// that only its own type's values equal, apart from a value of another
+    /// type that coerces to it (`"8080" == 8080`, `["ann"] == "ann"`). The
+    /// classifier keeps the reading only for a change that keeps the value's
+    /// type (`ts_loose_literal_demotions`, #17991).
+    pub(crate) loose_literal_pin: bool,
     /// Whether this matcher compares objects by reference identity
     /// (`===` / `Object.is`), so RIPR-SPEC-0246 rule 1 can pin a
     /// copy-for-identity change. Built-in `toBe`, `strictEqual`, and AVA
