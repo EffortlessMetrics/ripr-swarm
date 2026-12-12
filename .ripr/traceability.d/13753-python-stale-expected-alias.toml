@@ -1,6 +1,7 @@
 [[extend]]
 id = "RIPR-SPEC-0310"
 tests = [
+  "crates/ripr/tests/python_stale_raised_type_closure.rs::stale_alias_evidence_requires_the_same_unmodified_class_across_files",
   "crates/ripr/tests/python_stale_raised_type_closure.rs::aliased_old_class_beside_a_direct_pin_still_refuses_closure",
   "crates/ripr/src/analysis/language/python/exception_variant_tests.rs::stale_aliased_expectation_requires_one_unmodified_import_of_the_old_class",
 ]

@@ -96,7 +96,9 @@ could not be verified without trusting hand-authored JSON.
    (`from shop.core import Old as Legacy` or `import shop.core as errors`
    followed by `errors.Old`). The owner and pytest imports must be verified.
    The test imports the owner by its own name and the alias resolves once to
-   the same module or to the untouched builtin in `builtins`. A competing
+   the same module or to the untouched builtin in `builtins`. With an alias,
+   a direct assertion on a local class must import it from the owner's module too.
+   A competing
    binding, write or unknown class identity withholds this reading. A second
    spelling of the same old class therefore preserves a direct stale pin
    (#13753). Such an assertion is expected to fail wherever the test reaches
@@ -199,7 +201,8 @@ could not be verified without trusting hand-authored JSON.
   `stale_old_type_test_is_not_reported_closed_and_names_both_types`,
   `new_type_forms_close_the_gap`,
   `old_type_assertion_of_a_subclass_raise_is_not_stale_and_does_not_close`,
-  `aliased_old_class_beside_a_direct_pin_still_refuses_closure`.
+  `aliased_old_class_beside_a_direct_pin_still_refuses_closure`,
+  `stale_alias_evidence_requires_the_same_unmodified_class_across_files`.
 - `crates/ripr/src/agent/artifact.rs` tests:
   `stale_raised_type_pin_refuses_python_closure_and_names_both_types`;
   `crates/ripr/src/analysis/stale_raised_type_pin.rs`:

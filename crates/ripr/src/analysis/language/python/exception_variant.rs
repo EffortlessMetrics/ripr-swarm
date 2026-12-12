@@ -704,6 +704,7 @@ fn stale_pins(
     }
     let mut pins = Vec::new();
     let mut used_alias = false;
+    let mut plain_tests = Vec::new();
     for candidate in oracle_tests {
         for assertion in candidate
             .test
@@ -715,6 +716,7 @@ fn stale_pins(
                 if plain_expected_classes(expected)
                     .is_some_and(|names| names.iter().all(|class| *class == old_type))
                 {
+                    plain_tests.push(candidate.test);
                     return Some(());
                 }
                 let (owner, module) = alias_scope?;
@@ -774,7 +776,11 @@ fn stale_pins(
     }
     if used_alias {
         let (owner, module) = alias_scope?;
-        if !stale_alias::classes_intact(module_source?, owner, module, &old_type, &new_type) {
+        if !plain_tests
+            .iter()
+            .all(|test| stale_alias::same_plain_class(test, owner, &old_type))
+            || !stale_alias::classes_intact(module_source?, owner, module, &old_type, &new_type)
+        {
             return None;
         }
     }

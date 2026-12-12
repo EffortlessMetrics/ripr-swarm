@@ -9,6 +9,23 @@ use super::{
     stable_test_bindings,
 };
 
+fn owner_import<'a>(test: &'a PythonTest, owner: &PythonOwner) -> Option<&'a str> {
+    let entry = plain_class_import(&test.imports, &owner.name)?;
+    (owner_module_paths(&owner.file).contains(&entry.source_module)
+        && import_source_module_matches_owner(entry, owner, &test.file))
+    .then_some(entry.source_module.as_str())
+}
+
+/// In a mixed set of pins, an unaliased class must refer to the same
+/// definition as the alias. An identically named import from a different
+/// module may even be a broad exception. The plain reader already checks
+/// builtin names for rebinding.
+pub(super) fn same_plain_class(test: &PythonTest, owner: &PythonOwner, old: &str) -> bool {
+    builtin_chain(old).is_some()
+        || plain_class_import(&test.imports, old)
+            .is_some_and(|class| owner_import(test, owner) == Some(class.source_module.as_str()))
+}
+
 /// A single `from M import Old as Alias` or a module receiver `m.Old`.
 /// A tuple that was unreadable under the plain-name rule stays unreadable.
 pub(super) fn resolves(
@@ -30,12 +47,10 @@ pub(super) fn resolves(
         _ => return false,
     };
     let bindings = &test.constant_rebinding;
-    let Some(entry) = plain_class_import(&test.imports, &owner.name) else {
+    let Some(owner_module) = owner_import(test, owner) else {
         return false;
     };
-    if !owner_module_paths(&owner.file).contains(&entry.source_module)
-        || !import_source_module_matches_owner(entry, owner, &test.file)
-        || !stable_test_bindings(test, owner, old, new)
+    if !stable_test_bindings(test, owner, old, new)
         || bindings.rebinds(alias)
         || bindings.assigns_attribute(alias)
         || bindings
@@ -53,7 +68,7 @@ pub(super) fn resolves(
     let class_module = if builtin_chain(old).is_some() {
         "builtins"
     } else {
-        entry.source_module.as_str()
+        owner_module
     };
     if !receiver {
         return binding.source_module == class_module && binding.imported == old;
