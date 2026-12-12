@@ -128,7 +128,17 @@ uses for doc examples (`MemberCrates::default_test_features`,
 `test_gate_is_default_enabled`), with `test` as the build's own flag: a
 feature outside the default closure, a negation, a target or custom atom, a
 `cfg_attr` and an unreadable manifest resolve nothing and keep the readings
-above.
+above. One negation resolves (#17399): `not(P)` where `P` is false on every
+native host, that is `target_family = "wasm"`, `target_arch = "wasm32"` or
+`"wasm64"`, an `any(..)` of only those, or an `all(..)` holding one. A plain
+`cargo test` builds for the host unless Cargo is told otherwise, so the test
+is compiled. The rule applies only when nothing visible to the analysis may
+select another target: `CARGO_BUILD_TARGET` is unset, and no
+`.cargo/config` / `.cargo/config.toml` at the root, an ancestor or the Cargo
+home sets `[build] target` or fails to read or parse
+(`cargo_configuration_may_select_a_target`, the inputs the seam cache key
+already binds). A `--target` on a CI command line is not visible and is not
+modelled; ripr reads the plain host `cargo test`.
 `cfg(false)` is read through the same shared evaluator, which does not yet
 evaluate the literal, so a test gated only by it is withheld rather than kept.
 Likewise `#[cfg_attr(test, ignore)]` and `#[cfg_attr(test, should_panic)]`
@@ -1387,6 +1397,12 @@ test is not read as an oracle.
 - A paired fixture: a `cfg(feature)` test whose feature is off by default is
   withheld (`gap_withheld_feature_gated_test`); an `#[ignore]` test keeps the
   gap (`gap_kept_ignored_test`).
+- `native_host_test_gate.rs` pins the native-host negation (#17399): a
+  test under `not(target_family = "wasm")`, a `wasm32` arch negation or
+  their `any`/`all` forms reads `exposed` like the ungated control, while a
+  positive wasm gate, `not(unix)`, `not(target_os = "linux")`, a mixed
+  `not(any(wasm32, unix))`, and a Cargo configuration that sets or may set
+  `[build] target` do not.
 - `default_feature_test_gate.rs` pins the default-feature rule (#8780): a
   file, function or `all(test, ..)` gate on a feature in the default closure
   reads `exposed` like the ungated control, while a non-default feature, a
@@ -1435,7 +1451,8 @@ a credited weak oracle) and semver `op()` (reach with no retained test, #5344).
 
 - Crediting any assertion, or changing equality admission.
 - Evaluating Cargo features or `cfg` predicates, beyond a plain gate that the
-  package's default features prove true (#8780).
+  package's default features prove true (#8780) or a negated WebAssembly
+  target on a native host build (#17399).
 - A population claim. The rates describe the corpus only.
 
 ## Acceptance Examples
