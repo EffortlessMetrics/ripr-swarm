@@ -1,0 +1,12 @@
+diff --git a/src/m.ts b/src/m.ts
+index f32a647..08d8721 100644
+--- a/src/m.ts
++++ b/src/m.ts
+@@ -2,6 +2,6 @@ export function build(name: string, age: number) {
+   return {
+     name: name,
+     adult: age >= 18,
+-    level: age * 2,
++    level: age * 3,
+   };
+ }

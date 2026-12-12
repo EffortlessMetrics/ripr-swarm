@@ -122,3 +122,57 @@ fn literal_and_value_expectations_stay_exact_value() -> Result<(), String> {
     assert_eq!(got.class, ExposureClass::Exposed, "{got:?}");
     Ok(())
 }
+
+/// #17983: an expected literal that holds a matcher or a spread of the
+/// observed value below its top level reads weak and reports the keys it
+/// still pins with a scalar literal.
+#[test]
+fn a_partial_expected_literal_reads_weak_and_lists_its_literal_keys() {
+    for (body, pinned) in [
+        (
+            "  expect(score(100)).toEqual({ a: 1, b: expect.any(Number) });",
+            Some("{ a: 1 }"),
+        ),
+        (
+            "  expect(score(100)).toStrictEqual({ a: { id: expect.anything() }, 'b': \"x\", c: -2 });",
+            Some("{ b: \"x\", c: -2 }"),
+        ),
+        (
+            "  expect(score(100)).toEqual({ a: 1, ...score(100), b: null });",
+            Some("{ b: null }"),
+        ),
+        (
+            "  expect(score(100)).toEqual({ a: 1, [k]: expect.any(Number), b: true, a: [expect.any(Number)] });",
+            Some("{ b: true }"),
+        ),
+        (
+            "  expect(score(100)).toEqual({ a: expect.any(Number) });",
+            Some("{}"),
+        ),
+        (
+            "  expect([score(100)]).toEqual([expect.any(Boolean)]);",
+            None,
+        ),
+    ] {
+        let assertion = extracted_assertion(body);
+        assert_eq!(assertion.oracle_kind, OracleKind::RelationalCheck, "{body}");
+        assert_eq!(assertion.oracle_strength, OracleStrength::Weak, "{body}");
+        assert_eq!(assertion.expected_object_const.as_deref(), pinned, "{body}");
+    }
+}
+
+#[test]
+fn an_expected_literal_with_no_unpinned_part_keeps_its_reading() {
+    for body in [
+        "  expect(score(100)).toEqual({ a: 1, b: [2, 3] });",
+        "  expect(score(100)).toEqual({ ...base, a: 1 });",
+        "  expect(score(100)).toEqual({ a: other(1) });",
+        "  expect(score(100)).toMatchObject({ a: expect.any(Number) });",
+    ] {
+        let assertion = extracted_assertion(body);
+        assert_eq!(assertion.expected_object_const, None, "{body}");
+        if assertion.matcher != "toMatchObject" {
+            assert_eq!(assertion.oracle_kind, OracleKind::ExactValue, "{body}");
+        }
+    }
+}

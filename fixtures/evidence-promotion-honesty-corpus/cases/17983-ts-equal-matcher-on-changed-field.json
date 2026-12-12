@@ -1,0 +1,24 @@
+{
+  "id": "ts_equal_matcher_on_changed_field",
+  "language": "typescript",
+  "tier": "pure",
+  "source_fixture": "fixtures/typescript_equal_matcher_on_changed_field",
+  "vector": "to_equal_with_an_asymmetric_matcher_on_the_changed_field_cannot_pin_it",
+  "probe_family": "field_construction",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    }
+  ]
+}

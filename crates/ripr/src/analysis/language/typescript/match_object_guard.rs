@@ -395,7 +395,12 @@ pub(crate) fn ts_match_object_pin_assertion(
     test: &TypeScriptTest,
     assertion: &TypeScriptAssertion,
 ) -> bool {
+    // #17983: a `toEqual` / `toStrictEqual` whose expected literal leaves
+    // part of the value unpinned carries its literal keys the same way.
+    let partial_equal = matches!(assertion.matcher.as_str(), "toEqual" | "toStrictEqual")
+        && assertion.expected_object_const.is_some();
     (assertion.matcher == "toMatchObject"
+        || partial_equal
         || (assertion.matcher == "like" && ts_test_file_imports_ava(test)))
         && matches!(assertion.oracle_kind, OracleKind::RelationalCheck)
         && assertion.error_payload.is_none()

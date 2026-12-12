@@ -1540,6 +1540,22 @@ pub(crate) fn expect_assertion_from_expression(
         oracle_kind = OracleKind::RelationalCheck;
         oracle_strength = OracleStrength::Weak;
     }
+    // #17983: an expected object or array literal that holds an asymmetric
+    // matcher or a spread of the observed value below its top level pins only
+    // the keys it writes as scalar literals; the match-object rule reads them.
+    let mut expected_object_const = None;
+    if !negated
+        && matches!(matcher, "toEqual" | "toStrictEqual")
+        && outer_call.arguments.len() == 1
+        && let Some(partial) = outer_call
+            .arguments
+            .first()
+            .and_then(|arg| partial_equal_expected(arg, source, observed_expression.as_deref()))
+    {
+        oracle_kind = OracleKind::RelationalCheck;
+        oracle_strength = OracleStrength::Weak;
+        expected_object_const = partial.pinned_object;
+    }
     // An equality on a derived property of the changed value (`typeof f(x)`,
     // `[f(x)].length`) observes the value's kind or a constant container size,
     // which the changed behavior need not move; it is not an exact value check.
@@ -1643,7 +1659,7 @@ pub(crate) fn expect_assertion_from_expression(
         rendered_call,
         loose_number_expected: false,
         compares_reference_identity,
-        expected_object_const: None,
+        expected_object_const,
     })
 }
 
@@ -3224,9 +3240,12 @@ fn bigint_zero_is_falsy(literal: &str) -> bool {
 /// (`expect.any(..)`, `expect.not.stringContaining(..)`, ...): a Jest/Vitest
 /// asymmetric matcher. Parentheses and TS wrappers do not hide it.
 pub(crate) fn is_top_level_asymmetric_matcher_argument(arg: &Argument<'_>) -> bool {
-    let Some(expression) = arg.as_expression() else {
-        return false;
-    };
+    arg.as_expression()
+        .is_some_and(is_asymmetric_matcher_expression)
+}
+
+/// [`is_top_level_asymmetric_matcher_argument`] for any expression.
+pub(crate) fn is_asymmetric_matcher_expression(expression: &Expression<'_>) -> bool {
     let mut current = expression.get_inner_expression();
     let mut descended = false;
     loop {
