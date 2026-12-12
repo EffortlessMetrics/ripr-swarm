@@ -341,3 +341,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_unittest_list_equal_equal_values (28)
+
+Reason:
+RIPR-SPEC-0028: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless python_unittest_list_equal_equal_values --reason "..."`
+
+Updated:
+- `expected/human.txt`

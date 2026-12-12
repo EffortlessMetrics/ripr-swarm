@@ -23,7 +23,6 @@ Start here:
   Analyzer limit: code generated at run time; the Python preview adapter saw metaprogramming syntax and does not infer runtime-created behavior
   Related test: tests/test_models.py:4 test_build_model_sets_name
   Evidence: reach yes · infection unknown · propagation unknown · observation yes · assertion unknown
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 1 related Python test(s) found for owner `build_model`
     - infection unknown: Analysis limit (code generated at run time) prevents a safe Python infection claim
     - 4 more detail line(s) in --format human-full

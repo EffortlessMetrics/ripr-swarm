@@ -347,3 +347,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — effect_assertion_in_false_block (28)
+
+Reason:
+RIPR-SPEC-0197: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless effect_assertion_in_false_block --reason "..."`
+
+Updated:
+- `expected/human.txt`

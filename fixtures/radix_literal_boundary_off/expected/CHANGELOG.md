@@ -297,3 +297,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — radix_literal_boundary_off (24)
+
+Reason:
+RIPR-SPEC-0001: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless radix_literal_boundary_off --reason "..."`
+
+Updated:
+- `expected/human.txt`

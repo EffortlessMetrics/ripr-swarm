@@ -443,3 +443,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — wildcard_oracle_wildcard_original (33)
+
+Reason:
+RIPR-SPEC-0108: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless wildcard_oracle_wildcard_original --reason "..."`
+
+Updated:
+- `expected/human.txt`

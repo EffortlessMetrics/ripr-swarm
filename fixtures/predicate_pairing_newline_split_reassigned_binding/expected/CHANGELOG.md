@@ -473,3 +473,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — predicate_pairing_newline_split_reassigned_binding (38)
+
+Reason:
+RIPR-SPEC-0186: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless predicate_pairing_newline_split_reassigned_binding --reason "..."`
+
+Updated:
+- `expected/human.txt`

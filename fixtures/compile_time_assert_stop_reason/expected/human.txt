@@ -23,7 +23,6 @@ Start here:
     configured test runner (`cargo test` for ordinary Cargo tests). The static class may remain
     unknown
   Evidence: reach weak · infection unknown · propagation unknown · observation unknown · assertion unknown
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach weak: Tests call `n`, which reads the changed constant `N`; whether the tested path executes that read is not established: n_is_twelve
     - infection unknown: Changed syntax is not mapped to a high-confidence change type
     - 6 more detail line(s) in --format human-full

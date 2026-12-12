@@ -21,7 +21,6 @@ Start here:
     them with exact equality would check the same values. Add a test with an input whose boolean
     result differs between the old and new code, and assert that result
   Evidence: reach yes · infection weak · propagation yes · observation yes · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: Related tests appear to reach is_pow2: powers_and_non_powers
     - infection weak: Every related test asserts the owner only at literal inputs where the changed owner and its baseline evaluate to the same value (for example `is_pow2(4)`), so no…
     - 8 more detail line(s) in --format human-full

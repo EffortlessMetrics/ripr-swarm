@@ -25,7 +25,6 @@ Start here:
     name `Money`, but the preview adapter cannot bind the instance a test builds to the class, so it
     does not claim that no test reaches the owner
   Evidence: reach unknown · infection unknown · propagation unknown · observation no · assertion no
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach unknown: `__bool__` may be reached through a dunder method Python invokes by syntax; the preview adapter cannot bind a test instance to its class, so test reach is not…
     - infection unknown: Analysis limit (call target chosen at run time) prevents a safe Python infection claim
     - 6 more detail line(s) in --format human-full

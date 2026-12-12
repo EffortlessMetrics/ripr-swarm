@@ -508,3 +508,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — split_test_boundary_oracle (43)
+
+Reason:
+RIPR-SPEC-0186: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless split_test_boundary_oracle --reason "..."`
+
+Updated:
+- `expected/human.txt`

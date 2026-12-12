@@ -59,3 +59,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_added_fallback_populated_input (6)
+
+Reason:
+RIPR-SPEC-0243: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless typescript_added_fallback_populated_input --reason "..."`
+
+Updated:
+- `expected/human.txt`

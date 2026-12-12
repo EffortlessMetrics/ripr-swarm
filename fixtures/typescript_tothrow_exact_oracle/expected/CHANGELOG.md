@@ -801,3 +801,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_tothrow_exact_oracle (54)
+
+Reason:
+RIPR-SPEC-0097: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless typescript_tothrow_exact_oracle --reason "..."`
+
+Updated:
+- `expected/human.txt`

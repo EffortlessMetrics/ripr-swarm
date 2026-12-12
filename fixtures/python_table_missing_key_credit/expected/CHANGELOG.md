@@ -195,3 +195,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_table_missing_key_credit (17)
+
+Reason:
+RIPR-SPEC-0028: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless python_table_missing_key_credit --reason "..."`
+
+Updated:
+- `expected/human.txt`

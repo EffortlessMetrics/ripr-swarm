@@ -779,3 +779,14 @@ Command:
 
 Updated:
 - `expected/check.json`
+
+## Pending — ts_dynamic_oracle (48)
+
+Reason:
+RIPR-SPEC-0087: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless ts_dynamic_oracle --reason "..."`
+
+Updated:
+- `expected/human.txt`

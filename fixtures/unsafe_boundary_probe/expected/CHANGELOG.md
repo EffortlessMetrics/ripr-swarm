@@ -566,3 +566,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — unsafe_boundary_probe (47)
+
+Reason:
+RIPR-SPEC-0168: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless unsafe_boundary_probe --reason "..."`
+
+Updated:
+- `expected/human.txt`

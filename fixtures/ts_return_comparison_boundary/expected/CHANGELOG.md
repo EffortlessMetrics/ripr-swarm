@@ -542,3 +542,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — ts_return_comparison_boundary (42)
+
+Reason:
+RIPR-SPEC-0027: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless ts_return_comparison_boundary --reason "..."`
+
+Updated:
+- `expected/human.txt`

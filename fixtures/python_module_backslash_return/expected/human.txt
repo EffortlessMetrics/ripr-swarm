@@ -26,7 +26,6 @@ Start here:
     values into their use sites, so it does not grade this edit as a gap
   No discriminating test identified: only name or file matches were retained, with no established test path (1 matched before the display limit).
   Evidence: reach weak · infection unknown · propagation unknown · observation weak · assertion unknown
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach weak: 1 heuristic Python test link(s) found for owner `<module>`; relation is uncertain
     - infection unknown: Analysis limit (imports not followed) prevents a safe Python infection claim
     - 4 more detail line(s) in --format human-full

@@ -635,3 +635,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — binding_value_fail_closed (47)
+
+Reason:
+RIPR-SPEC-0158: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless binding_value_fail_closed --reason "..."`
+
+Updated:
+- `expected/human.txt`

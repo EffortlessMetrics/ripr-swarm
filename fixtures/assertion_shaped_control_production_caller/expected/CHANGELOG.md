@@ -669,3 +669,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — assertion_shaped_control_production_caller (47)
+
+Reason:
+RIPR-SPEC-0133: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless assertion_shaped_control_production_caller --reason "..."`
+
+Updated:
+- `expected/human.txt`

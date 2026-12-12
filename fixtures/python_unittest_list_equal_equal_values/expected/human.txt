@@ -26,7 +26,6 @@ Start here:
     equality; mixed scalar kinds and nonliteral returns remain outside this bounded evidence
   Related test: tests/test_labels.py:4 test_labels
   Evidence: reach yes · infection yes · propagation yes · observation weak · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 1 related Python test(s) found for owner `labels`
     - infection yes: Changed Python return expression can alter the owner return value: `return [1, True]`
     - 5 more detail line(s) in --format human-full

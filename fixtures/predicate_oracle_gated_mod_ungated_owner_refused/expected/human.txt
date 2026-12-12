@@ -23,7 +23,6 @@ Start here:
     tighten a test only if this finds a gap; compare old and new code with the project's configured
     test runner (`cargo test` for ordinary Cargo tests). The static class may remain unknown
   Evidence: reach yes · infection weak · propagation unknown · observation no · assertion no
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: Related tests appear to reach gate: pins
     - infection weak: Related tests contain input values, but the equality-boundary check is missing
     - 7 more detail line(s) in --format human-full

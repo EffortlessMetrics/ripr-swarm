@@ -45,3 +45,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_tuple_guard_other_branch (5)
+
+Reason:
+RIPR-SPEC-0443: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless rust_tuple_guard_other_branch --reason "..."`
+
+Updated:
+- `expected/human.txt`

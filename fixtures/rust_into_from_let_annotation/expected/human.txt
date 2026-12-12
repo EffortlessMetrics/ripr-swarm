@@ -16,7 +16,6 @@ Start here:
   Changed behavior: Fahrenheit(c.0 * 9 / 5 + 32)
   Related test: src/lib.rs:17 boiling_converts
   Evidence: reach yes · infection yes · propagation yes · observation yes · assertion yes
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: Related tests appear to reach from: boiling_converts
     - infection yes: Reachable tests can plausibly activate this changed behavior
     - 6 more detail line(s) in --format human-full

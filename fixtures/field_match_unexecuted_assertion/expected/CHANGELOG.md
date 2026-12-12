@@ -421,3 +421,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — field_match_unexecuted_assertion (34)
+
+Reason:
+RIPR-SPEC-0229: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless field_match_unexecuted_assertion --reason "..."`
+
+Updated:
+- `expected/human.txt`

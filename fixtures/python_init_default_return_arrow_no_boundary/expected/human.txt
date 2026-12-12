@@ -30,7 +30,6 @@ Start here:
   Test node: tests/test_lock.py::test_default_lock_yields
   Verify command (Bash): (cd -P -- <cwd>/fixtures/python_init_default_return_arrow_no_boundary/input && python -m pytest tests/test_lock.py::test_default_lock_yields) (high)
   Evidence: reach yes · infection yes · propagation weak · observation weak · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 1 related Python test(s) found for owner `__init__`
     - infection yes: Changed Python expression can alter preview-classified predicate behavior: `def __init__(self, *, fast: bool = True) -> None:`
     - 5 more detail line(s) in --format human-full

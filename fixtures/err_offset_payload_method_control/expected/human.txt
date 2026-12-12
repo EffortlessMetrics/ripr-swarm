@@ -17,7 +17,6 @@ Start here:
   Changed behavior: return Err(CartError::Full((self.items.len()).min(9)))
   Related test: tests/cart.rs:4 a_full_cart_refuses_the_item
   Evidence: reach yes · infection yes · propagation weak · observation yes · assertion not established
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: Related tests appear to reach add: a_full_cart_refuses_the_item
     - infection yes: Reachable tests can plausibly activate this changed behavior
     - 8 more detail line(s) in --format human-full

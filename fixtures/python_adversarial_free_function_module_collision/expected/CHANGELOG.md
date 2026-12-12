@@ -783,3 +783,14 @@ Updated:
 - `expected/human-full.txt`
 - `expected/sarif.json`
 - `expected/github.txt`
+
+## Pending — python_adversarial_free_function_module_collision (46)
+
+Reason:
+RIPR-SPEC-0028: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless python_adversarial_free_function_module_collision --reason "..."`
+
+Updated:
+- `expected/human.txt`

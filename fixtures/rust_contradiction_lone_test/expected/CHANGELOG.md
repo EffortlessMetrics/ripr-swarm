@@ -121,3 +121,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_contradiction_lone_test (11)
+
+Reason:
+RIPR-SPEC-0108: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless rust_contradiction_lone_test --reason "..."`
+
+Updated:
+- `expected/human.txt`

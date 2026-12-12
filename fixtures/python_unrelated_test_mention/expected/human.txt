@@ -29,7 +29,6 @@ Start here:
     owner with an exact return-value assertion, run the project's native Python test command, then
     rerun `ripr check` to refresh the finding
   Evidence: reach no · infection yes · propagation yes · observation no · assertion no
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach no: 0 related Python test(s) found for owner `apply_discount`
     - infection yes: Changed Python return expression can alter the owner return value: `return amount - 10`
     - 4 more detail line(s) in --format human-full

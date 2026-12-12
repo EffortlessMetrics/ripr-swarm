@@ -681,3 +681,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — unwrap_err_variant_positive (53)
+
+Reason:
+RIPR-SPEC-0106: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless unwrap_err_variant_positive --reason "..."`
+
+Updated:
+- `expected/human.txt`

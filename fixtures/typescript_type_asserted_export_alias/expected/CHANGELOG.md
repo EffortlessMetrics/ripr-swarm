@@ -23,3 +23,14 @@ Command:
 
 Updated:
 - `expected/check.json`
+
+## Pending — typescript_type_asserted_export_alias (3)
+
+Reason:
+RIPR-SPEC-0095: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless typescript_type_asserted_export_alias --reason "..."`
+
+Updated:
+- `expected/human.txt`

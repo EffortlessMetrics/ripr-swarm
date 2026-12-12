@@ -138,3 +138,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — compile_time_assert_stop_reason (13)
+
+Reason:
+RIPR-SPEC-0002: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless compile_time_assert_stop_reason --reason "..."`
+
+Updated:
+- `expected/human.txt`

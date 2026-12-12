@@ -30,7 +30,6 @@ Start here:
   Test node: tests/test_constants.py::test_constants
   Verify command (Bash): (cd -P -- <cwd>/fixtures/python_empty_sink_module_comparison/input && python -m pytest tests/test_constants.py::test_constants) (high)
   Evidence: reach yes · infection yes · propagation weak · observation weak · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 1 related Python test(s) found for owner `<module>`
     - infection yes: Changed Python expression can alter preview-classified predicate behavior: `x = 1`
     - 5 more detail line(s) in --format human-full

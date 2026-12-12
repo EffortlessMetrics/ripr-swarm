@@ -21,7 +21,6 @@ Start here:
     them with exact equality would check the same values. Add a test with an input whose boolean
     result differs between the old and new code, and assert that result
   Evidence: reach yes · infection yes · propagation yes · observation yes · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: Related tests appear to reach is_verbose: quiet_flag_is_not_verbose
     - infection yes: Reachable tests can plausibly activate this changed behavior
     - 6 more detail line(s) in --format human-full

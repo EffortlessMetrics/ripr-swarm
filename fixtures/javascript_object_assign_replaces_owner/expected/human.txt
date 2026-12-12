@@ -25,7 +25,6 @@ Start here:
   No discriminating test identified: only name or file matches were retained, with no established test path (1 matched before the display limit).
   Next step — JavaScript preview advisory: related-test proximity is heuristic only; add a direct owner call before treating this as an actionable repair target
   Evidence: reach weak · infection unknown · propagation unknown · observation weak · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach weak: 1 related test(s) found for owner `price`
     - infection unknown: JavaScript preview adapter does not yet model infection
     - 5 more detail line(s) in --format human-full

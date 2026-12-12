@@ -45,3 +45,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_multi_site_helper_reach (5)
+
+Reason:
+RIPR-SPEC-0159: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless rust_multi_site_helper_reach --reason "..."`
+
+Updated:
+- `expected/human.txt`

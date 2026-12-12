@@ -546,3 +546,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — error_path_oracle_execution_no_assertion (43)
+
+Reason:
+RIPR-SPEC-0197: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless error_path_oracle_execution_no_assertion --reason "..."`
+
+Updated:
+- `expected/human.txt`

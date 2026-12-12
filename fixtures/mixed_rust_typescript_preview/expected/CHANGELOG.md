@@ -989,3 +989,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — mixed_rust_typescript_preview (49)
+
+Reason:
+RIPR-SPEC-0027: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless mixed_rust_typescript_preview --reason "..."`
+
+Updated:
+- `expected/human.txt`

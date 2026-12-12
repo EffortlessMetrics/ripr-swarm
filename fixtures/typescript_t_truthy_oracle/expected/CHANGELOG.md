@@ -749,3 +749,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_t_truthy_oracle (45)
+
+Reason:
+RIPR-SPEC-0085: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless typescript_t_truthy_oracle --reason "..."`
+
+Updated:
+- `expected/human.txt`

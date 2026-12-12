@@ -29,7 +29,6 @@ Start here:
     but no actionable repair packet is emitted until verify, receipt, evidence refs, and edit
     boundaries are available
   Evidence: reach yes · infection unknown · propagation unknown · observation weak · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 1 related test(s) found for owner `save`
     - infection unknown: TypeScript preview adapter does not yet model infection
     - 5 more detail line(s) in --format human-full

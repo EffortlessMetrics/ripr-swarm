@@ -751,3 +751,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_adversarial_owner_identity_after_insertion (48)
+
+Reason:
+RIPR-SPEC-0108: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless typescript_adversarial_owner_identity_after_insertion --reason "..."`
+
+Updated:
+- `expected/human.txt`

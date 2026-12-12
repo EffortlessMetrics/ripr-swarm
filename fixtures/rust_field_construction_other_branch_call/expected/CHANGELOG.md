@@ -23,3 +23,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_field_construction_other_branch_call (3)
+
+Reason:
+RIPR-SPEC-0443: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless rust_field_construction_other_branch_call --reason "..."`
+
+Updated:
+- `expected/human.txt`

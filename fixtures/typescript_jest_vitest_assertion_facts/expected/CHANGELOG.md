@@ -1015,3 +1015,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_jest_vitest_assertion_facts (54)
+
+Reason:
+RIPR-SPEC-0027: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless typescript_jest_vitest_assertion_facts --reason "..."`
+
+Updated:
+- `expected/human.txt`

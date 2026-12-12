@@ -23,7 +23,6 @@ Start here:
     value. If it cannot, test the changed effect separately; another input cannot distinguish
     unchanged returns
   Evidence: reach yes · infection yes · propagation yes · observation yes · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: Related tests appear to reach is_stable: discarded_value_then_field_read, discarded_value_then_same_named_local
     - infection yes: Reachable tests can plausibly activate this changed behavior
     - 8 more detail line(s) in --format human-full

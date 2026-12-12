@@ -19,7 +19,6 @@ Start here:
   Related test: tests/flip.rs:4 alpha_flips_to_beta (no test input selects arm `Kind::Beta =>`)
   Next step: Add a test that calls the changed code with an input that selects the arm `Kind::Beta =>` and asserts its result
   Evidence: reach yes · infection weak · propagation yes · observation yes · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: Related tests appear to reach flip: alpha_flips_to_beta
     - infection weak: No related test call selects arm `Kind::Beta =>`; observed `k` values: `Kind::Alpha`
     - 7 more detail line(s) in --format human-full

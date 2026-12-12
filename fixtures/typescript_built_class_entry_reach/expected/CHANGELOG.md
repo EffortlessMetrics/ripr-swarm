@@ -79,3 +79,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_built_class_entry_reach (8)
+
+Reason:
+RIPR-SPEC-0243: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless typescript_built_class_entry_reach --reason "..."`
+
+Updated:
+- `expected/human.txt`

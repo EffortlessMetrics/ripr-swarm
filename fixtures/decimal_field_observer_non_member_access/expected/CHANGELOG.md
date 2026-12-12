@@ -661,3 +661,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — decimal_field_observer_non_member_access (56)
+
+Reason:
+RIPR-SPEC-0108: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless decimal_field_observer_non_member_access --reason "..."`
+
+Updated:
+- `expected/human.txt`

@@ -21,7 +21,6 @@ Start here:
     returned value. If it can, add a separating input and assert the exact returned value. If it
     cannot, test the changed effect separately; another input cannot distinguish unchanged returns
   Evidence: reach yes · infection weak · propagation yes · observation yes · assertion not established
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: Related tests appear to reach backoff_ms: first_attempt_waits_the_base, retries_grow_past_the_first_wait
     - infection weak: Every related test's assertions hold with the same truth value on the baseline and the change, so no assertion tells the versions apart
     - 12 more detail line(s) in --format human-full

@@ -480,3 +480,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — helper_chain_multi_hop (38)
+
+Reason:
+RIPR-SPEC-0159: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless helper_chain_multi_hop --reason "..."`
+
+Updated:
+- `expected/human.txt`

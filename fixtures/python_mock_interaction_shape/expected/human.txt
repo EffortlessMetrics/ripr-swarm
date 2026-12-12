@@ -31,7 +31,6 @@ Start here:
   Verify command (Bash): (cd -P -- <cwd>/fixtures/python_mock_interaction_shape/input && python -m pytest tests/test_callbacks.py::test_recording_callback_starts_idle) (high)
   Next step — Python preview: strengthen the existing related test with an output/log/call-effect assertion for the missing check `call includes "receipt.sent"`
   Evidence: reach yes · infection yes · propagation weak · observation weak · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 1 related Python test(s) found for owner `recording_callback`
     - infection yes: Changed Python call or output effect can alter observable side effects: `callback = MagicMock(name="receipt.sent")`
     - 5 more detail line(s) in --format human-full

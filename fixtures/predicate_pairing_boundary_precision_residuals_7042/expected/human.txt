@@ -16,7 +16,6 @@ Start here:
   Changed behavior: input >= 10
   Related test (1 of 3 matched rows): tests/post_assertion.rs:4 after_assert
   Evidence: reach yes · infection yes · propagation yes · observation yes · assertion yes
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: Related tests appear to reach gate: after_assert, commented, nested
     - infection yes: Detected related test input at the changed boundary
     - 16 more detail line(s) in --format human-full

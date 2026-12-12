@@ -380,3 +380,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — property_macro_unrelated_package (30)
+
+Reason:
+RIPR-SPEC-0001: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless property_macro_unrelated_package --reason "..."`
+
+Updated:
+- `expected/human.txt`

@@ -16,7 +16,6 @@ Start here:
   Changed behavior: (0, Some(self.remaining))
   Related test: tests/size_hints.rs:4 while_some_size_hint_upper_bound
   Evidence: reach yes · infection yes · propagation yes · observation yes · assertion yes
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: Related tests appear to reach size_hint: while_some_size_hint_upper_bound
     - infection yes: Reachable tests can plausibly activate this changed behavior
     - 5 more detail line(s) in --format human-full

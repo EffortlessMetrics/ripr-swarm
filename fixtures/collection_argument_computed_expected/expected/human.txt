@@ -22,7 +22,6 @@ Start here:
     behavior with the project's configured test runner (`cargo test` for ordinary Cargo tests), or
     assert against an independent expected value
   Evidence: reach yes · infection yes · propagation yes · observation yes · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: Related tests appear to reach add: records_into_the_bag
     - infection yes: Reachable tests can plausibly activate this changed behavior
     - 8 more detail line(s) in --format human-full

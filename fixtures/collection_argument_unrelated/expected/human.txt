@@ -19,7 +19,6 @@ Start here:
   Related test: src/lib.rs:10 records_into_the_bag (asserts, but not on the changed value)
   Next step: Add a meaningful assertion that observes the changed value, branch, error, field, event, or side effect
   Evidence: reach yes · infection yes · propagation yes · observation no · assertion no
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: Related tests appear to reach add: records_into_the_bag
     - infection yes: Reachable tests can plausibly activate this changed behavior
     - 8 more detail line(s) in --format human-full

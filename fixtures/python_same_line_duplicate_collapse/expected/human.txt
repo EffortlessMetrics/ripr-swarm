@@ -31,7 +31,6 @@ Start here:
   Verify command (Bash): (cd -P -- <cwd>/fixtures/python_same_line_duplicate_collapse/input && python -m pytest tests/test_checkout.py::test_checkout_payload_smoke) (high)
   Next step — Python preview: strengthen the existing related test with a field/object assertion for the missing check `status == "paid"`
   Evidence: reach yes · infection yes · propagation weak · observation weak · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 1 related Python test(s) found for owner `checkout_payload`
     - infection yes: Changed Python field or attribute construction can alter object state: `return {"status": "paid", "event": "receipt.sent", "id": order_id}`
     - 5 more detail line(s) in --format human-full

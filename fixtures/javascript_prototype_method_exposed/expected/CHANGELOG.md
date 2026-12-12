@@ -36,3 +36,14 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — javascript_prototype_method_exposed (4)
+
+Reason:
+RIPR-SPEC-0243: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless javascript_prototype_method_exposed --reason "..."`
+
+Updated:
+- `expected/human.txt`

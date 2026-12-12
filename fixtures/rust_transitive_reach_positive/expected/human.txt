@@ -21,7 +21,6 @@ Start here:
     through the public API; add a test only for an independently confirmed gap. This limitation does
     not establish a missing test
   Evidence: reach no · infection unknown · propagation yes · observation no · assertion no
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach no: No static test path found for the changed owner
     - infection unknown: No statically reachable test path was found, so activation/infection cannot be estimated
     - 4 more detail line(s) in --format human-full

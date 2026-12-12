@@ -26,7 +26,6 @@ Start here:
     check `log contains "b"`; no actionable repair packet is emitted until verify, receipt, and
     edit-boundary fields are available
   Evidence: reach yes · infection unknown · propagation unknown · observation weak · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 10 related test(s) found for owner `day`
     - infection unknown: TypeScript preview adapter does not yet model infection
     - 10 more detail line(s) in --format human-full

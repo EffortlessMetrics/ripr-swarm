@@ -284,3 +284,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — boundary_pairing_sibling_element (23)
+
+Reason:
+RIPR-SPEC-0186: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless boundary_pairing_sibling_element --reason "..."`
+
+Updated:
+- `expected/human.txt`

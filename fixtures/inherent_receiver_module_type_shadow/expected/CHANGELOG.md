@@ -255,3 +255,14 @@ Command:
 
 Updated:
 - `expected/check.json`
+
+## Pending — inherent_receiver_module_type_shadow (23)
+
+Reason:
+RIPR-SPEC-0005: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless inherent_receiver_module_type_shadow --reason "..."`
+
+Updated:
+- `expected/human.txt`

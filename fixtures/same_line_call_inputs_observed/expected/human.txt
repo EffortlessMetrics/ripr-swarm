@@ -16,7 +16,6 @@ Start here:
   Changed behavior: n > 9
   Related test (1 of 2 matched rows): src/lib.rs:5 observed
   Evidence: reach yes · infection yes · propagation yes · observation yes · assertion yes
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: Related tests appear to reach band: observed
     - infection yes: Detected related test input at the changed boundary
     - 10 more detail line(s) in --format human-full

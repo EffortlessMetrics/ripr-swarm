@@ -25,7 +25,6 @@ Start here:
   No discriminating test identified: the retained rows do not identify an observer (2 matched before the display limit).
   Next step — JavaScript preview advisory: changed behavior is observed under a strong oracle; verify the assertion targets the changed boundary value
   Evidence: reach yes · infection unknown · propagation unknown · observation yes · assertion yes
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 2 related test(s) found for owner `first`
     - infection unknown: JavaScript preview adapter does not yet model infection
     - 6 more detail line(s) in --format human-full

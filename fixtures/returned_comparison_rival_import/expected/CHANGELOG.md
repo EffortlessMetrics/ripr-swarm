@@ -266,3 +266,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — returned_comparison_rival_import (23)
+
+Reason:
+RIPR-SPEC-0108: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless returned_comparison_rival_import --reason "..."`
+
+Updated:
+- `expected/human.txt`

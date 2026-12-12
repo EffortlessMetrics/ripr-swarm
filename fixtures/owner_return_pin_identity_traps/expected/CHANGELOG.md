@@ -666,3 +666,14 @@ Command:
 
 Updated:
 - `expected/check.json`
+
+## Pending — owner_return_pin_identity_traps (56)
+
+Reason:
+RIPR-SPEC-0197: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless owner_return_pin_identity_traps --reason "..."`
+
+Updated:
+- `expected/human.txt`

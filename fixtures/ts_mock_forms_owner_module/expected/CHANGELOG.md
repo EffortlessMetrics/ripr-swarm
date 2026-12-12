@@ -476,3 +476,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — ts_mock_forms_owner_module (40)
+
+Reason:
+RIPR-SPEC-0026: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless ts_mock_forms_owner_module --reason "..."`
+
+Updated:
+- `expected/human.txt`

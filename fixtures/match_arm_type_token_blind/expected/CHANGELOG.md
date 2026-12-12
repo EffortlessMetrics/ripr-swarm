@@ -524,3 +524,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — match_arm_type_token_blind (35)
+
+Reason:
+RIPR-SPEC-0094: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless match_arm_type_token_blind --reason "..."`
+
+Updated:
+- `expected/human.txt`

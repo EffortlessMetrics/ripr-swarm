@@ -16,7 +16,6 @@ Start here:
   Changed behavior: let n = rdr.read(&mut buf)?;
   Related test: src/lib.rs:21 reports_read_failure
   Evidence: reach yes · infection yes · propagation yes · observation yes · assertion yes
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: Related tests appear to reach read_all: reports_read_failure
     - infection yes: Reachable tests can plausibly activate this changed behavior
     - 6 more detail line(s) in --format human-full

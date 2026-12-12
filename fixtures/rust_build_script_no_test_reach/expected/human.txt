@@ -21,7 +21,6 @@ Start here:
     output or effect (its `cargo:` directives or generated files), or move the logic into a library
     function that a test can call
   Evidence: reach no · infection unknown · propagation yes · observation no · assertion no
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach no: No static test path found for the changed owner
     - infection unknown: No reachable tests were found, so infection cannot be established
     - 4 more detail line(s) in --format human-full

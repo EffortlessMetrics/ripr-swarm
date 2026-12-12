@@ -34,3 +34,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — guard_return_literal_parameter_tail_input_control (4)
+
+Reason:
+RIPR-SPEC-0197: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless guard_return_literal_parameter_tail_input_control --reason "..."`
+
+Updated:
+- `expected/human.txt`

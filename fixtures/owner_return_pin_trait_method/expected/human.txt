@@ -16,7 +16,6 @@ Start here:
   Changed behavior: Ok(sign_extend(self.try_get_uint(nbytes)?, nbytes))
   Related test (1 of 3 matched rows): tests/buf_tests.rs:11 try_get_int_reports_short_input
   Evidence: reach yes · infection yes · propagation yes · observation yes · assertion yes
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: Related tests appear to reach try_get_int: try_get_int_reports_short_input, try_get_int_sign_extends
     - infection yes: Reachable tests can plausibly activate this changed behavior
     - 13 more detail line(s) in --format human-full

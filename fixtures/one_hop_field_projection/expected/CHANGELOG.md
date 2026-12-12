@@ -278,3 +278,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — one_hop_field_projection (23)
+
+Reason:
+RIPR-SPEC-0159: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless one_hop_field_projection --reason "..."`
+
+Updated:
+- `expected/human.txt`

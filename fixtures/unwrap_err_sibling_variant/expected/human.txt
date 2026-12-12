@@ -19,7 +19,6 @@ Start here:
   Related test: tests/errors.rs:5 negative_input_rejects_with_negative_error (no assertion pins `CalcError::TooLarge`)
   Next step: Add a test input that reaches the changed error path and assert the exact error variant it returns
   Evidence: reach yes · infection yes · propagation yes · observation yes · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: Related tests appear to reach compute: negative_input_rejects_with_negative_error
     - infection yes: Reachable tests can plausibly activate this changed behavior
     - 7 more detail line(s) in --format human-full

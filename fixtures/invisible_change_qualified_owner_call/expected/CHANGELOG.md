@@ -55,3 +55,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — invisible_change_qualified_owner_call (6)
+
+Reason:
+RIPR-SPEC-0197: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless invisible_change_qualified_owner_call --reason "..."`
+
+Updated:
+- `expected/human.txt`

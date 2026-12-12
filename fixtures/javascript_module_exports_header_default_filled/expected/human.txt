@@ -28,7 +28,6 @@ Start here:
     assertion is requested and no repair packet is emitted; show a test input that changes the
     behavior first
   Evidence: reach yes · infection unknown · propagation unknown · observation unknown · assertion unknown
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 1 related test(s) found for owner `pad`
     - infection unknown: JavaScript preview adapter does not model infection for this `default_parameter` edit: the edit changes a default parameter value, and the adapter does not…
     - 4 more detail line(s) in --format human-full

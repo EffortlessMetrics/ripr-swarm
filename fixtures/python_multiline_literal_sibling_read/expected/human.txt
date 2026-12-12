@@ -31,7 +31,6 @@ Start here:
   Verify command (Bash): (cd -P -- <cwd>/fixtures/python_multiline_literal_sibling_read/input && python -m pytest tests/test_labels.py::test_name_is_x) (high)
   Next step — Python preview: strengthen the existing related test with a focused boundary assertion for the missing check `result["label"] == "y"`
   Evidence: reach yes · infection yes · propagation weak · observation weak · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 1 related Python test(s) found for owner `labels`
     - infection yes: Changed Python expression can alter preview-classified predicate behavior: `"label": "y",`
     - 5 more detail line(s) in --format human-full

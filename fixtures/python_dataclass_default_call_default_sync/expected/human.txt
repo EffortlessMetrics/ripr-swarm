@@ -24,7 +24,6 @@ Start here:
     `dataclass`; syntax-first preview evidence does not resolve decorator-modified call behavior
   Related test: tests/test_models.py:4 test_total
   Evidence: reach yes · infection unknown · propagation unknown · observation yes · assertion unknown
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 1 related Python test(s) found for owner `Invoice`
     - infection unknown: Analysis limit (a decorator or framework wrapper in between) prevents a safe Python infection claim
     - 4 more detail line(s) in --format human-full

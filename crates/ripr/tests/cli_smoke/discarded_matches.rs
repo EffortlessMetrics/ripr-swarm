@@ -96,8 +96,10 @@ const BOUNDED_EVIDENCE_LEGEND: &str = concat!(
     "      base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers\n",
 );
 
-/// The digest's one-line pointer to `--legend`, printed directly after the
-/// selected Evidence line on every run (#10481).
+/// The digest's one-line pointer to `--legend`. Later runs print it after the
+/// selected Evidence line (#10481); a run that prints the legend block, such
+/// as these first-run captures, must not, since it would tell the reader to
+/// rerun for the legend already shown.
 const BOUNDED_EVIDENCE_POINTER: &str =
     "    Terms: rerun with `--legend` for the stage, state and summary definitions\n";
 
@@ -105,11 +107,11 @@ const BOUNDED_EVIDENCE_POINTER: &str =
 /// and its routes (#10481).
 const EVIDENCE_TERMS_HEADING: &str = "  Evidence terms:\n";
 
-/// Project the current selected-digest legend surfaces out of human output:
-/// the pointer line directly after the selected Evidence line, and the one
-/// `Evidence terms:` block that follows it. Refuse old/malformed output rather
-/// than letting normalization hide a missing legend or another rendering
-/// change. JSON/full never use this.
+/// Project the current selected-digest legend surface out of human output:
+/// the one `Evidence terms:` block that follows the selected Evidence line.
+/// Refuse old/malformed output, including a `--legend` pointer beside the
+/// block it duplicates, rather than letting normalization hide a missing
+/// legend or another rendering change. JSON/full never use this.
 fn strip_bounded_evidence_legend(bytes: &[u8]) -> Result<Vec<u8>, String> {
     let value = std::str::from_utf8(bytes).map_err(|error| error.to_string())?;
     let mut offset = 0;
@@ -125,10 +127,10 @@ fn strip_bounded_evidence_legend(bytes: &[u8]) -> Result<Vec<u8>, String> {
     let start = selected_end.ok_or("missing selected Evidence line")?;
     let block = format!("{EVIDENCE_TERMS_HEADING}{BOUNDED_EVIDENCE_LEGEND}");
     let refused = || {
-        "expected the pointer after selected Evidence and exactly one literal Evidence terms block after it".to_string()
+        "expected no pointer and exactly one literal Evidence terms block after selected Evidence"
+            .to_string()
     };
-    if value.matches(BOUNDED_EVIDENCE_POINTER).count() != 1
-        || !value[start..].starts_with(BOUNDED_EVIDENCE_POINTER)
+    if value.contains("rerun with `--legend`")
         || value.matches(EVIDENCE_TERMS_HEADING).count() != 1
         || value.matches(BOUNDED_EVIDENCE_LEGEND).count() != 1
         || value.matches("    Stages (static evidence):").count() != 1
@@ -136,13 +138,11 @@ fn strip_bounded_evidence_legend(bytes: &[u8]) -> Result<Vec<u8>, String> {
     {
         return Err(refused());
     }
-    let after_pointer = start + BOUNDED_EVIDENCE_POINTER.len();
-    let block_at = value[after_pointer..]
+    let block_at = value[start..]
         .find(&block)
-        .map(|at| after_pointer + at)
+        .map(|at| start + at)
         .ok_or_else(refused)?;
-    let mut projected = value[..start].to_string();
-    projected.push_str(&value[after_pointer..block_at]);
+    let mut projected = value[..block_at].to_string();
     projected.push_str(&value[block_at + block.len()..]);
     Ok(projected.into_bytes())
 }
@@ -158,7 +158,7 @@ fn bounded_legend_capture_projection_is_exact_and_preserves_evidence() -> Result
     let tail = "\nMore:\n  Full evidence: rerun with --format human-full\n";
     let block = format!("{EVIDENCE_TERMS_HEADING}{BOUNDED_EVIDENCE_LEGEND}");
     let retained = format!("{before}{after}{routes}{tail}");
-    let current = format!("{before}{BOUNDED_EVIDENCE_POINTER}{after}{routes}{block}{tail}");
+    let current = format!("{before}{after}{routes}{block}{tail}");
     assert_eq!(
         strip_bounded_evidence_legend(current.as_bytes())?,
         retained.as_bytes()
@@ -187,16 +187,17 @@ fn bounded_legend_capture_projection_is_exact_and_preserves_evidence() -> Result
             "",
         ),
         current.replace("weak = partial evidence", "weak = proof"),
-        // The old layout: the legend inline after Evidence, no pointer.
+        // The old layout: the legend inline after Evidence.
         format!("{before}{BOUNDED_EVIDENCE_LEGEND}{after}{routes}{tail}"),
-        // Block without the pointer, and pointer without the block.
-        format!("{before}{after}{routes}{block}{tail}"),
-        format!("{before}{BOUNDED_EVIDENCE_POINTER}{after}{routes}{tail}"),
-        // Pointer not directly after Evidence; block before the finding.
+        // The pointer beside the block it duplicates, wherever it sits, and
+        // the pointer without the block.
+        format!("{before}{BOUNDED_EVIDENCE_POINTER}{after}{routes}{block}{tail}"),
         format!("{before}{after}{BOUNDED_EVIDENCE_POINTER}{routes}{block}{tail}"),
-        format!("{block}{before}{BOUNDED_EVIDENCE_POINTER}{after}{routes}{tail}"),
+        format!("{before}{BOUNDED_EVIDENCE_POINTER}{after}{routes}{tail}"),
+        // Block before the finding.
+        format!("{block}{before}{after}{routes}{tail}"),
         // Repeated block, repeated legend, repeated Evidence.
-        format!("{before}{BOUNDED_EVIDENCE_POINTER}{after}{routes}{block}{block}{tail}"),
+        format!("{before}{after}{routes}{block}{block}{tail}"),
         format!("{current}unrelated prose:\n{BOUNDED_EVIDENCE_LEGEND}"),
         format!("{current}{before}"),
         block.clone(),

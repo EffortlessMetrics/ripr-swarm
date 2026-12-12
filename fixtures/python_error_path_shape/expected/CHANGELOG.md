@@ -824,3 +824,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_error_path_shape (41)
+
+Reason:
+RIPR-SPEC-0028: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless python_error_path_shape --reason "..."`
+
+Updated:
+- `expected/human.txt`

@@ -16,7 +16,6 @@ Start here:
   Changed behavior: points + SCORE_BONUS
   Related test: crates/c/tests/it.rs:5 dependent_test_asserts_owner_score_value
   Evidence: reach yes · infection yes · propagation yes · observation yes · assertion yes
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: Related tests appear to reach score: dependent_test_asserts_owner_score_value
     - infection yes: Reachable tests can plausibly activate this changed behavior
     - 7 more detail line(s) in --format human-full

@@ -31,7 +31,6 @@ Start here:
   Test node: tests/test_pricing.py::test_discount
   Verify command (Bash): (cd -P -- <cwd>/fixtures/python_dynamic_namespace_renamed_delattr/input && python -m pytest tests/test_pricing.py::test_discount) (high)
   Evidence: reach yes · infection weak · propagation weak · observation yes · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 1 related Python test(s) found for owner `discounted_total`
     - infection weak: Related tests reach the changed predicate, but static evidence does not place a strong related test input at the changed boundary
     - 6 more detail line(s) in --format human-full

@@ -646,3 +646,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — source_role_harness_suppression (46)
+
+Reason:
+RIPR-SPEC-0155: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless source_role_harness_suppression --reason "..."`
+
+Updated:
+- `expected/human.txt`

@@ -665,3 +665,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — ts_already_observed (40)
+
+Reason:
+RIPR-SPEC-0087: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless ts_already_observed --reason "..."`
+
+Updated:
+- `expected/human.txt`

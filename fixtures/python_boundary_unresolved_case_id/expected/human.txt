@@ -24,7 +24,6 @@ Start here:
     defined string ID or None and run pytest --collect-only to check that the module collects
   No discriminating test identified: the retained rows do not identify an observer (2 matched before the display limit).
   Evidence: reach weak · infection unknown · propagation unknown · observation weak · assertion unknown
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach weak: 2 heuristic Python test link(s) found for owner `price`; relation is uncertain
     - infection unknown: Analysis limit (syntax ripr does not model) prevents a safe Python infection claim
     - 5 more detail line(s) in --format human-full

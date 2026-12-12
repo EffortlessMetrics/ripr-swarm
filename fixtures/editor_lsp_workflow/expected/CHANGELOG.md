@@ -673,3 +673,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — editor_lsp_workflow (36)
+
+Reason:
+RIPR-SPEC-0020: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless editor_lsp_workflow --reason "..."`
+
+Updated:
+- `expected/human.txt`

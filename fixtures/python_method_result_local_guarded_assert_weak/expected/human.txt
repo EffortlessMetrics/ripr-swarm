@@ -30,7 +30,6 @@ Start here:
   Test node: tests/test_view.py::test_headers_for
   Verify command (Bash): (cd -P -- <cwd>/fixtures/python_method_result_local_guarded_assert_weak/input && python -m pytest tests/test_view.py::test_headers_for) (high)
   Evidence: reach yes · infection yes · propagation weak · observation weak · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 1 related Python test(s) found for owner `headers_for`
     - infection yes: Changed Python expression can alter preview-classified predicate behavior: `headers["Cache-Control"] = "no-cache"`
     - 5 more detail line(s) in --format human-full

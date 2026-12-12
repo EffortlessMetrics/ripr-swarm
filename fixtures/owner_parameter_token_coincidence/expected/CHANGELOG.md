@@ -454,3 +454,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — owner_parameter_token_coincidence (37)
+
+Reason:
+RIPR-SPEC-0094: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless owner_parameter_token_coincidence --reason "..."`
+
+Updated:
+- `expected/human.txt`

@@ -19,7 +19,6 @@ Start here:
     external-language test observes the change is not statically known — verify the external oracle
     rather than adding a same-language test
   Evidence: reach no · infection unknown · propagation yes · observation no · assertion no
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach no: No static test path found for the changed owner
     - infection unknown: No tests were found, so activation/infection cannot be estimated
     - 4 more detail line(s) in --format human-full

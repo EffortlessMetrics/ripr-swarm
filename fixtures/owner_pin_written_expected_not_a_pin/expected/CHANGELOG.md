@@ -322,3 +322,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — owner_pin_written_expected_not_a_pin (27)
+
+Reason:
+RIPR-SPEC-0108: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless owner_pin_written_expected_not_a_pin --reason "..."`
+
+Updated:
+- `expected/human.txt`

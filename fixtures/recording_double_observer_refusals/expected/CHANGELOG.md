@@ -296,3 +296,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — recording_double_observer_refusals (25)
+
+Reason:
+RIPR-SPEC-0240: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless recording_double_observer_refusals --reason "..."`
+
+Updated:
+- `expected/human.txt`

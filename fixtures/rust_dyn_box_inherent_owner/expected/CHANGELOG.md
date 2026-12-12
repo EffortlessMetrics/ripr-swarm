@@ -103,3 +103,14 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human-full.txt`
+
+## Pending — rust_dyn_box_inherent_owner (10)
+
+Reason:
+RIPR-SPEC-0001: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless rust_dyn_box_inherent_owner --reason "..."`
+
+Updated:
+- `expected/human.txt`

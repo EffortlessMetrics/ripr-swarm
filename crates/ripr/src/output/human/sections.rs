@@ -504,9 +504,14 @@ fn render_finding_digest_block(finding: &Finding, config: &RiprConfig, root: &Pa
         // next step. The full block prints once after the top finding on a
         // first run (see `evidence_legend_block`), so first-run tracking in
         // `check` still records only a legend that actually rendered.
-        out.push_str(
-            "    Terms: rerun with `--legend` for the stage, state and summary definitions\n",
-        );
+        // A run that prints that block (first run, or `--legend` itself)
+        // skips the pointer: telling the reader to rerun with `--legend`
+        // above the legend it already shows is a doubled, circular line.
+        if evidence_legend_block(config).is_none() {
+            out.push_str(
+                "    Terms: rerun with `--legend` for the stage, state and summary definitions\n",
+            );
+        }
         // A stage detail that repeats the missing-evidence line above adds
         // no fact to the two-line window; the full form keeps it.
         let details: Vec<String> = evidence

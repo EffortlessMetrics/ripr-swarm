@@ -19,7 +19,6 @@ Start here:
   Related test: tests/check.rs:4 a_small_count_is_accepted (no test input reaches the changed boundary)
   Next step: Add a related test input that enters `if count > 3`; no related test call runs the changed line, so no assertion can observe it yet
   Evidence: reach yes · infection weak · propagation yes · observation yes · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: Related tests appear to reach check: a_small_count_is_accepted
     - infection weak: No related test call enters guard `if count > 3`; observed `count` values: `2`
     - 7 more detail line(s) in --format human-full

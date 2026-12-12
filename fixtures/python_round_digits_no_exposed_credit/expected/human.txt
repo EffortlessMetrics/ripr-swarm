@@ -36,7 +36,6 @@ Start here:
     assertion for the missing check `call `money` with `x` with a value that `round(x, 2)` and
     `round(x, 3)` round differently, such as `1.234``
   Evidence: reach yes · infection weak · propagation yes · observation weak · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 1 related Python test(s) found for owner `money`
     - infection weak: Related tests reach the changed call, but no strong related test call is seen to pass `x` with a value that `round(x, 2)` and `round(x, 3)` round differently, such…
     - 5 more detail line(s) in --format human-full

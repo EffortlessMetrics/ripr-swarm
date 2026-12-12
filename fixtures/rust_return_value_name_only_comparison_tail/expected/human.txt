@@ -16,7 +16,6 @@ Start here:
   Changed behavior: n >= LIMIT
   Related test: src/lib.rs:12 the_limit_itself_is_over
   Evidence: reach yes · infection yes · propagation yes · observation yes · assertion yes
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: Related tests appear to reach over_limit: the_limit_itself_is_over
     - infection yes: Detected related test input at the changed boundary
     - 9 more detail line(s) in --format human-full

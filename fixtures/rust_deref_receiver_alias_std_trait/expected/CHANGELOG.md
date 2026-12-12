@@ -92,3 +92,14 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human-full.txt`
+
+## Pending — rust_deref_receiver_alias_std_trait (9)
+
+Reason:
+RIPR-SPEC-0001: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless rust_deref_receiver_alias_std_trait --reason "..."`
+
+Updated:
+- `expected/human.txt`

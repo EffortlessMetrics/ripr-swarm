@@ -31,7 +31,6 @@ Start here:
   Verify command (Bash): (cd -P -- <cwd>/fixtures/python_parent_collected_test_shadow/input/svc/a && python -m pytest tests/unit/test_x.py::test_price) (high)
   Next step — Python preview: strengthen the existing related test with an exact return-value assertion for the missing check `return value == <expected value>`
   Evidence: reach yes · infection yes · propagation yes · observation weak · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 1 related Python test(s) found for owner `price`
     - infection yes: Changed Python return expression can alter the owner return value: `return x + 2`
     - 5 more detail line(s) in --format human-full

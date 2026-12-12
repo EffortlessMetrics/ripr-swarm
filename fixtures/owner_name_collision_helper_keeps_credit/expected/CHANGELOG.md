@@ -303,3 +303,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — owner_name_collision_helper_keeps_credit (25)
+
+Reason:
+RIPR-SPEC-0094: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless owner_name_collision_helper_keeps_credit --reason "..."`
+
+Updated:
+- `expected/human.txt`

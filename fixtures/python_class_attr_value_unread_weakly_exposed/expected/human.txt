@@ -32,7 +32,6 @@ Start here:
   Verify command (Bash): (cd -P -- <cwd>/fixtures/python_class_attr_value_unread_weakly_exposed/input && python -m pytest tests/test_clock.py::test_days) (high)
   Next step — Python preview: strengthen the existing related test with a focused boundary assertion for the missing check `class attribute `_PER_YEAR` value `13``
   Evidence: reach yes · infection yes · propagation weak · observation yes · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 1 related Python test(s) found for owner `Clock`
     - infection yes: Changed Python expression can alter preview-classified predicate behavior: `_PER_YEAR = 13`
     - 5 more detail line(s) in --format human-full

@@ -24,7 +24,6 @@ Start here:
     the project's configured test runner (`cargo test` for ordinary Cargo tests). The static class
     may remain unknown
   Evidence: reach no · infection unknown · propagation unknown · observation no · assertion no
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach no: No static test path found for the changed owner
     - infection unknown: Changed syntax is not mapped to a high-confidence change type
     - 4 more detail line(s) in --format human-full

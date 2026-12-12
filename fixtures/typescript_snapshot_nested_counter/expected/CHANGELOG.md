@@ -104,3 +104,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_snapshot_nested_counter (10)
+
+Reason:
+RIPR-SPEC-0258: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless typescript_snapshot_nested_counter --reason "..."`
+
+Updated:
+- `expected/human.txt`

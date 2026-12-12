@@ -235,3 +235,14 @@ Command:
 
 Updated:
 - `expected/check.json`
+
+## Pending — proximity_unrelated_oracle_not_credited (21)
+
+Reason:
+RIPR-SPEC-0240: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless proximity_unrelated_oracle_not_credited --reason "..."`
+
+Updated:
+- `expected/human.txt`

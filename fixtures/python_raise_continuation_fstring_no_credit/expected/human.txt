@@ -28,7 +28,6 @@ Start here:
   Test node: tests/test_levels.py::test_parse
   Verify command (Bash): (cd -P -- <cwd>/fixtures/python_raise_continuation_fstring_no_credit/input && python -m pytest tests/test_levels.py::test_parse) (high)
   Evidence: reach yes · infection yes · propagation yes · observation weak · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 2 related Python test(s) found for owner `parse`
     - infection yes: Changed Python error path can alter raised exception/control behavior: `f"Bad level: {text!r} is longer than {limit}"`
     - 6 more detail line(s) in --format human-full

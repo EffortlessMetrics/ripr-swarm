@@ -23,3 +23,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — err_tuple_payload_included_enumerate_control (3)
+
+Reason:
+RIPR-SPEC-0197: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless err_tuple_payload_included_enumerate_control --reason "..."`
+
+Updated:
+- `expected/human.txt`

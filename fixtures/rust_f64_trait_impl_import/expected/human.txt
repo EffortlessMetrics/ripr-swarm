@@ -16,7 +16,6 @@ Start here:
   Changed behavior: String::from("")
   Related test: src/lib.rs:16 render_is_empty
   Evidence: reach yes · infection yes · propagation yes · observation yes · assertion yes
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: Related tests appear to reach render: render_is_empty
     - infection yes: Reachable tests can plausibly activate this changed behavior
     - 6 more detail line(s) in --format human-full

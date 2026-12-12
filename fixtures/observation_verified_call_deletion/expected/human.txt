@@ -16,7 +16,6 @@ Start here:
   Changed behavior: cache.insert("result_key", result)
   Related test: tests/store_tests.rs:4 store_result_inserts_result_key_with_value
   Evidence: reach yes · infection yes · propagation yes · observation yes · assertion yes
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: Related tests appear to reach store_result: store_result_inserts_result_key_with_value
     - infection yes: Reachable tests can plausibly activate this changed behavior
     - 7 more detail line(s) in --format human-full

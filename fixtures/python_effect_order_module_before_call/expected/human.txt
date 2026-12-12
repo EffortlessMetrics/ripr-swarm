@@ -31,7 +31,6 @@ Start here:
   Verify command (Bash): (cd -P -- <cwd>/fixtures/python_effect_order_module_before_call/input && python -m pytest tests/test_route.py::test_checkout) (high)
   Next step — Python preview: strengthen the existing related test with a field/object assertion for the missing check `response.status_code == 400`
   Evidence: reach yes · infection yes · propagation weak · observation weak · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 1 related Python test(s) found for owner `checkout`
     - infection yes: Changed Python field or attribute construction can alter object state: `response.status_code = 400`
     - 5 more detail line(s) in --format human-full

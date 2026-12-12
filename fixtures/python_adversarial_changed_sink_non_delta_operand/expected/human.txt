@@ -23,7 +23,6 @@ Start here:
   Analyzer limit: a decorator or framework wrapper in between; owner `Account.balance` is decorated
     with `property`; syntax-first preview evidence does not resolve decorator-modified call behavior
   Evidence: reach no · infection unknown · propagation unknown · observation no · assertion no
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach no: 0 related Python test(s) found for owner `balance`
     - infection unknown: Analysis limit (a decorator or framework wrapper in between) prevents a safe Python infection claim
     - 7 more detail line(s) in --format human-full

@@ -29,7 +29,6 @@ Start here:
   Verify command (Bash): (cd -P -- <cwd>/fixtures/python_no_config_repair_gap/input && python -m pytest tests/test_promotions.py::test_trial_extension_long_smoke) (high)
   Next step — Python preview: strengthen the existing related test with a focused boundary assertion for the missing check `days == minimum_days`
   Evidence: reach yes · infection yes · propagation weak · observation weak · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 1 related Python test(s) found for owner `trial_extension`
     - infection yes: Changed Python predicate can alter branch selection: `if days >= minimum_days:`
     - 5 more detail line(s) in --format human-full

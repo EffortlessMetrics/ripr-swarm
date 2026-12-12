@@ -30,7 +30,6 @@ Start here:
   Test node: tests/test_core.py::test_join_items
   Verify command (Bash): (cd -P -- <cwd>/fixtures/python_starred_pytest_row_equal_return/input && python -m pytest tests/test_core.py::test_join_items) (high)
   Evidence: reach yes · infection weak · propagation weak · observation yes · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 1 related Python test(s) found for owner `join_items`
     - infection weak: Related tests reach the changed predicate, but static evidence does not place a strong related test input at the changed boundary
     - 5 more detail line(s) in --format human-full

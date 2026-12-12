@@ -19,7 +19,6 @@ Start here:
   Related test: tests/rate.rs:4 three_hundred_rates_sixty (no test input reaches `t == 200`)
   Next step: Add boundary tests for below, equal, and above the changed threshold with exact assertions
   Evidence: reach yes · infection weak · propagation yes · observation yes · assertion missing
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: Related tests appear to reach rate: three_hundred_rates_sixty
     - infection weak: Related tests contain input values, but the equality-boundary check is missing
     - 7 more detail line(s) in --format human-full

@@ -30,7 +30,6 @@ Start here:
   Verify command (Bash): (cd -P -- <cwd>/fixtures/python_class_method_owner/input && python -m pytest tests/test_factory.py::test_price_rule_from_config) (high)
   Next step — Python preview: strengthen the existing related test with an exact return-value assertion for the missing check `return value == <expected value>`
   Evidence: reach yes · infection yes · propagation yes · observation weak · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 1 related Python test(s) found for owner `from_config`
     - infection yes: Changed Python return expression can alter the owner return value: `return cls(config["discount"] + 1)`
     - 5 more detail line(s) in --format human-full

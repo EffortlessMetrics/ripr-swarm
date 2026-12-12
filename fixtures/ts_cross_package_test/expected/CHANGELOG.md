@@ -699,3 +699,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — ts_cross_package_test (41)
+
+Reason:
+RIPR-SPEC-0087: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless ts_cross_package_test --reason "..."`
+
+Updated:
+- `expected/human.txt`

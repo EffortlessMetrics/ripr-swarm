@@ -176,3 +176,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_polling_helper_primitive_shadow (15)
+
+Reason:
+RIPR-SPEC-0197: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless rust_polling_helper_primitive_shadow --reason "..."`
+
+Updated:
+- `expected/human.txt`

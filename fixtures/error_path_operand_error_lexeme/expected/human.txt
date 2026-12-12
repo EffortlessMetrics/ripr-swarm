@@ -21,7 +21,6 @@ Start here:
     the assertion shape. Add a test input that executes the changed error arm and assert the exact
     variant or payload it produces
   Evidence: reach yes · infection yes · propagation yes · observation yes · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: Related tests appear to reach read_all: reads_successfully
     - infection yes: Reachable tests can plausibly activate this changed behavior
     - 8 more detail line(s) in --format human-full

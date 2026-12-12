@@ -22,7 +22,6 @@ Start here:
     ripr's static model does not yet trace. If none does, add a co-located test that reaches and
     observes the changed behavior so an assertion can notice if it is wrong
   Evidence: reach no · infection no · propagation yes · observation no · assertion no
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach no: No test is seen calling is_adult; tests share only its file or a name token: clamps_above_high, small_order_pays_full_price (unreferenced in workspace)
     - infection no: No test reaches the changed owner, so no test can activate this change
     - 10 more detail line(s) in --format human-full

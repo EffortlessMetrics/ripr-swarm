@@ -31,7 +31,6 @@ Start here:
   Verify command (Bash): (cd -P -- <cwd>/fixtures/python_guarded_write_loop_overwrite/input && python -m pytest tests/test_noter.py::test_note) (high)
   Next step — Python preview: strengthen the existing related test with a field/object assertion for the missing check `self.last == "fault"`
   Evidence: reach yes · infection yes · propagation weak · observation weak · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 1 related Python test(s) found for owner `note`
     - infection yes: Changed Python field or attribute construction can alter object state: `self.last = "fault"`
     - 5 more detail line(s) in --format human-full

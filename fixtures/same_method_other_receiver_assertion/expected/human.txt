@@ -19,7 +19,6 @@ Start here:
   No discriminating test identified: the retained rows do not identify an observer (1 matched before the display limit).
   Next step: Add a meaningful assertion that observes the changed value, branch, error, field, event, or side effect
   Evidence: reach yes · infection yes · propagation yes · observation no · assertion no
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: Related tests appear to reach discount: method_call
     - infection yes: Detected related test input at the changed boundary
     - 9 more detail line(s) in --format human-full

@@ -766,3 +766,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — opaque_fixture_builder (40)
+
+Reason:
+RIPR-SPEC-0009: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless opaque_fixture_builder --reason "..."`
+
+Updated:
+- `expected/human.txt`

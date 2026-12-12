@@ -88,3 +88,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — guard_operand_wrapper_agreement (9)
+
+Reason:
+RIPR-SPEC-0197: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless guard_operand_wrapper_agreement --reason "..."`
+
+Updated:
+- `expected/human.txt`

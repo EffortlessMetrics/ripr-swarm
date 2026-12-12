@@ -44,3 +44,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_vitest_unused_method_default (5)
+
+Reason:
+RIPR-SPEC-0243: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless typescript_vitest_unused_method_default --reason "..."`
+
+Updated:
+- `expected/human.txt`

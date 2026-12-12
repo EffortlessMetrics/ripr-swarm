@@ -552,3 +552,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — binding_predicate_equality_boundary (38)
+
+Reason:
+RIPR-SPEC-0157: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless binding_predicate_equality_boundary --reason "..."`
+
+Updated:
+- `expected/human.txt`

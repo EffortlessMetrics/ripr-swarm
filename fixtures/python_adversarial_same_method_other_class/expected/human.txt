@@ -31,7 +31,6 @@ Start here:
   Verify command (Bash): (cd -P -- <cwd>/fixtures/python_adversarial_same_method_other_class/input && python -m pytest tests/test_billing.py::test_billing_validate) (high)
   Next step — Python preview: strengthen the existing related test with an exact return-value assertion for the missing check `return value == <expected value>`
   Evidence: reach yes · infection yes · propagation yes · observation weak · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 1 related Python test(s) found for owner `validate`
     - infection yes: Changed Python return expression can alter the owner return value: `return token.strip() in self._valid`
     - 5 more detail line(s) in --format human-full

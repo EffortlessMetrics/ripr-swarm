@@ -237,3 +237,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_call_chain_literal_input (20)
+
+Reason:
+RIPR-SPEC-0158: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless rust_call_chain_literal_input --reason "..."`
+
+Updated:
+- `expected/human.txt`
