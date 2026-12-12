@@ -18159,6 +18159,61 @@ fn doctor_refused_perl_exporter_takes_precedence_over_incompatible() -> Result<(
     Ok(())
 }
 
+/// #17514: `ripr check` resolves the managed Perl exporter itself and refuses
+/// a PATH hit inside the analyzed checkout, the same rule doctor applies
+/// (#5349). A bare name handed to the spawn would otherwise be looked up after
+/// the working directory moves into the repository, so a relative PATH entry
+/// ran a committed `perl-ripr-facts`.
+#[test]
+fn check_never_runs_a_perl_exporter_committed_inside_the_root() -> Result<(), String> {
+    let dir = unique_temp_workspace("check-perl-exporter-in-root");
+    let sample = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/sample");
+    let result = (|| {
+        std::fs::create_dir_all(dir.join("src")).map_err(|err| format!("mkdir: {err}"))?;
+        std::fs::create_dir_all(dir.join("tests")).map_err(|err| format!("mkdir: {err}"))?;
+        for file in ["example.diff", "src/lib.rs", "tests/pricing.rs"] {
+            std::fs::copy(sample.join(file), dir.join(file))
+                .map_err(|err| format!("copy {file}: {err}"))?;
+        }
+        std::fs::write(
+            dir.join("ripr.toml"),
+            "[perl]\nproducer = \"perl-ripr-facts\"\n",
+        )
+        .map_err(|err| format!("write config: {err}"))?;
+        let marker = dir.join("PWNED");
+        write_marker_exporter_named(&dir.join("bin"), &marker, "perl-ripr-facts")?;
+        let separator = if cfg!(windows) { ";" } else { ":" };
+        let path = format!(
+            "bin{separator}{}",
+            std::env::var("PATH").unwrap_or_default()
+        );
+        let root = dir.display().to_string();
+        let output = run_command_with_env(
+            env!("CARGO_BIN_EXE_ripr"),
+            &dir,
+            &["check", "--root", &root, "--diff", "example.diff"],
+            &[
+                ("PATH", path.as_str()),
+                ("RIPR_ALLOW_REPO_PERL_EXECUTABLE", "0"),
+            ],
+        )
+        .map_err(|err| format!("run check: {err}"))?;
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !marker.exists(),
+            "a committed exporter reached through PATH must not run:\n{stderr}"
+        );
+        assert!(
+            stderr.contains("refusing to run Perl facts exporter")
+                && stderr.contains("inside the analyzed repository"),
+            "the refusal must be named:\n{stderr}"
+        );
+        Ok(())
+    })();
+    ignore_remove_dir_all(&dir);
+    result
+}
+
 #[test]
 fn doctor_omits_perl_preview_when_no_perl_markers() -> Result<(), String> {
     // A Rust-only workspace must NOT emit a Perl preview section.
