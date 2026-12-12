@@ -273,6 +273,18 @@ Updated:
 ## Pending — module_reach_path_remap_reexport (22)
 
 Reason:
+RIPR-SPEC-0118: qualify the unresolved-edge next step to tests through the public API (#17789)
+
+Command:
+`cargo xtask goldens bless module_reach_path_remap_reexport --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+
+## Pending — module_reach_path_remap_reexport (23)
+
+Reason:
 RIPR-SPEC-0197: sibling whole-body direct-return tails ask the shared owner_may_be_swapped gate; propagation reads unknown (cfg_gated_owner) where the gate fails closed (#15198)
 
 Command:

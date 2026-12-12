@@ -491,6 +491,12 @@ impl<'a> BoundedAgentBrief<'a> {
                 .filter(|item| item.kind.is_static_limited())
                 .map(|item| item.count)
                 .sum(),
+            omitted_strongly_gripped: self
+                .omission_counts
+                .iter()
+                .filter(|item| item.kind.is_strongly_gripped())
+                .map(|item| item.count)
+                .sum(),
         })
     }
 }

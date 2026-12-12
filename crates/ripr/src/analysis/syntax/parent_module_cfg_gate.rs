@@ -8,6 +8,7 @@
 use super::module_tree::enclosing_inline_modules;
 use super::parse_clean_source_file;
 use crate::analysis::facts::cfg_predicates::attribute_test_build_availability;
+use crate::analysis::facts::rust_source_text;
 use crate::analysis::workspace::module_parent_candidates;
 use ra_ap_syntax::AstNode;
 use ra_ap_syntax::ast::{self, HasName};
@@ -32,9 +33,16 @@ pub(crate) fn owner_gated_by_parent_mod_declarations(
         let mut declared_in = None;
         for candidate in candidates {
             let path = package_root.join(&candidate);
-            let Ok(source) = std::fs::read_to_string(&path) else {
+            // Read as the index does (#14230): a BOM-prefixed declaring file
+            // otherwise fails the clean parse and its `#[cfg]` gate is missed.
+            let Ok(bytes) = std::fs::read(&path) else {
                 continue;
             };
+            let source = rust_source_text(&bytes);
+            if source.not_utf8 {
+                continue;
+            }
+            let source = source.text;
             let modules = find_declaring_modules(&source, &child_name, &candidate, &current);
             if modules.is_empty() {
                 continue;
