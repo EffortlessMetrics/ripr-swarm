@@ -1362,6 +1362,47 @@ fn build_dependencies_and_other_packages_name_nothing() -> Result<(), String> {
     Ok(())
 }
 
+/// #11613: the library export summary asks both target-root questions once
+/// per indexed file per owner root, so one analysis answers each file once.
+/// The memo lives with the analysis: a later analysis (a new
+/// `MemberCrates`) reads the manifest anew.
+#[test]
+fn target_root_answers_are_memoized_per_analysis_only() -> Result<(), String> {
+    let custom = format!(
+        "{PRICING}[lib]\npath = \"lib/core.rs\"\n[[bin]]\nname = \"tool\"\npath = \"tool.rs\"\n"
+    );
+    let root = temp_workspace(
+        "target-root-memo",
+        &[("pricing/Cargo.toml", custom.as_str())],
+    )?;
+    let lib = Path::new("pricing/lib/core.rs");
+    let bin = Path::new("pricing/tool.rs");
+    let members = MemberCrates::new(&root);
+    let first = (
+        members.is_custom_lib_path_root(lib),
+        members.is_declared_target_entry(bin),
+    );
+    std::fs::write(root.join("pricing/Cargo.toml"), PRICING).map_err(|error| error.to_string())?;
+    let same_analysis = (
+        members.is_custom_lib_path_root(lib),
+        members.is_declared_target_entry(bin),
+    );
+    let fresh = MemberCrates::new(&root);
+    let next_analysis = (
+        fresh.is_custom_lib_path_root(lib),
+        fresh.is_declared_target_entry(bin),
+    );
+    let _ = std::fs::remove_dir_all(&root);
+    assert_eq!(first, (true, true));
+    assert_eq!(same_analysis, first, "one analysis answers each file once");
+    assert_eq!(
+        next_analysis,
+        (false, false),
+        "a new analysis reads the rewritten manifest"
+    );
+    Ok(())
+}
+
 /// #17451: an in-root link holding no manifest or Rust file keeps the
 /// library-root inventory closed; a link reaching Rust source, one leaving
 /// the root, and a `[lib] path` whose `..` steps out of a link do not.

@@ -21766,6 +21766,7 @@ fn field_projected_collection_repo_seam_retains_indexed_target() -> Result<(), S
         ("free_vector_contents", StageState::Yes),
         ("free_vector_rebound", StageState::Weak),
         ("plain", StageState::Yes),
+        ("plain_rebound", StageState::Weak),
         ("wrong_field", StageState::Weak),
         ("wrong_receiver", StageState::Weak),
         ("rebound", StageState::Weak),

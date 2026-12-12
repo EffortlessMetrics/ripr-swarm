@@ -14,6 +14,7 @@ const CASES: &[(&str, bool, bool, bool)] = &[
     ("free_vector_contents", true, true, true),
     ("free_vector_rebound", false, false, false),
     ("plain", true, true, true),
+    ("plain_rebound", false, false, false),
     ("wrong_field", false, false, false),
     ("wrong_receiver", false, false, false),
     ("unrelated", false, false, false),

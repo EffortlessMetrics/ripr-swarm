@@ -5,8 +5,9 @@ use super::*;
 fn composed_names_survive_an_unpaired_quote_before_the_path_literal() {
     let source =
         b"// it\"s\n#[path = \"../fuzz/parse.rs\"]\nmod shadow;\nconst X: &str = \"other.rs\";\n";
-    let mut names = BTreeSet::new();
-    note_composed_names(source, &mut names);
+    let mut composition = ComposedTargets::default();
+    composition.note(Path::new("src/lib.rs"), source);
+    let names = composition.binary_names;
     assert!(names.contains("parse.rs"), "{names:?}");
     assert!(!names.contains("*"), "{names:?}");
 }
@@ -86,6 +87,128 @@ fn seed_macros_index_main_files_once_and_match_the_full_scan() -> Result<(), Str
         BTreeSet::from(["call_owner".to_string(), "late".to_string()])
     );
     assert_eq!(MAIN_TOKEN_BUILDS.with(std::cell::Cell::get) - before, 1);
+    Ok(())
+}
+
+fn main_token_scope() -> NarrowedScope {
+    NarrowedScope {
+        root: PathBuf::new(),
+        all_files: Vec::new(),
+        main_files: Vec::new(),
+        withheld: Vec::new(),
+        tokens: WithheldTokens::default(),
+        closures: std::collections::BTreeMap::new(),
+        reach_index: Vec::new(),
+        widened_builds: 0,
+        full_declined: false,
+        full_reach: None,
+        test_harnesses: Vec::new(),
+        consumed: ConsumedRustSources::default(),
+        widen: true,
+        main_tokens: None,
+        main_callers: None,
+    }
+}
+
+/// More main files than two scan batches: files on both sides of each batch
+/// boundary, and the last file, spell the owner beside their own macro.
+fn many_file_main_index() -> RustIndex {
+    use crate::analysis::facts::{FileFacts, OwnedRustIndex};
+    let count = 2 * ADMISSION_BATCH_FILES + 3;
+    let spelling = [
+        0,
+        ADMISSION_BATCH_FILES - 1,
+        ADMISSION_BATCH_FILES,
+        2 * ADMISSION_BATCH_FILES - 1,
+        2 * ADMISSION_BATCH_FILES,
+        count - 1,
+    ];
+    RustIndex::from_owned(OwnedRustIndex {
+        files: (0..count)
+            .map(|n| {
+                let path = PathBuf::from(format!("src/f{n:03}.rs"));
+                let source = if spelling.contains(&n) {
+                    format!("macro_rules! m{n} {{ () => {{ owner() }} }}\n")
+                } else if n % 7 == 0 {
+                    format!("// “größe”\nmacro_rules! u{n} {{ () => {{ größe }} }}\n")
+                } else {
+                    format!("macro_rules! other{n} {{ () => {{}} }}\nfn owner_{n}() {{}}\n")
+                };
+                let facts = FileFacts {
+                    path: path.clone(),
+                    source: source.into(),
+                    ..FileFacts::default()
+                };
+                (path, facts)
+            })
+            .collect(),
+        ..Default::default()
+    })
+}
+
+/// The batched scan keeps one file id sequence across batches: with more
+/// files than two batches hold, every owner still gets the macros the
+/// per-owner scan of every file finds, from one build.
+#[test]
+fn seed_macros_keep_file_ids_across_scan_batches() -> Result<(), String> {
+    let index = many_file_main_index();
+    let mut scope = main_token_scope();
+    let before = MAIN_TOKEN_BUILDS.with(std::cell::Cell::get);
+    for owner in ["owner", "größe", "owner_64", "missing"] {
+        let full_scan = index
+            .files()
+            .values()
+            .filter(|facts| {
+                spells_any_slow(
+                    facts.source.as_bytes(),
+                    &byte_names(&BTreeSet::from([owner.to_string()])),
+                )
+            })
+            .flat_map(|facts| macro_rules_names(facts.source.as_bytes()))
+            .collect::<BTreeSet<_>>();
+        assert_eq!(
+            scope.main_macros_spelling(owner, &index)?,
+            full_scan,
+            "{owner}"
+        );
+    }
+    let last = 2 * ADMISSION_BATCH_FILES + 2;
+    assert_eq!(
+        scope.main_macros_spelling("owner", &index)?,
+        [
+            0,
+            ADMISSION_BATCH_FILES - 1,
+            ADMISSION_BATCH_FILES,
+            2 * ADMISSION_BATCH_FILES - 1,
+            2 * ADMISSION_BATCH_FILES,
+            last,
+        ]
+        .into_iter()
+        .map(|n| format!("m{n}"))
+        .collect::<BTreeSet<_>>()
+    );
+    assert_eq!(MAIN_TOKEN_BUILDS.with(std::cell::Cell::get) - before, 1);
+    Ok(())
+}
+
+/// A cancelled analysis stops the scan with the cancellation error and
+/// keeps no partial postings, so a later run builds them whole.
+#[test]
+fn seed_macros_scan_stops_on_cancellation_and_keeps_no_partial_postings() -> Result<(), String> {
+    use crate::analysis::cancellation::{AnalysisAbortKind, AnalysisCancellationToken, with_token};
+    let index = many_file_main_index();
+    let mut scope = main_token_scope();
+    let token = AnalysisCancellationToken::new();
+    token.cancel(AnalysisAbortKind::Cancelled);
+    let cancelled = with_token(&token, || scope.main_macros_spelling("owner", &index));
+    assert!(
+        cancelled
+            .as_ref()
+            .is_err_and(|err| cancellation::is_cancellation_error(err)),
+        "{cancelled:?}"
+    );
+    assert!(scope.main_tokens.is_none());
+    assert_eq!(scope.main_macros_spelling("owner", &index)?.len(), 6);
     Ok(())
 }
 
