@@ -13,6 +13,13 @@
 //!   directory (pytest-django's `DJANGO_SETTINGS_MODULE` or `--ds`) and the
 //!   `conftest.py` files on the way to the test.
 //!
+//! #18643: a write or `settings.configure(` call counts only where loading
+//! the file runs it (`import_scan::ImportFacts::django_settings`). A function
+//! nothing calls on import, a method, and an `if __name__ == "__main__":`
+//! suite configure nothing for an imported `__init__.py` or `conftest.py`;
+//! a `conftest.py` hook (`pytest_configure`) does, and so does the guard of
+//! the `manage.py` the route runs as a script.
+//!
 //! When the test imports `django` and none of that is present, the route
 //! confidence drops to `low` and a
 //! `suggested_verify_django_settings: unconfigured` line says why. A project
@@ -88,7 +95,10 @@ pub(super) fn route_through_manage_py(
     // settings itself already makes the unittest route run; keep it.
     if test_facts.django_settings
         || settings_configured(project, test_file.parent(), Runner::Unittest)
-        || !imports_django(&project.join("manage.py")).is_some_and(|facts| facts.django_settings)
+        // `python manage.py` runs the file as the script, so its
+        // `__main__` guard counts here and nowhere else (#18643).
+        || !imports_django(&project.join("manage.py"))
+            .is_some_and(|facts| facts.django_settings_as_script)
     {
         return;
     }
@@ -181,11 +191,16 @@ pub(super) fn cap_unconfigured_django(
 /// configuration, statically configures Django settings.
 fn settings_configured(project: &Path, test_dir: Option<&Path>, runner: Runner) -> bool {
     let dirs = conftest_dirs(project, test_dir);
+    // #18643: a package `__init__.py` is imported; pytest also calls a
+    // `conftest.py`'s `pytest_*` hook functions.
     let module_configures = |path: &Path| {
         std::fs::read_to_string(path)
             .ok()
             .and_then(|text| import_scan::scan(&text))
-            .is_some_and(|facts| facts.django_settings)
+            .is_some_and(|facts| match runner {
+                Runner::Unittest => facts.django_settings,
+                Runner::Pytest => facts.django_settings_as_conftest,
+            })
     };
     match runner {
         // The project directory itself is not a package the dotted module

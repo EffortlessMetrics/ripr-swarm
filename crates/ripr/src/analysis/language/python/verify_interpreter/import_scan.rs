@@ -28,8 +28,19 @@ pub(super) struct ImportFacts {
     pub(super) path_edits: Vec<PathEdit>,
     /// The code names Django settings for the process (#17400): a plain
     /// `"DJANGO_SETTINGS_MODULE"` string literal (an `os.environ` write or
-    /// `setdefault`) or a `settings.configure(` call.
+    /// `setdefault`) or a `settings.configure(` call. Counted only where
+    /// importing the module runs it (#18643): at module level or in a class
+    /// body, or in a function a module-level statement calls by its bare
+    /// name. A function nobody calls on import and an
+    /// `if __name__ == "__main__":` suite do not configure an imported module.
     pub(super) django_settings: bool,
+    /// As [`Self::django_settings`], with the `__main__` guard's suite also
+    /// run: what the module does when it is the script (`python manage.py`).
+    pub(super) django_settings_as_script: bool,
+    /// As [`Self::django_settings`], with every top-level `pytest_*` function
+    /// also run: pytest calls a `conftest.py`'s hook functions
+    /// (`pytest_configure`, `pytest_sessionstart`) before it runs a test.
+    pub(super) django_settings_as_conftest: bool,
 }
 
 /// The directory a `sys.path` edit adds, rebuilt lexically from the call.
@@ -88,6 +99,7 @@ pub(super) fn scan_with_local_imports(
     }
     let mut imports = Vec::new();
     let mut edits = Vec::new();
+    let mut regions = ImportRegions::read(&tokens);
     let mut at = 0;
     while at < tokens.len() {
         let start = at;
@@ -115,7 +127,9 @@ pub(super) fn scan_with_local_imports(
                 kind: StringKind::String | StringKind::RawString | StringKind::Unicode,
                 ..
             } => {
-                facts.django_settings |= value == "DJANGO_SETTINGS_MODULE";
+                if value == "DJANGO_SETTINGS_MODULE" {
+                    regions.names_settings(at);
+                }
                 at + 1
             }
             Tok::Name { name } => {
@@ -128,11 +142,13 @@ pub(super) fn scan_with_local_imports(
                     }
                     "sys" => edits.push(at + 1),
                     "settings" => {
-                        facts.django_settings |= matches!(
+                        if matches!(
                             (tokens.get(at + 1), tokens.get(at + 2), tokens.get(at + 3)),
                             (Some(Tok::Dot), Some(Tok::Name { name }), Some(Tok::Lpar))
                                 if name == "configure"
-                        );
+                        ) {
+                            regions.names_settings(at);
+                        }
                     }
                     _ => {}
                 }
@@ -150,6 +166,9 @@ pub(super) fn scan_with_local_imports(
             imports.push(start);
         }
     }
+    facts.django_settings = regions.runs_settings(Loaded::Imported);
+    facts.django_settings_as_script = regions.runs_settings(Loaded::Script);
+    facts.django_settings_as_conftest = regions.runs_settings(Loaded::Conftest);
     if !edits.is_empty() {
         let vars = read_path_vars(&tokens, &imports);
         for edit in edits {
@@ -159,6 +178,189 @@ pub(super) fn scan_with_local_imports(
         }
     }
     Some(facts)
+}
+
+/// How the module is loaded, which decides what runs beyond plain import.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Loaded {
+    Imported,
+    /// Run as `__main__`: the guard's suite runs too.
+    Script,
+    /// A `conftest.py`: pytest also calls its `pytest_*` hook functions.
+    Conftest,
+}
+
+/// Where a token sits relative to what importing the module executes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Region {
+    /// Module level or a class body: runs on import.
+    Import,
+    /// The suite of `if __name__ == "__main__":`: runs only as the script.
+    MainGuard,
+    /// The body of the outermost enclosing `def`, by index into the function
+    /// list: runs only when something calls the function.
+    Function(usize),
+}
+
+/// One outermost function: its name, the bare names its body calls, and
+/// whether its body names Django settings.
+#[derive(Debug, Default)]
+struct FunctionBody {
+    name: String,
+    /// Defined at module level, not in a class body or a nested block.
+    top_level: bool,
+    calls: Vec<String>,
+    settings: bool,
+}
+
+/// The region of every token, plus the bare-name calls made on import and
+/// under the `__main__` guard (#18643). Indentation tokens bound a suite; a
+/// one-line suite (`def f(): ...`) ends at its logical newline. A function
+/// reached only through an attribute, a decorator, a lambda or another
+/// module is not followed, so its settings write does not count.
+#[derive(Debug, Default)]
+struct ImportRegions {
+    regions: Vec<Region>,
+    functions: Vec<FunctionBody>,
+    import_calls: Vec<String>,
+    guard_calls: Vec<String>,
+    import_settings: bool,
+    guard_settings: bool,
+}
+
+impl ImportRegions {
+    fn read(tokens: &[Tok]) -> Self {
+        let mut read = Self::default();
+        let mut depth = 0usize;
+        // The region of the open non-import suite and the depth of its header.
+        let mut open: Option<(Region, usize)> = None;
+        // The header's own logical line, then the wait for its `Indent`.
+        let mut header = false;
+        let mut awaiting_suite = false;
+        for (at, token) in tokens.iter().enumerate() {
+            // The lexer runs without comment and blank-line tokens, so the
+            // token after a header's newline is the suite's `Indent` or the
+            // next statement.
+            if awaiting_suite {
+                awaiting_suite = false;
+                if !matches!(token, Tok::Indent) {
+                    open = None;
+                }
+            }
+            match token {
+                Tok::Indent => depth += 1,
+                Tok::Dedent => {
+                    depth = depth.saturating_sub(1);
+                    if open.is_some_and(|(_, header_depth)| depth <= header_depth) {
+                        open = None;
+                    }
+                }
+                Tok::Newline if header => {
+                    header = false;
+                    awaiting_suite = true;
+                }
+                Tok::Def if open.is_none() => {
+                    let name = match tokens.get(at + 1) {
+                        Some(Tok::Name { name }) => name.clone(),
+                        _ => String::new(),
+                    };
+                    read.functions.push(FunctionBody {
+                        name,
+                        top_level: depth == 0,
+                        ..FunctionBody::default()
+                    });
+                    open = Some((Region::Function(read.functions.len() - 1), depth));
+                    header = true;
+                }
+                Tok::If if open.is_none() && is_main_guard(&tokens[at + 1..]) => {
+                    open = Some((Region::MainGuard, depth));
+                    header = true;
+                }
+                Tok::Name { name }
+                    if matches!(tokens.get(at + 1), Some(Tok::Lpar))
+                        && !matches!(
+                            at.checked_sub(1).map(|at| &tokens[at]),
+                            Some(Tok::Dot | Tok::Def)
+                        ) =>
+                {
+                    match open {
+                        None => read.import_calls.push(name.clone()),
+                        Some((Region::MainGuard, _)) => read.guard_calls.push(name.clone()),
+                        Some((Region::Function(function), _)) => {
+                            read.functions[function].calls.push(name.clone());
+                        }
+                        Some((Region::Import, _)) => {}
+                    }
+                }
+                _ => {}
+            }
+            read.regions
+                .push(open.map_or(Region::Import, |(region, _)| region));
+        }
+        read
+    }
+
+    /// The token at `at` names Django settings.
+    fn names_settings(&mut self, at: usize) {
+        match self.regions.get(at) {
+            Some(Region::Function(function)) => self.functions[*function].settings = true,
+            Some(Region::MainGuard) => self.guard_settings = true,
+            Some(Region::Import) | None => self.import_settings = true,
+        }
+    }
+
+    /// Whether loading the module the given way names Django settings.
+    fn runs_settings(&self, loaded: Loaded) -> bool {
+        if self.import_settings || (loaded == Loaded::Script && self.guard_settings) {
+            return true;
+        }
+        let mut pending: Vec<&str> = self.import_calls.iter().map(String::as_str).collect();
+        match loaded {
+            Loaded::Imported => {}
+            Loaded::Script => pending.extend(self.guard_calls.iter().map(String::as_str)),
+            Loaded::Conftest => pending.extend(
+                self.functions
+                    .iter()
+                    .filter(|function| function.top_level && function.name.starts_with("pytest_"))
+                    .map(|function| function.name.as_str()),
+            ),
+        }
+        let mut seen = vec![false; self.functions.len()];
+        while let Some(called) = pending.pop() {
+            for (index, function) in self.functions.iter().enumerate() {
+                // A bare name reaches a module-level function, never a method.
+                if function.top_level && function.name == called && !seen[index] {
+                    if function.settings {
+                        return true;
+                    }
+                    seen[index] = true;
+                    pending.extend(function.calls.iter().map(String::as_str));
+                }
+            }
+        }
+        false
+    }
+}
+
+/// `__name__ == "__main__":` in either operand order, right after `if`.
+fn is_main_guard(after_if: &[Tok]) -> bool {
+    let is_name = |token: &Tok| matches!(token, Tok::Name { name } if name == "__name__");
+    let is_main = |token: &Tok| {
+        matches!(
+            token,
+            Tok::String {
+                value,
+                kind: StringKind::String | StringKind::RawString | StringKind::Unicode,
+                ..
+            } if value == "__main__"
+        )
+    };
+    match after_if {
+        [left, Tok::EqEqual, right, Tok::Colon, ..] => {
+            (is_name(left) && is_main(right)) || (is_main(left) && is_name(right))
+        }
+        _ => false,
+    }
 }
 
 /// Recognize literal writes to the current module's plugin attribute. Aliased
