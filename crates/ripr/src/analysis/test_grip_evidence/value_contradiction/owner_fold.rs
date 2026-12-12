@@ -23,7 +23,8 @@
 //! readings can withhold credit and cannot grant it.
 
 use super::{
-    Value, bool_payload_operand_range, fold_expression, fold_function_value_within, strip_parens,
+    FoldHelpers, Value, bool_payload_operand_range, fold_expression,
+    fold_function_value_with_helpers, strip_parens,
 };
 use crate::analysis::syntax::parse_clean_source_file;
 use crate::analysis::syntax::parse_clean_source_file_memoized;
@@ -93,6 +94,9 @@ pub(super) struct OwnerFold {
     /// The width every integer the fold produces must fit when the return
     /// type names none (a peeled `bool` payload, #16400); `None` otherwise.
     operand_range: Option<(i128, i128)>,
+    /// #18353: the helper calls this fold may evaluate; empty (the default)
+    /// stops at every call.
+    helpers: FoldHelpers,
 }
 
 impl OwnerFold {
@@ -122,6 +126,7 @@ impl OwnerFold {
                 records,
                 components: OnceCell::new(),
                 operand_range: None,
+                helpers: FoldHelpers::default(),
             });
         };
         // `&mut self` and `mut self` may write a field before reading it, and
@@ -185,16 +190,22 @@ impl OwnerFold {
             records,
             components: OnceCell::new(),
             operand_range: None,
+            helpers: FoldHelpers::default(),
         })
     }
 
     /// This fold with its intermediates held to `operand_range`; see
-    /// [`fold_function_value_within`].
+    /// [`super::fold_function_value_within`].
     pub(super) fn with_operand_range(self, operand_range: Option<(i128, i128)>) -> Self {
         Self {
             operand_range,
             ..self
         }
+    }
+
+    /// This fold also evaluating a bare call to one of `helpers` (#18353).
+    pub(super) fn with_helpers(self, helpers: FoldHelpers) -> Self {
+        Self { helpers, ..self }
     }
 
     /// The owner's value at `arguments`, called on a receiver whose fields
@@ -216,7 +227,12 @@ impl OwnerFold {
             _ => return None,
         }
         values.extend_from_slice(arguments);
-        if let Some(value) = fold_function_value_within(&self.text, &values, self.operand_range) {
+        if let Some(value) = fold_function_value_with_helpers(
+            &self.text,
+            &values,
+            self.operand_range,
+            Some(&self.helpers),
+        ) {
             return Some(Folded::Scalar(value));
         }
         self.components
@@ -224,10 +240,11 @@ impl OwnerFold {
             .as_ref()?
             .iter()
             .map(|component| {
-                fold_function_value_within(
+                fold_function_value_with_helpers(
                     &component.text,
                     &values,
                     component.operand_range.or(self.operand_range),
+                    Some(&self.helpers),
                 )
             })
             .collect::<Option<Vec<_>>>()

@@ -26232,6 +26232,21 @@
       ]
     },
     {
+      "id": "rust_return_value_helper_guard_unentered_stays_weak",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/return_value_helper_guard_unentered",
+      "vector": "guard_through_a_local_helper_left_false_at_the_asserted_input",
+      "control": "must_stay_weakly_exposed",
+      "probe_family": "return_value",
+      "assertions": [
+        {"type": "must_not_report_clean"},
+        {"type": "expected_finding_count", "count": 1},
+        {"type": "must_not_promote"},
+        {"type": "expected_class", "class": "weakly_exposed"}
+      ]
+    },
+    {
       "id": "rust_return_value_shared_name_carrying_owner_value_promotes",
       "language": "rust",
       "tier": "pure",

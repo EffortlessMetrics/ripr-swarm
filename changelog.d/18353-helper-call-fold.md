@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Rust: a changed return value that a test cannot see only because of a local helper call (for example `if inv(x) > 50 { x * 11 }` tested where `inv(x)` leaves the guard false, or `id(w) * 11` tested at `w = 0`) now reads `weakly_exposed` instead of `exposed`. ripr evaluates the call only when it can prove the call runs the one same-module helper it read, which excludes a cfg-gated helper; any other helper keeps the previous reading (#18353).

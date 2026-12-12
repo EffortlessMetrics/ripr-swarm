@@ -690,6 +690,14 @@ impl ClassifiedProbeEvidence {
                 "matches",
             ],
         );
+        // #18353: the helpers the invisibility fold may evaluate, read only
+        // for a return-value probe, the one family that fold serves.
+        let fold_helpers = context
+            .owner_fn
+            .filter(|_| context.probe.family == ProbeFamily::ReturnValue)
+            .map(|owner| {
+                crate::analysis::test_grip_evidence::FoldHelpers::for_owner(owner, context.index)
+            });
         // #17347: an owner that casts its enum receiver is folded at each
         // asserted variant's declared discriminant.
         let receiver_discriminants = context
@@ -720,6 +728,7 @@ impl ClassifiedProbeEvidence {
                 slice_counter_boundary: gathered.slice_counter_boundary.as_ref(),
                 unary_tail: context.unary_tail.as_ref(),
                 literal_condition: context.literal_condition.as_ref(),
+                fold_helpers: fold_helpers.as_ref(),
                 receiver_discriminants: receiver_discriminants.as_ref(),
             },
             owner_has_other_callers,
@@ -753,6 +762,7 @@ impl ClassifiedProbeEvidence {
                     before,
                     &context.probe.expression,
                     &test_summaries,
+                    fold_helpers.as_ref(),
                 )
                 .unwrap_or(infect)
             }
@@ -3777,6 +3787,7 @@ fn forwarding_wrapper_invisibility(
     before: &str,
     after: &str,
     test_summaries: &[&TestSummary],
+    fold_helpers: Option<&crate::analysis::test_grip_evidence::FoldHelpers>,
 ) -> Option<StageEvidence> {
     let (wrapper, arguments) = sole_forwarding_wrapper(index, owner, test_summaries)?;
     if crate::analysis::classify::owner_uses_rebound_integer_name(owner, index)
@@ -3836,6 +3847,7 @@ fn forwarding_wrapper_invisibility(
         &before,
         &after,
         test_summaries,
+        fold_helpers,
     )? {
         crate::analysis::test_grip_evidence::InvisibilityReason::SameValueAtEveryAssertedInput => {
             Some(StageEvidence::new(

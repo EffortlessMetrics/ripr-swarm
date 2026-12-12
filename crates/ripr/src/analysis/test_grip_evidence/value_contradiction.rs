@@ -470,8 +470,9 @@ pub(in crate::analysis) fn change_is_invisible_to_every_assertion(
     before: &str,
     after: &str,
     tests: &[&TestSummary],
+    helpers: Option<&FoldHelpers>,
 ) -> Option<InvisibilityReason> {
-    change_is_invisible_at_receiver_discriminants(owner, before, after, tests, None)
+    change_is_invisible_at_receiver_discriminants(owner, before, after, tests, helpers, None)
 }
 
 /// [`change_is_invisible_to_every_assertion`], also reading a method that
@@ -483,6 +484,7 @@ pub(in crate::analysis) fn change_is_invisible_at_receiver_discriminants(
     before: &str,
     after: &str,
     tests: &[&TestSummary],
+    helpers: Option<&FoldHelpers>,
     discriminants: Option<&ReceiverDiscriminants>,
 ) -> Option<InvisibilityReason> {
     let current = owner.body.as_str();
@@ -531,9 +533,19 @@ pub(in crate::analysis) fn change_is_invisible_at_receiver_discriminants(
     // through the receiver's fields, and a tuple tail per component.
     let (current_fold, baseline_fold) =
         OwnerFold::read(&current_value).zip(OwnerFold::read(&baseline_value))?;
+    // #18353: a bare call to a resolved helper folds through the helper's
+    // own text, when the name means that helper in both versions. The
+    // relational reading below keeps folding without helpers.
+    let helpers = helpers
+        .map(|helpers| helpers.called_only_in(&[&current_value, &baseline_value]))
+        .unwrap_or_default();
     let (current_fold, baseline_fold) = (
-        current_fold.with_operand_range(bool_operand_range),
-        baseline_fold.with_operand_range(bool_operand_range),
+        current_fold
+            .with_operand_range(bool_operand_range)
+            .with_helpers(helpers.clone()),
+        baseline_fold
+            .with_operand_range(bool_operand_range)
+            .with_helpers(helpers),
     );
     let versions_differ = match discriminants {
         // #17347: a receiver's inputs are its variants, so the change must
@@ -2207,10 +2219,25 @@ fn fold_function_value_within(
     arguments: &[i128],
     operand_range: Option<(i128, i128)>,
 ) -> Option<Value> {
+    fold_function_value_with_helpers(body, arguments, operand_range, None)
+}
+
+/// [`fold_function_value_within`] that also evaluates a call to one of
+/// `helpers` (#18353); `None` stops at every call, as before.
+fn fold_function_value_with_helpers(
+    body: &str,
+    arguments: &[i128],
+    operand_range: Option<(i128, i128)>,
+    helpers: Option<&FoldHelpers>,
+) -> Option<Value> {
     let plan = run_memo::memoize(Product::OwnerFoldPlan, 0, body, || {
         Rc::new(FoldPlan::read(body))
     });
-    plan.as_ref().as_ref()?.fold(arguments, operand_range)
+    plan.as_ref().as_ref()?.fold(
+        arguments,
+        operand_range,
+        helpers.filter(|helpers| !helpers.is_empty()),
+    )
 }
 
 /// The argument-independent reading of one function text for the fold.
@@ -2314,7 +2341,12 @@ impl FoldPlan {
         })
     }
 
-    fn fold(&self, arguments: &[i128], operand_range: Option<(i128, i128)>) -> Option<Value> {
+    fn fold(
+        &self,
+        arguments: &[i128],
+        operand_range: Option<(i128, i128)>,
+        helpers: Option<&FoldHelpers>,
+    ) -> Option<Value> {
         if self.names.len() != arguments.len() {
             return None;
         }
@@ -2361,7 +2393,7 @@ impl FoldPlan {
                         .iter()
                         .all(|name| self.widths.get(name) == Some(range))
                 });
-                fold_block(tokens, &environment, range, uniform, &self.widths)
+                fold_block_with_helpers(tokens, &environment, range, uniform, &self.widths, helpers)
             }
         }
     }
@@ -2370,6 +2402,8 @@ impl FoldPlan {
 mod branch_index;
 mod branch_line;
 mod call_wrapper_peel;
+mod helper_call;
+pub(in crate::analysis) use helper_call::FoldHelpers;
 mod enum_cast_receiver;
 pub(in crate::analysis) use enum_cast_receiver::ReceiverDiscriminants;
 mod owner_fold;
@@ -3065,6 +3099,9 @@ struct Parser<'a> {
     /// evaluate an `as` cast of that parameter. `None` outside an owner
     /// fold, where no cast is evaluated.
     widths: Option<&'a BTreeMap<String, (i128, i128)>>,
+    /// #18353: the helper functions a bare call may evaluate; `None` (every
+    /// fold but the invisibility reading's) leaves any call unevaluated.
+    helpers: Option<&'a FoldHelpers>,
 }
 
 impl<'a> Parser<'a> {
@@ -3714,9 +3751,14 @@ impl<'a> Parser<'a> {
                     _ => {}
                 }
                 // Calls, method chains, paths and field access are outside
-                // the fold's scope; only bound parameters evaluate.
+                // the fold's scope; only bound parameters evaluate, and a
+                // call to a resolved helper (#18353).
                 match self.peek_symbol() {
-                    Some("(" | "::") => None,
+                    Some("(") => {
+                        let body = self.helpers?.body(&name)?;
+                        self.parse_helper_call(body)
+                    }
+                    Some("::") => None,
                     _ => self
                         .environment
                         .get(&name)
@@ -3731,6 +3773,25 @@ impl<'a> Parser<'a> {
             }
             _ => None,
         }
+    }
+
+    /// #18353: the helper name has been consumed; fold each argument to an
+    /// integer and the helper's own text at those values. The helper is
+    /// folded without helpers of its own, under its own declared widths.
+    fn parse_helper_call(&mut self, body: &str) -> Option<Value> {
+        self.expect_symbol("(")?;
+        let mut arguments = Vec::new();
+        while !self.eat_symbol(")") {
+            let Value::Int(argument) = self.parse_expression()? else {
+                return None;
+            };
+            arguments.push(argument);
+            if !self.eat_symbol(",") {
+                self.expect_symbol(")")?;
+                break;
+            }
+        }
+        helper_call::fold_helper_call(body, &arguments, self.range).map(Value::Int)
     }
 
     /// The `if` keyword has been consumed; parse the condition, the taken
@@ -3808,6 +3869,7 @@ fn fold_expression(text: &str, environment: &BTreeMap<String, i128>) -> Option<i
         literal_range: None,
         uniform: None,
         widths: None,
+        helpers: None,
     };
     let value = parser.parse_expression()?;
     if parser.position != tokens.len() {
@@ -4321,6 +4383,7 @@ fn fold_typed(
         literal_range: None,
         uniform: None,
         widths: None,
+        helpers: None,
     };
     let value = parser.parse_expression()?;
     (parser.position == tokens.len()).then_some(value)
@@ -4517,6 +4580,7 @@ fn fold_condition(text: &str, environment: &BTreeMap<String, i128>) -> Option<bo
         literal_range: None,
         uniform: None,
         widths: None,
+        helpers: None,
     };
     let value = parser.parse_expression()?;
     if parser.position != tokens.len() {
@@ -4527,13 +4591,28 @@ fn fold_condition(text: &str, environment: &BTreeMap<String, i128>) -> Option<bo
 
 /// Fold a `{ .. }` block with `environment` as the parameter bindings and
 /// `range` as the return type's declared width or, for a `bool`-valued fold,
-/// the parameters' shared operand width (no width when `None`).
+/// the parameters' shared operand width (no width when `None`). The
+/// production fold calls [`fold_block_with_helpers`]; the fold-plan
+/// reference test reads this helper-free form.
+#[cfg(test)]
 fn fold_block(
     tokens: &[Token],
     environment: &BTreeMap<String, i128>,
     range: Option<(i128, i128)>,
     uniform: Option<(i128, i128)>,
     widths: &BTreeMap<String, (i128, i128)>,
+) -> Option<Value> {
+    fold_block_with_helpers(tokens, environment, range, uniform, widths, None)
+}
+
+/// [`fold_block`] that also evaluates a call to one of `helpers` (#18353).
+fn fold_block_with_helpers(
+    tokens: &[Token],
+    environment: &BTreeMap<String, i128>,
+    range: Option<(i128, i128)>,
+    uniform: Option<(i128, i128)>,
+    widths: &BTreeMap<String, (i128, i128)>,
+    helpers: Option<&FoldHelpers>,
 ) -> Option<Value> {
     let mut parser = Parser {
         tokens,
@@ -4544,6 +4623,7 @@ fn fold_block(
         literal_range: range,
         uniform,
         widths: Some(widths),
+        helpers,
     };
     let value = parser.parse_block_value()?;
     if parser.position != tokens.len() {

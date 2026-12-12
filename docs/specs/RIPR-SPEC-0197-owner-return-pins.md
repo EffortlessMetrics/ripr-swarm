@@ -4429,6 +4429,45 @@ plain unaliased `use`: a `static TOTAL: fn(u32) -> u32 = w;` or a `const`
 could feed `w` an input the reading never sees, even on `w`'s own closing
 line. Like the rest of this section, this only downgrades.
 
+#### Through a local helper call (#18353)
+
+The fold used to stop at any call, so an owner whose change is invisible only
+through a helper (`if inv(x) > 50 { x * 11 }` with `fn inv(x: u32) -> u32 {
+100 - x }` under `assert_eq!(api(80), 0)`, or `id(w) * 11` at `w = 0`) kept
+`yes` while the same shape without the helper read `weak`. This reading, and
+its forwarding-wrapper form, now evaluates a bare call `name(a1, .., an)` by
+folding the helper's own text at the folded argument values, under the
+helper's own parameter and return widths. The call is read only when all of
+the following hold, and any other shape keeps today's reading:
+
+1. Exactly one function named `name` exists in the index. It is a
+   module-level free production function with a body and no receiver, in the
+   owner's file and in the same inline `mod` nesting, so the bare call
+   resolves to it. Its header spells no generics, `async`, `unsafe` or
+   `extern`. It is not the owner. Its attributes are only `inline`,
+   `must_use`, `cold`, `track_caller`, `doc` or a lint level, so it carries no
+   attribute macro that could rewrite its body and no `cfg` or `cfg_attr`
+   attribute: a cfg-gated definition can be one arm of a pair whose other arm
+   imports another function under the same name
+   (`#[cfg(not(feature = "fast"))] use other::identity as inv;`), which the
+   index holds no function for, so the one indexed body need not be the one
+   that runs.
+2. Every occurrence of `name` in the owner's body and in its baseline is a
+   bare call: not a binding, a closure, a nested `fn`, a path, a method or a
+   macro.
+3. The helper's block names neither itself nor the owner. The helper fold
+   reads no further helper (depth one), so a helper that calls anything does
+   not fold.
+4. Every helper parameter and its return type are recognized integer types.
+   The return width equals the width the owner's fold holds its results to.
+   Every argument folds to an integer inside its parameter's width, and the
+   helper's body folds to an integer.
+
+Only this withholding-only reading passes helpers to the fold. Every fold
+that grants credit (the exact-input separation and unary-tail readings, the
+contradiction verdicts and the relational truth reading) still stops at a
+call.
+
 #### Receivers, tuple results and other changed syntax (#15272)
 
 Three shapes passed identically on both versions and still read `exposed`.
