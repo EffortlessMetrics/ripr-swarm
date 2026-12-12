@@ -231,7 +231,7 @@ registers nothing until it is called, and its assertions name the owner only
 through a parameter. Each top-level call `factory("sum", sumAll);` reads as
 the factory's statements with every parameter replaced by its argument, as if
 written out at that point (the line reported is the call's). It expands only
-when all of these hold, and otherwise the call registers nothing as before:
+when all of the following conditions hold:
 
 - the factory is a non-async, non-generator declaration whose parameters are
   distinct plain names (no default, rest or destructuring) and whose body is
@@ -252,6 +252,16 @@ when all of these hold, and otherwise the call registers nothing as before:
   and the body has no bare `/` (a regex or division), so the renaming never
   changes an expected value or a title;
 - the file contains no `\u` escape, and at most eight calls expand per file.
+
+A local Vitest table helper can supply a related-test location without expanding
+its rows (#18542). The file must call the helper directly with an imported
+function. A `describe` callback must iterate the supplied table and register an
+active `it` or `test` whose callback calls that function parameter. The reader
+accepts a table used directly or normalized with `Object.entries(...).map(...)`.
+Rebinding the function, replacing the table with an unrelated value, or passing
+the table to an unknown function withholds the relation. The report groups the
+dynamic registrations at the helper call line and leaves their oracle strength
+unknown.
 
 The file-level passes follow the expansion rather than the declaration. A
 committed snapshot (RIPR-SPEC-0258) counts the file's snapshot calls with each
