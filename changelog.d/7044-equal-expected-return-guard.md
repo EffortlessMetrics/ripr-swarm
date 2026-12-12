@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- A test that returns early only when the owner yields the value its next `assert_eq!` expects (`if weight(2) == 18 { return; }` before `assert_eq!(weight(2), 18)`) no longer reports a missed check. Every wrong value reaches that assertion, so ripr reads it as an analyzer limit (`static_unknown`), like the guard that spares the expected value, and says the guard returns only at the expected value (#7044).

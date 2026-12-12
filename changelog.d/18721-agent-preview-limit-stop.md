@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- `ripr check --format agent`: a Python preview finding with no repair card that is stopped by a named analysis limit now says so in its `stop=` line, for example `an analysis limit (call target chosen at run time) keeps ripr from judging whether a test notices this preview-language change ... check by hand whether a test observes it`. Before, it blamed the preview language and hinted that a test-side improvement was waiting, while the human output named the limit (#18721).

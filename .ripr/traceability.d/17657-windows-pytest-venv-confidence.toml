@@ -1,0 +1,4 @@
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = ["crates/ripr/src/analysis/language/python/verify_interpreter/tests.rs::windows_project_venv_caps_only_the_suggested_path_pytest_route"]
+code = ["crates/ripr/src/analysis/language/python/verify_interpreter.rs"]

@@ -16,7 +16,8 @@ advisory, not runtime mutation results.
 
 ## Install and First Run
 
-Install `EffortlessMetrics.ripr` and open a Rust/Cargo workspace. The released
+Install `EffortlessMetrics.ripr` and open a Rust, Python or TypeScript/JavaScript project (Python and
+TypeScript/JavaScript are preview). The released
 extension uses a compatible `ripr` already on your `PATH` and otherwise
 downloads and caches its matching native server, so you do not need to build
 that server with `cargo install ripr`. A `PATH` binary older than the
@@ -128,7 +129,7 @@ with the defaults.
 | `ripr.check.mode` | Choose editor analysis mode. | `draft` |
 | `ripr.baseRef` | Select the Git comparison base. Empty resolves the repository default branch; set it when that fails. | `""` |
 | `ripr.includeUnchangedTests` | Include unchanged tests as evidence. | `true` |
-| `ripr.seamDiagnostics` | Include repository-scoped diagnostics. | `true` |
+| `ripr.seamDiagnostics` | Include repository-scoped diagnostics. Needs `ripr.diagnosticProfile` set to `full`. | `true` |
 | `ripr.diagnosticProfile` | Show actionable routes or full audit output. | `actionable` |
 | `ripr.gitTimeoutMs` | Bound each Git invocation. | `30000` |
 | `ripr.refreshDeadlineMs` | Bound one refresh attempt. | `600000` |
