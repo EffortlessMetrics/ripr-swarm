@@ -21,6 +21,7 @@
 use rustpython_parser::ast::{Expr, Stmt};
 
 use super::super::PythonOwner;
+use super::HelperCaller;
 
 /// Sorted, de-duplicated names of the top-level `def` functions that a later
 /// statement directly in `statements` (a module body) calls by bare name.
@@ -77,12 +78,12 @@ const MAX_IMPORT_TIME_CALLERS: usize = 64;
 pub(super) fn import_time_callers<'o>(
     owner: &PythonOwner,
     owners: &'o [PythonOwner],
-    callers: &[(&'o PythonOwner, bool)],
-) -> Vec<(&'o PythonOwner, bool)> {
+    callers: &[HelperCaller<'o>],
+) -> Vec<HelperCaller<'o>> {
     if !owner.class_facts.import_time_called {
         return Vec::new();
     }
-    let found: Vec<(&'o PythonOwner, bool)> = owners
+    let found: Vec<HelperCaller<'o>> = owners
         .iter()
         .filter(|candidate| {
             candidate.file == owner.file
@@ -92,9 +93,9 @@ pub(super) fn import_time_callers<'o>(
                 && candidate.name != owner.name
                 && !callers
                     .iter()
-                    .any(|(seen, _)| std::ptr::eq(*seen, *candidate))
+                    .any(|(seen, _, _)| std::ptr::eq(*seen, *candidate))
         })
-        .map(|candidate| (candidate, false))
+        .map(|candidate| (candidate, false, Vec::new()))
         .collect();
     if found.len() > MAX_IMPORT_TIME_CALLERS {
         return Vec::new();

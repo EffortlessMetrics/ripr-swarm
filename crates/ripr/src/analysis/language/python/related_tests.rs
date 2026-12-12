@@ -652,7 +652,7 @@ pub(super) fn helper_owner_call_candidates_indexed<'a>(
 /// `import_time` so the evidence names the module import, not a call.
 fn import_time_candidates<'a>(
     owner: &PythonOwner,
-    callers: Vec<(&PythonOwner, bool)>,
+    callers: Vec<HelperCaller<'_>>,
     all_tests: &'a [PythonTest],
     owners: &[PythonOwner],
     related: &[HelperOwnerCallCandidate<'a>],
