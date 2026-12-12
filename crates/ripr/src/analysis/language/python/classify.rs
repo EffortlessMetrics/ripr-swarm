@@ -1,3 +1,5 @@
+mod conditional_default;
+
 #[cfg(test)]
 mod property_tests;
 
@@ -1297,15 +1299,32 @@ fn classify_change_for_owner_inner<'a>(
     // `verbose=True` default change — the changed default is never exercised, so a
     // strong observing oracle does not discriminate it (#1289 trap 45). Block
     // `exposed` in that case and name the parameter(s) to test by omission.
-    let changed_default_override = changed_default_overridden_params(
+    let changed_defaults = super::no_behavior::changed_default_parameters(
         old_line_text,
         line_text,
         no_behavior.multi_line_def_header_line,
         owner,
-        &related_candidates,
-        &focus,
     );
-    let changed_default_exercised_ok = changed_default_override.is_none();
+    let changed_default_override = changed_defaults.as_deref().and_then(|params| {
+        changed_default_overridden_params(params, owner, &related_candidates, &focus)
+    });
+    let changed_default_not_overridden = changed_default_override.is_none();
+    // A call can omit a fallback yet return an item instead (#5573).
+    let static_limit = static_limit.or_else(|| {
+        if !changed_default_not_overridden
+            || strongest_strength < OracleStrength::Strong.rank()
+            || !alignment.observes()
+        {
+            return None;
+        }
+        conditional_default::fallback_limit(
+            changed_defaults.as_deref()?,
+            owner,
+            owner_source?,
+            &related_candidates,
+            &focus,
+        )
+    });
     // An added `name=<literal>` that restates the declared default of every
     // workspace definition the call can reach (#16011) binds the same value as
     // before, so an oracle on an ordinary call cannot tell the two apart. A
@@ -2106,7 +2125,7 @@ fn classify_change_for_owner_inner<'a>(
         )
     } else if strongest_strength >= OracleStrength::Strong.rank()
         && alignment.observes()
-        && changed_default_exercised_ok
+        && changed_default_not_overridden
         && default_keyword.is_none()
         && positional_only_gap.is_none()
         && connective_gap.is_none()
