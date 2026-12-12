@@ -255,6 +255,143 @@ mod tests {
     }
 
     #[test]
+    fn batch_deadline_bounds_every_launch_and_refuses_late_ones() -> Result<(), String> {
+        // A live batch deadline behaves like the plain helper.
+        let root = unique_root("until-live")?;
+        let live = Instant::now() + Duration::from_mins(1);
+        fixture_git_ok_until(&root, &["-c", "init.templateDir=", "init", "-q"], live)?;
+        std::fs::write(root.join("a.txt"), "a\n").map_err(|error| error.to_string())?;
+        fixture_git_ok_until(&root, &["add", "-A"], live)?;
+        let commit = [
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "-c",
+            "commit.gpgSign=false",
+            "commit",
+            "-q",
+            "-m",
+            "fixture",
+        ];
+        fixture_git_ok_until(&root, &commit, live)?;
+        let head = fixture_git_output(&root, &["rev-parse", "HEAD"])?;
+
+        // After expiry nothing is launched: not the command, not its retry,
+        // and not a commit's HEAD probe. The repository is left as it was.
+        let expired = Instant::now();
+        let late = unique_root("until-expired")?;
+        match fixture_git_ok_until(&late, &["-c", "init.templateDir=", "init", "-q"], expired) {
+            Ok(()) => return Err("init started after the batch deadline".to_string()),
+            Err(error) if error.contains("retry timed out") && error.contains("(not spawned)") => {}
+            Err(error) => return Err(format!("unexpected late init error shape: {error}")),
+        }
+        if late.join(".git").exists() {
+            return Err("a refused init must not create a repository".to_string());
+        }
+        std::fs::write(root.join("b.txt"), "b\n").map_err(|error| error.to_string())?;
+        match fixture_git_ok_until(&root, &["add", "-A"], expired) {
+            Ok(()) => return Err("add started after the batch deadline".to_string()),
+            Err(error) if error.contains("\"add\"") && error.contains("(not spawned)") => {}
+            Err(error) => return Err(format!("unexpected late add error shape: {error}")),
+        }
+        match fixture_git_ok_until(&root, &commit, expired) {
+            Ok(()) => return Err("commit started after the batch deadline".to_string()),
+            Err(error)
+                if error.contains("probe fixture HEAD") && error.contains("(not spawned)") => {}
+            Err(error) => return Err(format!("unexpected late commit error shape: {error}")),
+        }
+        if fixture_git_output(&root, &["rev-parse", "HEAD"])? != head {
+            return Err("a refused commit must leave HEAD unchanged".to_string());
+        }
+        if !fixture_git_output(&root, &["status", "--porcelain"])?.contains("?? b.txt") {
+            return Err("a refused add must leave b.txt untracked".to_string());
+        }
+        Ok(())
+    }
+
+    /// The allowance is asked once per launch: a scripted sequence shows which launch got which answer. Asking once
+    /// per invocation, or handing any launch a fixed allowance, changes
+    /// the count or the outcome below.
+    #[test]
+    fn each_launch_asks_for_its_own_allowance() -> Result<(), String> {
+        fn scripted(
+            root: &Path,
+            args: &[&str],
+            script: &[Duration],
+        ) -> (Result<(), String>, usize) {
+            let asked = std::cell::Cell::new(0usize);
+            let result = fixture_git_ok_budgeted(root, args, &|| {
+                let index = asked.get();
+                asked.set(index + 1);
+                script.get(index).copied().unwrap_or(Duration::ZERO)
+            });
+            (result, asked.get())
+        }
+        let live = Duration::from_secs(30);
+        let root = unique_root("scripted")?;
+        fixture_git_ok(&root, &["-c", "init.templateDir=", "init", "-q"])?;
+        std::fs::write(root.join("a.txt"), "a\n").map_err(|error| error.to_string())?;
+        fixture_git_ok(&root, &["add", "-A"])?;
+        let commit = [
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "-c",
+            "commit.gpgSign=false",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "fixture",
+        ];
+        fixture_git_ok(&root, &commit)?;
+        let head = fixture_git_output(&root, &["rev-parse", "HEAD"])?;
+
+        // HEAD probe allowed, commit refused, reconcile probe allowed: the
+        // commit's own refusal is reported and HEAD has not moved.
+        let (result, asked) = scripted(&root, &commit, &[live, Duration::ZERO, live]);
+        match result {
+            Ok(()) => return Err("a refused commit reported success".to_string()),
+            Err(error)
+                if error.starts_with("fixture_git_timeout:")
+                    && error.contains("\"commit\"")
+                    && error.contains("(not spawned)") => {}
+            Err(error) => return Err(format!("unexpected refused-commit error: {error}")),
+        }
+        if asked != 3 {
+            return Err(format!("commit path asked {asked} times, expected 3"));
+        }
+        if fixture_git_output(&root, &["rev-parse", "HEAD"])? != head {
+            return Err("a refused commit moved HEAD".to_string());
+        }
+
+        // All three allowed: probe, commit, and no further launch.
+        let (result, asked) = scripted(&root, &commit, &[live, live, live]);
+        result?;
+        if asked != 2 {
+            return Err(format!("landed commit asked {asked} times, expected 2"));
+        }
+        let landed = fixture_git_output(&root, &["rev-parse", "HEAD"])?;
+        if landed == head {
+            return Err("an allowed commit did not move HEAD".to_string());
+        }
+
+        // The retry asks again: first init refused, second allowed.
+        let retry = unique_root("scripted-retry")?;
+        let init = ["-c", "init.templateDir=", "init", "-q"];
+        let (result, asked) = scripted(&retry, &init, &[Duration::ZERO, live]);
+        result?;
+        if asked != 2 || !retry.join(".git").exists() {
+            return Err(format!(
+                "retried init asked {asked} times or made no repository"
+            ));
+        }
+        Ok(())
+    }
+
+    #[test]
     fn zero_deadline_reports_timeouts_without_retrying_state() -> Result<(), String> {
         let root = unique_root("timeout")?;
         match fixture_git_ok_with_deadline(

@@ -22048,14 +22048,27 @@ fn clean_fixture_repo(label: &str, fixture: &str) -> Result<PathBuf, String> {
         }
         std::fs::copy(source.join(relative), &target).map_err(|e| format!("copy {path}: {e}"))?;
     }
-    run_git(&root, &["-c", "init.templateDir=", "init", "-q"])?;
+    commit_clean_fixture(&root, None)?;
+    std::fs::canonicalize(&root).map_err(|e| format!("canonicalize {}: {e}", root.display()))
+}
+
+/// Commit the copied inputs so repair checks have a fixture-owned Git root.
+/// With `until`, every Git launch is held to that batch deadline and no
+/// launch is attempted after it; without it each launch gets the usual
+/// fixture allowance.
+fn commit_clean_fixture(root: &Path, until: Option<std::time::Instant>) -> Result<(), String> {
+    let run_git = |root: &Path, args: &[&str]| match until {
+        Some(until) => common::fixture_git::fixture_git_ok_until(root, args, until),
+        None => run_git(root, args),
+    };
+    run_git(root, &["-c", "init.templateDir=", "init", "-q"])?;
     std::fs::create_dir_all(root.join(".git/info"))
         .map_err(|e| format!("create .git/info: {e}"))?;
     std::fs::write(root.join(".git/info/exclude"), "/target/\n")
         .map_err(|e| format!("write exclude: {e}"))?;
-    run_git(&root, &["add", "-A"])?;
+    run_git(root, &["add", "-A"])?;
     run_git(
-        &root,
+        root,
         &[
             "-c",
             "user.name=RIPR test",
@@ -22068,8 +22081,7 @@ fn clean_fixture_repo(label: &str, fixture: &str) -> Result<PathBuf, String> {
             "-m",
             "fixture",
         ],
-    )?;
-    std::fs::canonicalize(&root).map_err(|e| format!("canonicalize {}: {e}", root.display()))
+    )
 }
 
 #[test]
