@@ -232,6 +232,19 @@ fn skipped_comprehension_element_is_not_an_observed_edit() -> Result<(), String>
         let result = classify_if_any(label, &source, tests, "f('before')", "f('change')")?;
         assert_eq!(result.is_none(), skipped, "{label}");
     }
+    // Token positions on the two sides need not agree. The extra space
+    // moves the call, but it remains in the unreachable element.
+    let spaced = "def lookup():\n    return [ f('before') for f in ()] or 'before'\n";
+    for (label, from, to) in [
+        ("tighten", "[ f('before')", "[f('change')"),
+        ("widen", "[ f('before')", "[   f('change')"),
+    ] {
+        assert_eq!(
+            classify_if_any(label, spaced, tests, from, to)?,
+            None,
+            "{label}"
+        );
+    }
     Ok(())
 }
 
