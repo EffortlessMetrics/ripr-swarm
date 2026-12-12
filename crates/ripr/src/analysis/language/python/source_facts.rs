@@ -773,11 +773,14 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
     );
     let module_objects = module_object_bindings(source, &module.body);
     let module_rebound_names = super::module_constants::module_rebound_names(source, &module.body);
+    let callbacks = super::module_constants::literal_setattr_callbacks(source, &module.body);
     for owner in snapshot.owners.iter_mut().filter(|owner| {
         owner.class_path.is_empty() && matches!(owner.owner_kind, Some(OwnerKind::Function))
     }) {
         owner.class_facts.module_objects = module_objects.clone();
         owner.class_facts.module_rebound_names = module_rebound_names.clone();
+        owner.class_facts.literal_setattr_callback =
+            owner.qualified_name == owner.name && callbacks.contains(&owner.name);
     }
     let value_tables = super::module_callees::module_value_tables(&module.body);
     for owner in snapshot

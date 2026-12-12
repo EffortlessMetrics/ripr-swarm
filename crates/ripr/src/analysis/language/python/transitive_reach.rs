@@ -150,7 +150,9 @@ fn find_value_reference_witness(
     owners: &[PythonOwner],
     tests: &[PythonTest],
 ) -> Option<(String, PythonTransitiveWitness)> {
-    if !super::related_tests::helper_owner_is_unique_top_level_function(owner, owners) {
+    if !owner.class_facts.literal_setattr_callback
+        && !super::related_tests::helper_owner_is_unique_top_level_function(owner, owners)
+    {
         return None;
     }
     let mut referrers: Vec<&PythonOwner> = owners

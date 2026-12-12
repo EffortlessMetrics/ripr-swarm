@@ -814,6 +814,22 @@ fn stored_callbacks_and_defaults_name_the_value_reference() -> Result<(), String
 }
 
 #[test]
+fn literal_setattr_disclosure_preserves_namespace_guards() -> Result<(), String> {
+    for holder in [
+        "def holder(obj):\n    setattr(obj, obj.key, target)\n",
+        "def holder(obj):\n    setattr(obj, 'target', target)\n",
+        "def holder(obj):\n    setattr(obj, 'h', target)\n    exec(obj.code)\n",
+        "def holder(obj):\n    setattr(obj, 'h', target)\n    setattr(obj, obj.key, target)\n",
+        "target = len\n\ndef holder(obj):\n    setattr(obj, 'h', target)\n",
+        "def holder(obj, target):\n    setattr(obj, 'h', target)\n",
+        "from other import *\n\ndef holder(obj):\n    setattr(obj, 'h', target)\n",
+    ] {
+        assert_silent(&holder_finding(holder)?);
+    }
+    Ok(())
+}
+
+#[test]
 fn called_alias_chains_and_conditional_callees_name_the_value_reference() -> Result<(), String> {
     for holder in [
         "def holder(v):\n    a = target\n    b = a\n    return b(v)\n",

@@ -66,6 +66,10 @@ pub(in crate::analysis::language::python) struct PythonClassFacts {
     /// extraction like [`Self::module_objects`]; empty when unknown.
     #[serde(default)]
     pub(in crate::analysis::language::python) module_rebound_names: Vec<String>,
+    /// The unique module function passed to a literal attribute store.
+    /// Only the value-reference limitation reads this, never a credit gate.
+    #[serde(default)]
+    pub(in crate::analysis::language::python) literal_setattr_callback: bool,
     /// For a function owner: the names its own body binds (parameters, locals,
     /// walrus targets). None when unknown, which keeps every consumer closed.
     pub(in crate::analysis::language::python) bound_names: Option<Vec<String>>,

@@ -111,6 +111,10 @@ supplying a parameter default also count. Defaults resolve in the defining
 scope, before the function binds its own parameters. A call or escaping use
 can refer to a chain of simple aliases, including an assignment expression.
 Each alias is followed at most once. Shadowed uses leave outer aliases unused.
+For this disclosure, `setattr(obj, "field", callback)` counts as an attribute
+store when the written field is known and the callback remains uniquely bound.
+A dynamic field or another opaque namespace writer keeps the binding unresolved.
+The ordinary credit checks continue to treat `setattr` as a dynamic writer.
 
 The referrer must be reached by a test: the test relates to the referrer
 directly, reaches it through the weak caller relation (`helper_owner_call`), or
