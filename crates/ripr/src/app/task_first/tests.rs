@@ -63,6 +63,7 @@ fn a_gripped_seam_read_as_unreferenced_says_no_test_reaches_it() -> Result<(), S
     }
     if !reason.contains("finds no test that reaches this changed code")
         || reason.contains("tests reach it")
+        || reason.contains("could not confirm")
         || reason.contains("offers no repair start")
     {
         return Err(format!(
@@ -86,6 +87,56 @@ fn a_reached_gap_leads_an_unreferenced_reading_in_either_order() -> Result<(), S
         if class != reached.class || !reason.contains("tests reach it but do not clearly notice it")
         {
             return Err(format!("the reached gap must lead: {class:?}: {reason}"));
+        }
+    }
+    Ok(())
+}
+
+/// #18028: the open reason claims a reaching test only for a weak or
+/// reachable class whose reach stage is established; the class label prefix
+/// (the machine-facing `error.message` lead) is unchanged either way.
+#[test]
+fn open_reason_claims_reach_only_where_reach_is_established() -> Result<(), String> {
+    use crate::domain::{ExposureClass, StageState};
+    const REACHED: &str = "(tests reach it but do not clearly notice it)";
+    const UNCONFIRMED: &str = "(ripr could not confirm that a test reaches it, so it cannot tell whether tests notice it)";
+    for (class, label) in [
+        (ExposureClass::WeaklyExposed, "weak"),
+        (ExposureClass::ReachableUnrevealed, "unrevealed"),
+    ] {
+        let mut finding = located_finding("finding:reach", true);
+        finding.class = class.clone();
+        finding.ripr.reach.state = StageState::Yes;
+        let (_, reason) = open_reading(std::slice::from_ref(&finding))?;
+        if !reason.starts_with(&format!(
+            "`ripr check` reads this changed code as {label} ("
+        )) || !reason.contains(REACHED)
+            || reason.contains("could not confirm")
+        {
+            return Err(format!("{class:?} with confirmed reach: {reason}"));
+        }
+        // Negative control: the same class with an unconfirmed reach stage.
+        for state in [StageState::Weak, StageState::Unknown, StageState::Opaque] {
+            let mut unconfirmed = finding.clone();
+            unconfirmed.ripr.reach.state = state.clone();
+            let (_, reason) = open_reading(std::slice::from_ref(&unconfirmed))?;
+            if !reason.starts_with(&format!(
+                "`ripr check` reads this changed code as {label} ("
+            )) || !reason.contains(UNCONFIRMED)
+                || reason.contains("tests reach it")
+            {
+                return Err(format!("{class:?} with reach {state:?}: {reason}"));
+            }
+        }
+        // A callee-only "yes" disclaims owner invocation, so it is unconfirmed too.
+        let mut callee_only = finding.clone();
+        callee_only.ripr.reach.summary = format!(
+            "{} a helper the owner calls",
+            crate::domain::CALLEE_ONLY_REACH_PREFIX
+        );
+        let (_, reason) = open_reading(std::slice::from_ref(&callee_only))?;
+        if !reason.contains(UNCONFIRMED) || reason.contains("tests reach it") {
+            return Err(format!("{class:?} callee-only reach: {reason}"));
         }
     }
     Ok(())
@@ -1902,6 +1953,32 @@ fn route_not_ready_seam_is_refused_with_the_related_test_named() -> Result<(), S
             && !note.contains("--phase before"),
         "{note}"
     );
+    // #17339: after an ended attempt, the work names the test it added, not
+    // the caged existing test, and the recheck carries an explicit base.
+    let ended = RepairStartRefusal {
+        edited_test: Some("tests/pricing.rs".to_string()),
+        recheck_base: None,
+        ..refusal
+    };
+    let ended_note = repair_start_withheld_note("/repo", "seam-1", &ended);
+    assert!(
+        ended_note.contains("the test you added (`tests/pricing.rs`)")
+            && ended_note.contains("leaving the existing tests unchanged")
+            && ended_note.contains("--base <commit before your source change>")
+            && !ended_note.contains("at_threshold_runs"),
+        "{ended_note}"
+    );
+    // A gap-bound attempt recorded its diff base: the recheck names it.
+    let gap_bound = RepairStartRefusal {
+        recheck_base: Some("abc123".to_string()),
+        ..ended
+    };
+    let gap_note = repair_start_withheld_note("/repo", "seam-1", &gap_bound);
+    assert!(
+        gap_note.contains("ripr check --root /repo --base abc123")
+            && !gap_note.contains("<commit before your source change>"),
+        "{gap_note}"
+    );
 
     // An already-gripped seam is refused with the exposed wording and,
     // having no related test, points at adding one by hand.
@@ -1932,6 +2009,8 @@ fn route_not_ready_seam_is_refused_with_the_related_test_named() -> Result<(), S
     let other = RepairStartRefusal {
         reason: "not a headline repair target".to_string(),
         related_test: None,
+        edited_test: None,
+        recheck_base: None,
         kind: RefusalKind::Other,
     };
     let other_note = repair_start_withheld_note("/repo", "seam-3", &other);
@@ -2066,6 +2145,8 @@ fn held_by_uncommitted_target_reads_only_the_held_inline_reason() {
     let refusal = |reason: String| RepairStartRefusal {
         reason,
         related_test: None,
+        edited_test: None,
+        recheck_base: None,
         kind: RefusalKind::Other,
     };
     assert!(refusal(held_inline_reason("src/lib.rs")).held_by_uncommitted_target());

@@ -153,7 +153,12 @@ pub(super) fn fold_helper_call(
         Rc::new(FoldPlan::read(body))
     });
     let plan = plan.as_ref().as_ref()?;
-    if plan.fold_range != Some(owner_range) || plan.widths.iter().any(Option::is_none) {
+    if plan.fold_range != Some(owner_range)
+        || plan
+            .names
+            .iter()
+            .any(|name| !plan.widths.contains_key(name))
+    {
         return None;
     }
     match plan.fold(arguments, None, None)? {
