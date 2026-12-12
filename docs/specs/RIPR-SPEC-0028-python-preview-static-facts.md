@@ -1450,7 +1450,12 @@ values defined in RIPR-SPEC-0026:
   repair shape; `functools.lru_cache` (bare or called with arguments), and
   bare `functools.cache` / `functools.cached_property`, including the same
   names qualified as `functools.*`, are not this limit when they bind from
-  `functools`)
+  `functools`). A deleted decorator line of a function or method that lives
+  on is a base-side (`base_deleted`) record on that owner and always takes
+  this limit, whatever decorators the owner keeps and whatever its tests
+  assert; it earns no exposure credit. Its multi-line continuation lines are
+  not records of their own, and a decorator deleted together with its `def`
+  belongs to no owner. Class decorators are not covered (#18097)
 - `mocked_module` (e.g., `@patch(...)`, `patch.object(...)` (#4565) or `monkeypatch.setattr(...)`
   observed at the related-test call site)
 - `opaque_custom_assertion_helper` (e.g., a related test observes the changed

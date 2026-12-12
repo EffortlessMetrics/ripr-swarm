@@ -2614,6 +2614,7 @@ impl PythonAdapter {
                         &all_owners,
                     )
                     .is_some_and(|owner| compound_loop_owners.contains(&owner.symbol_id())),
+                    removed_decorator: false,
                 };
                 if let Some(mut finding) = classify_change_with_value_origins(
                     &changed.path,

@@ -1147,6 +1147,35 @@ pub(super) fn is_imported_functools_memoization_decorator(
     from_functools && !competing_alias
 }
 
+/// A deleted decorator line of a function owner (#18097). Removing a
+/// decorator changes how every call reaches the owner (a permission check, a
+/// retry, a cache), which syntax-first evidence does not resolve, so the
+/// record abstains whatever decorators the owner keeps and whatever its
+/// related tests assert. No exposure credit is read for it.
+pub(super) fn removed_decorator_limit(
+    removed_decorator: bool,
+    line_text: &str,
+    owner: &PythonOwner,
+) -> Option<PythonStaticLimit> {
+    if !removed_decorator {
+        return None;
+    }
+    let name = line_text
+        .trim()
+        .strip_prefix('@')?
+        .trim_start()
+        .split(|ch: char| ch == '(' || ch == '#' || ch.is_whitespace())
+        .next()?;
+    Some(PythonStaticLimit {
+        kind: StaticLimitKind::DecoratorIndirection,
+        evidence: format!("static_limit decorator_indirection: removed `{name}`"),
+        missing: format!(
+            "Static limit `decorator_indirection`: the deleted line removed decorator `{name}` from `{}`; syntax-first preview evidence does not resolve how calls reach the owner without it.",
+            owner.qualified_name
+        ),
+    })
+}
+
 /// A changed line that is itself a static route decorator (`@app.get("/a")`).
 fn is_route_decorator_edit(trimmed: &str) -> bool {
     trimmed
