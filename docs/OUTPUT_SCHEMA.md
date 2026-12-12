@@ -2262,7 +2262,9 @@ runnable field. The step is in `message`. A
 selection refusal also carries `choices` (#14980): `several_eligible_seams`
 lists one `ripr repair <seam> --root <root>` per eligible seam, and
 `ambiguous_attempts` one `ripr continue --attempt <id> --root <root>` per
-current attempt. Each item has a plain-words `label`, a runnable `command`
+current attempt (#15266: its stderr line and `label` also name the changed
+`file:line` read from the attempt's retained `agent_packet`, or the seam id
+with a note that the location was not retained). Each item has a plain-words `label`, a runnable `command`
 (for seams, exactly the command stderr prints; for attempts, the stderr retry
 line with that listed attempt's id filled in), and a `powershell_command`
 only when PowerShell needs a different line and an honest translation exists;
@@ -3041,7 +3043,11 @@ The evidence-first fields are additive in schema `0.2`:
   `observation_unconfirmed`: the oracle has the right shape but ripr could not
   confirm that it observes the changed behavior (for Rust, its text never
   names the changed expression, `observation_unverified`; for Perl, the
-  packet establishes no sink alignment). It is an unknown, not an
+  packet establishes no sink alignment; for a Python `helper_owner_call`,
+  `cross_module_caller_call` or `route_helper_call` row, whose test calls a
+  caller of the changed function, `oracle` and
+  `oracle_kind` show the assertion on the caller's result while
+  `oracle_strength` stays `unknown`, #17855). It is an unknown, not an
   established miss: only `assertion_not_observing` claims the assertion
   observes something else. Tests are listed
   even when they supply no oracle, so `related_tests_total` counts every
@@ -16559,6 +16565,11 @@ Field contract:
   checked-in TypeScript `first_successful_pr` ledger carries both fields so
   its start-here packet recommends the same route as the Python case. The command is
   `ripr agent repair --gap-id <id> --base <base> --root <root> --phase before`.
+  When `--root` is below the exact Git top-level, where that start refuses
+  before writing anything, the command is withheld and
+  `selected.repair_start_withheld` carries `ripr check`'s refusal naming the
+  top-level instead; the CLI `Safe next action` and markdown print it in
+  place of the start (#15488).
   `ripr check` may print the resolved dirty origin as `--base` where first-pr
   prints its own `--base`, and first-pr cannot see the working tree, so the
   start itself still refuses a dirty production tree; the rendered text says

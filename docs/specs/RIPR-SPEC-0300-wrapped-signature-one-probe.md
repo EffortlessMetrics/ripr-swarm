@@ -21,6 +21,7 @@ Linked plan:
 Linked issues:
 
 - #8999 (round two: one probe per physical signature line)
+- #17431 (a new function's bound lines blocked the agent loop)
 
 Linked PRs:
 
@@ -68,13 +69,20 @@ Comment and string text is masked before this reading.
    `<T: Clone>`, `impl Trait`), even when it shares the line with parameters
    or the body opener, is exempt from both rules and keeps its own probe. An
    unparseable file treats every line as bound (no grouping).
+   Exception (#17431): when base source parses cleanly and holds no function
+   of that name, while the current file holds exactly one, the function is
+   new. Its bound lines are not a changed bound and seed no probe under rule
+   1, so a new generic function can reach `verify=complete` once its body is
+   observed. A function that exists at base, an ambiguous name or an
+   unreadable base side keeps every bound probe.
 4. A parameter inserted into an existing wrapped signature (the `fn` line is
    not added) is a changed signature and keeps its probe.
 
 ## Required Evidence
 
-- New wrapped function: no probe on parameter, return or brace lines; the
-  bound and body probes remain.
+- New wrapped function: no probe on parameter, return, brace or bound lines;
+  the body probes remain.
+- Bound lines added to a function that exists at base keep their probes.
 - Two changed parameter lines: one probe, on the first.
 - Changed signature line plus changed body line: both probes remain.
 - Inserted parameter, dropped carrier line, one-line body, trait declaration,
@@ -88,8 +96,8 @@ Comment and string text is masked before this reading.
 ## Acceptance Examples
 
 1. A new `pub fn price(\n amount: u64,\n years: u32,\n) -> u64\nwhere\n u64: Copy,\n{ ... }`
-   with an added body: no probe on the parameter, return-type or brace lines;
-   the `where` clause, its bound and the body keep theirs.
+   with an added body: no probe on the parameter, return-type, brace,
+   `where` or bound lines; the body keeps its probes (#17431).
 2. An existing wrapped signature with two parameter types changed: one probe,
    on the first changed line.
 3. An existing wrapped signature with one parameter line inserted: that line
@@ -100,20 +108,25 @@ Comment and string text is masked before this reading.
 ## Test Mapping
 
 - `crates/ripr/src/analysis/probes/diff/tests.rs` tests:
-  `probes_for_file_skips_wrapped_signature_lines_of_new_function_but_keeps_bound`,
+  `probes_for_file_skips_wrapped_signature_and_bound_lines_of_new_function`,
+  `probes_for_file_keeps_bound_added_to_existing_wrapped_function`,
+  `probes_for_file_keeps_bound_sharing_a_header_line_only_in_existing_function`,
   `probes_for_file_groups_changed_wrapped_signature_lines_into_one_probe`,
   `probes_for_file_keeps_body_probe_beside_changed_wrapped_signature`,
   `probes_for_file_keeps_parameter_inserted_into_existing_wrapped_signature`,
   `probes_for_file_keeps_probe_when_earlier_signature_line_emitted_none`,
   `signature_open_line_fails_closed_on_ambiguous_headers`.
 - `crates/ripr/src/analysis/probes/where_bound_boundary_tests.rs`:
-  `new_function_diff_keeps_bounds_unknown_and_body_executable`.
+  `new_function_diff_seeds_no_bound_and_keeps_body_executable`,
+  `bound_added_to_existing_function_stays_unknown`.
 
 ## Implementation Mapping
 
 - `crates/ripr/src/analysis/probes/diff.rs`: `signature_open_line`,
   `opens_new_function_with_added_body`, `continues_changed_signature`,
   `is_signature_type_bound`.
+- `crates/ripr/src/analysis/probes/function_header.rs`: whether a function
+  exists at base (#17366, #17431).
 
 ## Metrics
 
