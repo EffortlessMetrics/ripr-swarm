@@ -1605,10 +1605,18 @@ not established to reach the changed boundary: the finding fails closed to
 `weakly_exposed`, says why no call reaches the boundary, and names no missing
 discriminator, because the unread input may already sit on the boundary
 (#15287). When the calls the reader recognizes pass only expressions it does
-not evaluate (a list of objects, a constructor call, a dict display), or no
-strong related test makes a recognized owner call at all (an implicit dunder
-such as `__bool__`, a construct-call `Owner()(...)`), the oracle verdict stands and an `exposed` finding carries a
-`boundary_activation_unresolved` evidence line naming that limitation; an
+not evaluate (a constructor call such as `td(seconds=0.12)`, a function call,
+a dict display), no input is placed at the boundary either: the finding fails
+closed the same way, and its reason quotes one such call (#18095; a related
+test whose input could not be read was credited `exposed` on a real Django
+app although its suite passed on the edit). The oracle verdict stands, with a
+`boundary_activation_unresolved` evidence line naming the limitation, when a
+recognized call did give the reader something to judge (a list display with
+readable elements, which the loop-selector and identity rules weigh, when no
+compared parameter of that call is left unread, or comparison operands that
+all resolve, such as a parameter's literal default),
+and when no strong related test makes a recognized owner call at all (an
+implicit dunder such as `__bool__`, a construct-call `Owner()(...)`); an
 operand the owner rebinds keeps the same limitation. One rebinding is read
 through: when the owner's first statement is `name = float(name)` or
 `name = int(name)`, it is the only binding of that parameter, and every strong

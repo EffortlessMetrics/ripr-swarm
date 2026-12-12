@@ -466,9 +466,52 @@ pub(super) fn python_boundary_evidence(
     if observed_values.is_empty() && (!negated || rows.is_empty()) {
         // A recognized strong call whose arguments went unread (a `*` unpack,
         // a bare name it could not bind) is test-side input the analysis could
-        // not see. A call it did read (a list display, a constructor call) and
-        // no recognized call at all (an implicit dunder, a construct-call)
-        // keep the oracle verdict with the named limitation (#15287).
+        // not see (#15287). A recognized call whose argument is not a literal
+        // (a constructor or function call such as `td(seconds=0.12)`) is the
+        // same: no input is placed at the boundary, so the finding fails
+        // closed instead of keeping exposure credit (#18095). Two shapes keep
+        // the oracle verdict with the named limitation: a call whose compared
+        // operands all resolve (for example through a literal default), and a
+        // call with a readable list display, which the loop-selector and
+        // identity rules judge. No recognized call at all (an implicit dunder,
+        // a construct-call) keeps it too.
+        let read_some_input = rows.iter().any(|row| {
+            let Some((left, right)) = &operands else {
+                return !row.elements.is_empty();
+            };
+            let resolves = |operand: &str| resolve_gate_operand(operand, row, &constants).is_some();
+            // A list display counts only when no compared owner parameter (or
+            // attribute of one, `e.seconds`) is left unread for that call: a
+            // readable list beside an unread compared argument places nothing
+            // at the boundary.
+            let names_parameter = |operand: &str| {
+                let root = operand_name(operand).split('.').next().unwrap_or_default();
+                owner
+                    .parameters
+                    .iter()
+                    .any(|parameter| parameter.name == root)
+            };
+            [left, right].into_iter().all(|operand| resolves(operand))
+                || (!row.elements.is_empty()
+                    && [left, right]
+                        .into_iter()
+                        .all(|operand| resolves(operand) || !names_parameter(operand)))
+        });
+        if !unread_inputs && !rows.is_empty() && !read_some_input {
+            let call = &rows[0];
+            return Some(PythonBoundaryEvidence {
+                activation: BoundaryActivation::UnreadInput,
+                observed_calls: Default::default(),
+                discriminator: None,
+                observed_values,
+                reason: format!(
+                    "no strong related test call to `{}` binds a literal argument (for example `{}` at line {}), so no call is established to reach the changed boundary of `{condition}`",
+                    owner.name,
+                    call.text.trim(),
+                    call.line
+                ),
+            });
+        }
         if unread_inputs {
             return Some(PythonBoundaryEvidence {
                 activation: BoundaryActivation::UnreadInput,
