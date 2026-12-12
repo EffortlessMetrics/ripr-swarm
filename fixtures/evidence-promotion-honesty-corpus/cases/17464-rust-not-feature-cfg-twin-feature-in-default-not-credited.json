@@ -1,0 +1,25 @@
+{
+  "id": "rust_not_feature_cfg_twin_feature_in_default_not_credited",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/rust_not_feature_cfg_twin_feature_in_default_not_credited",
+  "vector": "a_default_feature_compiles_the_other_twin_so_the_changed_twin_is_not_observed",
+  "control": "must_stay_below_exposed",
+  "probe_family": "return_value",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "maximum_class",
+      "class": "weakly_exposed"
+    }
+  ]
+}

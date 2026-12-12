@@ -1,0 +1,34 @@
+{
+  "id": "rust_tuple_pattern_receiver_other_element_not_owner",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/rust_tuple_pattern_receiver_other_element_not_owner",
+  "vector": "a_same_named_method_on_the_other_tuple_element_is_not_a_call_of_the_changed_owner",
+  "control": "must_stay_below_exposed",
+  "probe_family": "return_value",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "maximum_class",
+      "class": "weakly_exposed"
+    },
+    {
+      "type": "expected_related_test",
+      "name": "room_starts_full",
+      "file": "tests/room.rs",
+      "line": 4,
+      "kind": "exact_value",
+      "strength": "strong",
+      "relation_reason": "weak_token_substring"
+    }
+  ]
+}
