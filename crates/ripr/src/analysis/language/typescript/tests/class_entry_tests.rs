@@ -716,6 +716,21 @@ fn a_parameter_default_of_an_unused_function_does_not_run() {
 #[test]
 fn literal_instance_writes_block_only_the_named_class_chain() -> Result<(), String> {
     for (label, statement, blocked) in [
+        (
+            "stored",
+            "const later = () => { this['_collect'] = () => []; };",
+            false,
+        ),
+        (
+            "stored-assign",
+            "const later = () => Object.assign(this, { _collect: () => [] });",
+            false,
+        ),
+        (
+            "invoked",
+            "const replace = () => { this['_collect'] = () => []; }; replace();",
+            true,
+        ),
         ("bracket", "this['_collect'] = () => ['a', 'b'];", true),
         (
             "bracket-spaced",

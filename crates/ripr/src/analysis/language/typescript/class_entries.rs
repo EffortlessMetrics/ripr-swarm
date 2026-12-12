@@ -721,9 +721,32 @@ pub(crate) fn repeated_class_names(program: &oxc_ast::ast::Program<'_>) -> BTree
 /// Literal instance writes whose keys the dotted `this.name` scan cannot
 /// read. An arrow shares the method's receiver, but a nested function or
 /// class has its own. Only the target of Object.assign receives the keys.
-struct InstanceWrites<'s>(&'s mut BTreeSet<String>);
+struct InstanceWrites<'s, 'a> {
+    fields: &'s mut BTreeSet<String>,
+    body: &'s oxc_ast::ast::FunctionBody<'a>,
+    references: Option<std::collections::HashSet<&'a str>>,
+}
 
-impl<'a> oxc_ast_visit::Visit<'a> for InstanceWrites<'_> {
+impl<'a> oxc_ast_visit::Visit<'a> for InstanceWrites<'_, 'a> {
+    fn visit_variable_declarator(&mut self, decl: &oxc_ast::ast::VariableDeclarator<'a>) {
+        // Merely storing an arrow in an unread local does not run its body.
+        // Collect references at most once and only for methods with such a local.
+        if let BindingPattern::BindingIdentifier(id) = &decl.id
+            && let Some(init) = &decl.init
+            && matches!(
+                init.get_inner_expression(),
+                Expression::ArrowFunctionExpression(_)
+            )
+            && !self
+                .references
+                .get_or_insert_with(|| super::module_entries::referenced_names(self.body))
+                .contains(id.name.as_str())
+        {
+            return;
+        }
+        oxc_ast_visit::walk::walk_variable_declarator(self, decl);
+    }
+
     fn visit_assignment_expression(&mut self, assignment: &oxc_ast::ast::AssignmentExpression<'a>) {
         if let oxc_ast::ast::AssignmentTarget::ComputedMemberExpression(member) = &assignment.left
             && matches!(
@@ -732,7 +755,7 @@ impl<'a> oxc_ast_visit::Visit<'a> for InstanceWrites<'_> {
             )
             && let Some(key) = member.static_property_name()
         {
-            self.0.insert(key.to_string());
+            self.fields.insert(key.to_string());
         }
         oxc_ast_visit::walk::walk_assignment_expression(self, assignment);
     }
@@ -756,7 +779,7 @@ impl<'a> oxc_ast_visit::Visit<'a> for InstanceWrites<'_> {
                     if let ObjectPropertyKind::ObjectProperty(property) = property
                         && let Some(key) = property.key.static_name()
                     {
-                        self.0.insert(key.into_owned());
+                        self.fields.insert(key.into_owned());
                     }
                 }
             }
@@ -787,7 +810,11 @@ pub(crate) fn class_instance_field_names(
                 ClassElement::MethodDefinition(method) if !method.r#static => {
                     use oxc_ast_visit::Visit;
                     if let Some(body) = &method.value.body {
-                        let mut writes = InstanceWrites(fields);
+                        let mut writes = InstanceWrites {
+                            fields,
+                            body,
+                            references: None,
+                        };
                         writes.visit_formal_parameters(&method.value.params);
                         writes.visit_function_body(body);
                     }

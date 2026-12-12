@@ -1,6 +1,6 @@
 [[extend]]
 id = "RIPR-SPEC-0243"
-code = ["crates/ripr/src/analysis/language/typescript/class_entries.rs", "crates/ripr/src/analysis/language/typescript/method_replacement_guard.rs", "crates/ripr/src/analysis/language/typescript/related_tests.rs"]
+code = ["crates/ripr/src/analysis/language/typescript/class_entries.rs", "crates/ripr/src/analysis/language/typescript/method_replacement_guard.rs", "crates/ripr/src/analysis/language/typescript/related_tests.rs", "crates/ripr/src/analysis/language/typescript/module_entries.rs"]
 tests = [
   "crates/ripr/src/analysis/language/typescript/tests/class_entry_tests.rs::literal_instance_writes_block_only_the_named_class_chain",
   "crates/ripr/src/analysis/language/typescript/tests/class_entry_tests.rs::decorated_class_members_are_neither_callers_nor_callees",
