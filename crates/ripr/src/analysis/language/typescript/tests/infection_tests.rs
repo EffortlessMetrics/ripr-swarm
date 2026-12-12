@@ -328,6 +328,18 @@ fn close_floor_factors_can_separate_at_the_safe_integer_limit() -> Result<(), St
         .replace("toBeGreaterThan(0)", "toBe(8106479329266892)");
     let distinct = finding_for("floor-close-limit", &source, 2, old, new, &far)?;
     assert_eq!(distinct.class, ExposureClass::Exposed);
+
+    // These products agree even at MAX_SAFE_INTEGER, but differ at 2^52.
+    let old = "  return Math.floor(amount * 0.3);";
+    let new = "  return Math.floor(amount * 0.30000000000000004);";
+    let source = format!("export function price(amount: number) {{\n{new}\n}}\n");
+    let at_two = weak_test("price(2)").replace("toBeGreaterThan(0)", "toBe(0)");
+    let same = finding_for("floor-close-third", &source, 2, old, new, &at_two)?;
+    assert_eq!(same.class, ExposureClass::InfectionUnknown);
+    let power = weak_test("price(4503599627370496)")
+        .replace("toBeGreaterThan(0)", "toBe(1351079888211148)");
+    let distinct = finding_for("floor-close-power", &source, 2, old, new, &power)?;
+    assert_eq!(distinct.class, ExposureClass::Exposed);
     Ok(())
 }
 

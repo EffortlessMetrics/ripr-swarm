@@ -322,7 +322,7 @@ fn separated_on_probe_grid(
 }
 
 /// #11034: when multipliers are close, their products can round alike
-/// throughout the local probe grid. Try one input at the scale where the
+/// throughout the local probe grid. Try an input at the scale where the
 /// products are a unit apart. Floating-point rounding can defeat that
 /// estimate, so only the evaluated results can establish separation.
 pub(super) fn separating_floor_parameter<'a>(
@@ -332,15 +332,23 @@ pub(super) fn separating_floor_parameter<'a>(
     params: &[String],
 ) -> Option<&'a str> {
     let (name, before, after) = super::infection_shape::floor_multiplier_change(old, new)?;
-    if params != [name] || before == after {
+    if params != [name] || before.to_bits() == after.to_bits() {
         return None;
     }
-    // Even a sub-unit difference can straddle a floor boundary. Keep the
-    // input exactly representable and check the rounded results below.
+    let separates = |probe: f64| {
+        let (a, b) = return_expression_numbers(file, old, new, params, &[probe.to_string()])?;
+        Some(a.to_bits() != b.to_bits())
+    };
+    // When the estimate exceeds the safe range, the largest safe integer
+    // can still straddle a floor boundary. If both products round down
+    // alike there, try the largest safe power of two. Scaling by a power
+    // of two preserves the factors' significant bits.
     const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
-    let probe = (before - after).abs().recip().ceil().min(MAX_SAFE_INTEGER);
-    let (a, b) = return_expression_numbers(file, old, new, params, &[probe.to_string()])?;
-    (a.to_bits() != b.to_bits()).then_some(name)
+    const MAX_SAFE_POWER_OF_TWO: f64 = 4_503_599_627_370_496.0;
+    let estimate = (before - after).abs().recip().ceil();
+    let distinct = separates(estimate.min(MAX_SAFE_INTEGER))?
+        || (estimate > MAX_SAFE_INTEGER && separates(MAX_SAFE_POWER_OF_TWO)?);
+    distinct.then_some(name)
 }
 
 /// Only a module containing one plain exported function with a single
