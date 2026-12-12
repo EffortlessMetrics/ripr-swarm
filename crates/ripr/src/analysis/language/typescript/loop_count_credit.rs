@@ -144,9 +144,12 @@ fn retry_body(owner: &TypeScriptOwner, new: &str, root: Option<&Path>) -> Option
         return None;
     }
     let file = read_small_source(root?, &owner.file)?;
-    let file = file.trim();
-    let body = text.trim().strip_prefix("export ").unwrap_or(text.trim());
-    if file.strip_prefix("export ") != Some(body) {
+    if !super::module_siblings::module_holds_owner_only_among_inert_siblings(
+        &owner.file,
+        &file,
+        text,
+        &owner.name,
+    ) {
         return None;
     }
     let lines: Vec<&str> = text.lines().map(str::trim).collect();

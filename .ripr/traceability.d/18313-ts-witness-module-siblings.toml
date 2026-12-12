@@ -1,0 +1,9 @@
+# Registers the loop-count and call-removal module-sibling proofs (#18313) under RIPR-SPEC-0243.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/tests/typescript_module_siblings_witnesses.rs::loop_count_witness_reads_the_owner_among_inert_siblings",
+  "crates/ripr/tests/typescript_module_siblings_witnesses.rs::loop_count_witness_refuses_siblings_that_can_reach_the_owner",
+  "crates/ripr/tests/typescript_module_siblings_witnesses.rs::call_removal_witness_reads_the_owner_among_inert_siblings",
+  "crates/ripr/tests/typescript_module_siblings_witnesses.rs::call_removal_witness_refuses_siblings_that_can_reach_the_owner_or_sink",
+]
