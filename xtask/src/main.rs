@@ -151,6 +151,8 @@ mod version;
 mod windows_advisory;
 mod windows_advisory_acl_evidence;
 mod windows_advisory_file_policy_evidence;
+#[cfg(test)]
+mod windows_advisory_fixture_denominator;
 mod windows_advisory_run;
 
 use command::{
