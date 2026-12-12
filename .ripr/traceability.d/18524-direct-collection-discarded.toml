@@ -1,0 +1,4 @@
+[[extend]]
+id = "RIPR-SPEC-0094"
+fixtures = ["fixtures/collection_argument_plain_discarded"]
+tests = ["crates/ripr/tests/direct_collection_discarded_receiver_18524.rs::a_later_escape_discard_or_parameter_shadow_is_not_credited"]
