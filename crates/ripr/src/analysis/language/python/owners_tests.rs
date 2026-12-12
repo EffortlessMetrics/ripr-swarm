@@ -2315,6 +2315,17 @@ fn blocks_pytest_collection(class: &ast::StmtClassDef) -> bool {
     })
 }
 
+/// Whether a base spelled `name` names a unittest case base the way class
+/// collection reads it: bare, or through any module.
+pub(super) fn names_unittest_case_base(name: &str) -> bool {
+    UNITTEST_CASE_BASES.iter().any(|case| {
+        name == *case
+            || name
+                .strip_suffix(case)
+                .is_some_and(|module| module.ends_with('.'))
+    })
+}
+
 /// The `test*` names a class body binds: methods, and class-level
 /// assignments that override an inherited test (`test_x = None`).
 fn test_member_names(class: &ast::StmtClassDef) -> BTreeSet<&str> {
