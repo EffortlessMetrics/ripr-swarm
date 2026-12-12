@@ -411,6 +411,11 @@ pub(crate) enum RepairRouteRefusal {
         /// The blocker is a static limit raised from the changed production
         /// code, which no test change clears (#17693).
         production_side_limit: bool,
+        /// The finding reads `static_unknown` with no structured static limit:
+        /// its Next step says whether a test notices the change is not
+        /// established and asks for a hand check, so the line must not ask for
+        /// a new or stronger assertion (#19440).
+        exposure_not_established: bool,
     },
     /// The finding's file belongs to a language adapter whose findings the
     /// seam inventory behind `ripr repair` cannot bind (#9102). The
@@ -560,6 +565,7 @@ impl RepairRouteRefusal {
                 language,
                 reason,
                 production_side_limit: true,
+                ..
             } => format!(
                 "no repair start offered: ripr has no complete repair packet for this {language} \
                  finding ({reason}); a test change cannot clear that limit, so check the changed \
@@ -573,6 +579,17 @@ impl RepairRouteRefusal {
                      `ripr check`"
                 )
             }
+            Self::PreviewPacketNotComplete {
+                language,
+                reason,
+                exposure_not_established: true,
+                ..
+            } => format!(
+                "no repair start offered: ripr has no complete repair packet for this {language} \
+                 finding ({reason}); whether a test notices this change is not established, so \
+                 check it by hand as the Next step above says before adding or strengthening a \
+                 test, then rerun `ripr check`"
+            ),
             Self::PreviewPacketNotComplete { language, reason, .. } => format!(
                 "no repair start offered: ripr has no complete repair packet for this {language} \
                  finding ({reason}); add or strengthen the test by hand as the Next step above \

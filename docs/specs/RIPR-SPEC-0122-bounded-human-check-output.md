@@ -1260,6 +1260,15 @@ lowering any gate:
    has no complete repair packet for this <language> finding (<cause>); ...`
    instead of the missing-seam sentence. A TypeScript or JavaScript finding with
    any other cause keeps the existing advisory.
+4. The sentence ends with the recovery its `Next step` names. A finding that
+   reads `static_unknown` with no structured static limit has a `Next step`
+   asking for a hand check (reach through a caller, an unresolved callback, a
+   test registered under a condition or loop that may never run), so the line
+   says whether a test notices the change is not established and asks for that
+   hand check before a test is added or strengthened (#19440). A
+   production-side limit keeps its own ending (#17693), and every other
+   TypeScript or JavaScript finding keeps `add or strengthen the test by hand
+   as the Next step above says`.
 
 The wording reads existing evidence only. Readiness, `actionability_category`,
 `repair_packet_ready`, the shared validator and every eligibility guard are
