@@ -14,16 +14,17 @@ edit files, run mutation testing, create receipts, or change gate behavior.
 
 pub(super) const SWARM_QUEUE_HELP: &str = r#"Queue GapRecord-backed repair packets for safe agent assignment.
 
-Usage: ripr swarm queue [--root PATH] [--gap-ledger PATH] [--language python] [--top N] [--format json]
+Usage: ripr swarm queue [--root PATH] [--gap-ledger PATH] [--language NAME] [--top N] [--format json]
 
 Options:
   --root PATH        Workspace root. Defaults to current directory.
   --gap-ledger PATH  Gap decision ledger JSON. Defaults to target/ripr/reports/gap-decision-ledger.json.
   --language NAME    Language filter, matched exactly against the lowercase
                      language of each gap record (rust, typescript, python or
-                     perl). Defaults to python. A value that matches no
-                     assignable gap, including an unknown one, yields an empty
-                     queue.
+                     perl). Defaults to all, which applies no language
+                     filter and considers every record in the ledger. A value
+                     that matches no assignable gap, including an unknown one,
+                     yields an empty queue.
   --top N            Maximum assignable frontier candidates to return. Defaults to 10.
   --format json      Explicit JSON output. JSON is the only queue format.
   --json             Compatibility alias for JSON output.

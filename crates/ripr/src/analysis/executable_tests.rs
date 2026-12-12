@@ -47,11 +47,7 @@ fn executable_test_functions(
             && matches!(function.item.container, facts::FunctionContainer::Free)
             && function.item.has_body
     }) {
-        if function
-            .id
-            .0
-            .ends_with(&format!("{}#L{}", function.name, function.start_line))
-        {
+        if carries_duplicate_suffix(&function.id.0, &function.name) {
             ambiguous = true;
             continue;
         }
@@ -60,4 +56,15 @@ fn executable_test_functions(
         }
     }
     Ok((bodies, ambiguous))
+}
+
+/// Whether `id` ends in `name` plus the duplicate-owner suffix that
+/// `disambiguate_duplicate_symbol_ids` adds to same-named twins: the
+/// source-order `#<n>` (#18075), or the older `#L<line>` spelling.
+fn carries_duplicate_suffix(id: &str, name: &str) -> bool {
+    let Some((base, suffix)) = id.rsplit_once('#') else {
+        return false;
+    };
+    let digits = suffix.strip_prefix('L').unwrap_or(suffix);
+    base.ends_with(name) && !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit())
 }

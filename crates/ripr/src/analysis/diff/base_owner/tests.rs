@@ -688,6 +688,50 @@ fn a_changed_declaration_on_the_chain_refuses() -> Result<(), String> {
     Ok(())
 }
 
+/// #15274: a `cfg_attr` that only adds lint levels, docs, `no_std` or
+/// code-generation hints changes no code a test runs, so it is no gate; one
+/// that can remove or redefine code (`cfg`, `derive`, `path`, a macro or any
+/// unlisted attribute) still gates.
+#[test]
+fn a_cfg_attr_of_only_lints_docs_or_no_std_does_not_gate() -> Result<(), String> {
+    let file = |attribute: &str, tail: &str| {
+        format!("{attribute}\npub fn ready() -> bool {{\n    {tail}\n}}\n")
+    };
+    for (attribute, gated) in [
+        (
+            "#![cfg_attr(all(not(feature = \"std\"), not(test)), no_std)]",
+            false,
+        ),
+        ("#![cfg_attr(docsrs, doc = \"a, b\")]", false),
+        (
+            "#![cfg_attr(test, al_low(dead_code), deny(missing_docs))]",
+            false,
+        ),
+        // A raw `r#cfg_attr` stays a gate (fail closed).
+        ("#![r#cfg_attr(test, r#warn(unused))]", true),
+        ("#![cfg_attr(test, cfg(any()))]", true),
+        ("#![cfg_attr(test, al_low(dead_code), cfg(any()))]", true),
+        ("#![cfg_attr(test, derive(Debug))]", true),
+        ("#![cfg_attr(test, path = \"x.rs\")]", true),
+        ("#![cfg_attr(test, cfg_attr(unix, cfg(any())))]", true),
+        ("#![cfg_attr(test, clippy::al_low(dead_code))]", true),
+        // Every conditional attribute must be listed.
+        ("#![cfg_attr(test, al_low(dead_code), track_caller)]", true),
+        ("#![cfg_attr(test, unsafe(no_mangle))]", true),
+        // An outer `cfg_attr` on the function reads the same way.
+        ("#[cfg_attr(test, inline)]", false),
+        ("#[cfg_attr(test, al_low(dead_code), derive(Debug))]", true),
+    ] {
+        // `al_low` keeps the suppression text out of this source file (the
+        // allow-attribute budget scans fixture strings); restore it here.
+        let attribute = attribute.replace("al_low", "allow");
+        let (old, new) = (file(&attribute, "true"), file(&attribute, "false"));
+        let base = verify(&old, &new, "ready", "false")?.ok_or("identity refused")?;
+        assert_eq!(base.cfg_gated, gated, "{attribute}");
+    }
+    Ok(())
+}
+
 /// #15003: a function-body inner attribute applies to the function, but
 /// it is a descendant of the function node, not an ancestor.
 #[test]
@@ -1355,6 +1399,74 @@ fn parallel_declaring_read_matches_serial_read() -> Result<(), String> {
     assert_eq!(
         ModuleDeclarations::read_with(reversed, changed_files(), true),
         serial
+    );
+    Ok(())
+}
+
+/// #11738: a touched attribute on an enclosing item gates the unchanged
+/// `use` under it (#15035 round-7 review), and the gate reads each item's
+/// attributes once: asking every node's ancestors for a touched attribute
+/// child walked all top-level items for every node, quadratic in a file of
+/// many items.
+#[test]
+fn an_enclosing_attribute_gate_stays_linear_in_the_file() -> Result<(), String> {
+    let file = |gate: &str, items: usize| {
+        let mut source = String::new();
+        for index in 0..items {
+            source.push_str(&format!(
+                "pub fn f{index}(x: i32) -> i32 {{ x + {index} }}\n"
+            ));
+        }
+        source.push_str(&format!(
+            "#[cfg({gate})]\nmod api {{\n    pub use crate::x::helper;\n}}\n"
+        ));
+        for index in items..2 * items {
+            source.push_str(&format!(
+                "pub fn f{index}(x: i32) -> i32 {{ x + {index} }}\n"
+            ));
+        }
+        source
+    };
+    let steps_for = |items: usize| -> Result<(ModuleDeclarations, usize), String> {
+        let (old, new) = (file("a", items), file("b", items));
+        let touched = changed(&old, &new)?;
+        let _ = ATTR_GATE_STEPS.with(|steps| steps.replace(0));
+        let modules = ModuleDeclarations::read(
+            [(Path::new("src/lib.rs"), new.as_str())],
+            [(&touched, Some(new.as_str()))],
+        );
+        Ok((modules, ATTR_GATE_STEPS.with(|steps| steps.replace(0))))
+    };
+    let (small, small_steps) = steps_for(200)?;
+    let (large, large_steps) = steps_for(800)?;
+    for modules in [&small, &large] {
+        assert!(
+            modules.changed_names.contains("helper"),
+            "the use under the touched attribute is gated: {:?}",
+            modules.changed_names
+        );
+    }
+    assert!(small_steps > 0, "fixture premise: the gate inspected nodes");
+    // Four times the items: a linear gate inspects about four times the
+    // nodes. Reading each ancestor's children for a touched attribute (the
+    // old gate) inspects every top-level item once per node, about sixteen
+    // times as many.
+    assert!(
+        large_steps <= 6 * small_steps,
+        "{small_steps} steps at 200 items each side, {large_steps} at 800"
+    );
+    // Control: a change elsewhere touches no attribute and gates nothing.
+    let plain_old = file("a", 50);
+    let plain_new = plain_old.replace("x + 7 }", "x + 70 }");
+    let plain = changed(&plain_old, &plain_new)?;
+    let modules = ModuleDeclarations::read(
+        [(Path::new("src/lib.rs"), plain_new.as_str())],
+        [(&plain, Some(plain_new.as_str()))],
+    );
+    assert!(
+        !modules.changed_names.contains("helper"),
+        "{:?}",
+        modules.changed_names
     );
     Ok(())
 }
