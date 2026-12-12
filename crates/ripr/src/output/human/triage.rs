@@ -585,6 +585,16 @@ pub(crate) fn render_human_triage(
                         } else {
                             "replace that expected value with a literal, or check by hand that the test covers this change"
                         };
+                        // #17780: on a changed comparison the expected value
+                        // only matters when that test's input is at the
+                        // boundary; elsewhere a literal would not make the
+                        // test cover the change, so name both cases.
+                        let advice = match typescript_missing_boundary(finding) {
+                            Some(boundary) => format!(
+                                "if that test's input is at the changed boundary `{boundary}`, {advice}; if it is not, add a test input at that boundary and assert the exact result"
+                            ),
+                            None => advice.to_string(),
+                        };
                         out.push_str(&format!(
                             "  Safe next action: {blocker}; {advice}, then rerun `ripr check`. No repair is started for this finding: `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it\n"
                         ));
@@ -2341,6 +2351,22 @@ fn typescript_dynamic_blocker_for(finding: &Finding) -> Option<String> {
         return None;
     }
     crate::output::typescript_packet_projection::typescript_dynamic_assertion_blocker(finding)
+}
+
+/// #17780: the equality boundary a changed comparison sits on
+/// (`key == 'skip2'`), when the finding is a predicate change that names
+/// one as its missing check. Other families spell a returned value with
+/// `==` too, so the probe family is part of the test.
+fn typescript_missing_boundary(finding: &Finding) -> Option<String> {
+    if finding.probe.family != crate::domain::ProbeFamily::Predicate {
+        return None;
+    }
+    finding
+        .activation
+        .missing_discriminators
+        .iter()
+        .find(|fact| fact.shape == crate::domain::DiscriminatorShape::Boundary)
+        .map(|fact| super::escape_terminal_display(&fact.value))
 }
 
 fn typescript_named_limitation_why(finding: &Finding) -> Option<String> {
