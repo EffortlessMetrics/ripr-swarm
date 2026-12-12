@@ -82,6 +82,7 @@ pub(super) fn before_count(
     {
         return None;
     }
+    let assignment = compact(new);
     let callback = owner.params[0].clone();
     super::parse::parse_on_worker(&owner.file, source, move |file, source, allocator| {
         let parsed = Parser::new(allocator, source, source_type_for(file)).parse();
@@ -144,6 +145,9 @@ pub(super) fn before_count(
             && spelling(source, &guard.test) == format!("!{flag}")
             && spelling(source, call) == format!("{value}={callback}()")
             && write_line == offset
+            // A following line can continue the assignment with e.g.
+            // `|| true` and leave the flag set on both versions.
+            && spelling(source, write) == assignment
             && spelling(source, outer.argument.as_ref()?) == value)
             .then_some(expected)
     })
@@ -173,9 +177,50 @@ fn factory_argument(argument: &Argument<'_>, source: &str, helper: Option<&str>)
     }
 }
 
+/// Ordinary reach compares module stems. For count credit, an explicit
+/// import must name the file we read and an extensionless import must
+/// have no competitor (Vitest can prefer `once.js` over `once.ts`).
+fn loads_file(root: &Path, test: &Path, specifier: &str, file: &Path) -> bool {
+    if !(specifier.starts_with("./") || specifier.starts_with("../"))
+        || specifier.ends_with('/')
+        || specifier.contains(['\\', '?', '#', '%'])
+    {
+        return false;
+    }
+    let Some(base) = relative_import_base(test, specifier) else {
+        return false;
+    };
+    if base == file {
+        return true;
+    }
+    if base.extension().is_some() || base != file.with_extension("") {
+        return false;
+    }
+    let absent = |path: &Path| {
+        use crate::analysis::committed_source::{CommittedSourceRead, lookup};
+        match lookup(root, path) {
+            CommittedSourceRead::AbsentAtHead => true,
+            CommittedSourceRead::Committed(_) => false,
+            CommittedSourceRead::Worktree => {
+                let path = root.join(path);
+                crate::analysis::input_boundary::observe_module_read(root, &path, false);
+                std::fs::symlink_metadata(path)
+                    .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+            }
+        }
+    };
+    absent(&base)
+        && ["js", "mjs", "jsx", "cjs", "ts", "mts", "tsx", "cts", "json"]
+            .iter()
+            .all(|ext| {
+                let sibling = base.with_extension(ext);
+                sibling == file || absent(&sibling)
+            })
+}
+
 /// Some tests pass `constant({})` to the mock factory. Only a local import
 /// whose implementation returns its argument from a nullary closure qualifies.
-fn constant_helper(test: &TypeScriptTest, sources: &Sources) -> Option<String> {
+fn constant_helper(test: &TypeScriptTest, sources: &Sources, root: &Path) -> Option<String> {
     test.imports_in_file.iter().find_map(|import| {
         let imported = import.imported.as_ref()?;
         let stem = import.source.strip_prefix("./")?;
@@ -183,10 +228,7 @@ fn constant_helper(test: &TypeScriptTest, sources: &Sources) -> Option<String> {
             return None;
         }
         let path = test.file.parent()?.join(stem).with_extension("ts");
-        if ["js", "tsx", "jsx", "mts", "mjs", "cts", "cjs"]
-            .iter()
-            .any(|ext| sources.contains_key(&path.with_extension(ext)))
-        {
+        if !loads_file(root, &test.file, &import.source, &path) {
             return None;
         }
         let text = sources.get(&path).filter(|s| s.len() <= MAX_BYTES)?;
@@ -255,9 +297,10 @@ fn invocation<'a>(stmt: &'a Statement<'a>, wrapper: &str, source: &str) -> Optio
 /// spy. A count after the first invocation alone passes on both versions.
 fn witness(
     test: &TypeScriptTest,
-    owner: &str,
+    owner: &TypeScriptOwner,
     expected: u8,
     sources: &Sources,
+    root: &Path,
 ) -> Option<(String, usize)> {
     if test.imports_in_file.len() > 8 || !test.mocks_in_file.is_empty() {
         return None;
@@ -276,17 +319,19 @@ fn witness(
         .find(|name| imported(name, "vitest"))?;
     if !imported("expect", "vitest")
         || !imported("vi", "vitest")
-        || !test
-            .imports_in_file
-            .iter()
-            .any(|i| i.local == owner && i.imported.as_deref() == Some(owner) && !i.namespace)
+        || !test.imports_in_file.iter().any(|i| {
+            i.local == owner.name
+                && i.imported.as_deref() == Some(owner.name.as_str())
+                && !i.namespace
+                && loads_file(root, &test.file, &i.source, &owner.file)
+        })
         || test.conditional_registration.is_some()
         || test.factory_call_line.is_some()
     {
         return None;
     }
-    let helper = constant_helper(test, sources);
-    let owner = owner.to_string();
+    let helper = constant_helper(test, sources, root);
+    let owner = owner.name.clone();
     let text = test.body_text.clone();
     super::parse::parse_on_worker(&test.file, source, move |file, source, allocator| {
         let parsed = Parser::new(allocator, source, source_type_for(file)).parse();
@@ -385,6 +430,7 @@ pub(super) fn observer_tests(
     owner: &TypeScriptOwner,
     expected: u8,
     sources: Option<&Sources>,
+    workspace_root: Option<&Path>,
 ) -> Vec<TypeScriptTest> {
     candidates
         .iter()
@@ -398,8 +444,8 @@ pub(super) fn observer_tests(
             });
             if !test.assertions.is_empty()
                 && candidate.relation == TypeScriptRelationKind::DirectOwnerCall
-                && let Some(sources) = sources
-                && let Some((name, line)) = witness(&test, &owner.name, expected, sources)
+                && let (Some(sources), Some(root)) = (sources, workspace_root)
+                && let Some((name, line)) = witness(&test, owner, expected, sources, root)
                 && let Some(assertion) = test.assertions.iter_mut().rev().find(|assertion| {
                     assertion.line == line
                         && assertion.mock_payload.as_ref().is_some_and(|payload| {

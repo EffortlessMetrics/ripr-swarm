@@ -21,9 +21,22 @@ const SECOND: &str = "const ret2 = wrapped();";
 const COUNT: &str = "expect(mock).toHaveBeenCalledTimes(1);";
 const IDENTITY: &str = "expect(ret1).toBe(ret2);";
 
-fn classify(label: &str, body: &str, helper: Option<&str>) -> Result<Finding, String> {
+fn analyze(
+    label: &str,
+    body: &str,
+    helper: Option<&str>,
+    source: &str,
+    import_with_js_sibling: Option<&str>,
+) -> Result<Finding, String> {
     let root = ts_unique_tempdir(label)?;
-    ts_write_file(&root.join("src/once.ts"), SOURCE)?;
+    ts_write_file(&root.join("src/once.ts"), source)?;
+    if import_with_js_sibling.is_some() {
+        ts_write_file(
+            &root.join("src/once.js"),
+            "export function once(fn) { let hit = false; return () => { if (!hit) { hit = true; fn(); } }; }",
+        )?;
+    }
+    let owner_import = import_with_js_sibling.unwrap_or("./once");
     let extra = if let Some(source) = helper {
         ts_write_file(&root.join("src/constant.ts"), source)?;
         "import {constant} from './constant';"
@@ -33,12 +46,13 @@ fn classify(label: &str, body: &str, helper: Option<&str>) -> Result<Finding, St
     ts_write_file(
         &root.join("src/once.test.ts"),
         &format!(
-            "import {{ expect, test, vi }} from 'vitest';\nimport {{ once }} from './once';\n{extra}\ntest('count', () => {{\n{body}\n}});\n"
+            "import {{ expect, test, vi }} from 'vitest';\nimport {{ once }} from '{owner_import}';\n{extra}\ntest('count', () => {{\n{body}\n}});\n"
         ),
     )?;
+    let assignment = source.lines().nth(6).ok_or("missing flag assignment")?;
     let changed = |value| crate::analysis::diff::ChangedLine {
         line: 7,
-        text: format!("      wasCalled = {value};"),
+        text: assignment.replace("false", value),
         new_side_line: 7,
     };
     let result = TypeScriptAdapter.analyze_diff(
@@ -46,16 +60,20 @@ fn classify(label: &str, body: &str, helper: Option<&str>) -> Result<Finding, St
         &OraclePolicy::default(),
         &[ChangedFile {
             path: PathBuf::from("src/once.ts"),
-            added_lines: vec![changed(false)],
-            removed_lines: vec![changed(true)],
+            added_lines: vec![changed("false")],
+            removed_lines: vec![changed("true")],
         }],
     );
     let _ = std::fs::remove_dir_all(&root);
-    let finding = result?
+    result?
         .findings
         .into_iter()
         .find(|f| f.probe.location.line == 7)
-        .ok_or_else(|| format!("{label}: missing finding"))?;
+        .ok_or_else(|| format!("{label}: missing finding"))
+}
+
+fn classify(label: &str, body: &str, helper: Option<&str>) -> Result<Finding, String> {
+    let finding = analyze(label, body, helper, SOURCE, None)?;
     assert_eq!(finding.probe.family, ProbeFamily::SideEffect, "{label}");
     assert!(
         finding
@@ -73,6 +91,58 @@ fn classify(label: &str, body: &str, helper: Option<&str>) -> Result<Finding, St
         "{label}"
     );
     Ok(finding)
+}
+
+#[test]
+fn the_changed_boolean_must_be_the_entire_flag_value() -> Result<(), String> {
+    let body = format!("{SETUP}\n{FIRST}\n{SECOND}\n{COUNT}");
+    let standalone = SOURCE.replace("      wasCalled = false;", "      wasCalled = false");
+    let direct = analyze("standalone-flag", &body, None, &standalone, None)?;
+    assert_eq!(direct.class, ExposureClass::Exposed);
+
+    // Each continuation leaves the flag true on both versions. The two
+    // wrapper calls therefore invoke the mock only once before and after.
+    for (label, tail) in [
+        ("continued-literal", "|| true;"),
+        ("continued-condition", "|| typeof fn === 'function';"),
+    ] {
+        let source = standalone.replace(
+            "      wasCalled = false\n",
+            &format!("      wasCalled = false\n        {tail}\n"),
+        );
+        let finding = analyze(label, &body, None, &source, None)?;
+        assert_ne!(finding.class, ExposureClass::Exposed, "{label}");
+        assert!(
+            !finding
+                .related_tests
+                .iter()
+                .any(|row| row.oracle_strength == OracleStrength::Strong),
+            "{label}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn the_test_must_call_the_changed_factory_file() -> Result<(), String> {
+    let body = format!("{SETUP}\n{FIRST}\n{SECOND}\n{COUNT}");
+    for (label, import, observed) in [
+        ("javascript-sibling", "./once.js", false),
+        ("ambiguous-factory", "./once", false),
+        ("typescript-factory", "./once.ts", true),
+    ] {
+        let finding = analyze(label, &body, None, SOURCE, Some(import))?;
+        assert_eq!(finding.class == ExposureClass::Exposed, observed, "{label}");
+        assert_eq!(
+            finding
+                .related_tests
+                .iter()
+                .any(|row| row.oracle_strength == OracleStrength::Strong),
+            observed,
+            "{label}"
+        );
+    }
+    Ok(())
 }
 
 #[test]

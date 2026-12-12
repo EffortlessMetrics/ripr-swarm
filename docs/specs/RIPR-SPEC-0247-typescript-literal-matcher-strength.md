@@ -313,6 +313,8 @@ The arrow calls the callback and stores the result only while a private
 flag is false, then returns that result. Changing the assignment after
 the call from `true` to `false` makes two calls to one wrapper invoke the
 callback twice instead of once. The reverse edit inverts these counts.
+The boolean must be the full value assigned to the flag. A continued
+expression such as `false || true` can leave the count unchanged.
 
 Treat that write as a side effect. A direct Vitest test with a fresh
 `vi.fn` observes it through a literal `toHaveBeenCalledTimes` matching
@@ -320,11 +322,14 @@ the count before the edit, after two unconditional calls to the same
 wrapper. An intermediate count of one is optional. A mock may be empty,
 return a literal or empty object, or use a local function whose only
 statement returns a nullary arrow reading its argument. Read that helper
-from the analyzed source snapshot. Unresolved factories, resets, other
-spies, another wrapper and counts only before the second call supply no
-strong count evidence. A comparison of the returned references is a
-separate identity check. Missing checks concern callback count, and
-the private flag never becomes a field for the test to assert.
+from the analyzed source snapshot. A relative import must identify the
+factory or helper file exactly. With both `once.js` and `once.ts`,
+`./once` cannot establish which factory the test used.
+Unresolved factories, resets, other spies, another wrapper and counts
+only before the second call supply no strong count evidence. A comparison
+of the returned references is a separate identity check. If a count
+check is missing, ask how often the callback ran. Keep the private flag
+out of that advice.
 
 ### Decisions
 

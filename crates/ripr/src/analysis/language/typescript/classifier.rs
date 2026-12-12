@@ -10761,6 +10761,7 @@ fn classify_resolved_owner_once(
             owner,
             expected,
             sources,
+            workspace_root,
         );
         closure_candidates = related_candidates
             .iter()
