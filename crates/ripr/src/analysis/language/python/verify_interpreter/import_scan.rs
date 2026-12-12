@@ -172,9 +172,27 @@ pub(super) fn scan_with_local_imports(
     if !edits.is_empty() {
         let vars = read_path_vars(&tokens, &imports);
         for edit in edits {
+            // A top-level edit runs once, in order, so only the module
+            // before it decides what its names hold.
+            let sys_at = edit - 1;
+            let prefix;
+            let vars = if runs_in_order(&tokens, sys_at) {
+                let before = imports.partition_point(|&import| import < sys_at);
+                let mut read = read_path_vars(&tokens[..sys_at], &imports[..before]);
+                // A binding no local import cuts short reaches the edit.
+                for (valid_at, _) in read.values_mut() {
+                    if valid_at.end == sys_at {
+                        valid_at.end = edit + 1;
+                    }
+                }
+                prefix = read;
+                &prefix
+            } else {
+                &vars
+            };
             facts
                 .path_edits
-                .extend(read_path_edits(&tokens, edit, &vars));
+                .extend(read_path_edits(&tokens, edit, vars));
         }
     }
     Some(facts)
@@ -419,6 +437,87 @@ fn literal_argument_head(tokens: &[Tok], at: usize) -> Option<String> {
         .map(str::to_string)
 }
 
+/// Whether the statement holding the token at `at` runs exactly once, when
+/// module execution reaches it, with nothing on its line rebinding names
+/// around it: it is at the top level, and its whole logical line holds no
+/// token that defers, repeats, conditions or binds (`def`, `lambda`,
+/// `while`, `for` including a comprehension's, `if` including a conditional
+/// expression's, `class`, `async`, `:=`). A later assignment then cannot
+/// change what it read.
+fn runs_in_order(tokens: &[Tok], at: usize) -> bool {
+    let mut indent = 0_usize;
+    for token in &tokens[..at] {
+        match token {
+            Tok::Indent => indent += 1,
+            Tok::Dedent => indent = indent.saturating_sub(1),
+            _ => {}
+        }
+    }
+    let line_start = tokens[..at]
+        .iter()
+        .rposition(|token| matches!(token, Tok::Newline | Tok::Indent | Tok::Dedent))
+        .map_or(0, |index| index + 1);
+    let line_end = tokens[at..]
+        .iter()
+        .position(|token| matches!(token, Tok::Newline))
+        .map_or(tokens.len(), |offset| at + offset);
+    indent == 0
+        && is_whole_statement(tokens, at)
+        && !tokens[line_start..line_end].iter().any(|token| {
+            matches!(
+                token,
+                Tok::Def
+                    | Tok::Lambda
+                    | Tok::While
+                    | Tok::For
+                    | Tok::If
+                    | Tok::Class
+                    | Tok::Async
+                    | Tok::ColonEqual
+            )
+        })
+}
+
+/// Whether the `sys` name at `at` starts an expression statement that is
+/// only the `sys.path` call: it opens its logical line or follows `;`, and
+/// the call's closing parenthesis ends the statement. Inside a larger
+/// statement, such as an assignment whose right-hand side or later targets
+/// run before the edit, the module text before `at` is half a statement and
+/// cannot say what the names hold when the edit runs.
+fn is_whole_statement(tokens: &[Tok], at: usize) -> bool {
+    let starts = at
+        .checked_sub(1)
+        .and_then(|before| tokens.get(before))
+        .is_none_or(|token| matches!(token, Tok::Newline | Tok::Indent | Tok::Dedent | Tok::Semi));
+    if !starts {
+        return false;
+    }
+    let Some(open) = tokens
+        .iter()
+        .skip(at)
+        .position(|token| matches!(token, Tok::Lpar))
+        .map(|offset| at + offset)
+    else {
+        return false;
+    };
+    let mut depth = 0_usize;
+    for (index, token) in tokens.iter().enumerate().skip(open) {
+        match token {
+            Tok::Lpar | Tok::Lsqb | Tok::Lbrace => depth += 1,
+            Tok::Rpar | Tok::Rsqb | Tok::Rbrace => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return tokens.get(index + 1).is_none_or(|token| {
+                        matches!(token, Tok::Newline | Tok::Semi | Tok::EndOfFile)
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
 /// After a `sys` name at `at - 1`: when `.path.insert(`, `.path.append(` or
 /// `.path.extend(` follows, the directories the call adds, each rebuilt by
 /// [`read_entry`]. `print(sys.path)` and an entry the reading does not follow
@@ -556,6 +655,7 @@ const REFLECTION: &[&str] = &[
     "exec",
     "eval",
     "__dict__",
+    "__globals__",
     "modules",
     "_getframe",
     "f_globals",
@@ -603,6 +703,10 @@ fn trusted_path_names(tokens: &[Tok]) -> std::collections::HashSet<String> {
             }
         }
     };
+    // Statements that are nothing but plain string literals: docstrings,
+    // which write nothing. An f-string statement can bind through `:=` in a
+    // field, so it is not one.
+    let mut docstrings = vec![false; tokens.len()];
     // Simple assignment targets, by token index, with their indentation.
     let mut targets = std::collections::HashMap::<usize, usize>::new();
     let mut indent = 0_usize;
@@ -672,6 +776,19 @@ fn trusted_path_names(tokens: &[Tok]) -> std::collections::HashSet<String> {
                 _ => {}
             }
         }
+        if tokens[start..end].iter().all(|token| {
+            matches!(
+                token,
+                Tok::String {
+                    kind: StringKind::String | StringKind::RawString,
+                    ..
+                }
+            )
+        }) {
+            for flag in &mut docstrings[start..end] {
+                *flag = true;
+            }
+        }
         match &tokens[start] {
             Tok::Name { .. } if matches!(tokens.get(start + 1), Some(Tok::Equal)) => {
                 targets.insert(start, indent);
@@ -736,14 +853,27 @@ fn trusted_path_names(tokens: &[Tok]) -> std::collections::HashSet<String> {
         }
     }
     // A name spelled inside any string may be written by reflection this
-    // reading does not see (`ns['ROOT'] = ...`), so it is not trusted.
-    let strings: Vec<&str> = tokens
-        .iter()
-        .filter_map(|token| match token {
-            Tok::String { value, .. } => Some(value.as_str()),
-            _ => None,
-        })
-        .collect();
+    // reading does not see (`ns['ROOT'] = ...`), so it is not trusted. A
+    // docstring writes nothing, and the bare-name fields of an f-string
+    // (`f'{ROOT}/src'`) are reads, so only an f-string's text counts.
+    let mut strings: Vec<&str> = Vec::new();
+    for (index, token) in tokens.iter().enumerate() {
+        let Tok::String { value, kind, .. } = token else {
+            continue;
+        };
+        if docstrings[index] {
+            continue;
+        }
+        match (kind, fstring_segments(value)) {
+            (StringKind::FString | StringKind::RawFString, Some(segments)) => {
+                strings.extend(segments.into_iter().filter_map(|segment| match segment {
+                    FStringSegment::Text(text) => Some(text),
+                    FStringSegment::Field(_) => None,
+                }));
+            }
+            _ => strings.push(value.as_str()),
+        }
+    }
     for (name, indents) in bindings {
         if indents == [0]
             && !unread.contains(name)
@@ -753,6 +883,49 @@ fn trusted_path_names(tokens: &[Tok]) -> std::collections::HashSet<String> {
         }
     }
     trusted
+}
+
+/// One piece of an f-string's source text.
+enum FStringSegment<'a> {
+    Text(&'a str),
+    Field(&'a str),
+}
+
+/// Split an f-string's source text into literal text and replacement
+/// fields, when every field is one bare name (`{ROOT}`) and no brace is
+/// escaped. Anything else (`{ROOT!r}`, `{ROOT:>4}`, `{a.b}`, `{{`) is `None`.
+fn fstring_segments(text: &str) -> Option<Vec<FStringSegment<'_>>> {
+    let mut segments = Vec::new();
+    let mut rest = text;
+    while !rest.is_empty() {
+        let Some(open) = rest.find(['{', '}']) else {
+            segments.push(FStringSegment::Text(rest));
+            break;
+        };
+        if rest[open..].starts_with('}') {
+            return None;
+        }
+        if open > 0 {
+            segments.push(FStringSegment::Text(&rest[..open]));
+        }
+        let after = &rest[open + 1..];
+        let close = after.find(['{', '}'])?;
+        if !after[close..].starts_with('}') {
+            return None;
+        }
+        let field = &after[..close];
+        let mut chars = field.chars();
+        let identifier = chars
+            .next()
+            .is_some_and(|first| first == '_' || first.is_alphabetic())
+            && chars.all(|next| next == '_' || next.is_alphanumeric());
+        if !identifier {
+            return None;
+        }
+        segments.push(FStringSegment::Field(field));
+        rest = &after[close + 1..];
+    }
+    Some(segments)
 }
 
 /// Rebuild one path expression from its tokens: plain string literals as
@@ -798,7 +971,10 @@ fn read_entry(tokens: &[Tok], vars: &PathVars, use_at: usize) -> Option<PathValu
         let literal = matches!(
             token,
             Tok::String {
-                kind: StringKind::String | StringKind::RawString,
+                kind: StringKind::String
+                    | StringKind::RawString
+                    | StringKind::FString
+                    | StringKind::RawFString,
                 ..
             }
         );
@@ -815,7 +991,49 @@ fn read_entry(tokens: &[Tok], vars: &PathVars, use_at: usize) -> Option<PathValu
                 }
                 parts.push(value.clone());
             }
-            // An f-string or bytes path is not rebuilt.
+            // `f'{ROOT}/src'`: a path name joined to literal text by `/`.
+            Tok::String {
+                value,
+                kind: StringKind::FString | StringKind::RawFString,
+                ..
+            } => {
+                if last_was_literal || based || from_file || ups > 0 || !parts.is_empty() {
+                    return None;
+                }
+                let (field, rest) = match fstring_segments(value)?.as_slice() {
+                    [FStringSegment::Field(field), FStringSegment::Text(rest)] => {
+                        (*field, rest.strip_prefix('/')?)
+                    }
+                    _ => return None,
+                };
+                if rest.is_empty() {
+                    return None;
+                }
+                let Some((valid_at, Some(value))) = vars.get(field) else {
+                    return None;
+                };
+                if !valid_at.contains(&use_at) {
+                    return None;
+                }
+                // `ROOT = ''` formats `f'{ROOT}/src'` as `/src`, not as
+                // `src`: only a value with a base and no empty component
+                // joins to the path the parts spell.
+                if value.edit.parts.iter().any(String::is_empty)
+                    || (value.edit.from_module_dir.is_none() && value.edit.parts.is_empty())
+                {
+                    return None;
+                }
+                based = true;
+                parts.clone_from(&value.edit.parts);
+                parts.push(rest.to_string());
+                if let Some(up) = value.edit.from_module_dir {
+                    from_file = true;
+                    ups = up.checked_add(1)?;
+                }
+                // Formatting yields a `str`, whatever the name held.
+                stringified = true;
+            }
+            // A bytes path is not rebuilt.
             Tok::String { .. } => return None,
             // `"src" + "/x"`, `"%s" % x` and the like build a path this
             // reading does not evaluate.

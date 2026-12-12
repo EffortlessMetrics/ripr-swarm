@@ -307,7 +307,7 @@ Test discovery:
   or computed keys. A string mention alone supplies no plugin evidence.
   `yield from` is not read as an import, and an f-string whose text holds
   `__import__` or `import_module` counts as a dynamic import. A path edit is
-  rebuilt only from plain literals, a `__file__` base with `dirname`,
+  rebuilt only from plain literals, the f-string form below, a `__file__` base with `dirname`,
   `parent` or exactly `parents[<integer>]` steps, known path helpers in
   their own role (a function called, an attribute after `.`, a module before
   `.`), and module-level names bound to such a path by one top-level
@@ -320,10 +320,16 @@ Test discovery:
   import list, a `case` pattern, an augmented, tuple, annotated, `for` or
   `with ... as` target, a parameter, `global`, `del`, a keyword argument)
   leaves the name unread, as does the name's spelling inside any string
-  literal. A local module import between the binding and use of a path name
-  can replace that binding in the conftest module. Such a use does not
-  establish the path, while a completed edit or a later binding can still
-  establish it (#17424). A module that names `globals`, `vars`, `locals`, `setattr`,
+  literal other than a docstring statement of plain literals or an f-string's
+  bare-name field. A local module import between the binding and use of a
+  path name can replace that binding in the conftest module. Such a use does
+  not establish the path, while a completed edit or a later binding can
+  still establish it (#17424).
+  An f-string path is read only as `f'{NAME}/rest'` for such a name. For an
+  edit that runs once at the top level (no `def`, `lambda`, `class`, `for`,
+  `while`, `if`, `async` or `:=` anywhere on its logical line), only the module text
+  before the edit is read, so a later assignment or reflection does not
+  untrust the name; any other edit reads the whole module. A module that names `globals`, `vars`, `locals`, `setattr`,
   `delattr`, `getattr`, `exec`, `eval`, `__dict__`, `modules`, `_getframe`,
   `f_globals`, `f_locals`, `builtins`, `__builtins__`, `__import__` or
   `import_module`, or star-imports, trusts no name. A list, set, dict or tuple value is not
