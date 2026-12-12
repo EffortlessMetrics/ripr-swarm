@@ -46,6 +46,7 @@ mod into_dispatch;
 mod iterator_dispatch;
 mod member_qualifier;
 mod operator_dispatch;
+mod parent_tuple_import;
 mod parse_dispatch;
 mod path_arg;
 mod std_receiver;
@@ -7298,6 +7299,16 @@ fn inherent_receiver_call_resolves_with(
                 if test_module_rebinds_free_function(index, test, head) {
                     return false;
                 }
+                // #18914: `use super::Name;` names this file's own tuple
+                // struct, which is the owner's type only when the owner's
+                // `impl` is a root item of this same file.
+                if !owner_local
+                    && parent_tuple_import::test_module_imports_parent_tuple_struct(
+                        index, test, head,
+                    )
+                {
+                    return false;
+                }
                 if free_fn_returns_type(index, head, impl_type) {
                     return true;
                 }
@@ -8176,7 +8187,8 @@ fn use_item_binds(item: &ast::Use, name: &str) -> bool {
 }
 
 /// Like [`use_item_binds`], but ignores `use self::*` / `use super::*` that
-/// only reach the immediate parent module (#8917 free-fixture rebind).
+/// only reach the immediate parent module (#8917 free-fixture rebind), and a
+/// `use super::Name;` that names the file root's tuple struct (#18914).
 fn use_item_rebinds_free_function_head(item: &ast::Use, name: &str) -> bool {
     if !use_item_binds(item, name) {
         return false;
@@ -8188,6 +8200,7 @@ fn use_item_rebinds_free_function_head(item: &ast::Use, name: &str) -> bool {
         .split_whitespace()
         .collect();
     !matches!(compact.as_str(), "useself::*;" | "usesuper::*;")
+        && !parent_tuple_import::imports_parent_tuple_struct(item, name)
 }
 
 /// Whether the function enclosing `call` binds `name` by pattern or `use`, so
@@ -8228,41 +8241,11 @@ fn enclosing_fn_rebinds_type_name(call: &SyntaxNode, ty: &str) -> bool {
 /// Whether the test's enclosing module (in the indexed file) imports `name`
 /// or a glob that may rebind a crate-root free function of the same name.
 fn test_module_rebinds_free_function(index: &RustIndex, test: &TestSummary, name: &str) -> bool {
-    let Some(source) = index
-        .files()
-        .get(&test.file)
-        .map(|facts| facts.data().source.as_ref())
-    else {
-        return true;
-    };
-    let Some(tree) = index
-        .source_syntax
-        .get(index, &test.file)
-        .and_then(|s| s.tree())
-    else {
-        return true;
-    };
-    let line_of = |offset: ra_ap_syntax::TextSize| {
-        source
-            .get(..usize::from(offset))
-            .map(|before| 1 + before.bytes().filter(|byte| *byte == b'\n').count())
-    };
-    let mut candidates = tree
-        .syntax()
-        .descendants()
-        .filter_map(ast::Fn::cast)
-        .filter(|function| {
-            function
-                .name()
-                .is_some_and(|bound| bound.text() == test.name)
-                && function.fn_token().is_some_and(|token| {
-                    line_of(token.text_range().start()) == Some(test.start_line)
-                })
-        });
-    let (Some(function), None) = (candidates.next(), candidates.next()) else {
-        return false;
-    };
-    enclosing_module_binds(function.syntax(), name)
+    match parent_tuple_import::test_function_node(index, test) {
+        Err(()) => true,
+        Ok(None) => false,
+        Ok(Some(function)) => enclosing_module_binds(function.syntax(), name),
+    }
 }
 
 /// Whether a parent module item list imports or globs `name` before the call
