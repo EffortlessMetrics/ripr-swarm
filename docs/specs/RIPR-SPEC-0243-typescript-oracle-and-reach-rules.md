@@ -919,8 +919,10 @@ message from a template or a `+` concatenation that could form it, or holds
 no literal at all (a forwarded error, a message read from a name) lets the
 test pass on both versions without reaching the changed line, so it reads
 `broad_error` / weak, as does an owner ripr cannot read (amended
-2026-12-10, #18868). Another site is ruled out only when ripr reads every
-argument of its error as a literal, a number or a flat `+` chain: an
+2026-12-10, #18868). Another site is ruled out only when it throws a
+primitive or a built-in error class and ripr reads every
+argument as a literal, a number or a flat `+` chain: a user class or
+factory may build any message from a literal argument, and an
 argument that picks between alternatives or calls something
 (`cond ? supplied : 'fallback'`, `supplied || 'fallback'`,
 `format('fallback', supplied)`) may throw the pinned message whatever

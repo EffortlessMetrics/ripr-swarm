@@ -46,7 +46,8 @@ pub(super) fn other_throw_sites(owner_source: &str, changed_line: &str) -> Optio
 }
 
 /// Whether a thrown or rejected site may carry `message`. A site is ruled
-/// out only when ripr reads every argument of its error: each one a
+/// out only when it throws a primitive or a built-in error class and ripr
+/// reads every argument: each one a
 /// literal, a number, or a flat `+` chain that holds a literal `message`
 /// does not contain. Anything else may carry it: a forwarded error, a
 /// message read from a variable, a template, and an argument that picks
@@ -66,10 +67,11 @@ pub(super) fn site_may_carry(site: &str, message: &str) -> bool {
 }
 
 /// The argument tokens of the error a site throws or rejects:
-/// `throw new E(<arguments>)`, `reject(new E(<arguments>))`, `throw E(..)`,
-/// or the operand of a primitive `throw <operand>`. `None` when the site
-/// has another shape or an argument holds a bracket, so a nested call,
-/// array or object is never read as a flat argument.
+/// `throw new E(<arguments>)`, `reject(new E(<arguments>))`, `throw E(..)`
+/// for a built-in error class `E`, or the operand of a primitive
+/// `throw <operand>`. `None` when the site has another shape, constructs
+/// anything else, or an argument holds a bracket, so a nested call, array
+/// or object is never read as a flat argument.
 fn error_arguments(tokens: &[LineToken]) -> Option<&[LineToken]> {
     let (mut rest, wrapped) = match tokens {
         [LineToken::Other(word), rest @ ..] if word == "throw" => (rest, false),
@@ -105,7 +107,15 @@ fn error_arguments(tokens: &[LineToken]) -> Option<&[LineToken]> {
             LineToken::Other(open),
             arguments @ ..,
             LineToken::Other(close),
-        ] if is_word(callee) && open == "(" && close == ")" => arguments,
+        ] if is_word(callee) && open == "(" && close == ")" => {
+            // Only a built-in error class is known to carry its argument
+            // as the message: a user class or factory may build any
+            // message from a literal (`super("invalid media " + kind)`).
+            if !BUILTIN_ERROR_CLASSES.contains(&callee.as_str()) {
+                return None;
+            }
+            arguments
+        }
         operand => operand,
     };
     let flat = arguments.iter().all(|token| match token {

@@ -67,8 +67,13 @@ fn an_unrelated_literal_does_not_rule_out_an_unread_alternative() {
         "throw new Error(supplied ?? 'fallback')",
         "throw new Error(format('fallback', supplied))",
         "throw new Error(messages['fallback'])",
-        "throw new HttpError(supplied, 'E_FALLBACK')",
-        "throw new HttpError(prefix + detail, 'E_FALLBACK')",
+        "throw new RangeError(supplied, 'E_FALLBACK')",
+        "throw new RangeError(prefix + detail, 'E_FALLBACK')",
+        // A user class or factory may build any message from a literal.
+        "throw new MediaError('type')",
+        "throw new errors.HttpError(400, 'fallback')",
+        "throw createError('fallback')",
+        "reject(new MediaError('type'))",
         "throw new Error((select ? supplied : 'fall') + 'back')",
         "throw new Error('fallback', { cause: supplied })",
         "throw select ? supplied : 'fallback'",
@@ -87,7 +92,7 @@ fn a_fully_read_distinct_message_is_ruled_out() {
         "throw new Error('fallback');",
         "throw new TypeError(\n    'fallback'\n  )",
         "throw Error('fallback')",
-        "throw new errors.HttpError(400, 'fallback')",
+        "throw new RangeError(400, 'fallback')",
         "throw new Error('fall' + 'back')",
         "throw new Error('fallback: ' + supplied)",
         "throw new Error(supplied + ' fallback ' + other.detail)",
@@ -98,10 +103,7 @@ fn a_fully_read_distinct_message_is_ruled_out() {
     ] {
         assert!(!site_may_carry(site, "old"), "{site}");
     }
-    assert!(site_may_carry(
-        "throw new errors.HttpError(400, 'old')",
-        "old"
-    ));
+    assert!(site_may_carry("throw new RangeError(400, 'old')", "old"));
     assert!(site_may_carry("throw new Error('o' + 'ld')", "old"));
     assert!(site_may_carry("throw new Error('ol' + suffix)", "old"));
     assert!(site_may_carry("reject('old')", "old"));
