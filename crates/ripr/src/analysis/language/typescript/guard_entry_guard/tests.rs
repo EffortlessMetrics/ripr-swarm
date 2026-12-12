@@ -111,7 +111,7 @@ fn loose_coercion_and_unreadable_syntax_never_exclude() {
     let defaults = vec![false];
     for (guard, argument) in [
         ("x == 1", "'1'"),
-        ("x.length > 2", "'a'"),
+        ("x.length > 2", "other"),
         ("check(x)", "1"),
         ("x === other", "1"),
         ("x > 'a'", "1"),
@@ -130,6 +130,7 @@ fn loose_coercion_and_unreadable_syntax_never_exclude() {
             text: guard.to_string(),
             want: true,
             entry_prefix: None,
+            early_exit: false,
         }];
         assert!(!call_excludes_arm(&call, &arms), "{guard} with {argument}");
     }
@@ -139,6 +140,8 @@ fn loose_coercion_and_unreadable_syntax_never_exclude() {
         ("x > 5", "3"),
         ("!x", "1"),
         ("x === 'a' && y", "'b'"),
+        // The length of a text literal argument is read (#17978).
+        ("x.length > 2", "'a'"),
     ] {
         let source = "function f(x) {\n  return x;\n}\n";
         let arguments = vec![argument.to_string()];
@@ -153,6 +156,7 @@ fn loose_coercion_and_unreadable_syntax_never_exclude() {
             text: guard.to_string(),
             want: true,
             entry_prefix: None,
+            early_exit: false,
         }];
         assert!(call_excludes_arm(&call, &arms), "{guard} with {argument}");
     }
@@ -341,6 +345,7 @@ fn spread_undefined_default_precedence_and_crlf_never_exclude() {
                     text: guard.to_string(),
                     want: true,
                     entry_prefix: None,
+                    early_exit: false,
                 }]
             ),
             "{guard}"
@@ -413,6 +418,7 @@ fn comparison_boundaries_precedence_nullish_and_octal() {
                 text: guard.to_string(),
                 want: true,
                 entry_prefix: None,
+                early_exit: false,
             }],
         )
     };
@@ -528,6 +534,7 @@ fn deeply_nested_conditions_give_up() {
             text: nested,
             want: true,
             entry_prefix: None,
+            early_exit: false,
         }]
     ));
 }
@@ -923,4 +930,47 @@ fn a_reassigned_or_shadowed_option_local_is_not_read() {
     assert!(!excludes(reassigned, 5, "b();", &["[]"]));
     let shadowed = "function run(items, { preserveOrder = true } = {}) {\n  const preserveOrder = items.length;\n  if (preserveOrder) {\n    a();\n  } else {\n    b();\n  }\n}\n";
     assert!(!excludes(shadowed, 5, "b();", &["[]"]));
+}
+
+/// The evaluator reads `undefined` as a literal before it looks up a binding,
+/// so a parameter of that name leaves every guard unread (#17978).
+#[test]
+fn a_parameter_named_like_a_literal_word_never_excludes() {
+    let source = "function f(undefined) {\n  if (undefined !== 0) return undefined;\n  throw new Error('nope');\n}\n";
+    let defaults = vec![false];
+    let arguments = vec!["0".to_string()];
+    for name in ["undefined", "NaN", "Infinity"] {
+        let params = vec![name.to_string()];
+        let call = CallInputs {
+            owner_source: source,
+            params: &params,
+            defaults: &defaults,
+            options: &[],
+            arguments: &arguments,
+        };
+        let arms = vec![GuardCondition {
+            text: format!("{name} !== 0"),
+            want: false,
+            entry_prefix: None,
+            early_exit: true,
+        }];
+        assert!(!call_excludes_arm(&call, &arms), "{name}");
+    }
+    // A guard on an ordinary name is read: `0 !== 1` holds, so the call takes
+    // the early exit.
+    let params = vec!["b".to_string()];
+    let call = CallInputs {
+        owner_source: "function f(b) {\n  if (b !== 0) return b;\n  throw new Error('nope');\n}\n",
+        params: &params,
+        defaults: &defaults,
+        options: &[],
+        arguments: &arguments,
+    };
+    let arms = vec![GuardCondition {
+        text: "b !== 1".to_string(),
+        want: false,
+        entry_prefix: None,
+        early_exit: true,
+    }];
+    assert!(call_excludes_arm(&call, &arms));
 }

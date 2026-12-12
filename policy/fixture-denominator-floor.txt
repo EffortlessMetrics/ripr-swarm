@@ -2277,6 +2277,8 @@ golden fixtures/typescript_conditional_assertion_credit/expected human.txt
 golden fixtures/typescript_constructor_callback_no_path/expected human.txt
 golden fixtures/typescript_disabled/expected human.txt
 golden fixtures/typescript_dynamic_assertion_unresolved/expected human-full.txt human.txt
+golden fixtures/typescript_early_exit_passed_before_change/expected human-full.txt human.txt
+golden fixtures/typescript_early_exit_taken_before_change/expected human-full.txt human.txt
 golden fixtures/typescript_effect_owner_alias/expected human-full.txt human.txt
 golden fixtures/typescript_effect_owner_result_derived_values/expected human-full.txt human.txt
 golden fixtures/typescript_effect_owner_result_local_alias/expected human-full.txt human.txt
@@ -2311,6 +2313,8 @@ golden fixtures/typescript_negated_identity_pin/expected human.txt
 golden fixtures/typescript_negated_t_oracle/expected human-full.txt human.txt
 golden fixtures/typescript_nested_private_method_partial/expected human-full.txt human.txt
 golden fixtures/typescript_nonliteral_loop_test/expected human.txt
+golden fixtures/typescript_null_guard_null_argument/expected human-full.txt human.txt
+golden fixtures/typescript_null_guard_object_argument/expected human-full.txt human.txt
 golden fixtures/typescript_oracle_helper_gated/expected human.txt
 golden fixtures/typescript_owner_file_match/expected human.txt
 golden fixtures/typescript_owner_kinds/expected human.txt
@@ -2362,6 +2366,8 @@ golden fixtures/typescript_t_truthy_oracle/expected human-full.txt human.txt
 golden fixtures/typescript_t_unknown_method_no_oracle/expected human-full.txt human.txt
 golden fixtures/typescript_t_wrong_receiver_no_oracle/expected human-full.txt human.txt
 golden fixtures/typescript_tape_equal_oracle/expected human-full.txt human.txt
+golden fixtures/typescript_text_length_guard_entered_input/expected human-full.txt human.txt
+golden fixtures/typescript_text_length_guard_skipped_input/expected human-full.txt human.txt
 golden fixtures/typescript_then_function_scoped_var_shadow/expected human-full.txt human.txt
 golden fixtures/typescript_then_inline_receiver_shadow/expected human-full.txt human.txt
 golden fixtures/typescript_tothrow_exact_oracle/expected human.txt
