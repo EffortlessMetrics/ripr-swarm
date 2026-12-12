@@ -56,7 +56,7 @@ Evidence
   - discriminator weak: TypeScript preview adapter: strong oracle found but no assertion's observed_expression flows from the changed sub-expression; the observation is unconfirmed — discriminate unknown
   - local flow reaches constructed field: return { retries: 5, verbose: true, timeout: 30, enabled: true }; (line 9)
   - related test tests/config.test.ts:3 keeps the default timeout uses strong exact value oracle: expect(...).toBe(...); misses: asserts, but not on the changed value
-  - related test tests/config.test.ts:7 stays enabled uses strong exact value oracle: expect(...).toBe(...); misses: asserts, but not on the changed value
+  - related test tests/config.test.ts:7 stays enabled uses smoke only oracle: expect(...).toBe(...); misses: assertion too weak to tell the old behavior from the new
 
 Weakness
   - propagation_unknown: changed value sinks to the owner return value or constructed object (`5`); all strong assertions observe an unrelated expression, not the changed sink; propagation unknown

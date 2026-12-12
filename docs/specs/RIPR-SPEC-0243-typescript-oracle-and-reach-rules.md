@@ -798,6 +798,36 @@ before this rule is reached. The demotion runs before the `.not` cap and
 the `rejects` exact-error override, so neither re-raises it. Owner:
 `expect_assertion_from_expression` in `typescript/oracle.rs`.
 
+**Rule 9b. A boolean projection compared with `true` or `false` is not an
+exact check on the owner value (#18871).** An equality assertion that reads
+`exact_value` / strong (`toBe`, `toEqual`, `toStrictEqual`, `node:assert`
+`strictEqual`, chai `equal`, AVA `t.is`) and whose expected argument is the
+literal `true` or `false` is re-read when its actual side, after masking
+string, template, regex and comment text and stripping wrapping parentheses,
+is one of these at nesting depth zero: `Boolean(..)`, `!..`,
+`Number.isInteger(..)`, `Number.isFinite(..)`, `Number.isNaN(..)`,
+`Array.isArray(..)`, `isNaN(..)` or `isFinite(..)` read `smoke_only` / smoke
+like `toBeTruthy()`; a `<`, `<=`, `>`, `>=`, `in` or `instanceof` comparison
+reads `relational_check` / weak like `toBeGreaterThan(..)`. Any value the
+owner can change to while staying truthy or positive satisfies such an
+assertion, so it does not pin the changed value. A depth-zero `==`, `===`,
+`!=`, `!==`, `&&`, `||`, `??`, `?:`, comma, assignment, arrow or bitwise
+operator keeps the grade (`strictEqual(get(x) === 1, true)` compares exactly),
+as does a `!` or `Boolean(..)` whose whole operand is such an equality
+(`!(get(x) === 2)`, `Boolean(get(x) === 2)`), a bare owner call, any other actual side, and any expected argument
+other than `true` / `false`. The check is shape-only: it does not test
+whether the actual side names the changed owner, and it also demotes a
+projection of a boolean-typed owner (`Boolean(isReady())`), the deliberate
+fail-closed direction. Not covered: collapses to a non-boolean expected
+(`Math.sign(x) === 1`, `String(x).length === 1`; #17980). Owner:
+`demote_boolean_projection` in `typescript/boolean_projection_guard.rs`,
+called from the Jest/Vitest, `node:assert`, chai and AVA assertion builders in
+`typescript/oracle.rs`. The `assert(<actual> === <literal>)` reading (#17786,
+`typescript/assert_strict_equality.rs`) asks the same owner: when `<actual>`
+is such a projection and the literal is `true` or `false`
+(`assert(Boolean(get(x)) === true)`, `assert((get(x) > 0) === true)`), the
+call keeps its plain truthiness reading, `smoke_only` / smoke.
+
 ### Other assertion tables
 
 - Execution-context receiver (AVA, tape, node:test `t`): the table in

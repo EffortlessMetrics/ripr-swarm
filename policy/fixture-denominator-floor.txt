@@ -2267,6 +2267,8 @@ golden fixtures/typescript_adversarial_token_substring/expected human-full.txt h
 golden fixtures/typescript_awaited_promise_reject/expected human.txt
 golden fixtures/typescript_body_local_class_shadow/expected human-full.txt human.txt
 golden fixtures/typescript_body_local_class_shadow_control/expected human-full.txt human.txt
+golden fixtures/typescript_boolean_projection_exact_control/expected human-full.txt human.txt
+golden fixtures/typescript_boolean_projection_strict_equal/expected human-full.txt human.txt
 golden fixtures/typescript_boundary_folded_const_transformed_local/expected human-full.txt human.txt
 golden fixtures/typescript_boundary_gap/expected human.txt
 golden fixtures/typescript_boundary_literal_in_other_parameter/expected human-full.txt human.txt
