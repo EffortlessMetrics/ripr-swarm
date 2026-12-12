@@ -3783,10 +3783,23 @@ suite('Extension Smoke', () => {
     await withControllerTestContext({}, async (context) => {
       await context.controller.start();
       const statusOutput = await showStatusReport(context);
-      assert.ok(statusOutput.includes('First PR packet: missing; target/ripr/reports/start-here.json was not found.'));
-      assert.ok(statusOutput.includes('Next safe first-pr action: run ripr first-pr --root .'));
+      assert.ok(statusOutput.includes('First PR packet: missing (not created yet; optional); target/ripr/reports/start-here.json was not found.'));
+      assert.ok(statusOutput.includes('To create one later: after a repair has verify and receipt results, run ripr first-pr --root . for this workspace.'));
+      // #17414: with no saved gap report, Show Status leads with the summary
+      // and one plain repair-queue line; the cockpit internals move to a
+      // labelled details section after the user-facing lines.
+      const plainQueueLine = 'Repair queue: no saved gap report yet (target/ripr/reports/actionable-gaps.json).';
+      const detailsHeader = 'Details - editor repair cockpit (no saved gap report yet):';
+      assert.ok(statusOutput.includes(plainQueueLine), statusOutput);
+      assert.ok(!statusOutput.includes('Editor repair cockpit:'), statusOutput);
+      assert.ok(statusOutput.indexOf(plainQueueLine) < statusOutput.indexOf('Workspace:'), statusOutput);
+      assert.ok(statusOutput.indexOf('First PR packet:') < statusOutput.indexOf(detailsHeader), statusOutput);
+      assert.ok(
+        statusOutput.indexOf(detailsHeader) < statusOutput.indexOf('Workspace actionable state: fail_closed (missing; target/ripr/reports/actionable-gaps.json)'),
+        statusOutput
+      );
       const diagnosis = await diagnoseSetupReport(context);
-      assert.ok(diagnosis.includes('First PR packet: missing; target/ripr/reports/start-here.json was not found.'));
+      assert.ok(diagnosis.includes('First PR packet: missing (not created yet; optional); target/ripr/reports/start-here.json was not found.'));
       assert.strictEqual(context.runRiprCalls.length, 0);
     });
 

@@ -777,3 +777,100 @@ fn a_macro_writing_through_an_alias_withholds_the_relation() -> Result<(), Strin
     )?);
     Ok(())
 }
+
+/// `Shout` is implemented for the primitive `str` and for a named type, so the
+/// method name alone relates a test to neither impl (#17944).
+const SHOUT: &str = "pub trait Shout {\n    fn shout(&self) -> String;\n}\n\
+    pub struct Name(pub String);\n\
+    impl Shout for str {\n    fn shout(&self) -> String { self.to_uppercase() }\n}\n\
+    impl Shout for Name {\n    fn shout(&self) -> String { self.0.to_uppercase() }\n}\n";
+
+const STR_SHOUT: &str = "impl Shout for str::shout";
+
+/// A string literal is a `str` by its spelling, so it reaches the `str` impl
+/// and only that one.
+#[test]
+fn a_string_literal_receiver_reaches_the_str_impl() -> Result<(), String> {
+    for body in ["\"ab\".shout();", "r\"ab\".shout();", "(\"ab\").shout();"] {
+        assert!(direct(SHOUT, STR_SHOUT, body)?, "{body}");
+    }
+    let literal = "\"ab\".shout();";
+    assert!(!direct(SHOUT, "impl Shout for Name::shout", literal)?);
+    // A byte string is an array, not a `str`.
+    assert!(!direct(SHOUT, STR_SHOUT, "b\"ab\".shout();")?);
+    Ok(())
+}
+
+/// A workspace type or import named `str` makes `impl Shout for str` that
+/// type, which a string literal is not.
+#[test]
+fn a_rebound_primitive_name_withholds_the_literal_receiver() -> Result<(), String> {
+    let literal = "\"ab\".shout();";
+    let declared = format!("{SHOUT}#[allow(non_camel_case_types)]\npub struct str;\n");
+    assert!(!direct(&declared, STR_SHOUT, literal)?);
+    let imported = format!("use self::Name as str;\n{SHOUT}");
+    assert!(!direct(&imported, STR_SHOUT, literal)?);
+    Ok(())
+}
+
+/// `Avg` is implemented for two integer types. A suffixed literal names one;
+/// an unsuffixed literal could be either, so it relates to neither.
+#[test]
+fn a_suffixed_numeric_literal_picks_its_own_integer_impl() -> Result<(), String> {
+    let avg = "pub trait Avg {\n    fn avg(&self, o: i32) -> i32;\n}\n\
+        impl Avg for i32 {\n    fn avg(&self, o: i32) -> i32 { (*self | o) - ((*self ^ o) >> 1) }\n}\n\
+        impl Avg for i64 {\n    fn avg(&self, o: i32) -> i32 { (*self as i32 + o) / 2 }\n}\n";
+    let i32_avg = "impl Avg for i32::avg";
+    assert!(direct(avg, i32_avg, "14i32.avg(16);")?);
+    assert!(!direct(avg, "impl Avg for i64::avg", "14i32.avg(16);")?);
+    assert!(!direct(avg, i32_avg, "14.avg(16);")?);
+    assert!(!direct(avg, i32_avg, "14i64.avg(16);")?);
+    Ok(())
+}
+
+/// An inherent method of the primitive takes the call before any trait
+/// method of the name, so a literal receiver does not reach the trait impl
+/// (#17944 review).
+#[test]
+fn a_primitive_inherent_method_of_the_name_withholds_the_literal_receiver() -> Result<(), String> {
+    let loud = "pub trait Loud {\n    fn to_uppercase(&self) -> String;\n}\n\
+        impl Loud for str {\n    fn to_uppercase(&self) -> String { String::new() }\n}\n";
+    assert!(!direct(
+        loud,
+        "impl Loud for str::to_uppercase",
+        "\"ab\".to_uppercase();"
+    )?);
+    let magnitude = "pub trait Magnitude {\n    fn abs(&self) -> i32;\n}\n\
+        impl Magnitude for i32 {\n    fn abs(&self) -> i32 { 0 }\n}\n";
+    assert!(!direct(
+        magnitude,
+        "impl Magnitude for i32::abs",
+        "7i32.abs();"
+    )?);
+    Ok(())
+}
+
+#[test]
+fn the_primitive_inherent_method_list_is_sorted() {
+    assert!(
+        super::PRIMITIVE_INHERENT_METHODS
+            .windows(2)
+            .all(|pair| pair[0] < pair[1])
+    );
+    for name in [
+        "abs",
+        "to_uppercase",
+        "trim",
+        "pow",
+        "is_alphabetic",
+        "then",
+    ] {
+        assert!(
+            super::a_primitive_inherent_method_names_the_method(name),
+            "{name}"
+        );
+    }
+    assert!(!super::a_primitive_inherent_method_names_the_method(
+        "shout"
+    ));
+}
