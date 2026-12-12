@@ -34,6 +34,7 @@ crates/ripr/src/analysis/language/typescript/tests/issue7815_typeof_mixed_tests.
 crates/ripr/src/analysis/language/typescript/tests/snapshot_subject_binding_tests.rs
 crates/ripr/src/analysis/language/typescript/tests_extract_finder_tests.rs
 crates/ripr/src/analysis/language/typescript/tests_extract_hook_identity.rs
+crates/ripr/src/analysis/language/typescript/tests_extract_inline_loader.rs
 crates/ripr/src/analysis/language_outcome/diff_aggregate_tests.rs
 crates/ripr/src/analysis/linguist_attributes_tests.rs
 crates/ripr/src/analysis/pipeline/injected_adapter_panic_tests.rs

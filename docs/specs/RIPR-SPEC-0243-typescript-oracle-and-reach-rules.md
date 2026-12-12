@@ -1497,10 +1497,13 @@ the barrel resolves to another module is not a binding of the owner's module;
 one whose chain is ambiguous, cyclic or over-deep counts as reaching every
 module the graph does, and mocks are ignored, so the barrel reading can only
 over-withhold.
+An inline `createRequire(import.meta.url)('../src/utils')` also counts when
+the factory is a named value import from `node:module` or `module`, including
+an imported alias. The literal resolves from the test file. A different
+factory, an alternate base, or a dynamically computed path establishes no
+second module identity through this rule.
 Known limits: a second binding whose source the import resolver cannot match
-to any workspace module, an inline loader call such as
-`createRequire(import.meta.url)('../src/utils')` (only the callees `import`,
-`require`, `requireActual` and `importActual` are read as loads), and a sibling that reaches the module only through a
+to any workspace module and a sibling that reaches the module only through a
 path alias such as `@/utils` (only sources starting with `.` count as possibly
 self-reachable), are not covered. The test file must use `local` for nothing but direct
 calls `local.member(` (any number of distinct members, each credited only to

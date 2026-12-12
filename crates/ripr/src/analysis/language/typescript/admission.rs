@@ -1058,19 +1058,25 @@ pub(super) fn program_require_is_known(
             let Some(Expression::CallExpression(call)) = &declarator.init else {
                 return false;
             };
-            let Expression::Identifier(factory) = &call.callee else {
-                return false;
-            };
-            imports.iter().any(|import| {
-                import.local == factory.name.as_str()
-                    && matches!(import.source.as_str(), "node:module" | "module")
-                    && import.imported.as_deref() == Some("createRequire")
-            }) && matches!(call.arguments.as_slice(), [Argument::StaticMemberExpression(member)]
-                if member.property.name == "url"
-                    && matches!(&member.object, Expression::MetaProperty(meta)
-                        if meta.meta.name == "import" && meta.property.name == "meta"))
+            matches!(&call.callee, Expression::Identifier(factory) if imports.iter().any(|import|
+                node_create_require_import(import) && import.local == factory.name.as_str()))
+                && current_module_loader_base(call)
         })
     })
+}
+
+/// Named runtime import of Node's createRequire factory.
+pub(super) fn node_create_require_import(import: &TypeScriptImport) -> bool {
+    matches!(import.source.as_str(), "node:module" | "module")
+        && import.imported.as_deref() == Some("createRequire")
+}
+
+/// The loader resolves relative paths from the importing file.
+pub(super) fn current_module_loader_base(call: &oxc_ast::ast::CallExpression<'_>) -> bool {
+    matches!(call.arguments.as_slice(), [Argument::StaticMemberExpression(member)]
+        if member.property.name == "url"
+            && matches!(&member.object, Expression::MetaProperty(meta)
+                if meta.meta.name == "import" && meta.property.name == "meta"))
 }
 
 /// What a module specifier is, for admission purposes.

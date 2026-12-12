@@ -767,6 +767,97 @@ fn class_with_barrel(
 }
 
 #[test]
+fn inline_node_loader_only_withholds_its_current_module_literal() -> Result<(), String> {
+    let unsafe_owner = OWNER.replace(
+        "export default { merge };",
+        "export function extend() { require('./utils').default.merge = () => ({}); }\nexport default { merge, extend };",
+    );
+    let node = "import { createRequire as load } from 'node:module';";
+    // A bare load: current main already withholds every relation in a file
+    // that calls `.default.extend()` on the loaded module, so that spelling
+    // could not tell this rule's withhold from the existing one.
+    let owner_load = "load(import.meta.url)('../src/utils');";
+    for (name, factory, invoke, withheld) in [
+        ("node-alias", node, owner_load, true),
+        (
+            "module-alias",
+            "import { createRequire as load } from 'module';",
+            owner_load,
+            true,
+        ),
+        (
+            // A hook or sibling test that loads the owner module is already
+            // withheld for every owner, so the nested load sits in a suite body.
+            "suite-body",
+            node,
+            "describe('setup', () => { load(import.meta.url)('../src/utils'); });",
+            true,
+        ),
+        (
+            "different-path",
+            node,
+            "load(import.meta.url)('../src/other');",
+            false,
+        ),
+        (
+            "different-base",
+            node,
+            "load('/some/other/file.js')('../src/utils');",
+            false,
+        ),
+        (
+            "different-package",
+            "import { createRequire as load } from './loader';",
+            owner_load,
+            false,
+        ),
+        (
+            "type-only",
+            "import type { createRequire as load } from 'node:module';",
+            owner_load,
+            false,
+        ),
+        // #18624 review: a loop header binds `load` for its body. Other
+        // shadowing shapes are asserted at extraction in
+        // `inline_node_loader_records_only_the_imported_factory_binding`:
+        // their source text is already withheld for every owner here.
+        (
+            "for-of-shadow",
+            node,
+            "for (const load of [localFactory]) { load(import.meta.url)('../src/utils'); }",
+            false,
+        ),
+        (
+            "for-in-shadow",
+            node,
+            "for (const load in { localFactory }) { load(import.meta.url)('../src/utils'); }",
+            false,
+        ),
+        (
+            "loop-without-shadow",
+            node,
+            "for (const other of [1]) { load(import.meta.url)('../src/utils'); }",
+            true,
+        ),
+    ] {
+        let source = format!(
+            "{factory}\nimport utils from '../src/utils';\n{invoke}\nit('merges', () => {{\n{CALL}\n}});\n"
+        );
+        assert_eq!(
+            class_of(name, &unsafe_owner, &source)? == ExposureClass::Exposed,
+            !withheld,
+            "{name}"
+        );
+        assert_eq!(
+            class_of(name, OWNER, &source)?,
+            ExposureClass::Exposed,
+            "{name}: safe owner"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn a_second_binding_through_a_barrel_withholds_beside_a_credited_control() -> Result<(), String> {
     // #14083 A4: a second binding that names a barrel re-exporting the
     // owner's module reaches the unsafe sibling exactly as one that names the
