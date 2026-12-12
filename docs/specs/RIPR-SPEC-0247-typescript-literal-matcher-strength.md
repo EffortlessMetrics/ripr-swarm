@@ -268,7 +268,9 @@ payload reads `mock_expectation` / strong when all of these hold:
   exports, but not `import`, `module`, `exports`, `arguments`,
   `globalThis`, `global`, `window`, `self`, `process`, `Reflect` or
   `Function`, nor spell `prototype`, `__proto__`, `constructor`,
-  `defineProperty`, `setPrototypeOf` or `extend` even as a member; it
+  `defineProperty`, `setPrototypeOf`, `getPrototypeOf`,
+  `getOwnPropertyDescriptor(s)` or `extend` even as a member, nor hold a
+  spread (`...`) or a quoted computed key (`x["k"]`); it
   uses `jest`, `vi` and every other framework import (renamed or
   namespace ones included) only as `x.fn(`, and `expect`, `test` and
   `it` only as calls (each other route loads a live module instance
@@ -303,8 +305,8 @@ left calls on the spy. Known limit: code ripr does not read, a Jest `automock` o
 `isolate: false` whose earlier file left `o.m` a mock with calls, can
 still satisfy the assertion. The sibling-test words above close the
 in-file routes ripr can read; deliberately obscured global patching in
-a sibling test (a builtin reached through a computed name) is out of
-scope, as it is for every static rule.
+a sibling test (a builtin reached through a key held in a variable,
+`x[k]`) is out of scope, as it is for every static rule.
 No module mock, reset or isolation means the test's `o` and the owner's
 `o` are one object. A spy that keeps the method's implementation records
 the call either way. A different spied method, a spy on an object

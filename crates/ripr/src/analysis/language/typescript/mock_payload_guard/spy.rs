@@ -417,7 +417,8 @@ fn tests_after_imports(masked: &str) -> bool {
 
 /// `true` when exactly one top-level parenthesized group of the masked
 /// file (a test call's arguments, given [`tests_after_imports`]) holds
-/// `spyOn`, and every other one names no `reserved` word or
+/// `spyOn`, and every other one holds no spread or quoted computed key,
+/// names no `reserved` word or
 /// [`SIBLING_RESERVED_WORDS`] outside member names, no
 /// [`SIBLING_RESERVED_MEMBERS`] anywhere, `jest`, `vi` and the `fn_only`
 /// names only as `name.fn(`, and `expect` and the `call_only` names only
@@ -470,7 +471,14 @@ fn siblings_of_spy_test_name_none(masked: &str, siblings: &SiblingNames<'_>) -> 
             .iter()
             .filter(|group| identifier_or_member_offsets(group, "spyOn") == 0)
             .all(|group| {
-                words_outside_members(group).all(|word| {
+                // A spread reads as a member access to the word checks
+                // (`[...arguments]`), and a quoted key hides its name
+                // from the mask (`Object["defineProperty"]`).
+                !group.contains("...")
+                    && !group.match_indices('[').any(|(at, _)| {
+                        group[at + 1..].trim_start().starts_with(['"', '\'', '`'])
+                    })
+                    && words_outside_members(group).all(|word| {
                     !siblings.reserved.contains(&word) && !SIBLING_RESERVED_WORDS.contains(&word)
                 }) && SIBLING_RESERVED_MEMBERS
                     .iter()
@@ -504,12 +512,15 @@ const SIBLING_RESERVED_WORDS: [&str; 11] = [
 /// shared prototype or builtin that the spy or its matcher reads
 /// (`Object.defineProperty(Object.prototype, ...)`,
 /// `f.constructor.constructor("return vi")()`).
-const SIBLING_RESERVED_MEMBERS: [&str; 6] = [
+const SIBLING_RESERVED_MEMBERS: [&str; 9] = [
     "prototype",
     "__proto__",
     "constructor",
     "defineProperty",
     "setPrototypeOf",
+    "getPrototypeOf",
+    "getOwnPropertyDescriptor",
+    "getOwnPropertyDescriptors",
     "extend",
 ];
 
