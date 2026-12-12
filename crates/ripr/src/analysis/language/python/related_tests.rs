@@ -1286,9 +1286,15 @@ pub(super) fn verify_command_for_test_on(test: &PythonTest, windows: bool) -> Op
 
 pub(super) fn python_repair_placement(
     class: &ExposureClass,
+    owner: &PythonOwner,
     related_candidates: &[PythonRelatedCandidate<'_>],
 ) -> Option<PythonRepairPlacement> {
-    python_repair_placement_on(class, related_candidates, cfg!(windows))
+    let method_owner = matches!(
+        owner.owner_kind,
+        Some(OwnerKind::Method | OwnerKind::ClassMethod)
+    )
+    .then_some(owner);
+    python_repair_placement_on(class, related_candidates, method_owner, cfg!(windows))
 }
 
 /// [`python_repair_placement`] with the host made explicit so both shell
@@ -1296,6 +1302,7 @@ pub(super) fn python_repair_placement(
 pub(super) fn python_repair_placement_on(
     class: &ExposureClass,
     related_candidates: &[PythonRelatedCandidate<'_>],
+    method_owner: Option<&PythonOwner>,
     windows: bool,
 ) -> Option<PythonRepairPlacement> {
     if !matches!(class, ExposureClass::WeaklyExposed) {
@@ -1304,6 +1311,26 @@ pub(super) fn python_repair_placement_on(
     let (candidate, verify_command) = related_candidates
         .iter()
         .filter(|candidate| candidate.relation.uses_oracle())
+        // A textual method call can relate an entirely different receiver to the
+        // change. Keep that evidence row, but choose a runnable repair only if
+        // the test calls this owner's method. Protocol and constructor relations
+        // have their own identity checks.
+        .filter(|candidate| {
+            let Some(owner) = method_owner.filter(|_| {
+                matches!(
+                    candidate.relation,
+                    PythonRelationKind::SyntacticCall | PythonRelationKind::ImportAliasCall
+                )
+            }) else {
+                return true;
+            };
+            owner
+                .qualified_name
+                .rsplit_once('.')
+                .is_some_and(|(class, method)| {
+                    test_calls_method_on_bound_receiver(candidate.test, owner, class, method)
+                })
+        })
         .find_map(|candidate| {
             verify_command_for_test_on(candidate.test, windows).map(|command| (candidate, command))
         })?;
@@ -4647,6 +4674,18 @@ fn inline_construct_callee(before: &str) -> Option<&str> {
     None
 }
 
+fn test_calls_method_on_bound_receiver(
+    test: &PythonTest,
+    owner: &PythonOwner,
+    class: &str,
+    method: &str,
+) -> bool {
+    owner_class_locals(test, owner, class)
+        .iter()
+        .any(|local| body_calls_method_on_owner_bound_receiver(&test.body_text, local, method))
+        || !instance_bound_receivers(test, owner, class, method).is_empty()
+}
+
 /// Relation-layer receiver-identity evidence for a method/classmethod owner: a
 /// strong observing test calls the owner's method on a receiver statically bound
 /// to the owner class (see [`body_calls_method_on_owner_bound_receiver`]). This
@@ -4666,9 +4705,7 @@ pub(super) fn strong_test_calls_owner_method_on_bound_receiver(
     strong_tests.iter().any(|related_test| {
         all_tests.matching(related_test).any(|test| {
             super::test_activation::activation_control(test).is_none()
-                && (owner_class_locals(test, owner, class).iter().any(|local| {
-                    body_calls_method_on_owner_bound_receiver(&test.body_text, local, method)
-                }) || !instance_bound_receivers(test, owner, class, method).is_empty())
+                && test_calls_method_on_bound_receiver(test, owner, class, method)
         })
     })
 }

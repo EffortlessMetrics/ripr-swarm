@@ -2985,7 +2985,7 @@ fn classify_change_for_owner_inner<'a>(
     // pin never reads as an "exact return-value assertion".
     let presentation_allowed = missing_discriminators.is_empty();
     let repair_placement = (!unproven_list_equality && !imported_literal_gap)
-        .then(|| python_repair_placement(&class, &related_candidates))
+        .then(|| python_repair_placement(&class, owner, &related_candidates))
         .flatten();
     let confidence_value = if matches!(class, ExposureClass::Exposed) {
         0.6
