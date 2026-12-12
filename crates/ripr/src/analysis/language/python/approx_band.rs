@@ -570,8 +570,8 @@ fn literal_edit_within(old_line: &str, new_line: &str, band: f64) -> bool {
         && changed.all(|(before, after)| (before - after).abs() <= band)
 }
 
-/// Whether the edit only replaces numeric literals that are factors or
-/// divisors of a returned pure product (#19429): `return int(text) * 2` to
+/// Whether the edit only replaces one numeric literal that is a factor or
+/// divisor of a returned pure product (#19429): `return int(text) * 2` to
 /// `* 3`. Both lines are `return <expr>` where the expression is `*` and `/`
 /// (and unary minus) down to each changed literal, every other operand is
 /// unchanged, and each changed literal is non-zero and moves by more than
@@ -591,7 +591,9 @@ fn factor_literal_edit(old_line: &str, new_line: &str) -> bool {
         return false;
     };
     let mut changed = 0usize;
-    factor_edit_walk(&old, &new, &old_text, &new_text, &mut changed) && changed > 0
+    // Exactly one literal: two changed factors can cancel (`x * 2 / 2` to
+    // `x * 3 / 3`) and leave the result where it was.
+    factor_edit_walk(&old, &new, &old_text, &new_text, &mut changed) && changed == 1
 }
 
 /// Parallel walk for [`factor_literal_edit`]: false as soon as the two

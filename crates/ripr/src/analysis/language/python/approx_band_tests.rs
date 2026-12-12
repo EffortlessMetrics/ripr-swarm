@@ -702,6 +702,9 @@ fn an_unread_bare_approx_keeps_credit_for_a_scaled_factor_literal() -> Result<()
         edit("scale(int(text), 2) * 3", "scale(int(text), 3) * 3", pin)?,
         UNREAD
     );
+    // Two changed factors can cancel, so the result may not move at all.
+    assert_eq!(edit("int(text) * 2 / 2", "int(text) * 3 / 3", pin)?, UNREAD);
+    assert_eq!(edit("2 * int(text) * 3", "3 * int(text) * 2", pin)?, UNREAD);
     // Another operand changed beside the factor.
     assert_eq!(edit("int(text) * 2", "float(text) * 3", pin)?, UNREAD);
     Ok(())
