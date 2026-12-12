@@ -2264,6 +2264,8 @@ golden fixtures/typescript_adversarial_owner_module_mock/expected human-full.txt
 golden fixtures/typescript_adversarial_render_unobserved_sink/expected human-full.txt human.txt
 golden fixtures/typescript_adversarial_same_method_other_class/expected human-full.txt human.txt
 golden fixtures/typescript_adversarial_token_substring/expected human-full.txt human.txt
+golden fixtures/typescript_and_to_or_agreeing_rows/expected human-full.txt human.txt
+golden fixtures/typescript_and_to_or_split_row/expected human-full.txt human.txt
 golden fixtures/typescript_awaited_promise_reject/expected human.txt
 golden fixtures/typescript_body_local_class_shadow/expected human-full.txt human.txt
 golden fixtures/typescript_body_local_class_shadow_control/expected human-full.txt human.txt
@@ -2283,6 +2285,8 @@ golden fixtures/typescript_call_removal_absent_method/expected human-full.txt hu
 golden fixtures/typescript_call_removal_multiple_calls/expected human-full.txt human.txt
 golden fixtures/typescript_call_removal_throwing_method/expected human-full.txt human.txt
 golden fixtures/typescript_call_removal_unbound_argument/expected human-full.txt human.txt
+golden fixtures/typescript_case_call_dropped_changed_input/expected human-full.txt human.txt
+golden fixtures/typescript_case_call_dropped_fixed_point/expected human-full.txt human.txt
 golden fixtures/typescript_caught_assertion/expected human-full.txt human.txt
 golden fixtures/typescript_changed_boundary_dead_expected/expected human-full.txt human.txt
 golden fixtures/typescript_commonjs_require/expected human.txt

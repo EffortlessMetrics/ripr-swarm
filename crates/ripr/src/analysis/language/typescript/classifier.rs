@@ -11357,7 +11357,18 @@ fn classify_resolved_owner_once(
                 LiteralArmWitness::Kept => None,
             }
         });
+    // #17759 / #17784 / #17985: a conditional collapsed to one arm and a
+    // dropped or added additive term are left to their own post-ladder rules.
+    // Each withdraws the same credit (only a call that enters the removed
+    // arm, or gives the term a non-zero or non-empty value, is a witness)
+    // and names the input to add. Rule 18 would withdraw first with the
+    // generic note.
+    let shape_has_its_own_rule = old_line_text.is_some_and(|old| {
+        ts_collapsed_ternary(old, line_text).is_some()
+            || ts_dropped_additive_term(old, line_text).is_some()
+    });
     let returned_expression_unexercised = strong_oracle_present
+        && !shape_has_its_own_rule
         && ts_returned_expression_unexercised(
             line,
             line_text,
