@@ -79,10 +79,11 @@ pub(crate) fn render_with_config_anchored(
             not_current += 1;
             continue;
         }
-        let Some(annotation_level) = config
-            .severity_for_file(&finding.probe.location.file)
-            .for_exposure(&finding.class)
-            .github_annotation_level()
+        // The shared effective severity (#17756): an unconfirmed reach claim
+        // is a `notice`, the level the human report prints as `note`.
+        let Some(annotation_level) =
+            crate::output::finding_severity::effective_finding_severity(finding, config)
+                .github_annotation_level()
         else {
             continue;
         };
