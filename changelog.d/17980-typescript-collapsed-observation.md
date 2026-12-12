@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- TypeScript: when a function's only `return` changes from one plain literal to another, a test that only checks `.length`, an element (`[0]`, `.at(0)`), `.includes(x)` or a comparison of the result no longer reads `exposed` if that check gives the same answer for both literals (for example `.length` of `"user"` and `"mate"`). A check that gives a different answer keeps `exposed` (#17980).

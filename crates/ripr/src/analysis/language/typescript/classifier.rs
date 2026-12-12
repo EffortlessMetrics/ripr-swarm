@@ -135,6 +135,8 @@ pub(crate) struct CreditFacts<'a> {
     /// never touched still cannot witness the change.
     pub(crate) changed_fields: &'a [TypeScriptChangedField],
     pub(crate) unchanged_shorthand: Option<&'a str>,
+    /// #17980: the old and new literal of a changed `return <literal>;`.
+    pub(crate) changed_return: Option<&'a TypeScriptChangedReturnLiteral>,
 }
 
 /// Shared inputs for row-local and aggregate changed-sink observation (#5528).
@@ -258,6 +260,7 @@ pub(crate) fn ts_candidate_changed_sink_observation(
         changed_field,
         changed_fields,
         unchanged_shorthand,
+        changed_return,
     } = credits;
     let owner_name = owner.name.as_str();
     // Apply the guard to effect families (SideEffect / CallDeletion) and value
@@ -499,6 +502,14 @@ pub(crate) fn ts_candidate_changed_sink_observation(
                     &changed_tokens,
                 )
             {
+                merged = merged.merge(TypeScriptChangedSinkObservation::AffirmativelyOtherSink);
+                continue;
+            }
+            // #17980: `f().length`, `f()[0]`, `f().includes(x)` or `f() > n`
+            // that is the same for the old and the new returned literal.
+            if changed_return.is_some_and(|change| {
+                change.hidden_by(observed, &owner_names, &namespace_receivers)
+            }) {
                 merged = merged.merge(TypeScriptChangedSinkObservation::AffirmativelyOtherSink);
                 continue;
             }
@@ -10939,6 +10950,7 @@ fn classify_resolved_owner_once(
         )
     });
     let unchanged_shorthand = ts_unchanged_shorthand_sibling(old_line_text, line_text);
+    let changed_return = ts_changed_return_literal(owner, old_line_text, line_text);
     let changed_field = changed_fields
         .as_ref()
         .and_then(|fields| (fields.len() == 1).then(|| fields[0].clone()));
@@ -11268,6 +11280,7 @@ fn classify_resolved_owner_once(
                     changed_field: changed_field.as_ref(),
                     changed_fields: changed_fields.as_deref().unwrap_or(&[]),
                     unchanged_shorthand,
+                    changed_return: changed_return.as_ref(),
                 },
             ));
 
@@ -11553,6 +11566,7 @@ fn classify_resolved_owner_once(
             changed_field: changed_field.as_ref(),
             changed_fields: changed_fields.as_deref().unwrap_or(&[]),
             unchanged_shorthand,
+            changed_return: changed_return.as_ref(),
         },
         mock_paths: &context.mock_paths,
         alias_map,
@@ -11913,6 +11927,7 @@ fn classify_resolved_owner_once(
                 changed_field: changed_field.as_ref(),
                 changed_fields: changed_fields.as_deref().unwrap_or(&[]),
                 unchanged_shorthand,
+                changed_return: changed_return.as_ref(),
             },
             boundary_fact: missing_discriminators.first(),
         },
@@ -15644,6 +15659,7 @@ struct Rule8LadderFacts<'a> {
     changed_field: Option<&'a TypeScriptChangedField>,
     changed_fields: &'a [TypeScriptChangedField],
     unchanged_shorthand: Option<&'a str>,
+    changed_return: Option<&'a TypeScriptChangedReturnLiteral>,
 }
 
 /// RIPR-SPEC-0243 rule 8 over the related candidates of an `exposed` ladder
@@ -15674,6 +15690,7 @@ fn ts_rule8_mocked_changed_callee(
         changed_field,
         changed_fields,
         unchanged_shorthand,
+        changed_return,
     } = ladder;
     let mut files: Vec<&Path> = Vec::new();
     for candidate in candidates {
@@ -15732,6 +15749,7 @@ fn ts_rule8_mocked_changed_callee(
                     changed_field,
                     changed_fields,
                     unchanged_shorthand,
+                    changed_return,
                 },
             )
         {

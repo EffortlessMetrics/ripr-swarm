@@ -2539,6 +2539,25 @@ comment sits in the statement, and for every member the one-line rule already
 leaves alone (shorthand, spread, computed or quoted keys, methods, accessors,
 two fields on the changed line).
 
+A read that gives one answer for the old and the new returned literal is
+not a witness either (#17980). When the changed line is `return <literal>;`
+before and after (an ASCII quoted string without escapes, a finite decimal
+number, `true`, `false`, `null`, `undefined`, or a one-line array of those)
+and it is the only `return` of a function or arrow owner, written directly
+in the owner's body, a strong assertion whose subject is exactly one owner
+call under `.length`, `[n]`, `.at(n)`, `.includes(<literal>)` or a `<`, `<=`,
+`>`, `>=` comparison with a number literal is computed for both literals.
+Equal results (`role("bo").length` for `"user"` and `"mate"`,
+`tags("x")[0]` for `["a", "b"]` and `["a", "c"]`) mean the assertion reads a
+value the change does not move, so it does not confirm the observation and
+the finding does not read `exposed`. Different results (`.length` for
+`"user"` and `"member"`, `[1]` above) keep the existing credit. So does
+everything this rule does not compute: a returned expression that is not a
+plain literal, an owner with a second `return`, a `return` inside a block, a
+nested function or class, a method, `async` or generator owner, a `finally`,
+any other projection (`.toUpperCase()`, `String(...)`, `.slice`), a local
+bound to the owner call, and a subject that is not exactly one owner call.
+
 **Rule 25. A read of an unchanged child of a changed field is not witnessed
 (#14858).** When a changed field's new value is an object literal of simple
 `key: value` members whose values are plain literals (a number, a string,
