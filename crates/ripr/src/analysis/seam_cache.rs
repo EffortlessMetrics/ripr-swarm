@@ -103,6 +103,9 @@ cache_layers! {
     // conventions, one content-keyed envelope per workspace file.
     PythonFileFacts => "python-file-facts",
     ModuleTreeScans => "repo-module-tree-scans",
+    // Per-file workspace macro-site scans with their recorded context
+    // questions (#11613): content-keyed, written once.
+    MacroSiteScans => "repo-macro-site-scans",
     ScopedClassifiedSeams => "repo-scoped-classified-seams",
     // Test-only producer: `RepoSeamCountCache` is constructed only under
     // `#[cfg(test)]`. It stays registered so `cache clear` still removes
@@ -173,6 +176,7 @@ pub(crate) fn production_entry_dirs(base: &Path) -> Vec<(PathBuf, bool)> {
     #[cfg(feature = "lang-python")]
     dirs.push(PythonFileFactStore::at_base(base).entry_dir());
     dirs.push(RepoModuleTreeScanCache::at_base(base).entry_dir());
+    dirs.push(RepoMacroSiteScanCache::at_base(base).entry_dir());
     dirs.push(RepoScopedInventoryCache::at_base(base).entry_dir());
     dirs
 }
@@ -1722,6 +1726,10 @@ pub(crate) use build_retention::{
     BuildRetention, analyzer_version_from_entry_prefix, integer_schema_rank,
 };
 mod export;
+mod macro_site_scans;
+pub(crate) use macro_site_scans::{
+    PersistedMacroSiteScan, RepoMacroSiteScanCache, macro_site_scan_key,
+};
 pub(crate) mod path_dependencies;
 mod scoped_inventory;
 #[cfg(test)]
