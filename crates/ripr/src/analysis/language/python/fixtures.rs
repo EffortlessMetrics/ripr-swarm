@@ -734,26 +734,143 @@ pub(super) fn side_effects_of(
     side
 }
 
+/// What a fixture that runs before a route-client test could patch (#19385):
+/// the client fixture, each fixture its application chain resolves through
+/// (#14141), and the application names they hand along (an imported `app`
+/// whose `dependency_overrides` an autouse fixture sets).
+struct ClientPatchSubject {
+    /// The client fixture's public name, as a patcher's parameter spells it.
+    client: String,
+    /// Chain fixture names and application names: any spelling may patch.
+    app_names: Vec<String>,
+    /// (binding, file) of the client fixture and its chain links, which
+    /// spell each other by construction and so are not patchers.
+    definitions: Vec<(String, PathBuf)>,
+}
+
+/// HTTP calls a fixture may make through the client without changing which
+/// application serves the test's request.
+const CLIENT_REQUEST_METHODS: &[&str] = &[
+    "get", "post", "put", "patch", "delete", "head", "options", "request",
+];
+
+impl ClientPatchSubject {
+    fn of(def: &PythonFixtureDef) -> Self {
+        let mut app_names: Vec<String> = Vec::new();
+        if let Some(super::route_client::ClientApplication::Name(name)) =
+            super::route_client::fixture_client_app_name(&def.body_text)
+        {
+            app_names.push(name);
+        }
+        for link in &def.client_fixture_chain {
+            app_names.push(link.name.clone());
+            if let Some(returned) = super::route_client::fixture_returned_name(&link.body_text) {
+                app_names.push(returned);
+            }
+        }
+        app_names.retain(|name| name != &def.name);
+        app_names.sort();
+        app_names.dedup();
+        let definitions = std::iter::once(def)
+            .chain(&def.client_fixture_chain)
+            .map(|member| (member.binding.clone(), member.file.clone()))
+            .collect();
+        Self {
+            client: def.name.clone(),
+            app_names,
+            definitions,
+        }
+    }
+
+    /// Whether fixture `other`, run before the test, may change the client
+    /// or the application it serves. Taking the client and only sending it
+    /// requests (`client.post("/login")`) changes neither; any other use of
+    /// the client, or any spelling of the application or a chain fixture,
+    /// may. A body this read cannot parse may.
+    fn may_be_patched_by(&self, other: &PythonFixtureDef) -> bool {
+        if self
+            .definitions
+            .iter()
+            .any(|(binding, file)| binding == &other.binding && file == &other.file)
+        {
+            return false;
+        }
+        if self
+            .app_names
+            .iter()
+            .any(|name| mentions_identifier(&other.body_text, name))
+        {
+            return true;
+        }
+        if !mentions_identifier(&other.body_text, &self.client) {
+            return false;
+        }
+        let Some(body) = fixture_statements_text(&other.body_text) else {
+            return true;
+        };
+        client_uses_other_than_requests(body, &self.client)
+    }
+}
+
+/// The text of a fixture definition after its signature, so a parameter
+/// spelling is not read as a use. `None` when the text does not parse as one
+/// function definition.
+fn fixture_statements_text(body_text: &str) -> Option<&str> {
+    let Ok(Mod::Module(module)) = parse(body_text, Mode::Module, "<python-fixture-body>") else {
+        return None;
+    };
+    let first = match module.body.first() {
+        Some(Stmt::FunctionDef(function)) => function.body.first(),
+        Some(Stmt::AsyncFunctionDef(function)) => function.body.first(),
+        _ => return None,
+    }?;
+    body_text.get(usize::from(first.range().start())..)
+}
+
+/// Whether `client` appears in `body` other than as the receiver of a
+/// request method call (`client.get(`) or as a whole `return`/`yield` value,
+/// which hands the test the client it already gets.
+fn client_uses_other_than_requests(body: &str, client: &str) -> bool {
+    let is_word = |ch: char| ch.is_alphanumeric() || ch == '_';
+    body.match_indices(client).any(|(start, _)| {
+        let end = start + client.len();
+        let whole_word = !body[..start].chars().next_back().is_some_and(is_word)
+            && !body[end..].chars().next().is_some_and(is_word);
+        if !whole_word {
+            return false;
+        }
+        let line_start = body[..start].rfind('\n').map_or(0, |at| at + 1);
+        let line_end = body[end..].find('\n').map_or(body.len(), |at| end + at);
+        let line = body[line_start..line_end].trim();
+        if line == format!("return {client}") || line == format!("yield {client}") {
+            return false;
+        }
+        let rest = &body[end..];
+        !CLIENT_REQUEST_METHODS.iter().any(|method| {
+            rest.strip_prefix('.')
+                .and_then(|after| after.strip_prefix(method))
+                .is_some_and(|after| after.starts_with('('))
+        })
+    })
+}
+
 /// Whether an autouse fixture that pytest can run for a test in `test_file`
-/// spells route-client fixture `def`'s name, so it may patch the client before
-/// the request (#19385). The fixture can live in the test's module, in a
+/// may patch the route-client fixture or its application before the request
+/// (#19385; see [`ClientPatchSubject::may_be_patched_by`]). The fixture can live in the test's module, in a
 /// conftest up its chain, or in a workspace module any of those imports,
 /// transitively. An imported module or conftest this read cannot fully parse
 /// counts as one that may, so the reading fails closed.
 fn autouse_may_patch_client(
     test_file: &Path,
-    def: &PythonFixtureDef,
+    subject: &ClientPatchSubject,
     defs_by_file: &BTreeMap<PathBuf, Vec<PythonFixtureDef>>,
     side_by_file: &BTreeMap<PathBuf, FixtureSideEffects>,
     module_files: &ModuleFiles<'_>,
 ) -> bool {
     let spells_client = |file: &PathBuf| {
         defs_by_file.get(file).is_some_and(|defs| {
-            defs.iter().any(|other| {
-                other.autouse
-                    && !(other.file == def.file && other.binding == def.binding)
-                    && mentions_identifier(&other.body_text, &def.name)
-            })
+            defs.iter()
+                .any(|other| other.autouse && subject.may_be_patched_by(other))
         })
     };
     let scope: Vec<PathBuf> = std::iter::once(test_file.to_path_buf())
@@ -815,34 +932,41 @@ pub(super) fn mark_isolated_fixture_defs(
     // Tests of one file share a scope, so the answer is per (file, fixture).
     type Scope = (bool, Vec<(PathBuf, PythonImport)>);
     let mut cache: BTreeMap<(PathBuf, PathBuf, String), Scope> = BTreeMap::new();
-    let mut client_patch_cache: BTreeMap<(PathBuf, String), bool> = BTreeMap::new();
+    let mut client_patch_cache: BTreeMap<(PathBuf, PathBuf, String), bool> = BTreeMap::new();
     for test in tests {
         let test_file = test.file.clone();
-        // A requested fixture runs before the test body, so one that spells a
-        // route-client fixture's name can patch the client the test gets.
-        let requested_spellings: Vec<(String, PathBuf, String)> = test
+        // A requested fixture runs before the test body, so one that may
+        // patch a route-client fixture or its app changes the client the test
+        // gets; so may an autouse fixture in scope.
+        let client_patch: Vec<Option<bool>> = test
             .fixture_defs
             .iter()
-            .map(|def| (def.binding.clone(), def.file.clone(), def.body_text.clone()))
+            .map(|def| {
+                super::route_client::fixture_client_app_name(&def.body_text)?;
+                let subject = ClientPatchSubject::of(def);
+                let requested_patch = test
+                    .fixture_defs
+                    .iter()
+                    .any(|other| subject.may_be_patched_by(other));
+                Some(
+                    requested_patch
+                        || *client_patch_cache
+                            .entry((test_file.clone(), def.file.clone(), def.name.clone()))
+                            .or_insert_with(|| {
+                                autouse_may_patch_client(
+                                    &test_file,
+                                    &subject,
+                                    defs_by_file,
+                                    side_by_file,
+                                    &module_files,
+                                )
+                            }),
+                )
+            })
             .collect();
-        for def in &mut test.fixture_defs {
-            if super::route_client::fixture_client_app_name(&def.body_text).is_some() {
-                let requested = requested_spellings.iter().any(|(binding, file, body)| {
-                    !(binding == &def.binding && file == &def.file)
-                        && mentions_identifier(body, &def.name)
-                });
-                def.client_patch_possible = requested
-                    || *client_patch_cache
-                        .entry((test_file.clone(), def.name.clone()))
-                        .or_insert_with(|| {
-                            autouse_may_patch_client(
-                                &test_file,
-                                def,
-                                defs_by_file,
-                                side_by_file,
-                                &module_files,
-                            )
-                        });
+        for (def, patch) in test.fixture_defs.iter_mut().zip(client_patch) {
+            if let Some(patch) = patch {
+                def.client_patch_possible = patch;
             }
             if def.literal_construction.is_none()
                 && def.inert_tool.is_none()

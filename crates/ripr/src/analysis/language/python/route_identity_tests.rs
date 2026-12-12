@@ -997,5 +997,61 @@ fn a_client_fixture_another_decorator_or_fixture_can_change_is_unidentified() ->
         )?,
         identified
     );
+
+    // The client takes its app from another fixture (#14141): an autouse
+    // fixture that takes that app fixture patches the client's app.
+    let chained = format!(
+        "{CLIENT_IMPORTS}from app.a import app\n\n@pytest.fixture\ndef items_app():\n    return app\n\n@pytest.fixture\ndef client(items_app):\n    return TestClient(items_app)\n"
+    );
+    assert_eq!(fixture_relation(&chained)?, identified);
+    let app_patch = "\n@pytest.fixture(autouse=True)\ndef override(items_app):\n    items_app.dependency_overrides[object] = Store\n";
+    assert_eq!(
+        fixture_relation(&format!("{chained}{app_patch}"))?,
+        unidentified
+    );
+    // ...and so does a requested one.
+    let requests_app_patch =
+        "def test_items(client, override):\n    assert client.get(\"/items\").json() == []\n";
+    assert_eq!(
+        fixture_relation_with(
+            &format!("{chained}{}", app_patch.replace("(autouse=True)", "")),
+            requests_app_patch,
+            &[]
+        )?,
+        unidentified
+    );
+    // Without autouse and unrequested, it does not run.
+    assert_eq!(
+        fixture_relation(&format!(
+            "{chained}{}",
+            app_patch.replace("(autouse=True)", "")
+        ))?,
+        identified
+    );
+
+    // An autouse fixture that overrides the imported app's dependencies.
+    let overrides = "\n@pytest.fixture(autouse=True)\ndef override_store():\n    app.dependency_overrides[object] = Store\n";
+    assert_eq!(
+        fixture_relation(&format!("{own}{overrides}"))?,
+        unidentified
+    );
+
+    // A requested fixture that only sends requests through the client (a
+    // login step) changes neither the client nor its app.
+    let login = "\n@pytest.fixture\ndef logged_in(client):\n    client.post(\"/login\", json={})\n    return client\n";
+    let requests_login =
+        "def test_items(client, logged_in):\n    assert client.get(\"/items\").json() == []\n";
+    assert_eq!(
+        fixture_relation_with(&format!("{own}{login}"), requests_login, &[])?,
+        identified
+    );
+    // One that sets anything on the client may change what it sends.
+    let mounts = "\n@pytest.fixture\ndef remounted(client):\n    client.app = Store()\n";
+    let requests_mounts =
+        "def test_items(client, remounted):\n    assert client.get(\"/items\").json() == []\n";
+    assert_eq!(
+        fixture_relation_with(&format!("{own}{mounts}"), requests_mounts, &[])?,
+        unidentified
+    );
     Ok(())
 }
