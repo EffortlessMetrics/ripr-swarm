@@ -1,0 +1,3 @@
+crates/ripr/src/output/first_pr/git_support.rs|failed to run git diff: {err}
+crates/ripr/src/output/first_pr/git_support.rs|failed to run git: {err}
+crates/ripr/src/output/first_pr/git_support.rs|git diff failed without stderr

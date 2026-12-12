@@ -7208,6 +7208,10 @@ fn a_return_guard_that_spares_the_expected_value_is_an_analyzer_limit() {
         "if weight(4) > 12 { return; }",
         "if weight(4) <= 11 { return; }",
         "if weight(4) < -1 { return; }",
+        // #7044: returns only at the expected value, so every wrong value
+        // reaches the assertion.
+        "if weight(4) == 12 { return; }",
+        "if 12 == weight(4) { return }",
     ] {
         let found = refusal(&format!("{guard}\n{pin}"));
         assert_eq!(
@@ -7226,7 +7230,6 @@ fn a_return_guard_that_spares_the_expected_value_is_an_analyzer_limit() {
         // The guard fires at the expected value: left to the guarded-return
         // refusal.
         "if weight(4) < 1000 { return; }",
-        "if weight(4) == 12 { return; }",
         "if weight(4) >= 12 { return; }",
         // The guard returns for every wrong value: a certain gap.
         "if weight(4) != 12 { return }",
@@ -7258,6 +7261,41 @@ fn a_return_guard_that_spares_the_expected_value_is_an_analyzer_limit() {
         assert!(
             !found.is_some_and(|refusal| refusal.is_analyzer_limit()),
             "{guard}"
+        );
+    }
+    // #7044: the `== e` guard's disclosure does not claim it spares `e`.
+    let described = |guard: &str| {
+        refusal(&format!("{guard}\n{pin}"))
+            .map(|refusal| refusal.describe())
+            .unwrap_or_default()
+    };
+    let taken = described("if weight(4) == 12 { return; }");
+    assert!(
+        taken.contains("returns only at the value the assertion expects")
+            && !taken.contains("spares"),
+        "{taken}"
+    );
+    assert!(described("if weight(4) > 1000 { return; }").contains("spares the value"));
+    // Negative and underscored literals read the same; `assert_ne!` and a
+    // non-literal expected value stay out of the rule.
+    let negative = refusal("if weight(4) == -3 { return; }\nassert_eq!(weight(4), -3);");
+    assert!(negative.is_some_and(|refusal| refusal.value_guard_subject() == Some("weight(4)")));
+    let underscored = refusal("if weight(4) == 1_2 { return; }\nassert_eq!(weight(4), 12);");
+    assert!(underscored.is_some_and(|refusal| refusal.value_guard_subject() == Some("weight(4)")));
+    for (guard, pin) in [
+        (
+            "if weight(4) == 12 { return; }",
+            "assert_ne!(weight(4), 12);",
+        ),
+        (
+            "if weight(4) == 12 { return; }",
+            "assert_eq!(weight(4), TWELVE);",
+        ),
+    ] {
+        let found = refusal(&format!("{guard}\n{pin}"));
+        assert!(
+            found.is_none_or(|refusal| refusal.value_guard_subject().is_none()),
+            "{guard} {pin}"
         );
     }
     // The guard reads the call the assertion compares, against a literal.
@@ -14130,6 +14168,8 @@ fn an_integer_projection_that_keeps_the_value_pins() {
     // result below a `.min` bound (above a `.max` bound) is the call's own
     // value, and `* 1` / `+ 0` keep every value.
     for body in [
+        "assert_eq!(crate::weight(4).min(100), 12, \"{}\", format!(\"detail\"));",
+        "assert_eq!(12, crate::weight(4) * 1, \"{:?}\", vec![0]);",
         "assert_eq!(crate::weight(4).min(100), 12);",
         "assert_eq!(12, crate::weight(4).min(1_000));",
         "assert_eq!(crate::weight(4)\n            .min(100), 12);",
@@ -14220,6 +14260,7 @@ fn a_one_element_vec_indexed_at_zero_pins_the_owner() {
         "assert_eq!(vec![crate::weight(4),][0], 12);",
         "assert_eq!(vec![\n            crate::weight(4),\n        ][0], 12);",
         "assert_eq!(vec![crate::weight(4)][0], 12, \"first\");",
+        "assert_eq!(vec![crate::weight(4)][0], 12, \"{}\", format!(\"detail\"));",
         // A `;` inside a string argument is not the repeat separator.
         "assert_eq!(vec![crate::weight(\"a;b\".len() as u32)][0], 9);",
         // A `vec!` in the expected value or message leaves the bare call.
@@ -14230,6 +14271,13 @@ fn a_one_element_vec_indexed_at_zero_pins_the_owner() {
         assert_eq!(path_admitted(&lib, "x * 3", None), [body], "{body}");
     }
     for body in [
+        // A failure-only owner call cannot supply either compared operand.
+        "assert_eq!(vec![12][0], 12, \"{}\", format!(\"{}\", crate::weight(4)));",
+        // Formatting an opaque diagnostic can run arbitrary user code.
+        "assert_eq!(vec![crate::weight(4)][0], 12, \"{}\", format!(\"{}\", diagnostic()));",
+        "assert_eq!(vec![crate::weight(4)][0], 12, \"{}\", format!(\"{detail}\"));",
+        // A failing comparison can leave the test through its message.
+        "assert_eq!(vec![crate::weight(4)][0], 12, \"{}\", { return; 0 });",
         // Another element, index, repeat form or projection.
         "assert_eq!(vec![crate::weight(4), 1][0], 12);",
         "assert_eq!(vec![1, crate::weight(4)][1], 12);",
