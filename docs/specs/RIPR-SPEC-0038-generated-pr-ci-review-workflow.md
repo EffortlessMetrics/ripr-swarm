@@ -332,10 +332,10 @@ that generated CI can create tests, edit source, or run provider-backed repair.
 Existing generated-workflow tests cover advisory defaults, artifact upload, and
 non-blocking workflow generation:
 
-- `crates/ripr/src/cli/commands/tests.rs::init_generated_github_workflow_is_advisory`;
-- `crates/ripr/src/cli/commands/tests.rs::init_generated_github_workflow_never_auto_refreshes_baseline`;
-- `crates/ripr/src/cli/commands/tests.rs::init_generated_github_workflow_uploads_reports_and_makes_sarif_optional`;
-- `crates/ripr/src/cli/commands/tests.rs::init_generated_github_workflow_matches_smoke_fixture`;
+- `crates/ripr/src/cli/commands.rs::tests::init_generated_github_workflow_is_advisory`;
+- `crates/ripr/src/cli/commands.rs::tests::init_generated_github_workflow_never_auto_refreshes_baseline`;
+- `crates/ripr/src/cli/commands.rs::tests::init_generated_github_workflow_uploads_reports_and_makes_sarif_optional`;
+- `crates/ripr/src/cli/commands.rs::tests::init_generated_github_workflow_matches_smoke_fixture`;
 - `crates/ripr/tests/cli_smoke.rs::init_ci_github_dry_run_prints_config_and_workflow_without_writing`;
 - `crates/ripr/tests/cli_smoke.rs::init_ci_github_writes_non_blocking_report_workflow`.
 

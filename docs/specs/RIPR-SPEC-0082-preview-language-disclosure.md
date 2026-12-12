@@ -382,15 +382,15 @@ line as printed, runs `ripr config validate`, and reruns the check),
 
 ## Test Mapping
 
-- `crates/ripr/src/output/human/tests.rs::render_emits_preview_disclosure_when_typescript_files_in_scope`
-- `crates/ripr/src/output/human/tests.rs::render_emits_preview_disclosure_when_python_files_in_scope`
+- `crates/ripr/src/output/human.rs::tests::render_emits_preview_disclosure_when_typescript_files_in_scope`
+- `crates/ripr/src/output/human.rs::tests::render_emits_preview_disclosure_when_python_files_in_scope`
 - `crates/ripr/src/output/human.rs::tests::render_emits_not_enabled_disclosure_for_typescript_files_when_adapter_disabled`
-- `crates/ripr/src/output/human/tests.rs::render_omits_preview_disclosure_for_pure_rust_scope`
-- `crates/ripr/src/output/human/tests.rs::render_preview_disclosure_count_matches_advisory_file_count`
-- `crates/ripr/src/analysis/pipeline/tests.rs::diff_pipeline_emits_preview_advisory_when_ts_files_present`
-- `crates/ripr/src/analysis/pipeline/tests.rs::diff_pipeline_emits_not_enabled_advisory_for_ts_diff_with_rust_only_config`
-- `crates/ripr/src/analysis/pipeline/tests.rs::diff_pipeline_emits_not_enabled_advisory_for_perl_without_adapter`
-- `crates/ripr/src/analysis/pipeline/tests.rs::diff_pipeline_no_preview_advisory_for_rust_only_diff`
+- `crates/ripr/src/output/human.rs::tests::render_omits_preview_disclosure_for_pure_rust_scope`
+- `crates/ripr/src/output/human.rs::tests::render_preview_disclosure_count_matches_advisory_file_count`
+- `crates/ripr/src/analysis/pipeline.rs::tests::diff_pipeline_emits_preview_advisory_when_ts_files_present`
+- `crates/ripr/src/analysis/pipeline.rs::tests::diff_pipeline_emits_not_enabled_advisory_for_ts_diff_with_rust_only_config`
+- `crates/ripr/src/analysis/pipeline.rs::tests::diff_pipeline_emits_not_enabled_advisory_for_perl_without_adapter`
+- `crates/ripr/src/analysis/pipeline.rs::tests::diff_pipeline_no_preview_advisory_for_rust_only_diff`
 - `crates/ripr/src/app/tests/preview_analyzed_outcome.rs::unrelated_python_refusal_does_not_degrade_a_rust_only_diff`
 - `crates/ripr/src/app/tests/preview_analyzed_outcome.rs::javascript_diff_keeps_the_typescript_adapter_refusal`
 - `crates/ripr/src/analysis/language/perl/tests.rs::supplied_partial_packet_is_disclosed_on_a_rust_only_diff`
@@ -398,10 +398,10 @@ line as printed, runs `ripr config validate`, and reruns the check),
 - `crates/ripr/src/analysis/language/perl/tests.rs::supplied_partial_packet_with_findings_does_not_hide_a_malformed_diff`
 - `crates/ripr/src/app/tests/preview_analyzed_outcome.rs` — production malformed
   Perl failure plus enabled-success and disabled renderer agreement controls.
-- `crates/ripr/src/output/diff_report/tests.rs::diff_report_includes_preview_languages_when_ts_files_in_scope`
-- `crates/ripr/src/output/diff_report/tests.rs::diff_report_omits_preview_languages_for_pure_rust_scope`
-- `crates/ripr/src/analysis/pipeline/tests.rs::non_source_disclosure_message_names_count_and_extensions`
-- `crates/ripr/src/analysis/pipeline/tests.rs::non_source_disclosure_message_silent_for_source_or_empty_diffs`
+- `crates/ripr/src/output/diff_report.rs::tests::diff_report_includes_preview_languages_when_ts_files_in_scope`
+- `crates/ripr/src/output/diff_report.rs::tests::diff_report_omits_preview_languages_for_pure_rust_scope`
+- `crates/ripr/src/analysis/pipeline.rs::tests::non_source_disclosure_message_names_count_and_extensions`
+- `crates/ripr/src/analysis/pipeline.rs::tests::non_source_disclosure_message_silent_for_source_or_empty_diffs`
 
 ## Implementation Mapping
 

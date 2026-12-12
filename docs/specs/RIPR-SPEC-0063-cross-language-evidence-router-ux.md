@@ -333,9 +333,9 @@ Implemented and planned tests:
 
 - `xtask/src/main.rs::tests::bun_ub_preview_summary_reports_route_quality`
 - `xtask/src/main.rs::tests::bun_ub_preview_summary_rejects_public_repair_packets`
-- `crates/ripr/src/output/typescript_preview_card/tests.rs::bun_cross_language_agent_packet_projects_missing_discriminator`
-- `crates/ripr/src/output/typescript_preview_card/tests.rs::bun_cross_language_agent_packet_projects_bridge_unknown_stop_condition`
-- `crates/ripr/src/output/typescript_preview_card/tests.rs::stable_byte_proof_mode_is_advisory`
+- `crates/ripr/src/output/typescript_preview_card.rs::tests::bun_cross_language_agent_packet_projects_missing_discriminator`
+- `crates/ripr/src/output/typescript_preview_card.rs::tests::bun_cross_language_agent_packet_projects_bridge_unknown_stop_condition`
+- `crates/ripr/src/output/typescript_preview_card.rs::tests::stable_byte_proof_mode_is_advisory`
 - `xtask/src/main.rs::tests::cross_language_profile_intake_requires_manifest_rows`
 - `xtask/src/main.rs::tests::cross_language_profile_intake_requires_helper_gated_rows`
 - `xtask/src/main.rs::tests::configured_bridge_inventory_reports_missing_future_surfaces`

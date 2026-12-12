@@ -438,10 +438,10 @@ parse label.
 
 ## Test Mapping
 
-- `crates/ripr/src/output/human/tests.rs::render_emits_no_scope_guidance_when_no_scope_provided_and_empty`
-- `crates/ripr/src/output/human/tests.rs::render_omits_no_scope_guidance_when_scope_provided_and_empty`
-- `crates/ripr/src/output/human/tests.rs::render_no_scope_guidance_uses_conservative_static_language`
-- `crates/ripr/src/output/human/tests.rs::guidance_recommends_pilot_not_mode_fast`
+- `crates/ripr/src/output/human.rs::tests::render_emits_no_scope_guidance_when_no_scope_provided_and_empty`
+- `crates/ripr/src/output/human.rs::tests::render_omits_no_scope_guidance_when_scope_provided_and_empty`
+- `crates/ripr/src/output/human.rs::tests::render_no_scope_guidance_uses_conservative_static_language`
+- `crates/ripr/src/output/human.rs::tests::guidance_recommends_pilot_not_mode_fast`
 - `crates/ripr/src/output/json::tests::json_render_emits_scope_disclosures_when_no_scope_provided`
 - `crates/ripr/src/output/json::tests::json_render_omits_scope_disclosures_when_scope_provided`
 - `crates/ripr/src/output/json::tests::json_guidance_recommends_pilot_not_mode_fast`
@@ -452,19 +452,19 @@ parse label.
 - `crates/ripr/tests/cli_smoke.rs::check_diff_file_with_base_does_not_report_a_git_range_note` (#9033: `--diff empty.patch --base HEAD` in both human formats)
 - `crates/ripr/tests/cli_smoke.rs::check_explicit_base_deletion_only_range_does_not_claim_no_behavior_changed` (#9033: a deletion-only range never gets a "no behavior changed" assurance)
 - `crates/ripr/tests/cli_smoke.rs::check_default_base_deletion_only_range_does_not_claim_no_behavior_changed_in_any_renderer` (#9222: a default-base deletion-only range never gets a "no behavior changed" assurance in human, GitHub or JSON output, and still says nothing was analyzed)
-- `crates/ripr/src/output/human/tests.rs::explicit_base_with_an_empty_range_explains_the_empty_result` (#9033: range and working-tree wording, bounded and full forms)
-- `crates/ripr/src/output/analyzed_revisions/tests.rs::head_is_contained_only_when_the_merge_base_is_head_and_the_base_is_ahead` (#14265: the contained-HEAD predicate and its refusals, including an unresolved base tip)
-- `crates/ripr/src/output/human/tests.rs::a_base_that_already_contains_head_names_that_cause_in_the_headline` (#14265: the contained-HEAD headline in both human forms, beside the same-commit, working-tree and changed-files controls)
+- `crates/ripr/src/output/human.rs::tests::explicit_base_with_an_empty_range_explains_the_empty_result` (#9033: range and working-tree wording, bounded and full forms)
+- `crates/ripr/src/output/analyzed_revisions.rs::tests::head_is_contained_only_when_the_merge_base_is_head_and_the_base_is_ahead` (#14265: the contained-HEAD predicate and its refusals, including an unresolved base tip)
+- `crates/ripr/src/output/human.rs::tests::a_base_that_already_contains_head_names_that_cause_in_the_headline` (#14265: the contained-HEAD headline in both human forms, beside the same-commit, working-tree and changed-files controls)
 - `crates/ripr/tests/cli_smoke/diff_nothing_analyzed.rs::a_deleted_file_beside_another_change_is_named` (#15324: a deleted file beside another changed file is named on stderr; a diff with no deletion prints no deletion line)
 - `crates/ripr/tests/cli_smoke/diff_nothing_analyzed.rs::a_source_file_rendered_as_binary_makes_the_outcome_incomplete` (#15324: a binary-rendered `.rs` section, including a C-quoted name, makes the outcome incomplete with a typed limitation; a binary asset, a text-only diff, a binary source outside the `--path` scope or matched by an exact `--exclude` of its decoded name, and one under `target/ripr` stay complete)
 - `crates/ripr/tests/cli_smoke/diff_nothing_analyzed.rs::a_binary_rendered_copy_read_as_added_source_is_not_named_unread` (#15324: a copy destination read whole as added source is not named)
 - `crates/ripr/tests/cli_smoke/diff_nothing_analyzed.rs::a_mode_only_diff_is_not_labelled_unparseable` (#15862: real git mode-only and `--binary` patches keep the `malformed_diff` token and well-formed detail in JSON and read the binary/file-mode label in human output and stderr; an invalid-mode lookalike, a bare `GIT binary patch` marker, a size line followed by non-base85 text, a corrupt reverse block, an unfinished patch after a valid mode pair and garbage input keep the parse label)
-- `crates/ripr/src/analysis/diff/path/tests.rs::prefixless_binary_sections_read_only_on_exact_agreement` (#15665: root-level, nested and quoted prefixless sections are read; prefixed, renamed, deleted and traversal sections are not)
-- `crates/ripr/src/analysis/diff/parse/tests.rs::binary_sections_record_their_own_decoded_path` (#15324: modified, added, quoted, renamed and mnemonic binary sections record their decoded path; deleted and text sections do not)
-- `crates/ripr/src/analysis/diff_intake_disclosure/tests.rs::only_unread_routed_sources_are_named` (#15324: routed source paths are named, assets and paths already read are not)
+- `crates/ripr/src/analysis/diff/path.rs::tests::prefixless_binary_sections_read_only_on_exact_agreement` (#15665: root-level, nested and quoted prefixless sections are read; prefixed, renamed, deleted and traversal sections are not)
+- `crates/ripr/src/analysis/diff/parse.rs::tests::binary_sections_record_their_own_decoded_path` (#15324: modified, added, quoted, renamed and mnemonic binary sections record their decoded path; deleted and text sections do not)
+- `crates/ripr/src/analysis/diff_intake_disclosure.rs::tests::only_unread_routed_sources_are_named` (#15324: routed source paths are named, assets and paths already read are not)
 - `crates/ripr/tests/cli_smoke.rs::check_on_a_branch_its_base_already_contains_names_that_cause` (#14265: built binary on a branch behind `main`, both `HEAD~1` arms, explicit `--base`, and a feature-branch control)
-- `crates/ripr/src/output/human/tests.rs::empty_range_note_is_suppressed_when_it_would_be_untrue_or_redundant` (#9033: off for other outcome kinds, changed file count alone, no base, unanalyzed working tree, preview advisories and language runs)
-- `crates/ripr/src/output/github/tests.rs::render_no_scope_outcome_is_a_warning_not_a_clean_notice` (#13658: a producer-declared `NoScope` outcome emits the `ripr nothing analyzed` warning, never the all-clear notice)
+- `crates/ripr/src/output/human.rs::tests::empty_range_note_is_suppressed_when_it_would_be_untrue_or_redundant` (#9033: off for other outcome kinds, changed file count alone, no base, unanalyzed working tree, preview advisories and language runs)
+- `crates/ripr/src/output/github.rs::tests::render_no_scope_outcome_is_a_warning_not_a_clean_notice` (#13658: a producer-declared `NoScope` outcome emits the `ripr nothing analyzed` warning, never the all-clear notice)
 - `crates/ripr/src/output/human/agent_tests.rs::agent_no_scope_outcome_is_not_done_but_complete_no_findings_is` (#13658: agent format refuses `done` on a `NoScope` outcome; a complete no-findings run still says `done`)
 - `crates/ripr/tests/cli_smoke.rs::check_empty_diff_file_is_not_a_clean_result_in_agent_and_github` (#13658: end-to-end — an empty `--diff` file in agent and GitHub formats carries the stop/warning, never the clean-result claim)
 
