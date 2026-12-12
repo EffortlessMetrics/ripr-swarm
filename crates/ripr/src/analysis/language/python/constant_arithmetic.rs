@@ -137,7 +137,7 @@ pub(super) fn python_constant_arithmetic_evidence(
 
 /// Whether `line` starts a statement of the owner's own body that every
 /// call reaches; see [`straight_prefix`].
-fn runs_on_every_call(source: &str, owner: &PythonOwner, line: usize) -> bool {
+pub(super) fn runs_on_every_call(source: &str, owner: &PythonOwner, line: usize) -> bool {
     straight_prefix(source, owner, line).is_some()
 }
 
