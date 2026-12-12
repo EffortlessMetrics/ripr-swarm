@@ -71,6 +71,7 @@ fn row_importing_test(name: &str, imported: &str) -> PythonTest {
         direct_parametrized: Vec::new(),
         unsettled_indirect: Vec::new(),
         parametrize_argnames: Vec::new(),
+        standard_membership: Default::default(),
         constant_rebinding: Default::default(),
         name: name.to_string(),
         qualified_name: name.to_string(),

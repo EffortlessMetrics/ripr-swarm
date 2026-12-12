@@ -190,6 +190,24 @@ pub(crate) fn uncredited_boundary_reason_and_step(test: &str) -> (String, &'stat
     )
 }
 
+/// Both the human summary and the no-card ledger disclose the test the
+/// producer observed, with a reason specific to the assertion's evidence.
+pub(crate) fn uncredited_assertion_reason_and_step(
+    evidence: &[String],
+) -> Option<(String, &'static str)> {
+    if let Some(test) = uncredited_boundary_test(evidence) {
+        return Some(uncredited_boundary_reason_and_step(&test));
+    }
+    let test = evidence.iter().find_map(|line| {
+        line.strip_prefix("uncredited_key_membership: ")
+            .filter(|test| !test.is_empty())
+    })?;
+    Some((
+        format!("`{test}` already checks membership of the returned key"),
+        "run that test against the change before considering another assertion",
+    ))
+}
+
 use super::sections::{one_line, render_finding_digest_with_config};
 
 pub(crate) struct HumanTriage<'a> {
@@ -2364,8 +2382,8 @@ fn python_no_repair_card_reason_and_step(finding: &Finding) -> (String, &'static
     } else if let Some(scope_reason) = repo_scope_no_repair_reason(finding) {
         // #5531: the typed repo scope, not placement, is why no card exists.
         (scope_reason, "add or strengthen a test by hand")
-    } else if let Some(test) = uncredited_boundary_test(&finding.evidence) {
-        uncredited_boundary_reason_and_step(&test)
+    } else if let Some(advice) = uncredited_assertion_reason_and_step(&finding.evidence) {
+        advice
     } else if finding.activation.missing_discriminators.is_empty() {
         // #11103: the boundary decline already names the equality in the
         // Missing check but cannot bind one operand to a test input, so no

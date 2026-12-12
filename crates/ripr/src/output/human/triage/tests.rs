@@ -2729,3 +2729,24 @@ fn hidden_rows_name_the_old_line_of_removed_code() {
     // A finding without an old line keeps the `path:line` row.
     assert!(hidden.contains("    - src/lib.rs:42 ("), "{rendered}");
 }
+
+#[test]
+fn withheld_key_membership_route_names_only_the_test_to_run() {
+    let mut finding = test_finding("finding:key-membership");
+    finding.class = ExposureClass::WeaklyExposed;
+    finding.language = Some(LanguageId::Python);
+    finding.language_status = Some(LanguageStatus::Preview);
+    finding
+        .evidence
+        .push("uncredited_key_membership: test_typed in tests/test_keys.py".to_string());
+    let action = python_preview_safe_action(&finding, false);
+    assert!(
+        action.contains("test_typed in tests/test_keys.py"),
+        "{action}"
+    );
+    assert!(
+        action.contains("run that test against the change"),
+        "{action}"
+    );
+    assert!(!action.contains("changed boundary"), "{action}");
+}

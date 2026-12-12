@@ -801,6 +801,7 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
             definition: &[],
             module_values: &module_values,
             standard_unittest_list: false,
+            standard_membership: Default::default(),
             subclassed: false,
             async_case: false,
             admission: &PythonAdmissionContext::of_module(

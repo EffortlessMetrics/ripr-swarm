@@ -2601,7 +2601,26 @@ fn classify_change_for_owner_inner<'a>(
         )
     })
     .flatten();
-    if let Some((test_name, assertion)) = &uncredited_boundary_assertion {
+    let membership_test = (static_limit.is_none()
+        && matches!(class, ExposureClass::WeaklyExposed)
+        && matches!(family, ProbeFamily::ReturnValue)
+        && module_read.is_none()
+        && !unproven_list_equality
+        && !imported_literal_gap)
+        .then(|| {
+            super::return_membership::key_membership_test(
+                old_line_text,
+                line_text,
+                owner,
+                &related_candidates,
+            )
+        })
+        .flatten();
+    let repair_withheld = uncredited_boundary_assertion.is_some() || membership_test.is_some();
+    if let Some(test_name) = &membership_test {
+        missing.clear();
+        missing.push(format!("`{test_name}` already checks returned keys for membership. Run the test against the change to see whether it already fails."));
+    } else if let Some((test_name, assertion)) = &uncredited_boundary_assertion {
         // Replace the generic "add or strengthen an assertion" advice: the
         // suite may already hold that assertion.
         missing.clear();
@@ -2615,7 +2634,7 @@ fn classify_change_for_owner_inner<'a>(
         && has_oracle_eligible_relation
         && !unproven_list_equality
         && !imported_literal_gap
-        && uncredited_boundary_assertion.is_none()
+        && !repair_withheld
     {
         if let Some(reading) = module_read {
             vec![MissingDiscriminatorFact {
@@ -2861,6 +2880,10 @@ fn classify_change_for_owner_inner<'a>(
             indefinite_article(strongest_kind.as_str()),
             strongest_kind.as_str()
         )
+    } else if let Some(test) = &membership_test {
+        format!(
+            "`{test}` checks returned keys for membership. Static evidence cannot establish whether the test distinguishes the change."
+        )
     } else if strongest_strength >= OracleStrength::Strong.rank() {
         // Strength alone cannot override the classifier's alignment, error-path,
         // or default-activation decision. Keep the narrative at that verdict.
@@ -2907,11 +2930,9 @@ fn classify_change_for_owner_inner<'a>(
     // the family, so a finding with one keeps the analysis family: a message
     // pin never reads as an "exact return-value assertion".
     let presentation_allowed = missing_discriminators.is_empty();
-    let repair_placement = (!unproven_list_equality
-        && !imported_literal_gap
-        && uncredited_boundary_assertion.is_none())
-    .then(|| python_repair_placement(&class, &related_candidates))
-    .flatten();
+    let repair_placement = (!unproven_list_equality && !imported_literal_gap && !repair_withheld)
+        .then(|| python_repair_placement(&class, &related_candidates))
+        .flatten();
     let confidence_value = if matches!(class, ExposureClass::Exposed) {
         0.6
     } else if matches!(class, ExposureClass::StaticUnknown) {
@@ -2973,6 +2994,14 @@ fn classify_change_for_owner_inner<'a>(
             "uncredited_boundary_assertion: {assertion} ({test_name})"
         ));
     }
+    let recommended = if let Some(test) = &membership_test {
+        evidence.push(format!("uncredited_key_membership: {test}"));
+        Some(format!(
+            "Python preview: run the existing membership test `{test}` against the change before considering another assertion."
+        ))
+    } else {
+        recommended
+    };
     for discriminator in &missing_discriminators {
         evidence.push(format!("missing_discriminator: {}", discriminator.value));
     }

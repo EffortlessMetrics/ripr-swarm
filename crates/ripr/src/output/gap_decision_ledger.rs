@@ -2848,12 +2848,11 @@ fn gap_record_from_python_no_repair_card_finding(
     // the same extraction the human triage and the agent refusal use.
     let multi_comparison = crate::output::human::multi_comparison_predicate(&missing)
         .filter(|_| first_missing_discriminator_value(finding).is_none());
-    // #17344: an existing test already calls the owner on the changed
-    // boundary; ask to run it first, through the same wording as human triage.
-    let uncredited =
-        crate::output::human::uncredited_boundary_test(&string_array_at(finding, &["evidence"]))
-            .filter(|_| repo_reason.is_none())
-            .map(|test| crate::output::human::uncredited_boundary_reason_and_step(&test));
+    let uncredited = crate::output::human::uncredited_assertion_reason_and_step(&string_array_at(
+        finding,
+        &["evidence"],
+    ))
+    .filter(|_| repo_reason.is_none());
     let mut manual_step = "add or strengthen a test by hand";
     let reason = if let Some(repo_reason) = repo_reason.as_deref() {
         repo_reason.to_string()

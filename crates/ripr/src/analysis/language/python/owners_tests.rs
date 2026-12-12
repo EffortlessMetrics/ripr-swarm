@@ -978,6 +978,7 @@ pub(super) struct TestImportContext<'a> {
     pub(super) module_values: &'a PythonModuleNames<'a>,
     pub(super) admission: &'a PythonAdmissionContext,
     pub(super) standard_unittest_list: bool,
+    pub(super) standard_membership: super::unittest_membership_receiver::StandardMembership,
     /// Another local class lists this one as a base, so a subclass may replace
     /// its setup hooks.
     pub(super) subclassed: bool,
@@ -1169,6 +1170,12 @@ pub(super) fn collect_tests_from_statements(
                     name,
                     file: file.to_path_buf(),
                     line: line_for_range_start(source, function.range),
+                    standard_membership: import_context.standard_membership.for_method(
+                        &function.args,
+                        &function.decorator_list,
+                        &function.body,
+                        &body_text,
+                    ),
                     body_text,
                     imports,
                     decorators: decorator_names(&function.decorator_list),
@@ -1318,6 +1325,12 @@ pub(super) fn collect_tests_from_statements(
                     name,
                     file: file.to_path_buf(),
                     line: line_for_range_start(source, function.range),
+                    standard_membership: import_context.standard_membership.for_method(
+                        &function.args,
+                        &function.decorator_list,
+                        &function.body,
+                        &body_text,
+                    ),
                     body_text,
                     imports,
                     decorators: decorator_names(&function.decorator_list),
@@ -1381,6 +1394,15 @@ pub(super) fn collect_tests_from_statements(
                     in_unittest_class || local_classes.unittest.contains(class_name);
                 if class_is_unittest || local_classes.pytest.contains(class_name) {
                     let first_class_test = out.len();
+                    let standard_membership = if class_context.is_none() && class_is_unittest {
+                        super::unittest_membership_receiver::StandardMembership::for_class(
+                            class,
+                            &definition_imports,
+                            import_context.module_values,
+                        )
+                    } else {
+                        Default::default()
+                    };
                     let nested_class_context = qualified_test_name(class_context, class_name);
                     // Decorators see class-local bindings; method bodies do
                     // not. Keep global/body-call identity on the old context.
@@ -1395,6 +1417,7 @@ pub(super) fn collect_tests_from_statements(
                             definition: &definition_imports,
                             module_values: import_context.module_values,
                             admission,
+                            standard_membership,
                             standard_unittest_list: class_context.is_none()
                                 && super::oracles::unittest_list::eligible_class(
                                     class,
@@ -1430,6 +1453,7 @@ pub(super) fn collect_tests_from_statements(
                                     .unwrap_or(&definition_imports),
                                 module_values: import_context.module_values,
                                 admission,
+                                standard_membership,
                                 standard_unittest_list: false,
                                 // A consumer class runs the mixin's tests under its own hooks.
                                 subclassed: true,

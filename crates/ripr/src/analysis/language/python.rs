@@ -333,10 +333,12 @@ mod membership_activation;
 mod message_pin;
 mod module_value;
 mod range_activation;
+mod return_membership;
 mod test_local_literal;
 mod type_checking_block;
 mod type_guard;
 mod uncredited_bool_boundary;
+mod unittest_membership_receiver;
 mod verify_interpreter;
 mod wrapped_call;
 use classify::{PythonNoBehaviorContext, classify_change_with_value_origins};
@@ -864,6 +866,11 @@ struct PythonTest {
     /// How the test and its module can rebind names and attributes; guards
     /// module-constant boundary resolution (`boundary.rs`, #4227).
     constant_rebinding: module_constants::PythonTestRebinding,
+    #[serde(
+        default,
+        skip_serializing_if = "unittest_membership_receiver::StandardMembership::is_empty"
+    )]
+    standard_membership: unittest_membership_receiver::StandardMembership,
 }
 
 impl PythonTest {
@@ -2685,6 +2692,9 @@ mod deleted_lines_tests;
 mod positional_only_marker_tests;
 #[cfg(test)]
 mod uncredited_bool_boundary_tests;
+
+#[cfg(test)]
+mod return_membership_tests;
 
 #[cfg(test)]
 mod fixtures_tests;
