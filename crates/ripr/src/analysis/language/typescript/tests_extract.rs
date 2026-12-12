@@ -4310,12 +4310,17 @@ fn test_name_and_assertions_from_registration(
     // The registration callee resolves at the call site, so the runner is
     // decided before the callback's own declarations shadow anything.
     let bindings = bindings
-        .for_registration(callee_root_name(&call.callee), tap_registration)
+        .for_registration(callee_root_name(&call.callee))
         .without_shadowed(|name| {
             parameters.iter().any(|parameter| parameter == name)
                 || body_declarations.iter().any(|declared| declared == name)
                 || super::related_tests::local_identifier_declared_in_test_body(call_text, name)
         });
+    let bindings = if tap_registration {
+        bindings.for_tap_registration()
+    } else {
+        bindings
+    };
 
     if vitest_for {
         return vitest_for_assertions(call, callback, call_text, source, &bindings)

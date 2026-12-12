@@ -503,7 +503,18 @@ fn assertion_from_expression_any(
                 .then(|| expect_assertion_from_expression(expr, source, context.bindings))
                 .flatten()
         })
-        .or_else(|| ava_assertion_from_expression(expr, source, context))
+        .or_else(|| {
+            context.receiver.and_then(|r| {
+                ava_assertion_from_expression(
+                    expr,
+                    source,
+                    context.bindings,
+                    r,
+                    context.bindings.ava_runner && context.receiver_only_called,
+                    context.returned_to_runner,
+                )
+            })
+        })
         .or_else(|| {
             context
                 .receiver
@@ -1685,11 +1696,11 @@ fn ava_message_object_text(expectation: &Argument<'_>, source: &str) -> Option<S
 pub(crate) fn ava_assertion_from_expression(
     expr: &Expression<'_>,
     source: &SourceText<'_>,
-    context: &AssertionContext<'_>,
+    bindings: &TypeScriptAssertionBindings,
+    receiver: &str,
+    ava_runner: bool,
+    returned_to_runner: bool,
 ) -> Option<TypeScriptAssertion> {
-    let receiver = context.receiver?;
-    let ava_runner = context.bindings.ava_runner && context.receiver_only_called;
-    let returned_to_runner = context.returned_to_runner;
     let awaited = matches!(expr, Expression::AwaitExpression(_));
     let expr = match expr {
         Expression::AwaitExpression(await_expr) => &await_expr.argument,
@@ -1708,7 +1719,7 @@ pub(crate) fn ava_assertion_from_expression(
         return None;
     }
     let method = member.property.name.as_str();
-    let (oracle_kind, oracle_strength) = if context.bindings.tap_runner && method == "same" {
+    let (oracle_kind, oracle_strength) = if bindings.tap_runner && method == "same" {
         // node-tap compares recursively with coercion, including 1 and "1".
         (OracleKind::RelationalCheck, OracleStrength::Weak)
     } else {
@@ -1911,14 +1922,14 @@ pub(crate) struct TypeScriptAssertionBindings {
     /// `node_test_locals`; set only by `for_registration`, so any other
     /// path reads no context assert.
     node_test_runner: bool,
+    /// A Tap registration whose callback passed the context and completion checks.
+    tap_runner: bool,
     /// Identifiers bound to AVA's `test` (`import test from "ava"`), whose
     /// `t.throws` expectation object is AVA's (RIPR-SPEC-0243 rule 10).
     ava_tests: Vec<String>,
     /// Whether the test being read was registered through one of
     /// `ava_tests`; set only by `for_registration`.
     ava_runner: bool,
-    /// A tap registration whose callback passed the context and completion checks.
-    tap_runner: bool,
     /// Custom matchers the file registers with `expect.extend` that pass
     /// only on strict equality (RIPR-SPEC-0262).
     strict_matchers: Vec<String>,
@@ -2117,6 +2128,16 @@ impl TypeScriptAssertionBindings {
         }
     }
 
+    /// Tap does not supply Jest's ambient `expect`. Explicit assertion imports
+    /// retain their own independently established bindings.
+    pub(crate) fn for_tap_registration(mut self) -> Self {
+        self.tap_runner = true;
+        if self.expect_binding == ExpectBinding::Global {
+            self.expect_binding = ExpectBinding::Other;
+        }
+        self
+    }
+
     /// These bindings minus every local name `is_shadowed` reports as
     /// re-declared closer to the assertion (#4638 review): a test-body
     /// declaration, a test or describe callback parameter, or an enclosing
@@ -2172,6 +2193,7 @@ impl TypeScriptAssertionBindings {
                 .cloned()
                 .collect(),
             node_test_runner: self.node_test_runner,
+            tap_runner: self.tap_runner,
             ava_tests: self
                 .ava_tests
                 .iter()
@@ -2179,7 +2201,6 @@ impl TypeScriptAssertionBindings {
                 .cloned()
                 .collect(),
             ava_runner: self.ava_runner,
-            tap_runner: self.tap_runner,
             strict_matchers: self.strict_matchers.clone(),
             registers_matchers: self.registers_matchers,
             fast_check_namespace: self
@@ -2226,14 +2247,8 @@ impl TypeScriptAssertionBindings {
         callee_root.is_some_and(|root| self.ava_tests.iter().any(|local| local == root))
     }
 
-    pub(crate) fn for_registration(&self, callee_root: Option<&str>, tap_runner: bool) -> Self {
+    pub(crate) fn for_registration(&self, callee_root: Option<&str>) -> Self {
         let mut bindings = self.clone();
-        bindings.tap_runner = tap_runner;
-        // Tap does not supply Jest's ambient `expect`. Explicit imports
-        // retain their own independently established bindings.
-        if tap_runner && bindings.expect_binding == ExpectBinding::Global {
-            bindings.expect_binding = ExpectBinding::Other;
-        }
         bindings.node_test_runner =
             callee_root.is_some_and(|root| self.node_test_locals.iter().any(|local| local == root));
         bindings.ava_runner =
