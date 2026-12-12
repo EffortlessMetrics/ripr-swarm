@@ -238,6 +238,12 @@ impl OwnerFold {
         self.receiver_fields.as_deref().unwrap_or_default()
     }
 
+    /// Whether this version's return and parameter types are all fixed-width
+    /// integers whose range the fold enforces (#19069).
+    pub(super) fn has_fixed_width_integer_signature(&self) -> bool {
+        super::has_fixed_width_integer_signature(&self.text)
+    }
+
     pub(super) fn has_receiver(&self) -> bool {
         self.receiver_fields.is_some()
     }

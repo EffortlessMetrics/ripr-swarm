@@ -1,0 +1,25 @@
+{
+  "id": "rust_nested_owner_call_zero_input_stays_weak",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/nested_owner_call_absorbing_input_control",
+  "vector": "nested_owner_call_at_an_input_where_both_versions_agree",
+  "control": "must_stay_weakly_exposed",
+  "probe_family": "return_value",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    }
+  ]
+}
