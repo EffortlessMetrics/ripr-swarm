@@ -798,6 +798,36 @@ before this rule is reached. The demotion runs before the `.not` cap and
 the `rejects` exact-error override, so neither re-raises it. Owner:
 `expect_assertion_from_expression` in `typescript/oracle.rs`.
 
+**Rule 9b. A boolean projection compared with `true` or `false` is not an
+exact check on the owner value (#18871).** An equality assertion that reads
+`exact_value` / strong (`toBe`, `toEqual`, `toStrictEqual`, `node:assert`
+`strictEqual`, chai `equal`, AVA `t.is`) and whose expected argument is the
+literal `true` or `false` is re-read when its actual side, after masking
+string, template, regex and comment text and stripping wrapping parentheses,
+is one of these at nesting depth zero: `Boolean(..)`, `!..`,
+`Number.isInteger(..)`, `Number.isFinite(..)`, `Number.isNaN(..)`,
+`Array.isArray(..)`, `isNaN(..)` or `isFinite(..)` read `smoke_only` / smoke
+like `toBeTruthy()`; a `<`, `<=`, `>`, `>=`, `in` or `instanceof` comparison
+reads `relational_check` / weak like `toBeGreaterThan(..)`. Any value the
+owner can change to while staying truthy or positive satisfies such an
+assertion, so it does not pin the changed value. A depth-zero `==`, `===`,
+`!=`, `!==`, `&&`, `||`, `??`, `?:`, comma, assignment, arrow or bitwise
+operator keeps the grade (`strictEqual(get(x) === 1, true)` compares exactly),
+as does a `!` or `Boolean(..)` whose whole operand is such an equality
+(`!(get(x) === 2)`, `Boolean(get(x) === 2)`), a bare owner call, any other actual side, and any expected argument
+other than `true` / `false`. The check is shape-only: it does not test
+whether the actual side names the changed owner, and it also demotes a
+projection of a boolean-typed owner (`Boolean(isReady())`), the deliberate
+fail-closed direction. Not covered: collapses to a non-boolean expected
+(`Math.sign(x) === 1`, `String(x).length === 1`; #17980). Owner:
+`demote_boolean_projection` in `typescript/boolean_projection_guard.rs`,
+called from the Jest/Vitest, `node:assert`, chai and AVA assertion builders in
+`typescript/oracle.rs`. The `assert(<actual> === <literal>)` reading (#17786,
+`typescript/assert_strict_equality.rs`) asks the same owner: when `<actual>`
+is such a projection and the literal is `true` or `false`
+(`assert(Boolean(get(x)) === true)`, `assert((get(x) > 0) === true)`), the
+call keeps its plain truthiness reading, `smoke_only` / smoke.
+
 ### Other assertion tables
 
 - Execution-context receiver (AVA, tape, node:test `t`): the table in
@@ -1431,6 +1461,29 @@ replacement in such a file is not seen. A receiver the body declares with
 `new Class(...)` and assigns again (`c = new Other()`, `c ??= x`) is not a
 receiver; a block-scoped redeclaration of the name is a shadow and leaves the
 first binding a receiver.
+
+Replaced object-literal method (#17990): an owner whose initializer is an
+object literal (`export const api = { rate(region) { ... } }`) is related on
+the owner name, so the member is read from the changed line: the key of the
+top-level member (a method, or a property holding a function or arrow) whose
+body holds the line. A test whose body replaces that key on a local bound to
+the owner (a named or default import, or `ns.api` under a namespace import)
+is not related to that line: `spyOn(api, "rate")` with a fabricated value
+(chained, or through the variable the spy is bound to), `stub(api, "rate")`,
+or an assignment `api.rate = ...`. The finding carries
+`typescript_spy_fabricated_observer`. A call-through `spyOn(api, "rate")`, a
+replacement of another member, a replacement on another object and a changed
+line outside a function-valued member still relate. The replacement has to
+stand before the first `api.rate(...)` call in the body, and the test stays
+related when the body could still reach the real member: it names a restore
+or reset (`mockRestore`, `mockReset`, `restoreAllMocks`, `resetAllMocks`,
+`.restore(`), a call-through (`callThrough`, `wrappedMethod`), reads
+`api.rate` other than as a call, an assignment target or the argument of
+`expect(...)`, destructures or redeclares `api`, or uses a `*Once` value with
+more than one `api.rate(...)` call. Not read: a replacement
+made in a hook or at file level, `mock.method`, `Object.assign`, a getter,
+setter, computed or quoted key, and an object literal behind a type
+annotation that holds braces.
 
 Replaced owner function (#15939): a function owner is not related through a
 test file that replaces it on its module object, wherever in the file the
