@@ -56,6 +56,22 @@ fn an_exported_namespace_function_owns_its_body_and_reaches_the_imported_helper(
 fn unsupported_namespaces_and_unbound_calls_do_not_relate_the_helper() -> Result<(), String> {
     for (label, namespace, test) in [
         (
+            "namespace-local-function",
+            NS.replace(
+                "return decodeThing(s)",
+                "function /* local */ decodeThing(p: string) { return p; } return decodeThing(s)",
+            ),
+            TEST.to_owned(),
+        ),
+        (
+            "namespace-local-generator",
+            NS.replace(
+                "return decodeThing(s)",
+                "function* decodeThing(p: string) { yield p; } return decodeThing(s)",
+            ),
+            TEST.to_owned(),
+        ),
+        (
             "type-only",
             NS.to_owned(),
             TEST.replace("import { Codec", "import type { Codec"),

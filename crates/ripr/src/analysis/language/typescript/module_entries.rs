@@ -397,6 +397,19 @@ pub(crate) fn module_entries_and_outbound<'a>(
                 .partition(|callee| nodes.contains_key(callee) || values.contains(callee));
         callees.insert(*name, top_level);
         if !imported.is_empty() {
+            // A local function declaration can look like a bare call in the
+            // text scan, for instance `function* decode()`. Require a free
+            // reference from the same AST. A factory product uses the
+            // factory's returned body, whose calls are already separated.
+            let imported = if node.factory.is_some() {
+                imported
+            } else {
+                node.references
+                    .iter()
+                    .copied()
+                    .filter(|local| imported.contains(*local))
+                    .collect()
+            };
             import_callees.insert(*name, imported);
         }
     }
