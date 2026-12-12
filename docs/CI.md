@@ -1309,6 +1309,28 @@ owner still performs substantive exact-head review and resolves current findings
 before conditional admission. The separately purposed scheduled Droid security
 scan retains its existing safeguards.
 
+For historical ub-review runs and other Actions triage, `cargo xtask ci-budget`
+lists each observed terminal failed or cancelled job with its run, selected
+attempt, head, job ID and evidence. A completed failing routed test, build or
+Clippy step on a job with a recorded runner assignment and start is a
+product-step failure even if a diagnostic mentions shutdown. A shard step counts
+only as a canonical `shard n of total` with `1 <= n <= total`.
+A cancelled check with GitHub's explicit higher-priority-request message reports
+supersession. A shutdown or lost-communication message on a terminal job
+with a recorded runner assignment and start reports an apparent runner interruption. Check annotations do not authenticate
+the emitter or establish provider preemption. A bare exit 143, attempt count,
+nearby push or empty job inventory leaves the cause unknown. A cancelled run
+supplies no passing test result. Use the step, job and queue timestamps for
+different questions; delayed finalization alone does not measure runner work.
+
+Offline `ci-budget --input` accepts the existing run-list JSON with `headSha`
+and `attempt`. Each embedded `jobs` row can include the corresponding Actions
+job REST object in `native_job` and the check-run annotations array in
+`annotations`. The live report obtains these from read-only endpoints for
+terminal failures and cancellations. Missing, inconsistent or ambiguous evidence
+stays visible. A run ID of zero, or two records for the same run, attempt and
+job, leaves every affected row unknown with its diagnostics shown. Supplied snapshots are diagnostic inputs.
+
 The retained `.ub-review.toml` still names `opened`, `synchronize` and `reopened`
 as its publication policy for explicit tool consumers. That configuration does
 not subscribe a repository workflow to those events. The readiness contracts
