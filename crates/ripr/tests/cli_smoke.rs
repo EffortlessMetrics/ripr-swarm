@@ -4530,6 +4530,20 @@ fn emitted_delta_repair_writes_committed_comparison_in_user_repo()
         &args,
     )?);
     assert_eq!(std::fs::read(&member_delta)?, expected);
+    // #19196: a member snapshot is governed by committed configuration above
+    // the member, as the member is in the checkout. A broken repository-level
+    // `ripr.toml` at the head revision therefore stops the head snapshot.
+    std::fs::write(root.join("ripr.toml"), "not toml [")?;
+    run_git(root, &["add", "ripr.toml"])?;
+    advance_fixture_head(root, "repository configuration")?;
+    let governed = cli(&["pr-evidence", "--canonical-delta", "--root", "src"])?;
+    assert!(!governed.status.success());
+    let message = String::from_utf8(governed.stderr)?;
+    assert!(
+        message.contains("head snapshot failed") && message.contains("ripr.toml"),
+        "{message}"
+    );
+    assert_eq!(std::fs::read(&member_delta)?, expected);
     Ok(())
 }
 
