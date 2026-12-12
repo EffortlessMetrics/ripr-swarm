@@ -1592,6 +1592,23 @@ test.run();
 }
 
 #[test]
+fn uvu_only_awaits_the_handler_result() {
+    for (head, expected) in [
+        ("function* ()", 0),
+        ("async function* ()", 0),
+        ("function ()", 1),
+        ("async function ()", 1),
+    ] {
+        let source = format!(
+            "import {{ test }} from 'uvu';\nimport * as a from 'uvu/assert';\ntest('x', {head} {{ a.is(f(1), 2); }});\ntest.run();"
+        );
+        let tests = extract_tests(Path::new("test/index.js"), &source);
+        let count: usize = tests.iter().map(|test| test.assertions.len()).sum();
+        assert_eq!(count, expected, "{head}");
+    }
+}
+
+#[test]
 fn uvu_assertions_need_real_bindings_and_a_run_after_the_test() {
     let namespace = "import * as a from 'uvu/assert';";
     let check = "a.is(f(1), 2)";

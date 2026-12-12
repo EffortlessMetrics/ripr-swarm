@@ -1934,15 +1934,17 @@ fn runs_uvu_tests(statements: &[Statement<'_>]) -> bool {
                 let Expression::CallExpression(call) = &expression.expression else {
                     return false;
                 };
+                let [Argument::StringLiteral(_), callback] = call.arguments.as_slice() else {
+                    return false;
+                };
                 if call.optional
                     || !matches!(&call.callee, Expression::Identifier(id) if id.name == "test")
                     || !matches!(
-                        call.arguments.as_slice(),
-                        [
-                            Argument::StringLiteral(_),
-                            Argument::ArrowFunctionExpression(_) | Argument::FunctionExpression(_)
-                        ]
+                        callback,
+                        Argument::ArrowFunctionExpression(_) | Argument::FunctionExpression(_)
                     )
+                    // uvu awaits the handler result, but never iterates it.
+                    || callback_is_generator(callback)
                 {
                     return false;
                 }

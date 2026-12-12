@@ -820,8 +820,8 @@ the `rejects` exact-error override, so neither re-raises it. Owner:
 - Direct uvu tests (#11137 item 2a) can import named methods or a
   namespace from `uvu/assert`. The runner must be the named `test` import
   from `uvu`, with ordinary top-level `test(title, callback)` calls and a
-  final `test.run()`. A missing run, an earlier run, or a focused sibling
-  withholds this credit. The flat file can also import dependencies and
+  final `test.run()`. A missing run, an earlier run, a focused sibling or
+  a generator callback withholds this credit. A flat file can import and
   bind a constant from a static member. The `is` assertion uses strict
   equality (`===`) and `equal` uses deep equality. Both are exact checks.
   Plain `ok` and `not` check truthiness and falsiness and carry smoke
