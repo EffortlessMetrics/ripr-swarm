@@ -19,7 +19,9 @@ is set; an empty one runs the surface listing, not an action.
 `exposed` and `weakly_exposed` findings. A non-zero exit from `check` means the
 analysis did not complete, not that it disapproved of your diff. The blocking
 decision belongs to `ripr gate evaluate`, which exits `3` when the gate blocks
-after writing its report. `ripr gate check --base REV` runs `review-comments`
+after writing its report. Bare `ripr gate` prints help and exits `0`. With
+evaluator flags (for example, `ripr gate --pr-guidance PATH`), it runs
+the same evaluator and uses its exit codes. `ripr gate check --base REV` runs `review-comments`
 and then the same evaluation, with the same exit codes. If `review-comments`
 cannot complete, gate check exits `2` (config_error); it never passes. In `calibrated-gate` mode a changed file the parser could not read, or one missing from the working tree the review read, also blocks (exit `3`), since no seam was judged for it; the other modes report it as an `advisory` warning (#14485, #17231). Do not build a CI gate on `check`'s exit code; read
 its output, or run the gate.
@@ -100,7 +102,10 @@ reached the caller.
   one ordinary check or diff document, with `analysis_complete: false`; it is not
   replaced by a refusal envelope. This changes the earlier unsupported-input
   exit-`0` contract (#7440 for check, #7793 for diff). Empty or whitespace-only input stays complete
-  `no_scope` with exit `0`; it does not establish analyzed behavior.
+  `no_scope` with exit `0`; it does not establish analyzed behavior. A bare
+  UTF-16 byte-order mark with no text after it is refused with exit `2`, unlike
+  a zero-byte file; a mark followed only by whitespace still behaves like
+  whitespace-only input (#17739).
   An `unsupported_input` run with `--write-artifact` neither creates nor
   replaces the requested reusable artifact; its report keeps direct-input
   drill-in commands rather than pointing to that unwritten artifact.
@@ -156,7 +161,10 @@ reached the caller.
   together (#14925), a malformed number caught by the CLI's shared numeric readers
   (#11979), a `context` selector
   miss or ambiguity, an argv-named input that cannot be used (`receipt check`
-  receipt or `--ledger`, `cache status --root`: code `input_unusable`), and a
+  receipt or `--ledger`, `cache status --root`, and a missing or
+  non-directory `--root` on `agent card|start|stub|status|review-summary|repair|receipt`,
+  `swarm ingest|queue`, `feedback export|record`, `repair`, `continue`, `status`
+  and `pilot --format json` (#17754): code `input_unusable`), and a
   malformed `agent status --attempt` ID (`invalid_value`, #15260). The document carries
   `schema_version`, `tool`, `status: "refused"` and
   `error {code, message, token?, next}`. Exit code and stderr are
@@ -231,7 +239,8 @@ reached the caller.
 
 ## When you see exit code 3
 
-- **Gate failure**: `ripr gate evaluate` or `ripr gate check` evaluated
+- **Gate failure**: `ripr gate` with evaluator flags, `ripr gate evaluate`,
+  or `ripr gate check` evaluated
   successfully and blocked the PR; the full report was still written to
   `--out`. `ripr reports ci-packet` passes that exit through when the gate
   blocked and no other required step failed.

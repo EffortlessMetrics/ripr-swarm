@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- `ripr agent brief --base/--diff/--files` analyzes only the seams its working set can select instead of the whole repository, so it no longer drops changed files past the 10,000-seam limit and runs much faster on large Rust workspaces (tokio 39 s to 3 s, bevy 81 s to 30 s). When seams on changed lines and in changed functions fill every brief slot, the brief says how many other scoped seams it did not evaluate (#17504).

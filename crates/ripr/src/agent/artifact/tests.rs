@@ -243,7 +243,8 @@ fn gap_closure_requires_the_gap_open_before_and_exposed_after() -> Result<(), St
             gap("gap:b", "weakly_exposed"),
         ],
         &[gap("gap:a", "exposed"), gap("gap:b", "weakly_exposed")],
-    )?;
+    )
+    .map_err(|error| error.to_string())?;
     assert_eq!(closed.before_classification, "weakly_exposed");
     assert_eq!(closed.after_classification, "exposed");
     assert_eq!((closed.file.as_str(), closed.line), ("src/pricing.ts", 7));
@@ -260,8 +261,8 @@ fn gap_binding_over_a_non_findings_snapshot_is_operational_not_a_typed_refusal()
     );
     assert_eq!(
         error.map(|closure| closure.after_classification),
-        Err("agent verify --gap-id requires `check-findings-json` snapshots; the before artifact is not one; save `ripr check --format check-findings-json` output as both --before and --after"
-            .to_string())
+        Err(GapClosureError::Operational("agent verify --gap-id requires `check-findings-json` snapshots; the before artifact is not one; save `ripr check --format check-findings-json` output as both --before and --after"
+            .to_string()))
     );
     assert!(!"agent verify --gap-id requires".starts_with(GAP_BINDING_REFUSAL_PREFIX));
 }
@@ -276,8 +277,8 @@ fn gap_binding_over_a_non_findings_after_snapshot_names_the_after_artifact() {
     );
     assert_eq!(
         error.map(|closure| closure.after_classification),
-        Err("agent verify --gap-id requires `check-findings-json` snapshots; the after artifact is not one; save `ripr check --format check-findings-json` output as both --before and --after"
-            .to_string())
+        Err(GapClosureError::Operational("agent verify --gap-id requires `check-findings-json` snapshots; the after artifact is not one; save `ripr check --format check-findings-json` output as both --before and --after"
+            .to_string()))
     );
 }
 
@@ -322,8 +323,8 @@ fn gap_closure_refuses_absence_other_gaps_and_unmoved_classes() -> Result<(), St
         ),
     ];
     for (case, result, expected) in refusals {
-        let Err(error) = result else {
-            return Err(format!("{case}: accepted"));
+        let Err(GapClosureError::Binding(error)) = result else {
+            return Err(format!("{case}: not a typed gap-binding refusal"));
         };
         if !error.starts_with(GAP_BINDING_REFUSAL_PREFIX) || !error.contains(expected) {
             return Err(format!("{case}: unexpected refusal `{error}`"));
@@ -359,8 +360,9 @@ fn still_open_refusal_says_why_from_the_artifact_discriminators() -> Result<(), 
         ),
     ];
     for (case, after, expected) in cases {
-        let Err(error) = evaluate_gap_closure("gap:a", &before, &[after]) else {
-            return Err(format!("{case}: accepted"));
+        let Err(GapClosureError::Binding(error)) = evaluate_gap_closure("gap:a", &before, &[after])
+        else {
+            return Err(format!("{case}: not a typed gap-binding refusal"));
         };
         for fragment in expected {
             if !error.contains(fragment) {
@@ -369,7 +371,7 @@ fn still_open_refusal_says_why_from_the_artifact_discriminators() -> Result<(), 
         }
     }
     let plain = [gap_missing("gap:a", "weakly_exposed", Some("total == 100"))];
-    let Err(plain_error) = evaluate_gap_closure(
+    let Err(GapClosureError::Binding(plain_error)) = evaluate_gap_closure(
         "gap:a",
         &plain,
         &[gap_missing("gap:a", "weakly_exposed", Some("total == 100"))],
@@ -385,7 +387,7 @@ fn still_open_refusal_says_why_from_the_artifact_discriminators() -> Result<(), 
     }
     // No named discriminator in the after artifact: the reason is not
     // invented, and a bare open gap reads as before.
-    let Err(bare) = evaluate_gap_closure(
+    let Err(GapClosureError::Binding(bare)) = evaluate_gap_closure(
         "gap:a",
         &before,
         &[gap_missing("gap:a", "weakly_exposed", None)],
@@ -412,7 +414,7 @@ fn stale_raised_type_pin_refuses_python_closure_and_names_both_types() -> Result
         ..gap("gap:a", classification)
     };
     let before = [python("weakly_exposed", Vec::new())];
-    let Err(error) =
+    let Err(GapClosureError::Binding(error)) =
         evaluate_gap_closure("gap:a", &before, &[python("exposed", vec![pin.clone()])])
     else {
         return Err("a stale old-type pin closed the gap".to_string());
@@ -431,12 +433,14 @@ fn stale_raised_type_pin_refuses_python_closure_and_names_both_types() -> Result
     }
     // Negative controls: no pin closes, and a pin on a non-Python gap is
     // not read.
-    evaluate_gap_closure("gap:a", &before, &[python("exposed", Vec::new())])?;
+    evaluate_gap_closure("gap:a", &before, &[python("exposed", Vec::new())])
+        .map_err(|error| error.to_string())?;
     let rust = CheckFindingsGap {
         stale_raised_type_pins: vec![pin],
         ..gap("gap:a", "exposed")
     };
-    evaluate_gap_closure("gap:a", &[gap("gap:a", "weakly_exposed")], &[rust])?;
+    evaluate_gap_closure("gap:a", &[gap("gap:a", "weakly_exposed")], &[rust])
+        .map_err(|error| error.to_string())?;
     Ok(())
 }
 
@@ -448,7 +452,7 @@ fn still_open_python_refusal_names_the_accepted_assertion_forms() -> Result<(), 
         ..gap_missing("gap:a", classification, missing)
     };
     let before = [python("weakly_exposed", Some(missing))];
-    let Err(error) =
+    let Err(GapClosureError::Binding(error)) =
         evaluate_gap_closure("gap:a", &before, &[python("weakly_exposed", Some(missing))])
     else {
         return Err("accepted".to_string());
@@ -465,12 +469,13 @@ fn still_open_python_refusal_names_the_accepted_assertion_forms() -> Result<(), 
         }
     }
     // No discriminator, or a non-Python file: no assertion-form hint.
-    let Err(bare) = evaluate_gap_closure("gap:a", &before, &[python("weakly_exposed", None)])
+    let Err(GapClosureError::Binding(bare)) =
+        evaluate_gap_closure("gap:a", &before, &[python("weakly_exposed", None)])
     else {
         return Err("bare accepted".to_string());
     };
     let rust_before = [gap_missing("gap:a", "weakly_exposed", Some(missing))];
-    let Err(rust) = evaluate_gap_closure(
+    let Err(GapClosureError::Binding(rust)) = evaluate_gap_closure(
         "gap:a",
         &rust_before,
         &[gap_missing("gap:a", "weakly_exposed", Some(missing))],
@@ -1778,7 +1783,7 @@ fn comparable_pair_rejects_profile_drift_after_artifact_validation() {
 
     assert!(matches!(
         validate_comparable_pair(&before, &after),
-        Err(error) if error.contains("analysis profiles differ")
+        Err(ComparablePairError::Other(reason)) if reason.contains("analysis profiles differ")
     ));
 }
 
@@ -1800,7 +1805,7 @@ fn comparable_pair_rejects_identical_snapshot_across_distinct_heads() {
 
     assert!(matches!(
         validate_comparable_pair(&before, &after),
-        Err(error) if error.contains("snapshot identities are identical")
+        Err(ComparablePairError::Other(reason)) if reason.contains("snapshot identities are identical")
     ));
 }
 
@@ -1812,7 +1817,7 @@ fn comparable_pair_rejects_input_identity_drift() {
     same_head.snapshot_identity = "snapshot:input:drifted".to_string();
     assert!(matches!(
         validate_comparable_pair(&before, &same_head),
-        Err(error) if error.contains("analysis input identities differ")
+        Err(ComparablePairError::InputDrift)
     ));
 
     let mut distinct_head = same_head.clone();
@@ -1820,7 +1825,7 @@ fn comparable_pair_rejects_input_identity_drift() {
     distinct_head.snapshot_identity = format!("snapshot:input:drifted;revision:{}", "b".repeat(40));
     assert!(matches!(
         validate_comparable_pair(&before, &distinct_head),
-        Err(error) if error.contains("analysis input identities differ")
+        Err(ComparablePairError::InputDrift)
     ));
 }
 
@@ -1832,7 +1837,7 @@ fn comparable_pair_rejects_snapshot_drift_for_the_same_head() {
 
     assert!(matches!(
         validate_comparable_pair(&before, &after),
-        Err(error) if error.contains("snapshot identities differ for the same repository head")
+        Err(ComparablePairError::Other(reason)) if reason.contains("snapshot identities differ for the same repository head")
     ));
 }
 
@@ -1844,7 +1849,7 @@ fn comparable_pair_rejects_producer_version_drift() {
 
     assert!(matches!(
         validate_comparable_pair(&before, &after),
-        Err(error) if error.contains("producer versions differ")
+        Err(ComparablePairError::Other(reason)) if reason.contains("producer versions differ")
     ));
 }
 
@@ -1856,7 +1861,7 @@ fn comparable_pair_rejects_base_revision_drift() {
 
     assert!(matches!(
         validate_comparable_pair(&before, &after),
-        Err(error) if error.contains("base revisions differ")
+        Err(ComparablePairError::Other(reason)) if reason.contains("base revisions differ")
     ));
 }
 
@@ -1999,7 +2004,7 @@ fn comparable_pair_rejects_analysis_mode_drift() {
 
     assert!(matches!(
         validate_comparable_pair(&before, &after),
-        Err(error) if error.contains("analysis modes differ")
+        Err(ComparablePairError::Other(reason)) if reason.contains("analysis modes differ")
     ));
 }
 
@@ -3614,7 +3619,7 @@ fn repo_exposure_input_identity_tracks_generated_file_patterns() -> Result<(), S
         let mut after = before.clone();
         after.input_identity = moved_context.input_identity.clone();
         match validate_comparable_pair(&before, &after) {
-            Err(error) if error.contains("analysis input identities differ") => Ok(()),
+            Err(ComparablePairError::InputDrift) => Ok(()),
             other => Err(format!(
                 "pattern-changed pair must be incomparable, got {other:?}"
             )),
@@ -3670,7 +3675,7 @@ fn repo_exposure_input_identity_tracks_handwritten_files() -> Result<(), String>
         let mut after = before.clone();
         after.input_identity = moved_context.input_identity.clone();
         match validate_comparable_pair(&before, &after) {
-            Err(error) if error.contains("analysis input identities differ") => Ok(()),
+            Err(ComparablePairError::InputDrift) => Ok(()),
             other => Err(format!(
                 "inclusion-changed pair must be incomparable, got {other:?}"
             )),

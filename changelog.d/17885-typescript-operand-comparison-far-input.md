@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- TypeScript/JavaScript: a change to a comparison inside a returned expression or a field value (`return ok && a >= 1`, `Boolean(a >= 1)`, `[a >= 1]`, `adult: age >= 18,`) no longer reads `exposed` when every tested call passes a number both the old and the new comparison treat alike. It reads `weakly_exposed` and names an input that separates them, as a ternary condition already did (#17885).
