@@ -53,9 +53,9 @@ Weakness
 
 Repair placement
   suggested file: tests/test_levels.py
-  suggested test: test_parse
-  pytest node: tests/test_levels.py::test_parse
-  verify (Bash): (cd -P -- <cwd>/fixtures/python_raise_continuation_fstring_no_credit/input && python -m pytest tests/test_levels.py::test_parse) (high)
+  suggested test: test_too_long
+  pytest node: tests/test_levels.py::test_too_long
+  verify (Bash): (cd -P -- <cwd>/fixtures/python_raise_continuation_fstring_no_credit/input && python -m pytest tests/test_levels.py::test_too_long) (high)
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/python_raise_continuation_fstring_no_credit/input --diff <cwd>/fixtures/python_raise_continuation_fstring_no_credit/diff.patch --mode fast probe:src_levels.py:python_preview:v1-fd71ef25

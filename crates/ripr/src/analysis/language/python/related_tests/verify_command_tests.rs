@@ -1,10 +1,10 @@
 use super::super::PythonFramework;
 use super::super::owners_tests::extract_tests;
 use super::{
-    PythonRelatedCandidate, PythonRelationKind, python_repair_placement_on,
-    verify_command_for_test_on,
+    PythonRelatedCandidate, PythonRelationKind, python_repair_placement,
+    python_repair_placement_on, verify_command_for_test_on,
 };
-use crate::domain::ExposureClass;
+use crate::domain::{ExposureClass, ProbeFamily};
 use std::path::Path;
 
 const UNITTEST: &str = "import unittest\nclass CheckoutTests(unittest.TestCase):\n    def test_same(self):\n        self.assertTrue(checkout())\n";
@@ -278,4 +278,84 @@ fn pytest_keeps_literal_path_dots_in_its_file_selector() {
             Some(command)
         );
     }
+}
+
+const LOADER_TESTS: &str = "import unittest\nclass LoadTests(unittest.TestCase):\n    def test_load(self):\n        self.assertEqual(load(b\"x\"), \"x\")\n\n    def test_incorrect_load(self):\n        with self.assertRaises(TypeError):\n            load(\"x\")\n";
+
+const SIBLING_TESTS: &str = "import unittest\nclass OneTests(unittest.TestCase):\n    def test_too_long_message(self):\n        self.assertRaisesRegex(ValueError, \"got more\", lambda: load(\"long\"))\n\n    def test_too_short(self):\n        self.assertRaises(ValueError, lambda: load(\"\"))\n";
+
+#[test]
+fn error_path_repair_targets_the_test_that_asserts_an_exception() -> Result<(), String> {
+    // #17436: a changed raise message weakly exposed by an exception
+    // assertion must not be routed to a happy-path test whose return-value
+    // assertion sorts first. Other families keep the first runnable relation.
+    let tests = extract_tests(Path::new("tests/test_loader.py"), LOADER_TESTS);
+    assert_eq!(tests.len(), 2);
+    assert_eq!(tests[0].name, "test_load");
+    assert_eq!(tests[1].name, "test_incorrect_load");
+    let candidates = [
+        PythonRelatedCandidate {
+            test: &tests[0],
+            relation: PythonRelationKind::SyntacticCall,
+        },
+        PythonRelatedCandidate {
+            test: &tests[1],
+            relation: PythonRelationKind::SyntacticCall,
+        },
+    ];
+    let error = python_repair_placement(
+        &ExposureClass::WeaklyExposed,
+        &candidates,
+        &ProbeFamily::ErrorPath,
+    )
+    .ok_or("error-path repair must keep a route")?;
+    assert_eq!(error.suggested_test_name, "test_incorrect_load");
+    let value = python_repair_placement(
+        &ExposureClass::WeaklyExposed,
+        &candidates,
+        &ProbeFamily::ReturnValue,
+    )
+    .ok_or("return-value repair must keep a route")?;
+    assert_eq!(value.suggested_test_name, "test_load");
+    // With no exception-asserting relation the first runnable one stays.
+    let lone = python_repair_placement(
+        &ExposureClass::WeaklyExposed,
+        &candidates[..1],
+        &ProbeFamily::ErrorPath,
+    )
+    .ok_or("error-path repair without an exception test keeps the first route")?;
+    assert_eq!(lone.suggested_test_name, "test_load");
+    // A strong pin that did not credit the change observes a sibling raise;
+    // the broad exception test is strengthened first, wherever it sorts.
+    let sibling = extract_tests(Path::new("tests/test_sibling.py"), SIBLING_TESTS);
+    assert_eq!(sibling.len(), 2);
+    let ordered = [
+        PythonRelatedCandidate {
+            test: &tests[0],
+            relation: PythonRelationKind::SyntacticCall,
+        },
+        PythonRelatedCandidate {
+            test: &sibling[0],
+            relation: PythonRelationKind::SyntacticCall,
+        },
+        PythonRelatedCandidate {
+            test: &sibling[1],
+            relation: PythonRelationKind::SyntacticCall,
+        },
+    ];
+    let broad_first = python_repair_placement(
+        &ExposureClass::WeaklyExposed,
+        &ordered,
+        &ProbeFamily::ErrorPath,
+    )
+    .ok_or("error-path repair must keep a route")?;
+    assert_eq!(broad_first.suggested_test_name, "test_too_short");
+    let pinned_only = python_repair_placement(
+        &ExposureClass::WeaklyExposed,
+        &ordered[..2],
+        &ProbeFamily::ErrorPath,
+    )
+    .ok_or("a pinned exception test is still preferred over a happy path")?;
+    assert_eq!(pinned_only.suggested_test_name, "test_too_long_message");
+    Ok(())
 }

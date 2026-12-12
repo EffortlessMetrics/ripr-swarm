@@ -4,11 +4,13 @@ use super::fixtures::literal_owner_instance_fixture;
 use super::sink_alignment::AlignmentPrep;
 use super::source_utils::normalized_path;
 use super::{
-    PrefixScan, PythonImport, PythonOwner, PythonTest, first_python_string_literal,
-    line_prefix_before, python_callee_start_has_boundary, python_prefix_hides_code,
-    python_string_literal_value,
+    PrefixScan, PythonImport, PythonOracleShape, PythonOwner, PythonTest,
+    first_python_string_literal, line_prefix_before, python_callee_start_has_boundary,
+    python_prefix_hides_code, python_string_literal_value,
 };
-use crate::domain::{ExposureClass, OracleKind, OracleStrength, OwnerKind, RelatedTest};
+use crate::domain::{
+    ExposureClass, OracleKind, OracleStrength, OwnerKind, ProbeFamily, RelatedTest,
+};
 use rayon::prelude::*;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -1287,26 +1289,78 @@ pub(super) fn verify_command_for_test_on(test: &PythonTest, windows: bool) -> Op
 pub(super) fn python_repair_placement(
     class: &ExposureClass,
     related_candidates: &[PythonRelatedCandidate<'_>],
+    repair_family: &ProbeFamily,
 ) -> Option<PythonRepairPlacement> {
-    python_repair_placement_on(class, related_candidates, cfg!(windows))
+    repair_placement_from(
+        class,
+        related_candidates,
+        matches!(repair_family, ProbeFamily::ErrorPath),
+        cfg!(windows),
+    )
 }
 
 /// [`python_repair_placement`] with the host made explicit so both shell
 /// grammars are testable anywhere (#4378 pattern).
+#[cfg(test)]
 pub(super) fn python_repair_placement_on(
     class: &ExposureClass,
     related_candidates: &[PythonRelatedCandidate<'_>],
     windows: bool,
 ) -> Option<PythonRepairPlacement> {
+    repair_placement_from(class, related_candidates, false, windows)
+}
+
+/// The placement producer. The target is the first runnable oracle relation,
+/// except for an error-path repair (`prefer_exception_test`, #17436). A
+/// related test with no exception assertion calls the owner on a path that
+/// does not raise, so adding an exception assertion to it cannot observe the
+/// changed raise. That repair targets the first runnable test whose exception
+/// assertion is still broad, else the first one with any exception assertion,
+/// else the first runnable relation. Selection only: it changes no relation,
+/// oracle or class.
+fn repair_placement_from(
+    class: &ExposureClass,
+    related_candidates: &[PythonRelatedCandidate<'_>],
+    prefer_exception_test: bool,
+    windows: bool,
+) -> Option<PythonRepairPlacement> {
     if !matches!(class, ExposureClass::WeaklyExposed) {
         return None;
     }
-    let (candidate, verify_command) = related_candidates
+    let runnable: Vec<_> = related_candidates
         .iter()
         .filter(|candidate| candidate.relation.uses_oracle())
-        .find_map(|candidate| {
+        .filter_map(|candidate| {
             verify_command_for_test_on(candidate.test, windows).map(|command| (candidate, command))
-        })?;
+        })
+        .collect();
+    // Exception assertions only; `Some(true)` when one already pins its error
+    // strongly. That pin did not credit this change, so it observes another
+    // raise (a sibling message of the same type); a test whose exception
+    // assertion is still broad is the one to strengthen first.
+    let exception_pin = |test: &PythonTest| {
+        let mut exceptions = test
+            .assertions
+            .iter()
+            .filter(|assertion| assertion.oracle_shape == PythonOracleShape::ExceptionAssertion)
+            .peekable();
+        exceptions.peek()?;
+        Some(exceptions.any(|assertion| assertion.oracle_strength == OracleStrength::Strong))
+    };
+    let selected = prefer_exception_test
+        .then(|| {
+            runnable
+                .iter()
+                .position(|(candidate, _)| exception_pin(candidate.test) == Some(false))
+                .or_else(|| {
+                    runnable
+                        .iter()
+                        .position(|(candidate, _)| exception_pin(candidate.test).is_some())
+                })
+        })
+        .flatten()
+        .unwrap_or(0);
+    let (candidate, verify_command) = runnable.into_iter().nth(selected)?;
     let path = normalized_path(&candidate.test.file);
     // Public rows use bare names, so two classes/frameworks in one file can
     // share the same file/name identity. Carry the selected source line only

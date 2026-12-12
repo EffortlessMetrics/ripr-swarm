@@ -24,9 +24,9 @@ Start here:
   Missing check: Related Python test reaches `parse` but the strongest extracted oracle is `broad_error`; add or strengthen a focused assertion for the exact exception type/message
   Related test (1 of 2 matched rows): tests/test_levels.py:10 test_too_long (assertion too weak to tell the old behavior from the new)
   Suggested test file: tests/test_levels.py
-  Suggested test: test_parse
-  Test node: tests/test_levels.py::test_parse
-  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_raise_continuation_fstring_no_credit/input && python -m pytest tests/test_levels.py::test_parse) (high)
+  Suggested test: test_too_long
+  Test node: tests/test_levels.py::test_too_long
+  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_raise_continuation_fstring_no_credit/input && python -m pytest tests/test_levels.py::test_too_long) (high)
   Evidence: reach yes · infection yes · propagation yes · observation weak · assertion weak
     Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 2 related Python test(s) found for owner `parse`

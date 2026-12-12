@@ -4514,6 +4514,7 @@ tests = [
   "crates/ripr/src/analysis/language/python/related_tests/verify_command_tests.rs::unittest_literal_path_dots_cannot_name_another_module",
   "crates/ripr/src/analysis/language/python/related_tests/verify_command_tests.rs::unittest_dot_free_paths_preserve_qualified_and_quoted_selectors",
   "crates/ripr/src/analysis/language/python/related_tests/verify_command_tests.rs::repair_placement_uses_first_runnable_oracle_relation",
+  "crates/ripr/src/analysis/language/python/related_tests/verify_command_tests.rs::error_path_repair_targets_the_test_that_asserts_an_exception",
   "crates/ripr/src/analysis/language/python/related_tests/verify_command_tests.rs::repair_placement_distinguishes_same_file_method_names",
   "crates/ripr/src/analysis/language/python/related_tests/verify_command_tests.rs::pytest_keeps_literal_path_dots_in_its_file_selector",
   "crates/ripr/tests/cli_smoke/python_unittest_selectors.rs::python_unittest_selectors_preserve_literal_file_identity",
@@ -4783,6 +4784,7 @@ tests = [
   "crates/ripr/src/analysis/language/python/test_module_constant_tests.rs::a_parameter_of_the_test_is_not_the_module_constant",
 ]
 fixtures = [
+  "fixtures/python_error_message_repair_targets_exception_test",
   "fixtures/python_bool_owner_patched_callee",
   "fixtures/python_bool_owner_unrelated_patching",
   "fixtures/python_bool_owner_escaped_patch_target",
