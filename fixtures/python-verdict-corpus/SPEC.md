@@ -98,6 +98,16 @@ this repository's license, one per test library or library feature:
   fails when the stock count changes from five to six. The other cases
   still score how the client's application is read (run under Python 3.13.16
   and pytest 9.1.1).
+- `authored-py-pytest-route-factory-exact` and `authored-py-pytest-route-routers`:
+  #14144 and #14145. In the first (the framework-free registry), a `client`
+  conftest fixture builds its client over `build_app()`, which returns the
+  route's `app`, and the test asserts the exact response. The second uses
+  FastAPI itself, since only FastAPI's `APIRouter` constructor is read as an
+  unprefixed router: routes live on an `APIRouter` that `routeapps/main.py`'s
+  `app` includes at module level, and the tests' `TestClient` is built over
+  that `app`, with one exact assertion (discriminated) and one `is not None`
+  assertion (not discriminated). Run under Python 3.13.18 and pytest 9.1.1;
+  the second with FastAPI 0.141.1 and httpx 0.29.0.
 - `authored-py-pytest-fixture-patch`: RIPR-SPEC-0238's fixture-substitution
   read, one directory per case so a conftest reaches only its own test. An
   autouse conftest fixture, a requested module fixture and a `setUp`

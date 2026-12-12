@@ -402,7 +402,12 @@ fn any_file_imports_through(root: &Path, files: &[PathBuf], alias: &Path) -> boo
         let Ok(text) = std::fs::read_to_string(&full) else {
             return true;
         };
-        literal_reaches_alias(&text, file, &needle, &alias_parts)
+        literal_reaches_alias(
+            &super::bounded_read::normalize_crlf(text),
+            file,
+            &needle,
+            &alias_parts,
+        )
     })
 }
 
@@ -459,7 +464,12 @@ fn names_alias_component(haystack: &str, needle: &str) -> bool {
 
 /// Whether a literal of the parsed file reaches the alias. A file that does
 /// not parse cleanly cannot be ruled out: it counts on a raw-text
-/// `/<name>` match or any character escape.
+/// `/<name>` match or any character escape. The parse runs through
+/// [`super::parse::parse_on_worker`], so the nesting budget and the
+/// large-stack worker apply here as on every other adapter parse; a file the
+/// budget refuses, or whose worker fails, is treated like a file that does
+/// not parse cleanly (#17468: a deeply nested file reached only through this
+/// scan aborted `ripr check` on the walk thread's stack).
 fn literal_reaches_alias(text: &str, file: &Path, needle: &str, alias_parts: &[String]) -> bool {
     struct Finder<'n> {
         file: &'n Path,
@@ -485,19 +495,26 @@ fn literal_reaches_alias(text: &str, file: &Path, needle: &str, alias_parts: &[S
             };
         }
     }
-    let allocator = oxc_allocator::Allocator::default();
-    let parsed = oxc_parser::Parser::new(&allocator, text, source_type_for(file)).parse();
-    if parsed.panicked || !parsed.errors.is_empty() {
-        return names_alias_component(text, needle) || has_character_escape(text);
+    let owned_needle = needle.to_string();
+    let owned_parts = alias_parts.to_vec();
+    let parsed = super::parse::parse_on_worker(file, text, move |file, text, allocator| {
+        let parsed = oxc_parser::Parser::new(allocator, text, source_type_for(file)).parse();
+        if parsed.panicked || !parsed.errors.is_empty() {
+            return None;
+        }
+        let mut finder = Finder {
+            file,
+            needle: &owned_needle,
+            alias_parts: &owned_parts,
+            found: false,
+        };
+        oxc_ast_visit::Visit::visit_program(&mut finder, &parsed.program);
+        Some(finder.found)
+    });
+    match parsed {
+        Ok(Some(found)) => found,
+        Ok(None) | Err(_) => names_alias_component(text, needle) || has_character_escape(text),
     }
-    let mut finder = Finder {
-        file,
-        needle,
-        alias_parts,
-        found: false,
-    };
-    oxc_ast_visit::Visit::visit_program(&mut finder, &parsed.program);
-    finder.found
 }
 
 /// `true` when `text` has a backslash followed by `u`, `x` or an octal digit.

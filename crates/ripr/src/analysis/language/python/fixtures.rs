@@ -1261,8 +1261,13 @@ fn client_fixture_chain(
     let mut current = start.clone();
     let mut is_client = true;
     for _ in 0..super::route_client::MAX_CLIENT_FIXTURE_CHAIN {
+        // A factory-built client (`TestClient(build_app())`) names no
+        // fixture parameter, so it ends the chain.
         let candidate = if is_client {
-            super::route_client::fixture_client_app_name(&current.body_text)
+            match super::route_client::fixture_client_app_name(&current.body_text) {
+                Some(super::route_client::ClientApplication::Name(name)) => Some(name),
+                _ => None,
+            }
         } else {
             super::route_client::fixture_returned_name(&current.body_text)
         };

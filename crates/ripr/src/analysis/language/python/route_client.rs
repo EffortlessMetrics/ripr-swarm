@@ -68,6 +68,50 @@ fn blank_strings_and_comments(text: &str) -> String {
     out
 }
 
+/// Whether `text` spells `word` as a whole identifier outside strings and
+/// comments.
+pub(super) fn mentions_word(text: &str, word: &str) -> bool {
+    word_count(text, word) > 0
+}
+
+/// How many times `text` spells `word` as a whole identifier outside strings
+/// and comments.
+fn word_count(text: &str, word: &str) -> usize {
+    word_spellings(text, word, false)
+}
+
+/// How many times `text` spells `word` as an attribute (`x.word`, `x . word`)
+/// outside strings and comments. A definition (`def word(...)`) is not one.
+pub(super) fn attribute_word_count(text: &str, word: &str) -> usize {
+    word_spellings(text, word, true)
+}
+
+fn word_spellings(text: &str, word: &str, attribute: bool) -> usize {
+    if !text.contains(word) {
+        return 0;
+    }
+    let cleaned = blank_strings_and_comments(text);
+    cleaned
+        .match_indices(word)
+        .filter(|(at, _)| {
+            let before = cleaned.get(..*at).unwrap_or_default();
+            let before_ok = if attribute {
+                before.trim_end().ends_with('.')
+            } else {
+                before
+                    .chars()
+                    .next_back()
+                    .is_none_or(|ch| !is_python_identifier_char(ch))
+            };
+            let after_ok = cleaned
+                .get(at + word.len()..)
+                .and_then(|rest| rest.chars().next())
+                .is_none_or(|ch| !is_python_identifier_char(ch));
+            before_ok && after_ok
+        })
+        .count()
+}
+
 /// Statements of `text`: continued physical lines (inside brackets or after a
 /// trailing backslash) joined, `;`-separated statements split, string contents
 /// and comments removed.
@@ -810,11 +854,46 @@ pub(super) fn client_root(body_text: &str, receiver: &str) -> String {
     target.to_string()
 }
 
-/// The application name a receiver's client construction passes, following
+/// The application a client construction passes: a plain name, or a call of
+/// a plain name with no arguments (`TestClient(build_app())`), which a
+/// workspace fact may tie to the module-level application the factory
+/// returns (#14144). Anything else (a dotted or subscripted application, a
+/// call with arguments, a chained call) is not read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum ClientApplication {
+    /// `TestClient(app)`.
+    Name(String),
+    /// `TestClient(build_app())`: the factory's name.
+    FactoryCall(String),
+}
+
+impl ClientApplication {
+    /// The name the test or fixture spells: the application or the factory.
+    pub(super) fn spelled_name(&self) -> &str {
+        match self {
+            Self::Name(name) | Self::FactoryCall(name) => name,
+        }
+    }
+}
+
+fn client_application(application: &str) -> Option<ClientApplication> {
+    let application = application.trim();
+    if is_plain_name(application) {
+        return Some(ClientApplication::Name(application.to_string()));
+    }
+    let factory = application
+        .strip_suffix(')')?
+        .trim_end()
+        .strip_suffix('(')?
+        .trim_end();
+    is_plain_name(factory).then(|| ClientApplication::FactoryCall(factory.to_string()))
+}
+
+/// The application a receiver's client construction passes, following
 /// aliases of the client back to the construction. `None` when the chain does
-/// not end in a construction over a plain name (a fixture, a dotted or called
-/// application, a name bound more than once).
-pub(super) fn client_app_name(body_text: &str, receiver: &str) -> Option<String> {
+/// not end in a construction over a plain name or a no-argument factory call
+/// (a fixture, a dotted application, a name bound more than once).
+pub(super) fn client_app_name(body_text: &str, receiver: &str) -> Option<ClientApplication> {
     let lines = logical_lines(body_text);
     let mut target = receiver;
     for _ in 0..=lines.len() {
@@ -827,8 +906,7 @@ pub(super) fn client_app_name(body_text: &str, receiver: &str) -> Option<String>
             .find(|(name, _)| *name == target)
             .map(|(_, value)| value)?;
         if let Some(arguments) = client_construction(value) {
-            let application = application_argument(arguments)?;
-            return is_plain_name(application).then(|| application.to_string());
+            return client_application(application_argument(arguments)?);
         }
         target = value;
     }
@@ -861,14 +939,15 @@ fn exit_value(line: &str) -> Option<Option<&str>> {
     None
 }
 
-/// The application name a client fixture builds its client over: every
+/// The application a client fixture builds its client over: every
 /// `return` / `yield` of the fixture body is a client construction over the
-/// same plain name, directly or through one bound name (`with TestClient(app)
-/// as c: yield c`). `None` when any exit is not, so a fixture whose client the
-/// adapter cannot read leaves the application unidentified.
-pub(super) fn fixture_client_app_name(fixture_body: &str) -> Option<String> {
+/// same plain name or no-argument factory call, directly or through one bound
+/// name (`with TestClient(app) as c: yield c`). `None` when any exit is not,
+/// so a fixture whose client the adapter cannot read leaves the application
+/// unidentified.
+pub(super) fn fixture_client_app_name(fixture_body: &str) -> Option<ClientApplication> {
     let lines = logical_lines(fixture_body);
-    let mut found: Option<String> = None;
+    let mut found: Option<ClientApplication> = None;
     for line in lines.iter().flat_map(|line| line.split(';')) {
         let line = exit_statement(line.trim());
         let Some(value) = exit_value(line) else {
@@ -878,9 +957,7 @@ pub(super) fn fixture_client_app_name(fixture_body: &str) -> Option<String> {
         let value = value?;
         let value = value.trim();
         let app = if let Some(arguments) = client_construction(value) {
-            application_argument(arguments)
-                .filter(|application| is_plain_name(application))
-                .map(str::to_string)
+            application_argument(arguments).and_then(client_application)
         } else if is_plain_name(value) {
             client_app_name(fixture_body, value)
         } else {
