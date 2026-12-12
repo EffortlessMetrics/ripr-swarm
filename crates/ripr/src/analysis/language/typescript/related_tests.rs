@@ -6207,7 +6207,10 @@ fn owner_name_destructure_binding_mismatch(
             // (`= await` / `=` then `import(...)`) leaves an empty remainder
             // here: its source is unseen, hence unknown too.
             let after_await = init.trim_start_matches("await").trim_start();
-            if after_await.is_empty() || after_await.starts_with("import(") {
+            let dynamic_import_keyword = after_await
+                .strip_prefix("import")
+                .is_some_and(|rest| !rest.starts_with(is_javascript_identifier_char));
+            if after_await.is_empty() || dynamic_import_keyword {
                 return Some(OwnerBindingMismatch::Unresolved);
             }
             // `<namespace>` where the namespace import binds the owner's
@@ -6302,7 +6305,7 @@ fn owner_name_destructured_from_owner_source(
 /// with no substitution). Anything else returns `None`: an unawaited import
 /// binds a promise, and a trailing `.then(...)`, member access or cast means
 /// the destructure no longer reads the module namespace (#6940).
-fn awaited_dynamic_import_source(init: &str) -> Option<String> {
+pub(crate) fn awaited_dynamic_import_source(init: &str) -> Option<String> {
     let after_await = init.strip_prefix("await")?;
     if !after_await.starts_with(char::is_whitespace) {
         return None;
@@ -6324,14 +6327,18 @@ fn awaited_dynamic_import_source(init: &str) -> Option<String> {
     let tail = body[end + quote.len_utf8()..]
         .trim_start()
         .strip_prefix(')')?;
-    tail.trim().is_empty().then(|| specifier.to_string())
+    // `init` arrives with one trailing `;` trimmed; a trailing line comment
+    // (`await import('x'); // note`) still leaves the namespace read whole.
+    let tail = tail.trim_start();
+    let tail = tail.strip_prefix(';').unwrap_or(tail).trim_start();
+    (tail.is_empty() || tail.starts_with("//")).then(|| specifier.to_string())
 }
 
 /// Whether `const { <owner> } = await import(<owner module>)` binds the
 /// owner: only a plain named export of a top-level function does. A default
 /// export, a CommonJS whole-function or default export, or a class member is
 /// not a property of the module namespace under the owner's name.
-fn dynamic_import_destructure_binds_owner(owner: &TypeScriptOwner) -> bool {
+pub(crate) fn dynamic_import_destructure_binds_owner(owner: &TypeScriptOwner) -> bool {
     !owner.exported_as_default
         && !owner.commonjs_default_export
         && !owner.commonjs_whole_function

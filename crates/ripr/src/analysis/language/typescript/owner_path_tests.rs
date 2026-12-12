@@ -477,6 +477,128 @@ fn owner_path_dynamic_import_destructure_of_owner_module_is_trusted() -> Result<
     })
 }
 
+/// The #6940 shape with no top-level import: the dynamic-import destructure
+/// is the only declaration anchor, and a trailing line comment keeps it.
+#[test]
+fn owner_path_dynamic_import_destructure_alone_anchors_the_owner() -> Result<(), String> {
+    check(&Case {
+        name: "dynamic import destructure without a static import",
+        test_source: "test('discounts', async () => {\n  const { applyDiscount } = await import('../src/pricing'); // load late\n  expect(applyDiscount(100)).toBe(90);\n});\n",
+        relation: TypeScriptRelationKind::DirectOwnerCall,
+        disposition: TypeScriptOwnerPathDisposition::TrustedOwnerPath,
+        observes: true,
+        ..DIRECT
+    })
+}
+
+/// A module mock of the owner still wins over the dynamic-import anchor.
+#[test]
+fn owner_path_mocked_owner_module_wins_over_dynamic_import() -> Result<(), String> {
+    check(&Case {
+        name: "mock plus dynamic import destructure",
+        test_source: "vi.mock('../src/pricing');\ntest('discounts', async () => {\n  const { applyDiscount } = await import('../src/pricing');\n  expect(applyDiscount(100)).toBe(90);\n});\n",
+        relation: TypeScriptRelationKind::SameFileProximity,
+        disposition: TypeScriptOwnerPathDisposition::RejectedOwnerModuleMock,
+        observes: false,
+        ..DIRECT
+    })
+}
+
+/// Only a plain named top-level export is a property of the module
+/// namespace under its own name; the destructure anchors nothing else.
+#[test]
+fn owner_path_dynamic_import_destructure_needs_a_named_function_export() -> Result<(), String> {
+    let named = pick_owner(OwnerPick::Named(OWNER_FILE, "applyDiscount"))?;
+    let method = pick_owner(OwnerPick::Named(OWNER_FILE, "total"))?;
+    let default_export = extract_owners(
+        Path::new(OWNER_FILE),
+        "export default function applyDiscount(total: number): number {\n  return total * 0.9;\n}\n",
+    )
+    .into_iter()
+    .find(|owner| owner.name == "applyDiscount")
+    .ok_or("default-export owner not extracted")?;
+    assert!(
+        default_export.exported_as_default,
+        "fixture is a default export"
+    );
+    assert!(dynamic_import_destructure_binds_owner(&named));
+    assert!(!dynamic_import_destructure_binds_owner(&method));
+    assert!(!dynamic_import_destructure_binds_owner(&default_export));
+    let tests = parse_single_test(
+        "tests/pricing.test.ts",
+        "test('discounts', async () => {\n  const { applyDiscount } = await import('../src/pricing');\n  expect(applyDiscount(100)).toBe(90);\n});\n",
+    )?;
+    // Through the production relation path: the default-export owner gets
+    // no declaration anchor from the destructure, and its disposition stays
+    // unknown rather than trusted.
+    let candidates = related_test_candidates(
+        &default_export,
+        &tests,
+        None,
+        &ReExportIndex::empty(),
+        None,
+        &RelationIndex::empty(),
+    );
+    assert!(
+        candidates
+            .iter()
+            .all(|candidate| candidate.relation != TypeScriptRelationKind::DirectOwnerCall),
+        "a default export is not anchored by a named destructure"
+    );
+    let test = tests.first().ok_or("parsed test missing")?;
+    assert_eq!(
+        owner_path_disposition(
+            test,
+            TypeScriptRelationKind::SameFileProximity,
+            &default_export,
+            None,
+            None
+        ),
+        TypeScriptOwnerPathDisposition::UnresolvedAliasOrReexport
+    );
+    assert_eq!(
+        owner_path_disposition(
+            test,
+            TypeScriptRelationKind::SameFileProximity,
+            &named,
+            None,
+            None
+        ),
+        TypeScriptOwnerPathDisposition::OwnerNameCallUnanchored
+    );
+    Ok(())
+}
+
+#[test]
+fn awaited_dynamic_import_source_reads_only_the_whole_awaited_literal() {
+    for (init, expected) in [
+        ("await import('../src/pricing')", Some("../src/pricing")),
+        (
+            "await  import( \"../src/pricing\" )",
+            Some("../src/pricing"),
+        ),
+        ("await import(`../src/pricing`)", Some("../src/pricing")),
+        (
+            "await import('../src/pricing'); // note",
+            Some("../src/pricing"),
+        ),
+        ("import('../src/pricing')", None),
+        ("awaitimport('../src/pricing')", None),
+        ("await import ('../src/pricing')", None),
+        ("await import(`../src/${name}`)", None),
+        ("await import('../src/pricing').then((m) => m)", None),
+        ("await import('../src/pricing') as Pricing", None),
+        ("await import('../src/pricing\")", None),
+        ("await import(specifier)", None),
+    ] {
+        assert_eq!(
+            awaited_dynamic_import_source(init).as_deref(),
+            expected,
+            "{init}"
+        );
+    }
+}
+
 /// Discriminating control: the same destructure from another module binds
 /// that module's function, an affirmative unrelated source (#6940).
 #[test]
@@ -503,6 +625,10 @@ fn owner_path_unawaited_dynamic_import_destructure_stays_unknown() -> Result<(),
         (
             "dynamic import with then",
             "import { applyDiscount } from '../src/pricing';\ntest('discounts', async () => {\n  const { applyDiscount } = await import('../src/pricing').then((m) => m);\n  expect(applyDiscount(100)).toBe(90);\n});\n",
+        ),
+        (
+            "dynamic import with a space before the paren",
+            "import { applyDiscount } from '../src/pricing';\ntest('discounts', async () => {\n  const { applyDiscount } = await import ('../src/pricing');\n  expect(applyDiscount(100)).toBe(90);\n});\n",
         ),
         (
             "dynamic import template specifier",
