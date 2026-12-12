@@ -1,0 +1,16 @@
+schema_version = "1"
+producer = "xtask specs close"
+spec_id = "RIPR-SPEC-0069"
+spec_path = "docs/specs/RIPR-SPEC-0069-lsp-agent-feedback-use-case.md"
+content_digest = "sha256:077eaeeb29a0ad5a7a00e548a12d2b350c3b216715a6a8cdf8f445d5bac3ce12"
+status_observed = "proposed"
+observed_at = "2026-12-09"
+reviewed_by = "OpenAI Codex review for #2708 (verified by landing PR review)"
+disposition = "acceptance_candidate"
+disposition_detail = "The live stdio initialize response advertised eight commands. Four were absent from the previous closed list; the nine client examples are separately registered by VS Code. Product tests verify the initialize result and negotiated server/client command eligibility. The reviewed cockpit report and bare-CR editor controls preserve the saved-workspace boundary."
+reasons_inspected = []
+evidence_refs = []
+limitations = []
+receipt_id = "sha256:b1f6302174dddb079454c63d027b7b171f2adf8b0162231f8314b286ac0a41ff"
+claim_boundary = "An asserted, content-bound record that this exact spec content was observed by the named reviewer and reached the labeled advisory maintenance disposition; the PR review that lands the receipt is the verification act."
+non_claims = ["specification correctness or completeness", "normative document status, requirement lifecycle, implementation, evidence, or support state", "acceptance, deprecation, supersession, migration, merge eligibility, or branch protection"]

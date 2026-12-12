@@ -1,0 +1,21 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+# Changes only when CodeRabbit's automatic review runs (#17438): review while a
+# pull request is still a Draft, and start no review once it carries
+# merge-ready, so no review thread is opened on a head that is already
+# requesting qualification or sitting in the merge queue. Admission refuses any
+# head with an open review thread, including in the queue a day later.
+#
+# `inheritance: true` is load-bearing. Without it this file would supply the
+# whole configuration and every value it omits would fall back to the schema
+# default, dropping the review profile set in the CodeRabbit settings. With it,
+# omitted values come from the parent layers (repository settings, then
+# organization defaults, each only while it also allows inheritance); scalars
+# here win, and a list here is followed by the parent's entries. A parent that
+# adds a positive label to `labels` would turn this exclusion into an opt-in
+# filter, so keep the parents' `auto_review.labels` empty.
+inheritance: true
+reviews:
+  auto_review:
+    drafts: true
+    labels:
+      - "!merge-ready"

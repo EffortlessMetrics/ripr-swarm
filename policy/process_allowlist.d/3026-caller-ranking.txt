@@ -1,0 +1,1 @@
+crates/ripr/tests/related_window_near_owner.rs|Command::new|1|related-test-ranking|#3026: run the Cargo-built ripr binary on temporary local Rust inputs and read the public repo-exposure JSON ranking.
