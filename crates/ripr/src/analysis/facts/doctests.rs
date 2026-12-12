@@ -455,7 +455,8 @@ fn gate_is_provably_true(predicate: &str, defaults: &BTreeSet<String>) -> bool {
 /// same rule as a doc example's gate (RIPR-SPEC-0279), with `test` in place
 /// of `doctest` as the build's own flag (#8780). `None` defaults (no readable
 /// manifest), a `cfg_attr`, a negation, a target or custom atom and
-/// unparsable text all answer false.
+/// unparsable text all answer false, except the negation of a WebAssembly
+/// target on a native host build (#17399, [`NATIVE_HOST_TEST_BUILD`]).
 pub(crate) fn test_gate_is_default_enabled(
     attribute: &str,
     defaults: Option<&BTreeSet<String>>,
@@ -469,8 +470,65 @@ pub(crate) fn test_gate_is_default_enabled(
         .is_some_and(|args| gate_is_provably_true_in(args, defaults, "test"))
 }
 
+/// Marker in a test target's default set (never a Cargo feature name, which
+/// cannot hold a space or parenthesis): the plain `cargo test` builds for
+/// the host, as no in-checkout Cargo configuration selects another target
+/// (`MemberCrates::default_test_features`, #17399).
+pub(crate) const NATIVE_HOST_TEST_BUILD: &str = "cfg(native host build)";
+
+/// Target atoms false on every host a plain `cargo test` executes on: a
+/// WebAssembly target needs a configured runner and an explicit `--target`
+/// or `[build] target`, so a native host never has these values (#17399).
+const NON_HOST_TARGET_ATOMS: &[(&str, &str)] = &[
+    ("target_family", "wasm"),
+    ("target_arch", "wasm32"),
+    ("target_arch", "wasm64"),
+];
+
+/// Whether `predicate` is false on every native host: one of
+/// [`NON_HOST_TARGET_ATOMS`], an `any(..)` of only such predicates, or an
+/// `all(..)` with at least one. Every other predicate answers false.
+fn gate_is_false_on_native_host(predicate: &str) -> bool {
+    let predicate = predicate.trim();
+    let paren = predicate.find('(').unwrap_or(predicate.len());
+    if let Some((key, value)) = predicate
+        .split_once('=')
+        .filter(|(key, _)| key.len() < paren)
+    {
+        let (key, value) = (key.trim(), value.trim());
+        return value
+            .strip_prefix('"')
+            .and_then(|value| value.strip_suffix('"'))
+            .is_some_and(|value| NON_HOST_TARGET_ATOMS.contains(&(key, value)));
+    }
+    let Some((function, rest)) = predicate.split_once('(') else {
+        return false;
+    };
+    let Some(operands) = rest
+        .trim_end()
+        .strip_suffix(')')
+        .and_then(split_top_level_operands)
+    else {
+        return false;
+    };
+    match function.trim() {
+        "any" => {
+            !operands.is_empty()
+                && operands
+                    .iter()
+                    .all(|operand| gate_is_false_on_native_host(operand))
+        }
+        "all" => operands
+            .iter()
+            .any(|operand| gate_is_false_on_native_host(operand)),
+        _ => false,
+    }
+}
+
 /// [`gate_is_provably_true`] for a build whose own flag is `ambient`
-/// (`doctest` for a doc example, `test` for a test target).
+/// (`doctest` for a doc example, `test` for a test target). A test target's
+/// `not(..)` of a predicate false on every native host is true when the
+/// defaults carry [`NATIVE_HOST_TEST_BUILD`]; no other negation resolves.
 fn gate_is_provably_true_in(predicate: &str, defaults: &BTreeSet<String>, ambient: &str) -> bool {
     let predicate = predicate.trim();
     if predicate == ambient {
@@ -487,7 +545,9 @@ fn gate_is_provably_true_in(predicate: &str, defaults: &BTreeSet<String>, ambien
                 .strip_prefix('"')
                 .and_then(|value| value.strip_suffix('"'))
                 .is_some_and(|name| {
-                    !name.is_empty() && !name.contains(['"', '\\']) && defaults.contains(name)
+                    !name.is_empty()
+                        && !name.contains(['"', '\\', ' ', '(', ')'])
+                        && defaults.contains(name)
                 });
     }
     let Some((function, rest)) = predicate.split_once('(') else {
@@ -500,6 +560,11 @@ fn gate_is_provably_true_in(predicate: &str, defaults: &BTreeSet<String>, ambien
         return false;
     };
     match function.trim() {
+        "not" => {
+            ambient == "test"
+                && defaults.contains(NATIVE_HOST_TEST_BUILD)
+                && matches!(operands.as_slice(), [operand] if gate_is_false_on_native_host(operand))
+        }
         "all" => {
             !operands.is_empty()
                 && operands
