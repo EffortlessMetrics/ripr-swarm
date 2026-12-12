@@ -497,6 +497,24 @@ fn capabilities(c: &mut Collector<'_>) -> Checked<()> {
     Ok(())
 }
 
+pub(super) fn declares_test(text: &str) -> bool {
+    use ra_ap_syntax::{AstNode, Edition, SourceFile, ast, ast::HasAttrs};
+
+    // A doc comment or raw fixture string can contain a complete test program.
+    // Count only attributes attached to actual Rust functions in this file.
+    text.contains("test")
+        && SourceFile::parse(text, Edition::Edition2024)
+            .tree()
+            .syntax()
+            .descendants()
+            .filter_map(ast::Fn::cast)
+            .any(|function| {
+                function
+                    .attrs()
+                    .any(|attr| attr.as_simple_atom().as_deref() == Some("test"))
+            })
+}
+
 fn regressions(c: &mut Collector<'_>, path: &str, language: &str) -> Checked<()> {
     for file in c.children(path)? {
         let actual = c.require(&file)?;
@@ -508,7 +526,7 @@ fn regressions(c: &mut Collector<'_>, path: &str, language: &str) -> Checked<()>
             continue;
         }
         let text = std::fs::read_to_string(&actual).map_err(|e| format!("read {file}: {e}"))?;
-        if !text.contains("#[test]") {
+        if !declares_test(&text) {
             continue;
         }
         let mut row = Artifact::new(
@@ -521,8 +539,8 @@ fn regressions(c: &mut Collector<'_>, path: &str, language: &str) -> Checked<()>
             Disposition::RequiresIndependentJudgment,
         );
         row.product_output_authority =
-            "Executable assertions in the language adapter test module".into();
-        row.limitation = "File-level inventory. Individual assertions require independent review for reuse as semantic truth.".into();
+            "Expected behavior in the language adapter test module".into();
+        row.limitation = "File-level inventory of declared tests. No macro expansion or execution. Individual assertions require independent review for reuse as semantic truth.".into();
         c.add(row)?;
     }
     Ok(())

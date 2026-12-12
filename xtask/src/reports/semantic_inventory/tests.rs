@@ -102,3 +102,17 @@ fn linked_parent_cannot_redirect_inventory_reads() -> Checked<()> {
     }
     Ok(())
 }
+
+#[test]
+fn regression_modules_require_declared_tests() -> Checked<()> {
+    let mentions = r##"
+        //! An example: #[test] fn example() {}
+        const FIXTURE: &str = r#"#[test] fn data() {}"#;
+        fn helper() {}
+    "##;
+    let declared = "mod nested { #[cfg(test)] #[ test ] fn regression() {} }";
+    if retained::declares_test(mentions) || !retained::declares_test(declared) {
+        return Err("test discovery confused example text with a declared test".into());
+    }
+    Ok(())
+}
