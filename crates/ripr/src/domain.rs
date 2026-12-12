@@ -293,6 +293,11 @@ pub(crate) const PYTHON_CASE_ID_LIMIT: (&str, &str) = (
     "Use a defined string ID or None and run pytest --collect-only to check that the module collects.",
 );
 
+pub(crate) const PYTHON_PYTEST_COLLECTION_LIMIT: (&str, &str) = (
+    "Static analysis could not establish that pytest collects the related test.",
+    "Run `python -m pytest --collect-only -q` from the project root. If the test is missing, check the collection settings or add a test that pytest collects.",
+);
+
 /// Advice shared by the TypeScript classifier and its preview card.
 pub(crate) const TERNARY_COMPARISON_NEXT_STEP: &str = "Check whether the two comparisons take different branches for a reachable input. Follow both paths for that input. If the result or side effects differ, assert that difference. If both paths have the same observable behavior, the edit may be behavior-preserving.";
 pub(crate) const TYPESCRIPT_DEFAULT_CONTEXT_PREFIX: &str = "typescript_default_context: ";

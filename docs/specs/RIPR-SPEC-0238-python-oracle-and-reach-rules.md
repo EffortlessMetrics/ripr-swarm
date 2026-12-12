@@ -1763,7 +1763,9 @@ mutant calibrates the rule; ripr reports only the static shape.
     parse-everything-or-refuse: a collection form the adapter cannot
     evaluate (a computed `collect_ignore`, a collection hook, a character
     class, an unparsable or unreadable file, `-o`, `-c` or `--rootdir` in
-    `addopts`) withholds credit for its scope. A `norecursedirs` entry with
+    `addopts`) withholds credit for its scope. The detailed report directs the
+    reader to check collection with `python -m pytest --collect-only -q`.
+    A `norecursedirs` entry with
     exactly one trailing `/` and no other `/` (`env/`) is read as the
     basename pattern without the slash. A plain relative path with an
     interior `/` (`tests/mypy_test_cases`: no glob metacharacter, no `\`,
