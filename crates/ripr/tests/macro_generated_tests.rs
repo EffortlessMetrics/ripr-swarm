@@ -341,6 +341,10 @@ fn string_content_in_an_arrow_row_does_not_hide_the_test() -> Result<(), String>
             "    macro_rules! gate_cases {\n        ($($name:ident: $input:expr => $want:expr),*) => {\n            $( #[test] fn $name() { assert_eq!(gate($input), $want, \"open! let us use a|b for it\"); } )*\n        };\n    }\n\n    gate_cases!(nine_is_closed: 9 => false, ten_is_open: 10 => true);\n",
         ),
         (
+            "a string passed to a one-row generator",
+            "    macro_rules! gate_case {\n        ($name:ident: $input:expr => $want:expr, $why:expr) => {\n            #[test] fn $name() { assert_eq!(gate($input), $want, \"{}\", $why); }\n        };\n    }\n\n    gate_case!(nine_is_closed: 9 => false, \"closed!\");\n    gate_case!(ten_is_open: 10 => true, \"let it match a|b\");\n",
+        ),
+        (
             "a string passed by the row",
             "    macro_rules! gate_cases {\n        ($($name:ident: $input:expr => $want:expr, $why:expr);*) => {\n            $( #[test] fn $name() { assert_eq!(gate($input), $want, \"{}\", $why); } )*\n        };\n    }\n\n    gate_cases!(nine_is_closed: 9 => false, \"closed!\"; ten_is_open: 10 => true, \"let it match a|b\");\n",
         ),

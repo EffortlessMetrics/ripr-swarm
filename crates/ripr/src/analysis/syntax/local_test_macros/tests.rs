@@ -1080,4 +1080,25 @@ fn string_content_is_not_read_as_scope_in_an_arrow_row() {
             "{label}"
         );
     }
+
+    // The one-row matcher (#18064) keeps the same reading.
+    let one_row = |invocation: &str| {
+        format!(
+            "macro_rules! t {{\n    ($name:ident : $v:expr => $w:expr) => {{ {plain} }};\n}}\nt!({invocation});\n"
+        )
+    };
+    assert_eq!(
+        expand_local_test_macros(&one_row("a : \"abcd\" => \"ABCD!\"")).len(),
+        1,
+        "a bang in a one-row string"
+    );
+    assert_eq!(
+        expand_local_test_macros(&one_row("a : \"let it\" => \"a|b\"")).len(),
+        1,
+        "a scope word and a pipe in one-row strings"
+    );
+    assert!(
+        expand_local_test_macros(&one_row("a : shadow!(\"x\") => \"y\"")).is_empty(),
+        "a foreign macro in a one-row invocation beside a string"
+    );
 }

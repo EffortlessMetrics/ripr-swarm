@@ -1443,8 +1443,9 @@ fn defines_nested_scope(body: &ast::TokenTree) -> bool {
     text_defines_nested_scope(&text_without_string_contents(body.syntax()))
 }
 
-/// Whether one substituted arrow row declares a scope word or more than one
-/// `fn`. A row that does not parse is refused.
+/// Whether one substituted arrow row (of a table or of a one-row matcher)
+/// declares a scope word or more than one `fn`. A row that does not parse is
+/// refused.
 fn row_defines_nested_scope(row: &str) -> bool {
     parse_clean_source_file(row).is_none_or(|parse| {
         text_defines_nested_scope(&text_without_string_contents(parse.tree().syntax()))
@@ -1488,7 +1489,7 @@ fn expand_single_row(
             .get(name)
             .map(|(fragment, argument)| (fragment.as_str(), argument))
     })?;
-    (!text_defines_nested_scope(&text)
+    (!row_defines_nested_scope(&text)
         && is_assertion_only_test(&text)
         && !text_invokes_local_macro(&text, local_macros)
         && !text_has_conditional_attribute(&text))
