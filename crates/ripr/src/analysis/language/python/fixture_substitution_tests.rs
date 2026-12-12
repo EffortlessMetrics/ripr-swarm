@@ -286,3 +286,145 @@ fn an_unread_chain_conftest_fails_closed() -> Result<(), String> {
     );
     Ok(())
 }
+
+fn assert_setup_skip(files: &[(&str, &str)], case: &str) -> Result<(), String> {
+    let finding = classify_price(files)?;
+    assert_eq!(
+        finding.static_limit_kind,
+        Some(StaticLimitKind::DecoratorIndirection),
+        "{case}: {:?}",
+        finding.evidence
+    );
+    assert!(
+        finding
+            .evidence
+            .iter()
+            .any(|line| line.contains("skip raised in a fixture or setup hook")),
+        "{case}: {:?}",
+        finding.evidence
+    );
+    assert_ne!(finding.class, ExposureClass::Exposed, "{case}");
+    Ok(())
+}
+
+const SKIP_TEST: &str =
+    "import calc\nimport pytest\n\n\ndef test_p(backend):\n    assert calc.price(3) == 6\n";
+
+fn fixture_file(body: &str) -> String {
+    format!("import pytest\nimport unittest\n\n\n@pytest.fixture\ndef backend():\n{body}")
+}
+
+#[test]
+fn a_requested_fixture_that_skips_controls_the_test() -> Result<(), String> {
+    for body in [
+        "    return pytest.importorskip('no_such_backend')\n",
+        "    pytest.importorskip('no_such_backend')\n",
+        "    mod = pytest.importorskip('no_such_backend')\n    return mod\n",
+        "    pytest.skip('no backend')\n",
+        "    raise unittest.SkipTest('no backend')\n",
+        "    pytest.skip('no backend')\n    yield 1\n",
+        // An earlier compound statement that cannot leave the hook, and a
+        // nested definition whose return is not the hook's.
+        "    if DEBUG:\n        print('gate')\n    pytest.skip('no backend')\n",
+        "    def helper():\n        return 1\n    pytest.skip('no backend')\n",
+        // A branch that raises errors the test instead of running it.
+        "    for item in ITEMS:\n        if item:\n            raise ValueError(item)\n    pytest.skip('no backend')\n",
+    ] {
+        assert_setup_skip(
+            &[
+                ("tests/conftest.py", &fixture_file(body)),
+                ("tests/test_calc.py", SKIP_TEST),
+            ],
+            body,
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_fixture_that_may_not_skip_keeps_the_credit() -> Result<(), String> {
+    for body in [
+        // Conditional, after the yield, after a return, or of a stdlib module.
+        "    if not HAS:\n        pytest.skip('no backend')\n    return 1\n",
+        "    yield 1\n    pytest.skip('teardown')\n",
+        "    return 1\n    pytest.skip('dead')\n",
+        "    return pytest.importorskip('json')\n",
+        "    try:\n        import backend\n    except ImportError:\n        pytest.skip('no backend')\n    return 1\n",
+        // An earlier branch that yields or returns hands control to the test
+        // before the skip (#17964 review).
+        "    if HAS:\n        yield 1\n        return\n    pytest.skip('no backend')\n",
+        "    if HAS:\n        return 1\n    pytest.skip('no backend')\n",
+        "    with ctx():\n        yield 1\n    pytest.skip('teardown')\n",
+        "    try:\n        x = yield\n    finally:\n        pass\n    pytest.skip('teardown')\n",
+        // A helper named like a skip is not the runner's skip.
+        "    helpers.skip('no backend')\n    return 1\n",
+    ] {
+        assert_credited(
+            &[
+                ("tests/conftest.py", &fixture_file(body)),
+                ("tests/test_calc.py", SKIP_TEST),
+            ],
+            body,
+        )?;
+    }
+    // A skipping fixture the test does not request.
+    assert_credited(
+        &[
+            (
+                "tests/conftest.py",
+                &fixture_file("    pytest.skip('no backend')\n"),
+            ),
+            ("tests/test_calc.py", TEST),
+        ],
+        "unrequested skipping fixture",
+    )
+}
+
+#[test]
+fn skipping_autouse_usefixtures_and_setup_hooks_control_the_test() -> Result<(), String> {
+    let autouse = "import pytest\n\n\n@pytest.fixture(autouse=True)\ndef _gate():\n    pytest.skip('no backend')\n";
+    assert_setup_skip(
+        &[("tests/conftest.py", autouse), ("tests/test_calc.py", TEST)],
+        "autouse fixture in conftest",
+    )?;
+    let marked = "import calc\nimport pytest\n\n\n@pytest.fixture\ndef gate():\n    pytest.skip('no backend')\n\n\n@pytest.mark.usefixtures('gate')\ndef test_p():\n    assert calc.price(3) == 6\n";
+    assert_setup_skip(&[("tests/test_calc.py", marked)], "usefixtures mark")?;
+    let module_hook = "import calc\nimport pytest\n\n\ndef setup_module(module):\n    pytest.skip('no backend')\n\n\ndef test_p():\n    assert calc.price(3) == 6\n";
+    assert_setup_skip(&[("tests/test_calc.py", module_hook)], "setup_module")?;
+    let runtest_hook =
+        "import pytest\n\n\ndef pytest_runtest_setup(item):\n    pytest.skip('no backend')\n";
+    assert_setup_skip(
+        &[
+            ("tests/conftest.py", runtest_hook),
+            ("tests/test_calc.py", TEST),
+        ],
+        "pytest_runtest_setup",
+    )?;
+    for hook in [
+        "    def setup_method(self, method):\n        pytest.skip('no backend')\n",
+        "    def setUp(self):\n        self.skipTest('no backend')\n",
+        "    def setUp(self):\n        raise unittest.SkipTest('no backend')\n",
+        "    @classmethod\n    def setUpClass(cls):\n        raise unittest.SkipTest('no backend')\n",
+    ] {
+        let source = format!(
+            "import calc\nimport pytest\nimport unittest\n\n\nclass TestP(unittest.TestCase):\n{hook}\n    def test_p(self):\n        assert calc.price(3) == 6\n"
+        );
+        assert_setup_skip(&[("tests/test_calc.py", &source)], hook)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_skipping_hook_of_another_class_or_another_pytest_hook_keeps_the_credit() -> Result<(), String>
+{
+    let other_class = "import calc\nimport pytest\n\n\nclass TestOther:\n    def setup_method(self, method):\n        pytest.skip('no backend')\n\n    def test_o(self):\n        assert 1 == 1\n\n\nclass TestP:\n    def test_p(self):\n        assert calc.price(3) == 6\n";
+    assert_credited(&[("tests/test_calc.py", other_class)], "another class")?;
+    let other_hook = "import pytest\n\n\ndef pytest_configure(config):\n    pytest.skip('never')\n";
+    assert_credited(
+        &[
+            ("tests/conftest.py", other_hook),
+            ("tests/test_calc.py", TEST),
+        ],
+        "pytest_configure",
+    )
+}

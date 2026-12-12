@@ -97,7 +97,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 /// `35`: a unittest bare boolean call is recorded when its own class reaches
 /// only stock `TestCase` assertions, judged per class (#17331); `34` entries
 /// drop it in any file where some other class has an unseen base.
-pub(crate) const PYTHON_FILE_FACT_SCHEMA_VERSION: &str = "35";
+/// `41`: a file records which fixtures, setup hooks and classes skip
+/// unconditionally (#17964); older entries read as never skipping. `36` to
+/// `40` are reserved by other open changes (#17949).
+pub(crate) const PYTHON_FILE_FACT_SCHEMA_VERSION: &str = "41";
 
 /// Approximate per-run ceiling on newly persisted fact bytes. The parse
 /// already happened by store time, so exhausting the budget only skips the
