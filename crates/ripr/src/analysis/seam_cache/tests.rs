@@ -2931,6 +2931,69 @@ fn track_cache_dir(root: &Path, cache_dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// #17514: the default containment guard judges `target/ripr` and its direct
+/// children only, so a link committed at a cache layer directory used to
+/// carry hash-named entries outside the workspace.
+#[cfg(unix)]
+#[test]
+fn given_a_cache_layer_linked_outside_when_stores_run_then_nothing_is_written_there()
+-> Result<(), String> {
+    use crate::analysis::syntax::{RaRustSyntaxAdapter, RustSyntaxAdapter};
+    let root = isolated_dir("layer-link-root");
+    let outside = isolated_dir("layer-link-outside");
+    ignore_remove_dir_all(&root);
+    ignore_remove_dir_all(&outside);
+    let base = cache_base_dir(&root);
+    std::fs::create_dir_all(&base).map_err(|err| format!("mkdir cache: {err}"))?;
+    for layer in [CacheLayer::FileFacts, CacheLayer::CorpusFingerprint] {
+        let target = outside.join(layer.name());
+        std::fs::create_dir_all(&target).map_err(|err| format!("mkdir outside: {err}"))?;
+        std::os::unix::fs::symlink(&target, base.join(layer.name()))
+            .map_err(|err| format!("symlink: {err}"))?;
+    }
+    let source = "pub fn f(x: u32) -> u32 { x + 1 }\n";
+    let facts = RaRustSyntaxAdapter.summarize_file(Path::new("src/lib.rs"), source)?;
+    let key = RepoFileFactCacheKey::new(Path::new("src/lib.rs"), source.as_bytes());
+    let file_store = RepoFileFactCache::at(&root).store_file_facts(&key, &facts);
+    let corpus_store = RepoCorpusFingerprintCache::at(&root).store(&root, "fingerprint", "hash");
+    // A real layer directory below the base stays usable.
+    let real_root = isolated_dir("layer-real-root");
+    ignore_remove_dir_all(&real_root);
+    std::fs::create_dir_all(cache_base_dir(&real_root)).map_err(|err| format!("mkdir: {err}"))?;
+    let real_store = RepoCorpusFingerprintCache::at(&real_root).store(&real_root, "fp", "hash");
+    let mut escaped = Vec::new();
+    for layer in [CacheLayer::FileFacts, CacheLayer::CorpusFingerprint] {
+        if std::fs::read_dir(outside.join(layer.name()))
+            .map_err(|err| format!("list outside: {err}"))?
+            .next()
+            .is_some()
+        {
+            escaped.push(layer.name());
+        }
+    }
+    ignore_remove_dir_all(&root);
+    ignore_remove_dir_all(&outside);
+    ignore_remove_dir_all(&real_root);
+    assert!(
+        file_store
+            .as_ref()
+            .is_err_and(|e| e.message.contains("resolves outside")),
+        "file fact store must refuse the linked layer: {:?}",
+        file_store.err().map(|e| e.message)
+    );
+    assert!(
+        corpus_store
+            .as_ref()
+            .is_err_and(|e| e.contains("resolves outside")),
+        "corpus fingerprint store must refuse the linked layer: {corpus_store:?}"
+    );
+    assert!(
+        escaped.is_empty(),
+        "entries written through links: {escaped:?}"
+    );
+    real_store
+}
+
 #[test]
 fn given_cache_entries_tracked_by_git_when_classified_load_runs_then_none_is_admitted()
 -> Result<(), String> {
