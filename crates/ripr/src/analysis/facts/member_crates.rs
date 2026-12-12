@@ -137,6 +137,13 @@ pub(crate) struct MemberCrates {
     /// Per root-relative file: [`Self::is_declared_test_only_entry`], so the
     /// related tests of one declared file read its manifest once per analysis.
     declared_test_only_entries: Arc<Mutex<BTreeMap<PathBuf, bool>>>,
+    /// Per root-relative file: [`Self::is_declared_target_entry`]. The
+    /// library export summary asks it for every indexed file of every owner
+    /// crate root, so without the memo each question re-reads a manifest.
+    declared_target_entries: Arc<Mutex<BTreeMap<PathBuf, bool>>>,
+    /// Per root-relative crate root: [`Self::is_custom_lib_path_root`],
+    /// asked once per indexed file like the entry above.
+    custom_lib_path_roots: Arc<Mutex<BTreeMap<PathBuf, bool>>>,
     /// Per source directory: the custom `[lib] path` root of its nearest
     /// package, read once per analysis (#14495).
     custom_lib_roots: Arc<Mutex<BTreeMap<PathBuf, Option<CustomLibRoot>>>>,
@@ -169,6 +176,8 @@ impl MemberCrates {
             library_roots: Arc::default(),
             imported_macro_exports: Arc::default(),
             declared_test_only_entries: Arc::default(),
+            declared_target_entries: Arc::default(),
+            custom_lib_path_roots: Arc::default(),
             custom_lib_roots: Arc::default(),
             foreign_dependencies: Arc::default(),
             native_host_test_build: Arc::default(),
@@ -556,6 +565,19 @@ impl MemberCrates {
     /// [`Self::is_default_target_root`]; this admits only a root the manifest
     /// moved there. Without manifest authority the answer is no.
     pub(crate) fn is_custom_lib_path_root(&self, crate_root: &Path) -> bool {
+        if let Ok(memo) = self.custom_lib_path_roots.lock()
+            && let Some(answer) = memo.get(crate_root)
+        {
+            return *answer;
+        }
+        let answer = self.read_custom_lib_path_root(crate_root);
+        if let Ok(mut memo) = self.custom_lib_path_roots.lock() {
+            memo.insert(crate_root.to_path_buf(), answer);
+        }
+        answer
+    }
+
+    fn read_custom_lib_path_root(&self, crate_root: &Path) -> bool {
         let Some(root) = &self.root else {
             return false;
         };
@@ -1619,7 +1641,16 @@ impl MemberCrates {
     /// through the committed-source overlay; a missing, unreadable or
     /// virtual manifest, or absent manifest authority, answers no.
     pub(crate) fn is_declared_target_entry(&self, file: &Path) -> bool {
-        self.is_declared_entry_of(file, &["bin", "example", "test", "bench"])
+        if let Ok(memo) = self.declared_target_entries.lock()
+            && let Some(answer) = memo.get(file)
+        {
+            return *answer;
+        }
+        let answer = self.is_declared_entry_of(file, &["bin", "example", "test", "bench"]);
+        if let Ok(mut memo) = self.declared_target_entries.lock() {
+            memo.insert(file.to_path_buf(), answer);
+        }
+        answer
     }
 
     /// [`Self::is_declared_target_entry`] for `[[test]]` targets only: the
