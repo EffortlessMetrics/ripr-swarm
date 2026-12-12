@@ -8,6 +8,9 @@ use crate::output::path::human_path;
 use crate::output::suppressions::load_suppressions_for_root_at;
 use std::path::{Path, PathBuf};
 
+#[path = "config/spelling.rs"]
+mod spelling;
+
 pub(in crate::cli) fn config(args: &[String]) -> Result<(), String> {
     if args.iter().any(|arg| arg == "--help" || arg == "-h") {
         help::print_config_help();
@@ -149,22 +152,57 @@ fn validate_declared_paths(root: &Path, config: &RiprConfig) -> Result<(), Strin
             declared.push((key.to_string(), file.clone()));
         }
     }
-    let missing: Vec<String> = declared
-        .into_iter()
-        .filter(|(_, path)| !crate::analysis::is_regular_source_below_root(root, Path::new(path)))
-        .map(|(key, path)| format!("- {key}: `{path}`"))
+    let (present, absent): (Vec<_>, Vec<_>) = declared.into_iter().partition(|(_, path)| {
+        crate::analysis::is_regular_source_below_root(root, Path::new(path))
+    });
+    // #16396: a case-insensitive filesystem resolves a wrong-case spelling,
+    // but analysis matches configured paths case-sensitively.
+    let respelled: Vec<String> = present
+        .iter()
+        .filter_map(|(key, path)| {
+            spelling::disk_spelling(root, path)
+                .map(|real| format!("- {key}: `{path}` is spelled `{real}` on disk"))
+        })
         .collect();
-    if missing.is_empty() {
+    let missing: Vec<String> = absent
+        .into_iter()
+        .map(|(key, path)| match spelling::disk_spelling(root, &path) {
+            // Offer the real spelling only when it would itself pass the
+            // regular-file check; a directory or link would be refused too.
+            Some(real)
+                if crate::analysis::is_regular_source_below_root(root, Path::new(&real)) =>
+            {
+                format!(
+                    "- {key}: `{path}` (a differently cased entry exists: `{real}`; copy that spelling)"
+                )
+            }
+            _ => format!("- {key}: `{path}`"),
+        })
+        .collect();
+    let mut sections: Vec<String> = Vec::new();
+    if !missing.is_empty() {
+        sections.push(format!(
+            "ripr.toml names {} path{} that {} not a file under {}:\n{}\nLinks are not followed. Create the file, fix the path, or remove the entry.",
+            missing.len(),
+            if missing.len() == 1 { "" } else { "s" },
+            if missing.len() == 1 { "is" } else { "are" },
+            human_path(root),
+            missing.join("\n")
+        ));
+    }
+    if !respelled.is_empty() {
+        sections.push(format!(
+            "ripr.toml names {} path{} whose spelling differs from the directory entries under {} (matching is case-sensitive, so a differently cased entry matches nothing on Linux):\n{}\nCopy the on-disk spelling into ripr.toml.",
+            respelled.len(),
+            if respelled.len() == 1 { "" } else { "s" },
+            human_path(root),
+            respelled.join("\n")
+        ));
+    }
+    if sections.is_empty() {
         return Ok(());
     }
-    Err(format!(
-        "ripr.toml names {} path{} that {} not a file under {}:\n{}\nLinks are not followed. Create the file, fix the path, or remove the entry.",
-        missing.len(),
-        if missing.len() == 1 { "" } else { "s" },
-        if missing.len() == 1 { "is" } else { "are" },
-        human_path(root),
-        missing.join("\n")
-    ))
+    Err(sections.join("\n"))
 }
 
 fn uninspectable_manifest(display: &str, root: &Path, error: &std::io::Error) -> String {
