@@ -45,10 +45,10 @@ Evidence
   - observation weak: Strongest extracted Python oracle kind: `unknown` (rank 1)
   - discriminator weak: Python preview adapter found no strong discriminator; typed repair guidance is unavailable for this shape
   - local flow reaches returned value: return (a < b) - (a > b) (line 2)
-  - related test tests/test_compare.py:4 test_lt uses no oracle
+  - related test tests/test_compare.py:4 test_lt uses relational check oracle, not graded against this probe: assert Version(1) < Version(2); unconfirmed: ripr could not confirm that this assertion observes the changed behavior
 
 Weakness
-  - Only heuristic Python test links were found for `_cmp`; verify the suggested test location or add a direct pytest or unittest call with an exact-value assertion
+  - No related Python test calls `_cmp` directly; the related tests reach it only through helper calls (for example `test_lt`), and ripr does not grade assertions through that chain (unsupported shape), so no related test is named as an observer of the changed value; add a direct pytest or unittest call to `_cmp` with an exact-value assertion
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/python_operator_method_helper_reach/input --diff <cwd>/fixtures/python_operator_method_helper_reach/diff.patch --mode fast probe:src_semverx___init__.py:python_preview:e8af6aeb

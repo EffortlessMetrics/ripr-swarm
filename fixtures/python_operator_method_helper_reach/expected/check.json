@@ -56,12 +56,12 @@
         {"stage":"observe","state":"weak","confidence":"low"},
         {"stage":"discriminate","state":"weak","confidence":"low"}
       ],
-      "evidence_path": ["reach weak: 1 heuristic Python test link(s) found for owner `_cmp`; relation is uncertain", "infection yes: Changed Python return expression can alter the owner return value: `return (a < b) - (a > b)`", "propagation yes: Changed Python return value is already at the owner output boundary.", "observation weak: Strongest extracted Python oracle kind: `unknown` (rank 1)", "discriminator weak: Python preview adapter found no strong discriminator; typed repair guidance is unavailable for this shape.", "local flow reaches returned value: return (a < b) - (a > b) (line 2)", "related test tests/test_compare.py:4 test_lt uses no oracle"],
+      "evidence_path": ["reach weak: 1 heuristic Python test link(s) found for owner `_cmp`; relation is uncertain", "infection yes: Changed Python return expression can alter the owner return value: `return (a < b) - (a > b)`", "propagation yes: Changed Python return value is already at the owner output boundary.", "observation weak: Strongest extracted Python oracle kind: `unknown` (rank 1)", "discriminator weak: Python preview adapter found no strong discriminator; typed repair guidance is unavailable for this shape.", "local flow reaches returned value: return (a < b) - (a > b) (line 2)", "related test tests/test_compare.py:4 test_lt uses relational check oracle, not graded against this probe: assert Version(1) < Version(2)"],
       "flow_sinks": [
         {"kind":"return_value","text":"return (a < b) - (a > b)","line":2}
       ],
-      "evidence": ["owner: _cmp", "owner_kind: function", "test_framework: pytest (test_lt)", "test_verify_command: python -m pytest tests/test_compare.py::test_lt (test_lt)", "related_test_relation: helper_owner_call (test_lt)", "related_test_uncertain: helper_owner_call (test_lt)", "helper_owner_call: Version.__lt__ calls _cmp (test_lt)"],
-      "missing": ["Only heuristic Python test links were found for `_cmp`; verify the suggested test location or add a direct pytest or unittest call with an exact-value assertion."],
+      "evidence": ["owner: _cmp", "owner_kind: function", "test_framework: pytest (test_lt)", "test_verify_command: python -m pytest tests/test_compare.py::test_lt (test_lt)", "related_test_relation: helper_owner_call (test_lt)", "related_test_uncertain: helper_owner_call (test_lt)", "helper_owner_call: Version.__lt__ calls _cmp through compare (test_lt)"],
+      "missing": ["No related Python test calls `_cmp` directly; the related tests reach it only through helper calls (for example `test_lt`), and ripr does not grade assertions through that chain (unsupported shape), so no related test is named as an observer of the changed value; add a direct pytest or unittest call to `_cmp` with an exact-value assertion."],
       "assertion_texts": {
       },
       "activation": {
@@ -81,8 +81,10 @@
           "file": "tests/test_compare.py",
           "line": 4,
           "oracle_strength": "unknown",
-          "oracle_kind": "unknown",
-          "oracle": ""
+          "oracle_kind": "relational_check",
+          "oracle": "assert Version(1) < Version(2)",
+          "miss": "observation_unconfirmed",
+          "why": "ripr could not confirm that this assertion observes the changed behavior"
         }
       ],
       "stop_reasons": [],
