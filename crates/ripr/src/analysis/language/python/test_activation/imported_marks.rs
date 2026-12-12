@@ -6,6 +6,7 @@
 use super::super::module_constants::module_stable_names;
 use super::super::owners_tests::collect_imports_from_statements;
 use super::super::source_facts::parse_module_result;
+use super::super::source_utils::SourceText;
 use super::{DeclarationSite, PythonActivationControl, PythonImport, PythonTest, mark_aliases};
 use rustpython_parser::ast::{Expr, Mod, Stmt};
 use std::collections::HashMap;
@@ -58,7 +59,7 @@ fn stable_imports(path: &Path, sources: &HashMap<PathBuf, String>) -> Vec<Python
     let Ok(Mod::Module(module)) = parse_module_result(path, source) else {
         return Vec::new();
     };
-    let names = module_stable_names(source, &module.body);
+    let names = module_stable_names(&SourceText::new(source), &module.body);
     collect_imports_from_statements(path, &module.body)
         .into_iter()
         .filter(|i| !i.source_module.is_empty() && names.holds(&i.alias))
@@ -95,7 +96,7 @@ fn exported_marks(path: &Path, source: &str) -> Vec<(String, String)> {
         return Vec::new();
     };
     let imports = collect_imports_from_statements(path, &module.body);
-    let names = module_stable_names(source, &module.body);
+    let names = module_stable_names(&SourceText::new(source), &module.body);
     let runner = |root: &str| {
         names.holds(root)
             && imports.iter().any(|i| {
