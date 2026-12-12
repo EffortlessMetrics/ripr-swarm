@@ -1,5 +1,8 @@
 use super::super::tests::{args, unique_command_test_dir};
 use super::*;
+use crate::process_owner::program_path::{
+    is_cwd_path_entry, path_command_candidates, path_command_in,
+};
 
 #[test]
 fn rust_scope_skip_reason_matches_only_non_rust_scope_reasons() {
@@ -418,6 +421,44 @@ fn final_line_names_a_segment_when_it_is_the_slowest_measured() {
         "{lines:?}"
     );
     assert_fits_one_screen(&lines);
+}
+
+#[test]
+fn failing_final_line_puts_the_timing_beside_failed_not_after_fix() {
+    // #17835: the timing suffix used to follow the whole sentence, which
+    // read "names the check and its fix in 4.9s". Injected durations only.
+    let mut report = passing_report();
+    report.add_check(
+        "cargo_toml",
+        output::doctor::DoctorStatus::Fail,
+        Some("no Cargo.toml found at .; run `cargo init`".to_string()),
+    );
+    report.elapsed_ms = Some(4_900);
+    report.mark_check_elapsed("tool_cargo", std::time::Duration::from_millis(3_100));
+    let environment = empty_environment();
+    let lines = render_screen(&report, &environment, false, false);
+    assert_eq!(
+        lines.last().map(String::as_str),
+        Some(
+            "! doctor checks failed in 4.9s (slowest: tool_cargo 3.1s); each problem above is on a `!` line with its fix"
+        ),
+        "{lines:?}"
+    );
+    // An un-timed failing report renders the same sentence with no timing.
+    report.elapsed_ms = None;
+    let lines = render_screen(&report, &environment, false, false);
+    assert_eq!(
+        lines.last().map(String::as_str),
+        Some("! doctor checks failed; each problem above is on a `!` line with its fix"),
+        "{lines:?}"
+    );
+    // The sentence names the problems in words, so it still reads when a
+    // screen reader does not speak the `!` mark.
+    let spoken = lines.last().map(|line| line.replace(['!', '`'], ""));
+    assert_eq!(
+        spoken.as_deref().map(str::trim),
+        Some("doctor checks failed; each problem above is on a  line with its fix"),
+    );
 }
 
 #[test]
