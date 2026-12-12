@@ -676,10 +676,7 @@ fn store_always_runs(
         }
         _ => {}
     });
-    if refused || receiver_names != receiver_attributes {
-        return false;
-    }
-    true
+    !refused && receiver_names == receiver_attributes
 }
 
 /// Whether module code may rebind the class, write an attribute on it, hand
@@ -700,12 +697,11 @@ fn module_may_rewrite_class(module: &[Stmt], class_name: &str) -> bool {
                 refused = true;
             }
         }
-        Expr::Call(call) => {
+        Expr::Call(call)
             if call.args.iter().any(is_class)
-                || call.keywords.iter().any(|keyword| is_class(&keyword.value))
-            {
-                refused = true;
-            }
+                || call.keywords.iter().any(|keyword| is_class(&keyword.value)) =>
+        {
+            refused = true;
         }
         _ => {}
     });
