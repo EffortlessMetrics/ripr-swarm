@@ -1651,11 +1651,16 @@ StaticUnknown families always pass it.
   argument or receiver, or a bare, `this.` or `super.` callee that resolves
   to exactly one declaration in the owner's file names it in its body (up to
   three levels). A method call on another receiver may run test-supplied
-  code unless the owner's file declares that receiver privately: a
+  code unless the receiver is sealed in the owner's file: declared once, not
+  exported, bound to an object literal or to `new C(..)` of a non-exported,
+  non-extending class named nowhere else, mentioned elsewhere only as a
+  method-call receiver (`sink.m(..)`), and with no `this` in its body. A
   parameter, an import, a global such as `console`, `process`, `globalThis`
-  or `window`, and an exported binding can all have their methods replaced
-  by a test, a hook, a helper module or a setup file, so they keep the
-  reading. On a module-private receiver (or a `this`/`super` field), a method
+  or `window`, an exported binding, and a private binding the file hands out
+  (an exported class, a mutator that writes `sink.m = f`, a getter that
+  returns it, a method that writes through `this`) can all have their methods
+  replaced by a test, a hook, a helper module or a setup file, so they keep
+  the reading. On a sealed receiver (or a `this`/`super` field), a method
   declared in the owner's file (a class or object-literal member, resolved
   by name to exactly one body) is read like a callee; with no declaration
   there, only a builtin collection or string method, which writes nothing
