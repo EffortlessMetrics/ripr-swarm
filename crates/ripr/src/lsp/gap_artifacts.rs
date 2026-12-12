@@ -2479,6 +2479,10 @@ fn test_runner_arguments<'a>(words: &'a [&'a str]) -> Option<&'a [&'a str]> {
         ["pytest", arguments @ ..] | ["python", "-m", "unittest" | "pytest", arguments @ ..] => {
             Some(arguments)
         }
+        // Django's own runner for a Django unittest route (#18098): the
+        // project's `manage.py`, relative to the command's directory, takes
+        // the same dotted unittest labels.
+        ["python", "manage.py", "test", arguments @ ..] => Some(arguments),
         // The project venv interpreter the Python producer selected
         // statically at the root (#13801); root-relative by construction.
         [
@@ -2498,9 +2502,11 @@ fn test_runner_arguments<'a>(words: &'a [&'a str]) -> Option<&'a [&'a str]> {
         | ["pnpm", "exec", binary @ ..]
         | ["bun", "run", binary @ ..]
         | ["yarn", binary @ ..] => match binary {
-            ["jest" | "ava" | "mocha", arguments @ ..] | ["vitest", "run", arguments @ ..] => {
-                Some(arguments)
-            }
+            // The one option a producer emits: a single-file Jest run turns
+            // coverage off so a global threshold cannot fail it (#17346).
+            ["jest", "--coverage=false", arguments @ ..]
+            | ["jest" | "ava" | "mocha", arguments @ ..]
+            | ["vitest", "run", arguments @ ..] => Some(arguments),
             _ => None,
         },
         _ => None,
@@ -2512,7 +2518,7 @@ fn looks_like_command_payload(value: &str) -> bool {
     trimmed.starts_with("cargo ")
         || trimmed.starts_with("ripr ")
         || trimmed.starts_with("pytest ")
-        || trimmed.starts_with("python -m unittest ")
+        || crate::domain::is_python_unittest_style_verify_command(trimmed)
         || crate::domain::is_pytest_verify_command(trimmed)
 }
 

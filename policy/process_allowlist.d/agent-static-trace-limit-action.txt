@@ -1,0 +1,1 @@
+crates/ripr/tests/agent_static_trace_limit.rs|Command::new|1|agent-static-trace-limit-tests|DX audit output-alignment claim: runs the exact built ripr binary (`explain --format agent`) against an isolated temporary fixture. No shell, network, or user-repository mutation.
