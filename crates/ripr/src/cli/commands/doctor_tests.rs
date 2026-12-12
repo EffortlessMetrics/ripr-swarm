@@ -6034,3 +6034,40 @@ fn node_modules_probe_accepts_pnp_and_hoisted_workspace_dependencies() -> Result
     std::fs::remove_dir_all(&outer).map_err(|err| format!("remove: {err}"))?;
     Ok(())
 }
+
+/// #18897: a FIFO at a `t/*.t` path must not block the doctor. The Perl
+/// framework detectors read a test file only from a regular file, so a FIFO
+/// is refused and no framework is named from a file the doctor could not
+/// read. The reads run on their own thread with a deadline, so a regression
+/// fails the test with a named reason instead of stalling the suite.
+#[cfg(unix)]
+#[test]
+fn a_fifo_at_a_perl_test_path_does_not_block_the_framework_reads() -> Result<(), String> {
+    let root = unique_command_test_dir("perl-fifo-test-file");
+    std::fs::create_dir_all(root.join("t")).map_err(|e| format!("mkdir: {e}"))?;
+    let fifo = root.join("t/basic.t");
+    let status = std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .map_err(|e| format!("mkfifo {}: {e}", fifo.display()))?;
+    if !status.success() {
+        return Err(format!("mkfifo {}: {status}", fifo.display()));
+    }
+
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let dir = root.clone();
+    std::thread::spawn(move || {
+        let _ = sender.send((detect_perl_framework(&dir), detect_perl_frameworks(&dir)));
+    });
+    let (framework, frameworks) = receiver
+        .recv_timeout(std::time::Duration::from_secs(30))
+        .map_err(|_| {
+            "the perl test-file read did not return: a FIFO blocked the doctor".to_string()
+        })?;
+    if framework != "not detected" || !frameworks.is_empty() {
+        return Err(format!(
+            "a FIFO test file is not framework evidence: {framework} {frameworks:?}"
+        ));
+    }
+    Ok(())
+}

@@ -3798,3 +3798,22 @@ fn symlinked_member_manifest_outside_the_root_is_not_read() -> Result<(), String
     assert!(!rerun.stdout.contains("IN_REPO_LINE"), "{}", rerun.stdout);
     Ok(())
 }
+
+/// #18897: a FIFO at a `t/*.t` path must not block `ripr doctor` in a
+/// CPAN-layout checkout. The doctor's Perl framework detectors read a test
+/// file only from a regular file, so the FIFO is refused and the doctor
+/// returns.
+#[cfg(unix)]
+#[test]
+fn a_fifo_at_a_perl_test_path_does_not_block_the_doctor() -> Result<(), String> {
+    let scratch = Scratch::new("doctor-perl-fifo")?;
+    let root = scratch.path.join("repo");
+    fs::create_dir_all(root.join("lib/Acme")).map_err(|e| format!("create lib failed: {e}"))?;
+    fs::write(root.join("lib/Acme/Calc.pm"), "package Acme;\n1;\n")
+        .map_err(|e| format!("write module failed: {e}"))?;
+    plant_fifo(&root.join("t/basic.t"))?;
+
+    let ran = ripr(&root, &["doctor"], &[])?;
+    assert_sane(&ran, "doctor with a FIFO perl test file")?;
+    Ok(())
+}
