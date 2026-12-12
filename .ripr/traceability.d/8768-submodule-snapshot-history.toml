@@ -1,0 +1,5 @@
+[[extend]]
+id = "RIPR-SPEC-0258"
+tests = [
+  "crates/ripr/src/analysis/committed_source/tests.rs::submodule_snapshot_requires_clean_ancestor_configs_and_a_matching_gitlink",
+]

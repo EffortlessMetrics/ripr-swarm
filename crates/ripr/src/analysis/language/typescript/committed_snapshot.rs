@@ -1062,6 +1062,9 @@ fn scan_config_directory_uncached(directory: &Path, allow_symlink: bool) -> Opti
     Some(mentions_vitest)
 }
 
+/// The status probe and config reader must inspect the same ancestors.
+const ABOVE_ROOT_LIMIT: usize = crate::analysis::committed_source::SNAPSHOT_PARENT_LIMIT;
+
 /// The directories above `root` to read, or `None` when the repository
 /// boundary cannot be established.
 ///
@@ -1102,7 +1105,7 @@ pub(super) fn directories_above_root(root: &Path, limit: usize) -> Option<Vec<Pa
 /// entry are boundaries; a `.git` directory nested in a larger repository
 /// (a vendored clone) cannot be told from the top and stays one (RIPR-SPEC-0258
 /// known limits).
-fn is_repository_boundary(directory: &Path) -> bool {
+pub(crate) fn is_repository_boundary(directory: &Path) -> bool {
     let marker = directory.join(".git");
     if !marker.exists() {
         return false;
@@ -1145,11 +1148,7 @@ fn is_submodule_pointer(marker: &Path) -> bool {
 /// a committed-history run) differs from `HEAD`, or the boundary is not
 /// found within reach.
 fn runner_configs(root: &Path, directory: &Path) -> Option<RunnerConfigs> {
-    runner_configs_within(
-        root,
-        directory,
-        crate::analysis::committed_source::SNAPSHOT_PARENT_LIMIT,
-    )
+    runner_configs_within(root, directory, ABOVE_ROOT_LIMIT)
 }
 
 /// [`runner_configs`] with an explicit look-up limit above the root.

@@ -510,6 +510,9 @@ pub(crate) fn unsupported_head_object(root: &Path, relative: &Path) -> bool {
     })
 }
 
+#[cfg(feature = "lang-typescript")]
+mod snapshot_superproject;
+
 /// Probe `root` for paths that differ from `HEAD` (tracked edits and
 /// untracked adapter-routed files) and load their committed content. Returns
 /// `Ok(None)` when the tree matches `HEAD` for every such path.
@@ -531,25 +534,14 @@ pub(crate) fn probe(
         } else {
             Some(repository_prefix(root, deadline)?)
         };
-    let parent_specs = parent_snapshot_pathspecs(nested_prefix.as_deref().unwrap_or(""));
-    let mut args = Vec::new();
-    if !parent_specs.is_empty() {
-        // Our explicit glob pathspecs must work under GIT_LITERAL_PATHSPECS.
-        args.push("--no-literal-pathspecs");
-    }
-    args.extend([
-        "status",
-        "--porcelain",
-        "-z",
-        "--untracked-files=all",
-        "--ignored=matching",
-        "--",
-        ".",
-    ]);
-    args.extend(parent_specs.iter().map(String::as_str));
-    let status = git_bytes(root, &args, deadline)?;
-    let records = parse_porcelain_z(&status)?;
-    if records.dirty.is_empty()
+    let relative_root = nested_prefix.as_deref().unwrap_or("");
+    let records = status_records(root, relative_root, true, deadline)?;
+    #[cfg(feature = "lang-typescript")]
+    let superproject_unverified = snapshot_superproject::unverified(root, relative_root, deadline);
+    #[cfg(not(feature = "lang-typescript"))]
+    let superproject_unverified = false;
+    if !superproject_unverified
+        && records.dirty.is_empty()
         && records.ignored_files.is_empty()
         && records.ignored_directories.is_empty()
         && records.snapshot_inputs.is_empty()
@@ -560,13 +552,14 @@ pub(crate) fn probe(
         Some(prefix) => prefix,
         None => repository_prefix(root, deadline)?,
     };
-    let parent_snapshot_config_changed = records.snapshot_inputs.iter().any(|name| {
-        !name.starts_with(&prefix)
-            && !name.ends_with(".snap")
-            && Path::new(name)
-                .parent()
-                .is_some_and(|dir| Path::new(&prefix).starts_with(dir))
-    });
+    let parent_snapshot_config_changed = superproject_unverified
+        || records.snapshot_inputs.iter().any(|name| {
+            !name.starts_with(&prefix)
+                && !name.ends_with(".snap")
+                && Path::new(name)
+                    .parent()
+                    .is_some_and(|dir| Path::new(&prefix).starts_with(dir))
+        });
     let below_root = |paths: Vec<String>| {
         paths
             .into_iter()
@@ -663,13 +656,46 @@ fn repository_prefix(root: &Path, deadline: Option<Duration>) -> Result<String, 
     Ok(prefix.trim_end_matches(['\n', '\r']).to_owned())
 }
 
+/// A source probe already covers the local config names through ".".
+/// A superproject probe selects only config names, starting in this directory.
+fn status_records(
+    root: &Path,
+    prefix: &str,
+    include_sources: bool,
+    deadline: Option<Duration>,
+) -> Result<StatusRecords, CoreError> {
+    let parent_specs = parent_snapshot_pathspecs(prefix, !include_sources);
+    let mut args = Vec::new();
+    if !parent_specs.is_empty() {
+        // Our explicit glob pathspecs must work under GIT_LITERAL_PATHSPECS.
+        args.push("--no-literal-pathspecs");
+    }
+    args.extend([
+        "status",
+        "--porcelain",
+        "-z",
+        "--untracked-files=all",
+        "--ignored=matching",
+        "--",
+    ]);
+    if include_sources {
+        args.push(".");
+    }
+    args.extend(parent_specs.iter().map(String::as_str));
+    let status = git_bytes(root, &args, deadline)?;
+    Ok(parse_porcelain_z(&status)?)
+}
+
 /// Select immediate files, including deleted names absent from read_dir.
 /// The existing snapshot_input predicate decides which returned names count.
-fn parent_snapshot_pathspecs(prefix: &str) -> Vec<String> {
+fn parent_snapshot_pathspecs(prefix: &str, include_current: bool) -> Vec<String> {
     let mut specs = Vec::new();
-    let mut parent = String::new();
-    for _ in Path::new(prefix).components().take(SNAPSHOT_PARENT_LIMIT) {
-        parent.push_str("../");
+    let depth = Path::new(prefix)
+        .components()
+        .count()
+        .min(SNAPSHOT_PARENT_LIMIT);
+    for distance in usize::from(!include_current)..=depth {
+        let parent = "../".repeat(distance);
         specs.push(format!(":(literal){parent}package.json"));
         specs.push(format!(":(glob){parent}*.config.*"));
         specs.push(format!(":(glob){parent}vitest.workspace.*"));

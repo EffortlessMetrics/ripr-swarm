@@ -355,8 +355,12 @@ existing rules and limits.
   differs from `HEAD`, including a deleted config.
 - Scripts that call a shell script or Makefile, and configs reached
   through them, are not seen.
-- A parent config across a separate repository boundary has no revision in
-  the analyzed repository’s `HEAD`.
+- When the walk crosses a submodule pointer, a committed-history run
+  checks the superproject’s `HEAD` for a gitlink to the exact child commit
+  and checks the ancestor runner configs against that superproject revision.
+  A missing or mismatched gitlink, a changed config, or an unresolved
+  superproject keeps the snapshot medium. The same 16-level bound covers
+  the entire walk across nested submodules.
 - An untracked or ignored `.snap` file is refused only in a
   committed-history run; a `--worktree` run still reads the working tree
   (#7708 item 3).
@@ -439,7 +443,10 @@ existing rules and limits.
    `rootDir` option: strong. A package whose `.git` file is a submodule
    pointer (`gitdir: ../../.git/modules/app`) under a superproject whose
    `jest.config.js` sets a `snapshotResolver`: medium; the same package with a
-   worktree pointer (`gitdir: ../.git/worktrees/app`): strong.
+   worktree pointer (`gitdir: ../.git/worktrees/app`): strong. In a
+   committed-history run, removing a superproject resolver locally keeps
+   the child’s snapshot medium. Committing its removal with the correct
+   child revision restores eligibility for strong credit.
 9. Rule 3, effect seam (`queue.push("shipped " + id)` in `enqueue`, or in
    `Outbox.send`): `expect(enqueue([], 7))`, `const r = enqueue([], 7);
    expect(r)` and `const box = new Outbox(); expect(box.send(7))` with a
