@@ -301,8 +301,9 @@ fn record_field_parts(
 
 /// #17961: the fields of `parameter` that `owner`'s body reads, when it
 /// reads the parameter only as `parameter.field`. Any other use (passed on,
-/// matched, borrowed whole, named inside a macro's tokens) gives `None`, and
-/// the argument keeps all its values.
+/// matched, borrowed whole, a shorthand `W { p }` field, named inside a
+/// macro's tokens) or no field read at all gives `None`, and the argument keeps all
+/// its values.
 fn parameter_fields_read(
     owner: &FunctionSummary,
     parameter: &str,
@@ -352,6 +353,11 @@ fn parameter_fields_read(
             })
             .and_then(|field| field.name_ref())?;
         fields.insert(field.text().trim_start_matches("r#").to_string());
+    }
+    // No field read seen (a destructured or unused parameter) says nothing
+    // about which values reach the owner: keep the whole argument.
+    if fields.is_empty() {
+        return None;
     }
     Some(fields)
 }

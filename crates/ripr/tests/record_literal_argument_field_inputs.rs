@@ -44,8 +44,19 @@ impl Drop for Scratch {
 /// The `return_value` finding for `owner` (the body of `adult`, changed from
 /// `> 18` to `>= 18` on its line) and `body`, the whole body of the one test.
 fn return_value_finding(owner: &str, before: &str, body: &str) -> Result<Value, String> {
+    return_value_finding_in("adult(p: &P)", owner, before, body)
+}
+
+/// As [`return_value_finding`], with `signature` (the text after `pub fn `)
+/// in place of `adult(p: &P)`.
+fn return_value_finding_in(
+    signature: &str,
+    owner: &str,
+    before: &str,
+    body: &str,
+) -> Result<Value, String> {
     let lib = format!(
-        "pub struct P {{\n    pub age: u32,\n    pub score: u32,\n}}\n\nfn age_of(p: &P) -> u32 {{\n    p.age\n}}\n\npub fn adult(p: &P) -> bool {{\n    {owner}\n}}\n\n#[cfg(test)]\nmod tests {{\n    use super::*;\n\n    #[test]\n    fn t() {{\n        {body}\n    }}\n}}\n"
+        "pub struct P {{\n    pub age: u32,\n    pub score: u32,\n}}\n\nfn age_of(p: &P) -> u32 {{\n    p.age\n}}\n\npub fn {signature} -> bool {{\n    {owner}\n}}\n\n#[cfg(test)]\nmod tests {{\n    use super::*;\n\n    #[test]\n    fn t() {{\n        {body}\n    }}\n}}\n\npub struct W<'a> {{\n    pub p: &'a P,\n}}\n"
     );
     let diff = format!(
         "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -11,1 +11,1 @@\n-    {before}\n+    {owner}\n"
@@ -159,4 +170,45 @@ fn a_spread_base_record_keeps_the_whole_argument() -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+#[test]
+fn an_owner_with_no_field_read_keeps_the_whole_argument() -> Result<(), String> {
+    // A destructured parameter has no `p.field` read at all, and `W { p }`
+    // passes the record on whole. Neither may drop the `18` on `age`, which
+    // reaches the changed comparison in both owners: the activation inputs
+    // keep it, as they did before #17961.
+    let body = "assert_eq!(adult(&P { age: 18, score: 7 }), false);";
+    let rows = [
+        ("adult(P { age, .. }: &P)", "*age >= 18", "*age > 18"),
+        (
+            "adult(p: &P)",
+            "p.score < 100 && W { p }.p.age >= 18",
+            "p.score < 100 && W { p }.p.age > 18",
+        ),
+    ];
+    for (signature, owner, before) in rows {
+        let finding = return_value_finding_in(signature, owner, before, body)?;
+        let keeps_boundary = finding["activation"]["observed_values"]
+            .as_array()
+            .ok_or("missing observed_values")?
+            .iter()
+            .any(|value| {
+                value["context"] == "function_argument"
+                    && value["value"]
+                        .as_str()
+                        .is_some_and(|text| text.ends_with("= 18"))
+            });
+        if !keeps_boundary {
+            return Err(format!(
+                "{signature} {{ {owner} }} dropped the 18 on age: {finding}"
+            ));
+        }
+    }
+    // The pass-on owner still reads the boundary as exposed.
+    let finding = return_value_finding_in("adult(p: &P)", rows[1].1, rows[1].2, body)?;
+    match classification(&finding) {
+        "exposed" => Ok(()),
+        class => Err(format!("W {{ p }} owner read {class}: {finding}")),
+    }
 }
