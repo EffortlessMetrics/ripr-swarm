@@ -284,3 +284,46 @@ fn conftest_dispatch_uses_its_own_module() -> Result<(), String> {
     assert_eq!(related_test_relation(test("test_inline")?, owner), None);
     Ok(())
 }
+
+#[test]
+fn inert_builtin_descriptors_and_unrelated_bindings_stay_excluded() -> Result<(), String> {
+    let plain = format!("{DOUBLE}{INLINE}").replace("{\"status\": 500}", "200");
+    let static_method = plain.replace("def get(self, path)", "@staticmethod\n    def get(path)");
+    let class_method = plain.replace(
+        "def get(self, path)",
+        "@classmethod\n    def get(cls, path)",
+    );
+    let unrelated = format!("{plain}\nmatch 1:\n    case other: pass\n");
+    let other_field = plain
+        .replace(
+            "class FakeClient:",
+            "class Record: pass\n\nclass FakeClient:\n    def __init__(self, other):\n        other.get = 0\n",
+        )
+        .replace("FakeClient()", "FakeClient(Record())");
+    for module in [&static_method, &class_method, &unrelated, &other_field] {
+        assert_eq!(relation(module, "test_inline")?, None, "{module}");
+    }
+
+    let shadowed = format!(
+        "def staticmethod(fn):\n    return lambda self, path: StatusView(False).get(path)\n\n{}",
+        static_method.replace("== 200", "== {\"status\": 500}")
+    );
+    let captured = format!("{DOUBLE}\nmatch StatusView:\n    case FakeClient: pass\n{INLINE}")
+        .replace("FakeClient()", "FakeClient(False)");
+    let alias = other_field
+        .replace("other.get = 0", "other = self\n        other.get = impl")
+        .replace("self, other", "self, other, impl")
+        .replace(
+            "FakeClient(Record())",
+            "FakeClient(Record(), StatusView(False).get)",
+        )
+        .replace("== 200", "== {\"status\": 500}");
+    for module in [shadowed, captured, alias] {
+        assert_eq!(
+            relation(&module, "test_inline")?,
+            Some(PythonRelationKind::SyntacticCall),
+            "{module}"
+        );
+    }
+    Ok(())
+}

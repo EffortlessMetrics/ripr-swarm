@@ -16,10 +16,9 @@
 //! imports, defines as a function or assigns at module level. A module with a
 //! star import records no class at all.
 
-use super::module_constants::{
-    class_scope_names, visit_exprs_in_statements, visit_statements, walk_expr,
-};
-use rustpython_parser::ast::{Expr, ExprContext, Stmt, StmtClassDef};
+use super::module_callees::{own_scope_bindings, own_scope_binds};
+use super::module_constants::{visit_exprs_in_statements, visit_statements, walk_expr};
+use rustpython_parser::ast::{Arguments, Expr, ExprContext, Stmt, StmtClassDef};
 use std::collections::HashMap;
 
 /// A plain class the test module defines and the method names its body
@@ -38,9 +37,19 @@ impl TestModuleClass {
 
 /// The plain module-level classes in `statements` (see the module docs).
 pub(super) fn plain_module_classes(statements: &[Stmt]) -> Vec<TestModuleClass> {
+    if !statements
+        .iter()
+        .any(|stmt| matches!(stmt, Stmt::ClassDef(_)))
+    {
+        return Vec::new();
+    }
     let Some(mut bindings) = binding_counts(statements) else {
         return Vec::new();
     };
+    let builtin_decorators = ["staticmethod", "classmethod"]
+        .into_iter()
+        .filter(|name| !bindings.contains_key(*name))
+        .collect::<Vec<_>>();
     // A unique class definition is not an imported or assigned delegate
     // name. Calls to its constructor are checked separately below.
     let plain: Vec<_> = statements
@@ -77,26 +86,35 @@ pub(super) fn plain_module_classes(statements: &[Stmt]) -> Vec<TestModuleClass> 
                     function.name.as_str(),
                     &function.body,
                     &function.decorator_list,
+                    &function.args,
                 )),
                 Stmt::AsyncFunctionDef(function) => Some((
                     function.name.as_str(),
                     &function.body,
                     &function.decorator_list,
+                    &function.args,
                 )),
                 _ => None,
             })
             .collect();
         let mut methods: Vec<String> = defined
             .iter()
-            .map(|(method, _, _)| method.to_string())
+            .map(|(method, ..)| method.to_string())
             .collect();
         // A decorator or a second binding can replace the method altogether.
         // One method that may reach the owner makes even a sibling call
         // through `self` a possible path to it.
-        if defined.iter().any(|(method, body, decorators)| {
-            !decorators.is_empty()
+        if defined.iter().any(|(method, body, decorators, args)| {
+            // The builtin descriptors only change how the receiver is passed.
+            // A class or module binding can replace either decorator.
+            let wrapped = decorators.iter().any(|decorator| {
+                !matches!(decorator, Expr::Name(name)
+                    if builtin_decorators.contains(&name.id.as_str())
+                        && !members.contains_key(name.id.as_str()))
+            });
+            wrapped
                 || members.get(*method) != Some(&1)
-                || may_delegate(body, &bindings, &inert, &methods)
+                || may_delegate(body, args, &bindings, &inert, &methods)
         }) {
             methods.clear();
         }
@@ -108,14 +126,14 @@ pub(super) fn plain_module_classes(statements: &[Stmt]) -> Vec<TestModuleClass> 
     classes
 }
 
-/// Count every binding in the scope, including unpacked targets. If the
-/// scope has unenumerated bindings, we cannot prove a class or method unique.
+/// Count unpacked targets and match captures individually. Only a star
+/// import can bind arbitrary names in this walk.
 fn binding_counts(statements: &[Stmt]) -> Option<HashMap<String, usize>> {
     let mut counts = HashMap::new();
-    for name in class_scope_names(statements)? {
-        *counts.entry(name).or_default() += 1;
-    }
-    Some(counts)
+    own_scope_bindings(statements, &mut |name| {
+        *counts.entry(name.to_owned()).or_default() += 1;
+    });
+    (!counts.contains_key("*")).then_some(counts)
 }
 
 /// Module-level classes whose construction runs no code of the module: no
@@ -166,6 +184,7 @@ const INERT_BUILTINS: [&str; 18] = [
 /// count, so a sibling method or a stored callable cannot hide delegation.
 fn may_delegate(
     body: &[Stmt],
+    args: &Arguments,
     bindings: &HashMap<String, usize>,
     inert: &[String],
     methods: &[String],
@@ -178,7 +197,15 @@ fn may_delegate(
         // An instance attribute can override a class method, for example
         // `self.get = impl` with an owner method injected into `__init__`.
         Expr::Attribute(attr) if attr.ctx != ExprContext::Load => {
-            delegates |= methods.iter().any(|method| method == attr.attr.as_str());
+            if methods.iter().any(|method| method == attr.attr.as_str()) {
+                // A distinct parameter is not the bound receiver. A local
+                // assignment could alias it back to `self`.
+                let other_parameter = matches!(attr.value.as_ref(), Expr::Name(base)
+                    if args.posonlyargs.iter().chain(&args.args).skip(1).chain(&args.kwonlyargs)
+                        .any(|arg| arg.def.arg == base.id)
+                        && !own_scope_binds(body, base.id.as_str()));
+                delegates |= !other_parameter;
+            }
         }
         Expr::Call(call) => {
             let inert_call = matches!(

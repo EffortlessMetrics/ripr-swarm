@@ -827,8 +827,9 @@ comments, strings, and docstrings:
   does not also import, assign or redefine its name, including through
   unpacking. A local must hold the construction as its entire assigned
   value. A parameter that shadows the class name or a fixture defined in
-  another file cannot establish that receiver. A decorated method, a
-  replacement binding in the class body, or an instance assignment such
+  another file cannot establish that receiver. A method decorator other
+  than an unshadowed builtin `staticmethod` or `classmethod`, a replacement
+  binding in the class body, or an instance assignment such
   as `self.get = impl` keeps the call (#18755, #19233). The same applies
   when a method body, including a match guard, names an import, a
   module-level function or a module-level assigned name, or calls anything
