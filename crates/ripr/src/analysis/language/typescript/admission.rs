@@ -134,6 +134,7 @@ pub(crate) struct TypeScriptAdmissionContext {
     /// export. A CommonJS `{ default: check } = require(...)` reads a
     /// property that may be absent (#16431 review).
     esm_default_locals: BTreeSet<String>,
+    tap_test_receivers: BTreeSet<String>,
 }
 
 impl TypeScriptAdmissionContext {
@@ -211,6 +212,7 @@ impl TypeScriptAdmissionContext {
                 })
                 .collect(),
             reexport_names: reexport_spellings(statements),
+            tap_test_receivers: super::tap::esm_test_receivers(program, &esm_imports, imports),
             esm_default_locals: esm_imports
                 .iter()
                 .filter(|import| !import.namespace && import.imported.as_deref() == Some("default"))
@@ -375,7 +377,9 @@ impl TypeScriptAdmissionContext {
             .iter()
             // ESM namespace objects are not callable runner registrations.
             // A literal CommonJS require has imported = Some("default").
-            .filter(|import| import.imported.is_some())
+            .filter(|import| {
+                import.imported.is_some() || self.tap_test_receivers.contains(&import.local)
+            })
             .cloned()
             .collect();
         Self {
@@ -393,6 +397,7 @@ impl TypeScriptAdmissionContext {
             imports,
             test_dir: self.test_dir.clone(),
             esm_default_locals: self.esm_default_locals.clone(),
+            tap_test_receivers: self.tap_test_receivers.clone(),
             ..Self::default()
         }
     }
@@ -407,11 +412,15 @@ impl TypeScriptAdmissionContext {
         names: &RegistrationNames,
     ) -> bool {
         let mut scan = Scan::new(self, false);
-        if let Some((Expression::Identifier(root), _, _)) = registration_shape(call)
-            && names.binds(root.name.as_str(), &self.imports)
-        {
+        let root = self.tap_test_member(call).or_else(|| {
+            let (Expression::Identifier(id), _, _) = registration_shape(call)? else {
+                return None;
+            };
+            Some(id.name.as_str())
+        });
+        if let Some(root) = root.filter(|name| names.binds(name, &self.imports)) {
             scan.scopes
-                .push(BTreeMap::from([(root.name.to_string(), Bound::Local)]));
+                .push(BTreeMap::from([(root.to_string(), Bound::Local)]));
         } else {
             scan.scopes.push(BTreeMap::new());
         }
@@ -474,6 +483,14 @@ impl TypeScriptAdmissionContext {
             return ImportClass::Runner;
         }
         classify_source(&import.source, &self.test_dir)
+    }
+
+    pub(super) fn tap_test_member<'a>(
+        &self,
+        call: &'a oxc_ast::ast::CallExpression<'_>,
+    ) -> Option<&'a str> {
+        super::tap::test_member_receiver(call)
+            .filter(|name| self.tap_test_receivers.contains(*name))
     }
 
     pub(super) fn binds_tap_test(&self, local: Option<&str>) -> bool {
@@ -1601,6 +1618,13 @@ impl<'c> Scan<'c> {
         &self,
         call: &'b oxc_ast::ast::CallExpression<'a>,
     ) -> Option<Registration<'a, 'b>> {
+        if let Some(root) = self.context.tap_test_member(call) {
+            return matches!(self.resolve(root), Name::Import(_)).then_some(Registration {
+                kind: RegistrationKind::Test,
+                factory_args: &[],
+                table: false,
+            });
+        }
         let (root, factory, playwright_describe) = registration_shape(call)?;
         let Expression::Identifier(root) = root else {
             return None;

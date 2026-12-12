@@ -11,4 +11,5 @@ tests = [
   "crates/ripr/tests/extracted_helper_header_17366.rs::a_real_bound_change_in_the_extracted_shape_keeps_its_probes",
   "crates/ripr/tests/extracted_helper_header_17366.rs::a_changed_signature_of_a_function_that_exists_at_base_keeps_its_probe",
   "crates/ripr/tests/extracted_helper_header_17366.rs::a_renamed_function_keeps_its_signature_probe",
+  "crates/ripr/tests/extracted_helper_header_17366.rs::a_new_generic_function_with_an_observing_test_reaches_verify_complete",
 ]
