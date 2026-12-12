@@ -17,6 +17,132 @@ use super::{
 use crate::tests::{temp_dir, with_temp_cwd, write};
 
 #[test]
+fn no_panic_schema_executes_only_its_complete_scanner() -> Result<(), String> {
+    for schema in ["0.1", "0.2", "0.3"] {
+        with_temp_cwd(
+            &format!("panic-selected-scan-{schema}"),
+            |root| -> Result<(), String> {
+                write(
+                    &root.join("policy/no-panic-allowlist.toml"),
+                    &format!("schema_version = \"{schema}\"\n"),
+                );
+                let paths = [
+                    "crates/ripr/src/lib.rs",
+                    "crates/ripr/tests/control.rs",
+                    "xtask/src/main.rs",
+                    "tools/repo-policy/src/lib.rs",
+                ];
+                for path in paths {
+                    write(&root.join(path), "fn control() {}\n");
+                }
+                let mut legacy_roots = Vec::new();
+                let mut semantic_roots = Vec::new();
+                super::check_no_panic_family_with_collectors(
+                    |path, patterns| {
+                        legacy_roots.push(path.to_path_buf());
+                        collect_panic_findings(path, patterns)
+                    },
+                    |path, patterns| {
+                        semantic_roots.push(path.to_path_buf());
+                        collect_semantic_panic_findings(path, patterns)
+                    },
+                )?;
+                let expected: Vec<_> = super::no_panic_source_roots()
+                    .into_iter()
+                    .map(std::path::Path::to_path_buf)
+                    .collect();
+                if schema == "0.1" {
+                    assert_eq!(legacy_roots, expected);
+                    assert!(semantic_roots.is_empty(), "legacy mode ran a semantic scan");
+                } else {
+                    assert_eq!(semantic_roots, expected);
+                    assert!(
+                        legacy_roots.is_empty(),
+                        "semantic mode ran a discarded scan"
+                    );
+                }
+
+                // The selected real collector must still inspect every root and
+                // refuse new unallowed findings, including on the next invocation.
+                for path in paths {
+                    write(
+                        &root.join(path),
+                        concat!("fn control() { pan", "ic!(\"control\"); }\n"),
+                    );
+                }
+                let Err(error) = super::check_no_panic_family_impl() else {
+                    return Err(format!("schema {schema} accepted unallowed panic calls"));
+                };
+                let mut diagnostics = error.lines();
+                assert_eq!(
+                    diagnostics.next(),
+                    Some(
+                        "check-no-panic-family failed; see target/ripr/reports/no-panic-family.md"
+                    )
+                );
+                let findings: Vec<_> = diagnostics.collect();
+                assert_eq!(findings.len(), paths.len());
+                let report =
+                    fs::read_to_string(root.join("target/ripr/reports/no-panic-family.md"))
+                        .map_err(|error| error.to_string())?;
+                for path in paths {
+                    assert!(findings.iter().any(|finding| {
+                        finding.starts_with(&format!("{path}:"))
+                            && finding.ends_with("contains unallowed panic-family 'panic_macro'; add exact allowlist entry with explanation")
+                    }), "missing unallowed panic diagnostic for {path}: {error}");
+                    assert!(
+                        report.contains(path),
+                        "missing finding for {path}: {report}"
+                    );
+                }
+                Ok(())
+            },
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
+fn no_panic_selected_scan_errors_remain_errors() -> Result<(), String> {
+    for schema in ["0.1", "0.2", "0.3"] {
+        with_temp_cwd(
+            &format!("panic-selected-error-{schema}"),
+            |root| -> Result<(), String> {
+                write(
+                    &root.join("policy/no-panic-allowlist.toml"),
+                    &format!("schema_version = \"{schema}\"\n"),
+                );
+                write(&root.join("crates/ripr/src/lib.rs"), "fn control() {}\n");
+                let failure = "selected scan could not read its source";
+                let mut legacy_calls = 0;
+                let mut semantic_calls = 0;
+                let outcome = super::check_no_panic_family_with_collectors(
+                    |_, _| {
+                        legacy_calls += 1;
+                        Err(failure.to_string())
+                    },
+                    |_, _| {
+                        semantic_calls += 1;
+                        Err(failure.to_string())
+                    },
+                );
+                assert_eq!(outcome, Err(failure.to_string()));
+                assert!(
+                    !root.join("target/ripr/reports/no-panic-family.md").exists(),
+                    "a failed scan must not publish a passing report"
+                );
+                assert_eq!(
+                    (legacy_calls, semantic_calls),
+                    if schema == "0.1" { (1, 0) } else { (0, 1) }
+                );
+                Ok(())
+            },
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
 fn repo_policy_package_is_enforced_and_proposed() -> Result<(), String> {
     with_temp_cwd("repo-policy-panic-roots", |root| -> Result<(), String> {
         let paths = [
