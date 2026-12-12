@@ -2968,6 +2968,7 @@ fn write_report_packet_index_corpus(
         "missing_assistant_proof",
         "missing_receipts",
         "coverage_grip_present",
+        "malformed_agent_receipt",
     ]
     .into_iter()
     .map(|id| {
@@ -20827,6 +20828,7 @@ fn dogfood_report_packet_index_scenarios_have_checked_receipts() -> Result<(), S
             ("missing_assistant_proof", "warn"),
             ("missing_receipts", "warn"),
             ("coverage_grip_present", "warn"),
+            ("malformed_agent_receipt", "warn"),
         ] {
             assert!(
                 scenarios.iter().any(|scenario| scenario.name == required.0
