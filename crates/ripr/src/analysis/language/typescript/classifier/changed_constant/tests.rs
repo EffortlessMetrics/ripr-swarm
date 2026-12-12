@@ -1,12 +1,9 @@
 use super::*;
 
 fn read(old: &str, new: &str) -> Option<TsChangedConstant> {
-    typescript_changed_constant(
-        Path::new("src/a.ts"),
-        &ProbeFamily::Predicate,
-        Some(old),
-        new,
-    )
+    let file = Path::new("src/a.ts");
+    let new_text = typescript_changed_boundary_text(file, &ProbeFamily::Predicate, Some(old), new);
+    typescript_changed_constant(file, &ProbeFamily::Predicate, Some(old), new, &new_text)
 }
 
 fn named(old: &str, new: &str) -> Option<(String, Vec<String>, Option<i64>)> {
@@ -103,6 +100,7 @@ fn other_edits_are_not_a_constant_change() {
             Path::new("src/a.ts"),
             &ProbeFamily::Predicate,
             None,
+            "  if (x > 4) {",
             "  if (x > 4) {"
         ),
         None

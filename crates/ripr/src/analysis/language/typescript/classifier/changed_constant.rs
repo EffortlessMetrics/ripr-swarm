@@ -88,15 +88,18 @@ pub(crate) fn typescript_changed_constant(
     family: &ProbeFamily,
     old_line: Option<&str>,
     new_line: &str,
+    new_text: &str,
 ) -> Option<TsChangedConstant> {
     if *family != ProbeFamily::Predicate {
         return None;
     }
     let old_line = old_line?;
-    let new_text = typescript_changed_boundary_text(file, family, Some(old_line), new_line);
+    // `new_text` is the caller's `typescript_changed_boundary_text` of this
+    // edit; reusing it keeps the parse budget (#17484) to one extra
+    // selection per predicate, for the old side.
     let old_text = typescript_changed_boundary_text(file, family, Some(new_line), old_line);
     let (Some(new), Some(old)) = (
-        comparison_operands(&new_text),
+        comparison_operands(new_text),
         comparison_operands(&old_text),
     ) else {
         // The changed-comparison selection refused the edit (a second token
