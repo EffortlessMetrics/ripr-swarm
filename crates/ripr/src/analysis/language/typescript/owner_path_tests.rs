@@ -463,19 +463,62 @@ fn owner_path_projection_reads_only_present_and_unanchored_paths() {
     }
 }
 
-/// A dynamic `import()` of the owner module is never parsed, so the binding
-/// stays unknown rather than an affirmative mismatch. Its assertion stays
-/// unread, as before.
+/// `const { owner } = await import(<owner module>)` binds the owner, so the
+/// destructure anchors the call like a `require` of that module (#6940).
 #[test]
-fn owner_path_dynamic_import_destructure_stays_unknown() -> Result<(), String> {
+fn owner_path_dynamic_import_destructure_of_owner_module_is_trusted() -> Result<(), String> {
     check(&Case {
         name: "dynamic import destructure",
         test_source: "import { applyDiscount } from '../src/pricing';\ntest('discounts', async () => {\n  const { applyDiscount } = await import('../src/pricing');\n  expect(applyDiscount(100)).toBe(90);\n});\n",
+        relation: TypeScriptRelationKind::DirectOwnerCall,
+        disposition: TypeScriptOwnerPathDisposition::TrustedOwnerPath,
+        observes: true,
+        ..DIRECT
+    })
+}
+
+/// Discriminating control: the same destructure from another module binds
+/// that module's function, an affirmative unrelated source (#6940).
+#[test]
+fn owner_path_dynamic_import_destructure_of_other_module_is_unrelated() -> Result<(), String> {
+    check(&Case {
+        name: "dynamic import destructure of another module",
+        test_source: "import { applyDiscount } from '../src/pricing';\ntest('discounts', async () => {\n  const { applyDiscount } = await import('../src/legacy');\n  expect(applyDiscount(100)).toBe(90);\n});\n",
         relation: TypeScriptRelationKind::SameFileProximity,
-        disposition: TypeScriptOwnerPathDisposition::UnresolvedAliasOrReexport,
+        disposition: TypeScriptOwnerPathDisposition::RejectedUnrelatedImportOrDestructure,
         observes: false,
         ..DIRECT
     })
+}
+
+/// An unawaited dynamic import binds a promise, and a trailing `.then` reads
+/// something other than the namespace: both stay unknown.
+#[test]
+fn owner_path_unawaited_dynamic_import_destructure_stays_unknown() -> Result<(), String> {
+    for (name, test_source) in [
+        (
+            "unawaited dynamic import",
+            "import { applyDiscount } from '../src/pricing';\ntest('discounts', async () => {\n  const { applyDiscount } = import('../src/pricing');\n  expect(applyDiscount(100)).toBe(90);\n});\n",
+        ),
+        (
+            "dynamic import with then",
+            "import { applyDiscount } from '../src/pricing';\ntest('discounts', async () => {\n  const { applyDiscount } = await import('../src/pricing').then((m) => m);\n  expect(applyDiscount(100)).toBe(90);\n});\n",
+        ),
+        (
+            "dynamic import template specifier",
+            "import { applyDiscount } from '../src/pricing';\ntest('discounts', async () => {\n  const { applyDiscount } = await import(`../src/${name}`);\n  expect(applyDiscount(100)).toBe(90);\n});\n",
+        ),
+    ] {
+        check(&Case {
+            name,
+            test_source,
+            relation: TypeScriptRelationKind::SameFileProximity,
+            disposition: TypeScriptOwnerPathDisposition::UnresolvedAliasOrReexport,
+            observes: false,
+            ..DIRECT
+        })?;
+    }
+    Ok(())
 }
 
 /// The destructure extractor reads one line, so a dynamic import whose

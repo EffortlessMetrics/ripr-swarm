@@ -6179,12 +6179,33 @@ fn owner_name_destructure_binding_mismatch(
                     workspace_root,
                 ));
             }
-            // A dynamic `import(...)` source is never parsed, so where it
-            // points stays unknown: a shadow for the legacy answer (the
-            // assertion stays unread), but not an affirmative mismatch. The
-            // extractor is line-based, so an initializer that continues on
-            // the next line (`= await` / `=` then `import(...)`) leaves an
-            // empty remainder here: its source is unseen, hence unknown too.
+            // `await import("<path>")` (#6940): resolved like `require`.
+            // Destructuring the module namespace binds the owner only when
+            // the owner is a plain named export, so an owner-module source
+            // for any other owner shape stays unknown.
+            if let Some(source) = awaited_dynamic_import_source(init) {
+                return match import_source_resolution(
+                    &test.file,
+                    &source,
+                    owner,
+                    alias_map,
+                    workspace_root,
+                ) {
+                    ImportSourceResolution::OwnerModule
+                        if !dynamic_import_destructure_binds_owner(owner) =>
+                    {
+                        Some(OwnerBindingMismatch::Unresolved)
+                    }
+                    resolution => from_resolution(resolution),
+                };
+            }
+            // Any other dynamic `import(...)` shape (not awaited, a computed
+            // or template specifier, a trailing `.then`/member/cast) stays
+            // unknown: a shadow for the legacy answer (the assertion stays
+            // unread), but not an affirmative mismatch. The extractor is
+            // line-based, so an initializer that continues on the next line
+            // (`= await` / `=` then `import(...)`) leaves an empty remainder
+            // here: its source is unseen, hence unknown too.
             let after_await = init.trim_start_matches("await").trim_start();
             if after_await.is_empty() || after_await.starts_with("import(") {
                 return Some(OwnerBindingMismatch::Unresolved);
@@ -6247,6 +6268,17 @@ fn owner_name_destructured_from_owner_source(
                 )
                 .is_some_and(|module| module == normalized_module_path(&owner.file));
             }
+            // `await import("<path>")` of the owner's module (#6940).
+            if let Some(source) = awaited_dynamic_import_source(init) {
+                return dynamic_import_destructure_binds_owner(owner)
+                    && normalized_relative_import_module(
+                        &test.file,
+                        &source,
+                        alias_map,
+                        workspace_root,
+                    )
+                    .is_some_and(|module| module == normalized_module_path(&owner.file));
+            }
             let init_ident: String = init
                 .chars()
                 .take_while(|ch| ch.is_ascii_alphanumeric() || *ch == '_' || *ch == '$')
@@ -6263,6 +6295,47 @@ fn owner_name_destructured_from_owner_source(
                     )
             })
         })
+}
+
+/// The specifier of an initializer that is exactly
+/// `await import("<path>")` (single or double quotes, or a backtick literal
+/// with no substitution). Anything else returns `None`: an unawaited import
+/// binds a promise, and a trailing `.then(...)`, member access or cast means
+/// the destructure no longer reads the module namespace (#6940).
+fn awaited_dynamic_import_source(init: &str) -> Option<String> {
+    let after_await = init.strip_prefix("await")?;
+    if !after_await.starts_with(char::is_whitespace) {
+        return None;
+    }
+    let rest = after_await
+        .trim_start()
+        .strip_prefix("import(")?
+        .trim_start();
+    let quote = rest.chars().next()?;
+    if !matches!(quote, '"' | '\'' | '`') {
+        return None;
+    }
+    let body = rest.strip_prefix(quote)?;
+    let end = body.find(quote)?;
+    let specifier = &body[..end];
+    if quote == '`' && specifier.contains("${") {
+        return None;
+    }
+    let tail = body[end + quote.len_utf8()..]
+        .trim_start()
+        .strip_prefix(')')?;
+    tail.trim().is_empty().then(|| specifier.to_string())
+}
+
+/// Whether `const { <owner> } = await import(<owner module>)` binds the
+/// owner: only a plain named export of a top-level function does. A default
+/// export, a CommonJS whole-function or default export, or a class member is
+/// not a property of the module namespace under the owner's name.
+fn dynamic_import_destructure_binds_owner(owner: &TypeScriptOwner) -> bool {
+    !owner.exported_as_default
+        && !owner.commonjs_default_export
+        && !owner.commonjs_whole_function
+        && owner.class_name.is_none()
 }
 
 /// Extract the string-literal path from a `require("...")` call in `init`
