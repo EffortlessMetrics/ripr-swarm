@@ -2774,6 +2774,7 @@ pub(crate) fn ts_returned_expression_unexercised(
     alias_map: Option<&TsAliasMap>,
     workspace_root: Option<&Path>,
     other_credit_present: bool,
+    single_line_replacement: bool,
 ) -> bool {
     if other_credit_present {
         return false;
@@ -2792,6 +2793,29 @@ pub(crate) fn ts_returned_expression_unexercised(
     else {
         return false;
     };
+    // #11034: the synthetic input grid need never separate an identity
+    // edit. For an isolated plain return, compare the actual numeric
+    // results instead. Keep the ordinary rule for state updates.
+    let numeric_identity = single_line_replacement
+        && state_operands.is_none()
+        && super::infection_shape::edits_identity_operand(&old_expression, &new_expression)
+        && old_line_text.and_then(returned_line_expression).is_some()
+        && returned_line_expression(line_text).is_some()
+        && changed_return_runs_unconditionally(line, owner, workspace_root)
+        && super::returned_value_witness::changed_return_is_first_statement(
+            line,
+            owner,
+            workspace_root,
+        )
+        && owner.source_text.as_deref().is_some_and(|source| {
+            super::guard_entry_guard::parameter_defaults(source, &owner.params)
+                .is_some_and(|defaults| !defaults.contains(&true))
+        });
+    // A global function such as Math.abs may be shadowed by the module.
+    // Admit only flat arithmetic here, without calls or grouping.
+    if numeric_identity && (old_expression.contains('(') || new_expression.contains('(')) {
+        return false;
+    }
     // #12296: `String(...)` / `JSON.stringify(...)` fold as the built-in
     // globals only; a rebinding anywhere in the owner's file refuses.
     let mentions_conversion = |text: &str| {
@@ -2834,6 +2858,12 @@ pub(crate) fn ts_returned_expression_unexercised(
             let Some(observed) = assertion.observed_expression.as_deref() else {
                 return false;
             };
+            // A partial read may hide another call that returns -0.
+            if numeric_identity
+                && !observed_is_one_owner_call_spelling(observed, &owner.name, &receivers)
+            {
+                return false;
+            }
             if state_operands.is_some() {
                 // A state update is read through an instance (`cart.add(0)`),
                 // not a namespace import. The whole-body call count below
@@ -2889,16 +2919,34 @@ pub(crate) fn ts_returned_expression_unexercised(
                 }
             }
             for arguments in argument_lists {
-                match literal_eval::return_expressions_agree(
-                    &owner.file,
-                    &old_expression,
-                    &new_expression,
-                    &owner.params,
-                    &arguments,
-                ) {
-                    Some(true) => evaluated = true,
-                    _ => return false,
+                let agree = if numeric_identity {
+                    if arguments
+                        .iter()
+                        .any(|arg| signed_numeric_expected_value(arg).is_none())
+                    {
+                        return false;
+                    }
+                    literal_eval::return_expression_numbers(
+                        &owner.file,
+                        &old_expression,
+                        &new_expression,
+                        &owner.params,
+                        &arguments,
+                    )
+                    .is_some_and(|(old, new)| old.to_bits() == new.to_bits())
+                } else {
+                    literal_eval::return_expressions_agree(
+                        &owner.file,
+                        &old_expression,
+                        &new_expression,
+                        &owner.params,
+                        &arguments,
+                    ) == Some(true)
+                };
+                if !agree {
+                    return false;
                 }
+                evaluated = true;
             }
         }
     }
@@ -11232,6 +11280,7 @@ fn classify_resolved_owner_once(
             alias_map,
             workspace_root,
             !pin_facts.is_empty() || lookup_change.is_some(),
+            context.single_line_replacement,
         );
     // #15285: a change that only differs for a named input class is not
     // observed unless a related call supplies that class.
@@ -11721,9 +11770,14 @@ fn classify_resolved_owner_once(
             verdict.class = ExposureClass::InfectionUnknown;
             verdict.observe_state = StageState::Unknown;
             verdict.discriminate_state = StageState::Unknown;
+            let reason = if returned_expression_unexercised && shape.shape == "arithmetic_noop" {
+                "the old and new return expressions give the same number for every literal call observed by a strong assertion"
+            } else {
+                shape.reason
+            };
             verdict.missing = vec![format!(
-                "The change to `{}` is a `{}` edit: {}. No assertion is requested until a test input is shown to change the behavior.",
-                owner.name, shape.shape, shape.reason
+                "The change to `{}` is a `{}` edit: {reason}. No assertion is requested until a test input is shown to change the behavior.",
+                owner.name, shape.shape
             )];
             // #15306: the unpinned arm stays named under the unknown reading.
             if let Some((change, expected)) = &literal_arm_unpinned {
@@ -11736,7 +11790,7 @@ fn classify_resolved_owner_once(
                 shape: shape.shape,
                 summary: format!(
                     "TypeScript preview adapter does not model infection for this `{}` edit: {}.",
-                    shape.shape, shape.reason
+                    shape.shape, reason
                 ),
             });
         }
