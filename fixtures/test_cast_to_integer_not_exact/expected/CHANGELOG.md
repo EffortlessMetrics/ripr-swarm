@@ -326,3 +326,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — test_cast_to_integer_not_exact (27)
+
+Reason:
+RIPR-SPEC-0094 (#19467): the test's own local spelled like the owner's parameter no longer confirms observation; the class is unchanged and the discriminate summary now reads observation_unverified, as it already did with the local renamed
+
+Command:
+`cargo xtask goldens bless test_cast_to_integer_not_exact --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human-full.txt`

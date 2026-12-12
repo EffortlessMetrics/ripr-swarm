@@ -29,7 +29,7 @@ use super::propagation_witness::{
 use super::reach::{invokes_opaque_macro, is_proximity_only};
 use super::rust_string_literals;
 use super::text::changed_error_variant;
-use crate::analysis::classifier::oracle_binds_sink_identity;
+use crate::analysis::classifier::{oracle_binds_sink_identity, owner_result_bindings};
 use crate::analysis::extract::{group_end, mask_comments_and_strings};
 use crate::domain::*;
 
@@ -2503,7 +2503,12 @@ fn analyze_related_assertions(
     // `let` local (`subtotal` in `subtotal * 8 / 100`, `sku` in
     // `sku.get_unchecked(start..)`) is a binding no test holds, and a
     // numeric literal (`100`) matches any test input of the same number.
-    // Both confirm only in an assertion that calls the owner. Effect
+    // Both confirm only in an assertion that calls the owner, and (#19467)
+    // a binding name only where the test's word is a local holding an owner
+    // result: in `let ages = vec![40; 3]; assert_eq!(count_adults(&ages), 3)`
+    // the test's `ages` is its own local, whatever the owner calls its
+    // parameter, and an owner-bound assertion is the owner-return pin's to
+    // credit. Effect
     // families already drop owner locals from their tokens above and keep
     // parameters, because a test commonly passes its receiver by the same
     // name.
@@ -2934,6 +2939,14 @@ fn analyze_related_assertions(
         // test has without the literal.
         let full_assertion_count = test.assertions.len();
         let related_before = related.len();
+        // #19467: an owner binding name confirms only as the test local
+        // that holds an owner result. One scan per test, and none for a
+        // probe with no owner-scoped token.
+        let owner_result_names = if match_context.owner_scoped_tokens.is_empty() {
+            Vec::new()
+        } else {
+            owner_result_bindings(&test.body, match_context.owner_callee)
+        };
         for assertion in assertions {
             let assertion_count = if literal_only > 0
                 && super::literal_assertion::reads_owner_result(
@@ -3106,7 +3119,7 @@ fn analyze_related_assertions(
                 import_defeats_owner,
                 cross_package_defeats_owner,
                 owner_pinned,
-                owner_bound,
+                owner_bound.then_some(owner_result_names.as_slice()),
             );
             // #17875: the owner's name on a value of another type is that
             // type's method. Its result says nothing about the owner, so the
@@ -3272,7 +3285,7 @@ fn analyze_related_assertions(
                     import_defeats_owner,
                     cross_package_defeats_owner,
                     owner_pinned,
-                    owner_bound,
+                    owner_bound.then_some(owner_result_names.as_slice()),
                 );
                 override_defeated |= !narrowed_token_match;
                 has_token_match = narrowed_token_match;
@@ -3321,7 +3334,7 @@ fn analyze_related_assertions(
                     import_defeats_owner,
                     cross_package_defeats_owner,
                     owner_pinned,
-                    owner_bound,
+                    owner_bound.then_some(owner_result_names.as_slice()),
                 )
                 .1;
             }
@@ -3370,7 +3383,7 @@ fn analyze_related_assertions(
                         import_defeats_owner,
                         cross_package_defeats_owner,
                         owner_pinned,
-                        owner_bound,
+                        owner_bound.then_some(owner_result_names.as_slice()),
                     )
                     .1;
             }
@@ -5161,7 +5174,7 @@ fn assertion_matches_probe_detail_with_literals(
     import_defeats_owner: bool,
     cross_package_defeats_owner: bool,
     owner_pinned: bool,
-    owner_bound: bool,
+    owner_bound: Option<&[String]>,
 ) -> (bool, bool) {
     let RevealMatchContext {
         probe_tokens,
@@ -5206,6 +5219,10 @@ fn assertion_matches_probe_detail_with_literals(
     // owner-scoped token counts only when the assertion is bound to the
     // owner's result: it calls the owner, or names a test `let` bound from
     // an owner call (`let value = score(1); assert!(matches!(value, 2))`).
+    // `owner_bound` carries those `let` names: in a bound assertion a
+    // numeric literal counts, and an owner binding name counts only as one
+    // of them (#19467). The test's own local, a field or an expected-side
+    // word spelled like the owner's parameter is another entity.
     // Scope this lexical token confirmation to return assertion operands,
     // not diagnostics. Keep full text for association and rendering.
     let top_level_assertion = [
@@ -5227,7 +5244,11 @@ fn assertion_matches_probe_detail_with_literals(
     let confirmation_text = return_operands.as_deref().unwrap_or(&assertion.text);
     let confirming_token_match = probe_tokens.iter().any(|token| {
         contains_as_whole_word(confirmation_text, token)
-            && (owner_bound || !owner_scoped_tokens.contains(token))
+            && (!owner_scoped_tokens.contains(token)
+                || owner_bound.is_some_and(|owner_results| {
+                    token.starts_with(|ch: char| ch.is_ascii_digit())
+                        || owner_results.contains(token)
+                }))
     });
     let effect_literal_match = !effect_literals.is_empty()
         && rust_string_literals(&assertion.text)
@@ -5506,7 +5527,7 @@ fn assertion_matches_probe_detail(
         false,
         false,
         false,
-        false,
+        None,
     )
 }
 

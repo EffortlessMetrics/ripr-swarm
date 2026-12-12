@@ -894,6 +894,19 @@ pub(in crate::analysis) fn oracle_binds_sink_identity(
         .any(|name| contains_identifier(oracle, name))
 }
 
+/// #19467: the test locals that hold an owner result, under the same
+/// fail-closed binding scan as [`oracle_binds_sink_identity`]. A word of the
+/// changed expression that the owner binds (a parameter or local) can name
+/// the owner's value in a test only as one of these.
+pub(in crate::analysis) fn owner_result_bindings(
+    test_body: &str,
+    owner_name: Option<&str>,
+) -> Vec<String> {
+    owner_name.map_or_else(Vec::new, |owner| {
+        bound_identifiers_from_owner_calls(test_body, owner)
+    })
+}
+
 /// True when `text` contains `owner_name` immediately followed by `(` with a
 /// non-identifier character before it. Delegates to the shared
 /// `body_contains_owner_call` boundary authority so oracle text and test

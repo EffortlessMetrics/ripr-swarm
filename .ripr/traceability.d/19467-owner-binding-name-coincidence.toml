@@ -1,0 +1,9 @@
+# Registers the owner-binding-name rule (#19467) under RIPR-SPEC-0094.
+[[extend]]
+id = "RIPR-SPEC-0094"
+tests = [
+  "crates/ripr/tests/owner_binding_name_coincidence_19467.rs::a_test_local_named_like_the_owner_parameter_reads_as_the_renamed_local",
+  "crates/ripr/tests/owner_binding_name_coincidence_19467.rs::the_parameter_name_as_a_field_of_a_test_type_confirms_nothing",
+  "crates/ripr/tests/owner_binding_name_coincidence_19467.rs::the_name_on_the_expected_side_reads_as_the_renamed_expected_value",
+  "crates/ripr/tests/owner_binding_name_coincidence_19467.rs::the_owner_return_pin_still_credits_an_exact_pin_whatever_the_local_is_called",
+]

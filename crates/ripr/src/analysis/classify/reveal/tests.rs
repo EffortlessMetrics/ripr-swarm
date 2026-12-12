@@ -3505,7 +3505,7 @@ fn match_arm_literal_confirmation_respects_owner_ambiguity_and_guards() {
             import_defeats_owner,
             cross_package_defeats_owner,
             false,
-            false,
+            None,
         );
         assert_eq!(
             has_token, expected,
@@ -8027,38 +8027,56 @@ fn exact(text: &str) -> OracleFact {
     oracle(text, OracleKind::ExactValue, OracleStrength::Strong)
 }
 
-/// #5830: `subtotal` names `tax`'s parameter. A test of the unrelated
-/// `subtotal` function shares the word, not the binding, so it cannot
-/// confirm that it observes `tax`'s return value.
+/// #5830, #19467: `subtotal` names `tax`'s parameter. A test that spells
+/// the word names something of its own (another function, its own local or
+/// an expected value), so the word confirms nothing, in an assertion that
+/// calls the owner or not. `tax_reveal` refuses the owner-return pin, the
+/// route that credits an owner-bound assertion.
 #[test]
-fn owner_parameter_name_confirms_only_in_an_assertion_calling_the_owner() {
+fn owner_parameter_name_confirms_only_as_a_local_holding_the_owner_result() {
     let params = vec!["subtotal".to_string()];
     let unrelated = test_with_assertions(
         "subtotal_multiplies",
         vec![exact("assert_eq!(subtotal(3, 5), 15);")],
     );
-    let (discriminate, _) = tax_reveal("subtotal * 8 / 1000", &unrelated, &params, &|_, _| false);
-    assert_eq!(
-        discriminate.state,
-        StageState::Weak,
-        "{}",
-        discriminate.summary
-    );
-
-    let calling = test_with_assertions(
+    // The argument is the test's own `subtotal`.
+    let calling = test_with_body_assertions(
         "tax_of_subtotal",
+        "let subtotal = 300;\nassert_eq!(tax(subtotal), 24);",
         vec![exact("assert_eq!(tax(subtotal), 24);")],
     );
-    let (discriminate, _) = tax_reveal("subtotal * 8 / 1000", &calling, &params, &|_, _| false);
-    assert_eq!(
-        discriminate.state,
-        StageState::Yes,
-        "{}",
-        discriminate.summary
+    // The same test with the local renamed reads the same.
+    let renamed = test_with_body_assertions(
+        "tax_of_amount",
+        "let amount = 300;\nassert_eq!(tax(amount), 24);",
+        vec![exact("assert_eq!(tax(amount), 24);")],
     );
+    // The word on the expected side.
+    let expected_side = test_with_body_assertions(
+        "tax_equals_subtotal",
+        "let subtotal = 24;\nassert_eq!(tax(300), subtotal);",
+        vec![exact("assert_eq!(tax(300), subtotal);")],
+    );
+    for test in [&unrelated, &calling, &renamed, &expected_side] {
+        let (discriminate, _) = tax_reveal("subtotal * 8 / 1000", test, &params, &|_, _| false);
+        assert_eq!(
+            discriminate.state,
+            StageState::Weak,
+            "{}: {}",
+            test.name,
+            discriminate.summary
+        );
+        assert!(
+            discriminate.summary.contains("observation_unverified"),
+            "{}: {}",
+            test.name,
+            discriminate.summary
+        );
+    }
 
-    // A test `let` bound from an owner call holds the owner's result,
-    // so naming it confirms whatever the binding is called.
+    // A test `let` bound from an owner call holds the owner's result, so
+    // the word names that result there (the #19475 residual: this route
+    // still depends on the spelling).
     let bound = test_with_body_assertions(
         "bound_tax",
         "let subtotal = tax(300);\nassert_eq!(subtotal, 24);",
@@ -8072,8 +8090,8 @@ fn owner_parameter_name_confirms_only_in_an_assertion_calling_the_owner() {
         discriminate.summary
     );
 
-    // Without the parameter list the old token rule still confirms, which
-    // is what the first case relied on before #5830.
+    // Without the parameter list the word is not known to be the owner's
+    // binding and the general token rule confirms, as before #5830.
     let (discriminate, _) = tax_reveal("subtotal * 8 / 1000", &unrelated, &[], &|_, _| false);
     assert_eq!(
         discriminate.state,
@@ -8149,17 +8167,17 @@ fn discarded_owner_result_cannot_confirm_an_unrelated_wildcard_assertion() {
     }
 }
 
-/// RIPR-SPEC-0035 / #5830: the expected side `subtotal + tax(subtotal)`
+/// RIPR-SPEC-0035 / #5830: the expected side `subtotal + tax(1000)`
 /// calls the owner and the actual side `invoice(..)` reaches it, so both
 /// sides move together and the equality pins nothing about `tax`.
+/// The control's credit comes from the literal `1000` in an assertion that
+/// calls the owner; the test's own `subtotal` confirms nothing (#19467).
 #[test]
 fn self_computed_expected_value_is_weak_and_unconfirmed() {
     let params = vec!["subtotal".to_string()];
     let test = test_with_assertions(
         "invoice_adds_tax",
-        vec![exact(
-            "assert_eq!(invoice(3, 100), subtotal + tax(subtotal));",
-        )],
+        vec![exact("assert_eq!(invoice(3, 100), subtotal + tax(1000));")],
     );
     let (discriminate, strength) = tax_reveal("subtotal * 8 / 1000", &test, &params, &|_, name| {
         name == "invoice"
