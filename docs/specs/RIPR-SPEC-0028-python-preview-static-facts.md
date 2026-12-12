@@ -376,6 +376,13 @@ mock expectations, and custom `assert_*` helpers.
     autouse fixtures that patch the callee, a collaborator patched out of
     sight, and a direct `rules.f = fake` assignment (caught by the binding
     scan, not by patch reading).
+- For repair placement only, an uncredited truthiness assertion such as
+  `self.assertFalse(mi.exactly_n([], -1))` can already exercise the changed
+  comparison boundary (#17344). Accept a dotted call only when the imported
+  module or a package re-export identifies the owner and the assertion is
+  the only owner call on its line. When the boundary reader places that
+  call on the boundary, keep the weak verdict and direct the user to run
+  the existing test before suggesting another assertion.
 - `assert a == b` â†’ exact-value oracle; `assert a != b` and other
   non-equality comparisons â†’ relational check, weak
 - `assert isinstance(value, SomeType)` â†’ relational check, weak
