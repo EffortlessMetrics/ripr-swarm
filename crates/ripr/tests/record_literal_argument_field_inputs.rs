@@ -1,0 +1,141 @@
+//! A record literal passed to the owner carries only the fields the owner
+//! reads (#17961, case `rust/boundary-token-in-struct-literal-argument`).
+//!
+//! The owner is `pub fn adult(p: &P) -> bool { p.age > 18 }`, changed to
+//! `p.age >= 18`. A test that calls `adult(&P { age: 40, score: 18 })` never
+//! feeds the boundary to `age`: the `18` is `score`, which the owner never
+//! reads, and the test passes for either version. The finding must not read
+//! `exposed` from that literal. A test that does put `18` in `age` keeps
+//! `exposed`. Every case writes a small crate and reads the finding through
+//! `check_workspace`.
+//!
+//! Static evidence only: no case here claims a runtime mutation outcome.
+
+use ripr::{CheckInput, Mode, OutputFormat, check_workspace, render_check};
+use serde_json::Value;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn create() -> Result<Self, String> {
+        static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "ripr-record-literal-argument-{}-{}",
+            std::process::id(),
+            SEQUENCE.fetch_add(1, Ordering::Relaxed)
+        ));
+        // The guard owns only a directory this call created, and owns it
+        // before anything is written inside.
+        std::fs::create_dir(&path).map_err(|error| error.to_string())?;
+        let scratch = Self(path);
+        std::fs::create_dir(scratch.0.join("src")).map_err(|error| error.to_string())?;
+        Ok(scratch)
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The `return_value` finding for `owner` (the body of `adult`, changed from
+/// `> 18` to `>= 18` on its line) and `body`, the whole body of the one test.
+fn return_value_finding(owner: &str, before: &str, body: &str) -> Result<Value, String> {
+    let lib = format!(
+        "pub struct P {{\n    pub age: u32,\n    pub score: u32,\n}}\n\nfn age_of(p: &P) -> u32 {{\n    p.age\n}}\n\npub fn adult(p: &P) -> bool {{\n    {owner}\n}}\n\n#[cfg(test)]\nmod tests {{\n    use super::*;\n\n    #[test]\n    fn t() {{\n        {body}\n    }}\n}}\n"
+    );
+    let diff = format!(
+        "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -11,1 +11,1 @@\n-    {before}\n+    {owner}\n"
+    );
+    let scratch = Scratch::create()?;
+    let manifest =
+        "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\npublish = false\n";
+    std::fs::write(scratch.0.join("Cargo.toml"), manifest).map_err(|error| error.to_string())?;
+    std::fs::write(scratch.0.join("src/lib.rs"), lib).map_err(|error| error.to_string())?;
+    let diff_file = scratch.0.join("change.diff");
+    std::fs::write(&diff_file, diff).map_err(|error| error.to_string())?;
+    let report = check_workspace(CheckInput {
+        root: scratch.0.clone(),
+        diff_file: Some(diff_file),
+        mode: Mode::Fast,
+        format: OutputFormat::Json,
+        include_unchanged_tests: true,
+        ..CheckInput::default()
+    })?;
+    let json: Value = serde_json::from_str(&render_check(&report, &OutputFormat::Json)?)
+        .map_err(|error| error.to_string())?;
+    json["findings"]
+        .as_array()
+        .ok_or("missing findings")?
+        .iter()
+        .find(|finding| finding["probe"]["family"] == "return_value")
+        .cloned()
+        .ok_or_else(|| format!("no return_value finding: {json}"))
+}
+
+fn classification(finding: &Value) -> &str {
+    finding["classification"].as_str().unwrap_or("")
+}
+
+const OWNER: &str = "p.age >= 18";
+const BEFORE: &str = "p.age > 18";
+
+#[test]
+fn a_boundary_literal_on_another_field_is_no_boundary_input() -> Result<(), String> {
+    let cases = [
+        // The issue's row: `18` is `score`, `age` is 40.
+        "assert_eq!(adult(&P { age: 40, score: 18 }), true);",
+        // Field order does not matter.
+        "assert_eq!(adult(&P { score: 18, age: 40 }), true);",
+        // The bare `assert!` spelling.
+        "assert!(adult(&P { age: 40, score: 18 }));",
+    ];
+    for body in cases {
+        let finding = return_value_finding(OWNER, BEFORE, body)?;
+        let class = classification(&finding);
+        if class == "exposed" {
+            return Err(format!(
+                "a boundary literal on an unread field read exposed: {body}"
+            ));
+        }
+        if class != "weakly_exposed" {
+            return Err(format!(
+                "expected weakly_exposed for {body}, found {class}: {finding}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_boundary_literal_on_the_read_field_stays_exposed() -> Result<(), String> {
+    let cases = [
+        "assert_eq!(adult(&P { age: 18, score: 7 }), false);",
+        "assert_eq!(adult(&P { score: 7, age: 18 }), false);",
+    ];
+    for body in cases {
+        let finding = return_value_finding(OWNER, BEFORE, body)?;
+        let class = classification(&finding);
+        if class != "exposed" {
+            return Err(format!(
+                "expected exposed for {body}, found {class}: {finding}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn an_owner_that_passes_the_record_on_keeps_its_reading() -> Result<(), String> {
+    // The owner reads `p` through a helper, so which fields reach the
+    // comparison is not read; the argument keeps all its values, as before.
+    let body = "assert_eq!(adult(&P { age: 40, score: 18 }), true);";
+    let finding = return_value_finding("age_of(p) >= 18", "age_of(p) > 18", body)?;
+    match classification(&finding) {
+        "exposed" => Err(format!("a helper-read record read exposed: {finding}")),
+        _ => Ok(()),
+    }
+}
