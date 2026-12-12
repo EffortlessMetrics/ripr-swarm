@@ -1,0 +1,12 @@
+[[extend]]
+id = "RIPR-SPEC-0243"
+code = [
+  "crates/ripr/src/analysis/language/typescript/classifier.rs",
+  "crates/ripr/src/analysis/language/typescript/infection_shape.rs",
+  "crates/ripr/src/analysis/language/typescript/literal_eval.rs",
+]
+tests = [
+  "crates/ripr/src/analysis/language/typescript/literal_eval/tests.rs::a_floor_multiplier_can_separate_far_from_the_asserted_input",
+  "crates/ripr/src/analysis/language/typescript/tests/infection_tests.rs::an_exact_floor_assertion_needs_a_distinguishing_input",
+  "crates/ripr/src/analysis/language/typescript/tests/infection_tests.rs::floor_probes_require_an_isolated_unshadowed_call",
+]

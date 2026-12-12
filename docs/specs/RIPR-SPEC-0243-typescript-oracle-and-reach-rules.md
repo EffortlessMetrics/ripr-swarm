@@ -1881,9 +1881,26 @@ the multiplier's spelling alone reads `infection_unknown` (#11034).
 The adapter makes no assumption about the binding of `Math`. Rounding can
 leave a tested result unchanged. For example, multiplying 2 by either
 0.9 or 0.8 and rounding down gives 1. This rule requires the same bare
-identifier and one unsigned decimal multiplier. It leaves exact assertions
-and arithmetic outside the call, such as `amount - 10`, on their existing
-paths. A proven unentered branch still takes precedence.
+identifier and one unsigned decimal multiplier. A proven unentered branch
+still takes precedence. Arithmetic outside the call, such as `amount - 10`,
+keeps its existing reading.
+
+An exact assertion can also miss the edit. At 2 the usual nearby inputs
+all yield the same rounded result in both versions. For this one change,
+try one more input, the ceiling of the reciprocal of the absolute
+difference between the factors. Use it only if it is a safe integer and
+the evaluator confirms that the two results differ there. This probe
+establishes that some input separates the versions. Only the actual
+asserted inputs determine whether the tests do. When all such results
+agree, the finding reads `infection_unknown` without an assertion repair.
+An exact check at 20 still distinguishes 18 from 16.
+
+This extra probe requires a single-line replacement in a module containing
+only one exported function, its one parameter and the returned expression.
+It requires a direct owner call and declines a shadowed `Math`, parameter
+writes and references in the oracle files that could replace the global.
+It does not inspect external runtime setup. The existing literal grid
+remains available outside this case.
 
 The `String` / `JSON.stringify` fold holds only for the built-in globals. It
 is refused, and the existing verdict kept, when an owner parameter is named

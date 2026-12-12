@@ -2774,6 +2774,7 @@ pub(crate) fn ts_returned_expression_unexercised(
     alias_map: Option<&TsAliasMap>,
     workspace_root: Option<&Path>,
     other_credit_present: bool,
+    single_line_replacement: bool,
 ) -> bool {
     if other_credit_present {
         return false;
@@ -2806,6 +2807,23 @@ pub(crate) fn ts_returned_expression_unexercised(
     {
         return false;
     }
+    // Only this additional probe requires the isolated module. For other
+    // contexts retain rule 18's existing literal grid and its verdict.
+    let floor_separates = single_line_replacement
+        && state_operands.is_none()
+        && old_line_text.and_then(returned_line_expression) == Some(old_expression.as_str())
+        && returned_line_expression(line_text) == Some(new_expression.as_str())
+        && literal_eval::separating_floor_parameter(
+            &owner.file,
+            &old_expression,
+            &new_expression,
+            &owner.params,
+        )
+        .is_some_and(|param| {
+            workspace_root.is_some_and(|root| {
+                literal_eval::isolated_floor_return(root, owner, param, line_text, candidates)
+            })
+        });
     let mut evaluated = false;
     for candidate in candidates {
         if !candidate.relation.uses_oracle() {
@@ -2858,6 +2876,24 @@ pub(crate) fn ts_returned_expression_unexercised(
             // other call (`g(2)` that itself calls the owner) is opaque.
             if observed_has_other_call(observed, &owner.name) {
                 return false;
+            }
+            if floor_separates
+                && let [arguments] = argument_lists.as_slice()
+                && observed_is_one_owner_call_spelling(observed, &owner.name, &receivers)
+            {
+                if !literal_eval::return_expression_numbers(
+                    &owner.file,
+                    &old_expression,
+                    &new_expression,
+                    &owner.params,
+                    arguments,
+                )
+                .is_some_and(|(old, new)| old.to_bits() == new.to_bits())
+                {
+                    return false;
+                }
+                evaluated = true;
+                continue;
             }
             if state_operands.is_some() {
                 let masked_body = ts_mask_literals_and_comments(&candidate.test.body_text);
@@ -11225,6 +11261,7 @@ fn classify_resolved_owner_once(
             alias_map,
             workspace_root,
             !pin_facts.is_empty() || lookup_change.is_some(),
+            context.single_line_replacement,
         );
     // #15285: a change that only differs for a named input class is not
     // observed unless a related call supplies that class.

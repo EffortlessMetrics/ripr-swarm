@@ -202,3 +202,15 @@ fn unsupported_inputs_stay_unknown() {
     // mixed-type coercion is not modelled
     assert_eq!(agree("n + 1", "n + 2", &params, &["\"a\""]), None);
 }
+
+#[test]
+fn a_floor_multiplier_can_separate_far_from_the_asserted_input() {
+    let old = "Math.floor(n * 0.9)";
+    let new = "Math.floor(n * 0.8)";
+    let probe =
+        |expr| separating_floor_parameter(Path::new("owner.ts"), old, expr, &["n".to_string()]);
+    assert_eq!(probe(new), Some("n"));
+    assert_eq!(probe("Math.floor(n * 0.90)"), None);
+    assert_eq!(probe("Math.floor(n * 0.9000000000000001)"), None);
+    assert_eq!(probe("Math.floor(n * 0.81) + 1"), None);
+}

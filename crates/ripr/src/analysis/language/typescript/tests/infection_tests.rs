@@ -674,3 +674,62 @@ fn old_template_content_is_found_through_a_two_hunk_diff() -> Result<(), String>
     );
     Ok(())
 }
+
+#[test]
+fn an_exact_floor_assertion_needs_a_distinguishing_input() -> Result<(), String> {
+    let old = "  return Math.floor(amount * 0.9);";
+    let new = "  return Math.floor(amount * 0.8);";
+    let source = format!("export function price(amount: number) {{\n{new}\n}}\n");
+    let exact = weak_test("price(2)").replace("toBeGreaterThan(0)", "toBe(1)");
+    let same = finding_for("floor-pinned-same", &source, 2, old, new, &exact)?;
+    assert_eq!(same.class, ExposureClass::InfectionUnknown);
+    assert!(same.activation.missing_discriminators.is_empty());
+    let reverse = finding_for(
+        "floor-reverse",
+        &source.replace(new, old),
+        2,
+        new,
+        old,
+        &exact,
+    )?;
+    assert_eq!(reverse.class, ExposureClass::InfectionUnknown);
+
+    let mixed = exact.replace("toBe(1);", "toBe(1); expect(price(20)).toBe(18);");
+    let separated = finding_for("floor-split", &source, 2, old, new, &mixed)?;
+    assert_eq!(separated.class, ExposureClass::Exposed);
+    Ok(())
+}
+
+#[test]
+fn floor_probes_require_an_isolated_unshadowed_call() -> Result<(), String> {
+    let old = "  return Math.floor(amount * 0.9);";
+    let new = "  return Math.floor(amount * 0.8);";
+    let exact = weak_test("price(2)").replace("toBeGreaterThan(0)", "toBe(1.8)");
+    let source = format!("export function price(amount: number) {{\n{new}\n}}\n");
+    for (label, prefix) in [
+        ("local", "const Math = { floor: (x: number) => x };"),
+        ("escaped", r"const M\u0061th = { floor: (x: number) => x };"),
+        ("mutated", "globalThis.Math.floor = (x: number) => x;"),
+    ] {
+        let module = format!("{prefix}\n{source}");
+        let kept = finding_for(label, &module, 3, old, new, &exact)?;
+        assert_eq!(kept.class, ExposureClass::Exposed, "{label}");
+    }
+    let modified = exact.replace("test(", "Math.floor = x => x;\ntest(");
+    let kept = finding_for("floor-test-write", &source, 2, old, new, &modified)?;
+    assert_eq!(kept.class, ExposureClass::Exposed);
+    let changed = source.replace(") {", ") { amount *= 10;");
+    let test = exact.replace("toBe(1.8)", "toBe(18)");
+    let kept = finding_for("floor-write", &changed, 2, old, new, &test)?;
+    assert_eq!(kept.class, ExposureClass::Exposed);
+
+    // A second export rules out the extra probe. The ordinary grid can
+    // still separate the two expressions at 6, a neighbour of the call.
+    let extra = format!("export const extra = 1;\n{source}");
+    let test = exact
+        .replace("price(2)", "price(5)")
+        .replace("toBe(1.8)", "toBe(4)");
+    let same = finding_for("floor-nearby", &extra, 3, old, new, &test)?;
+    assert_eq!(same.class, ExposureClass::InfectionUnknown);
+    Ok(())
+}

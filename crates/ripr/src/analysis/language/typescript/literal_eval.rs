@@ -321,6 +321,84 @@ fn separated_on_probe_grid(
     false
 }
 
+/// #11034: when multipliers are close, their products can round alike
+/// throughout the local probe grid. Try one input at the scale where the
+/// products are a unit apart. Floating-point rounding can defeat that
+/// estimate, so only the evaluated results can establish separation.
+pub(super) fn separating_floor_parameter<'a>(
+    file: &Path,
+    old: &'a str,
+    new: &str,
+    params: &[String],
+) -> Option<&'a str> {
+    let (name, before, after) = super::infection_shape::floor_multiplier_change(old, new)?;
+    let probe = (before - after).abs().recip().ceil();
+    if params != [name] || probe > 9_007_199_254_740_991.0 {
+        return None;
+    }
+    let (a, b) = return_expression_numbers(file, old, new, params, &[probe.to_string()])?;
+    (a.to_bits() != b.to_bits()).then_some(name)
+}
+
+/// Only a module containing one plain exported function with a single
+/// parameter and this return. Imports, shadows, writes and defaults all
+/// decline the extra floor probe, including escaped identifier spellings.
+pub(super) fn isolated_floor_return(
+    root: &Path,
+    owner: &TypeScriptOwner,
+    param: &str,
+    line: &str,
+    candidates: &[TypeScriptRelatedCandidate<'_>],
+) -> bool {
+    let read = |path: &Path| {
+        let bytes = crate::analysis::committed_source::read_source_bytes(root, path).ok()??;
+        String::from_utf8(bytes).ok()
+    };
+    let Some(source) = read(&owner.file) else {
+        return false;
+    };
+    if owner.name == "Math" || param == "Math" || owner.params != [param] {
+        return false;
+    }
+    let mut lines = source.trim().lines();
+    let Some((binding, tail)) = lines
+        .next()
+        .and_then(|head| head.strip_prefix(&format!("export function {}(", owner.name)))
+        .and_then(|signature| signature.split_once(')'))
+    else {
+        return false;
+    };
+    if !(binding.trim() == param || binding.trim() == format!("{param}: number"))
+        || !matches!(tail.trim(), "{" | ": number {")
+        || lines.next().map(str::trim) != Some(line.trim())
+        || lines.next().map(str::trim) != Some("}")
+        || lines.next().is_some()
+    {
+        return false;
+    }
+    let files: std::collections::BTreeSet<_> = candidates
+        .iter()
+        .filter(|candidate| candidate.relation.uses_oracle())
+        .map(|candidate| &candidate.test.file)
+        .collect();
+    files.into_iter().all(|file| {
+        read(file).is_some_and(|test| {
+            ![
+                "Math",
+                "global",
+                "window",
+                "self",
+                "eval",
+                "Function",
+                "stubGlobal",
+                "\\",
+            ]
+            .iter()
+            .any(|name| test.contains(name))
+        })
+    })
+}
+
 /// The decimal number literals in `text`, at most `MAX_CONSTANTS` of them,
 /// so the second probe grid stays within its combination bound.
 fn numeric_literals(text: &str) -> Vec<f64> {
