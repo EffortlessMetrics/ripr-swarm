@@ -1798,6 +1798,20 @@ impl TypeScriptAdapter {
                         }),
                         None => None,
                     };
+                    // #17346: `node --test` cannot load a `.tsx`/`.jsx` file,
+                    // so no command is printed; say why instead of leaving the
+                    // gap unexplained.
+                    let extension_blocked = inferred_cmd.is_none()
+                        && verify_discovery.is_some_and(|discovery| {
+                            best_test.as_ref().is_some_and(|(file, line)| {
+                                package::node_test_extension_blocks_verify(
+                                    discovery,
+                                    file,
+                                    *line,
+                                    &options.root,
+                                )
+                            })
+                        });
                     if let Some(cmd) = inferred_cmd {
                         finding
                             .evidence
@@ -1817,6 +1831,26 @@ impl TypeScriptAdapter {
                             }
                         }
                         finding.evidence.retain(|ev| !ev.is_empty());
+                    } else if extension_blocked {
+                        finding.evidence.push(format!(
+                            "typescript_package_limitation: {}",
+                            package::NODE_TEST_EXTENSION_UNLOADABLE
+                        ));
+                        // Name the one missing field the user can act on in
+                        // place of the generic packet-contract reason.
+                        const GENERIC: &str = "why_not_actionable: TypeScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract";
+                        let reason = format!(
+                            "why_not_actionable: `node --test` cannot load `{}`: Node does not run `.tsx` or `.jsx` files without a loader, so no verify command is printed",
+                            best_test
+                                .as_ref()
+                                .map(|(file, _)| file.to_string_lossy().replace('\\', "/"))
+                                .unwrap_or_default()
+                        );
+                        for ev in &mut finding.evidence {
+                            if ev == GENERIC {
+                                ev.clone_from(&reason);
+                            }
+                        }
                     } else if let Some(discovery) = verify_discovery.or(test_package.as_ref())
                         && discovery.framework_hint.is_none()
                         && discovery.runner_hint.is_none()

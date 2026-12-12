@@ -1,0 +1,12 @@
+diff --git a/src/clamp.tsx b/src/clamp.tsx
+index 0000000..1111111 100644
+--- a/src/clamp.tsx
++++ b/src/clamp.tsx
+@@ -1,6 +1,6 @@
+ export function clamp(x) {
+-  if (x > 10) {
++  if (x >= 10) {
+     return 10;
+   }
+   return x;
+ }
