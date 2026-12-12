@@ -9879,6 +9879,15 @@ pub(crate) fn strongest_family_matching_oracle(
                 _ if push_facts.withhold(candidate.test, assertion) => {
                     (OracleKind::ExactValue, OracleStrength::Weak)
                 }
+                // #18988: the edited predicate can be on a different line
+                // from the throw. A verified boundary call pins whether
+                // that class is thrown, even when no payload was edited.
+                (Some(_), _)
+                    if matches!(probe_family, ProbeFamily::Predicate)
+                        && pin_facts.credits(&candidate.test.file, assertion) =>
+                {
+                    (OracleKind::ExactValue, OracleStrength::Strong)
+                }
                 (Some(payload), _)
                     if matches!(assertion.oracle_kind, OracleKind::ExactErrorVariant)
                         && !error_payload_credits(payload, error_facts) =>
