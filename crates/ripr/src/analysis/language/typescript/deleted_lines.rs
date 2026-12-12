@@ -456,13 +456,21 @@ fn deleted_line_owner<'a>(
         .min_by_key(|owner| owner.end_line - owner.start_line)
 }
 
+/// What a regex literal leaves behind in [`code_only`]: its two delimiters
+/// around a space. The pattern is gone, but the line still holds code, so a
+/// line whose only code is a regex literal (a wrapped `const` initializer, a
+/// call argument on its own row) is not mistaken for a lone `;` or `,`
+/// (#18932). The space keeps the pair from reading as a `//` comment opener.
+const REGEX_LITERAL_PLACEHOLDER: &str = "/ /";
+
 /// The line with comments, string-literal contents, and regex-literal
 /// contents removed, so brackets and arrows inside them are not read as
-/// code. Quotes and a token for each closed regex stay. `/` is a regex
-/// opener after an expression-position token and division after a value
-/// (`a / b`, `x) / 2`). Multi-line regex and template-literal interpolations
-/// stay on later slices (#7705 #6/#7).
-fn code_only(text: &str) -> String {
+/// code. Quotes stay, and a regex literal leaves
+/// [`REGEX_LITERAL_PLACEHOLDER`]. `/` is a regex opener after an
+/// expression-position token; otherwise it is division (`a / b`, `x) / 2`).
+/// Multi-line regex and template-literal interpolations stay on later slices
+/// (#7705 #6/#7).
+pub(super) fn code_only(text: &str) -> String {
     code_only_from(text, &mut false)
 }
 
@@ -502,11 +510,8 @@ fn code_only_from(text: &str, in_comment: &mut bool) -> String {
                     *in_comment = true;
                 }
                 '/' if slash_starts_regex_literal(&code) => {
-                    if skip_regex_contents(&mut chars) {
-                        // Keep the literal visible to the changed-line filter, including
-                        // when a multiline initializer puts only the regex on this line.
-                        code.push_str("/_/");
-                    }
+                    skip_regex_contents(&mut chars);
+                    code.push_str(REGEX_LITERAL_PLACEHOLDER);
                 }
                 _ => code.push(ch),
             },
@@ -548,8 +553,8 @@ fn trailing_word(text: &str) -> &str {
 
 /// Skip from inside a regex literal to its unescaped closing `/` that is
 /// outside a `[...]` class. An unclosed pattern consumes the rest of the
-/// line and returns false.
-fn skip_regex_contents(chars: impl Iterator<Item = char>) -> bool {
+/// line.
+fn skip_regex_contents(chars: impl Iterator<Item = char>) {
     let mut in_class = false;
     let mut escaped = false;
     for ch in chars {
@@ -561,11 +566,10 @@ fn skip_regex_contents(chars: impl Iterator<Item = char>) -> bool {
             '\\' => escaped = true,
             '[' if !in_class => in_class = true,
             ']' if in_class => in_class = false,
-            '/' if !in_class => return true,
+            '/' if !in_class => break,
             _ => {}
         }
     }
-    false
 }
 
 /// Opened minus closed parentheses in code.

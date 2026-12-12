@@ -1578,3 +1578,201 @@ fn code_replaced_by_a_multi_line_block_comment_is_base_side_evidence() -> Result
     );
     Ok(())
 }
+
+/// Candidate (new-side) findings as (line, owner name, classification).
+fn candidates(findings: &[Finding]) -> Vec<(usize, String, String)> {
+    findings
+        .iter()
+        .filter(|finding| !finding.source_currentness.is_base_side())
+        .map(|finding| {
+            (
+                finding.probe.location.line,
+                finding
+                    .probe
+                    .owner
+                    .as_ref()
+                    .map(|owner| owner.0.rsplit("::").next().unwrap_or_default().to_string())
+                    .unwrap_or_default(),
+                format!("{:?}", finding.class),
+            )
+        })
+        .collect()
+}
+
+/// #18932: a pattern Prettier wrapped onto its own row is the only code on
+/// the changed line. The stripped line used to be a lone `;`, which reads as
+/// no code, so the edit produced no finding at all. It gets the finding the
+/// one-line spelling gets, on the same owner.
+#[test]
+fn changed_regex_alone_on_its_line_is_a_candidate() -> Result<(), String> {
+    let wrapped = analyze(
+        "regex-wrapped-initializer",
+        &[
+            " const guard =",
+            "-  /^(?:proto|ctor)\\s*:/;",
+            "+  /^(?:proto|ctr)\\s*:/;",
+            " export function cappedTotal(items: number[]): number {",
+            "   return guard.test(String(items.length)) ? 0 : items.length;",
+            " }",
+        ],
+    )?;
+    let one_line = analyze(
+        "regex-one-line-initializer",
+        &[
+            "-const guard = /^(?:proto|ctor)\\s*:/;",
+            "+const guard = /^(?:proto|ctr)\\s*:/;",
+            " export function cappedTotal(items: number[]): number {",
+            "   return guard.test(String(items.length)) ? 0 : items.length;",
+            " }",
+        ],
+    )?;
+    let one_line = candidates(&one_line);
+    assert_eq!(
+        one_line.len(),
+        1,
+        "control must yield one finding: {one_line:?}"
+    );
+    assert_eq!(
+        candidates(&wrapped),
+        vec![(2, one_line[0].1.clone(), one_line[0].2.clone())],
+        "{wrapped:?}"
+    );
+    assert_eq!(one_line[0].1, "guard", "{one_line:?}");
+    Ok(())
+}
+
+/// #18932: the same for a pattern on its own argument row inside a function.
+#[test]
+fn changed_regex_argument_row_is_a_candidate() -> Result<(), String> {
+    let findings = analyze(
+        "regex-argument-row",
+        &[
+            " export function cappedTotal(items: number[]): number {",
+            "   return String(items.length).replace(",
+            "-    /0+$/,",
+            "+    /0*$/,",
+            "     \"\",",
+            "   ).length;",
+            " }",
+        ],
+    )?;
+    let found = candidates(&findings);
+    assert_eq!(found.len(), 1, "{findings:?}");
+    assert_eq!(
+        (found[0].0, found[0].1.as_str()),
+        (3, "cappedTotal"),
+        "{findings:?}"
+    );
+    Ok(())
+}
+
+/// #18932 control: a comment whose text holds a pattern is still no code, as
+/// a line comment and as a one-row block comment.
+#[test]
+fn comment_holding_a_pattern_is_still_no_candidate() -> Result<(), String> {
+    let findings = analyze(
+        "regex-in-comment",
+        &[
+            " export function cappedTotal(items: number[]): number {",
+            "+  // was /^(?:proto|ctor)\\s*:/;",
+            "+  /* matches /0+$/, */",
+            "   return items.length;",
+            " }",
+        ],
+    )?;
+    assert_eq!(candidates(&findings), Vec::new(), "{findings:?}");
+    Ok(())
+}
+
+/// #18932: a deleted row that held only a pattern ran behavior, so it is
+/// base-side evidence on its owner like any other deleted statement row.
+#[test]
+fn deleted_regex_alone_on_its_line_is_base_side_evidence() -> Result<(), String> {
+    let findings = analyze(
+        "regex-row-deleted",
+        &[
+            " export function cappedTotal(items: number[]): number {",
+            "   const patterns = [",
+            "     /^a/,",
+            "-    /^b/,",
+            "   ];",
+            "   return patterns.length + items.length;",
+            " }",
+        ],
+    )?;
+    assert_eq!(
+        base_side(&findings),
+        vec![record(4, "cappedTotal")],
+        "{findings:?}"
+    );
+    Ok(())
+}
+
+/// #18932: a regex literal leaves its placeholder, never its pattern, so the
+/// brackets and arrows inside it are still not code, a line holding only a
+/// pattern is not a lone bracket or a comment, and a `/` after it divides.
+#[test]
+fn code_only_keeps_a_placeholder_for_a_regex_literal() {
+    assert_eq!(deleted_lines::code_only("  /\\((x) => {/;"), "  / /;");
+    assert_eq!(deleted_lines::code_only("    /[/)]+$/g,"), "    / /g,");
+    assert_eq!(
+        deleted_lines::code_only("x = /a/.source.length / 2; // half"),
+        "x = / /.source.length / 2; "
+    );
+    // The placeholder ends in `/`, which is no expression-position token:
+    // the next `/` divides. Before, it opened a second "pattern" that
+    // swallowed the rest of the row.
+    assert_eq!(
+        deleted_lines::code_only("x = /a/ / 2; // half"),
+        "x = / / / 2; "
+    );
+    for line in ["  /^b/,", "  /a|b/;", "/x/"] {
+        assert!(
+            !should_ignore_typescript_changed_line(&deleted_lines::code_only(line)),
+            "{line:?} holds code"
+        );
+    }
+    assert!(should_ignore_typescript_changed_line(
+        &deleted_lines::code_only("  // /^b/,")
+    ));
+}
+
+/// #18932: a wrapped division row (`/ 2;` under its dividend) opens with a
+/// `/` this line reader takes for a pattern, so it used to strip to nothing
+/// and the edit left no finding. It is code on both sides.
+#[test]
+fn changed_division_continuation_row_is_a_candidate() -> Result<(), String> {
+    let changed = analyze(
+        "division-row-changed",
+        &[
+            " export function cappedTotal(items: number[]): number {",
+            "   return items.length",
+            "-    / 2;",
+            "+    / 3;",
+            " }",
+        ],
+    )?;
+    let found = candidates(&changed);
+    assert_eq!(found.len(), 1, "{changed:?}");
+    assert_eq!(
+        (found[0].0, found[0].1.as_str()),
+        (3, "cappedTotal"),
+        "{changed:?}"
+    );
+    let removed = analyze(
+        "division-row-removed",
+        &[
+            " export function cappedTotal(items: number[]): number {",
+            "   return items.length",
+            "-    / 2",
+            "   ;",
+            " }",
+        ],
+    )?;
+    assert_eq!(
+        base_side(&removed),
+        vec![record(3, "cappedTotal")],
+        "{removed:?}"
+    );
+    Ok(())
+}
