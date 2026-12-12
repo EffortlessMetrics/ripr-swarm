@@ -46,6 +46,7 @@ use crate::analysis::path_glob::{path_glob_matches, segment_glob_matches};
 use crate::analysis::resource_cost::trace_latency_phase;
 use crate::analysis::workspace::limitations_for_absent_changed_files;
 use crate::config::OraclePolicy;
+use crate::core_error::CoreError;
 use crate::domain::{ExposureClass, Finding, Probe, StaticLimitKind, StopReason};
 use rayon::prelude::*;
 
@@ -104,7 +105,7 @@ const DIFF_NARROW_INDEX_FILES_ENV: &str = "RIPR_DIFF_NARROW_INDEX_FILES";
 /// Diff path caps remain below.
 /// Env override for [`DIFF_INDEX_FILE_LIMIT`]. Operators on larger, well-resourced
 /// runners raise it; CI can lower it to exercise the guard.
-const DIFF_INDEX_FILE_LIMIT_ENV: &str = "RIPR_MAX_DIFF_INDEX_FILES";
+pub(crate) use crate::diff_scope_guard::DIFF_INDEX_FILE_LIMIT_ENV;
 
 /// Default ceiling on the number of added/removed Rust diff lines that may be
 /// expanded into probes. Large code-motion PRs can touch only one indexed file
@@ -117,40 +118,18 @@ const DIFF_CHANGED_RUST_LINE_LIMIT: usize = 2_000;
 
 /// Env override for [`DIFF_CHANGED_RUST_LINE_LIMIT`]. Operators can raise it
 /// for larger runners or lower it to exercise the guard.
-pub(crate) const DIFF_CHANGED_RUST_LINE_LIMIT_ENV: &str = "RIPR_MAX_DIFF_CHANGED_RUST_LINES";
+pub(crate) use crate::diff_scope_guard::DIFF_CHANGED_RUST_LINE_LIMIT_ENV;
 
-/// Named, matchable prefix for the diff-scope guard errors (#1023, #1324).
-/// The LSP refresh path matches this prefix to convert the fail-closed guard
-/// stop into a committed limited snapshot with one workspace-scoped warning
-/// diagnostic (#2299); the CLI path keeps the non-zero exit and the unchanged
-/// error text. The distinct `repo_scope_oversized` guard (#2109) does NOT
-/// share this prefix and never converts on the LSP path.
-pub(crate) const DIFF_SCOPE_OVERSIZED_PREFIX: &str = "diff_scope_oversized";
-
-/// True when `error` is the named diff-scope guard error (#2299). Matchable
-/// by its existing String-family boundary: only the raw,
-/// unwrapped guard error matches — a wrapped error (for example
-/// `workspace analysis failed: ...`) does not. The exact tag must be followed
-/// immediately by its colon delimiter; lookalike names are different errors.
-pub(crate) fn is_diff_scope_oversized(error: &str) -> bool {
-    error
-        .strip_prefix(DIFF_SCOPE_OVERSIZED_PREFIX)
-        .is_some_and(|suffix| suffix.starts_with(':'))
+/// The `diff_scope_oversized` refusal for an index of `files` Rust files.
+fn diff_scope_oversized_error(files: usize, scope_limit: usize) -> CoreError {
+    CoreError::from(
+        crate::diff_scope_guard::DiffScopeOversized::rust_indexed_files(files, scope_limit),
+    )
 }
 const NO_TESTS_INFECTION_SUMMARY: &str =
     "No tests were found, so activation/infection cannot be estimated";
 const NO_STATICALLY_REACHABLE_TEST_PATH_INFECTION_SUMMARY: &str =
     "No statically reachable test path was found, so activation/infection cannot be estimated";
-
-/// The `diff_scope_oversized` refusal for an index of `files` Rust files.
-fn diff_scope_oversized_error(files: usize, scope_limit: usize) -> String {
-    format!(
-        "diff_scope_oversized: {files} indexed Rust files exceed the \
-         {DIFF_INDEX_FILE_LIMIT_ENV} limit ({scope_limit}); analysis was not run to \
-         protect runner memory. Repair route: reduce the diff scope, run a narrower \
-         mode, or raise the limit via {DIFF_INDEX_FILE_LIMIT_ENV}=<number>."
-    )
-}
 
 fn diff_index_file_limit() -> Result<usize, String> {
     diff_index_file_limit_from_env(diff_limit_env(DIFF_INDEX_FILE_LIMIT_ENV))
@@ -220,7 +199,7 @@ fn tracked_open_rust_index_paths(
     options: &AnalysisOptions,
     discovered: &[PathBuf],
     scope_limit: usize,
-) -> Result<BTreeSet<PathBuf>, String> {
+) -> Result<BTreeSet<PathBuf>, CoreError> {
     let discovered = discovered.iter().collect::<BTreeSet<_>>();
     let candidates = options
         .open_rust_index_paths
@@ -229,11 +208,11 @@ fn tracked_open_rust_index_paths(
         .filter_map(|path| path.to_str().map(|text| text.replace('\\', "/")))
         .collect::<BTreeSet<_>>();
     if candidates.len() > scope_limit {
-        return Err(format!(
-            "diff_scope_oversized: {} admitted open Rust files exceed the \
-             {DIFF_INDEX_FILE_LIMIT_ENV} limit ({scope_limit}) before tracking; \
-             reduce the open-file scope or raise the limit",
-            candidates.len()
+        return Err(CoreError::from(
+            crate::diff_scope_guard::DiffScopeOversized::rust_open_files_admitted(
+                candidates.len(),
+                scope_limit,
+            ),
         ));
     }
     let candidates = candidates.into_iter().collect::<Vec<_>>();
@@ -249,12 +228,14 @@ fn tracked_open_rust_index_paths(
             options.git_timeout,
             4 * 1024 * 1024,
         )
-        .map_err(|error| format!("open Rust source tracking probe failed: {error}"))?;
+        .map_err(|error| {
+            CoreError::message(format!("open Rust source tracking probe failed: {error}"))
+        })?;
         if !output.status.success() {
-            return Err(format!(
+            return Err(CoreError::message(format!(
                 "open Rust source tracking probe exited with {}",
                 output.status
-            ));
+            )));
         }
         tracked.extend(
             output
@@ -1236,14 +1217,16 @@ pub(crate) struct LanguageLineLimit {
 
 impl PartialDiffBudgets {
     /// The changed-line limit (and its env) a single `language` file must fit.
-    fn file_line_limit(&self, language: LanguageId) -> (usize, &'static str) {
+    fn file_line_limit(&self, language: LanguageId) -> LanguageLineLimit {
         self.language_line_limits
             .iter()
             .find(|limit| limit.language == language)
-            .map_or(
-                (self.line_limit, DIFF_CHANGED_RUST_LINE_LIMIT_ENV),
-                |limit| (limit.limit, limit.env),
-            )
+            .copied()
+            .unwrap_or(LanguageLineLimit {
+                language: LanguageId::Rust,
+                limit: self.line_limit,
+                env: DIFF_CHANGED_RUST_LINE_LIMIT_ENV,
+            })
     }
 }
 
@@ -1389,9 +1372,8 @@ struct PartitionCandidate {
     /// never splits a file — but stays counted as uninspected and is named
     /// on the scope record, so the rest of the diff is still analyzed.
     over_limit: bool,
-    /// The file's own language limit and its env (#13641).
-    limit: usize,
-    limit_env: &'static str,
+    /// The language budget applied to this file (#13641).
+    line_limit: LanguageLineLimit,
 }
 
 impl PartitionCandidate {
@@ -1511,60 +1493,19 @@ enum PartialSelection {
     Partition(Box<PartialDiffScope>),
     /// Every enabled changed-line file alone exceeds its language limit, so
     /// no file can be analyzed.
-    NothingFits(Vec<OverLimitFile>),
+    NothingFits(crate::diff_scope_guard::DiffScopeOversized),
 }
 
 impl PartialSelection {
     /// The partition for a run, `None` for a full-scope run, or the
     /// `diff_scope_oversized` refusal when no file fits.
-    fn into_scope(self) -> Result<Option<PartialDiffScope>, String> {
+    fn into_scope(self) -> Result<Option<PartialDiffScope>, CoreError> {
         match self {
             Self::Fits => Ok(None),
             Self::Partition(scope) => Ok(Some(*scope)),
-            Self::NothingFits(files) => Err(nothing_fits_error(&files)),
+            Self::NothingFits(guard) => Err(guard.into()),
         }
     }
-}
-
-/// The refusal for a diff in which no changed file fits its language limit
-/// (#13641). It names the limit env of the largest file first — the limited
-/// `--json` artifact's basis follows the env named earliest in the message —
-/// then every other limit that refused a file, and it never echoes a diff
-/// path into the terminal-facing message.
-fn nothing_fits_error(files: &[OverLimitFile]) -> String {
-    let Some(largest) = files.iter().max_by_key(|file| file.changed_lines) else {
-        return format!(
-            "{DIFF_SCOPE_OVERSIZED_PREFIX}: no changed file fits its changed-line limit; \
-             analysis was not run"
-        );
-    };
-    let envs = files
-        .iter()
-        .fold(vec![largest.limit_env], |mut envs, file| {
-            if !envs.contains(&file.limit_env) {
-                envs.push(file.limit_env);
-            }
-            envs
-        });
-    format!(
-        "{DIFF_SCOPE_OVERSIZED_PREFIX}: every one of the {} changed file(s) ripr's enabled \
-         adapters read exceeds its language's changed-line limit on its own (largest: {} \
-         changed lines over the {} limit ({})); a partition never splits a file, so analysis \
-         was not run to protect runner memory before probe expansion. Repair route: reduce the \
-         diff scope, split the extraction PR, run a narrower diff, or raise the limit via {}. \
-         To analyze a subset, pass `--path <glob>` and/or `--exclude <glob>` to `ripr check` \
-         (repeatable, repository-relative; files left out are reported as not analyzed). From \
-         a pre-commit hook, set those flags in the hook's `args:`, or skip this hook for one \
-         commit with `SKIP=ripr git commit ...`.",
-        files.len(),
-        largest.changed_lines,
-        largest.limit_env,
-        largest.limit,
-        envs.iter()
-            .map(|env| format!("{env}=<number>"))
-            .collect::<Vec<_>>()
-            .join(" / ")
-    )
 }
 
 /// Selection under the default language configuration (tests only);
@@ -1668,7 +1609,7 @@ fn select_admitted_partial_diff_partition(
             let test_tier = partial_test_tier::partial_selection_test_tier(&file.path, language);
             let normalized_path = normalize_changed_path(&file.path);
             let enabled = language_adapter_enabled(enabled_languages, language);
-            let (limit, limit_env) = budgets.file_line_limit(language);
+            let line_limit = budgets.file_line_limit(language);
             Some(PartitionCandidate {
                 package: workspace::package_root(&file.path).unwrap_or_default(),
                 normalized_path,
@@ -1676,9 +1617,8 @@ fn select_admitted_partial_diff_partition(
                 test_tier,
                 changed_lines,
                 enabled,
-                over_limit: enabled && changed_lines > limit,
-                limit,
-                limit_env,
+                over_limit: enabled && changed_lines > line_limit.limit,
+                line_limit,
             })
         })
         .collect();
@@ -1745,8 +1685,8 @@ fn select_admitted_partial_diff_partition(
         .map(|candidate| OverLimitFile {
             path: candidate.normalized_path.clone(),
             changed_lines: candidate.changed_lines,
-            limit: candidate.limit,
-            limit_env: candidate.limit_env,
+            limit: candidate.line_limit.limit,
+            limit_env: candidate.line_limit.env,
         })
         .collect();
     // A budget-exceeding diff always reaches a stop rule: over the file
@@ -1758,8 +1698,29 @@ fn select_admitted_partial_diff_partition(
     // (only disabled-language files) there is nothing to partition.
     let stop_reason = match stop_reason {
         Some(reason) => reason,
-        None if selected.is_empty() && !over_limit_files.is_empty() => {
-            return PartialSelection::NothingFits(over_limit_files);
+        None if selected.is_empty() => {
+            let Some(largest) = candidates
+                .iter()
+                .filter(|file| file.over_limit)
+                .max_by_key(|file| file.changed_lines)
+            else {
+                return PartialSelection::Fits;
+            };
+            let mut envs = vec![largest.line_limit.env];
+            for file in &over_limit_files {
+                if !envs.contains(&file.limit_env) {
+                    envs.push(file.limit_env);
+                }
+            }
+            return PartialSelection::NothingFits(
+                crate::diff_scope_guard::DiffScopeOversized::no_file_fits(
+                    over_limit_files.len(),
+                    largest.line_limit.language,
+                    largest.changed_lines,
+                    largest.line_limit.limit,
+                    envs,
+                ),
+            );
         }
         None if !over_limit_files.is_empty() => PartialDiffStopReason::FileExceedsAnalysisLimit,
         None => return PartialSelection::Fits,
@@ -1860,7 +1821,7 @@ pub(crate) fn select_partial_diff_scope(
     changed_files: &[ChangedFile],
     enabled_languages: &[LanguageId],
     language_config: &crate::config::LanguagesConfig,
-) -> Result<Option<PartialDiffScope>, String> {
+) -> Result<Option<PartialDiffScope>, CoreError> {
     let budgets = partial_diff_budgets(&diff_budget_languages(
         changed_files,
         enabled_languages,
@@ -1891,7 +1852,7 @@ fn changed_rust_line_count(changed_files: &[ChangedFile]) -> usize {
 fn enforce_changed_rust_line_limit(
     changed_files: &[ChangedFile],
     line_limit: usize,
-) -> Result<(), String> {
+) -> Result<(), CoreError> {
     let changed_line_count = changed_rust_line_count(changed_files);
     if changed_line_count <= line_limit {
         return Ok(());
@@ -1900,17 +1861,13 @@ fn enforce_changed_rust_line_limit(
         .iter()
         .filter(|file| route(&file.path) == Some(LanguageId::Rust))
         .count();
-    Err(format!(
-        "diff_scope_oversized: {changed_line_count} changed Rust lines across \
-         {changed_file_count} Rust files exceed the {DIFF_CHANGED_RUST_LINE_LIMIT_ENV} \
-         limit ({line_limit}); analysis was not run to protect runner memory before \
-         probe expansion. Repair route: reduce the diff scope, split the extraction \
-         PR, run a narrower diff, or raise the limit via \
-         {DIFF_CHANGED_RUST_LINE_LIMIT_ENV}=<number>. To analyze a subset, pass \
-         `--path <glob>` and/or `--exclude <glob>` to `ripr check` (repeatable, \
-         repository-relative; files left out are reported as not analyzed). From a \
-         pre-commit hook, set those flags in the hook's `args:`, or skip this hook for one \
-         commit with `SKIP=ripr git commit ...`."
+    Err(CoreError::from(
+        crate::diff_scope_guard::DiffScopeOversized::changed_lines(
+            crate::domain::LanguageId::Rust,
+            changed_line_count,
+            changed_file_count,
+            line_limit,
+        ),
     ))
 }
 
@@ -1925,7 +1882,7 @@ fn enforce_changed_rust_line_limit_on_selection(
     analyzable_changed_files: &[ChangedFile],
     partial_scope: Option<&PartialDiffScope>,
     line_limit: usize,
-) -> Result<(), String> {
+) -> Result<(), CoreError> {
     match partial_scope {
         Some(scope) => {
             let selected = analyzable_changed_files
@@ -2831,7 +2788,7 @@ impl RustAdapter {
         oracle_policy: &OraclePolicy,
         changed_files: &[ChangedFile],
         enabled_languages: &[LanguageId],
-    ) -> Result<LanguageDiffResult, String> {
+    ) -> Result<LanguageDiffResult, CoreError> {
         self.analyze_diff_for_languages_with_rust_config(
             options,
             oracle_policy,
@@ -2859,7 +2816,7 @@ impl RustAdapter {
         enabled_languages: &[LanguageId],
         rust_config: &crate::config::RustLanguageConfig,
         language_config: &crate::config::LanguagesConfig,
-    ) -> Result<LanguageDiffResult, String> {
+    ) -> Result<LanguageDiffResult, CoreError> {
         let _syntax_memo = crate::analysis::syntax::run_memo::enter();
         // Exclude conventional generated surfaces before hard line limits and
         // partial-diff budgeting so machine output cannot consume the budget
@@ -3859,7 +3816,9 @@ impl RustAdapter {
                                 dependency_edges.as_ref(),
                             );
                         } else {
-                            return Err("shared reach index reported but not held".to_string());
+                            return Err(CoreError::message(
+                                "shared reach index reported but not held",
+                            ));
                         }
                     }
                     dependent_scope::ReachIndex::Widened { index, files } => {
@@ -4626,6 +4585,7 @@ impl LanguageAdapter for RustAdapter {
                 LanguageId::Perl,
             ],
         )
+        .map_err(|error| error.to_string())
     }
 
     fn analyze_repo(

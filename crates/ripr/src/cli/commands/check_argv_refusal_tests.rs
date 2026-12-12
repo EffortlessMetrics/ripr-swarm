@@ -1061,10 +1061,12 @@ fn json_family_refusals_keep_the_scope_guard_identity() -> Result<(), String> {
         root: PathBuf::from("."),
         ..CheckInput::default()
     };
-    let error = CoreError::message(
-        "diff_scope_oversized: 2301 changed Rust lines across 42 Rust files exceed \
-         RIPR_MAX_DIFF_CHANGED_LINES=2000",
-    );
+    let error = CoreError::from(crate::diff_scope_guard::DiffScopeOversized::changed_lines(
+        crate::domain::LanguageId::Rust,
+        2301,
+        42,
+        2000,
+    ));
     for format in [
         OutputFormat::Json,
         OutputFormat::JsonCompact,

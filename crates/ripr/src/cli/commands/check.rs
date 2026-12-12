@@ -853,10 +853,7 @@ pub(super) fn machine_refusal_document(
 /// `repo_scope_oversized` document, and every other failure gets the typed
 /// refusal (#14499 review: the guard runs first for every JSON format).
 fn check_json_refusal(envelope_input: &CheckInput, error: &CoreError) -> Result<String, String> {
-    match output::limited_check::render_diff_scope_limited_check_json(
-        envelope_input,
-        &error.to_string(),
-    ) {
+    match output::limited_check::render_diff_scope_limited_check_json(envelope_input, error) {
         Ok(Some(rendered)) => Ok(rendered),
         Ok(None) => output::limited_check::render_check_failure_json(envelope_input, error),
         Err(render) => Err(render),

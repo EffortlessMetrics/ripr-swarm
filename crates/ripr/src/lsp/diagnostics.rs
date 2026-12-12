@@ -2848,14 +2848,15 @@ fn workspace_analysis_error_diagnostics(
             error,
         ));
     }
-    // Oversized-diff and cancellation retain their existing String owners.
-    let message = error.to_string();
-    if crate::analysis::is_diff_scope_oversized(&message) {
+    // #4861: classify the typed diff-scope family before Display; repo scope
+    // guards stay on the legacy no-snapshot `Err` path until a sibling slice
+    // types them.
+    if error.is_diff_scope_oversized() {
         return Ok(oversized_diff_limited_diagnostics(
             root,
             config,
             defer_seam_inventory,
-            message,
+            error.to_string(),
         ));
     }
     // The typed family survives `with_context`; classify before the Display
@@ -2991,7 +2992,7 @@ pub(super) fn oversized_diff_limited_diagnostics(
 ) -> WorkspaceDiagnostics {
     let component_outcomes = vec![ComponentOutcome::failed(
         AnalysisComponent::Diff,
-        crate::analysis::DIFF_SCOPE_OVERSIZED_PREFIX,
+        crate::diff_scope_guard::DIFF_SCOPE_OVERSIZED_KIND,
         message.clone(),
         false,
         "split the diff or raise the guarded budget as the diagnostic message names",
@@ -3834,7 +3835,7 @@ fn oversized_diff_error_converts_to_a_committed_limited_snapshot_with_one_warnin
             outcome.component.as_str()
         ));
     }
-    if outcome.kind != Some(crate::analysis::DIFF_SCOPE_OVERSIZED_PREFIX) {
+    if outcome.kind != Some(crate::diff_scope_guard::DIFF_SCOPE_OVERSIZED_KIND) {
         return Err(format!("expected the named kind, got {:?}", outcome.kind));
     }
     if outcome.findings_trustworthy {
@@ -3856,40 +3857,39 @@ fn oversized_diff_error_converts_to_a_committed_limited_snapshot_with_one_warnin
 
 #[cfg(test)]
 #[test]
-fn repo_scope_and_wrapped_guard_errors_do_not_convert() -> Result<(), String> {
-    // #2299: the conversion guard matches ONLY the raw, unwrapped
-    // `diff_scope_oversized` guard error — the distinct `repo_scope_oversized`
-    // guard (#2109), wrapped errors, and forged lookalikes keep the
-    // no-snapshot `Err` path.
+fn diff_scope_snapshot_requires_a_typed_guard_including_through_context() -> Result<(), String> {
+    // #2299 / #4861: conversion matches ONLY the typed diff-scope family —
+    let config = LspAnalysisConfig::default();
+    let convert = |error| {
+        workspace_analysis_error_diagnostics(Path::new("/workspace"), &config, false, error)
+    };
     for lookalike in [
         "repo_scope_oversized: 900 indexed files exceed the repo guard",
-        "workspace analysis failed: diff_scope_oversized: wrapped must not match",
-        "adiff_scope_oversized: forged prefix must not match",
-        "diff_scope_oversizedness: unrelated failure",
-        "diff_scope_oversized_metadata: unrelated failure",
-        "diff_scope_oversized",
-        "diff_scope_oversized : invalid delimiter",
-        "diff_scope_oversized\n: invalid delimiter",
-        "diff_scope_oversized\r\n: invalid delimiter",
-        " diff_scope_oversized: not raw",
-        "\ndiff_scope_oversized: not raw",
-        "ripr: diff_scope_oversized: wrapped",
-        "git_invocation_timeout: a different guard",
-        "review_guidance_oversized: a different guard",
+        "diff_scope_oversized: 900 indexed Rust files exceed the 800-file guard",
     ] {
-        if crate::analysis::is_diff_scope_oversized(lookalike) {
-            return Err(format!("non-guard error matched the guard: {lookalike}"));
+        if convert(CoreError::message(lookalike)).is_ok() {
+            return Err(format!(
+                "ordinary error produced a limited snapshot: {lookalike}"
+            ));
         }
     }
+    let typed =
+        CoreError::from(crate::diff_scope_guard::DiffScopeOversized::rust_indexed_files(900, 800));
     for error in [
-        "diff_scope_oversized: 900 indexed Rust files exceed the 800-file guard",
-        "diff_scope_oversized:	900 indexed files",
-        "diff_scope_oversized:\n900 indexed files",
+        typed.clone(),
+        typed.with_context("workspace analysis failed"),
     ] {
-        if !crate::analysis::is_diff_scope_oversized(error) {
-            return Err(format!(
-                "the named guard error must match the guard: {error:?}"
-            ));
+        let diagnostics = convert(error)?;
+        let limited = diagnostics
+            .snapshot
+            .component_outcomes
+            .iter()
+            .any(|outcome| {
+                outcome.kind == Some(crate::diff_scope_guard::DIFF_SCOPE_OVERSIZED_KIND)
+                    && !outcome.findings_trustworthy
+            });
+        if !limited || !diagnostics.snapshot.findings.is_empty() {
+            return Err("expected an empty snapshot with its typed diff-scope limitation".into());
         }
     }
     Ok(())

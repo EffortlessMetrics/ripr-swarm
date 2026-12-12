@@ -71,8 +71,9 @@ explainable refusal to repair from.
    guard's. The refusal text starts with the `diff_scope_oversized:` prefix,
    names the admitted line and file counts, the limit, and its env override,
    and names the `--path`/`--exclude` repair route, in the Rust guard's voice.
-   The prefix keeps `is_diff_scope_oversized`, the LSP limited-snapshot
-   conversion, and the CLI exit-2 path working unchanged.
+   The pipeline carries the counts and the refusing budget in a typed
+   diff-scope error. LSP uses that error to publish a limited snapshot,
+   and the CLI emits the refusal with exit status 2.
 4. Only enabled adapters are guarded: a Python-heavy diff under the default
    Rust-only language set is never refused by a guard for an adapter that
    will not run.
@@ -133,8 +134,7 @@ explainable refusal to repair from.
 - Warm-path / caching work (#10725) and vscode workspace-discovery
   performance. The `diff/load.rs` alternate-base probe's preview-budget
   screening is #10821, not this guard slice.
-- MCP/LSP protocol changes: the existing `diff_scope_oversized` prefix
-  handling is the whole integration surface.
+- MCP and LSP retain their existing recovery and limited-snapshot responses.
 - Default timeout changes.
 
 ## Acceptance Examples

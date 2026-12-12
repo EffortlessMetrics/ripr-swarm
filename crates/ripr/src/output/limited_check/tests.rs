@@ -1,5 +1,7 @@
 use super::*;
 use crate::app::{Mode, OutputFormat};
+use crate::diff_scope_guard::DiffScopeOversized;
+use crate::domain::LanguageId;
 use serde_json::Value;
 use std::path::PathBuf;
 
@@ -25,7 +27,9 @@ fn repo_scope_oversized_renders_the_same_non_consumable_envelope() -> Result<(),
     // route for the repo guard too, in the same envelope shape.
     let rendered = render_diff_scope_limited_check_json(
         &input(),
-        "repo_scope_oversized: 900 indexed Rust files exceed the RIPR_MAX_REPO_INDEX_FILES limit (800); analysis was not run",
+        &CoreError::message(
+            "repo_scope_oversized: 900 indexed Rust files exceed the RIPR_MAX_REPO_INDEX_FILES limit (800); analysis was not run",
+        ),
     )?;
     let Some(rendered) = rendered else {
         return Err("expected a limited artifact for the repo guard".to_string());
@@ -56,7 +60,7 @@ fn limited_artifact_summary_carries_empty_language_breakdown() -> Result<(), Str
     // shape as every normal check output at the same schema version.
     let rendered = render_diff_scope_limited_check_json(
         &input(),
-        "diff_scope_oversized: 900 indexed Rust files exceed the limit (800)",
+        &DiffScopeOversized::changed_lines(crate::domain::LanguageId::Rust, 3, 1, 2).into(),
     )?;
     let Some(rendered) = rendered else {
         return Err("expected a limited artifact for the oversized error".to_string());
@@ -76,7 +80,8 @@ fn limited_artifact_summary_carries_empty_language_breakdown() -> Result<(), Str
 
 #[test]
 fn non_budget_error_does_not_render_limited_artifact() -> Result<(), String> {
-    let rendered = render_diff_scope_limited_check_json(&input(), "git diff failed")?;
+    let rendered =
+        render_diff_scope_limited_check_json(&input(), &CoreError::message("git diff failed"))?;
 
     assert!(
         rendered.is_none(),
@@ -89,7 +94,7 @@ fn non_budget_error_does_not_render_limited_artifact() -> Result<(), String> {
 fn budget_error_renders_non_consumable_limited_artifact() -> Result<(), String> {
     let rendered = render_diff_scope_limited_check_json(
         &input(),
-        "diff_scope_oversized: 3 changed Rust lines exceed the limit",
+        &DiffScopeOversized::changed_lines(crate::domain::LanguageId::Rust, 3, 1, 2).into(),
     )?
     .ok_or("expected limited artifact")?;
     let value: Value =
@@ -133,15 +138,8 @@ fn budget_error_renders_non_consumable_limited_artifact() -> Result<(), String> 
 fn python_budget_refusal_names_python_diff_scope_budget() -> Result<(), String> {
     // #10730: the basis must name the budget that actually fired, so a
     // Python refusal never reports a Rust basis to machine consumers.
-    let refusal = "diff_scope_oversized: 2100 changed Python lines across 3 Python files \
-                       exceed the RIPR_MAX_DIFF_CHANGED_PYTHON_LINES limit (2000); analysis \
-                       was not run to protect runner memory before probe expansion. Repair \
-                       route: reduce the diff scope, split the extraction PR, run a narrower \
-                       diff, or raise the limit via RIPR_MAX_DIFF_CHANGED_PYTHON_LINES=<number>. \
-                       To analyze a subset, pass `--path <glob>` and/or `--exclude <glob>` to \
-                       `ripr check` (repeatable, repository-relative; files left out are \
-                       reported as not analyzed).";
-    let rendered = render_diff_scope_limited_check_json(&input(), refusal)?
+    let refusal = DiffScopeOversized::changed_lines(LanguageId::Python, 2100, 3, 2000).into();
+    let rendered = render_diff_scope_limited_check_json(&input(), &refusal)?
         .ok_or("expected a limited artifact for the Python guard")?;
     let value: Value =
         serde_json::from_str(&rendered).map_err(|err| format!("parse JSON: {err}"))?;
@@ -159,16 +157,8 @@ fn python_budget_refusal_names_python_diff_scope_budget() -> Result<(), String> 
 #[test]
 fn typescript_budget_refusal_names_typescript_diff_scope_budget() -> Result<(), String> {
     // #10730: same typed basis for the TypeScript/JavaScript family guard.
-    let refusal = "diff_scope_oversized: 2100 changed TypeScript lines across 5 \
-                       TypeScript files exceed the RIPR_MAX_DIFF_CHANGED_TYPESCRIPT_LINES \
-                       limit (2000); analysis was not run to protect runner memory before \
-                       probe expansion. Repair route: reduce the diff scope, split the \
-                       extraction PR, run a narrower diff, or raise the limit via \
-                       RIPR_MAX_DIFF_CHANGED_TYPESCRIPT_LINES=<number>. To analyze a subset, \
-                       pass `--path <glob>` and/or `--exclude <glob>` to `ripr check` \
-                       (repeatable, repository-relative; files left out are reported as not \
-                       analyzed).";
-    let rendered = render_diff_scope_limited_check_json(&input(), refusal)?
+    let refusal = DiffScopeOversized::changed_lines(LanguageId::TypeScript, 2100, 3, 2000).into();
+    let rendered = render_diff_scope_limited_check_json(&input(), &refusal)?
         .ok_or("expected a limited artifact for the TypeScript guard")?;
     let value: Value =
         serde_json::from_str(&rendered).map_err(|err| format!("parse JSON: {err}"))?;
@@ -188,12 +178,10 @@ fn rust_budget_refusals_keep_the_rust_basis() -> Result<(), String> {
     // Both Rust diff-scope guards keep the basis they reported before
     // the preview guards existed.
     for refusal in [
-        "diff_scope_oversized: 2101 changed Rust lines across 2 Rust files exceed the \
-             RIPR_MAX_DIFF_CHANGED_RUST_LINES limit (2000); analysis was not run.",
-        "diff_scope_oversized: 900 indexed Rust files exceed the \
-             RIPR_MAX_DIFF_INDEX_FILES limit (800); analysis was not run.",
+        DiffScopeOversized::changed_lines(crate::domain::LanguageId::Rust, 2101, 2, 2000).into(),
+        DiffScopeOversized::rust_indexed_files(900, 800).into(),
     ] {
-        let rendered = render_diff_scope_limited_check_json(&input(), refusal)?
+        let rendered = render_diff_scope_limited_check_json(&input(), &refusal)?
             .ok_or("expected a limited artifact for the Rust guard")?;
         let value: Value =
             serde_json::from_str(&rendered).map_err(|err| format!("parse JSON: {err}"))?;
@@ -214,25 +202,13 @@ fn multi_limit_refusal_basis_follows_the_limit_named_first() -> Result<(), Strin
     // #13641 review: the nothing-fits refusal names the largest file's
     // limit first and every other enabled limit after it; the basis
     // follows the first one, never a fixed Python-first preference.
-    for (first, expected) in [
-        (
-            "RIPR_MAX_DIFF_CHANGED_TYPESCRIPT_LINES",
-            "typescript_diff_scope_budget",
-        ),
-        ("RIPR_MAX_DIFF_CHANGED_RUST_LINES", "rust_diff_scope_budget"),
-        (
-            "RIPR_MAX_DIFF_CHANGED_PYTHON_LINES",
-            "python_diff_scope_budget",
-        ),
+    for (language, expected) in [
+        (LanguageId::TypeScript, "typescript_diff_scope_budget"),
+        (LanguageId::Rust, "rust_diff_scope_budget"),
+        (LanguageId::Python, "python_diff_scope_budget"),
     ] {
-        let refusal = format!(
-            "diff_scope_oversized: every one of the 3 changed file(s) ripr's enabled \
-                 adapters read exceeds its language's changed-line limit on its own (largest: \
-                 4100 changed lines over the {first} limit (2000)); analysis was not run. \
-                 Repair route: raise the limit via RIPR_MAX_DIFF_CHANGED_PYTHON_LINES=<number> / \
-                 RIPR_MAX_DIFF_CHANGED_TYPESCRIPT_LINES=<number> / \
-                 RIPR_MAX_DIFF_CHANGED_RUST_LINES=<number>."
-        );
+        let first = DiffScopeOversized::line_limit_env(language);
+        let refusal = DiffScopeOversized::no_file_fits(3, language, 4100, 2000, vec![first]).into();
         let rendered = render_diff_scope_limited_check_json(&input(), &refusal)?
             .ok_or("expected a limited artifact for the nothing-fits refusal")?;
         let value: Value =
@@ -250,12 +226,28 @@ fn multi_limit_refusal_basis_follows_the_limit_named_first() -> Result<(), Strin
 }
 
 #[test]
+fn text_lookalike_keeps_the_generic_envelope() -> Result<(), String> {
+    let error = CoreError::message("diff_scope_oversized: a generic diagnostic");
+    if render_diff_scope_limited_check_json(&input(), &error)?.is_some() {
+        return Err("generic text received a limited envelope".to_string());
+    }
+    Ok(())
+}
+
+#[test]
 fn budget_error_without_base_omits_base_and_keeps_limitation() -> Result<(), String> {
     let mut check_input = input();
     check_input.base = None;
-    let message = "\n  diff_scope_oversized: 4 changed Rust lines exceed the limit";
-    let rendered = render_diff_scope_limited_check_json(&check_input, message)?
-        .ok_or("expected limited artifact with leading whitespace")?;
+    let error = CoreError::from(DiffScopeOversized::changed_lines(
+        crate::domain::LanguageId::Rust,
+        4,
+        1,
+        3,
+    ))
+    .with_context("loaded worktree");
+    let message = error.to_string();
+    let rendered = render_diff_scope_limited_check_json(&check_input, &error)?
+        .ok_or("expected limited artifact through context")?;
     let value: Value =
         serde_json::from_str(&rendered).map_err(|err| format!("parse JSON: {err}"))?;
 
@@ -590,7 +582,7 @@ fn limited_and_refused_roots_render_through_display_path() -> Result<(), String>
     percent_input.root = PathBuf::from("repo%41");
     let limited = render_diff_scope_limited_check_json(
         &percent_input,
-        "diff_scope_oversized: 3 changed Rust lines exceed the limit",
+        &DiffScopeOversized::changed_lines(crate::domain::LanguageId::Rust, 3, 1, 2).into(),
     )?
     .ok_or("expected limited artifact")?;
     let refused = render_refusal_envelope(

@@ -1642,8 +1642,10 @@ fn check_failure_recovery_follows_the_cause_not_a_generic_retry() -> Result<(), 
     );
 
     // Oversized diff scope: a nearer base, never the identical call.
-    let oversized = CoreError::message(
-        "diff_scope_oversized: at least 100001 changed lines exceed the RIPR_MAX_DIFF_CHANGED_LINES limit (100000)",
+    let oversized = CoreError::from(
+        crate::diff_scope_guard::DiffScopeOversized::parser_at_least_changed_lines(
+            100_000, 100_001,
+        ),
     );
     let big = check_failure(&oversized, &dir, Some("HEAD~200"), RefreshSource::Committed);
     assert!(big.recovery.contains("nearer `base`"), "{}", big.recovery);
@@ -1691,6 +1693,7 @@ fn check_failure_recovery_follows_the_cause_not_a_generic_retry() -> Result<(), 
     for error in [
         &cancelled,
         &CoreError::message("unrelated io failure"),
+        &CoreError::message("diff_scope_oversized: at least 100001 changed lines exceed the limit"),
         &bare,
         &root_phrase,
     ] {
@@ -1722,9 +1725,7 @@ fn check_failure_recovery_follows_the_cause_not_a_generic_retry() -> Result<(), 
         typed.recovery
     );
     // The oversized guard matches through a Context wrapper too.
-    let wrapped_big =
-        CoreError::message("diff_scope_oversized: at least 100001 changed lines exceed the limit")
-            .with_context("loading diff");
+    let wrapped_big = oversized.with_context("loading diff");
     let failure = check_failure(&wrapped_big, &dir, Some("main"), RefreshSource::Committed);
     assert!(
         failure.recovery.contains("nearer `base`"),

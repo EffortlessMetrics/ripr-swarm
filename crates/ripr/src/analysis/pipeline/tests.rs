@@ -5,7 +5,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use super::super::AnalysisMode;
-use super::super::language::{is_diff_scope_oversized, with_forced_diff_limit_env};
+use super::super::language::with_forced_diff_limit_env;
 use crate::config::OraclePolicy;
 
 fn temp_root(name: &str) -> Result<PathBuf, String> {
@@ -6359,7 +6359,8 @@ fn run_scoped(
             scope: &scope,
         },
         diff_text,
-    ))
+    )
+    .map_err(|error| error.to_string()))
 }
 
 /// #9331 fixture: one real edit plus more vendored sections than the
@@ -6975,13 +6976,12 @@ fn changed_python_line_limit_rejects_oversized_diff_before_probe_expansion() -> 
     let message = match enforce_changed_language_line_limit(
         &files,
         LanguageId::Python,
-        "Python",
-        DIFF_CHANGED_PYTHON_LINE_LIMIT_ENV,
         2,
         &crate::config::LanguagesConfig::default(),
     ) {
         Ok(()) => return Err("three changed Python lines should exceed limit two".to_string()),
-        Err(message) => message,
+        Err(error) if error.is_diff_scope_oversized() => error.to_string(),
+        Err(other) => return Err(format!("expected typed oversized refusal: {other}")),
     };
 
     for needle in [
@@ -6996,10 +6996,8 @@ fn changed_python_line_limit_rejects_oversized_diff_before_probe_expansion() -> 
             return Err(format!("missing `{needle}` in message: {message}"));
         }
     }
-    if !is_diff_scope_oversized(&message) {
-        return Err(format!(
-            "refusal must match is_diff_scope_oversized: {message}"
-        ));
+    if !message.starts_with("diff_scope_oversized:") {
+        return Err(format!("unexpected refusal text: {message}"));
     }
     Ok(())
 }
@@ -7007,14 +7005,12 @@ fn changed_python_line_limit_rejects_oversized_diff_before_probe_expansion() -> 
 #[test]
 fn changed_python_line_limit_accepts_at_limit() -> Result<(), String> {
     let files = vec![changed_line_file("pkg/mod.py", 1, 1)];
-    enforce_changed_language_line_limit(
+    Ok(enforce_changed_language_line_limit(
         &files,
         LanguageId::Python,
-        "Python",
-        DIFF_CHANGED_PYTHON_LINE_LIMIT_ENV,
         2,
         &crate::config::LanguagesConfig::default(),
-    )
+    )?)
 }
 
 #[test]
@@ -7025,15 +7021,14 @@ fn changed_typescript_line_limit_rejects_oversized_diff_before_probe_expansion()
     let message = match enforce_changed_language_line_limit(
         &files,
         LanguageId::TypeScript,
-        "TypeScript",
-        DIFF_CHANGED_TYPESCRIPT_LINE_LIMIT_ENV,
         2,
         &crate::config::LanguagesConfig::default(),
     ) {
         Ok(()) => {
             return Err("three changed TypeScript lines should exceed limit two".to_string());
         }
-        Err(message) => message,
+        Err(error) if error.is_diff_scope_oversized() => error.to_string(),
+        Err(other) => return Err(format!("expected typed oversized refusal: {other}")),
     };
 
     for needle in [
@@ -7048,10 +7043,8 @@ fn changed_typescript_line_limit_rejects_oversized_diff_before_probe_expansion()
             return Err(format!("missing `{needle}` in message: {message}"));
         }
     }
-    if !is_diff_scope_oversized(&message) {
-        return Err(format!(
-            "refusal must match is_diff_scope_oversized: {message}"
-        ));
+    if !message.starts_with("diff_scope_oversized:") {
+        return Err(format!("unexpected refusal text: {message}"));
     }
     Ok(())
 }
@@ -7059,14 +7052,12 @@ fn changed_typescript_line_limit_rejects_oversized_diff_before_probe_expansion()
 #[test]
 fn changed_typescript_line_limit_accepts_at_limit() -> Result<(), String> {
     let files = vec![changed_line_file("web/app.ts", 1, 1)];
-    enforce_changed_language_line_limit(
+    Ok(enforce_changed_language_line_limit(
         &files,
         LanguageId::TypeScript,
-        "TypeScript",
-        DIFF_CHANGED_TYPESCRIPT_LINE_LIMIT_ENV,
         2,
         &crate::config::LanguagesConfig::default(),
-    )
+    )?)
 }
 
 #[test]
@@ -7074,11 +7065,11 @@ fn preview_line_limits_pass_an_at_limit_diff() -> Result<(), String> {
     // An at-limit diff with every guard evaluated: no refusal, so the
     // dispatch-level check stays silent on ordinary diffs.
     let files = vec![changed_line_file("pkg/mod.py", 1, 1)];
-    enforce_changed_preview_line_limits(
+    Ok(enforce_changed_preview_line_limits(
         &[LanguageId::Rust, LanguageId::Python],
         &files,
         &crate::config::LanguagesConfig::default(),
-    )
+    )?)
 }
 
 #[test]
@@ -7442,7 +7433,7 @@ fn raised_typescript_limit_never_runs_over_limit_files_as_full_scope() -> Result
     )
     .err()
     .ok_or("every file over its limit must refuse, never run as full scope")?;
-    assert!(is_diff_scope_oversized(&refusal), "{refusal}");
+    assert!(refusal.starts_with("diff_scope_oversized:"), "{refusal}");
     assert!(
         refusal.contains(DIFF_CHANGED_TYPESCRIPT_LINE_LIMIT_ENV),
         "{refusal}"
@@ -7582,7 +7573,7 @@ fn oversized_python_diff_is_refused_before_python_analysis() -> Result<(), Strin
     )
     .err()
     .ok_or("an oversized Python diff must be refused")?;
-    assert!(is_diff_scope_oversized(&refusal), "{refusal}");
+    assert!(refusal.starts_with("diff_scope_oversized:"), "{refusal}");
     // #13641: no file fits, so the explicit nothing-fits refusal names
     // the Python limit (the `--json` basis follows it).
     assert!(
@@ -7612,7 +7603,7 @@ fn oversized_typescript_diff_is_refused_before_typescript_analysis() -> Result<(
     )
     .err()
     .ok_or("an oversized TypeScript diff must be refused")?;
-    assert!(is_diff_scope_oversized(&refusal), "{refusal}");
+    assert!(refusal.starts_with("diff_scope_oversized:"), "{refusal}");
     assert!(
         refusal.contains("2100 changed lines over the RIPR_MAX_DIFF_CHANGED_TYPESCRIPT_LINES"),
         "{refusal}"

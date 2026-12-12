@@ -22,6 +22,15 @@ fn assert_stops_at_header(prefix: &str, limit: usize, observed: usize) -> Result
     let Err(error) = parse_bounded_lines(header.chain(tail), limit) else {
         return Err("over-limit scope returned a partial successful parse".to_string());
     };
+    if error.diff_scope_oversized()
+        != Some(
+            &crate::diff_scope_guard::DiffScopeOversized::parser_at_least_changed_files(
+                limit, observed,
+            ),
+        )
+    {
+        return Err(format!("incorrect parser file-budget facts: {error:?}"));
+    }
     assert_eq!(prefix_reads.get(), prefix.lines().count());
     assert_eq!(
         tail_reads.get(),
@@ -559,8 +568,8 @@ const FILE_LIMIT: usize = 100;
 fn parse_with_line_limit<'a>(
     lines: impl Iterator<Item = &'a str>,
     line_limit: usize,
-) -> Result<ParsedDiff, String> {
-    parse_bounded_lines_scoped(lines, FILE_LIMIT, line_limit, |_| true).map_err(Into::into)
+) -> Result<ParsedDiff, crate::core_error::CoreError> {
+    parse_bounded_lines_scoped(lines, FILE_LIMIT, line_limit, |_| true)
 }
 
 fn one_file_header(path: &str, added: usize) -> String {
@@ -594,6 +603,13 @@ fn oversized_single_file_stops_at_the_first_line_past_the_ceiling_in_every_langu
                 .contains("RIPR_MAX_DIFF_CHANGED_LINES limit (5)"),
             "{error}"
         );
+        if error.diff_scope_oversized()
+            != Some(
+                &crate::diff_scope_guard::DiffScopeOversized::parser_at_least_changed_lines(5, 6),
+            )
+        {
+            return Err(format!("incorrect parser line-budget facts: {error:?}"));
+        }
         // The sixth payload line is the last one read; the tail stays unread.
         assert_eq!(tail_reads.get(), 6, "{path}: the oversized tail was read");
     }
