@@ -187,7 +187,7 @@ a promise that every surface is available from the published package.
 
 With no `ripr.toml`, or one without a `[languages] enabled` list, ripr analyzes
 Rust, enables Python preview when it finds
-a Python project marker or Python source at the root or under `src/` or `tests/`, and enables
+a Python project marker or a regular (not symlinked, not generated) Python source file at the root or under `src/` or `tests/`, and enables
 the TypeScript/JavaScript preview when it finds a root `tsconfig.json`,
 `jsconfig.json`, `deno.json` or `deno.jsonc`, TypeScript source under `src/` or
 `tests/`, or a root `package.json` with JavaScript or TypeScript source. Once

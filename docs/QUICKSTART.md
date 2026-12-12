@@ -502,8 +502,8 @@ the by-hand alternative: `ripr first-pr`, your test edit, the verify command,
 then a `ripr receipt write` command. Either route can move the same gap to
 `exposed`.
 
-If the preview is not enabled (no marker and no Python source at the root or
-under `src/` or `tests/`), `check` skips Python files and prints:
+If the preview is not enabled (no marker and no regular, non-generated Python
+source file at the root or under `src/` or `tests/`; a symlink does not count), `check` skips Python files and prints:
 
 ```text
 Note: this diff contains 1 Python file. The Python adapter is preview and not enabled, so these files were not analyzed — this is NOT a clean Rust-grade result. Enable it in ripr.toml [languages] to analyze them.
@@ -576,7 +576,9 @@ for TypeScript.
 
 ### Python and TypeScript repair route
 
-Run each step as `check` prints it:
+For TypeScript, first make sure `node_modules/` is in `.gitignore` and commit
+that change. Editing `.gitignore` after the attempt starts counts as an edit.
+Then run each step as `check` prints it:
 
 ```bash
 ripr agent repair --gap-id 'gap:<language>:...' --base main --root /path/to/repo --phase before
@@ -593,8 +595,8 @@ characters) and your root.
    Python: interpreter and tool caches (`__pycache__/*.pyc`, `.pytest_cache`,
    `.mypy_cache`, `.ruff_cache`, `.hypothesis`, `htmlcov`, a root `.coverage`
    or `coverage.xml`). TypeScript: Vitest's cache under a Git-ignored
-   `node_modules/` (`node_modules/.vite`, `node_modules/.vitest-cache`), so
-   put `node_modules/` in `.gitignore` first. Hold other JavaScript runners,
+   `node_modules/` (`node_modules/.vite`, `node_modules/.vitest-cache`), which
+   is why `node_modules/` must already be ignored. Hold other JavaScript runners,
    and anything that writes elsewhere, until after `continue`.
 3. Run the `ripr continue --attempt repair-attempt-...` line the previous command
    printed. It runs the after phase: when the gap reads `exposed` it writes the

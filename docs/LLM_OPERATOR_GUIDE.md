@@ -280,7 +280,9 @@ than a later attempt's global compatibility packet. Without `--attempt`, the
 seam must have exactly one attempt; missing or ambiguous attempts are refused.
 The one case with no refusal is a repository that has neither a repair packet
 nor an attempt store (a manual verify pair only): the receipt is then written
-without an attempt binding.
+without an attempt binding. A gap ID passed as `--seam-id` is still refused
+there unless the verify document is bound to that gap
+(`ripr agent verify --gap-id`) and records it closed.
 A manual verify pair alone cannot retroactively establish the pre-edit baseline.
 A regenerated compatibility receipt is not a substitute for the canonical after
 phase and retained terminal evidence. Inspect attempt status afterward.
