@@ -1709,8 +1709,19 @@ mutant calibrates the rule; ripr reports only the static shape.
     name bound to anything else, and a mark whose literal condition never
     triggers control nothing. Not read: a mark imported from another module
     or a conftest, a `pytest.param(..., marks=...)` row mark, a subclass of a
-    marked class, a module-level `pytest.skip` inside `try`/`except`, and a
-    project decorator that replaces the test function.
+    marked class, or a module-level `pytest.skip` inside `try`/`except`.
+    A local decorator that returns a no-op function also controls the
+    decorated test (#17963). A top-level synchronous test has just one
+    bare decorator, defined earlier in the same module. Both names must
+    have one stable binding. The plain decorator takes one argument,
+    defines a zero-argument function whose sole statement is `pass`,
+    `return` or `return None`, and returns that function. Neither definition
+    may carry decorators, annotations or defaults. Pytest can run the
+    replacement, so the original assertion earns no credit and the finding
+    keeps `static_unknown` with `decorator_indirection`. A separate active
+    test can still supply its own evidence. Imported decorators, methods,
+    identity decorators and wrappers that call the test keep their prior
+    readings.
     A pytest mark (skip, empty or refused parametrize) on a test that also
     carries a decorator other than a pytest mark or unittest decorator is not
     counted: that wrapper may return a fresh callable without the mark, which

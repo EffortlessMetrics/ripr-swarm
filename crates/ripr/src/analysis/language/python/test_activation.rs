@@ -381,6 +381,81 @@ pub(super) fn with_wrapping_decorator_marker(
     controls
 }
 
+/// A bare decorator can return a fresh callable without the assertion
+/// (#17963). The runner still collects and runs that callable, so keep the
+/// ordinary activation limit rather than declaring a skipped test.
+pub(super) fn apply_local_stub_decorators(
+    statements: &[Stmt],
+    names: &super::module_constants::PythonModuleNames<'_>,
+    tests: &mut [PythonTest],
+) {
+    if tests.is_empty() {
+        return;
+    }
+    let mut decorators = std::collections::BTreeSet::new();
+    let mut replaced = std::collections::BTreeSet::new();
+    for stmt in statements {
+        let Stmt::FunctionDef(def) = stmt else {
+            continue;
+        };
+        let name = def.name.as_str();
+        if returns_inert_stub(def) && names.holds(name) {
+            decorators.insert(name);
+        } else if let [Expr::Name(decorator)] = def.decorator_list.as_slice()
+            && decorators.contains(decorator.id.as_str())
+            && names.holds(name)
+        {
+            replaced.insert(name);
+        }
+    }
+    for test in tests {
+        if replaced.contains(test.qualified_name.as_str()) {
+            test.activation_controls.push(PythonActivationControl {
+                name: "local decorator returning a no-op function".to_string(),
+                site: DeclarationSite::Function,
+            });
+        }
+    }
+}
+
+fn returns_inert_stub(def: &ast::StmtFunctionDef) -> bool {
+    let [Stmt::FunctionDef(stub), Stmt::Return(ret)] = def.body.as_slice() else {
+        return false;
+    };
+    if !matches!(ret.value.as_deref(), Some(Expr::Name(name)) if name.id == stub.name) {
+        return false;
+    }
+    // In particular, a default argument or annotation on the nested def
+    // could itself call the original test while applying the decorator.
+    let plain = |function: &ast::StmtFunctionDef| {
+        function.decorator_list.is_empty()
+            && function.type_params.is_empty()
+            && function.returns.is_none()
+            && function.args.posonlyargs.is_empty()
+            && function.args.kwonlyargs.is_empty()
+            && function.args.vararg.is_none()
+            && function.args.kwarg.is_none()
+    };
+    let [arg] = def.args.args.as_slice() else {
+        return false;
+    };
+    if !plain(def)
+        || arg.default.is_some()
+        || arg.def.annotation.is_some()
+        || !plain(stub)
+        || !stub.args.args.is_empty()
+    {
+        return false;
+    }
+    match stub.body.as_slice() {
+        [Stmt::Pass(_)] => true,
+        [Stmt::Return(ret)] => ret.value.as_deref().is_none_or(
+            |value| matches!(value, Expr::Constant(c) if matches!(c.value, ast::Constant::None)),
+        ),
+        _ => false,
+    }
+}
+
 pub(super) fn activation_controls(
     decorators: &[Expr],
     definition_imports: &[PythonImport],
