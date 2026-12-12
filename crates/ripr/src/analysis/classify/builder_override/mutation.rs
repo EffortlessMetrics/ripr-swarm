@@ -67,7 +67,8 @@ fn mutation_read(
     }
     let parameter_types = mutating_parameters(owner, index, syntax)?;
     let tree = parse_clean_source_file(&test.body)?.tree();
-    let assertion_call = assertion_macro_at_line(&tree, &test.body, test, assertion)?;
+    let lines = LineIndex::new(&test.body);
+    let assertion_call = assertion_macro_at_line(&tree, &lines, test, assertion)?;
     let visible = visible_statements_before(assertion_call.syntax());
     let operands = super::super::reveal::assertion_comparison_operands(&assertion.text)?;
     for (subject, expected) in [(operands[0], operands[1]), (operands[1], operands[0])] {

@@ -13,6 +13,7 @@ use super::{
     ra::LineIndex,
 };
 use crate::analysis::facts::MacroGeneratedOrigin;
+use crate::analysis::facts::cfg_predicates::attribute_build_availability;
 use crate::analysis::rust_index::{FunctionSummary, RustIndex, TestSummary};
 use ra_ap_syntax::{
     AstNode, AstPtr, Parse, SourceFile, SyntaxKind, TextRange,
@@ -264,6 +265,7 @@ pub(crate) struct SourceSnapshot {
     masked: OnceLock<String>,
     root_impl_lines: OnceLock<Vec<(usize, usize)>>,
     pattern_binders: OnceLock<Option<PatternBinders>>,
+    local_macro_calls: OnceLock<Vec<super::LocalMacroCall>>,
     #[cfg(test)]
     shadow_computations: std::sync::atomic::AtomicUsize,
     #[cfg(test)]
@@ -273,6 +275,16 @@ pub(crate) struct SourceSnapshot {
 impl SourceSnapshot {
     pub(crate) fn tree(&self) -> Option<SourceFile> {
         self.parse.as_ref().map(Parse::tree)
+    }
+
+    /// The scope-resolved calls in this file. Several findings may name
+    /// different no-assertion rows from the same test file.
+    pub(crate) fn local_macro_calls(&self) -> &[super::LocalMacroCall] {
+        self.local_macro_calls.get_or_init(|| {
+            self.tree().map_or_else(Vec::new, |tree| {
+                super::local_assertion_macros::local_macro_calls_in(&tree, &self.lines)
+            })
+        })
     }
 
     /// The 1-based line of `offset` in this snapshot's source.
@@ -294,6 +306,7 @@ impl SourceSnapshot {
             masked: OnceLock::new(),
             root_impl_lines: OnceLock::new(),
             pattern_binders: OnceLock::new(),
+            local_macro_calls: OnceLock::new(),
             #[cfg(test)]
             shadow_computations: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(test)]
@@ -539,8 +552,10 @@ impl SourceSnapshot {
     /// Whether `function` is a directly callable inherent associated fn of
     /// `ty`: its parent is the item list of an inherent `impl` that sits at
     /// module level (not inside a block or const), neither it nor its impl or
-    /// enclosing modules carries a `cfg` other than `cfg(test)` (availability is
-    /// unestablished), and no generic parameter of the fn or the impl is spelled
+    /// enclosing modules carries a `cfg` other than `cfg(test)`, or a `cfg_attr`
+    /// that may introduce one (availability is unestablished; a `cfg_attr`
+    /// introducing only ordinary attributes removes nothing), and no generic
+    /// parameter of the fn or the impl is spelled
     /// `ty` (that name would then be a type variable, not the owner). `None`
     /// when the declaration is ambiguous or the file does not parse.
     pub(crate) fn inherent_factory_declaration_is_authoritative(
@@ -576,8 +591,18 @@ impl SourceSnapshot {
                     .filter(|token| !token.kind().is_trivia())
                     .map(|token| unraw(token.text()))
                     .collect();
-                (text.starts_with("#[cfg(") || text.starts_with("#[cfg_attr("))
-                    && text != "#[cfg(test)]"
+                if text.starts_with("#[cfg_attr(") {
+                    // `cfg_attr` never removes the item by itself: only a
+                    // `cfg` it introduces can. The cfg authority answers
+                    // whether the item stays in both the test build and the
+                    // plain build that integration tests link (#17827).
+                    // Anything it cannot read stays unestablished.
+                    let source = attr.syntax().text().to_string();
+                    return [true, false]
+                        .into_iter()
+                        .any(|test| attribute_build_availability(&source, test) != Some(true));
+                }
+                text.starts_with("#[cfg(") && text != "#[cfg(test)]"
             })
         };
         let Some(list) = item.syntax().parent().and_then(ast::AssocItemList::cast) else {

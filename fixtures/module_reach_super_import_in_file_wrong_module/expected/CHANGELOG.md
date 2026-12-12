@@ -242,39 +242,12 @@ Updated:
 ## Pending — module_reach_super_import_in_file_wrong_module (20)
 
 Reason:
-RIPR-SPEC-0108: merge swarm main 14e4b0caf9 (#16429 legend wording and #15526 composed fixtures) on Linux 1.95.0
+RIPR-SPEC-0122: #15336 human-full Terms line stops claiming test reach for weakly_exposed and reachable_unrevealed
 
 Command:
 `cargo xtask goldens bless module_reach_super_import_in_file_wrong_module --reason "..."`
 
 Updated:
-- `expected/human.txt`
-- `expected/human-full.txt`
-
-## Pending — module_reach_super_import_in_file_wrong_module (21)
-
-Reason:
-RIPR-SPEC-0108: merge swarm main 4badffabd0 (#16460 Terms wording and 1.217 composed tree) on Linux 1.95.0
-
-Command:
-`cargo xtask goldens bless module_reach_super_import_in_file_wrong_module --reason "..."`
-
-Updated:
-- `expected/human-full.txt`
-
-## Pending — module_reach_super_import_in_file_wrong_module (22)
-
-Reason:
-the merged tree renders the current note for a related test with no established
-call path; the imported expectation carried the older note that called such a
-test statically linked, which the public lineage's own wording fix replaced.
-Every classified behaviour, gap id and stage value is unchanged.
-
-Command:
-`cargo xtask goldens bless module_reach_super_import_in_file_wrong_module --reason "..."`
-
-Updated:
-- `expected/human.txt`
 - `expected/human-full.txt`
 
 ## Pending — module_reach_super_import_in_file_wrong_module (21)
@@ -303,7 +276,7 @@ Updated:
 ## Pending — module_reach_super_import_in_file_wrong_module (23)
 
 Reason:
-RIPR-SPEC-0001: history-sync join of public ripr 17006048 with swarm main cbf02183 (#17103)
+RIPR-SPEC-0118: qualify the unresolved-edge next step to tests through the public API (#17789)
 
 Command:
 `cargo xtask goldens bless module_reach_super_import_in_file_wrong_module --reason "..."`
@@ -311,3 +284,4 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human.txt`
+- `expected/human-full.txt`

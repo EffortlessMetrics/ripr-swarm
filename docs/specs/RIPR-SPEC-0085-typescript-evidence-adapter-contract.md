@@ -183,7 +183,7 @@ A `verify_command` is emitted only when repo evidence supports it
 ```bash
 bun test <file>
 <launch> vitest run <file>
-<launch> jest <file>
+<launch> jest --coverage=false <file>
 <launch> ava <file>
 <launch> mocha <file>
 node --test <file>
@@ -191,6 +191,11 @@ npm test -- <file>
 pnpm test -- <file>
 yarn test <file>
 ```
+
+Jest runs with `--coverage=false` (#17346): a single-file run cannot meet a
+global `coverageThreshold`, so with `collectCoverage: true` it exits 1 after
+every test passes. That is the one runner option a producer emits, and the
+command validators accept it only directly after `jest`.
 
 A framework binary installed as a devDependency lives in
 `node_modules/.bin`, which is not on `PATH`, so `<launch>` is the resolved
@@ -229,10 +234,15 @@ t.equal / t.deepEqual              -> exact_value
 
 #### Execution-context (`t.*`) assertion shapes
 
-The bounded node-tap profile (#9187) admits only a named `test` export,
-including `require('tap').test`, destructured `{ test }`, and named ESM
-imports. Namespace/default imports and other tap exports remain assertion
-packages. Jest-style registration chains are not tap registrations.
+The bounded node-tap profile (#9187) admits the named `test` export from
+`require('tap').test`, destructured `{ test }`, and named ESM imports. A
+default or namespace ESM import also registers through a direct `.test(...)`
+call while the runner object is used only for those calls. The bounded
+reader withholds registration when the object is passed elsewhere, its
+method is replaced or its name is shadowed. Multiple registrations also need
+callbacks with bounded uses of their contexts. A subtest can use its parent
+to replace the runner before a later call. Another Tap import can expose
+the same runner. Jest-style registration chains are outside this profile.
 An inline callback may supply two-argument `equal` / `strictEqual` evidence
 only when its context is used solely for those calls and completion: a
 synchronous callback needs one final `t.end()`, while an async callback can
@@ -454,6 +464,9 @@ PR 13 reports          TypeScript limitation leaderboard + route-quality slice
 - `typescript_limitation_leaderboard_reports` — `ripr reports ts-limitations`
   can aggregate existing check-output limitation evidence by kind without
   rerunning analysis or promoting TypeScript/JavaScript preview authority.
+  For each limitation, JSON lists up to three samples in ascending order by
+  finding ID, language, file and numeric line. Missing locations sort first
+  within their key. Markdown shows the first sample in that order (#9040).
   A findings-bounded input must disclose incomplete counts and rankings in
   both report formats, retain the supplied findings as its denominator, and
   name `RIPR_CHECK_FINDINGS_BYTES=0` as the full-document recovery route.

@@ -49,10 +49,12 @@ Updated:
 ## Pending — rust_tuple_guard_other_branch (5)
 
 Reason:
-RIPR-SPEC-0001: history-sync join of public ripr 17006048 with swarm main cbf02183 (#17103)
+RIPR-SPEC-0443: #18328 skip-reading summaries now say every related test that can run the owner, since tests linked only by file or name are dropped
 
 Command:
 `cargo xtask goldens bless rust_tuple_guard_other_branch --reason "..."`
 
 Updated:
+- `expected/check.json`
 - `expected/human.txt`
+- `expected/human-full.txt`

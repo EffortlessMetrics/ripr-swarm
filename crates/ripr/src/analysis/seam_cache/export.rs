@@ -110,6 +110,7 @@ pub(crate) fn verify_current_export_for_test(root: &Path, output: &Path) -> Resu
         dir: relocated(&source_facts.dir, &source, output)?,
         base: output.to_path_buf(),
         unusable_base_reason: std::sync::OnceLock::new(),
+        store_dir_escape_reason: std::sync::OnceLock::new(),
     };
     assert_eq!(files.len(), 1, "fixture must contain one current Rust file");
     for file in &files {
@@ -294,6 +295,7 @@ fn export_selected(
         dir: relocated(&facts.dir, source, output)?,
         base: output.to_path_buf(),
         unusable_base_reason: std::sync::OnceLock::new(),
+        store_dir_escape_reason: std::sync::OnceLock::new(),
     };
     for key in files {
         let path = facts.entry_path(key);
@@ -483,6 +485,7 @@ pub(crate) fn export_current(root: &Path, output: &Path) -> Result<CacheExportRe
             dir: relocated(&facts.dir, &raw_base, &source)?,
             base: source.clone(),
             unusable_base_reason: std::sync::OnceLock::new(),
+            store_dir_escape_reason: std::sync::OnceLock::new(),
         };
         let report = export_selected(&caches, &facts, &source, &output, &key, &files)?;
         let config = load_for_root(root)?;

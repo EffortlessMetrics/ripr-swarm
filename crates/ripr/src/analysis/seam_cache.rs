@@ -103,6 +103,9 @@ cache_layers! {
     // conventions, one content-keyed envelope per workspace file.
     PythonFileFacts => "python-file-facts",
     ModuleTreeScans => "repo-module-tree-scans",
+    // Per-file workspace macro-site scans with their recorded context
+    // questions (#11613): content-keyed, written once.
+    MacroSiteScans => "repo-macro-site-scans",
     ScopedClassifiedSeams => "repo-scoped-classified-seams",
     // Test-only producer: `RepoSeamCountCache` is constructed only under
     // `#[cfg(test)]`. It stays registered so `cache clear` still removes
@@ -173,6 +176,7 @@ pub(crate) fn production_entry_dirs(base: &Path) -> Vec<(PathBuf, bool)> {
     #[cfg(feature = "lang-python")]
     dirs.push(PythonFileFactStore::at_base(base).entry_dir());
     dirs.push(RepoModuleTreeScanCache::at_base(base).entry_dir());
+    dirs.push(RepoMacroSiteScanCache::at_base(base).entry_dir());
     dirs.push(RepoScopedInventoryCache::at_base(base).entry_dir());
     dirs
 }
@@ -207,6 +211,16 @@ pub(crate) struct CachedSeamLimitInfo {
 
 /// Cache schema version. Bump when the on-disk file shape changes; old
 /// directories can be deleted on `cargo clean` or manually.
+///
+/// A change to extraction or classification alone takes no bump (#6852).
+/// Every persisted entry is keyed on `build_identity::cache_identity()`
+/// (#4564): the build commit, or the `build.rs` source digest for a dirty or
+/// commit-less build, plus the compiled language features. A build whose
+/// classification differs never reads entries another build wrote, whatever
+/// this constant says. A bump for a semantic change only serializes
+/// concurrent PRs on these lines and rewrites
+/// `source_subject.corpus.cache_schema_version` in every honesty report.
+/// The generations below that record semantic changes predate this rule.
 ///
 /// `0.1` → `0.2`: `RelatedTestGrip` gained `relation_reason` and
 /// `relation_confidence` fields in `analysis/related-test-precision-v1`.
@@ -890,9 +904,18 @@ pub(crate) struct CachedSeamLimitInfo {
 /// `1.241`: a seam takes only the match arm its column sits in, and the
 /// emptiness arm reading skips `#[cfg(any())]` arms and reads nothing past
 /// an unsettled `cfg` (#16945).
-/// `1.244` (history-sync join): the joined tree carries the public import's
-/// analyzer behavior on top of main's `1.243` (#17103 continuation).
-pub(crate) const CACHE_SCHEMA_VERSION: &str = "1.244";
+/// `1.243`: a test whose one owner call the shared arm reading reads as
+/// selecting an enum-variant arm starts a match-arm repair (#11111); 1.242
+/// is claimed in flight (#17103).
+/// `1.248`: a changed binding returned as one tuple element is evaluated
+/// against exact tuple pins (#17430); 1.244 to 1.247 are claimed in flight.
+/// `1.253`: an exported assertion wrapper imported inside the inline test
+/// module that calls it names the macro-wrapped limit (#12886); 1.249 to
+/// 1.252 are claimed in flight.
+/// History-sync join (#17352 successor): the joined tree keeps main's
+/// `1.253`. The import's own `1.244` join number is retired; entries key on
+/// the analyzer build identity (#4564), so the join needs no fresh number.
+pub(crate) const CACHE_SCHEMA_VERSION: &str = "1.253";
 /// `0.2` → `0.3`: same semantic transition as the outer cache (#3273 /
 /// #3286) — sharded entries derive from the same facts and cannot bypass
 /// the outer generation bump.
@@ -1177,8 +1200,10 @@ pub(crate) const CACHE_SCHEMA_VERSION: &str = "1.244";
 /// `0.241`: same check-helper arm selection as full `1.239` (#16469).
 /// `0.242`: same cast and record-field fold as full `1.240` (#14840).
 /// `0.243`: same seam-column arm reading as full `1.241` (#16945).
-/// `0.246` (history-sync join): same joined-tree rule as full `1.244`.
-const SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.246";
+/// `0.245`: same variant-arm repair start as full `1.243` (#11111).
+/// `0.250`: same tuple-element return evaluation as full `1.248` (#17430).
+/// `0.255`: same inline-module wrapper import as full `1.253` (#12886).
+const SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.255";
 
 /// Compact-classified seam cache schema. This cache stores the same
 /// `ClassifiedSeam` envelope shape as the full repo exposure cache, but
@@ -1465,8 +1490,10 @@ const SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.246";
 /// `0.241`: same check-helper arm selection as full `1.239` (#16469).
 /// `0.242`: same cast and record-field fold as full `1.240` (#14840).
 /// `0.243`: same seam-column arm reading as full `1.241` (#16945).
-/// `0.246` (history-sync join): same joined-tree rule as full `1.244`.
-pub(crate) const COMPACT_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.246";
+/// `0.245`: same variant-arm repair start as full `1.243` (#11111).
+/// `0.250`: same tuple-element return evaluation as full `1.248` (#17430).
+/// `0.255`: same inline-module wrapper import as full `1.253` (#12886).
+pub(crate) const COMPACT_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.255";
 
 /// Compact class-count cache used by repo badge rendering. It keys off
 /// the same workspace state as the full fact cache, but stores only
@@ -1713,7 +1740,10 @@ pub(crate) const COUNT_CACHE_SCHEMA_VERSION: &str = "0.2";
 /// `1.71`: stored test assertions admit single-bracket and spaced expect-test
 /// comparisons only with their parsed macro receiver, outside closures (#7878);
 /// `1.70` facts keep the old snapshot oracle kinds.
-pub(crate) const FILE_FACT_CACHE_SCHEMA_VERSION: &str = "1.71";
+/// `1.72`: the sole argument call of an `Err(..)` construction carries an
+/// `error_path` probe shape whatever its type is named (#18664); `1.71` facts
+/// give one only to payloads whose text contains `Error::`.
+pub(crate) const FILE_FACT_CACHE_SCHEMA_VERSION: &str = "1.72";
 
 /// Keep the best-effort classified-seam cache from turning a successful live
 /// analysis into an unbounded post-analysis stall on large repos. Larger live
@@ -1746,6 +1776,10 @@ pub(crate) use build_retention::{
     BuildRetention, analyzer_version_from_entry_prefix, integer_schema_rank,
 };
 mod export;
+mod macro_site_scans;
+pub(crate) use macro_site_scans::{
+    PersistedMacroSiteScan, RepoMacroSiteScanCache, macro_site_scan_key,
+};
 pub(crate) mod path_dependencies;
 mod scoped_inventory;
 #[cfg(test)]
@@ -2464,6 +2498,23 @@ impl WorkspaceKeyContext<'_> {
                 )),
                 None => workspace_manifests_hash,
             };
+        // #17734: the bounded workspace listing answers negative questions
+        // (no other manifest owns a binary's macros, no Cargo target compiles
+        // a stray file, nothing else reaches an orphan) only while no symlink
+        // can hide an owner, and a link can appear, move or go with no
+        // manifest or Rust file changing. Fold each link and where it lands
+        // into the key. A workspace without symlinks keeps its key, and one
+        // without a Cargo manifest is not walked: only the Rust path asks.
+        let workspace_manifests_hash = match (!workspace_manifest_dir_prefixes(self.workspace_root)
+            .is_empty())
+        .then(|| super::workspace::workspace_symlink_identity(self.workspace_root))
+        .flatten()
+        {
+            Some(identity) => hash_str(&format!(
+                "{workspace_manifests_hash}:workspace-symlinks:{identity}"
+            )),
+            None => workspace_manifests_hash,
+        };
         // The registered-harness premise is producer-owned Cargo metadata.
         // Raw configuration, including malformed bytes and absence, changes
         // that premise independently of Rust sources, HEAD and ripr.toml.
@@ -2613,7 +2664,7 @@ impl StatWitness {
                 .duration_since(std::time::UNIX_EPOCH)
                 .ok()?,
             len: metadata.len(),
-            ctime: metadata.ctime(),
+            ctime: observed_ctime_secs(metadata.ctime()),
             ctime_nsec: metadata.ctime_nsec(),
             device: metadata.dev(),
             inode: metadata.ino(),
@@ -2636,6 +2687,25 @@ impl StatWitness {
         )
     }
 }
+
+/// The change time the witness compares. Production reads it unchanged; unit
+/// tests may add a per-thread skew so an inode-change-time movement is
+/// injected deterministically instead of depending on the filesystem's ctime
+/// granularity (#18023).
+#[cfg(all(unix, not(test)))]
+fn observed_ctime_secs(ctime: i64) -> i64 {
+    ctime
+}
+
+#[cfg(all(unix, test))]
+fn observed_ctime_secs(ctime: i64) -> i64 {
+    ctime.wrapping_add(ctime_skew_tests::current())
+}
+
+/// Test-only injection of a ctime movement into the stat witness, scoped to
+/// the calling thread and restored on drop.
+#[cfg(all(unix, test))]
+pub(crate) mod ctime_skew_tests;
 
 /// The stat-only signature itself. Compiled only where the ctime witness
 /// that makes it sound exists (issue #3848).
@@ -2793,6 +2863,15 @@ impl RepoCorpusFingerprintCache {
         fingerprint: &str,
         files_content_hash: &str,
     ) -> Result<(), String> {
+        // `dir` is `<base>/<layer>/<schema>`.
+        let base = self
+            .dir
+            .parent()
+            .and_then(Path::parent)
+            .unwrap_or(&self.dir);
+        if let Some(reason) = cache_store_dir_escape_reason(base, &self.dir) {
+            return Err(reason);
+        }
         std::fs::create_dir_all(&self.dir)
             .map_err(|err| format!("create corpus fingerprint cache dir failed: {err}"))?;
         let envelope = CorpusFingerprintEnvelope {
@@ -2957,6 +3036,7 @@ impl RepoModuleTreeScanCache {
     pub(crate) fn store(&self, scans: &BTreeMap<String, RustModuleTreeScan>) -> Result<(), String> {
         if let Some(reason) = cache_dir_not_a_directory_reason(&self.base)
             .or_else(|| cache_base_untrusted_reason(&self.base))
+            .or_else(|| cache_store_dir_escape_reason(&self.base, &self.dir))
         {
             return Err(reason);
         }
@@ -3002,8 +3082,8 @@ impl RepoSeamFactCache {
         )
     }
 
-    /// Construct the separate compact-classified cache used by repo badge
-    /// projection. It deliberately does not share entries with full repo
+    /// Construct the separate compact-classified cache (published alongside
+    /// the full family; no production format reads it since #18294). It deliberately does not share entries with full repo
     /// exposure because compact evidence omits the large related-test payload.
     pub(crate) fn at_compact_classified(workspace_root: &Path) -> Self {
         Self::at_named(
@@ -3014,16 +3094,11 @@ impl RepoSeamFactCache {
     }
 
     /// Cheap cache-presence probe for invocation-time cost disclosure (#12505).
-    pub(crate) fn seam_facts_cache_has_stored_entries(
-        workspace_root: &Path,
-        compact: bool,
-    ) -> bool {
-        let cache = if compact {
-            Self::at_compact_classified(workspace_root)
-        } else {
-            Self::at(workspace_root)
-        };
-        cache.has_stored_entries()
+    ///
+    /// Every cache-backed format, the repo-exposure summary included
+    /// (#18294), reads the full classified family.
+    pub(crate) fn seam_facts_cache_has_stored_entries(workspace_root: &Path) -> bool {
+        Self::at(workspace_root).has_stored_entries()
     }
 
     fn at_named(
@@ -3209,6 +3284,9 @@ impl RepoSeamFactCache {
         self.store_compact_classified_seams_with_limit_and_fallback(key, seams, &[], store_limit)
     }
 
+    // Test-only on the joined tree: production publishes compact windows
+    // through `seam_inventory::compact_prefill` (#18294 retired the reader).
+    #[cfg(test)]
     pub(crate) fn store_compact_classified_seams_with_limit_and_fallback(
         &self,
         key: &RepoSeamCacheKey,
@@ -3709,6 +3787,9 @@ pub(crate) struct RepoFileFactCache {
     /// corrupt-ignored with that reason so the once-per-build warning
     /// fires while the build re-parses in memory.
     unusable_base_reason: OnceLock<Option<String>>,
+    /// [`cache_store_dir_escape_reason`] for `dir`, judged once per instance
+    /// rather than once per stored file (#17514).
+    store_dir_escape_reason: OnceLock<Option<String>>,
 }
 
 /// Positive probe of the cache base: `Some` with a reason naming the
@@ -3762,6 +3843,21 @@ pub(crate) fn cache_base_untrusted_reason(base: &Path) -> Option<String> {
             base.display()
         )),
     }
+}
+
+/// Refusal reason when a store's entry directory resolves outside the cache
+/// `base` (#17514). The default containment guard judges only `target`,
+/// `target/ripr` and its direct children, so a link committed one level lower
+/// (a layer such as `repo-file-facts`, or its schema directory) would let
+/// `create_dir_all` and the write that follows land wherever the link points.
+/// Judged against `base` rather than the workspace so an explicit
+/// `RIPR_CACHE_DIR` keeps working. `None` for a missing base: nothing below it
+/// exists yet, so nothing below it can be a link.
+pub(crate) fn cache_store_dir_escape_reason(base: &Path, dir: &Path) -> Option<String> {
+    if !base.is_dir() {
+        return None;
+    }
+    crate::atomic_file::ensure_path_within_root(base, dir, "cache entry").err()
 }
 
 /// The stable phrase that marks the tracked-cache-base reason produced by
@@ -3931,6 +4027,7 @@ impl RepoFileFactCache {
             base,
             dir,
             unusable_base_reason: OnceLock::new(),
+            store_dir_escape_reason: OnceLock::new(),
         }
     }
 
@@ -3942,6 +4039,7 @@ impl RepoFileFactCache {
                 .join(CacheLayer::FileFacts.name())
                 .join(FILE_FACT_CACHE_SCHEMA_VERSION),
             unusable_base_reason: OnceLock::new(),
+            store_dir_escape_reason: OnceLock::new(),
         }
     }
 
@@ -3958,6 +4056,7 @@ impl RepoFileFactCache {
             base: dir.clone(),
             dir,
             unusable_base_reason: OnceLock::new(),
+            store_dir_escape_reason: OnceLock::new(),
         }
     }
 
@@ -4145,6 +4244,15 @@ impl RepoFileFactCache {
         key: &RepoFileFactCacheKey,
         facts: &FileFacts,
     ) -> Result<(), FileFactStoreError> {
+        if let Some(message) = self
+            .store_dir_escape_reason
+            .get_or_init(|| cache_store_dir_escape_reason(&self.base, &self.dir))
+        {
+            return Err(FileFactStoreError {
+                stage: FileFactStoreStage::CreateDir,
+                message: message.clone(),
+            });
+        }
         std::fs::create_dir_all(&self.dir).map_err(|err| FileFactStoreError {
             stage: FileFactStoreStage::CreateDir,
             message: format!("create file fact cache dir failed: {err}"),

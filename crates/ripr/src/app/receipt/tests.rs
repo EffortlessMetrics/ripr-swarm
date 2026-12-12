@@ -26,6 +26,7 @@ fn write_opts(gap: &str, status: &str) -> ReceiptWriteOptions {
 
 #[test]
 fn receipt_write_valid_args_writes_json() -> Result<(), String> {
+    let _cwd = crate::testing::cwd_lock::hold_cwd();
     let opts = ReceiptWriteOptions {
         canonical_gap_id: "crates_ripr_src_lib.rs:error_path:c1a03250".to_string(),
         packet_id: Some("packet-abc123".to_string()),
@@ -71,6 +72,7 @@ fn receipt_write_valid_args_writes_json() -> Result<(), String> {
 
 #[test]
 fn receipt_write_without_packet_id_records_null() -> Result<(), String> {
+    let _cwd = crate::testing::cwd_lock::hold_cwd();
     let opts = write_opts("crates_ripr_src_lib.rs:error_path:c1a03250", "not_run");
     let rendered = write_receipt_locked(&opts)?;
     let value: serde_json::Value = serde_json::from_str(&rendered)
@@ -88,6 +90,7 @@ fn receipt_write_without_packet_id_records_null() -> Result<(), String> {
 
 #[test]
 fn receipt_write_all_valid_statuses_accepted() -> Result<(), String> {
+    let _cwd = crate::testing::cwd_lock::hold_cwd();
     for status in VALID_VERIFY_STATUSES {
         write_receipt_locked(&write_opts("gap:test:aabbccdd", status))
             .map_err(|e| format!("status {status:?} should be accepted: {e}"))?;
@@ -99,6 +102,7 @@ fn receipt_write_all_valid_statuses_accepted() -> Result<(), String> {
 
 #[test]
 fn receipt_write_missing_gap_exits_nonzero() -> Result<(), String> {
+    let _cwd = crate::testing::cwd_lock::hold_cwd();
     let opts = ReceiptWriteOptions {
         canonical_gap_id: "".to_string(),
         packet_id: None,
@@ -123,6 +127,7 @@ fn receipt_write_missing_gap_exits_nonzero() -> Result<(), String> {
 
 #[test]
 fn receipt_write_invalid_status_exits_nonzero() -> Result<(), String> {
+    let _cwd = crate::testing::cwd_lock::hold_cwd();
     let opts = write_opts("gap:demo:aabbccdd", "bogus");
     match write_receipt_locked(&opts) {
         Ok(_) => Err("write_receipt should have failed with invalid status".to_string()),
@@ -140,6 +145,7 @@ fn receipt_write_invalid_status_exits_nonzero() -> Result<(), String> {
 
 #[test]
 fn receipt_write_invalid_current_head_exits_nonzero() -> Result<(), String> {
+    let _cwd = crate::testing::cwd_lock::hold_cwd();
     for current_head in ["abc1234567890", "0123456789abcdef0123456789abcdef0123456g"] {
         let mut opts = write_opts("gap:demo:aabbccdd", "passed");
         opts.current_head = Some(current_head.to_string());
@@ -162,6 +168,7 @@ fn receipt_write_invalid_current_head_exits_nonzero() -> Result<(), String> {
 
 #[test]
 fn receipt_write_rejects_plausible_but_stale_current_head() -> Result<(), String> {
+    let _cwd = crate::testing::cwd_lock::hold_cwd();
     let mut opts = write_opts("gap:demo:aabbccdd", "passed");
     opts.current_head = Some("0123456789abcdef0123456789abcdef01234567".to_string());
     match write_receipt_locked(&opts) {
@@ -175,6 +182,7 @@ fn receipt_write_rejects_plausible_but_stale_current_head() -> Result<(), String
 
 #[test]
 fn receipt_write_missing_verify_command_exits_nonzero() -> Result<(), String> {
+    let _cwd = crate::testing::cwd_lock::hold_cwd();
     let opts = ReceiptWriteOptions {
         canonical_gap_id: "gap:demo:aabbccdd".to_string(),
         packet_id: None,
@@ -201,6 +209,7 @@ fn receipt_write_missing_verify_command_exits_nonzero() -> Result<(), String> {
 
 #[test]
 fn receipt_check_valid_receipt_exits_zero() -> Result<(), String> {
+    let _cwd = crate::testing::cwd_lock::hold_cwd();
     let dir = std::env::temp_dir().join(format!("ripr-receipt-check-test-{}", std::process::id()));
     std::fs::create_dir_all(&dir).map_err(|e| format!("create temp dir failed: {e}"))?;
     let path = dir.join("receipt.json");
@@ -398,6 +407,7 @@ fn receipt_check_missing_required_field_exits_nonzero() -> Result<(), String> {
 /// ripr writes; a writer-produced receipt in the same test stays valid.
 #[test]
 fn receipt_check_rejects_foreign_identity_fields() -> Result<(), String> {
+    let _cwd = crate::testing::cwd_lock::hold_cwd();
     let dir = std::env::temp_dir().join(format!(
         "ripr-receipt-check-identity-{}",
         std::process::id()
@@ -669,6 +679,7 @@ fn receipt_check_no_path_no_gap_exits_nonzero() -> Result<(), String> {
 // ── RIPR-SPEC-0110 controls: cross-reference tests ────────────────────────
 
 fn make_receipt_file(dir: &std::path::Path, gap_id: &str) -> Result<PathBuf, String> {
+    let _cwd = crate::testing::cwd_lock::hold_cwd();
     let path = dir.join("receipt.json");
     let json = serde_json::json!({
         "schema_version": "0.1",

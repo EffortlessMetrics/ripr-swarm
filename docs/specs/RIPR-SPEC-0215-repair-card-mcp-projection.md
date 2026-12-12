@@ -136,8 +136,12 @@ and without execution authority (ADR 0022):
   one refusal on every transport. Unknown tool arguments are rejected at
   the dispatch edge with `INVALID_PARAMS`.
 - The card binds the *analyzed* head and the commit-time currentness of its
-  snapshot; post-refresh edits stay invisible until the next refresh — the
-  session's existing freshness contract. Unlike the standard-LSP projection
+  snapshot. A post-refresh edit to a file the card's evidence is bound to is
+  refused at read time with `stale_snapshot`; a HEAD move or other edit stays
+  invisible until the next refresh — the session's existing freshness
+  contract. The document's `currentness.basis` states exactly this, and its
+  `limitations` carry one short entry for the cross-transport comparison
+  rules instead of repeating them on every card (#17485). Unlike the standard-LSP projection
   (RIPR-SPEC-0198), no live-head binding window exists: the MCP adapter
   never re-resolves git state per read, and the document says so.
 

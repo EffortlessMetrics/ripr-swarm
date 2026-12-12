@@ -384,25 +384,22 @@ fn mcp_detail_routes_twin_only_cli_routes_once() {
             { "route": "ripr agent packet --seam-id s --json" },
             { "route": "ripr explain probe:x" },
             { "route": null },
+            { "state": "unavailable" },
             { "route": "cargo test" },
         ],
     });
-    let routes = mcp_detail_routes(&card, "gap:x");
-    let cli: Vec<&str> = routes
-        .iter()
-        .filter_map(|r| r.get("cli_route").and_then(Value::as_str))
-        .collect();
+    // #17485: the tool and the id are named once for all routes, and a
+    // reference with no route (absent or null) contributes none.
     assert_eq!(
-        cli,
-        [
-            "ripr agent packet --seam-id s --json",
-            "ripr explain probe:x"
-        ]
-    );
-    assert!(
-        routes
-            .iter()
-            .all(|r| r["mcp_tool"] == "ripr_get_gap" && r["canonical_id"] == "gap:x")
+        mcp_detail_routes(&card, "gap:x"),
+        [json!({
+            "mcp_tool": "ripr_get_gap",
+            "canonical_id": "gap:x",
+            "cli_routes": [
+                "ripr agent packet --seam-id s --json",
+                "ripr explain probe:x"
+            ],
+        })]
     );
     // Negative control: a card that names no CLI route gains no twin.
     assert!(mcp_detail_routes(&json!({ "detail_references": [] }), "gap:x").is_empty());
@@ -584,6 +581,12 @@ fn witness_bound_card_projects_the_shared_handoff_card() -> Result<(), String> {
     let guidance = document
         .get("finding_guidance")
         .ok_or_else(|| format!("a not-ready card must carry finding_guidance: {document}"))?;
+    // A not-ready card names no repair start: ripr_prepare_repair would refuse.
+    if document.get("repair_route").is_some() {
+        return Err(format!(
+            "a not-ready card must not name repair_route: {document}"
+        ));
+    }
     if guidance.pointer("/gap_route/tool").and_then(Value::as_str) != Some("ripr_get_gap") {
         return Err(format!("guidance must route to ripr_get_gap: {guidance}"));
     }
@@ -606,7 +609,9 @@ fn witness_bound_card_projects_the_shared_handoff_card() -> Result<(), String> {
     if let Some(stop_route) = stop_route
         && !routes
             .iter()
-            .any(|r| r.get("cli_route").and_then(Value::as_str) == Some(stop_route))
+            .filter_map(|r| r.get("cli_routes").and_then(Value::as_array))
+            .flatten()
+            .any(|route| route.as_str() == Some(stop_route))
     {
         return Err(format!("stop route lacks its MCP twin: {routes:?}"));
     }
@@ -622,6 +627,26 @@ fn witness_bound_card_projects_the_shared_handoff_card() -> Result<(), String> {
         != Some("abc123")
     {
         return Err("the card must bind the analyzed snapshot head".to_string());
+    }
+    // #17485: the basis names the read-time evidence re-check, which
+    // refuses a changed evidence file with stale_snapshot, instead of saying
+    // post-refresh edits stay invisible; the per-card limitations are one
+    // non-empty pointer, not four repeated sentences.
+    let basis = document
+        .pointer("/currentness/basis")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if basis != super::CURRENTNESS_BASIS
+        || !basis.contains("stale_snapshot")
+        || basis.contains("visible only after")
+    {
+        return Err(format!("currentness basis drifted: {basis}"));
+    }
+    if document.get("limitations") != Some(&serde_json::json!([super::CARD_LIMITATIONS])) {
+        return Err(format!(
+            "card limitations drifted: {:?}",
+            document.get("limitations")
+        ));
     }
     let snapshot_link = document
         .pointer("/links/snapshot")
@@ -690,7 +715,9 @@ fn card_cli_routes_carry_the_snapshot_explicit_base() -> Result<(), String> {
                 .and_then(Value::as_array)
                 .ok_or_else(|| format!("CLI routes need MCP twins: {document}"))?
                 .iter()
-                .filter_map(|route| route.get("cli_route").and_then(Value::as_str))
+                .filter_map(|entry| entry.get("cli_routes").and_then(Value::as_array))
+                .flatten()
+                .filter_map(Value::as_str)
                 .map(|route| format!("mcp:{route}")),
         );
         Ok(routes)

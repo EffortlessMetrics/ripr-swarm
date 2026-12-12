@@ -449,9 +449,10 @@ fn an_rstest_fixture_input_reads_unknown_through_the_owner_reading() {
                 slice_counter_boundary: None,
                 unary_tail: None,
                 literal_condition: None,
+                receiver_discriminants: None,
             },
             false,
-            false,
+            InputAssertionRebinding::default(),
         )
     };
     let rstest = |body: &str, attrs: &[&str], call: &str, literals: &[&str]| {
@@ -758,9 +759,10 @@ fn local_predicate_evidence(
             slice_counter_boundary: None,
             unary_tail: None,
             literal_condition: None,
+            receiver_discriminants: None,
         },
         true,
-        false,
+        InputAssertionRebinding::default(),
     )
 }
 
@@ -807,9 +809,13 @@ fn added_string_arm_evidence_with(
             slice_counter_boundary: None,
             unary_tail: None,
             literal_condition: None,
+            receiver_discriminants: None,
         },
         other_callers,
-        assertion_macros_rebound,
+        InputAssertionRebinding {
+            possible: assertion_macros_rebound,
+            after_module_resolution: assertion_macros_rebound,
+        },
     )
 }
 
