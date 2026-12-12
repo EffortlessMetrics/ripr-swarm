@@ -16,13 +16,24 @@ product name remain `ripr`.
 
 ## Intended installation
 
-Persistent tool installation:
+Install the persistent tool on a platform with a compatible wheel:
 
 ```console
 uv tool install ripr-rs
-ripr --version
-ripr check
 ```
+
+Run the executable from uv's tool bin directory, which may be missing from
+your shell's PATH. In a POSIX shell, run these from the project you want to check:
+
+```sh
+"$(uv tool dir --bin)/ripr" --version
+"$(uv tool dir --bin)/ripr" check
+```
+
+For a printed follow-up, use `"$(uv tool dir --bin)/ripr" explain` with the
+arguments shown by `check`, including when you open a fresh shell.
+On Windows, invoke `& (Join-Path (uv tool dir --bin) 'ripr.exe')` in PowerShell
+with the same arguments.
 
 One-shot execution with the distribution named explicitly:
 
@@ -32,8 +43,8 @@ uvx --from ripr-rs ripr check
 
 The explicit `--from ripr-rs` matters because another PyPI project uses the
 unscoped distribution name `ripr` and also installs a command with that name.
-Use an isolated tool environment rather than replacing an unrelated ambient
-executable.
+For a one-shot follow-up, repeat `uvx --from ripr-rs ripr` with the new
+arguments. The one-shot command does not add `ripr` to your shell's PATH.
 
 For a reviewed local wheelhouse during qualification:
 
