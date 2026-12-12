@@ -1,0 +1,11 @@
+diff --git a/app/views.py b/app/views.py
+index 2fe8060..1dfb016 100644
+--- a/app/views.py
++++ b/app/views.py
+@@ -3,5 +3,5 @@ class StatusView:
+         self.healthy = healthy
+ 
+     def get(self, request):
+-        status_code = 200 if self.healthy else 500
++        status_code = 200 if self.healthy else 503
+         return {"status": status_code}

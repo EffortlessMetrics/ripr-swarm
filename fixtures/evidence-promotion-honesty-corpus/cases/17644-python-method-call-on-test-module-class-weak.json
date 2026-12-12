@@ -1,0 +1,24 @@
+{
+  "id": "python_method_call_on_test_module_class_not_owner_reach_stays_weak",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_method_call_on_test_module_class_not_owner_reach",
+  "vector": "bare_method_name_on_test_module_class_receiver",
+  "control": "must_stay_weakly_exposed",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    }
+  ]
+}

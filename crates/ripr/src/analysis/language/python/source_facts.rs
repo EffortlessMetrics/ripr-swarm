@@ -832,6 +832,11 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
         },
         &mut snapshot.tests,
     );
+    let module_classes =
+        std::sync::Arc::new(super::local_receivers::plain_module_classes(&module.body));
+    for test in &mut snapshot.tests {
+        test.module_classes = std::sync::Arc::clone(&module_classes);
+    }
     snapshot.fixtures = super::fixtures::collect_fixture_defs(file, source, &module.body, &imports);
     snapshot.fixture_side_effects =
         super::fixtures::collect_fixture_side_effects(source, &module.body, &imports);

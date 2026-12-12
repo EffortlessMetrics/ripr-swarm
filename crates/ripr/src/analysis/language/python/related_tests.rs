@@ -1535,7 +1535,9 @@ fn related_test_relation_scan(
         return value_helper_calls_owner(test, owner)
             .then_some(PythonRelationKind::HelperOwnerCall);
     }
-    if body_calls_owner(&test.body_text, owner) || exception_assertion_calls_owner(test, owner) {
+    if body_calls_owner_through_possible_receiver(test, owner)
+        || exception_assertion_calls_owner(test, owner)
+    {
         return Some(PythonRelationKind::SyntacticCall);
     }
     // The bounded list oracle already owns a parsed direct-call operand.
@@ -2520,6 +2522,25 @@ fn exception_assertion_calls_owner(test: &PythonTest, owner: &PythonOwner) -> bo
             .as_deref()
             .is_some_and(|call| body_calls_owner(call, owner))
     })
+}
+
+/// [`body_calls_owner`] for a test, except that a method owner's bare
+/// `.name(` match does not count when every such call runs on an instance of
+/// a class the test module defines with its own `name` (#17644).
+fn body_calls_owner_through_possible_receiver(test: &PythonTest, owner: &PythonOwner) -> bool {
+    if !body_calls_owner(&test.body_text, owner) {
+        return false;
+    }
+    let is_method = matches!(
+        owner.owner_kind,
+        Some(OwnerKind::Method | OwnerKind::ClassMethod)
+    );
+    if !is_method || !method_calls_only_on_test_module_classes(test, &owner.name) {
+        return true;
+    }
+    contains_call_name(&test.body_text, &owner.name)
+        || (owner.qualified_name != owner.name
+            && contains_call_name(&test.body_text, &owner.qualified_name))
 }
 
 pub(super) fn body_calls_owner(body_text: &str, owner: &PythonOwner) -> bool {
@@ -4618,6 +4639,69 @@ pub(super) fn assertion_calls_method_only_on_foreign_receiver(
                 || bound_locals.iter().any(|local| local == receiver)
         });
         if bound {
+            return false;
+        }
+    }
+    saw_call
+}
+
+/// Whether every `.method(` call in the test body runs on an instance of a
+/// plain class the test module defines itself with its own `method`
+/// (`FakeClient().get("/")`, or `client = FakeClient()` assigned once then
+/// `client.get("/")`), and there is at least one such call (#17644). Such a
+/// call dispatches to the test class's method, never to a same-named owner
+/// method, so it does not relate the test to the owner. Any other receiver,
+/// including an unresolved one, keeps the call.
+pub(super) fn method_calls_only_on_test_module_classes(test: &PythonTest, method: &str) -> bool {
+    let classes: Vec<&super::local_receivers::TestModuleClass> = test
+        .module_classes
+        .iter()
+        .filter(|class| class.defines(method))
+        .collect();
+    if classes.is_empty() {
+        return false;
+    }
+    let body = test.body_text.as_str();
+    let is_test_class = |name: &str| {
+        classes.iter().any(|class| class.name == name)
+            && !keyword_or_operator_binds_text(body, name, true)
+            && assignment_count(body, name) == 0
+    };
+    let local_instance = |receiver: &str| {
+        assignment_count(body, receiver) == 1
+            && !binds_other_than_assignment(test, receiver)
+            && classes.iter().any(|class| {
+                is_test_class(&class.name)
+                    && body
+                        .match_indices(&format!("{}(", class.name))
+                        .filter(|(idx, _)| {
+                            python_callee_start_has_boundary(body, *idx)
+                                && !line_prefix_looks_like_comment_or_string(body, *idx)
+                        })
+                        .any(|(idx, _)| {
+                            binding_target_for_construction(body, idx).as_deref() == Some(receiver)
+                        })
+            })
+    };
+    let needle = format!(".{method}(");
+    let mut saw_call = false;
+    for (dot, _) in body.match_indices(&needle) {
+        if line_prefix_looks_like_comment_or_string(body, dot) {
+            continue;
+        }
+        saw_call = true;
+        let before = body[..dot].trim_end();
+        let foreign = if before.ends_with(')') {
+            inline_construct_callee(before).is_some_and(is_test_class)
+        } else {
+            let start = before
+                .rfind(|ch: char| !is_python_identifier_char(ch))
+                .map_or(0, |idx| idx + 1);
+            let receiver = &before[start..];
+            // `a.b.get(` or a receiver ending in another token is not resolved.
+            !receiver.is_empty() && !before[..start].ends_with('.') && local_instance(receiver)
+        };
+        if !foreign {
             return false;
         }
     }
