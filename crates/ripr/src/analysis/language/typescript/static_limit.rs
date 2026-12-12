@@ -328,15 +328,8 @@ fn relative_import_resolves_to_workspace_file(workspace_root: &Path, base: &Path
         && let Some((stem, ext)) = name.rsplit_once('.')
         && !stem.is_empty()
     {
-        let rewrite_targets: &[&str] = match ext {
-            "js" => &["ts", "tsx"],
-            "jsx" => &["tsx"],
-            "mjs" => &["mts"],
-            "cjs" => &["cts"],
-            _ => &[],
-        };
         let parent = base.parent().unwrap_or(Path::new(""));
-        for target in rewrite_targets {
+        for target in typescript_rewrite_targets(ext) {
             candidates.push(parent.join(format!("{stem}.{target}")));
         }
     }
