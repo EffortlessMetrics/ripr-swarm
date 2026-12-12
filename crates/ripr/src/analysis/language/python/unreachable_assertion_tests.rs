@@ -320,6 +320,42 @@ fn a_named_skip_mark_on_a_class_method_or_pytestmark_controls_its_tests() {
 }
 
 #[test]
+fn class_marks_follow_local_bases_without_leaking_to_siblings() {
+    for base in [
+        "class Base:\n    pytestmark = pytest.mark.skip(reason='offline')",
+        "class Base:\n    pytestmark = [needs]",
+        "@needs\nclass Base:\n    pass",
+    ] {
+        let source = format!(
+            "import pytest\nneeds = pytest.mark.skipif(True, reason='offline')\n\n{base}\n\nclass Left(Base): pass\nclass Right(Base): pass\nclass TestPrice(Left, Right):\n    pytestmark = []\n    def test_price(self):\n        assert 1 == 1\n\nclass TestOther:\n    def test_live(self):\n        assert 2 == 2\n"
+        );
+        assert_eq!(controlled(&source), vec![true, false], "{base}");
+    }
+    let inherited = "import pytest\nclass Base:\n    pytestmark = pytest.mark.skip(reason='offline')\n    def test_price(self):\n        assert 1 == 1\n\nclass TestPrice(Base): pass\n";
+    assert_eq!(
+        activation_control(&first(inherited)),
+        Some("pytest.mark.skip")
+    );
+}
+
+#[test]
+fn inert_or_rebound_base_marks_do_not_skip_a_live_subclass() {
+    for declaration in [
+        "class Base:\n    pytestmark = pytest.mark.skipif(False, reason='online')",
+        "class Base:\n    pytestmark = needs\nBase = object",
+        "class Base:\n    pytestmark = needs\nclass Base: pass",
+        "class Base:\n    pytestmark = needs\nBase.pytestmark = []",
+        "class Base:\n    pytestmark = needs\n    pytestmark = []",
+        "class Base:\n    needs = pytest.mark.slow\n    pytestmark = needs",
+    ] {
+        let source = format!(
+            "import pytest\nneeds = pytest.mark.skip(reason='offline')\n{declaration}\nclass TestPrice(Base):\n    def test_price(self):\n        assert 1 == 1\n"
+        );
+        assert_eq!(controlled(&source), vec![false], "{declaration}");
+    }
+}
+
+#[test]
 fn a_name_that_is_not_one_skip_mark_controls_nothing() {
     for alias in [
         // Not a skip mark.

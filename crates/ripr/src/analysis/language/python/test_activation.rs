@@ -11,6 +11,9 @@ use super::source_utils::{SourceText, text_for_range};
 use super::{PythonFramework, PythonImport, PythonTest, expr_full_name};
 use rustpython_parser::ast::{self, Expr, Ranged, Stmt};
 
+mod imported_marks;
+pub(super) use imported_marks::apply_imported_marks;
+
 pub(super) const UNRESOLVED_CASE_ID: &str = "pytest.param id not established at collection";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -1076,7 +1079,7 @@ pub(super) fn apply_module_controls(
         settle_switch(test_switch(statements), source),
         DeclarationSite::Module,
     ));
-    apply_named_mark_controls(statements, imports, &mut controls, tests);
+    apply_named_mark_controls(source, statements, imports, &mut controls, tests);
     if controls.is_empty() {
         return;
     }
@@ -1157,21 +1160,55 @@ fn function_decorators(stmt: &Stmt) -> Option<(String, &[Expr])> {
     }
 }
 
+/// A class-body mark reads local names before module names. Do not
+/// propagate a mark through a shadowed name or a replaced pytestmark.
+fn class_marks_are_stable(
+    class: &ast::StmtClassDef,
+    bindings: &super::module_constants::ModuleBindingFacts,
+) -> bool {
+    if !bindings.bound_once(class.name.as_str()) || bindings.may_assign_attribute("pytestmark") {
+        return false;
+    }
+    let Some(locals) = super::module_constants::class_scope_names(&class.body) else {
+        return false;
+    };
+    let stable = |mark: &Expr| {
+        expr_full_name(mark).is_some_and(|name| {
+            let root = name.split('.').next().unwrap_or_default();
+            bindings.bound_once(root) && !locals.iter().any(|local| local == root)
+        })
+    };
+    locals.iter().filter(|name| *name == "pytestmark").count() <= 1
+        && class.decorator_list.iter().all(stable)
+        && class
+            .body
+            .iter()
+            .filter_map(pytestmark_marks)
+            .flatten()
+            .all(stable)
+}
+
 /// #17963: a skip mark reached through a module-level name, and a class-body
 /// `pytestmark`, control the tests they apply to the way the inline spelling
 /// does. `@requires_backend` on a test or its class, `pytestmark = alias` (or
 /// a list holding it) at module level, and `pytestmark = <mark or alias>` in
 /// a class body are read. Only top-level definitions and the methods of
-/// top-level classes are followed; a mark imported from another module, a
-/// `pytest.param(..., marks=...)` row mark and a subclass of a marked class
-/// are not.
+/// top-level classes are followed. Class marks accumulate along stable,
+/// plain-name bases in this module, including through non-test mixins.
 fn apply_named_mark_controls(
+    source: &str,
     statements: &[Stmt],
     imports: &[PythonImport],
     module_controls: &mut Vec<PythonActivationControl>,
     tests: &mut [PythonTest],
 ) {
     let aliases = mark_aliases(statements, imports);
+    // A base expression reads the binding at the class definition. Publish
+    // only earlier, unambiguous classes, never an imported or rebound name.
+    let bindings = std::cell::LazyCell::new(|| {
+        super::module_constants::ModuleBindingFacts::of(source, statements)
+    });
+    let mut inherited = std::collections::BTreeMap::<&str, Vec<PythonActivationControl>>::new();
     let aliased = |decorators: &[Expr], site: DeclarationSite| -> Vec<PythonActivationControl> {
         decorators
             .iter()
@@ -1215,6 +1252,29 @@ fn apply_named_mark_controls(
                         aliased(decorators, DeclarationSite::Function),
                     );
                 }
+            }
+            // Pytest collects marks from each base even if a subclass has
+            // its own pytestmark. Diamond inheritance contributes each
+            // control only once. Inline class decorators already follow
+            // the class hierarchy during collection.
+            for base in &class.bases {
+                if let Expr::Name(base) = base
+                    && let Some(marks) = inherited.get(base.id.as_str())
+                {
+                    for mark in marks {
+                        if !class_controls.contains(mark) {
+                            class_controls.push(mark.clone());
+                        }
+                    }
+                }
+            }
+            if !class_controls.is_empty() && class_marks_are_stable(class, &bindings) {
+                let marks = class_controls
+                    .iter()
+                    .filter(|mark| mark.name.starts_with("pytest.mark."))
+                    .cloned()
+                    .collect();
+                inherited.insert(class.name.as_str(), marks);
             }
             extend(&|qualified| qualified.starts_with(&prefix), class_controls);
         } else if let Some(marks) = pytestmark_marks(stmt) {

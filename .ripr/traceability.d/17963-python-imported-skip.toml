@@ -1,0 +1,7 @@
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/test_activation/imported_marks.rs::a_direct_import_of_a_workspace_skip_leaves_collection_conditional",
+  "crates/ripr/src/analysis/language/python/test_activation/imported_marks.rs::ambiguous_imports_rebinding_and_inactive_marks_keep_credit",
+  "crates/ripr/src/analysis/language/python/test_activation/imported_marks.rs::imported_noop_and_forwarding_decorators_have_different_activation",
+]
