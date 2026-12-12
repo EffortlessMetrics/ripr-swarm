@@ -92,6 +92,18 @@ impl Workspace {
             finding["related_tests"][0]["oracle_strength"], "strong",
             "extraction still sees an exact assertion: {finding}"
         );
+        // #17346. Both views must name the assertion this Node test uses.
+        if finding["classification"] == "exposed" {
+            for view in ["preview_actionability", "typescript_preview_card"] {
+                let why = finding[view]["why_not_actionable"]
+                    .as_str()
+                    .ok_or_else(|| format!("missing {view} explanation"))?;
+                assert!(
+                    why.starts_with("related `assert.*` evidence"),
+                    "{view}: {why}"
+                );
+            }
+        }
         finding["classification"]
             .as_str()
             .map(str::to_string)

@@ -1,0 +1,8 @@
+[[extend]]
+id = "RIPR-SPEC-0243"
+code = [
+  "crates/ripr/src/analysis/language/typescript/classifier.rs",
+]
+tests = [
+  "crates/ripr/tests/javascript_commonjs_untaken_branch.rs",
+]
