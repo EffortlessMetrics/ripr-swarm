@@ -275,6 +275,16 @@ pub(crate) struct TypeScriptTest {
     /// so a binding such as `let f = require('./owner')` may no longer hold
     /// the owner function. Populated once per file by `extract_tests`.
     pub(crate) written_locals_in_file: Shared<String>,
+    /// Whether the containing test file calls a render-like function
+    /// (`render(`, `renderWithProviders(`) anywhere outside its test bodies:
+    /// a setup hook, a helper or module scope. Such a render can put text on
+    /// screen that no test body shows, so Testing Library screen-query pins
+    /// (#17571) are not credited in that file. `true` also when a test body
+    /// cannot be located in the file source, or when code outside the
+    /// imports rebinds `screen` or `render`. Populated once per file by
+    /// `extract_tests`.
+    #[serde(default)]
+    pub(crate) screen_query_unsafe_in_file: bool,
     /// Identifier tokens the containing test file passes to a replacement
     /// call (`spyOn`, `mock`, `doMock`, `stubGlobal`, `stub`, `replace`,
     /// `mockImplementation`, `mockReturnValue`) or assigns as a member

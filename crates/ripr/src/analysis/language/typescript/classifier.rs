@@ -11046,6 +11046,15 @@ fn classify_resolved_owner_once(
         alias_map,
         workspace_root,
     ));
+    // #17571: a Testing Library screen query for rendered text the edit
+    // adds or removes pins that text exactly.
+    pin_facts.extend(super::rtl_screen_query::ts_rtl_screen_query_facts(
+        &probe_shape.family,
+        line_text,
+        old_line_text,
+        owner,
+        related_candidates,
+    ));
     if !pin_facts.is_empty() {
         project_credited_pin_rows(&mut related, related_candidates, &pin_facts);
     }
@@ -12122,6 +12131,17 @@ fn classify_resolved_owner_once(
         // independent of relation credit, so the next step names the proof
         // the related test still lacks. The relation uncertainty stays
         // disclosed in `missing` and the related-test evidence lines.
+        // #17571: a component's returned JSX is checked through the text it
+        // renders, never by equality on the element.
+        _ if let Some(advice) = super::rtl_screen_query::ts_component_text_recommendation(
+            owner,
+            &probe_shape.family,
+            line_text,
+            old_line_text,
+        ) =>
+        {
+            advice
+        }
         _ if let Some(discriminator) = missing_discriminators.first() => {
             weak_oracle_recommendation(
                 &strongest_kind,

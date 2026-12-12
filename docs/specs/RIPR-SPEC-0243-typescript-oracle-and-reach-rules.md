@@ -1671,6 +1671,81 @@ from owner credit when a body-local destructuring names it
 `ImportAliasOwnerCall` relation; a default import keeps its
 `ImportedOwnerCall` relation, which the import record proves.
 
+**Rule 7a. A Testing Library text query pins changed rendered text
+(#17571).** For a return-value change of a component owner, an assertion
+whose observed expression is `screen.getByText(<literal>)`,
+`await screen.findByText(<literal>)` or `screen.getByRole(<role>, { name:
+<literal> })` (`findBy*` only when awaited, optionally followed by one member read
+such as `.textContent`, or the same query destructured from `render(...)`)
+reads `exact_value` / strong and observes the changed sink when: the test
+renders the owner as a JSX element; `screen` or `render` is imported from
+`@testing-library/*`; the literal is rendered text of the changed line (a
+quoted literal that is not an attribute value, or a JSX text child) that
+one of the old and new lines renders and the other does not; and the literal appears
+nowhere else in the owner source; the test body names it on no JSX line
+and quotes it exactly only on `expect(` lines. The query throws
+unless one element's whole text is the literal, so it fails on one side of
+the diff.
+
+Because the query searches the whole document, the credit also requires
+that nothing else can put the literal there or name an element with it
+(review of #18212, each shape confirmed by a real vitest run that passes on
+the old source, the new source and a mutant of the changed line):
+
+- both lines are readable (an escape, a template substitution or an
+  unpaired quote such as `Don't` leaves a line's texts unknown, not empty),
+  they are equal once every rendered text is blanked (the edit changes
+  rendered text only, never an attribute or expression), and every spelling
+  of the literal on each line is rendered text: `aria-label="Save"` names a
+  `ByRole` element without rendering text;
+- every `render(` or `rerender(` call in the test body renders one JSX tree
+  of the owner element (props only string, number, boolean, `null` or
+  `undefined` literals; a trailing comma is formatting) and attribute-free
+  lowercase DOM wrappers with no text or expression children. A sibling
+  component, a `wrapper` option, any other render-like call
+  (`renderWithProviders(`) and any render-like call outside the file's test
+  bodies (a setup hook, a helper) withhold the credit;
+- the owner source opens no JSX element of another component (`<Legend />`,
+  `<motion.div>`): a child can render the literal while the test's props skip
+  the changed arm.
+- the changed line is a self-contained `return <jsx>` line and every
+  rendered owner element's literal props decide each top-level `{...}`
+  container on it: on the side that renders the literal its arm is selected,
+  and on both sides each container selects a plain arm (a string literal or
+  JSX with no expression or call) or nothing (review 6280290294 of #18729:
+  an imported-constant arm, an `n + "+"` arm and a helper-call arm rendered
+  the text while the props skipped the changed arm). A condition is decided
+  only for comparisons (`===`, `!==`, `==`, `!=`, `<`, `<=`, `>`, `>=`), `!`
+  and truthiness of literals and shorthand-destructured props the owner never
+  reassigns; a missing prop, a default, `&&`/`||`/`??` inside a condition,
+  or `0 && x` leaves it undecided and withholds the credit. Any use of the
+  prop outside the parameter list and the returned line (a shift assignment
+  such as `n >>= 1`, a destructuring assignment `[n] = [9]`, a statement
+  before the return) counts as a reassignment.
+- the query's `screen` is the Testing Library import: code in the test file
+  outside its imports, comments and single-line string contents that declares, destructures, takes a parameter named or
+  keys a mock with `screen` (a test body, an enclosing `describe`, a
+  `vi.mock` factory, code after an import on the same line), assigns a
+  member of it (`screen.getByText = ..`), or mocks a `@testing-library/*`
+  module withholds the credit (CodeRabbit on #18729). For either receiver, `render` is Testing
+  Library's own: imported unaliased from `@testing-library/*` and never
+  rebound in the file, with any `rerender` destructured from it. A project
+  `render` (`../test-utils`) can wrap the tree in providers that render the
+  text (Graphite on #18729).
+- text is compared whitespace-collapsed, as Testing Library's default
+  normalizer does, so an attribute such as `aria-label="Save  now"` still
+  counts as a spelling of `Save now`; a literal inside a tag's attribute
+  expression (`data-status={"9+"}`) is never rendered text. A character
+  reference (`&#32;`, `&amp;`) on either line or in the owner withholds the
+  credit, since JSX decodes it in text and attribute strings.
+
+An owner expression on another line that computes the literal from inert
+props (`<>{n}+</>`) is a known residual limit of this rule. A regex or function matcher, `{ exact: false }`, `queryBy*`
+(whose meaning depends on a negation the assertion record does not carry),
+`getAllBy*`, and a literal another arm renders keep their reading. A weak
+finding on a component's returned JSX names a rendered-text query as its
+next step, not an equality on the returned element.
+
 ### Changed-line shapes
 
 **Rule 15. A changed line whose value reaches the owner's return reads as a
@@ -3303,6 +3378,15 @@ keys); do not take the next number.
 
 ## Test Mapping
 
+- #17571 (rule 7a): `rtl_screen_query_tests.rs` and the fixtures
+  `typescript_rtl_screen_query_changed_text` (`exposed`) and
+  `typescript_rtl_screen_query_other_arm`,
+  `typescript_rtl_screen_query_aria_label_name`,
+  `typescript_rtl_screen_query_sibling_component`,
+  `typescript_rtl_screen_query_helper_arm`,
+  `typescript_rtl_screen_query_prop_write` and
+  `typescript_rtl_screen_query_character_reference` (each `weakly_exposed`,
+  honesty corpus `must_not_promote`).
 - #17497 (changed join separator): for a synchronous function returning only
   `words.join("-")` or `words.join(joiner ?? "-")` on a `string[]` or
   `readonly string[]` parameter, an edit to the separator
@@ -4112,6 +4196,9 @@ keys); do not take the next number.
   production `check` output.
 
 ## Implementation Mapping
+
+- #17571 (rule 7a): `rtl_screen_query.rs` (`ts_rtl_screen_query_facts`,
+  joined to the shared `PinFacts`, and `ts_component_text_recommendation`).
 
 - #10157: `call_removal_guard.rs` owns parsed receiver/order witnesses;
   `classifier.rs` admits only its additional call-deletion credit.

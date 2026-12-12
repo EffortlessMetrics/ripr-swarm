@@ -1,0 +1,36 @@
+# Registers the Testing Library screen-query text pin tests (#17571) under RIPR-SPEC-0243.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/rtl_screen_query_tests.rs::screen_query_reads_literal_text_queries_only",
+  "crates/ripr/src/analysis/language/typescript/rtl_screen_query_tests.rs::rendered_texts_skip_attribute_values",
+  "crates/ripr/src/analysis/language/typescript/rtl_screen_query_tests.rs::render_destructure_names_the_query",
+  "crates/ripr/src/analysis/language/typescript/rtl_screen_query_tests.rs::get_by_text_on_the_changed_literal_reads_exposed",
+  "crates/ripr/src/analysis/language/typescript/rtl_screen_query_tests.rs::get_by_text_on_another_arm_does_not_read_exposed",
+  "crates/ripr/src/analysis/language/typescript/rtl_screen_query_tests.rs::get_by_text_on_a_literal_still_rendered_after_the_edit_does_not_read_exposed",
+  "crates/ripr/src/analysis/language/typescript/rtl_screen_query_tests.rs::unawaited_find_by_text_does_not_read_exposed",
+  "crates/ripr/src/analysis/language/typescript/rtl_screen_query_tests.rs::line_skeleton_blanks_only_rendered_text",
+  "crates/ripr/src/analysis/language/typescript/rtl_screen_query_tests.rs::render_trees_admit_only_the_owner_and_bare_dom_wrappers",
+  "crates/ripr/src/analysis/language/typescript/rtl_screen_query_tests.rs::owner_child_components_are_detected_but_generics_are_not",
+  "crates/ripr/src/analysis/language/typescript/rtl_screen_query_tests.rs::a_render_outside_the_test_bodies_marks_the_file",
+  "crates/ripr/src/analysis/language/typescript/rtl_screen_query_tests.rs::owner_only_renders_with_dom_wrappers_still_read_exposed",
+  "crates/ripr/src/analysis/language/typescript/rtl_screen_query_tests.rs::text_supplied_outside_the_changed_arm_does_not_read_exposed",
+  "crates/ripr/src/analysis/language/typescript/rtl_screen_query_tests.rs::an_accessible_name_from_an_attribute_does_not_read_exposed",
+  "crates/ripr/src/analysis/language/typescript/rtl_screen_query_tests.rs::an_unreadable_literal_on_either_line_does_not_read_exposed",
+  "crates/ripr/src/analysis/language/typescript/rtl_screen_query_tests.rs::arm_selection_evaluates_literal_props",
+  "crates/ripr/src/analysis/language/typescript/rtl_screen_query_tests.rs::another_arm_that_can_render_the_text_does_not_read_exposed",
+  "crates/ripr/src/analysis/language/typescript/rtl_screen_query_tests.rs::a_prop_write_a_shadowed_screen_or_a_non_text_source_does_not_read_exposed",
+  "crates/ripr/src/analysis/language/typescript/rtl_screen_query_tests.rs::the_scanner_skips_attribute_expressions_and_screen_reads_members",
+  "crates/ripr/src/analysis/language/typescript/rtl_screen_query_tests.rs::a_render_that_is_not_testing_librarys_does_not_read_exposed",
+  "crates/ripr/src/analysis/language/typescript/rtl_screen_query_tests.rs::a_screen_shadowed_by_an_enclosing_scope_does_not_read_exposed",
+  "crates/ripr/src/analysis/language/typescript/rtl_screen_query_tests.rs::a_character_reference_on_the_line_does_not_read_exposed",
+]
+fixtures = [
+  "fixtures/typescript_rtl_screen_query_changed_text",
+  "fixtures/typescript_rtl_screen_query_other_arm",
+  "fixtures/typescript_rtl_screen_query_aria_label_name",
+  "fixtures/typescript_rtl_screen_query_sibling_component",
+  "fixtures/typescript_rtl_screen_query_helper_arm",
+  "fixtures/typescript_rtl_screen_query_prop_write",
+  "fixtures/typescript_rtl_screen_query_character_reference",
+]
