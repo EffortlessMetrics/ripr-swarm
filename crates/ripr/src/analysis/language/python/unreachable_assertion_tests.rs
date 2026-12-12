@@ -202,6 +202,90 @@ fn given_a_module_level_skip_then_every_test_in_the_file_is_activation_controlle
     }
 }
 
+#[test]
+fn an_import_error_skip_is_conditional_for_every_test_in_the_module() {
+    for (import, dependency, error, skip) in [
+        (
+            "import pytest",
+            "import optional_backend",
+            "ImportError",
+            "pytest.skip",
+        ),
+        (
+            "import pytest as pt",
+            "from backend import optional",
+            "ImportError",
+            "pt.skip",
+        ),
+        (
+            "from pytest import skip as omit",
+            "import backend",
+            "ModuleNotFoundError",
+            "omit",
+        ),
+    ] {
+        let source = format!(
+            "{import}\ntry:\n    {dependency}\nexcept {error}:\n    {skip}('off', allow_module_level=True)\n\ndef test_a():\n    assert 1\n\ndef test_b():\n    assert 2\n"
+        );
+        let tests = parse(&source);
+        assert_eq!(tests.len(), 2, "{source}");
+        for test in tests {
+            assert_eq!(
+                activation_control(&test),
+                Some("pytest.skip on optional import failure"),
+                "{source}"
+            );
+            assert_eq!(super::test_activation::never_runs(&test), None, "{source}");
+        }
+    }
+}
+
+#[test]
+fn only_a_direct_runner_skip_on_an_optional_import_controls_collection() {
+    let skip = "pytest.skip('off', allow_module_level=True)";
+    for (import, dependency, error, action) in [
+        ("import pytest", "import os", "ImportError", skip),
+        ("import pytest", "import backend", "ImportError", "pass"),
+        (
+            "import pytest",
+            "import backend",
+            "ImportError",
+            "if False:\n        pytest.skip('off', allow_module_level=True)",
+        ),
+        ("import pytest", "import backend", "KeyError", skip),
+        (
+            "import pytest",
+            "import backend",
+            "ImportError",
+            "pytest.skip('off', allow_module_level=False)",
+        ),
+        (
+            "import other as pytest",
+            "import backend",
+            "ImportError",
+            skip,
+        ),
+        (
+            "import pytest\npytest = other",
+            "import backend",
+            "ImportError",
+            skip,
+        ),
+        (
+            "import pytest\nImportError = OSError",
+            "import backend",
+            "ImportError",
+            skip,
+        ),
+        ("import pytest", "setup()", "ImportError", skip),
+    ] {
+        let source = format!(
+            "{import}\ntry:\n    {dependency}\nexcept {error}:\n    {action}\n\ndef test_price():\n    assert price(2) == 6\n"
+        );
+        assert_eq!(activation_control(&first(&source)), None, "{source}");
+    }
+}
+
 fn controlled(source: &str) -> Vec<bool> {
     parse(source)
         .iter()
