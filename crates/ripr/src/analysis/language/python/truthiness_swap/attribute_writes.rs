@@ -87,13 +87,21 @@ fn call_writes(call: &ExprCall, attr: &str) -> bool {
     let Expr::Attribute(method) = call.func.as_ref() else {
         return false;
     };
-    let args = if namespace(&method.value) {
-        call.args.as_slice()
-    } else if callee(&method.value) == Some("dict")
-        && let Some((receiver, rest)) = call.args.split_first()
+    let (name, args) = if namespace(&method.value) {
+        (name, call.args.as_slice())
+    } else if let Some((receiver, rest)) = call.args.split_first()
         && namespace(receiver)
     {
-        rest
+        // Both dict methods and operator functions can take the instance
+        // dictionary as their first argument. Reuse the same key checks.
+        let method_name = match (callee(&method.value), name) {
+            (Some("dict"), method) => method,
+            (Some("operator"), "setitem" | "__setitem__") => "__setitem__",
+            (Some("operator"), "delitem" | "__delitem__") => "__delitem__",
+            (Some("operator"), "ior" | "__ior__") => "__ior__",
+            _ => return false,
+        };
+        (method_name, rest)
     } else {
         return false;
     };

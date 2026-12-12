@@ -463,6 +463,59 @@ fn self_attr_swap_keeps_reads_and_writes_to_other_fields() -> Result<(), String>
     Ok(())
 }
 
+#[test]
+fn operator_namespace_mutations_withhold_only_possible_port_writes() -> Result<(), String> {
+    let default_only = ADDR_TESTS.lines().take(4).collect::<Vec<_>>().join("\n");
+    for (statement, writes_port) in [
+        ("operator.setitem(self.__dict__, 'port', 0)", true),
+        ("operator.setitem(vars(self), 'port', 0)", true),
+        ("operator.__setitem__(vars(self), 'port', 0)", true),
+        (
+            "key = 'port'\n        operator.setitem(vars(self), key, 0)",
+            true,
+        ),
+        ("operator.delitem(self.__dict__, 'port')", true),
+        ("operator.__delitem__(vars(self), 'port')", true),
+        ("operator.ior(vars(self), {'port': 0})", true),
+        ("operator.__ior__(self.__dict__, {'port': 0})", true),
+        ("operator.setitem(self.__dict__, 'other', 0)", false),
+        (
+            "self.other = 1\n        operator.delitem(vars(self), 'other')",
+            false,
+        ),
+        ("operator.ior(vars(self), {'other': 0})", false),
+        ("seen = operator.getitem(vars(self), 'port')", false),
+        ("seen = operator.getitem(self.__dict__, 'port')", false),
+        ("operator.setitem(vars(self).copy(), 'port', 0)", false),
+        ("operator.setitem({}, 'port', 0)", false),
+    ] {
+        // Deleting the instance value reveals the class default of zero.
+        let source = format!("import operator\n\n\n{ADDR_SOURCE}")
+            .replace("class Addr:", "class Addr:\n    port = 0")
+            .replace(
+                "self.port = port",
+                &format!("self.port = port\n        {statement}"),
+            );
+        let tests = if writes_port {
+            &default_only
+        } else {
+            ADDR_TESTS
+        };
+        let finding = addr_finding(&source, tests)?;
+        assert_eq!(
+            finding.class == ExposureClass::WeaklyExposed,
+            !writes_port,
+            "{statement}"
+        );
+        assert_eq!(
+            discriminator_names_self_port_zero(&finding),
+            !writes_port,
+            "{statement}"
+        );
+    }
+    Ok(())
+}
+
 // #11890 step (a): a compound with two swapped operands is not a single-test swap.
 #[test]
 fn compound_truthiness_swap_stays_exposed_when_two_operands_differ() -> Result<(), String> {
