@@ -1,0 +1,4 @@
+# Python repair cards in expected/check.json, by oracle alignment.
+# Pinned by python_repair_card_corpus_pins_alignment_inventory
+# (crates/ripr/src/output/gap_decision_ledger/tests.rs).
+orthogonal = 1
