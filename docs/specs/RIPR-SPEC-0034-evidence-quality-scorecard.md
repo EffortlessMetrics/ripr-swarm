@@ -374,29 +374,29 @@ badge movement, or gate authority.
 
 ## Test Mapping
 
-- `xtask::tests::evidence_quality_scorecard_renders_required_json_sections`
+- `xtask/src/tests.rs::evidence_quality_scorecard_renders_required_json_sections`
   pins required JSON sections and unavailable-input handling.
-- `xtask::tests::evidence_quality_scorecard_markdown_names_required_sections`
+- `xtask/src/tests.rs::evidence_quality_scorecard_markdown_names_required_sections`
   pins Markdown section coverage.
-- `xtask::tests::evidence_quality_scorecard_classifies_maturity_by_proof_scope`
+- `xtask/src/tests.rs::evidence_quality_scorecard_classifies_maturity_by_proof_scope`
   pins static-only, fixture-backed, calibrated, and uncalibrated class rows.
-- `xtask::tests::evidence_quality_scorecard_orders_repairs_by_risk_not_count`
+- `xtask/src/tests.rs::evidence_quality_scorecard_orders_repairs_by_risk_not_count`
   pins recommended repair ordering when count-only ordering would be wrong.
-- `xtask::tests::evidence_quality_scorecard_reports_recent_deltas_when_present`
+- `xtask/src/tests.rs::evidence_quality_scorecard_reports_recent_deltas_when_present`
   pins before and after audit deltas.
-- `xtask::tests::evidence_quality_scorecard_uses_audit_canonical_item_alignment_summary`
+- `xtask/src/tests.rs::evidence_quality_scorecard_uses_audit_canonical_item_alignment_summary`
   pins the fallback from audit-derived `canonical_item` alignment summary and
   runtime confidence coverage by evidence class.
-- `xtask::tests::evidence_quality_scorecard_carries_actionable_gap_top_lists_from_audit`
+- `xtask/src/tests.rs::evidence_quality_scorecard_carries_actionable_gap_top_lists_from_audit`
   pins scorecard propagation of the audit-derived actionable gap top lists.
-- `xtask::tests::evidence_quality_scorecard_carries_actionable_packet_projection_readiness`
+- `xtask/src/tests.rs::evidence_quality_scorecard_carries_actionable_packet_projection_readiness`
   pins scorecard propagation of packet-level public-projection readiness.
-- `xtask::tests::evidence_quality_scorecard_surfaces_limited_inputs_as_unknowns`
+- `xtask/src/tests.rs::evidence_quality_scorecard_surfaces_limited_inputs_as_unknowns`
   pins scorecard unknowns for bounded audit and evidence-health input
   limitations.
-- `xtask::tests::evidence_quality_scorecard_names_audit_regeneration_failure`
+- `xtask/src/tests.rs::evidence_quality_scorecard_names_audit_regeneration_failure`
   pins the bounded diagnostic scorecard for failed missing-audit regeneration.
-- `xtask::tests::evidence_quality_scorecard_headline_prefers_actionable_canonical_gaps`
+- `xtask/src/tests.rs::evidence_quality_scorecard_headline_prefers_actionable_canonical_gaps`
   pins the scorecard headline counting model.
 - `xtask::tests::evidence_quality_trend_reports_no_history_explicitly` pins the
   no-history state.
@@ -422,7 +422,7 @@ badge movement, or gate authority.
 - `xtask/src/command.rs` exposes `evidence-quality-scorecard`.
 - `xtask/src/dispatch.rs`, `xtask/src/reports/mod.rs`, and
   `xtask/src/reports/repo.rs` route the report facade.
-- `xtask/src/main.rs` loads or regenerates the Lane 1 audit, loads optional
+- `xtask/src/evidence_quality.rs` loads or regenerates the Lane 1 audit, loads optional
   evidence-health and prior scorecard inputs, builds the scorecard, and writes
   JSON and Markdown artifacts.
 - `docs/OUTPUT_SCHEMA.md` documents the scorecard JSON shape when the report
