@@ -590,7 +590,7 @@ fn django_route_needs_static_settings_for_its_runner() -> std::io::Result<()> {
                 ("tests/test_w.py", DJANGO),
                 (
                     "tests/__init__.py",
-                    "import os\nclass C:\n    os.environ.setdefault(\"DJANGO_SETTINGS_MODULE\", \"tests.settings\")\n",
+                    "import os\nclass Holder:\n    os.environ.setdefault(\"DJANGO_SETTINGS_MODULE\", \"tests.settings\")\n",
                 ),
             ],
             false,
@@ -615,7 +615,7 @@ fn django_route_needs_static_settings_for_its_runner() -> std::io::Result<()> {
                 ("tests/test_w.py", DJANGO),
                 (
                     "tests/__init__.py",
-                    "import os\nclass C:\n    def configure(self):\n        os.environ.setdefault(\"DJANGO_SETTINGS_MODULE\", \"tests.settings\")\n\ndef configure():\n    pass\n\nconfigure()\n",
+                    "import os\nclass Holder:\n    def configure(self):\n        os.environ.setdefault(\"DJANGO_SETTINGS_MODULE\", \"tests.settings\")\n\ndef configure():\n    pass\n\nconfigure()\n",
                 ),
             ],
             true,
