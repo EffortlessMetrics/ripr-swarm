@@ -46,7 +46,14 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: "0"
       RIPR_GUIDE_PREPARED_HELP: "1"
     strategy:
-      fail-fast: false
+      # Queue runs stop the sibling shard as soon as one shard fails. A failed
+      # shard already makes the group's Result red, and the hosted stop job in
+      # routed-rust.yml can cancel the gates only once this whole workflow has
+      # failed. Without fail-fast that waited a median 8.3 and up to 24.6
+      # minutes after the first failed test step (33 merge-group runs on
+      # 2026-12-07/08), holding every queue entry behind the doomed one.
+      # PR and manual runs keep both shards for complete diagnostics.
+      fail-fast: ${{ github.event_name == 'merge_group' }}
       matrix:
         shard: [1, 2]
     steps:
@@ -146,6 +153,8 @@ jobs:
       - name: Check native queue group before test build
         id: queue-build-current
         uses: ./.github/actions/queue-group-current
+        with:
+          predecessors: 'true'
 
       - name: Build the test binaries one memory-heavy crate at a time
         id: dependency-build
@@ -273,6 +282,8 @@ jobs:
       - name: Check native queue group before required tests
         id: queue-test-current
         uses: ./.github/actions/queue-group-current
+        with:
+          predecessors: 'true'
 
       - name: Required Rust tests (shard ${{ matrix.shard }} of 2)
         id: rust-test-shard
@@ -425,6 +436,10 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
+          # Only the launcher needs a working file. The verifier reads the four
+          # protected input blob IDs from the checked-out commit with git ls-tree.
+          sparse-checkout: /tools/ci/shard-verifier-artifact.py
+          sparse-checkout-cone-mode: false
 
       # No toolchain or cache here: the verifier is the xtask binary shard 1 built
       # from this same checkout, so this job never compiles anything.

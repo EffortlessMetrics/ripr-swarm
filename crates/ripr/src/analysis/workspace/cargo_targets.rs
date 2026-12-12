@@ -360,6 +360,9 @@ struct MetadataInventory {
     /// Every workspace member's package directory, as cargo reports it
     /// (#14962 review: the mount scan reads every member's sources).
     package_dirs: BTreeSet<PathBuf>,
+    /// Default-enabled features per member package from the same metadata
+    /// document (#15079), retained for committed name-only recovery (#16054).
+    member_features: BTreeMap<PathBuf, MemberFeatures>,
 }
 
 /// The lazily initialized `cargo metadata` view of the analyzed workspace
@@ -711,8 +714,10 @@ impl ManifestInventory {
     /// its own batch, so polkadot-sdk ran the identical `cargo metadata`
     /// seven times (about 0.45 s each plus a 3.5 MB JSON parse). The probe
     /// reads the worktree manifests whatever source overlay the run uses,
-    /// so every batch of one run would get the same answer; a later run (or
-    /// LSP refresh) opens a new scope and probes again. On Unix the key is
+    /// but the loaded inventory also recovers committed name-only test
+    /// targets from the current committed-source overlay, so the entry is
+    /// keyed by that overlay too (none, or the installed one); a later run
+    /// (or LSP refresh) opens a new scope and probes again. On Unix the key is
     /// the root's real path: callers spell one root differently (`.` and the
     /// canonical workspace authority), and cargo reports the same keys from
     /// that directory either way. On Windows cargo echoes the path family it
@@ -725,9 +730,12 @@ impl ManifestInventory {
             } else {
                 std::fs::canonicalize(workspace_root).unwrap_or_else(|_| workspace_root.into())
             };
+            // Each installed overlay is its own entry: the inventory reads it.
+            let overlay = crate::analysis::committed_source::current_overlay()
+                .map_or(0, |overlay| std::sync::Arc::as_ptr(&overlay) as usize);
             self.metadata = crate::analysis::syntax::run_memo::memoize(
                 crate::analysis::syntax::run_memo::Product::CargoMetadataProbe,
-                0,
+                overlay,
                 &format!("{real_root:?}"),
                 || run_workspace_cargo_metadata(workspace_root).unwrap_or(MetadataState::Failed),
             );
@@ -876,9 +884,9 @@ fn run_workspace_cargo_metadata(workspace_root: &Path) -> Option<MetadataState> 
                         .ok()
                         .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
                         .map(|value| {
-                            MetadataState::Loaded(std::sync::Arc::new(workspace_target_inventory(
-                                &value,
-                            )))
+                            let mut inventory = workspace_target_inventory(&value);
+                            recover_committed_name_only_tests(workspace_root, &mut inventory);
+                            MetadataState::Loaded(std::sync::Arc::new(inventory))
                         })
                 }
                 crate::git::ChildWait::Exited(status) if status.code() == Some(101) => {
@@ -1300,6 +1308,139 @@ fn required_features_satisfied(target: &serde_json::Value, features: &MemberFeat
     features.doubt || names.iter().all(|name| features.enabled.contains(*name))
 }
 
+fn required_features_satisfied_toml(entry: &toml::Value, features: &MemberFeatures) -> bool {
+    let names: Vec<&str> = match entry.get("required-features") {
+        None => return true,
+        Some(toml::Value::Array(items)) => {
+            let Some(names) = items
+                .iter()
+                .map(toml::Value::as_str)
+                .collect::<Option<Vec<_>>>()
+            else {
+                return false;
+            };
+            names
+        }
+        Some(_) => return false,
+    };
+    features.doubt || names.iter().all(|name| features.enabled.contains(*name))
+}
+
+/// Restore name-only `[[test]]` targets that `cargo metadata` dropped
+/// because the worktree holds both default layouts while `HEAD` holds one
+/// (#16054). Cargo reads the worktree; a committed-history run judges target
+/// identity from `HEAD`, so a staged or untracked `tests/<name>/main.rs`
+/// beside a committed `tests/<name>.rs` (or the reverse) must not take the
+/// committed target out of the inventory. Every inventory consumer (harness
+/// verdict, collection skip, crate-root run state) then sees the target cargo
+/// would list at `HEAD`. Only runs under an installed committed-source
+/// overlay. A layout whose `HEAD` presence cannot be read, a name that both
+/// or neither layout holds at `HEAD`, and a name metadata already lists for
+/// the package are left as cargo reported them.
+fn recover_committed_name_only_tests(workspace_root: &Path, inventory: &mut MetadataInventory) {
+    use crate::analysis::committed_source;
+    if committed_source::current_overlay().is_none() {
+        return;
+    }
+    // Metadata keys are absolute; the analysis root may be relative (`.`).
+    let joined = workspace_root.to_path_buf();
+    let absolute_root = lexical(&normalize(&crate::analysis::plain_drive_verbatim_path(
+        &std::path::absolute(&joined).unwrap_or(joined),
+        cfg!(windows),
+    )));
+    let canonical_root = std::fs::canonicalize(workspace_root).ok().map(|real| {
+        lexical(&normalize(&crate::analysis::plain_drive_verbatim_path(
+            &real,
+            cfg!(windows),
+        )))
+    });
+    let package_dirs: Vec<PathBuf> = inventory.package_dirs.iter().cloned().collect();
+    for package_dir in package_dirs {
+        let Some(relative) = package_dir
+            .strip_prefix(&absolute_root)
+            .ok()
+            .or_else(|| package_dir.strip_prefix(canonical_root.as_ref()?).ok())
+            .map(Path::to_path_buf)
+        else {
+            continue;
+        };
+        let Some(text) =
+            committed_source::read_cargo_manifest(workspace_root, &relative.join("Cargo.toml"))
+                .ok()
+                .flatten()
+                .and_then(|bytes| String::from_utf8(bytes).ok())
+        else {
+            continue;
+        };
+        let Ok(value) = toml::from_str::<toml::Value>(&text) else {
+            continue;
+        };
+        let Some(entries) = value.get("test").and_then(toml::Value::as_array) else {
+            continue;
+        };
+        let features = inventory
+            .member_features
+            .get(&package_dir)
+            .cloned()
+            .unwrap_or_default();
+        for entry in entries {
+            if entry.get("path").is_some() {
+                continue;
+            }
+            let Some(name) = entry
+                .get("name")
+                .and_then(toml::Value::as_str)
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+            else {
+                continue;
+            };
+            let already_listed = inventory
+                .tests
+                .values()
+                .flatten()
+                .any(|owner| lexical(&owner.manifest_dir) == package_dir && owner.name == name);
+            if already_listed {
+                continue;
+            }
+            let present = |layout: &str| {
+                committed_source::head_regular_file_present(
+                    workspace_root,
+                    &workspace_root.join(&relative).join(layout),
+                )
+            };
+            let resolved = match (
+                present(&format!("tests/{name}.rs")),
+                present(&format!("tests/{name}/main.rs")),
+            ) {
+                (Some(true), Some(false)) => package_dir.join(format!("tests/{name}.rs")),
+                (Some(false), Some(true)) => package_dir.join("tests").join(name).join("main.rs"),
+                _ => continue,
+            };
+            let key = lexical(&normalize(&resolved));
+            let metadata_test = entry
+                .get("test")
+                .and_then(toml::Value::as_bool)
+                .unwrap_or(true);
+            let test_enabled = metadata_test && required_features_satisfied_toml(entry, &features);
+            inventory
+                .crate_roots
+                .entry(key.clone())
+                .or_default()
+                .push(crate_root_test_run(&["test"], test_enabled));
+            inventory
+                .tests
+                .entry(key)
+                .or_default()
+                .push(MetadataTestOwner {
+                    manifest_dir: package_dir.clone(),
+                    name: name.to_string(),
+                    test_enabled,
+                });
+        }
+    }
+}
+
 /// The workspace test-target inventory from parsed `cargo metadata`
 /// (#3634). With `--no-deps`, `packages` is exactly the workspace member
 /// set — cargo's own membership resolution. Each `kind: ["test"]` target
@@ -1377,6 +1518,7 @@ fn workspace_target_inventory(value: &serde_json::Value) -> MetadataInventory {
         tests: owners,
         crate_roots,
         package_dirs,
+        member_features,
     }
 }
 

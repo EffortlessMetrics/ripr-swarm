@@ -157,6 +157,87 @@ fn targeted_test_outcome_report_buckets_seam_movement() -> Result<(), String> {
     Ok(())
 }
 
+/// #17342: a repo-wide snapshot pair with no movement printed one bullet per
+/// spot (533 on semver, 91 KB). Past the listing limit the markdown collapses
+/// quiet unchanged spots to a count per reason and points at the JSON, which
+/// still lists every spot; a spot whose evidence moved stays listed.
+#[test]
+fn targeted_test_outcome_markdown_collapses_many_quiet_unchanged_spots() -> Result<(), String> {
+    let quiet_ids: Vec<String> = (0..12).map(|i| format!("seam-quiet-{i:02}")).collect();
+    let mut before: Vec<_> = quiet_ids
+        .iter()
+        .map(|id| targeted_static_seam(id, "weakly_gripped"))
+        .collect();
+    let mut after: Vec<_> = quiet_ids
+        .iter()
+        .map(|id| targeted_static_seam(id, "weakly_gripped"))
+        .collect();
+    before.push(targeted_static_seam("seam-evidence", "weakly_gripped"));
+    let mut after_evidence = targeted_static_seam("seam-evidence", "weakly_gripped");
+    after_evidence.observed_values = vec!["100".to_string()];
+    after.push(after_evidence);
+    let report = build_targeted_test_outcome_report(
+        &before,
+        &after,
+        "before.json".to_string(),
+        "after.json".to_string(),
+        OutcomeHeadIdentity::default(),
+    )?;
+    assert_eq!(report.unchanged.len(), 13);
+
+    let markdown = render_targeted_test_outcome_md(&report);
+    assert!(markdown.contains("| unchanged | 13 |"), "{markdown}");
+    for id in &quiet_ids {
+        assert!(
+            !markdown.contains(id.as_str()),
+            "{id} must collapse: {markdown}"
+        );
+    }
+    assert!(
+        markdown.contains("- 12 spots: grip class and"),
+        "the collapsed count must carry its reason: {markdown}"
+    );
+    assert!(
+        markdown.contains(
+            "12 unchanged spots are not listed one by one; rerun with `--format json` to list every spot."
+        ),
+        "{markdown}"
+    );
+    assert!(
+        markdown.contains("`seam-evidence`") && markdown.contains("new observed value: 100"),
+        "an unchanged spot whose evidence moved stays listed: {markdown}"
+    );
+
+    let json: Value = serde_json::from_str(&render_targeted_test_outcome_json(&report)?)
+        .map_err(|err| format!("targeted-test outcome JSON should parse: {err}"))?;
+    let listed = json["unchanged"].as_array().map_or(0, Vec::len);
+    assert_eq!(listed, 13, "the JSON keeps every unchanged spot");
+
+    // At the limit the spots are still listed one by one.
+    let at_limit: Vec<_> = before
+        .iter()
+        .take(markdown::UNCHANGED_LISTED_LIMIT)
+        .cloned()
+        .collect();
+    let small = build_targeted_test_outcome_report(
+        &at_limit,
+        &at_limit,
+        "before.json".to_string(),
+        "after.json".to_string(),
+        OutcomeHeadIdentity::default(),
+    )?;
+    let small_markdown = render_targeted_test_outcome_md(&small);
+    assert!(
+        small_markdown.contains("`seam-quiet-00`"),
+        "{small_markdown}"
+    );
+    assert!(
+        !small_markdown.contains("not listed one by one"),
+        "{small_markdown}"
+    );
+    Ok(())
+}
+
 #[test]
 fn targeted_test_outcome_json_and_markdown_are_structured() -> Result<(), String> {
     let before = vec![

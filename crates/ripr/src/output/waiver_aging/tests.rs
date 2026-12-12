@@ -217,3 +217,25 @@ fn history_jsonl_parse_warnings_do_not_hide_valid_records() -> Result<(), String
     assert!(report.warnings[0].contains("invalid JSONL record"));
     Ok(())
 }
+
+#[test]
+fn waiver_identity_from_the_ledger_renders_as_one_code_cell() -> Result<(), String> {
+    // #17514: canonical gap ids come from a ledger the repository can commit.
+    let mut input = input();
+    input.ledger_path = Some("target/ripr/reports/pr-evidence-ledger.json".to_string());
+    input.ledger_json = Some(Ok(ledger("125", 40).replace(
+        "\"canonical_gap_id\": \"gap-a\"",
+        "\"canonical_gap_id\": \"gap`|`[pwn](https://evil.example)\"",
+    )));
+    let report = build_waiver_aging_report(input);
+    let markdown = render_waiver_aging_markdown(&report);
+    let row = markdown
+        .lines()
+        .find(|line| line.contains("evil.example"))
+        .ok_or_else(|| format!("the waiver row must render:\n{markdown}"))?;
+    assert!(
+        row.starts_with("| ``") && row.contains("gap`\\|`[pwn](https://evil.example)"),
+        "the identity must be one code cell with its pipe escaped: {row}"
+    );
+    Ok(())
+}

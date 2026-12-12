@@ -38,6 +38,8 @@ pub enum AnalysisExecutionIdentityParseError {
     },
 }
 
+impl std::error::Error for AnalysisExecutionIdentityParseError {}
+
 impl fmt::Display for AnalysisExecutionIdentityParseError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {

@@ -1,0 +1,21 @@
+# Boundary discriminators keep a negative literal's sign and name no truncated
+# computed operand (#17329).
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/src/analysis/language/python/boundary_operand_sign_tests.rs::negative_literal_operands_keep_their_sign",
+  "crates/ripr/src/analysis/language/python/boundary_operand_sign_tests.rs::computed_operands_name_no_truncated_boundary",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/discriminators.rs",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0027"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/boundary_label_tests.rs::negative_literal_operands_keep_their_sign",
+  "crates/ripr/src/analysis/language/typescript/boundary_label_tests.rs::computed_operands_name_no_truncated_boundary",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/probe_shape.rs",
+]

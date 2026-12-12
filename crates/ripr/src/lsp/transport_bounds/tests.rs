@@ -679,11 +679,12 @@ async fn session_end_releases_an_unanswered_client_request_before_its_bound() ->
     Ok(())
 }
 
-/// #14219: a framed body the codec refuses ends the session with input
-/// still open, and only that ending carries a stderr notice; a closed
-/// input and an `exit` stay silent.
+/// #14219: a header the codec refuses ends the session with input still
+/// open, and only that ending carries a stderr notice; a closed input and
+/// an `exit` stay silent. A refused well-framed body is answered and the
+/// session keeps serving until `exit`.
 #[tokio::test]
-async fn refused_framed_body_is_the_only_ending_with_a_stderr_notice() -> Result<(), String> {
+async fn refused_header_is_the_only_ending_with_a_stderr_notice() -> Result<(), String> {
     async fn run(
         after_initialize: &[u8],
         close_input: bool,
@@ -737,7 +738,7 @@ async fn refused_framed_body_is_the_only_ending_with_a_stderr_notice() -> Result
         outcome
     }
 
-    let refused = run(&frame("{nope"), false).await?;
+    let refused = run(b"Content-Length: nope\r\n\r\n", false).await?;
     assert_eq!(refused, super::super::SessionEnding::UndecodableInput);
     let notice = refused
         .stderr_notice()
@@ -769,6 +770,13 @@ async fn refused_framed_body_is_the_only_ending_with_a_stderr_notice() -> Result
     let exited = run(&exit, false).await?;
     assert_eq!(exited, super::super::SessionEnding::Exit);
     assert_eq!(exited.stderr_notice(), None);
+
+    // A well-framed body the codec refuses is answered, and the shutdown
+    // and exit behind it are still served: the session ends on `exit`.
+    let mut recovered = frame("{nope");
+    recovered.extend_from_slice(&exit);
+    let recovered = run(&recovered, false).await?;
+    assert_eq!(recovered, super::super::SessionEnding::Exit);
     Ok(())
 }
 

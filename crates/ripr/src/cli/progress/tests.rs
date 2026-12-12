@@ -132,6 +132,90 @@ fn progress_default_is_off_only_for_machine_formats_on_a_non_terminal() {
         );
     }
 }
+
+/// A terminal reached through `TERM=dumb` or a CI system is not an
+/// interactive terminal for progress: its viewer keeps every carriage-return
+/// redraw. A real terminal with an ordinary `TERM` stays interactive, and a
+/// pipe never becomes one.
+#[test]
+fn stderr_interactive_excludes_dumb_terminals_and_ci_pseudo_terminals() {
+    // (is_terminal, TERM, CI, TF_BUILD, interactive)
+    type Row = (
+        bool,
+        Option<&'static str>,
+        Option<&'static str>,
+        Option<&'static str>,
+        bool,
+    );
+    let table: [Row; 14] = [
+        (true, None, None, None, true),
+        (true, Some("xterm-256color"), None, None, true),
+        (true, Some("dumb"), None, None, false),
+        (true, Some(" dumb "), None, None, false),
+        (true, Some("dumb-emacs-ansi"), None, None, true),
+        (true, Some("xterm"), Some("true"), None, false),
+        (true, Some("xterm"), Some("1"), None, false),
+        (true, Some("xterm"), Some("woodpecker"), None, false),
+        (true, Some("xterm"), Some("false"), None, true),
+        (true, Some("xterm"), Some("0"), None, true),
+        (true, Some("xterm"), Some(""), None, true),
+        (true, Some("xterm"), None, Some("True"), false),
+        (false, Some("xterm"), None, None, false),
+        (false, None, Some("false"), None, false),
+    ];
+    for (terminal, term, ci, tf_build, interactive) in table {
+        assert_eq!(
+            stderr_interactive_with(terminal, term, ci, tf_build),
+            interactive,
+            "terminal={terminal} TERM={term:?} CI={ci:?} TF_BUILD={tf_build:?}"
+        );
+    }
+    // A CI pseudo-terminal now silences a machine format the way a pipe does.
+    let ci_terminal = stderr_interactive_with(true, Some("xterm"), Some("true"), None);
+    assert!(progress_silenced_with(false, None, None, true, ci_terminal));
+    assert!(!progress_silenced_with(
+        false,
+        None,
+        Some("1"),
+        true,
+        ci_terminal
+    ));
+}
+
+/// Every production progress sink takes its terminal decision from
+/// [`stderr_interactive`], so `TERM=dumb` and CI pseudo-terminals get plain
+/// lines on every command, not only the one that was fixed.
+#[test]
+fn every_stderr_progress_sink_uses_the_shared_interactive_decision() {
+    let sites = [
+        ("cli/commands.rs", include_str!("../commands.rs")),
+        (
+            "cli/commands/check.rs",
+            include_str!("../commands/check.rs"),
+        ),
+        (
+            "cli/commands/context.rs",
+            include_str!("../commands/context.rs"),
+        ),
+        (
+            "cli/commands/pilot.rs",
+            include_str!("../commands/pilot.rs"),
+        ),
+    ];
+    let mut calls = 0;
+    for (name, source) in sites {
+        for (index, _) in source.match_indices("CliProgressSink::for_stderr(") {
+            calls += 1;
+            let tail = &source[index..];
+            let args = tail.split(')').next().unwrap_or_default();
+            assert!(
+                args.contains("stderr_interactive("),
+                "{name}: a progress sink must pass stderr_interactive(), not a raw terminal check: {args}"
+            );
+        }
+    }
+    assert_eq!(calls, 5, "expected the five production progress sinks");
+}
 use std::sync::atomic::AtomicU64;
 
 /// Milliseconds of fake time elapsed since construction. The produced

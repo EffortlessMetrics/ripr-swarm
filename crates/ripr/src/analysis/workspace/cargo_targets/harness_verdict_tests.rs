@@ -1178,6 +1178,169 @@ harness=false
     Ok(())
 }
 
+/// #16054: a worktree-only alternate layout makes `cargo metadata` drop a
+/// name-only `[[test]]` target entirely; a committed-history run must still
+/// credit the layout present at `HEAD`.
+#[test]
+fn committed_view_recovers_dropped_name_only_target() -> Result<(), String> {
+    let dir = unique_workspace("committed-name-only-16054");
+    make_dir(&dir, "pkg/tests/smoke")?;
+    write_file(&dir, "pkg/src/lib.rs", "")?;
+    write_file(&dir, "pkg/tests/smoke.rs", "#[test]\nfn smoke() {}\n")?;
+    write_file(&dir, "pkg/tests/smoke/main.rs", "")?;
+    write_file(&dir, "Cargo.toml", "[workspace]\nmembers = ['pkg']\n")?;
+    write_member_package(
+        &dir,
+        "pkg",
+        "[package]
+name='p'
+version='0.1.0'
+edition='2021'
+autotests=false
+
+[[test]]
+name='smoke'
+",
+    )?;
+    assert_eq!(
+        cargo_test_target_harness_verdict(&dir, Path::new("pkg/tests/smoke.rs")),
+        CargoHarnessVerdict::NotDeclared,
+        "worktree dual layout stays cargo-rejected"
+    );
+    let smoke_bytes = b"#[test]\nfn smoke() {}\n";
+    let overlay = crate::analysis::committed_source::CommittedSourceOverlay::from_entries(
+        &dir,
+        [
+            ("pkg/tests/smoke.rs", Some(smoke_bytes.as_slice())),
+            ("pkg/tests/smoke/main.rs", None),
+        ],
+    );
+    let committed =
+        crate::analysis::committed_source::with_overlay(Some(std::sync::Arc::new(overlay)), || {
+            cargo_test_target_harness_verdict(&dir, Path::new("pkg/tests/smoke.rs"))
+        });
+    assert_eq!(
+        committed,
+        CargoHarnessVerdict::HarnessEnabled,
+        "committed view keeps the sole HEAD layout credited"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+/// #16054: real `git status` probe plus metadata recovery on a staged
+/// alternate layout.
+#[test]
+fn committed_git_probe_enables_name_only_test_target() -> Result<(), String> {
+    let dir = unique_workspace("git-probe-16054");
+    make_dir(&dir, "pkg/tests/smoke")?;
+    write_file(
+        &dir,
+        "Cargo.toml",
+        "[workspace]\nmembers = ['pkg']\nresolver = \"2\"\n",
+    )?;
+    write_file(&dir, "pkg/src/lib.rs", "")?;
+    write_file(&dir, "pkg/tests/smoke.rs", "#[test]\nfn smoke() {}\n")?;
+    write_member_package(
+        &dir,
+        "pkg",
+        "[package]
+name='pkg'
+version='0.1.0'
+edition='2021'
+autotests=false
+
+[[test]]
+name='smoke'
+",
+    )?;
+    let git = |args: &[&str]| -> Result<(), String> {
+        let output = std::process::Command::new("git")
+            .current_dir(&dir)
+            .args(args)
+            .output()
+            .map_err(|error| error.to_string())?;
+        if output.status.success() {
+            Ok(())
+        } else {
+            Err(format!(
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            ))
+        }
+    };
+    git(&["-c", "init.templateDir=", "init", "-q"])?;
+    git(&["config", "user.email", "t@example.com"])?;
+    git(&["config", "user.name", "t"])?;
+    git(&["config", "commit.gpgSign", "false"])?;
+    git(&["add", "-A"])?;
+    git(&["commit", "-qm", "base"])?;
+    write_file(
+        &dir,
+        "pkg/tests/smoke/main.rs",
+        "#[test]\nfn smoke_dir() {}\n",
+    )?;
+    git(&["add", "pkg/tests/smoke/main.rs"])?;
+    assert_eq!(
+        cargo_test_target_harness_verdict(&dir, Path::new("pkg/tests/smoke.rs")),
+        CargoHarnessVerdict::NotDeclared,
+    );
+    let overlay =
+        crate::analysis::committed_source::probe(&dir, None).map_err(|error| error.to_string())?;
+    let overlay = overlay.ok_or("staged alternate layout must install a committed overlay")?;
+    let committed =
+        crate::analysis::committed_source::with_overlay(Some(std::sync::Arc::new(overlay)), || {
+            cargo_test_target_harness_verdict(&dir, Path::new("pkg/tests/smoke.rs"))
+        });
+    assert_eq!(committed, CargoHarnessVerdict::HarnessEnabled);
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+/// #16054 workspace member: nested-package autotest credit requires
+/// `HarnessEnabled`, not only harness-unit recovery.
+#[test]
+fn committed_view_recovers_workspace_member_name_only_target() -> Result<(), String> {
+    let dir = unique_workspace("committed-name-only-member-16054");
+    make_dir(&dir, "pkg/tests/smoke")?;
+    write_file(&dir, "Cargo.toml", "[workspace]\nmembers = ['pkg']\n")?;
+    write_file(&dir, "pkg/src/lib.rs", "")?;
+    write_file(&dir, "pkg/tests/smoke.rs", "#[test]\nfn smoke() {}\n")?;
+    write_file(&dir, "pkg/tests/smoke/main.rs", "")?;
+    write_member_package(
+        &dir,
+        "pkg",
+        "[package]
+name='p'
+version='0.1.0'
+edition='2021'
+autotests=false
+
+[[test]]
+name='smoke'
+",
+    )?;
+    assert_eq!(
+        cargo_test_target_harness_verdict(&dir, Path::new("pkg/tests/smoke.rs")),
+        CargoHarnessVerdict::NotDeclared,
+    );
+    let smoke_bytes = b"#[test]\nfn smoke() {}\n";
+    let overlay = crate::analysis::committed_source::CommittedSourceOverlay::from_entries(
+        &dir,
+        [
+            ("pkg/tests/smoke.rs", Some(smoke_bytes.as_slice())),
+            ("pkg/tests/smoke/main.rs", None),
+        ],
+    );
+    let committed =
+        crate::analysis::committed_source::with_overlay(Some(std::sync::Arc::new(overlay)), || {
+            cargo_test_target_harness_verdict(&dir, Path::new("pkg/tests/smoke.rs"))
+        });
+    assert_eq!(committed, CargoHarnessVerdict::HarnessEnabled);
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
 /// #3637 review (devin): with both name-only layouts on disk cargo
 /// drops the ambiguous `suite` target entirely, but an explicit entry
 /// claiming the directory path stays in cargo's inventory. The
@@ -2071,6 +2234,71 @@ fn one_run_probes_cargo_metadata_once_per_workspace_root() -> Result<(), String>
     {
         let _run = crate::analysis::syntax::run_memo::enter();
         assert!(!skipped(&dir), "the next run probes the edited manifest");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+/// #18102 with #16054: the memoized inventory includes the committed
+/// name-only targets recovered from the current overlay, so one run scope
+/// keeps a separate entry per overlay. A worktree read and a committed read
+/// in the same run, in either order, each get their own verdict.
+#[test]
+fn one_run_keeps_metadata_per_committed_overlay() -> Result<(), String> {
+    let dir = unique_workspace("metadata-run-memo-overlay");
+    make_dir(&dir, "pkg/tests/smoke")?;
+    write_file(&dir, "pkg/src/lib.rs", "")?;
+    write_file(&dir, "pkg/tests/smoke.rs", "#[test]\nfn smoke() {}\n")?;
+    write_file(&dir, "pkg/tests/smoke/main.rs", "")?;
+    write_file(&dir, "Cargo.toml", "[workspace]\nmembers = ['pkg']\n")?;
+    write_member_package(
+        &dir,
+        "pkg",
+        "[package]\nname='p'\nversion='0.1.0'\nedition='2021'\nautotests=false\n\n\
+         [[test]]\nname='smoke'\n",
+    )?;
+    let overlay = std::sync::Arc::new(
+        crate::analysis::committed_source::CommittedSourceOverlay::from_entries(
+            &dir,
+            [
+                (
+                    "pkg/tests/smoke.rs",
+                    Some(b"#[test]\nfn smoke() {}\n".as_slice()),
+                ),
+                ("pkg/tests/smoke/main.rs", None),
+            ],
+        ),
+    );
+    let worktree = || cargo_test_target_harness_verdict(&dir, Path::new("pkg/tests/smoke.rs"));
+    let committed = || {
+        crate::analysis::committed_source::with_overlay(Some(overlay.clone()), || {
+            cargo_test_target_harness_verdict(&dir, Path::new("pkg/tests/smoke.rs"))
+        })
+    };
+    let probes = || METADATA_PROBE_RUNS.with(std::cell::Cell::get);
+    for worktree_first in [true, false] {
+        let _run = crate::analysis::syntax::run_memo::enter();
+        let start = probes();
+        let (first, second) = if worktree_first {
+            (worktree(), committed())
+        } else {
+            let committed_verdict = committed();
+            (worktree(), committed_verdict)
+        };
+        assert_eq!(
+            first,
+            CargoHarnessVerdict::NotDeclared,
+            "worktree dual layout stays cargo-rejected (worktree_first={worktree_first})"
+        );
+        assert_eq!(
+            second,
+            CargoHarnessVerdict::HarnessEnabled,
+            "committed view keeps the sole HEAD layout credited (worktree_first={worktree_first})"
+        );
+        assert_eq!(probes() - start, 2, "one probe per overlay in one run");
+        assert_eq!(worktree(), first, "the worktree entry is reused");
+        assert_eq!(committed(), second, "the committed entry is reused");
+        assert_eq!(probes() - start, 2, "repeat reads share the run's entries");
     }
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())

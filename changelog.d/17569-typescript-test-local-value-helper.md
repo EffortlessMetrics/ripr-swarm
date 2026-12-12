@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- TypeScript and JavaScript: a test that calls the code through a helper in the test file, such as `function textFor(n) { return badgeText(n); }` and then `expect(textFor(10)).toBe("9+")`, now relates to `badgeText` and reads the same as the call written inline. Before, the change read `no_static_path`. The helper must return a single one-line expression and be called with literal arguments; anything else is left as before (#17569).
