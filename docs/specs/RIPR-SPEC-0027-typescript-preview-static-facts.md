@@ -577,7 +577,9 @@ boundary without changing the guards (#4104 E):
   `const`/`let` initializer IS the owner call (`const result =
   applyDiscount(100); expect(result).toBe(90)`) witnesses through the
   initializer's arguments â€” position, arity, standalone-literal, and
-  anchoring guards unchanged. The declaration must be the binding visible at
+  anchoring guards unchanged. For a sole direct `expect` reading the local,
+  the parsed argument offset can place the read on a later line (#19354).
+  The declaration must be the binding visible at
   the assertion (the same lexical scope walk as the shadow guard: a
   top-level declaration binds the whole body; a declaration inside a nested
   block binds only that block, so an outer assertion is never attributed to
@@ -588,9 +590,7 @@ boundary without changing the guards (#4104 E):
   through a type assertion. Direct `eval` can also replace a mutable
   result. A write to a different object's same-named property leaves
   the binding intact. Comments inside a call do not change the input
-  that the assertion observes (#19354). For a sole direct `expect`
-  reading the local, the parsed argument offset can place the read
-  on a later line. The same binding and mutation checks still apply.
+  that the assertion observes (#19354).
 - **Operand shapes the comparison parser previously rejected**: `?.`
   normalizes to member access and `??` reads as the nullish boundary
   comparison (quote-aware, so literal contents never normalize â€” and a
