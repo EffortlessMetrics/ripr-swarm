@@ -12,19 +12,30 @@ Record options:
   --pr-number VALUE                    Pull request number or local identifier.
   --base REV                           Pull request base revision.
   --head REV                           Pull request head revision.
-  --label LABEL                        Repeatable PR label to preserve in the record.
-  --gate PATH                          Optional gate-decision JSON from `ripr gate evaluate`.
-  --baseline-delta PATH                Optional baseline-debt-delta JSON from `ripr baseline diff`.
-  --zero-status PATH                   Optional RIPR Zero status JSON from `ripr zero status`.
-  --pr-guidance PATH                   Optional PR guidance JSON from `ripr review-comments`.
-  --gap-ledger PATH                    Optional gap decision ledger JSON with policy-targeted repairable gap records.
+  --label LABEL                        Repeatable PR label to preserve in the
+                                       record.
+  --gate PATH                          Optional gate-decision JSON from `ripr
+                                       gate evaluate`.
+  --baseline-delta PATH                Optional baseline-debt-delta JSON from
+                                       `ripr baseline diff`.
+  --zero-status PATH                   Optional RIPR Zero status JSON from `ripr
+                                       zero status`.
+  --pr-guidance PATH                   Optional PR guidance JSON from `ripr
+                                       review-comments`.
+  --gap-ledger PATH                    Optional gap decision ledger JSON with
+                                       policy-targeted repairable gap records.
   --recommendation-calibration PATH    Optional recommendation calibration JSON.
   --agent-receipt PATH                 Optional agent receipt JSON.
   --coverage PATH                      Optional coverage summary JSON.
-  --history PATH                       Optional previous PR evidence ledger JSONL history.
-  --out PATH                           JSON output path. Defaults to target/ripr/reports/pr-evidence-ledger.json.
-  --out-md PATH                        Markdown output path. Defaults to target/ripr/reports/pr-evidence-ledger.md.
-  --out-jsonl PATH                     Optional append-only JSONL producer. Writes one compact record per run. Generated CI does not pass this flag.
+  --history PATH                       Optional previous PR evidence ledger
+                                       JSONL history.
+  --out PATH                           JSON output path. Defaults to
+                                       target/ripr/reports/pr-evidence-ledger.json.
+  --out-md PATH                        Markdown output path. Defaults to
+                                       target/ripr/reports/pr-evidence-ledger.md.
+  --out-jsonl PATH                     Optional append-only JSONL producer.
+                                       Writes one compact record per run.
+                                       Generated CI does not pass this flag.
 
 The PR evidence ledger is read-only advisory history over existing RIPR
 artifacts. It records PR-local movement, waiver visibility, suppressions,
@@ -39,7 +50,8 @@ pub(super) const PR_COMMENTS_HELP: &str = r#"Plan or publish bounded inline PR c
 Usage: ripr pr-comments plan [--root PATH] [--pr-guidance PATH] [--existing-comments PATH] [--mode off|plan|inline] [--pull-request N] [--event-name NAME] [--head-repo OWNER/REPO] [--base-repo OWNER/REPO] [--token-available | --no-token] [--write-permission | --no-write-permission] [--max-inline-comments N] [--out PATH] [--out-md PATH]
 
 Plan options:
-  --root PATH                 Workspace root label. Defaults to current directory.
+  --root PATH                 Workspace root label. Defaults to current
+                              directory.
   --pr-guidance PATH          PR guidance JSON from `ripr review-comments`.
   --existing-comments PATH    Optional existing RIPR comment metadata.
   --mode MODE                 off, plan, or inline. Defaults to off.
@@ -48,12 +60,17 @@ Plan options:
   --head-repo OWNER/REPO      Pull request head repository.
   --base-repo OWNER/REPO      Pull request base repository.
   --token-available           Mark a pull-request write token as available.
-  --no-token                  Mark the token as unavailable. This is the default.
-  --write-permission          Mark pull-request write permission as available. This is the default.
+  --no-token                  Mark the token as unavailable. This is the
+                              default.
+  --write-permission          Mark pull-request write permission as available.
+                              This is the default.
   --no-write-permission       Mark pull-request write permission as unavailable.
-  --max-inline-comments N     Maximum publishable inline comments. Defaults to 3.
-  --out PATH                  JSON output path. Defaults to target/ripr/review/comment-publish-plan.json.
-  --out-md PATH               Markdown output path. Defaults to target/ripr/review/comment-publish-plan.md.
+  --max-inline-comments N     Maximum publishable inline comments. Defaults to
+                              3.
+  --out PATH                  JSON output path. Defaults to
+                              target/ripr/review/comment-publish-plan.json.
+  --out-md PATH               Markdown output path. Defaults to
+                              target/ripr/review/comment-publish-plan.md.
 
 The PR comments plan is a read-only advisory projection over existing
 `ripr review-comments` output and optional existing-comment metadata. It emits
@@ -66,19 +83,33 @@ Usage: ripr pr-comments existing [--root PATH] [--raw PATH] [--out PATH]
 
 Existing options:
   --root PATH                 Workspace root. Defaults to current directory.
-  --raw PATH                  `gh api --paginate --slurp` pages of the pull request's review comments. `-` reads standard input and keeps a copy there. Defaults to target/ripr/review/existing-comments.raw.json.
-  --out PATH                  Existing-comment metadata for `--existing-comments`. Defaults to target/ripr/review/existing-comments.json.
+  --raw PATH                  `gh api --paginate --slurp` pages of the pull
+                              request's review comments. `-` reads standard
+                              input and keeps a copy there. Defaults to
+                              target/ripr/review/existing-comments.raw.json.
+  --out PATH                  Existing-comment metadata for
+                              `--existing-comments`. Defaults to
+                              target/ripr/review/existing-comments.json.
 
 Usage: ripr pr-comments summary --pull-request N --head-sha SHA [--root PATH] [--pr-guidance PATH] [--raw PATH] [--run-url URL] [--output-dir PATH]
 
 Summary options:
-  --root PATH                 Workspace root that --output-dir is relative to. Defaults to current directory.
+  --root PATH                 Workspace root that --output-dir is relative to.
+                              Defaults to current directory.
   --pull-request N            Pull request the summary comment belongs to.
   --head-sha SHA              Head commit the digest names.
-  --pr-guidance PATH          `ripr review-comments` JSON. Defaults to target/ripr/review/comments.json.
-  --raw PATH                  `gh api --paginate --slurp` pages of the pull request's conversation comments. `-` reads standard input. Without it no earlier comment is found.
-  --run-url URL               https link to the workflow run, shown as the full-report link.
-  --output-dir PATH           Request directory relative to --root; an earlier request is replaced; absolute paths, `..` and symlinked directories are refused. Defaults to target/ripr/review/summary.
+  --pr-guidance PATH          `ripr review-comments` JSON. Defaults to
+                              target/ripr/review/comments.json.
+  --raw PATH                  `gh api --paginate --slurp` pages of the pull
+                              request's conversation comments. `-` reads
+                              standard input. Without it no earlier comment is
+                              found.
+  --run-url URL               https link to the workflow run, shown as the
+                              full-report link.
+  --output-dir PATH           Request directory relative to --root; an earlier
+                              request is replaced; absolute paths, `..` and
+                              symlinked directories are refused. Defaults to
+                              target/ripr/review/summary.
 
 `summary` renders one short digest of the changed-behavior findings and writes
 summary.tsv (method, endpoint, payload file, message; empty when there is
@@ -92,11 +123,16 @@ advisory footer. It does not call GitHub or read a token.
 Usage: ripr pr-comments requests --pull-request N --head-sha SHA [--root PATH] [--plan PATH] [--output-dir PATH]
 
 Requests options:
-  --root PATH                 Workspace root that --output-dir is relative to. Defaults to current directory.
+  --root PATH                 Workspace root that --output-dir is relative to.
+                              Defaults to current directory.
   --pull-request N            Pull request the review is posted on.
   --head-sha SHA              Head commit the review comments are placed on.
-  --plan PATH                 Publish plan. Defaults to target/ripr/review/comment-publish-plan.json.
-  --output-dir PATH           Request directory relative to --root, its earlier request files are replaced; absolute paths, `..` and symlinked directories are refused. Defaults to target/ripr/review/publish.
+  --plan PATH                 Publish plan. Defaults to
+                              target/ripr/review/comment-publish-plan.json.
+  --output-dir PATH           Request directory relative to --root, its earlier
+                              request files are replaced; absolute paths, `..`
+                              and symlinked directories are refused. Defaults to
+                              target/ripr/review/publish.
 
 `existing` keeps only marked comments that github-actions[bot] posted. It
 does not call GitHub or read a token.
@@ -117,21 +153,30 @@ guessing where artifacts live, so the paths printed in `ripr help --all` are
 examples of what to pass, not defaults that are read for you.
 
 Front-panel options:
-  --root PATH                         Workspace root label. Defaults to current directory.
-  --pr-guidance PATH                  Optional PR guidance JSON from `ripr review-comments`.
+  --root PATH                         Workspace root label. Defaults to current
+                                      directory.
+  --pr-guidance PATH                  Optional PR guidance JSON from `ripr
+                                      review-comments`.
   --first-action PATH                 Optional first-useful-action JSON.
-  --assistant-proof PATH              Optional proof JSON from `ripr assistant-loop proof`.
-  --assistant-health PATH             Optional health JSON from `ripr assistant-loop health`.
+  --assistant-proof PATH              Optional proof JSON from `ripr
+                                      assistant-loop proof`.
+  --assistant-health PATH             Optional health JSON from `ripr
+                                      assistant-loop health`.
   --ledger PATH                       Optional PR evidence ledger JSON.
   --baseline-delta PATH               Optional baseline-debt-delta JSON.
   --zero-status PATH                  Optional RIPR Zero status JSON.
-  --gate-decision PATH                Optional gate-decision JSON; gate remains pass/fail authority.
+  --gate-decision PATH                Optional gate-decision JSON; gate remains
+                                      pass/fail authority.
   --recommendation-calibration PATH   Optional recommendation calibration JSON.
-  --mutation-calibration PATH         Optional imported mutation calibration JSON.
+  --mutation-calibration PATH         Optional imported mutation calibration
+                                      JSON.
   --coverage-frontier PATH            Optional coverage/grip frontier JSON.
-  --receipt PATH                      Optional agent or targeted-test receipt JSON.
-  --out PATH                          JSON output path. Defaults to target/ripr/reports/pr-review-front-panel.json.
-  --out-md PATH                       Markdown output path. Defaults to target/ripr/reports/pr-review-front-panel.md.
+  --receipt PATH                      Optional agent or targeted-test receipt
+                                      JSON.
+  --out PATH                          JSON output path. Defaults to
+                                      target/ripr/reports/pr-review-front-panel.json.
+  --out-md PATH                       Markdown output path. Defaults to
+                                      target/ripr/reports/pr-review-front-panel.md.
 
 The PR review front panel is a read-only advisory first-screen report over
 explicit existing RIPR artifacts. It shows the top issue or fallback, policy

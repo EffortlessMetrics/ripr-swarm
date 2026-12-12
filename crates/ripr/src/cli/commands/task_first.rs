@@ -150,7 +150,8 @@ Options:
   --root PATH      Workspace root. Defaults to the current directory, then
                    walks up to the enclosing workspace or package, or the git
                    top level; `--root .` pins this directory.
-  --json           Emit the machine-readable status report. Human Markdown is the default.
+  --json           Emit the machine-readable status report. Human Markdown is
+                   the default.
   --quiet          Accepted for uniformity with `repair` and `continue`;
                    status writes no progress or `wrote` lines.
 

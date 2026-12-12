@@ -323,14 +323,18 @@ Usage: ripr feedback record --snapshot ID --reason CODE [--item ID]
                             [--root PATH] [--json]
 
 Options:
-  --snapshot ID         Immutable analysis snapshot or result identity. Required.
+  --snapshot ID         Immutable analysis snapshot or result identity.
+                        Required.
   --item ID             Optional canonical item / gap id. Omit for useful
                         limitations and intentional no-action without a gap.
   --route-digest DIGEST Optional repair-route digest or kind used by join.
-  --attempt ID          Optional RepairAttempt id. Historical after a later attempt.
+  --attempt ID          Optional RepairAttempt id. Historical after a later
+                        attempt.
   --receipt ID          Optional verify/receipt identity.
-  --actor KIND          Who recorded this: human, agent, or unknown. Default unknown.
-  --review STATUS       unreviewed (default), reviewed_accepted, or reviewed_rejected.
+  --actor KIND          Who recorded this: human, agent, or unknown. Default
+                        unknown.
+  --review STATUS       unreviewed (default), reviewed_accepted, or
+                        reviewed_rejected.
   --review-actor KIND   Required when --review is not unreviewed.
   --reason CODE         Closed taxonomy of 25 codes:
                         useful_actionable, useful_limitation,
@@ -354,7 +358,8 @@ Options:
                         A different payload with the same key is a conflict.
   --root PATH           Repository root. Default `.`. Writes
                         target/ripr/feedback/<key>.json.
-  --json                Print the receipt JSON, including policy_effects unchanged.
+  --json                Print the receipt JSON, including policy_effects
+                        unchanged.
   --file PATH           Rejected. Identity is --snapshot plus optional --item,
                         not a current file/line.
   --line N              Rejected. Identity is --snapshot plus optional --item,

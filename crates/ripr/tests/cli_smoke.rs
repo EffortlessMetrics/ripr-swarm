@@ -35751,7 +35751,12 @@ fn pr_summary_help_exits_cleanly() {
 #[test]
 fn pr_summary_rendered_help_describes_selected_root() -> Result<(), String> {
     let output = run_ripr(&["pr-summary", "--help"]);
-    let help = String::from_utf8_lossy(&output.stdout);
+    // Option descriptions wrap at 80 columns (#17342), so read the help
+    // with whitespace runs collapsed.
+    let help = String::from_utf8_lossy(&output.stdout)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
     if !output.status.success()
         || !help.contains("--root <path>")
         || !help.contains("default: current directory")

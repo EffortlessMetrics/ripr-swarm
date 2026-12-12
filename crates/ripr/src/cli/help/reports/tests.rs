@@ -46,6 +46,12 @@ fn calibrate_help_producer_block_is_more_than_the_option_line() -> Result<(), St
 /// reader still thinks matched_total means observed runtime evidence.
 #[test]
 fn calibrate_help_discloses_mutants_json_only_denominator() -> Result<(), String> {
+    // Option descriptions wrap at 80 columns (#17342), so match the help
+    // with whitespace runs collapsed.
+    let flat = CALIBRATE_HELP
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
     for needle in [
         "mutants.json-only import counts unexecuted candidates in matched_total",
         "no runtime observation",
@@ -53,7 +59,7 @@ fn calibrate_help_discloses_mutants_json_only_denominator() -> Result<(), String
         "no_runtime_data",
         "Pass outcomes.json",
     ] {
-        if !CALIBRATE_HELP.contains(needle) {
+        if !flat.contains(needle) {
             return Err(format!(
                 "calibrate help omitted mutants.json-only denominator contract {needle:?}"
             ));

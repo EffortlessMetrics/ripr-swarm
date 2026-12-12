@@ -8,19 +8,20 @@ the normal first-run state and uses the same defaults. Running `ripr init` does
 not unlock basic CLI, editor, or pilot usefulness.
 
 Options:
-  --root PATH      Workspace root where ripr.toml should be written. Defaults to current directory.
-  --ci PROVIDER    Also write an advisory CI preset: github writes .github/workflows/ripr.yml;
-                   gitlab writes .gitlab-ci.yml with a merge-request check and review-comments flow.
-  --mcp            Also add the ripr MCP server to .mcp.json (Claude Code project config).
-                   Other servers in an existing file are kept; an existing
-                   `ripr` entry is kept unless --force; a symlink or a file
-                   that is not a JSON object is refused. The file is rewritten
-                   with sorted keys. Like --ci, --mcp keeps an existing
-                   ripr.toml and --force does not reset it. With codex,
-                   --mcp also writes .codex/config.toml, which Codex loads
-                   in a trusted project; an existing file is only appended
-                   to, and an existing `ripr` server is kept, even with
-                   --force.
+  --root PATH      Workspace root where ripr.toml should be written. Defaults to
+                   current directory.
+  --ci PROVIDER    Also write an advisory CI preset: github writes
+                   .github/workflows/ripr.yml; gitlab writes .gitlab-ci.yml with
+                   a merge-request check and review-comments flow.
+  --mcp            Also add the ripr MCP server to .mcp.json (Claude Code
+                   project config). Other servers in an existing file are kept;
+                   an existing `ripr` entry is kept unless --force; a symlink or
+                   a file that is not a JSON object is refused. The file is
+                   rewritten with sorted keys. Like --ci, --mcp keeps an
+                   existing ripr.toml and --force does not reset it. With codex,
+                   --mcp also writes .codex/config.toml, which Codex loads in a
+                   trusted project; an existing file is only appended to, and an
+                   existing `ripr` server is kept, even with --force.
   --agents TARGET  Also add a short ripr loop (find a gap, write a test, verify,
                    explicit done and stop rules) for your coding agent: claude
                    -> CLAUDE.md, codex -> AGENTS.md, cursor ->
@@ -34,10 +35,11 @@ Options:
                    Resolves the same preconditions as the real run, so it
                    fails the same way (existing file without --force, root
                    that is not a directory) instead of reporting success.
-  --force          Replace what init would otherwise refuse or keep. Plain `ripr init --force`
-                   resets an existing ripr.toml. With --ci, --mcp or --agents, ripr.toml is
-                   always kept; --force then only replaces the generated workflow,
-                   the `ripr` entry in .mcp.json, or the marked agent section.
+  --force          Replace what init would otherwise refuse or keep. Plain `ripr
+                   init --force` resets an existing ripr.toml. With --ci, --mcp
+                   or --agents, ripr.toml is always kept; --force then only
+                   replaces the generated workflow, the `ripr` entry in
+                   .mcp.json, or the marked agent section.
 
 Generated config:
   - uses draft analysis mode and includes unchanged tests
@@ -89,18 +91,20 @@ Options:
                     target/ripr/pilot under the resolved root (`--root .` pins
                     this directory). A relative --out resolves against the
                     current directory, not the root.
-  --mode MODE       instant, draft, fast, deep, or ready. Defaults to draft unless ripr.toml sets one.
+  --mode MODE       instant, draft, fast, deep, or ready. Defaults to draft
+                    unless ripr.toml sets one.
   --max-seams N     Maximum ranked gaps in the pilot summary. Defaults to 5.
-  --timeout-ms MS   Maximum analysis budget before writing a partial summary. Defaults to
-                    30000; when the default passes, the same run continues for up to
-                    240000 more (270000 ms total from start, plus up to about 5 s of
-                    cancel grace before the partial summary is written). An explicit value
-                    is a hard limit with no extension.
+  --timeout-ms MS   Maximum analysis budget before writing a partial summary.
+                    Defaults to 30000; when the default passes, the same run
+                    continues for up to 240000 more (270000 ms total from start,
+                    plus up to about 5 s of cancel grace before the partial
+                    summary is written). An explicit value is a hard limit with
+                    no extension.
   --format FORMAT   human (default) or json. `--format json` writes the same
                     pilot-summary.json document to stdout and suppresses the
                     human terminal; packet files are still written.
-  --quiet           Suppress analysis progress and heartbeats on stderr. Does not
-                    change the pilot packet, exit codes, or error reporting.
+  --quiet           Suppress analysis progress and heartbeats on stderr. Does
+                    not change the pilot packet, exit codes, or error reporting.
 
 Progress:
   Long-running pilot analysis writes producer stages to stderr as
@@ -167,8 +171,10 @@ pub(super) const OUTCOME_HELP: &str = r#"Compare before/after static evidence af
 Usage: ripr outcome --before PATH --after PATH [--format md|markdown|text|json] [--out PATH]
 
 Options:
-  --before PATH    Static snapshot before the focused test: repo exposure or check JSON.
-  --after PATH     Static snapshot after the focused test: repo exposure or check JSON.
+  --before PATH    Static snapshot before the focused test: repo exposure or
+                   check JSON.
+  --after PATH     Static snapshot after the focused test: repo exposure or
+                   check JSON.
   --format FORMAT  md, markdown, text, or json. Defaults to md.
   --out PATH       Write the rendered receipt to a file instead of stdout.
 
@@ -300,9 +306,9 @@ Options:
                            (changed files only, cheapest), draft (packages the
                            diff touches; the default), fast (same as draft for
                            now), deep and ready (whole workspace, slowest).
-                           Modes never change what an exposure class means.
-                           Cost class: whole-workspace modes (deep, ready) can
-                           take roughly an order of magnitude longer than the
+                           Modes never change what an exposure class means. Cost
+                           class: whole-workspace modes (deep, ready) can take
+                           roughly an order of magnitude longer than the
                            diff-scoped modes (instant, draft, fast) on large
                            workspaces. See the analysis modes guide:
                            https://github.com/EffortlessMetrics/ripr/blob/main/docs/CONFIGURATION.md#analysis-modes
@@ -396,12 +402,13 @@ Options:
                            flag replaces that file for sarif.
   --output-dir DIR         With a named --diff file, write native badge.json,
                            detail.json and human.txt from one analysis. DIR must
-                           be new (parent exists). Verify manifest.json and member
-                           hashes before consuming the set. Does not combine with
-                           --format/--json, scope switches, --gap-ledger,
-                           --write-artifact or --suppression-policy. Bounded input
-                           inventory refuses drift, nonregular files and external
-                           module reads. See the output schema guide:
+                           be new (parent exists). Verify manifest.json and
+                           member hashes before consuming the set. Does not
+                           combine with --format/--json, scope switches,
+                           --gap-ledger, --write-artifact or
+                           --suppression-policy. Bounded input inventory refuses
+                           drift, nonregular files and external module reads.
+                           See the output schema guide:
                            https://github.com/EffortlessMetrics/ripr/blob/main/docs/OUTPUT_SCHEMA.md
   --write-artifact PATH    Write a full-fidelity check artifact (schema
                            ripr-check-artifact-v2) for later
@@ -597,15 +604,17 @@ selection, in its own `ripr_diff` JSON schema.
 Usage: ripr diff [--root PATH] [--base REV] [--head REV] [--mode MODE] [--format FORMAT] [--json]
 
 Options:
-  --root PATH              Workspace root. Defaults to the current directory, then
-                           walks up to the enclosing workspace or package, or the git
-                           top level; `--root .` pins this directory.
+  --root PATH              Workspace root. Defaults to the current directory,
+                           then walks up to the enclosing workspace or package,
+                           or the git top level; `--root .` pins this directory.
   --base REV               Base revision for git diff. When omitted, resolved
                            like check: the local origin/HEAD ref, then
                            origin/main, origin/master, main, and master.
   --head REV               Head revision for git diff. Defaults to HEAD.
-  --mode MODE              instant, draft, fast, deep, or ready. Defaults to draft.
-  --format FORMAT          human, text, md, markdown, or json. Defaults to human.
+  --mode MODE              instant, draft, fast, deep, or ready. Defaults to
+                           draft.
+  --format FORMAT          human, text, md, markdown, or json. Defaults to
+                           human.
   --json                   Shortcut for --format json.
   --no-unchanged-tests     Limit the index to changed Rust files.
 
@@ -639,11 +648,11 @@ Options:
                `--root .` or a finding ID; with
                --from or --diff, a selector naming no file is anchored to that
                directory).
-  --format F   human (default; text is an alias) or agent. agent prints the selected finding as
-               compact `check --format agent` lines (one record, its related
-               test, owner=/before= lines, and an explicit done=/open=/stop=
-               terminal line plus next=<ripr context command> when the JSON
-               packet holds more), static advisory only. For the
+  --format F   human (default; text is an alias) or agent. agent prints the
+               selected finding as compact `check --format agent` lines (one
+               record, its related test, owner=/before= lines, and an explicit
+               done=/open=/stop= terminal line plus next=<ripr context command>
+               when the JSON packet holds more), static advisory only. For the
                JSON packet use `ripr context --at <finding-id>`.
   --quiet      Suppress analysis progress and heartbeats on stderr, like
                `ripr check --quiet`. Does not change stdout, exit codes, or
@@ -748,12 +757,11 @@ Options:
                create and reuse the artifact with a named --diff PATH.
                --max-related-tests still applies, including beyond the
                check --json render cap.
-  --mode MODE  How much of the workspace is indexed: instant (changed
-               files only, cheapest), draft (packages the diff touches; the
-               default), fast (same as draft for now), deep and ready (whole
-               workspace, slowest). With --from, this feeds the identity
-               recomputation (see `ripr explain --help`).
-               See the analysis modes guide:
+  --mode MODE  How much of the workspace is indexed: instant (changed files
+               only, cheapest), draft (packages the diff touches; the default),
+               fast (same as draft for now), deep and ready (whole workspace,
+               slowest). With --from, this feeds the identity recomputation (see
+               `ripr explain --help`). See the analysis modes guide:
                https://github.com/EffortlessMetrics/ripr/blob/main/docs/CONFIGURATION.md#analysis-modes
   --no-unchanged-tests
                Limit the index to changed Rust files. With --from, feeds
@@ -835,7 +843,8 @@ Options:
   --root PATH   Workspace to diagnose. Defaults to the root `ripr check` would
                 use: the current directory, then the enclosing workspace or
                 package, or the git top level; `--root .` pins this directory.
-  --json        Emit the core checks as stable JSON and use the same exit status.
+  --json        Emit the core checks as stable JSON and use the same exit
+                status.
   --timings     With --json, include the volatile timing fields (elapsed_ms,
                 segments). Default --json output is byte-stable across runs
                 that changed nothing: timing fields are omitted. The human
@@ -935,7 +944,8 @@ pub(super) const LSP_HELP: &str = r#"Start the experimental ripr LSP server over
 Usage: ripr lsp [--stdio] [--version]
 
 Options:
-  --stdio       Run the language server over stdio LSP framing. This is the default.
+  --stdio       Run the language server over stdio LSP framing. This is the
+                default.
   --version     Print the language server version.
 
 Server-executed commands (workspace/executeCommand), with their arguments:

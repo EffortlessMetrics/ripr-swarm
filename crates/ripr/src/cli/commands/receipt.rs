@@ -350,7 +350,8 @@ Usage: ripr receipt <subcommand>
 Subcommands:
   write    Author a receipt JSON for a completed repair attempt.
              Options:
-               --current-head <SHA>  Optional asserted HEAD; must match the actual repository HEAD.
+               --current-head <SHA>  Optional asserted HEAD; must match the
+                                     actual repository HEAD.
   check    Structurally validate a receipt JSON file.
 
 The `ripr receipt write` command is the canonical receipt command.
@@ -370,7 +371,8 @@ Options:
   --gap ID              The canonical_gap_id this receipt closes. Required.
   --packet ID           The repair packet the agent acted on. Optional; records
                         null when not available.
-  --verify-command CMD  The exact shell command run to verify the repair. Required.
+  --verify-command CMD  The exact shell command run to verify the repair.
+                        Required.
   --status STATUS       Outcome of the verify command. Required.
                         Valid values: passed, failed, not_run, unknown.
   --current-head SHA    Optional 40-character hex SHA asserted as the repository
@@ -389,8 +391,9 @@ Options:
                         so the default path is portable across platforms. The
                         complete relative default path is capped at 260 bytes;
                         long IDs use a bounded prefix and digest.
-  --json                Print the receipt JSON to stdout (also written to --out path).
-                        Without --json, stdout is one `Wrote <path>` line.
+  --json                Print the receipt JSON to stdout (also written to --out
+                        path). Without --json, stdout is one `Wrote <path>`
+                        line.
 
 Fail-closed:
   Missing --gap or --verify-command or --status -> error, no receipt written.
@@ -407,8 +410,8 @@ Usage: ripr receipt check [--path <receipt_path>] [--gap <canonical_gap_id>]
        ripr receipt check <receipt_path>
 
 Options:
-  --path PATH       Path to the receipt JSON file to validate. Give --path or --gap
-                    (or a positional path); with neither, check exits 2.
+  --path PATH       Path to the receipt JSON file to validate. Give --path or
+                    --gap (or a positional path); with neither, check exits 2.
   --gap ID          Resolve path from canonical location
                     target/ripr/receipts/<canonical_gap_id>.json with
                     filename-unsafe characters (`:`, etc.) percent-encoded. The

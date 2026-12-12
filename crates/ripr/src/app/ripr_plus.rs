@@ -269,9 +269,13 @@ Compose the repo-wide RIPR+ receipt from an existing report artifact.
 Usage: ripr plus (--repo-exposure-summary <path> | --gap-ledger <path>) [--check]
 
 Options:
-  --repo-exposure-summary <path>  Compose the receipt from a repo-exposure-summary-json artifact (pure composition).
-  --gap-ledger <path>             Compose the receipt from a gap decision ledger (ledger-only composition; no repo scan).
-  --check                         Require established zero; incomplete evidence exits 2.
+  --repo-exposure-summary <path>  Compose the receipt from a
+                                  repo-exposure-summary-json artifact (pure
+                                  composition).
+  --gap-ledger <path>             Compose the receipt from a gap decision ledger
+                                  (ledger-only composition; no repo scan).
+  --check                         Require established zero; incomplete evidence
+                                  exits 2.
 
 Exit status: 0 when the receipt was composed; 2 when the named artifact
 cannot be read or composed, or --check cannot establish zero (an

@@ -8,14 +8,16 @@ Options:
                        Edited Rust integration or unit-test file, optionally narrowed to one parsed test node. Required unless --gap is used.
   --gap ID             Canonical gap identity from the explicit gap ledger.
   --gap-ledger PATH    Gap decision ledger required by --gap.
-  --before PATH        Explicit prior targeted-rerun, repo-exposure, or compatible static snapshot.
-  --check-parity       Compare selected current seams with a full static inventory; explicit and potentially expensive.
+  --before PATH        Explicit prior targeted-rerun, repo-exposure, or
+                       compatible static snapshot.
+  --check-parity       Compare selected current seams with a full static
+                       inventory; explicit and potentially expensive.
   --root PATH          Workspace root. Defaults to the current directory, then
-                       walks up to the enclosing workspace or package, or the git
-                       top level; `--root .` pins this directory.
-                       A relative --out resolves against the resolved root;
-                       --before and --gap-ledger paths are read as typed from
-                       the current directory.
+                       walks up to the enclosing workspace or package, or the
+                       git top level; `--root .` pins this directory. A relative
+                       --out resolves against the resolved root; --before and
+                       --gap-ledger paths are read as typed from the current
+                       directory.
   --json               Emit the structured current-state report.
   --out PATH           Write the report to a file instead of stdout.
 

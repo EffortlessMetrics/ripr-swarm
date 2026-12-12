@@ -53,7 +53,8 @@ Options:
                    walks up to the enclosing workspace or package, or the git
                    top level; `--root .` pins this directory.
   --seam-id ID     Select one visible seam by ID.
-  --out PATH       Workflow output directory (relative to --root; must stay inside it). Defaults to target/ripr/workflow.
+  --out PATH       Workflow output directory (relative to --root; must stay
+                   inside it). Defaults to target/ripr/workflow.
   --json           Emit one machine-readable JSON document instead of the
                    `Wrote <path>` / `Next: <cmd>` prose lines:
                      {"schema_version": "0.1", "workflow": {"workflow_manifest": <path>,
@@ -252,7 +253,8 @@ Options:
   --root PATH      Workspace root. Defaults to the current directory, then
                    walks up to the enclosing workspace or package, or the git
                    top level; `--root .` pins this directory.
-  --before PATH    Before `repo-exposure-json` or `check-findings-json` snapshot.
+  --before PATH    Before `repo-exposure-json` or `check-findings-json`
+                   snapshot.
   --after PATH     After snapshot of the same format.
   --gap-id ID      Bind the result to one canonical gap id (for example
                    `gap:typescript:typescript_preview:1a2b3c4d`) in two
@@ -378,7 +380,8 @@ Options:
                    malformed or unbound attempt is reported as the typed
                    corrupt_or_unavailable result, never as another attempt's
                    state.
-  --json           Emit the machine-readable status report. Human Markdown is the default.
+  --json           Emit the machine-readable status report. Human Markdown is
+                   the default.
   --out DIR        Must resolve to the default workflow directory
                    (target/ripr/workflow); any other path fails closed
                    because agent status reads only that directory.
@@ -404,7 +407,8 @@ Options:
   --root PATH      Workspace root. Defaults to the current directory, then
                    walks up to the enclosing workspace or package, or the git
                    top level; `--root .` pins this directory.
-  --json           Emit the machine-readable review summary. Human Markdown is the default.
+  --json           Emit the machine-readable review summary. Human Markdown is
+                   the default.
 
 The review-summary command reads existing agent-loop artifacts and joins agent
 status, receipt, workflow, operator cockpit, repo exposure, LSP cockpit when
@@ -423,12 +427,12 @@ Usage: ripr agent repair [--root PATH] [--store PATH] --seam-id ID --phase befor
 
 Options:
   --root PATH          Workspace root. Defaults to the current directory, then
-                       walks up to the enclosing workspace or package, or the git
-                       top level; `--root .` pins this directory. A member-
+                       walks up to the enclosing workspace or package, or the
+                       git top level; `--root .` pins this directory. A member-
                        relative `file:line` --seam-id is refused when a
                        workspace-root file with the same path suffix exists,
-                       even without a root finding there; use `--root .` or
-                       a seam or gap ID.
+                       even without a root finding there; use `--root .` or a
+                       seam or gap ID.
   --store PATH         Explicit repair-attempt store, resolved against --root.
                        Defaults to `target/ripr/repair-attempts`. Missing
                        explicit stores do not fall back to the default.
@@ -503,19 +507,18 @@ Options:
                        checks that the result is bound to this attempt and the
                        current HEAD, names the selected test file, and has at
                        least one test that ran in that file or module, and that
-                       no failure falls outside it and that the events it reports
-                       close (every started test ends, every announced suite
-                       finishes), then records the normalized result with the
-                       attempt as a caller-reported claim.
-                       Required to finish an attempt that follows a new-test
-                       proposal (it must count a test and fail none; for an
-                       inline proposal, a passing test must be one the file
-                       did not define when the attempt began); optional
-                       otherwise. Anything else is
+                       no failure falls outside it and that the events it
+                       reports close (every started test ends, every announced
+                       suite finishes), then records the normalized result with
+                       the attempt as a caller-reported claim. Required to
+                       finish an attempt that follows a new-test proposal (it
+                       must count a test and fail none; for an inline proposal,
+                       a passing test must be one the file did not define when
+                       the attempt began); optional otherwise. Anything else is
                        refused and the attempt keeps waiting. Rust test files
                        only; save the file outside the checkout. A finish that
-                       stops after the receipt evaluation began shows as
-                       limited in status; start a new attempt.
+                       stops after the receipt evaluation began shows as limited
+                       in status; start a new attempt.
 
 The ordinary repair path is:
 

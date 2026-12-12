@@ -452,7 +452,7 @@ fn check_help_names_the_latency_trace_env_and_mode_cost_class() {
     assert!(CHECK_HELP.contains("Presence enables tracing"));
     // #4946(c): the --mode entry orients on the cost class, not only the
     // index scope, so a caller can predict the wall-clock difference.
-    assert!(CHECK_HELP.contains("Cost class: whole-workspace modes"));
+    assert!(flat(CHECK_HELP).contains("Cost class: whole-workspace modes"));
     assert!(CHECK_HELP.contains("order of magnitude longer"));
 }
 
@@ -466,12 +466,18 @@ fn repair_help_names_the_persist_latency_trace_env() {
     assert!(AGENT_REPAIR_HELP.contains("Presence enables"));
 }
 
+/// Help text with whitespace runs collapsed, so a prose phrase still matches
+/// after option descriptions wrap at 80 columns (#17342).
+fn flat(help: &str) -> String {
+    help.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 #[test]
 fn gate_family_help_states_file_backed_output_discipline() {
     assert!(GATE_HELP.contains("stdout contains human `Wrote ...` status lines"));
     assert!(GATE_HELP.contains("after a completed"));
     assert!(GATE_HELP.contains("`config_error` reports stay quiet"));
-    assert!(GATE_HELP.contains("Must be an existing directory"));
+    assert!(flat(GATE_HELP).contains("Must be an existing directory"));
     assert!(GATE_HELP.contains("message naming the root"));
     assert!(BASELINE_HELP.contains("ripr baseline create (--from PATH | --from-check PATH)"));
     assert!(BASELINE_HELP.contains("--from-check PATH"));
@@ -496,7 +502,7 @@ fn command_specific_help_usage_lines_are_stable() {
     // --force resets ripr.toml only for plain `ripr init`; with --ci/--mcp
     // the plan keeps it. The option line must not claim otherwise.
     assert!(
-        INIT_HELP.contains("With --ci, --mcp or --agents, ripr.toml is"),
+        flat(INIT_HELP).contains("With --ci, --mcp or --agents, ripr.toml is"),
         "init --force help must state it never resets ripr.toml alongside --ci/--mcp"
     );
     assert!(!INIT_HELP.contains("Overwrite an existing ripr.toml, generated workflow"));
@@ -613,7 +619,7 @@ fn command_specific_help_usage_lines_are_stable() {
     assert!(CALIBRATE_HELP.contains("Producing the input:"));
     assert!(CALIBRATE_HELP.contains("cargo install cargo-mutants --locked"));
     assert!(
-        CALIBRATE_HELP
+        flat(CALIBRATE_HELP)
             .contains("mutants.json-only import counts unexecuted candidates in matched_total")
     );
     assert!(CALIBRATE_HELP.contains("Limitation: the join matches by seam_id"));
@@ -644,7 +650,7 @@ fn command_specific_help_usage_lines_are_stable() {
     assert!(AGENT_STATUS_HELP.contains("before snapshot"));
     assert!(AGENT_REVIEW_SUMMARY_HELP.starts_with("Summarize agent-loop artifacts"));
     assert!(AGENT_REVIEW_SUMMARY_HELP.contains("Usage: ripr agent review-summary"));
-    assert!(AGENT_REVIEW_SUMMARY_HELP.contains("Human Markdown is the default"));
+    assert!(flat(AGENT_REVIEW_SUMMARY_HELP).contains("Human Markdown is the default"));
     assert!(SWARM_HELP.starts_with("Queue bounded repair work"));
     assert!(SWARM_HELP.contains("Usage: ripr swarm <subcommand>"));
     assert!(SWARM_QUEUE_HELP.starts_with("Queue GapRecord-backed repair packets"));
