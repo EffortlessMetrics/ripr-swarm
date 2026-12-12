@@ -169,7 +169,7 @@ unsupported state as unknown and fabricates no reason conforms.
 | `weak_assertion` | yes | yes (weak and smoke only) | yes (weak and smoke only) | no |
 | `missing_input` | yes | yes (predicate boundary, row-owned) | yes (row-owned `MissedBoundary` fact only, hedged "seen" wording, #10040) | no (#4061, perl-lsp-swarm#17237, #5562) |
 | `missing_exact_assertion` | yes | no (no row-owned fact) | no (no row-owned fact) | no |
-| `observation_unconfirmed` | yes | yes (strong assertion not credited by its own row) | yes | yes |
+| `observation_unconfirmed` | yes | yes (strong assertion not credited by its own row; a reach-only `helper_owner_call`, `cross_module_caller_call` or `route_helper_call` row showing its caller-side assertion, #17855) | yes | yes |
 
 Rust "yes" means the reason is emitted; it does not claim conformance with every
 law above (see Current Rust conformance gaps).
@@ -627,7 +627,14 @@ changed line, not its strongest assertion overall (#5572):
    exception assertion; an error path never takes a normal-value assertion or
    a mock expectation, except on a changed `try:`, `except` or `finally:` line,
    where the handler's result is observed by any assertion. Predicates and
-   effects admit every shape.
+   effects admit every shape, with one exception (#17974): when the owner
+   source is available and nothing from the changed statement to the end of
+   its function can raise (no `raise`, `assert`, call, subscript, division,
+   `yield` or `await` in that text, and the statement is not inside a loop,
+   `try`, `with` or `match`), an exception assertion pins a raise that ended
+   the call before the changed statement ran, and is not kept. A changed
+   line outside a function, or source that does not parse, keeps every
+   shape.
 2. Rank an assertion on the changed sink first (for a field change whose
    changed attribute or dict key is known, a sibling-field assertion ranks
    last), then the strongest, then a family-preferred shape, then a whole
@@ -701,14 +708,20 @@ identity gates when the candidate is built (#5523):
 2. Unknown: `owner_name_call_unanchored`, `heuristic_only` (proximity or
    name evidence, no owner-name call), and `unresolved_alias_or_reexport` (an
    import or `require` specifier the resolver cannot place).
-3. Affirmative mismatch: `rejected_local_shadow`,
+3. Affirmative mismatch: `rejected_local_shadow` (a declaration of the owner
+   name in the test body or in an enclosing `describe` scope, #6940),
    `rejected_unrelated_import_or_destructure`, `rejected_owner_module_mock`
    and `rejected_spy_fabrication`. An affirmative mismatch wins over an
    unresolved binding in the same test.
 
 `candidate_observes_owner_call` is a projection of the disposition, not a
-second gate run. The disposition is not serialized, promotes no relation, and
-changes no rank, confidence, class, stage, actionability or rendered output.
+second gate run. The disposition is not serialized and promotes no relation.
+Its only effect is that projection: a rejected disposition stops counting the
+test's assertion as owner-call oracle evidence. That can lower the class (for
+example `exposed` to `weakly_exposed`) and the actionability derived from it,
+but it never raises credit or promotes a relation. Since #6940 this covers an
+enclosing `describe`-scope shadow, so that test's assertion is no longer read
+as an oracle for the changed owner.
 
 ### Predicate-boundary activation (TypeScript)
 

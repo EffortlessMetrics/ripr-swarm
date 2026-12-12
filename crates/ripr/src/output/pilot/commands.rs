@@ -266,13 +266,19 @@ impl PilotCommands {
             None,
         );
         let retry_timeout_ms = suggested_retry_timeout_ms(context.timeout_ms);
+        // #17423: a retry reads the same range the user asked for.
+        let base = context
+            .requested_base
+            .map(|base| format!(" --base {}", loop_commands::shell_arg(base)))
+            .unwrap_or_default();
         let retry = format!(
-            "ripr pilot --root {} --out {} --mode {} --max-seams {} --timeout-ms {}",
+            "ripr pilot --root {} --out {} --mode {} --max-seams {} --timeout-ms {}{}",
             loop_commands::shell_arg(&command_root),
             loop_commands::shell_arg(&loop_commands::root_path_display(&out_dir)),
             context.mode.as_str(),
             context.max_seams,
-            retry_timeout_ms
+            retry_timeout_ms,
+            base
         );
         Self {
             after_snapshot,

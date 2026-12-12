@@ -43,6 +43,7 @@ include = [
   "!src/analysis/classification_properties.rs",
   "!src/analysis/classify/activation/method_hop_rows.rs",
   "!src/analysis/classify/activation/rebinding_scan.rs",
+  "!src/analysis/classify/activation/receiver_boundary.rs",
   "!src/analysis/classify/reveal/cap_contract.rs",
   "!src/analysis/classify/stop_reason_contract.rs",
   "!src/analysis/language/python/may_reach.rs",
@@ -104,6 +105,8 @@ name = "ripr"
 path = "src/main.rs"
 
 [dependencies]
+# Authenticate Cargo version requirements before crediting a doctest dependency.
+semver = "1"
 # ADR 0027 (#8382/#12726): internal contract crate, published in lockstep with
 # `ripr` (same workspace version, exact requirement). It owns the domain DTOs
 # re-exported at `ripr::domain`; it is not a separate public API.
