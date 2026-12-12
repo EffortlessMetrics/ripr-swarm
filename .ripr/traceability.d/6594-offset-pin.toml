@@ -1,0 +1,14 @@
+[[extend]]
+id = "RIPR-SPEC-0243"
+code = [
+  "crates/ripr/src/analysis/language/typescript/classifier.rs",
+  "crates/ripr/src/analysis/language/typescript/direct_comparison.rs",
+  "crates/ripr/src/analysis/language/typescript/returned_value_witness.rs",
+  "crates/ripr/src/analysis/language/typescript/related_tests.rs",
+]
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/returned_expression_tests.rs::a_numeric_expectation_that_fails_on_both_versions_does_not_pin_an_offset",
+  "crates/ripr/src/analysis/language/typescript/tests/returned_expression_tests.rs::either_direct_pin_and_a_distinguishing_sibling_keep_credit",
+  "crates/ripr/src/analysis/language/typescript/tests/returned_expression_tests.rs::numeric_pin_mismatch_requires_a_complete_result_and_plain_owner",
+  "crates/ripr/src/analysis/language/typescript/tests/returned_expression_tests.rs::a_different_export_or_ambiguous_file_can_change_the_answer",
+]

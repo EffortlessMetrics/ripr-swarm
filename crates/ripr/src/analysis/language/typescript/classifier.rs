@@ -4505,7 +4505,7 @@ fn observed_wraps_owner_call(
 }
 
 /// The expression of a complete one-line `return <expression>;`.
-fn returned_line_expression(line_text: &str) -> Option<&str> {
+pub(super) fn returned_line_expression(line_text: &str) -> Option<&str> {
     let expression = line_text
         .trim()
         .strip_prefix("return ")?
@@ -11233,6 +11233,24 @@ fn classify_resolved_owner_once(
             workspace_root,
             !pin_facts.is_empty() || lookup_change.is_some(),
         );
+    let unmatched_offset = if strong_oracle_present
+        && context.single_line_replacement
+        && matches!(probe_shape.family, ProbeFamily::ReturnValue)
+        && pin_facts.is_empty()
+        && !returned_expression_unexercised
+    {
+        ts_unmatched_offset_pin(
+            line,
+            line_text,
+            old_line_text,
+            owner,
+            related_candidates,
+            alias_map,
+            workspace_root,
+        )
+    } else {
+        None
+    };
     // #15285: a change that only differs for a named input class is not
     // observed unless a related call supplies that class.
     let unwitnessed_input_class = if strong_oracle_present {
@@ -11251,6 +11269,7 @@ fn classify_resolved_owner_once(
         && boundary_witnessed
         && lookup_witnessed
         && literal_arm_unpinned.is_none()
+        && unmatched_offset.is_none()
         && !returned_expression_unexercised
         && unwitnessed_input_class.is_none()
         && (field_update_witnessed
@@ -11426,6 +11445,8 @@ fn classify_resolved_owner_once(
                     .join(", "),
                 owner.name
             )
+        } else if let Some(reason) = &unmatched_offset {
+            reason.clone()
         } else if let Some((change, expected)) = &literal_arm_unpinned {
             format!(
                 "{} Add a case whose input reaches that arm and expects `{}`.",
@@ -12079,6 +12100,8 @@ fn classify_resolved_owner_once(
                 .first()
                 .map_or("see missing evidence.", String::as_str)
         )
+    } else if let Some(reason) = &unmatched_offset {
+        reason.clone()
     } else if strongest_strength >= OracleStrength::Strong.rank() && literal_arm_unpinned.is_some()
     {
         "TypeScript preview adapter: strong oracle found but every exact assertion expects another arm's result; the changed arm's old result is not pinned.".to_string()

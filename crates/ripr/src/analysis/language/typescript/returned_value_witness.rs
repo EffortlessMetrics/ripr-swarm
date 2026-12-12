@@ -251,3 +251,112 @@ fn argument_at_compared_literal(
         false
     })
 }
+
+/// #6594. A strict equality expecting neither result of a changed offset
+/// fails on both versions, even though its input exercises the change.
+/// Require the same proof for every strong assertion. An unreadable pin
+/// might distinguish the edit and must keep the existing verdict.
+pub(crate) fn ts_unmatched_offset_pin(
+    line: usize,
+    line_text: &str,
+    old_line_text: Option<&str>,
+    owner: &TypeScriptOwner,
+    candidates: &[TypeScriptRelatedCandidate<'_>],
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+) -> Option<String> {
+    let [param] = owner.params.as_slice() else {
+        return None;
+    };
+    let root = workspace_root?;
+    let old = returned_line_expression(old_line_text?)?;
+    let new = returned_line_expression(line_text)?;
+    let offset = |expr: &str| {
+        let rest = expr.strip_prefix(param.as_str())?.trim_start();
+        if let Some(value) = rest.strip_prefix('+') {
+            unsigned_integer(value)
+        } else {
+            Some(-unsigned_integer(rest.strip_prefix('-')?)?)
+        }
+    };
+    let (before, after) = (offset(old)?, offset(new)?);
+    if before == after {
+        return None;
+    }
+    direct_comparison::sole_return(root, owner, line, line_text)?;
+    let mut sample = None;
+    for candidate in candidates
+        .iter()
+        .filter(|candidate| candidate.relation.uses_oracle())
+    {
+        let test = candidate.test;
+        let name = owner.name.as_str();
+        if !test.mocks_in_file.is_empty()
+            || test
+                .type_only_import_locals
+                .iter()
+                .any(|local| local == name)
+            || local_identifier_declared_in_test_body(&test.body_text, name)
+            || !test.imports_in_file.iter().any(|import| {
+                !import.namespace
+                    && import.local == name
+                    && import.imported.as_deref() == Some(name)
+                    && exact_owner_file(root, &test.file, &import.source, &owner.file)
+                    && import_source_matches_owner(
+                        import,
+                        &test.file,
+                        owner,
+                        alias_map,
+                        workspace_root,
+                    )
+            })
+        {
+            return None;
+        }
+        let code: String = ts_mask_literals_and_comments(&test.body_text)
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        if code.contains(".resolves") || code.contains(".rejects") {
+            return None;
+        }
+        for assertion in &test.assertions {
+            if assertion.oracle_strength.rank() < OracleStrength::Strong.rank() {
+                continue;
+            }
+            if !matches!(assertion.oracle_kind, OracleKind::ExactValue)
+                || !matches!(
+                    assertion.matcher.as_str(),
+                    "toBe" | "toEqual" | "toStrictEqual"
+                )
+                || assertion.argument_count != 1
+            {
+                return None;
+            }
+            let actual = assertion.observed_expression.as_deref()?.trim();
+            let input = unsigned_integer(
+                actual
+                    .strip_prefix(name)?
+                    .trim_start()
+                    .strip_prefix('(')?
+                    .strip_suffix(')')?,
+            )?;
+            let expected = unsigned_integer(assertion.expected_value_or_variant.as_deref()?)?;
+            let old = input + before;
+            let new = input + after;
+            if expected == old || expected == new {
+                return None;
+            }
+            sample.get_or_insert_with(|| format!(
+                "The assertion on `{name}({input})` expects `{expected}` and fails on both versions. The return value changed from `{old}` to `{new}`. Check which result the test should expect."
+            ));
+        }
+    }
+    sample
+}
+
+// A u32 plus or minus a u32 is exact in both i64 and a JavaScript Number.
+// Leading zeros may use legacy octal semantics, so refuse them.
+fn unsigned_integer(text: &str) -> Option<i64> {
+    boundary_input::integer_literal(text).filter(|value| u32::try_from(*value).is_ok())
+}
