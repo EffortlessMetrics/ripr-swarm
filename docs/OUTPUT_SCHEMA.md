@@ -22316,8 +22316,10 @@ before adopting any proposal.
 
 ## Canonical PR Delta Artifact
 
-`cargo xtask ripr-pr` writes `target/ripr/pr/canonical-delta.json` after it
-materializes one canonical repo-exposure snapshot for each requested revision.
+In the affected workspace, `ripr pr-evidence --canonical-delta` writes
+`target/ripr/pr/canonical-delta.json` from the committed base and head.
+`cargo xtask ripr-pr` writes the same format in the ripr source repository.
+Both compare one canonical repo-exposure snapshot per requested revision.
 The artifact is producer-owned and versioned independently from the check and
 repo-exposure schemas.
 

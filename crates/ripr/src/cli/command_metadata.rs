@@ -2624,7 +2624,11 @@ const METADATA: &[CommandMetadata] = &[
         primary_inputs: &["--base and --head revisions"],
         outputs: CommandOutputs {
             default: Some("target/ripr/pr/repo-exposure.json"),
-            optional: &["target/ripr/pr/repo-exposure.md", "target/ripr/pr/pr.diff"],
+            optional: &[
+                "target/ripr/pr/repo-exposure.md",
+                "target/ripr/pr/pr.diff",
+                "target/ripr/pr/canonical-delta.json",
+            ],
         },
         state_target: None,
         accepts_json_flag: JsonFlag::None,
