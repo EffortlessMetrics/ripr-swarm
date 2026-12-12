@@ -333,6 +333,21 @@ the ladder result. A `try` header is recognized when the last line of the
 text before its `{` is `try`, so code without semicolons is read, and a bare
 `catch {` binds no parameter name.
 
+**Constructor message fallback (#18992).** A changed assignment in an
+`Error` constructor can be observed through `.message`. Read a module with
+a single exported subclass and only a constructor. It assigns
+`JSON.stringify(input)` to a local inside `try`, changes the catch assignment
+from `String(input)` to a string literal, and interpolates only that local
+in the message passed to `super`.
+
+The test file imports the class and Vitest and contains one direct case,
+optionally inside a single suite. A BigInt literal or a plain object made
+cyclic by one self-assignment forces the catch. An exact string assertion
+on `new Class(input).message` must match one of the two different messages.
+That check witnesses the public return value and earns `exposed`. A
+serializable input, an overwritten or shadowed local, or an expected message
+matching neither version leaves the previous classification unchanged.
+
 **Rule 7. A mocha setup hook that calls the owner makes the gap unknown.**
 (Added 2026-10-22, #9496.) When all of these hold, a `weakly_exposed` result
 reads `static_unknown` instead, with a missing note saying that a
