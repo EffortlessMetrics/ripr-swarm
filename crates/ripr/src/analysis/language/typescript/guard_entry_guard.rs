@@ -1711,6 +1711,9 @@ impl CallInputs<'_> {
         if inner.is_empty() {
             return Some(Lit::Num(0.0));
         }
+        if !commas_separate_elements(inner) {
+            return None;
+        }
         let elements = split_top_level(inner, ",").unwrap_or_else(|| vec![inner]);
         let plain = elements.iter().all(|element| {
             let element = element.trim();
@@ -1783,6 +1786,35 @@ impl CallInputs<'_> {
         }
         None
     }
+}
+
+/// #18637: whether every top-level comma `split_top_level` finds in an array
+/// literal's body separates two elements. The splitter tracks quotes and
+/// `()[]{}` only, so a comma in a generic argument list (`new Map<K, V>()`),
+/// a regex literal (`/,/`), a comment, a nested template or after an escaped
+/// quote would be counted as an element boundary. Text holding `<` or `/`
+/// outside a string, a backslash, an interpolation or an open quote is
+/// refused, which leaves the guard unread and the verdict as it was.
+fn commas_separate_elements(inner: &str) -> bool {
+    if inner.contains('\\') || inner.contains("${") {
+        return false;
+    }
+    let mut quote: Option<char> = None;
+    for c in inner.chars() {
+        match quote {
+            Some(open) => {
+                if c == open {
+                    quote = None;
+                }
+            }
+            None => match c {
+                '\'' | '"' | '`' => quote = Some(c),
+                '<' | '/' => return false,
+                _ => {}
+            },
+        }
+    }
+    quote.is_none()
 }
 
 /// Whether `inputs` provably keep one arm closed: some needed condition is
@@ -2258,7 +2290,12 @@ fn parse_literal(text: &str) -> Option<Lit> {
         if first == last && matches!(first, b'\'' | b'"' | b'`') {
             let inner = &text[1..text.len() - 1];
             let interpolates = first == b'`' && inner.contains("${");
-            let plain = !(inner.contains('\\') || inner.contains(first as char) || interpolates);
+            // #18637: JS reads a raw CRLF in a template literal as one
+            // character, so the text's length here would be one too high.
+            let plain = !(inner.contains('\\')
+                || inner.contains('\r')
+                || inner.contains(first as char)
+                || interpolates);
             return plain.then(|| Lit::Str(inner.to_string()));
         }
     }

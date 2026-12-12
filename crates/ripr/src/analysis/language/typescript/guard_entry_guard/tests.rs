@@ -974,3 +974,87 @@ fn a_parameter_named_like_a_literal_word_never_excludes() {
     }];
     assert!(call_excludes_arm(&call, &arms));
 }
+
+/// #18637: an array literal whose commas the splitter cannot place is not
+/// counted, so a length guard on it stays unread instead of reading a
+/// length that is one off.
+#[test]
+fn array_length_is_read_only_when_commas_separate_elements() {
+    let source = "function f(x) {\n  if (x.length > 2) {\n    a();\n  } else {\n    b();\n  }\n}\n";
+    // (argument, then arm excluded, else arm excluded). A counted array
+    // excludes exactly one arm; an unread one excludes neither. The real
+    // length of every unread row but the spread and the hole is 2, where a
+    // comma count gave 3 (closing the `else` arm the call enters) or, for
+    // the escaped quote, 1.
+    let rows = [
+        ("[1, 2]", true, false),
+        ("['a,b', 2]", true, false),
+        ("[[1, 2, 3], 4]", true, false),
+        ("[f(1, 2), 4]", true, false),
+        ("[{ a: 1, b: 2 }, 4]", true, false),
+        ("[]", true, false),
+        ("[1, 2, 3]", false, true),
+        ("[new Map<string, number>(), 1]", false, false),
+        ("[/,/, 1]", false, false),
+        ("[1 /* , */, 2]", false, false),
+        ("['a\\',b', 'c', 2]", false, false),
+        ("[`${`a,b`}`, 2]", false, false),
+        ("[...a, 2]", false, false),
+        ("[1, , 2]", false, false),
+    ];
+    let wrong: Vec<String> = rows
+        .iter()
+        .filter_map(|(argument, then_arm, else_arm)| {
+            let read = (
+                excludes_plain(source, 3, "a();", &[argument]),
+                excludes_plain(source, 5, "b();", &[argument]),
+            );
+            (read != (*then_arm, *else_arm)).then(|| format!("{argument}: {read:?}"))
+        })
+        .collect();
+    assert_eq!(wrong, Vec::<String>::new());
+}
+
+/// #18637: a template literal holding a raw CRLF is one character shorter
+/// in JS than its source text, so it is not a readable literal.
+#[test]
+fn a_template_literal_holding_a_carriage_return_is_not_read() {
+    assert_eq!(parse_literal("`a\nb`"), Some(Lit::Str("a\nb".to_string())));
+    assert_eq!(parse_literal("`a\r\nb`"), None);
+    // `a\nb` has length 3, so `x.length > 3` is closed; the CRLF spelling
+    // counted 4 and read the arm as entered either way, but must not
+    // exclude the arm that needs the guard false.
+    let source = "function f(x) {\n  if (x.length > 3) {\n    a();\n  } else {\n    b();\n  }\n}\n";
+    assert!(excludes_plain(source, 3, "a();", &["`a\nb`"]));
+    assert!(!excludes_plain(source, 5, "b();", &["`a\nb`"]));
+    assert!(!excludes_plain(source, 3, "a();", &["`a\r\nb`"]));
+    assert!(!excludes_plain(source, 5, "b();", &["`a\r\nb`"]));
+}
+
+/// #18637: the throw after `if (n !== 0) return n;` is read through the
+/// prior exit's condition, which the line needs false.
+#[test]
+fn a_throw_after_a_nonzero_return_reads_the_prior_exit() {
+    let source = "function f(x) {\n  if (x !== 0) return x;\n  throw new Error('zero');\n}\n";
+    let conditions = enclosing_conditions(source, 1, 3, "throw new Error('zero');");
+    let read = conditions.as_ref().map(|conditions| {
+        conditions
+            .iter()
+            .map(|condition| (condition.display(), condition.early_exit))
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(read, Some(vec![("!(x !== 0)".to_string(), true)]));
+    // A nonzero call returns before the throw; a zero call reaches it.
+    assert!(excludes_plain(
+        source,
+        3,
+        "throw new Error('zero');",
+        &["5"]
+    ));
+    assert!(!excludes_plain(
+        source,
+        3,
+        "throw new Error('zero');",
+        &["0"]
+    ));
+}
