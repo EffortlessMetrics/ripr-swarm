@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import time
 
 
@@ -32,6 +33,8 @@ FAILURE_STOPS = {"Stop the merge group after a hosted gate failure", "Stop the m
 # #17438: queue-only housekeeping that cancels other, superseded queue runs. It
 # runs no candidate code and feeds no Result, so its own outcome is not proof.
 SUPERSEDED_SWEEP = "Cancel superseded merge-group runs"
+# #17438: the H-only policy preflight is a skipped row in every main run.
+ADMISSION_POLICY = "Repository policy preflight for the admitted head"
 LEGACY_ROUTE = "Route Ripr Rust Small"
 UNSELECTED = {f"Ripr Rust Small on {runner}" for runner in ("CX43", "CPX42", "CX53")}
 RESULT_STEPS = {
@@ -42,6 +45,8 @@ RESULT_STEPS = {
     "Summarize routed result",
 }
 REUSABLES = {"rust-gates.yml", "rust-test-shards.yml", "vscode-e2e.yml"}
+ATTEMPTS = 3
+RETRY_DELAY_SECONDS = 3
 
 
 class Unknown(ValueError):
@@ -73,26 +78,63 @@ class GitHub:
         self.deadline = time.monotonic() + 120
 
     def get(self, suffix):
-        remaining = self.deadline - time.monotonic()
-        require(remaining > 0, "read_budget_exhausted")
-        try:
-            completed = subprocess.run(
-                ["gh", "api", "--hostname", "github.com", "--method", "GET",
-                 f"repos/{REPOSITORY}/{suffix}"],
-                capture_output=True, check=False, timeout=min(15, remaining),
-            )
-            require(completed.returncode == 0, "native_read_failed")
+        # A transient GitHub fault (HTTP 5xx or 429, or a timeout) is not
+        # a statement about main: retry it inside the same budget (#17171).
+        # Any other failure, or a fault that outlasts the retries, stays unknown.
+        for attempt in range(1, ATTEMPTS + 1):
+            remaining = self.deadline - time.monotonic()
+            require(remaining > 0, "read_budget_exhausted")
+            try:
+                completed = subprocess.run(
+                    ["gh", "api", "--hostname", "github.com", "--method", "GET",
+                     f"repos/{REPOSITORY}/{suffix}"],
+                    capture_output=True, check=False, timeout=min(15, remaining),
+                )
+            except subprocess.TimeoutExpired as error:
+                if self.backoff(attempt, "timeout"):
+                    continue
+                raise Unknown("native_read_unavailable") from error
+            except OSError as error:
+                raise Unknown("native_read_unavailable") from error
+            if completed.returncode != 0:
+                status = http_status(completed.stderr)
+                if status is not None and (status >= 500 or status == 429) and self.backoff(attempt, f"HTTP {status}"):
+                    continue
+                print(f"native read failed ({f'HTTP {status}' if status else 'no HTTP status'})", file=sys.stderr)
+                raise Unknown("native_read_failed")
             require(len(completed.stdout) <= 4 * 1024 * 1024, "native_response_too_large")
-            return json.loads(completed.stdout)
-        except (OSError, subprocess.TimeoutExpired, UnicodeDecodeError, json.JSONDecodeError) as error:
-            raise Unknown("native_read_unavailable") from error
+            try:
+                return json.loads(completed.stdout)
+            except (UnicodeDecodeError, json.JSONDecodeError) as error:
+                raise Unknown("native_read_unavailable") from error
+        raise Unknown("native_read_failed")
+
+    def backoff(self, attempt, cause):
+        """Sleep before another attempt; False when retries or budget are spent."""
+        delay = RETRY_DELAY_SECONDS * attempt
+        if attempt >= ATTEMPTS or self.deadline - time.monotonic() <= delay + 1:
+            return False
+        print(f"native read attempt {attempt} hit a transient fault ({cause}); retrying", file=sys.stderr)
+        time.sleep(delay)
+        return True
+
+
+def http_status(stderr):
+    """Only the status code leaves gh's stderr; the rest may echo a response."""
+    text = stderr.decode("utf-8", "replace") if isinstance(stderr, bytes) else str(stderr or "")
+    match = re.search(r"\(HTTP ([1-5][0-9]{2})\)", text)
+    return int(match.group(1)) if match else None
 
 
 def current_main(api, sha):
     ref = api.get("git/ref/heads/main")
     require(type(ref) is dict and ref.get("ref") == "refs/heads/main"
-            and ref.get("object", {}).get("type") == "commit"
-            and ref.get("object", {}).get("sha") == sha, "main_moved_or_unreadable")
+            and type(ref.get("object")) is dict and ref["object"].get("type") == "commit"
+            and type(ref["object"].get("sha")) is str
+            and re.fullmatch(r"[0-9a-f]{40}", ref["object"]["sha"]), "main_ref_unreadable")
+    # A readable main at another commit supersedes this subject; the next
+    # observation reads the new main. It is still unknown, never green.
+    require(ref["object"]["sha"] == sha, "main_moved")
 
 
 def inventory(api, sha):
@@ -222,6 +264,11 @@ def judge(run, jobs, result):
         require(not legacy, "failure_stops_on_retired_execution_route")
         skipped.update(FAILURE_STOPS)
     require(not (legacy and sweep), "superseded_sweep_on_retired_execution_route")
+    # It only runs on an H merge-ready request, so a main run carries it skipped
+    # or, before its generation, not at all; it is never proof here.
+    if ADMISSION_POLICY in jobs:
+        require(not legacy, "admission_policy_on_retired_execution_route")
+        skipped.add(ADMISSION_POLICY)
     require(all(name in jobs and jobs[name].get("conclusion") == "success" for name in required)
             and all(name in jobs and jobs[name].get("conclusion") == "skipped" for name in skipped),
             "incomplete_or_unsupported_producer_layout")
