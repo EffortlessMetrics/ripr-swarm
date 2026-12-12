@@ -55,3 +55,16 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_boundary_operand_field (6)
+
+Reason:
+RIPR-SPEC-0085: #17346 Jest verify command runs with --coverage=false so a global coverage threshold cannot fail a single-file run
+
+Command:
+`cargo xtask goldens bless typescript_boundary_operand_field --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

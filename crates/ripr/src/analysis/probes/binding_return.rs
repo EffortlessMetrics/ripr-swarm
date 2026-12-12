@@ -24,6 +24,9 @@ pub(crate) enum ReturnFlowKind {
     /// The tail slices a value with the binding as a range bound
     /// (`&text[..end]`, `text.get_unchecked(..end)`).
     RangeBound,
+    /// The tail is a tuple literal and the binding is exactly one of its
+    /// elements, which no other element mentions (#17430): `(high, low)`.
+    TupleElement,
 }
 
 impl ReturnFlowKind {
@@ -31,6 +34,7 @@ impl ReturnFlowKind {
         match self {
             Self::Whole => "whole binding",
             Self::RangeBound => "range bound",
+            Self::TupleElement => "tuple element",
         }
     }
 }
@@ -166,6 +170,18 @@ fn tail_flow(tail: &str, binding: &str) -> Option<ReturnFlowKind> {
     {
         return Some(ReturnFlowKind::RangeBound);
     }
+    if let Some(elements) = tuple_literal_elements(tail)
+        && elements
+            .iter()
+            .filter(|element| **element == binding)
+            .count()
+            == 1
+        && elements
+            .iter()
+            .all(|element| *element == binding || !contains_token(element, binding))
+    {
+        return Some(ReturnFlowKind::TupleElement);
+    }
     for method in ["get_unchecked", "get"] {
         let marker = format!(".{method}(");
         if let Some((base, rest)) = tail.split_once(marker.as_str())
@@ -177,6 +193,34 @@ fn tail_flow(tail: &str, binding: &str) -> Option<ReturnFlowKind> {
         }
     }
     None
+}
+
+/// The trimmed top-level elements of a tuple literal `(a, b, ..)` with two or
+/// more elements, read from masked text. A parenthesized single expression,
+/// a call `f(a, b)` and an unbalanced group are not tuple literals.
+pub(crate) fn tuple_literal_elements(text: &str) -> Option<Vec<&str>> {
+    let inner = text.trim().strip_prefix('(')?.strip_suffix(')')?;
+    let mut elements = Vec::new();
+    let (mut depth, mut start) = (0usize, 0usize);
+    for (at, ch) in inner.char_indices() {
+        match ch {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = depth.checked_sub(1)?,
+            ',' if depth == 0 => {
+                elements.push(inner.get(start..at)?.trim());
+                start = at + 1;
+            }
+            _ => {}
+        }
+    }
+    if depth != 0 {
+        return None;
+    }
+    let last = inner.get(start..)?.trim();
+    if !last.is_empty() {
+        elements.push(last);
+    }
+    (elements.len() >= 2 && elements.iter().all(|element| !element.is_empty())).then_some(elements)
 }
 
 fn strip_unsafe_wrapper(tail: &str) -> &str {

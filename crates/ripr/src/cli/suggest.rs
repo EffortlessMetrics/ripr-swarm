@@ -67,6 +67,15 @@ fn unknown_argument_message(command: &str, arg: &str, pointer: &str) -> String {
              working tree). Run `{pointer}`."
         );
     }
+    // `ripr explain` prints prose only; its JSON twin is `ripr context` with
+    // the same selector (#17342). The bare refusal named no route to JSON.
+    if command == "explain" && arg == "--json" {
+        return format!(
+            "unknown {command} argument {arg:?}. `ripr explain` prints prose; for the same \
+             finding as JSON run `ripr context --at <finding-id>` (output is always JSON). \
+             Run `{pointer}`."
+        );
+    }
     // A switch given a value (`--quiet=false`, `--json=true`) is refused, but
     // "unknown argument" reads as if the flag did not exist. Say that it is a
     // switch and which two spellings work.
@@ -76,6 +85,14 @@ fn unknown_argument_message(command: &str, arg: &str, pointer: &str) -> String {
              write `{switch}` alone; a switch is on when present and off when absent. Run `{pointer}`."
         );
     }
+    // Two spellings for one idea across commands (`--pr-number` on
+    // pr-ledger, `--pull-request` on pr-comments): edit distance cannot link
+    // them, so the bare refusal named nothing (#17342).
+    if let Some(synonym) = synonym_flag(command, arg) {
+        return format!(
+            "unknown {command} argument {arg:?}. This command spells it `{synonym}`. Run `{pointer}`."
+        );
+    }
     match closest_flag(command, arg) {
         Some(suggestion) => format!(
             "unknown {command} argument {arg:?}. Did you mean `{suggestion}`?{} Run `{pointer}`.",
@@ -83,6 +100,33 @@ fn unknown_argument_message(command: &str, arg: &str, pointer: &str) -> String {
         ),
         None => format!("unknown {command} argument {arg:?}. Run `{pointer}`."),
     }
+}
+
+/// Flag pairs that mean the same thing on different commands. Each command
+/// documents one spelling; a user carrying the other over is told the
+/// spelling this command takes. Only a pair member the command actually
+/// documents is ever suggested.
+const FLAG_SYNONYMS: &[(&str, &str)] = &[
+    ("--pull-request", "--pr-number"),
+    ("--head-sha", "--head"),
+    ("--finding", "--at"),
+];
+
+fn synonym_flag(command: &str, arg: &str) -> Option<&'static str> {
+    let typed = flag_name(arg);
+    let mut candidates = FLAG_SYNONYMS.iter().filter_map(|(left, right)| {
+        if typed == *left {
+            Some(*right)
+        } else if typed == *right {
+            Some(*left)
+        } else {
+            None
+        }
+    });
+    let owner = flag_owner(command);
+    let help_text = help::help_text_for(owner)?;
+    let documented = known_flags(owner, help_text);
+    candidates.find(|candidate| documented.contains(candidate))
 }
 
 /// `check` takes its deadlines in seconds (`--timeout`, `--git-timeout`)
@@ -162,7 +206,7 @@ pub(crate) enum FlagPlacement {
 /// Flags a command documents only as a modifier of `--help`. The parser
 /// rejects them on their own (`ripr check --all`), so a placement example
 /// must not name one.
-const HELP_ONLY_FLAGS: &[&str] = &["--all"];
+pub(crate) const HELP_ONLY_FLAGS: &[&str] = &["--all"];
 
 /// The flag name of a typed option: `--root=.` names `--root`
 /// (RIPR-SPEC-0438 accepts the `--name=value` spelling after a command).

@@ -18,5 +18,5 @@ fixtures = [
 code = [
   "crates/ripr/src/analysis/language/typescript/dropped_operand_guard.rs::ts_dropped_boolean_operand",
   "crates/ripr/src/analysis/language/typescript/dropped_operand_guard.rs::ts_owner_is_expression_bodied_arrow",
-  "crates/ripr/src/analysis/language/typescript/classifier.rs::ts_dropped_operand_witnessed",
+  "crates/ripr/src/analysis/language/typescript/classifier.rs::ts_return_change_witnessed",
 ]

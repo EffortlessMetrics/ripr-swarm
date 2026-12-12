@@ -35,3 +35,16 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_return_value_inline_tail_if_arm_repeated_value (4)
+
+Reason:
+RIPR-SPEC-0443: the probe carries the changed arm's column, so the pin places the repeated None at the then-arm and the discriminating test reads exposed (#17463)
+
+Command:
+`cargo xtask goldens bless rust_return_value_inline_tail_if_arm_repeated_value --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
