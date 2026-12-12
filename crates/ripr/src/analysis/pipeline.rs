@@ -425,16 +425,19 @@ pub(crate) fn run_diff_pipeline_with_oracle_policy_and_rust_config(
                 })
             })
         });
+        let from_head = loaded.effective_base.is_some();
         let result = committed_source::with_overlay(overlay.clone(), || {
-            run_pipeline_for_diff_text_with_language_config(
-                options,
-                oracle_policy,
-                languages,
-                rust_config,
-                language_config,
-                intake,
-                &loaded.text,
-            )
+            super::linguist_attributes::with_attributes_from_head(from_head, || {
+                run_pipeline_for_diff_text_with_language_config(
+                    options,
+                    oracle_policy,
+                    languages,
+                    rust_config,
+                    language_config,
+                    intake,
+                    &loaded.text,
+                )
+            })
         });
         let analyzed_revisions = match probes {
             Some(handle) => handle.join().ok(),
@@ -1053,7 +1056,7 @@ fn unanalyzed_source_language_limitation(
             AnalysisLimitationKind::LanguageScopeUnsupported,
             AnalysisStage::LanguageAdapter,
             AnalysisRecovery::new(
-                AnalysisRecoveryKind::InspectFailure,
+                AnalysisRecoveryKind::VerifySeparately,
                 format!(
                     "Not analyzed ({languages}): {listed}. ripr analyzes Rust, plus \
                      TypeScript/JavaScript and Python as previews; review these changes with \
@@ -1650,6 +1653,15 @@ fn run_pipeline_for_diff_text_with_language_config(
     if let Some(note) = letter_case_misses.note() {
         disclose!("{}", terminal_safe(format!("ripr: warning: {note}")));
     }
+    // Files the repository marks `linguist-generated`/`linguist-vendored`
+    // in .gitattributes are requested scope, like `--exclude`: named in a
+    // scope note, never analyzed, never counted as skipped coverage.
+    let linguist = super::linguist_attributes::partition_linguist_marked(
+        &options.root,
+        changed_files,
+        options.git_timeout,
+    )?;
+    let changed_files = linguist.kept;
     // #10796: the scoped intake completed — publish the adapter-facing scoped
     // file count and the out-of-scope count. These are intake quantities, not
     // raw Git path counts and not adapter result counts.
@@ -1680,7 +1692,7 @@ fn run_pipeline_for_diff_text_with_language_config(
                 AnalysisLimitationKind::LanguageScopeUnsupported,
                 AnalysisStage::DiffParse,
                 AnalysisRecovery::new(
-                    AnalysisRecoveryKind::InspectFailure,
+                    AnalysisRecoveryKind::EditSource,
                     LFS_POINTER_SOURCE_RECOVERY,
                 )?,
             )
@@ -1688,6 +1700,8 @@ fn run_pipeline_for_diff_text_with_language_config(
             .with_detail(lfs_pointer_source_detail(&lfs_pointer_sources))?,
         );
     }
+    limitations.extend(linguist.note);
+    configured_exclusions.extend(linguist.exclusions);
     let mut harness_projections: Vec<crate::analysis::harness_projection::TestHarnessProjection> =
         Vec::new();
     let deleted_file_count = parsed_diff.deleted_file_count;
@@ -2611,10 +2625,7 @@ fn run_pipeline_for_diff_text_with_language_config(
             AnalysisLimitation::new(
                 AnalysisLimitationKind::LanguageScopeUnsupported,
                 AnalysisStage::DiffParse,
-                AnalysisRecovery::new(
-                    AnalysisRecoveryKind::InspectFailure,
-                    BINARY_SOURCE_RECOVERY,
-                )?,
+                AnalysisRecovery::new(AnalysisRecoveryKind::EditSource, BINARY_SOURCE_RECOVERY)?,
             )
             .with_affected_items(binary_sources.len() as u64)?
             .with_detail(binary_source_detail(&binary_sources))?,

@@ -714,10 +714,10 @@ pub(super) fn admit_dependents(
     // File names spelled by `#[path]`/`include!` compositions, `"*"` for one
     // with no readable literal: a composed withheld binary's macros reach
     // the composing crate (#10191).
-    let mut composed_names = BTreeSet::new();
+    let mut composition = ComposedTargets::default();
     for file in &admitted {
         if let Some(bytes) = read_source(root, file)? {
-            note_composed_names(&bytes, &mut composed_names);
+            composition.note(file, &bytes);
         }
     }
     let drop_ins = crate::analysis::facts::drop_in::DropInManifests::new(root);
@@ -741,7 +741,7 @@ pub(super) fn admit_dependents(
                     .extend(crate::analysis::syntax::local_empty_macro_names(&source));
             }
             query.note_trait_receivers(&source);
-            note_composed_names(&bytes, &mut composed_names);
+            composition.note(file, &bytes);
             admitted.push(file.clone());
         }
     }
@@ -768,7 +768,7 @@ pub(super) fn admit_dependents(
             consumed.record(file, bytes.as_deref());
             // No content to index: the full selection skips it too.
             if let Some(bytes) = bytes {
-                note_composed_names(&bytes, &mut composed_names);
+                composition.note(file, &bytes);
                 batch_bytes = batch_bytes.saturating_add(bytes.len());
                 loaded.push((file, bytes));
             }
@@ -845,7 +845,22 @@ pub(super) fn admit_dependents(
     if withheld_routing_disabled {
         withheld_macro_bindings.disable_crate_root_routing();
     }
-    withheld_macro_bindings.widen_composed(&composed_names);
+    withheld_macro_bindings.widen_composed(&composition.binary_names);
+    // A literal mount gives a withheld root another execution context. Index
+    // the file itself so the full classifier sees its genuine parents. Only
+    // files in this selection can enter, even if another root shares a name.
+    if !core_only {
+        admitted.extend(
+            withheld_macro_bindings
+                .confined_roots()
+                .filter(|file| {
+                    composition
+                        .literal_modules
+                        .contains(file.strip_prefix(".").unwrap_or(file))
+                })
+                .cloned(),
+        );
+    }
     admitted.sort();
     admitted.dedup();
     let main_files = crate::analysis::workspace::with_module_context_files(all_files, admitted);
@@ -1532,27 +1547,46 @@ fn is_identifier_byte(byte: u8) -> bool {
     byte == b'_' || byte.is_ascii_alphanumeric() || byte >= 0x80
 }
 
-/// The `.rs` file names a composing file spells, or `"*"` when it composes
-/// modules without spelling one.
-fn note_composed_names(bytes: &[u8], names: &mut BTreeSet<String>) {
-    if !crate::analysis::workspace::composes_modules(bytes) {
-        return;
-    }
-    let text = String::from_utf8_lossy(bytes);
-    let mut spelled = false;
-    // Every quote-delimited segment is read, not only the odd ones: an
-    // earlier unpaired quote (an escaped quote in a string or comment) flips
-    // parity, and a skipped real literal would leave a composed binary
-    // confined. A code segment that happens to end in `.rs` only widens.
-    for literal in text.split('"') {
-        if let Some(name) = literal.strip_suffix(".rs") {
-            let base = name.rsplit(['/', '\\']).next().unwrap_or(name);
-            names.insert(format!("{base}.rs"));
-            spelled = true;
+#[derive(Default)]
+struct ComposedTargets {
+    // Binaries retain the conservative basename and unreadable-input check.
+    binary_names: BTreeSet<String>,
+    literal_modules: BTreeSet<PathBuf>,
+}
+
+impl ComposedTargets {
+    fn note(&mut self, file: &Path, bytes: &[u8]) {
+        if !crate::analysis::workspace::composes_modules(bytes) {
+            return;
         }
-    }
-    if !spelled {
-        names.insert("*".to_string());
+        let text = String::from_utf8_lossy(bytes);
+        if text.contains("path")
+            && let Some(directory) = file.strip_prefix(".").unwrap_or(file).parent()
+            && let Some(targets) = crate::analysis::syntax::module_path_targets(&text)
+        {
+            self.literal_modules
+                .extend(targets.into_iter().filter_map(|target| {
+                    let crate::analysis::facts::ModulePathTarget::Literal(literal) = target else {
+                        return None;
+                    };
+                    crate::analysis::facts::resolve_relative_module_path(directory, &literal)
+                }));
+        }
+        let mut spelled = false;
+        // Every quote-delimited segment is read, not only the odd ones: an
+        // earlier unpaired quote (an escaped quote in a string or comment) flips
+        // parity, and a skipped real literal would leave a composed binary
+        // confined. A code segment that happens to end in `.rs` only widens.
+        for literal in text.split('"') {
+            if let Some(name) = literal.strip_suffix(".rs") {
+                let base = name.rsplit(['/', '\\']).next().unwrap_or(name);
+                self.binary_names.insert(format!("{base}.rs"));
+                spelled = true;
+            }
+        }
+        if !spelled {
+            self.binary_names.insert("*".to_string());
+        }
     }
 }
 

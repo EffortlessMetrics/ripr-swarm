@@ -94,12 +94,12 @@ mod bare_cr_origin_tests;
 mod consumed_source_tests;
 mod diagnostics_generation_tests;
 mod document_store_overflow_tests;
+mod git_ref_registration_tests;
 mod owner_opt_out_tests;
 mod panic_containment_tests;
 mod progress_completion_tests;
 mod progress_create_liveness_tests;
 mod progress_notification_isolation_tests;
-mod reftable_registration_tests;
 mod shutdown_clear_tests;
 
 /// Render a fixture path the way the LSP surface renders paths.
@@ -525,6 +525,9 @@ fn watched_diagnostics_inputs_register_root_anchored_and_refresh_over_the_wire()
 -> Result<(), String> {
     work_done_progress_runtime()?.block_on(async {
         let root = unique_lsp_test_root("watched-diagnostics-input")?;
+        // Its own repository: the Git ref watch (#18077) then registers the
+        // same way wherever the temp directory lives.
+        run_lsp_scope_git(root.path(), &["init", "-q"])?;
         let (client_io, server_io) = tokio::io::duplex(64 * 1024);
         let (mut client_read, mut client_write) = tokio::io::split(client_io);
         let (server_read, server_write) = tokio::io::split(server_io);
@@ -570,9 +573,10 @@ fn watched_diagnostics_inputs_register_root_anchored_and_refresh_over_the_wire()
 
         // #4896: the diagnostics inputs register separately from the
         // config/graph watchers, anchored at the workspace root, because
-        // VS Code matches bare string globs against absolute paths.
+        // VS Code matches bare string globs against absolute paths. The
+        // third registration is the Git ref watch.
         let registrations =
-            read_and_answer_registrations(&mut client_read, &mut client_write, 2).await?;
+            read_and_answer_registrations(&mut client_read, &mut client_write, 3).await?;
         let diagnostics = registrations
             .iter()
             .find(|registration| registration["id"] == "ripr-diagnostics-input-watch")
@@ -14712,6 +14716,10 @@ fn workspace_folder_transitions_root_switch_reanchors_diagnostics_input_watchers
         async {
             let root_a = unique_lsp_test_root("wft-watch-reanchor-a")?;
             let root_b = unique_lsp_test_root("wft-watch-reanchor-b")?;
+            // Separate repositories, so each root also has its own Git ref
+            // watch (#18077) wherever the temp directory lives.
+            run_lsp_scope_git(root_a.path(), &["init", "-q"])?;
+            run_lsp_scope_git(root_b.path(), &["init", "-q"])?;
             let root_a_uri = file_uri_for_path(root_a.path())?;
             let root_b_uri = file_uri_for_path(root_b.path())?;
             let mut client = WorkspaceFolderTransitionsClient::spawn();
@@ -14725,7 +14733,7 @@ fn workspace_folder_transitions_root_switch_reanchors_diagnostics_input_watchers
                 )
                 .await?;
             let registrations =
-                read_and_answer_registrations(&mut client.reader, &mut client.writer, 2).await?;
+                read_and_answer_registrations(&mut client.reader, &mut client.writer, 3).await?;
             let base_of = |registrations: &[serde_json::Value]| {
                 registrations
                     .iter()
@@ -14762,13 +14770,19 @@ fn workspace_folder_transitions_root_switch_reanchors_diagnostics_input_watchers
             .await
             .map_err(|_elapsed| "root switch left the root-A watchers registered".to_string())??;
             if unregistration["params"]["unregisterations"]
-                != serde_json::json!([{
-                    "id": "ripr-diagnostics-input-watch",
-                    "method": "workspace/didChangeWatchedFiles"
-                }])
+                != serde_json::json!([
+                    {
+                        "id": "ripr-diagnostics-input-watch",
+                        "method": "workspace/didChangeWatchedFiles"
+                    },
+                    {
+                        "id": "ripr-git-ref-watch",
+                        "method": "workspace/didChangeWatchedFiles"
+                    }
+                ])
             {
                 return Err(format!(
-                    "root switch must release only the diagnostics watchers: {unregistration}"
+                    "root switch must release only the diagnostics and ref watchers: {unregistration}"
                 ));
             }
             write_lsp_message(
@@ -14781,7 +14795,17 @@ fn workspace_folder_transitions_root_switch_reanchors_diagnostics_input_watchers
             )
             .await?;
             let registrations =
-                read_and_answer_registrations(&mut client.reader, &mut client.writer, 1).await?;
+                read_and_answer_registrations(&mut client.reader, &mut client.writer, 2).await?;
+            let root_b_git = file_uri_for_path(&root_b.path().join(".git"))?;
+            if !registrations.iter().any(|registration| {
+                registration["id"] == "ripr-git-ref-watch"
+                    && registration["registerOptions"]["watchers"][0]["globPattern"]["baseUri"]
+                        == root_b_git.as_str()
+            }) {
+                return Err(format!(
+                    "the ref watch must re-anchor at root B's repository: {registrations:?}"
+                ));
+            }
             if base_of(&registrations).as_deref() != Some(root_b_uri.as_str()) {
                 return Err(format!(
                     "diagnostics watchers must re-anchor at root B: {registrations:?}"
@@ -16975,7 +16999,10 @@ fn write_lsp_scope_fixture(root: &Path) -> Result<(), String> {
     .map_err(|err| format!("write fixture test file failed: {err}"))
 }
 
-fn lsp_scope_git_output(root: &Path, args: &[&str]) -> Result<std::process::Output, String> {
+pub(crate) fn lsp_scope_git_output(
+    root: &Path,
+    args: &[&str],
+) -> Result<std::process::Output, String> {
     let output = Command::new("git")
         .args(args)
         .current_dir(root)
@@ -28709,14 +28736,27 @@ fn framed_lsp_saved_workspace_session_serves_saved_state_across_dirty_save() -> 
         }
 
         // hover on the saved-state diagnostic answers with its evidence.
-        let evidence_character = saved_items
+        let evidence_item = saved_items
             .iter()
             .find(|item| {
                 item.get("source").and_then(serde_json::Value::as_str) == Some("ripr")
                     && item["range"]["start"]["line"].as_u64() == Some(1)
             })
-            .and_then(|item| item["range"]["start"]["character"].as_u64())
+            .ok_or_else(|| format!("no ripr diagnostic on line 1: {re_served}"))?;
+        let evidence_character = evidence_item["range"]["start"]["character"]
+            .as_u64()
             .ok_or_else(|| format!("line 1 diagnostic carried no start character: {re_served}"))?;
+        let evidence_message = evidence_item["message"]
+            .as_str()
+            .filter(|message| !message.is_empty())
+            .ok_or_else(|| format!("line 1 diagnostic carried no message: {re_served}"))?;
+        // The paired control below hovers the `if` keyword at character 4;
+        // the fixture geometry must keep it before the diagnostic (#17622).
+        if evidence_character <= 4 {
+            return Err(format!(
+                "the line 1 diagnostic must start after the `if` keyword at character 4: {re_served}"
+            ));
+        }
         write_lsp_message(
             &mut client_write,
             serde_json::json!({
@@ -28735,35 +28775,37 @@ fn framed_lsp_saved_workspace_session_serves_saved_state_across_dirty_save() -> 
         let hover_value = hover["result"]["contents"]["value"]
             .as_str()
             .ok_or_else(|| format!("expected hover markdown value: {hover}"))?;
-        if hover_value.is_empty() {
-            return Err("hover on the saved-state diagnostic must carry its evidence".to_string());
+        // The finding and gap hovers both render the diagnostic's own
+        // message, which a status-only hover never carries (#17622).
+        if !hover_value.contains(evidence_message) {
+            return Err(format!(
+                "hover on the saved-state diagnostic must carry its evidence message {evidence_message:?}: {hover}"
+            ));
         }
 
         // Paired control (#17338): the `if` keyword sits before the
         // diagnostic's range on the same analyzed line, so it has no
         // evidence; the server answers null rather than the generic
         // "ripr estimates static RIPR exposure" pointer.
-        if evidence_character > 4 {
-            write_lsp_message(
-                &mut client_write,
-                serde_json::json!({
-                    "jsonrpc": "2.0",
-                    "id": next_id,
-                    "method": "textDocument/hover",
-                    "params": {
-                        "textDocument": { "uri": text_uri },
-                        "position": { "line": 1, "character": 4 }
-                    }
-                }),
-            )
-            .await?;
-            let quiet = read_lsp_response(&mut client_read, next_id).await?;
-            next_id += 1;
-            if !quiet["result"].is_null() {
-                return Err(format!(
-                    "a position without evidence in an analyzed file must not repeat the generic hover: {quiet}"
-                ));
-            }
+        write_lsp_message(
+            &mut client_write,
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": next_id,
+                "method": "textDocument/hover",
+                "params": {
+                    "textDocument": { "uri": text_uri },
+                    "position": { "line": 1, "character": 4 }
+                }
+            }),
+        )
+        .await?;
+        let quiet = read_lsp_response(&mut client_read, next_id).await?;
+        next_id += 1;
+        if !quiet["result"].is_null() {
+            return Err(format!(
+                "a position without evidence in an analyzed file must not repeat the generic hover: {quiet}"
+            ));
         }
 
         // Explicit refresh: the full scope runs the deferred seam inventory
@@ -34331,11 +34373,11 @@ fn hover_and_lens_prose_uses_plain_words() -> Result<(), String> {
 
 #[test]
 fn hover_stage_summary_label_colon_prose_uses_plain_words() -> Result<(), String> {
-    // The pairing-missing summary puts producer prose after a label colon.
-    // A colon rule that leaves the tail verbatim would show "discriminator"
-    // in the hover again (delta review of #12258).
+    // The Python static-limit summary puts producer prose after a label
+    // colon. A colon rule that leaves the tail verbatim would show
+    // "discriminator" in the hover again (delta review of #12258).
     let mut finding = fix_route_rust_finding();
-    finding.ripr.reveal.discriminate.summary = "Discriminator unconfirmed: no admitted discriminating oracle is paired with the owner's boundary call (same_test_pairing_missing); a boundary input and a separate exact oracle do not establish that discriminator".to_string();
+    finding.ripr.reveal.discriminate.summary = "Discriminator unconfirmed: a static limit hides the cases; cannot prove whether the generated cases include the changed discriminator".to_string();
     let markdown = finding_hover_markdown_for(&finding)?;
     let row = markdown
         .lines()
@@ -34344,6 +34386,31 @@ fn hover_stage_summary_label_colon_prose_uses_plain_words() -> Result<(), String
     let summary = row.split_once(": ").map_or("", |(_, summary)| summary);
     if !jargon_words(summary).is_empty() {
         return Err(format!("jargon in hover stage summary: {row}"));
+    }
+    Ok(())
+}
+
+#[test]
+fn hover_keeps_unbackticked_source_text_in_unlisted_producer_summaries() -> Result<(), String> {
+    // #12284: a summary from a producer off the source-text prefix list that
+    // appends source text without backticks, and the field-value missing-fact
+    // reason (activation.rs), whose tail is the probe expression. Neither may
+    // show "check" or "spot" where the user's code says otherwise.
+    let mut finding = fix_route_rust_finding();
+    finding.ripr.infect.summary =
+        "Unlisted producer saw input names: discriminator, seams".to_string();
+    finding.activation.missing_discriminators[0].reason =
+        "No field-value assertion observes the constructed field: self.discriminator".to_string();
+    let markdown = finding_hover_markdown_for(&finding)?;
+    for verbatim in [
+        "Unlisted producer saw input names: discriminator, seams",
+        "No field-value assertion observes the constructed field: self.discriminator",
+    ] {
+        if !markdown.contains(verbatim) {
+            return Err(format!(
+                "hover rewrote source text {verbatim:?}:\n{markdown}"
+            ));
+        }
     }
     Ok(())
 }
@@ -36885,6 +36952,29 @@ fn only_parse_failure_limitations_get_the_parse_failure_marker() -> Result<(), S
     if !uri.ends_with("/src/bad.py") || marker.message.contains("lexically") {
         return Err(format!("unexpected marker: {uri} {marker:?}"));
     }
+    Ok(())
+}
+
+/// #17648: the PEP 758 `except A, B:` limitation is a parse failure too, so
+/// the file keeps its marker and its code lens.
+#[test]
+fn pep758_except_limitation_is_a_file_parse_failure() -> Result<(), String> {
+    use crate::analysis_outcome::{
+        AnalysisLimitation, AnalysisLimitationKind, AnalysisRecovery, AnalysisRecoveryKind,
+        AnalysisStage, PYTHON_PEP758_EXCEPT_RECOVERY,
+    };
+    let limitation = AnalysisLimitation::new(
+        AnalysisLimitationKind::ProducerFailure,
+        AnalysisStage::LanguageAdapter,
+        AnalysisRecovery::new(
+            AnalysisRecoveryKind::InspectFailure,
+            PYTHON_PEP758_EXCEPT_RECOVERY,
+        )?,
+    )
+    .with_path("src/mod.py")?;
+    assert!(crate::lsp::diagnostics::limitation_is_file_parse_failure(
+        &limitation
+    ));
     Ok(())
 }
 
