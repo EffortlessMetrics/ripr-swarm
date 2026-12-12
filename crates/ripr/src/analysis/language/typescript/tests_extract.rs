@@ -4543,10 +4543,12 @@ fn vitest_for_assertions(
             bindings.clone()
         }
         super::table_rows::ForTestContext::DestructuredExpect => {
-            if super::related_tests::local_identifier_declared_in_test_body(
-                &call_text_without_callback_params(call_text, call, callback),
-                "expect",
-            ) {
+            if super::table_rows::callback_writes_row(callback, |name| name == "expect")
+                || super::related_tests::local_identifier_declared_in_test_body(
+                    &call_text_without_callback_params(call_text, call, callback),
+                    "expect",
+                )
+            {
                 return None;
             }
             bindings.clone().with_context_expect()
