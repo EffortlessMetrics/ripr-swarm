@@ -228,6 +228,10 @@ fn baseline_update_refusals_name_the_command_that_writes_each_input() -> Result<
         &[
             "baseline",
             "create",
+            // The scratch directory sits under the checkout; pin it as the
+            // root so the relative `--out` is the file `update` reads.
+            "--root",
+            ".",
             "--from",
             "current.json",
             "--out",

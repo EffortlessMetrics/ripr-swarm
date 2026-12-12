@@ -65,6 +65,10 @@ pub(crate) struct RiprPlusOptions {
     pub(crate) repo_exposure_summary: Option<PathBuf>,
     pub(crate) gap_ledger: Option<PathBuf>,
     pub(crate) check: bool,
+    /// Resolved repository root (#18180). The receipt is written under it and
+    /// the git HEAD is read there; `None` uses the current directory. Input
+    /// paths (`--gap-ledger`, `--repo-exposure-summary`) are read as typed.
+    pub(crate) root: Option<PathBuf>,
 }
 
 /// Entry point for `ripr plus`. Composes a RIPR+ repo receipt from a
@@ -73,9 +77,23 @@ pub(crate) struct RiprPlusOptions {
 /// Argv parsing and `--help` live in the CLI adapter
 /// (`cli::commands::ripr_plus`); this takes parsed options.
 pub(crate) fn execute_ripr_plus(options: RiprPlusOptions) -> Result<(), String> {
-    let repo = invocation_repo_root_with_directory_hint()?;
+    let repo = match options.root.clone() {
+        Some(root) => root,
+        None => invocation_repo_root_with_directory_hint()?,
+    };
     let head = git_head(&repo);
-    compose_and_write_receipt(&repo, &options, &head)
+    compose_and_write_receipt(&repo, &options, &head).map_err(|err| {
+        // The failure text names receipt files by their path under the
+        // repository; say which repository when it is not this directory.
+        if repo == Path::new(".") || options.root.is_none() {
+            err
+        } else {
+            format!(
+                "{err} The target/ripr paths above are under {}.",
+                output::path::human_path(&repo)
+            )
+        }
+    })
 }
 
 /// Writes the receipt for `options`. When the named artifact cannot be read
@@ -87,7 +105,12 @@ fn compose_and_write_receipt(
     options: &RiprPlusOptions,
     head: &str,
 ) -> Result<(), String> {
-    match ripr_plus_receipt_from_options(options, head).and_then(qualify_legacy_receipt) {
+    // Regeneration hints name the repository this run selected (#18180), not
+    // the directory they are later pasted into.
+    let check_command = bound_check_command(repo);
+    match ripr_plus_receipt_from_options(options, head, &check_command)
+        .and_then(qualify_legacy_receipt)
+    {
         Ok(receipt) => {
             write_receipt(repo, &receipt)?;
             if options.check && receipt["zero_unresolved_established"] != true {
@@ -102,6 +125,24 @@ fn compose_and_write_receipt(
             Err(format!("{err}{kept}"))
         }
     }
+}
+
+/// `ripr check --root <selected root>`, quoted for a shell and absolute so a
+/// pasted hint analyzes the repository this run selected from any directory.
+/// A root of `.` stays `.`.
+fn bound_check_command(repo: &Path) -> String {
+    // Run from the repository itself, the hint and the stored
+    // `source_command` keep the portable `--root .` spelling, so a receipt
+    // does not carry a machine path.
+    if repo == Path::new(".") {
+        return "ripr check --root .".to_string();
+    }
+    format!(
+        "ripr check --root {}",
+        crate::agent::loop_commands::shell_arg(&crate::agent::loop_commands::bound_root(
+            &repo.to_string_lossy()
+        ))
+    )
 }
 
 /// Before an error receipt replaces the receipt on disk, sets aside the
@@ -266,18 +307,22 @@ fn clear_last_good_markdown_file(repo: &Path) -> Result<(), String> {
 pub(crate) const PLUS_HELP: &str = "\
 Compose the repo-wide RIPR+ receipt from an existing report artifact.
 
-Usage: ripr plus (--repo-exposure-summary <path> | --gap-ledger <path>) [--check]
+Usage: ripr plus (--repo-exposure-summary <path> | --gap-ledger <path>) [--root <path>] [--check]
 
 Options:
   --repo-exposure-summary <path>  Compose the receipt from a repo-exposure-summary-json artifact (pure composition).
   --gap-ledger <path>             Compose the receipt from a gap decision ledger (ledger-only composition; no repo scan).
+  --root <path>                   Repository root. Defaults to the current directory, then walks up to the enclosing
+                                  workspace or package, or the git top level; `--root .` pins this directory. The
+                                  receipt is written under it and bound to its git HEAD. The artifact paths are read
+                                  as typed from the current directory.
   --check                         Require established zero; incomplete evidence exits 2.
 
 Exit status: 0 when the receipt was composed; 2 when the named artifact
 cannot be read or composed, or --check cannot establish zero (an
 `indeterminate` receipt is still written).
 
-Outputs:
+Outputs (under the root):
   target/ripr/reports/ripr-plus.json
   target/ripr/reports/ripr-plus.md
   target/ripr/reports/ripr-plus.last-good.json  (only after a read or compose failure)
@@ -353,12 +398,17 @@ pub(crate) fn qualify_legacy_receipt(mut receipt: Value) -> Result<Value, String
     Ok(receipt)
 }
 
-fn ripr_plus_receipt_from_options(options: &RiprPlusOptions, head: &str) -> Result<Value, String> {
+fn ripr_plus_receipt_from_options(
+    options: &RiprPlusOptions,
+    head: &str,
+    check_command: &str,
+) -> Result<Value, String> {
     if let Some(summary_path) = options.repo_exposure_summary.as_deref() {
-        let repo_summary_json = read_repo_exposure_summary_artifact(summary_path)?;
+        let repo_summary_json = read_repo_exposure_summary_artifact(summary_path, check_command)?;
         return ripr_plus_receipt_from_repo_exposure_summary_json_with_source(
             &repo_summary_json,
             head,
+            check_command,
             &format!(
                 "ripr plus --repo-exposure-summary {}",
                 normalize_path(summary_path)
@@ -369,7 +419,12 @@ fn ripr_plus_receipt_from_options(options: &RiprPlusOptions, head: &str) -> Resu
 
     if let Some(gap_ledger) = options.gap_ledger.as_deref() {
         let repo_badge_json = render_gap_ledger_repo_badge_json(gap_ledger)?;
-        return ripr_plus_receipt_from_repo_badge_json(&repo_badge_json, head, Some(gap_ledger));
+        return ripr_plus_receipt_from_repo_badge_json(
+            &repo_badge_json,
+            head,
+            check_command,
+            Some(gap_ledger),
+        );
     }
 
     // Unreachable: parse_options rejects the no-input case. Kept for clarity.
@@ -407,7 +462,7 @@ fn render_gap_ledger_repo_badge_json(gap_ledger: &Path) -> Result<String, String
     Ok(output::badge::render_native_json(&summary))
 }
 
-fn read_repo_exposure_summary_artifact(path: &Path) -> Result<String, String> {
+fn read_repo_exposure_summary_artifact(path: &Path, check_command: &str) -> Result<String, String> {
     let json = crate::bounded_input::read_artifact_text(path).map_err(|err| {
         format!(
             "failed to read {}: {err}; check the file exists and is readable",
@@ -423,7 +478,7 @@ fn read_repo_exposure_summary_artifact(path: &Path) -> Result<String, String> {
     if audit_bool(&value, &["runtime_status", "downstream_consumable"]) == Some(false) {
         return Err(format!(
             "repo exposure summary artifact {} is not downstream consumable (basis {:?}, run_status {:?}); \
-             rerun `ripr check --root . --format repo-exposure-summary-json` with enough time to produce \
+             rerun `{check_command} --format repo-exposure-summary-json` with enough time to produce \
              canonical_actionable_gap data, or pass --gap-ledger to use an existing gap decision ledger",
             normalize_path(path),
             value.get("basis").and_then(Value::as_str),
@@ -481,15 +536,17 @@ fn refused_summary_causes(value: &Value) -> String {
 fn ripr_plus_receipt_from_repo_badge_json(
     json: &str,
     head: &str,
+    check_command: &str,
     gap_ledger: Option<&Path>,
 ) -> Result<Value, String> {
     let badge = badge_native_audit_snapshot(json)?;
-    ripr_plus_receipt_from_badge(&badge, head, gap_ledger)
+    ripr_plus_receipt_from_badge(&badge, head, check_command, gap_ledger)
 }
 
 fn ripr_plus_receipt_from_badge(
     badge: &BadgeNativeAuditSnapshot,
     head: &str,
+    check_command: &str,
     gap_ledger: Option<&Path>,
 ) -> Result<Value, String> {
     if !ripr_plus_accepts_badge_basis(&badge.basis) {
@@ -524,11 +581,11 @@ fn ripr_plus_receipt_from_badge(
 
     let source_command = if let Some(gap_ledger) = gap_ledger {
         format!(
-            "ripr check --root . --format repo-badge-json --gap-ledger {}",
+            "{check_command} --format repo-badge-json --gap-ledger {}",
             normalize_path(gap_ledger)
         )
     } else {
-        "ripr check --root . --format repo-badge-json".to_string()
+        format!("{check_command} --format repo-badge-json")
     };
 
     Ok(json!({
@@ -566,21 +623,22 @@ fn ripr_plus_accepts_badge_basis(basis: &str) -> bool {
 fn ripr_plus_receipt_from_repo_exposure_summary_json_with_source(
     json: &str,
     head: &str,
+    check_command: &str,
     source_command: &str,
     source_artifact: Option<&Path>,
 ) -> Result<Value, String> {
     let summary: Value = serde_json::from_str(json)
-        .map_err(|err| format!("failed to parse repo-exposure-summary-json: {err}; regenerate it with `ripr check --root . --format repo-exposure-summary-json`"))?;
+        .map_err(|err| format!("failed to parse repo-exposure-summary-json: {err}; regenerate it with `{check_command} --format repo-exposure-summary-json`"))?;
     let summary_format = json_string_field_value(&summary, "format");
     if summary_format != "repo-exposure-summary-json" {
         return Err(format!(
-            "ripr plus requires repo-exposure-summary-json, got {summary_format:?}; regenerate it with `ripr check --root . --format repo-exposure-summary-json`"
+            "ripr plus requires repo-exposure-summary-json, got {summary_format:?}; regenerate it with `{check_command} --format repo-exposure-summary-json`"
         ));
     }
     let basis = json_string_field_value(&summary, "basis");
     if basis != "canonical_actionable_gap" {
         return Err(format!(
-            "ripr plus requires repo-exposure-summary-json with canonical_actionable_gap basis, got {basis:?}; regenerate it with `ripr check --root . --format repo-exposure-summary-json`"
+            "ripr plus requires repo-exposure-summary-json with canonical_actionable_gap basis, got {basis:?}; regenerate it with `{check_command} --format repo-exposure-summary-json`"
         ));
     }
 
@@ -602,7 +660,7 @@ fn ripr_plus_receipt_from_repo_exposure_summary_json_with_source(
         .get("top_files")
         .and_then(Value::as_array)
         .cloned()
-        .ok_or_else(|| "repo-exposure-summary-json is missing top_files array; regenerate it with `ripr check --root . --format repo-exposure-summary-json`".to_string())?;
+        .ok_or_else(|| format!("repo-exposure-summary-json is missing top_files array; regenerate it with `{check_command} --format repo-exposure-summary-json`"))?;
     let status = if unresolved == 0 { "pass" } else { "warn" };
 
     Ok(json!({
@@ -806,8 +864,12 @@ fn write_receipt(repo: &Path, receipt: &Value) -> Result<(), String> {
         format!("{json}\n"),
     )?;
     write_parented_file(&repo.join(RIPR_PLUS_MD), RIPR_PLUS_MD, markdown)?;
-    println!("Wrote {RIPR_PLUS_JSON}");
-    println!("Wrote {RIPR_PLUS_MD}");
+    for relative in [RIPR_PLUS_JSON, RIPR_PLUS_MD] {
+        println!(
+            "Wrote {}",
+            output::path::human_path(&output::path::anchor_under_root(repo, Path::new(relative)))
+        );
+    }
     Ok(())
 }
 

@@ -31,8 +31,19 @@ fn scratch(label: &str) -> Result<PathBuf, String> {
 }
 
 fn run(dir: &Path, args: &[&str]) -> Result<Output, String> {
+    // The scratch directories sit inside the repository checkout. The commands
+    // that resolve a root (#18180) would otherwise walk up to the checkout and
+    // anchor their outputs there, so pin the scratch directory with `--root .`.
+    let pinned: Vec<&str> = match args {
+        [group @ ("baseline" | "zero" | "pr-ledger"), sub, rest @ ..]
+            if !args.contains(&"--root") =>
+        {
+            [&[*group, *sub, "--root", "."][..], rest].concat()
+        }
+        _ => args.to_vec(),
+    };
     Command::new(env!("CARGO_BIN_EXE_ripr"))
-        .args(args)
+        .args(&pinned)
         .current_dir(dir)
         .output()
         .map_err(|error| format!("run ripr {args:?}: {error}"))

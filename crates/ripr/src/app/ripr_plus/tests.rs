@@ -107,6 +107,7 @@ fn receipt_from_repo_exposure_summary_extracts_counts() -> Result<(), String> {
     let receipt = ripr_plus_receipt_from_repo_exposure_summary_json_with_source(
         &summary.to_string(),
         "deadbeef",
+        "ripr check --root .",
         "ripr plus --repo-exposure-summary summary.json",
         Some(Path::new("summary.json")),
     )?;
@@ -172,6 +173,7 @@ fn receipt_from_repo_exposure_summary_rejects_wrong_basis() -> Result<(), String
     match ripr_plus_receipt_from_repo_exposure_summary_json_with_source(
         &summary.to_string(),
         "deadbeef",
+        "ripr check --root .",
         "src",
         None,
     ) {
@@ -201,7 +203,12 @@ fn receipt_from_badge_composes_unresolved_and_suppressed() -> Result<(), String>
         reason_counts: BTreeMap::new(),
         warnings: Vec::new(),
     };
-    let receipt = ripr_plus_receipt_from_badge(&badge, "deadbeef", Some(Path::new("ledger.json")))?;
+    let receipt = ripr_plus_receipt_from_badge(
+        &badge,
+        "deadbeef",
+        "ripr check --root .",
+        Some(Path::new("ledger.json")),
+    )?;
     assert_eq!(receipt["unresolved"], 2);
     assert_eq!(receipt["suppressed"], 2);
     assert_eq!(receipt["raw_inventory"]["raw_seams"], 4);
@@ -230,7 +237,7 @@ fn receipt_from_badge_rejects_seam_native_basis() -> Result<(), String> {
         reason_counts: BTreeMap::new(),
         warnings: Vec::new(),
     };
-    match ripr_plus_receipt_from_badge(&badge, "deadbeef", None) {
+    match ripr_plus_receipt_from_badge(&badge, "deadbeef", "ripr check --root .", None) {
         Err(msg) if msg.contains("canonical actionable or gap decision ledger basis") => Ok(()),
         other => Err(format!("expected basis error, got {other:?}")),
     }
@@ -254,6 +261,7 @@ fn unreadable_gap_ledger_writes_indeterminate_receipt_and_fails() -> Result<(), 
         repo_exposure_summary: None,
         gap_ledger: Some(repo.join("nope.json")),
         check: false,
+        root: None,
     };
     let result = compose_and_write_receipt(&repo, &options, "deadbeef");
     let written = fs::read_to_string(repo.join(RIPR_PLUS_JSON));
@@ -290,6 +298,7 @@ fn unrecognized_gap_ledger_fails_and_receipt_is_indeterminate() -> Result<(), St
         repo_exposure_summary: None,
         gap_ledger: Some(ledger),
         check: false,
+        root: None,
     };
     let result = compose_and_write_receipt(&repo, &options, "deadbeef");
     let written = fs::read_to_string(repo.join(RIPR_PLUS_JSON));
@@ -330,6 +339,7 @@ fn failed_run_keeps_the_previous_real_receipt_beside_the_indeterminate_one() -> 
         repo_exposure_summary: None,
         gap_ledger: Some(ledger),
         check: false,
+        root: None,
     };
 
     let first = compose_and_write_receipt(&repo, &options, "deadbeef");
@@ -808,6 +818,7 @@ fn composed_receipt_is_kept_when_a_later_run_fails() -> Result<(), String> {
             repo_exposure_summary: Some(summary),
             gap_ledger: None,
             check: false,
+            root: None,
         },
         "deadbeef",
     );
@@ -819,6 +830,7 @@ fn composed_receipt_is_kept_when_a_later_run_fails() -> Result<(), String> {
             repo_exposure_summary: None,
             gap_ledger: Some(repo.join("missing.json")),
             check: false,
+            root: None,
         },
         "deadbeef",
     );
@@ -1000,4 +1012,15 @@ fn git_head_forwards_its_deadline_to_git() -> Result<(), String> {
     })();
     let _ = remove_fixture_tree(&repo);
     result
+}
+
+#[test]
+fn regeneration_hint_names_the_selected_root_not_the_current_directory() {
+    let command = bound_check_command(Path::new("repo with space"));
+    assert!(
+        command.starts_with("ripr check --root '") && command.ends_with("repo with space'"),
+        "{command}"
+    );
+    assert!(!command.contains("--root ."), "{command}");
+    assert_eq!(bound_check_command(Path::new(".")), "ripr check --root .");
 }
