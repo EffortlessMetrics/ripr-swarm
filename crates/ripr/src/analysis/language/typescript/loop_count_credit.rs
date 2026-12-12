@@ -6,32 +6,8 @@
 use super::*;
 use oxc_ast::ast::{CallExpression, VariableDeclarationKind};
 
-const MAX_WITNESS_SOURCE_BYTES: u64 = 65_536;
+use super::bounded_read::{MAX_WITNESS_SOURCE_BYTES, read_small_source};
 const MAX_RELATED_CANDIDATES: usize = 16;
-
-/// Read from the analyzed snapshot, under the adapter's bounded-read policy.
-fn read_small_source(root: &Path, path: &Path) -> Option<String> {
-    if path.is_absolute()
-        || path.components().any(|part| {
-            matches!(
-                part,
-                std::path::Component::ParentDir
-                    | std::path::Component::RootDir
-                    | std::path::Component::Prefix(_)
-            )
-        })
-    {
-        return None;
-    }
-    crate::analysis::input_boundary::observe_module_read(root, &root.join(path), false);
-    let mut read = super::bounded_read::read_workspace_sources_capped(
-        root,
-        &[path.to_path_buf()],
-        MAX_WITNESS_SOURCE_BYTES,
-        MAX_WITNESS_SOURCE_BYTES,
-    );
-    read.sources.remove(path)
-}
 
 fn ident<'s>(expr: &'s Expression<'_>) -> Option<&'s str> {
     match expr {

@@ -7676,7 +7676,7 @@ fn normalized_relative_import_module_uncached(
 }
 
 /// Extensions probed for a file module, in the TypeScript/Node lookup order.
-const DIRECTORY_MODULE_EXTENSIONS: [&str; 8] =
+pub(super) const DIRECTORY_MODULE_EXTENSIONS: [&str; 8] =
     ["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs"];
 
 /// Resolve a workspace-relative module path that names a DIRECTORY to the

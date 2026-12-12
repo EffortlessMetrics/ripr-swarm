@@ -361,9 +361,44 @@ fn comparison_edit_in(
 }
 
 impl ComparisonEdit {
+    /// A whole returned relational comparison on each side. Restrict both
+    /// bounds to exact decimal integers before relying on the numeric model.
+    pub(super) fn returned(old: &str, new: &str) -> Option<Self> {
+        let edit = ts_operand_comparison_edit(old, new)?;
+        for (line, text, (operator, _)) in [
+            (old, &edit.old_text, edit.old),
+            (new, &edit.new_text, edit.new),
+        ] {
+            let expression = line.trim().strip_prefix("return ")?.trim();
+            if expression.strip_suffix(';').unwrap_or(expression).trim() != text
+                || matches!(operator, Comparison::Equal | Comparison::NotEqual)
+            {
+                return None;
+            }
+            let bound = text
+                .strip_prefix(&edit.parameter)?
+                .trim_start()
+                .strip_prefix(['<', '>'])?;
+            let bound = bound.strip_prefix('=').unwrap_or(bound).trim();
+            let value = boundary_input::integer_literal(bound.strip_prefix('-').unwrap_or(bound))?;
+            if !boundary_input::is_safe_number_integer(value) {
+                return None;
+            }
+        }
+        Some(edit)
+    }
+
+    pub(super) fn results(&self, value: f64) -> (bool, bool) {
+        (
+            self.old.0.holds(value, self.old.1),
+            self.new.0.holds(value, self.new.1),
+        )
+    }
+
     /// Whether the two comparisons give different answers for `value`.
     fn differs_at(&self, value: f64) -> bool {
-        self.old.0.holds(value, self.old.1) != self.new.0.holds(value, self.new.1)
+        let (old, new) = self.results(value);
+        old != new
     }
 
     /// A whole number where the two comparisons disagree, for the message.
