@@ -260,3 +260,128 @@ fn python_headline_pairs_the_assertion_with_its_boundary_call() -> Result<(), St
     );
     Ok(())
 }
+
+#[cfg(feature = "lang-python")]
+fn python_boundary_finding(body: &str, other: Option<&str>) -> Result<Finding, String> {
+    let scratch = Scratch::create()?;
+    scratch.write("src/score.py", "def eligible(n):\n    return n > 10\n")?;
+    scratch.write(
+        "change.diff",
+        "diff --git a/src/score.py b/src/score.py\n--- a/src/score.py\n+++ b/src/score.py\n@@ -1,2 +1,2 @@\n def eligible(n):\n-    return n >= 10\n+    return n > 10\n",
+    )?;
+    scratch.write(
+        "tests/test_score.py",
+        &format!("import pytest\nfrom src.score import eligible\n\n{body}"),
+    )?;
+    if let Some(other) = other {
+        scratch.write("tests/test_other.py", other)?;
+    }
+    let mut output = analyze_change(&scratch, LanguageId::Python)?;
+    assert_eq!(output.findings.len(), 1);
+    Ok(output.findings.remove(0))
+}
+
+#[cfg(feature = "lang-python")]
+#[test]
+fn python_parameter_cases_preserve_one_call_without_borrowing_another() -> Result<(), String> {
+    for (inputs, assertion, expected) in [
+        ("10, 20", "assert eligible(n) == True", Some("test_target")),
+        ("20, 10", "assert eligible(n) == True", Some("test_target")),
+        (
+            "10, 20",
+            "assert eligible(\n        n\n    ) == True",
+            Some("test_target"),
+        ),
+        ("10, 20", "eligible(n); assert eligible(20) == True", None),
+        ("10, 10", "assert eligible(n) == True", Some("test_target")),
+        (
+            "10, 20",
+            "eligible(n)\n    assert eligible(20) == True",
+            None,
+        ),
+        (
+            "10, 20",
+            "assert eligible(n) == True and eligible(20) == True",
+            None,
+        ),
+    ] {
+        let body = format!(
+            "@pytest.mark.parametrize('n', [{inputs}])\ndef test_target(n):\n    {assertion}\n\ndef test_above():\n    assert eligible(30) == True\n"
+        );
+        let finding = python_boundary_finding(&body, None)?;
+        assert_eq!(finding.related_tests.len(), 2);
+        assert_eq!(
+            finding
+                .headline_related_test()
+                .map(|test| test.name.as_str()),
+            expected,
+            "{body}"
+        );
+    }
+    Ok(())
+}
+
+#[cfg(feature = "lang-python")]
+#[test]
+fn python_single_boundary_test_must_assert_on_the_call() -> Result<(), String> {
+    for (body, expected) in [
+        ("assert eligible(10) == True", Some("test_split")),
+        (
+            "result = eligible(10)\n    assert result == True",
+            Some("test_split"),
+        ),
+        (
+            "assert eligible(\n        10\n    ) == True",
+            Some("test_split"),
+        ),
+        (
+            "assert eligible(10) == True  # boundary",
+            Some("test_split"),
+        ),
+        ("eligible(10); assert eligible(20) == True", None),
+        (
+            "eligible(10); eligible(15)\n    assert eligible(20) == True",
+            None,
+        ),
+        (
+            "eligible(10)\n    result = eligible(20)\n    assert result == True",
+            None,
+        ),
+        ("eligible(10)\n    assert eligible(20) == True", None),
+    ] {
+        let finding = python_boundary_finding(&format!("def test_split():\n    {body}\n"), None)?;
+        assert_eq!(finding.related_tests.len(), 1);
+        assert_eq!(
+            finding
+                .headline_related_test()
+                .map(|test| test.name.as_str()),
+            expected,
+            "{body}"
+        );
+    }
+    Ok(())
+}
+
+#[cfg(feature = "lang-python")]
+#[test]
+fn python_uncertain_namesake_does_not_veto_a_located_observer() -> Result<(), String> {
+    let other =
+        "from src.score import eligible\ndef test_eligible():\n    assert eligible is not None\n";
+    for (body, expected) in [
+        ("assert eligible(10) == True", Some("tests/test_score.py")),
+        ("eligible(10)\n    assert eligible(20) == True", None),
+    ] {
+        let finding =
+            python_boundary_finding(&format!("def test_eligible():\n    {body}\n"), Some(other))?;
+        assert_eq!(finding.related_tests.len(), 2);
+        assert!(finding.evidence.iter().any(|item| item == "related_test_uncertain: test_name_similarity (test_eligible) at tests/test_other.py:2"));
+        assert_eq!(
+            finding
+                .headline_related_test()
+                .and_then(|test| test.file.to_str())
+                .map(|p| p.replace('\\', "/")),
+            expected.map(str::to_string)
+        );
+    }
+    Ok(())
+}

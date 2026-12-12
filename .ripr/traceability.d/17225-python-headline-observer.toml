@@ -1,0 +1,7 @@
+[[extend]]
+id = "RIPR-SPEC-0224"
+tests = [
+  "crates/ripr/tests/related_window_near_owner.rs::python_parameter_cases_preserve_one_call_without_borrowing_another",
+  "crates/ripr/tests/related_window_near_owner.rs::python_single_boundary_test_must_assert_on_the_call",
+  "crates/ripr/tests/related_window_near_owner.rs::python_uncertain_namesake_does_not_veto_a_located_observer",
+]
