@@ -48,12 +48,12 @@
         {"stage":"observe","state":"no","confidence":"medium"},
         {"stage":"discriminate","state":"no","confidence":"medium"}
       ],
-      "evidence_path": ["reach yes: Related tests appear to reach discount: smoke", "infection weak: Related tests contain input values, but the equality-boundary check is missing", "propagation yes: Changed behavior appears to influence returned value: total - 10", "observation no: Related tests were found, but no assertion appears to observe the changed value, error, field, or effect", "discriminator no: No assertion found on related tests", "local flow reaches returned value: total - 10 (line 3)", "related test src/lib.rs:18 smoke uses no oracle", "source function argument value total = 50 at line 19", "source assertion argument value \"zero\" at line 20", "source assertion argument value 0 at line 20", "missing discriminator total == 200: No related test call uses total equal to 200; observed total values: 50; target 200 value: 200"],
+      "evidence_path": ["reach yes: Related tests appear to reach discount: smoke", "infection weak: Related tests contain input values, but the equality-boundary check is missing", "propagation yes: Changed behavior appears to influence returned value: total - 10", "observation no: Related tests were found, but no assertion appears to observe the changed value, error, field, or effect", "discriminator no: No assertion found on related tests", "local flow reaches returned value: total - 10 (line 3)", "related test src/lib.rs:18 smoke uses no oracle", "source function argument value total = 50 at line 19", "source assertion argument value \"zero\" at line 20", "source assertion argument value 0 at line 20", "missing discriminator total == 100: No related test call uses total equal to 100; observed total values: 50; target 100 value: 100"],
       "flow_sinks": [
         {"kind":"return_value","text":"total - 10","line":3}
       ],
       "evidence": ["Changed behavior appears to influence returned value: total - 10", "No assertion found on related tests", "Related tests appear to reach discount: smoke", "Related tests contain input values, but the equality-boundary check is missing", "Related tests were found, but no assertion appears to observe the changed value, error, field, or effect"],
-      "missing": ["Missing check value: total == 200", "No detected assertion observes the changed value, error, field, or effect", "No relevant oracle was detected", "No strong discriminator was detected"],
+      "missing": ["Missing check value: total == 100", "No detected assertion observes the changed value, error, field, or effect", "No relevant oracle was detected", "No strong discriminator was detected"],
       "assertion_texts": {
         "19": "let _ = discount(50);",
         "20": "assert_eq!(label(0), \"zero\");"
@@ -78,8 +78,8 @@
         ],
         "missing_discriminators": [
           {
-            "value": "total == 200",
-            "reason": "No related test call uses total equal to 200; observed total values: 50; target 200 value: 200",
+            "value": "total == 100",
+            "reason": "No related test call uses total equal to 100; observed total values: 50; target 100 value: 100",
             "flow_sink": {"kind":"return_value","text":"total - 10","line":3}
           }
         ]
@@ -103,8 +103,8 @@
       ],
       "missing_discriminators": [
         {
-          "value": "total == 200",
-          "reason": "No related test call uses total equal to 200; observed total values: 50; target 200 value: 200",
+          "value": "total == 100",
+          "reason": "No related test call uses total equal to 100; observed total values: 50; target 100 value: 100",
           "flow_sink": {"kind":"return_value","text":"total - 10","line":3}
         }
       ],

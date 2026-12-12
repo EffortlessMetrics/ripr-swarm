@@ -508,3 +508,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — split_test_boundary_oracle (43)
+
+Reason:
+RIPR-SPEC-0186: a far-input whole-return owner pin no longer promotes the returned comparison's return_value probe; both probes read weakly_exposed (#16114)
+
+Command:
+`cargo xtask goldens bless split_test_boundary_oracle --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

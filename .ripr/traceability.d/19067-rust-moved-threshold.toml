@@ -1,0 +1,22 @@
+# Registers the moved-threshold boundary reading (#19067) under RIPR-SPEC-0197
+# and the evidence-promotion honesty corpus (RIPR-SPEC-0108).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/src/analysis/classify/activation/moved_threshold_tests.rs::a_moved_threshold_names_an_input_the_two_lines_treat_differently",
+  "crates/ripr/src/analysis/classify/activation/moved_threshold_tests.rs::edits_that_are_not_a_moved_threshold_keep_the_equality_reading",
+]
+code = [
+  "crates/ripr/src/analysis/classify/activation/moved_threshold.rs",
+]
+fixtures = [
+  "fixtures/rust_moved_threshold_new_bound_row",
+  "fixtures/rust_moved_threshold_separating_row_control",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/rust_moved_threshold_new_bound_row",
+  "fixtures/rust_moved_threshold_separating_row_control",
+]

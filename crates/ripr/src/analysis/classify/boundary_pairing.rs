@@ -101,6 +101,39 @@ pub(in crate::analysis) fn unpaired_return_gate(
     (!paired).then(|| format!("Propagation unknown: no observed call establishes a changed return through the Boolean gate `{}`", change.gate_name))
 }
 
+/// #16114: a returned integer-threshold move (`x > 100` to `x > 102`) whose
+/// separating input is not the `==` boundary pairs when one test holds an
+/// admitted discriminating oracle on an owner call whose own literal input
+/// separates the old and new comparison (`assert!(!thr(101))`). The input and
+/// the asserted call are one text, so a bare call or a far pin elsewhere
+/// cannot lend either side.
+pub(in crate::analysis) fn threshold_move_oracle_pairs(
+    view: &Probe,
+    owner: &FunctionSummary,
+    tests: &[&TestSummary],
+    index: &RustIndex,
+    admitted: impl Fn(&TestSummary, &OracleFact) -> bool,
+) -> bool {
+    tests.iter().any(|test| {
+        test.assertions.iter().any(|assertion| {
+            (test.start_line..=test.end_line).contains(&assertion.line)
+                && admitted(test, assertion)
+                && super::call_identity::boundary_owner_calls_resolve(
+                    index,
+                    owner,
+                    test,
+                    &assertion.text,
+                    assertion.line,
+                )
+                && super::activation::assertion_call_separates_threshold_move(
+                    view,
+                    owner,
+                    &assertion.text,
+                )
+        })
+    })
+}
+
 /// Token carried in the discriminate summary when a predicate would otherwise
 /// read `exposed` without an admitted oracle on the boundary call.
 pub(in crate::analysis) const SAME_TEST_PAIRING_MISSING: &str = "same_test_pairing_missing";

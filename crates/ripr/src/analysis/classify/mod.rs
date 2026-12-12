@@ -101,11 +101,11 @@ pub(in crate::analysis) use activation::{
     chain_row_transfer_stop, changed_comparison_conjunct, comparison_operands,
     computed_input_parameters, function_parameters as whole_signature_parameters,
     guarded_boundary_row_reaches, literal_operand_value, local_boundary, macro_names_rebound,
-    owner_plain_written_value, owner_receiver_borrow, owner_writes_field_only_at_probe,
-    predicate_line_bool_guards, pushed_collection_compared_whole, pushed_literal_path,
-    repo_seam_arm_direct_selections, repo_seam_arm_selected, repo_seam_enclosing_arms_selected,
-    repo_seam_owner_named_by_a_test, repo_seam_unselected_arm, signature_parameters,
-    test_binds_owner_type,
+    moved_threshold_boundary_probe, owner_plain_written_value, owner_receiver_borrow,
+    owner_writes_field_only_at_probe, predicate_line_bool_guards, pushed_collection_compared_whole,
+    pushed_literal_path, repo_seam_arm_direct_selections, repo_seam_arm_selected,
+    repo_seam_enclosing_arms_selected, repo_seam_owner_named_by_a_test, repo_seam_unselected_arm,
+    returned_comparison_view, signature_parameters, test_binds_owner_type,
 };
 pub(in crate::analysis) use arm_selection::{
     ArmSelector, error_path_arm_probe, match_arm_selection_witness_linkage,
@@ -117,8 +117,8 @@ pub(in crate::analysis) use binding_return_flow::{
 pub(in crate::analysis) use boundary_pairing::{
     WrapperEntryPairing, assertion_is_discriminating, has_same_test_boundary_oracle_pairing,
     helper_argument_is_boundary_call, observed_owner_call_rows_on_line,
-    same_test_pairing_missing_summary, test_helper_call_arguments, unpaired_return_gate,
-    wrapper_return_boundary_pinned,
+    same_test_pairing_missing_summary, test_helper_call_arguments, threshold_move_oracle_pairs,
+    unpaired_return_gate, wrapper_return_boundary_pinned,
 };
 pub(in crate::analysis) use builder_override::{
     constructor_starts_empty, function_returns_value, getter_plainly_reads,

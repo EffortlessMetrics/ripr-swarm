@@ -450,6 +450,25 @@ pub(in crate::analysis) fn classify_probe_with_candidate_index_and_origins_with_
     context.owner_sole_change = changed_file
         .zip(owner_fn)
         .and_then(|(changed, owner)| owner_sole_change(changed, owner, probe.location.line));
+    // #19067: a moved comparison threshold reads its boundary at an input
+    // that separates the old and the new line.
+    context.moved_threshold_probe = owner_fn
+        .zip(changed_file)
+        .zip(context.owner_sole_change.as_deref())
+        .and_then(|((owner, changed), old_line)| {
+            let new_line = changed
+                .added_lines
+                .iter()
+                .find(|added| added.new_side_line == probe.location.line)?;
+            let tests = context.related_test_summaries();
+            super::classify::moved_threshold_boundary_probe(
+                probe,
+                owner,
+                &tests,
+                old_line,
+                &new_line.text,
+            )
+        });
     context.byte_peek_change = changed_file.and_then(|changed| {
         super::classify::byte_peek::byte_peek_change(
             &context,

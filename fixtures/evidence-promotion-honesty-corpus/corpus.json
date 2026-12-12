@@ -6679,7 +6679,67 @@
       "language": "rust",
       "tier": "pure",
       "source_fixture": "fixtures/split_test_boundary_oracle",
-      "vector": "owner_return_pin_confirms_return_value_through_owner_naming_call",
+      "vector": "far_input_owner_return_pin_cannot_promote_returned_comparison_without_same_test_boundary",
+      "probe_family": "return_value",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "maximum_class",
+          "class": "weakly_exposed"
+        }
+      ]
+    },
+    {
+      "id": "rust_boundary_pairing_sibling_owner_return_value_pin",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/boundary_pairing_sibling_owner",
+      "vector": "sibling_owner_boundary_assertion_cannot_pair_returned_comparison_with_far_owner_pin",
+      "probe_family": "return_value",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "maximum_class",
+          "class": "weakly_exposed"
+        }
+      ]
+    },
+    {
+      "id": "rust_boundary_pairing_sibling_element_return_value_pin",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/boundary_pairing_sibling_element",
+      "vector": "sibling_element_boundary_assertion_cannot_pair_returned_comparison_with_far_owner_pin",
+      "probe_family": "return_value",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "maximum_class",
+          "class": "weakly_exposed"
+        }
+      ]
+    },
+    {
+      "id": "rust_returned_comparison_same_test_boundary_pin_control",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/returned_comparison_same_test_boundary_pin",
+      "vector": "same_test_boundary_input_and_whole_return_pin_keeps_returned_comparison_exposed",
       "probe_family": "return_value",
       "assertions": [
         {
