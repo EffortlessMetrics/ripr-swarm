@@ -4507,10 +4507,22 @@ pub(crate) fn extract_matcher_expected_value(
         return (None, false);
     };
 
-    if is_literal_argument(first_arg)
-        || (matches!(matcher, "toEqual" | "toStrictEqual" | "toMatchObject")
-            && is_literal_container_argument(first_arg))
-    {
+    // The whole-value matchers require the same object-key checks at every
+    // depth (#11255). The generic literal reader also accepts flat objects
+    // and would treat a prototype setter as an ordinary expected property.
+    // `toMatchObject` keeps the generic reader for a flat object: its listed
+    // own fields are read key by key (RIPR-SPEC-0250), which already leaves
+    // a colon `__proto__` setter out and still pins a sibling own field.
+    let literal = match matcher {
+        "toEqual" | "toStrictEqual" => {
+            is_scalar_literal_argument(first_arg) || is_literal_container_argument(first_arg)
+        }
+        "toMatchObject" => {
+            is_literal_argument(first_arg) || is_literal_container_argument(first_arg)
+        }
+        _ => is_literal_argument(first_arg),
+    };
+    if literal {
         let text = source_text_for_argument(first_arg, source);
         (text, false)
     } else {
