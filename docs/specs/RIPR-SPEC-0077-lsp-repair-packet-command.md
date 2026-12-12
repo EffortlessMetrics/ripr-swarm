@@ -199,8 +199,8 @@ Not-actionable / incomplete sentinel:
 3. Well-formed actionable-gaps.json → full packet with real integer
    `line`, non-empty `allowed_edit_surface`, non-empty
    `must_not_change`, non-empty `raw_evidence_refs`.
-4. Capabilities list contains exactly 5 commands including
-   `ripr.collectRepairPacket`.
+4. The server advertises `ripr.collectRepairPacket` in the initialize
+   response. RIPR-SPEC-0069 covers the complete command list.
 5. `{"gap_id": 42}` → InvalidParams naming `gap_id`, even when a complete
    top packet exists; `{"gap_id": ""}` and `{"gap_id": null}` → the top
    packet.
@@ -220,7 +220,8 @@ Not-actionable / incomplete sentinel:
 
 - `crates/ripr/src/lsp.rs` — `COLLECT_REPAIR_PACKET_COMMAND` constant.
 - `crates/ripr/src/lsp/capabilities.rs` — command registered.
-- `crates/ripr/src/lsp/backend.rs` — `collect_repair_packet`,
+- `crates/ripr/src/lsp/backend.rs` — `collect_repair_packet` selects a current snapshot.
+- `crates/ripr/src/lsp/backend/command_handler.rs` —
   `collect_repair_packet_from_actionable_gaps`,
   `validate_and_render_actionable_gap_packet`,
   `collect_repair_packet_from_ledger`, `repair_packet_sentinel`.
@@ -232,11 +233,12 @@ Not-actionable / incomplete sentinel:
 ## CI Proof
 
 - `cargo build -p ripr` clean.
-- `cargo test -p ripr lsp` (incl. new tests + 5-command capabilities).
+- `cargo test -p ripr --lib execute_command_collect_repair_packet` checks
+  capability registration, packet selection and refusal paths.
 
 ## Metrics
 
-- Gate: all four acceptance tests pass.
+- Gate: all mapped repair-packet tests pass.
 - Promote to accepted when the command ships in a tagged release and the
   VS Code extension exercises it end-to-end.
 

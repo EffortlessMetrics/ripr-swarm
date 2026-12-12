@@ -1,0 +1,16 @@
+schema_version = "1"
+producer = "xtask specs close"
+spec_id = "RIPR-SPEC-0084"
+spec_path = "docs/specs/RIPR-SPEC-0084-default-base-resolution.md"
+content_digest = "sha256:cb5b14500f16dac0b1cdbf9780eb3f6705246894eebb57430145e03af43d6d73"
+status_observed = "proposed"
+observed_at = "2026-12-11"
+reviewed_by = "OpenAI Codex review for #2708 (verified by landing PR review)"
+disposition = "retain_proposed_named_evidence_gap"
+disposition_detail = "The typed default-base resolver uses deadline-aware Git probes. The mapped controls cover remote HEAD, fallback candidates and unusable references. A newcomer exercise on a master-default or no-remote repository remains outstanding."
+reasons_inspected = []
+evidence_refs = []
+limitations = []
+receipt_id = "sha256:e9efac18b9cba0f47a2dad67c0f071f1ad732b90ddd030720910003df2cbd8c8"
+claim_boundary = "An asserted, content-bound record that this exact spec content was observed by the named reviewer and reached the labeled advisory maintenance disposition; the PR review that lands the receipt is the verification act."
+non_claims = ["specification correctness or completeness", "normative document status, requirement lifecycle, implementation, evidence, or support state", "acceptance, deprecation, supersession, migration, merge eligibility, or branch protection"]

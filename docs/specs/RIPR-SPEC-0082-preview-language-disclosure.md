@@ -56,17 +56,14 @@ JavaScript, Python, or Perl files, an empty result is ambiguous. The output says
 diff contained preview-language files. A reader cannot distinguish between:
 
 1. The diff contained no preview-language content, so nothing was in scope.
-2. The diff contained preview-language content, but the preview adapter is
-   NOT enabled (the default — no `ripr.toml`), so those files were never
-   analyzed at all.
-3. The diff contained preview-language content and the adapter ran, but
-   produced no findings (advisory; may be incomplete parser support, etc.).
+2. The effective configuration left the preview adapter disabled, so the
+   files were never analyzed.
+3. The adapter ran and produced no findings.
 
-Cases (2) and (3) are a silent honesty gap. The most common is case (2): a user
-running `ripr check --diff ts.diff` on a TypeScript change with the default
-Rust-only configuration gets a falsely-reassuring empty result. Without
-disclosure, operators incorrectly conclude the diff is fully analyzed and clean.
-This is the exact #1111 repro.
+In #1111 the effective configuration selected only Rust for a TypeScript
+diff. An empty result concealed the skipped files. With automatic language
+selection, project markers can enable a compiled adapter even when the
+repository has no `ripr.toml`. The disclosure follows the actual run.
 
 ## Behavior
 
@@ -345,7 +342,7 @@ line as printed, runs `ripr config validate`, and reruns the check),
 | --- | --- | --- |
 | Diff changed-file list / workspace walk | yes | Provides paths routed to preview adapters to count files and collect sample paths |
 | Language router (`analysis::language::route`) | yes | Real adapter routing — same predicate used for dispatch; does NOT require the adapter to be enabled |
-| `ripr.toml` `[languages] enabled` | no | Determines the `enabled` configuration/availability fact; absence (default) yields the not-enabled disclosure |
+| `ripr.toml` `[languages] enabled` | no | Determines the `enabled` configuration/availability fact; an omitted selection allows automatic detection from project markers |
 | `language_runs` | no | Matching non-success producer outcome makes `analyzed` false and selects failure-aware wording |
 
 ## Outputs
@@ -357,10 +354,10 @@ line as printed, runs `ripr config validate`, and reruns the check),
 
 ## Acceptance Examples
 
-1. **Default case (#1111 repro)**: diff contains `.ts` file, NO `ripr.toml`
-   (only Rust enabled) → human output includes
-   `Note: this diff contains 1 TypeScript file. The TypeScript adapter is preview and not enabled, so these files were not analyzed`,
-   and JSON `preview_languages[0].enabled == false`, `analyzed == false`.
+1. Disabled case (#1111): a diff contains one `.ts` file and the effective
+   configuration enables only Rust. The human note names the TypeScript file
+   and explains why the adapter did not analyze it. JSON reports
+   `preview_languages[0].enabled == false` and `analyzed == false`.
 2. Enabled-success case: diff contains `.ts` file, `ripr.toml` has
    `enabled = ["typescript"]` → human output includes
    `Note: 1 TypeScript file analyzed under preview support`, JSON
@@ -386,15 +383,17 @@ line as printed, runs `ripr config validate`, and reruns the check),
 
 ## Test Mapping
 
-- `crates/ripr/src/output/human.rs::tests::render_emits_preview_disclosure_when_typescript_files_in_scope`
-- `crates/ripr/src/output/human.rs::tests::render_emits_preview_disclosure_when_python_files_in_scope`
-- `crates/ripr/src/output/human.rs::tests::render_emits_not_enabled_disclosure_for_typescript_files_when_adapter_disabled`
-- `crates/ripr/src/output/human.rs::tests::render_omits_preview_disclosure_for_pure_rust_scope`
-- `crates/ripr/src/output/human.rs::tests::render_preview_disclosure_count_matches_advisory_file_count`
-- `crates/ripr/src/analysis/pipeline.rs::tests::diff_pipeline_emits_preview_advisory_when_ts_files_present`
-- `crates/ripr/src/analysis/pipeline.rs::tests::diff_pipeline_emits_not_enabled_advisory_for_ts_diff_with_rust_only_config`
-- `crates/ripr/src/analysis/pipeline.rs::tests::diff_pipeline_emits_not_enabled_advisory_for_perl_without_adapter`
-- `crates/ripr/src/analysis/pipeline.rs::tests::diff_pipeline_no_preview_advisory_for_rust_only_diff`
+- `crates/ripr/tests/python_nested_packages_root_hint.rs::the_single_package_root_hint_says_sibling_package_tests_are_not_read`
+- `crates/ripr/tests/python_nested_packages_root_hint.rs::changes_in_two_packages_name_both_and_offer_no_single_root`
+- `crates/ripr/src/output/human/tests.rs::render_emits_preview_disclosure_when_typescript_files_in_scope`
+- `crates/ripr/src/output/human/tests.rs::render_emits_preview_disclosure_when_python_files_in_scope`
+- `crates/ripr/src/output/human/tests.rs::typescript_advisory_names_javascript_and_mixed_files`
+- `crates/ripr/src/output/human/tests.rs::render_omits_preview_disclosure_for_pure_rust_scope`
+- `crates/ripr/src/output/human/tests.rs::render_preview_disclosure_count_matches_advisory_file_count`
+- `crates/ripr/src/analysis/pipeline/tests.rs::diff_pipeline_emits_preview_advisory_when_ts_files_present`
+- `crates/ripr/src/analysis/pipeline/tests.rs::diff_pipeline_emits_not_enabled_advisory_for_ts_diff_with_rust_only_config`
+- `crates/ripr/src/analysis/pipeline/tests.rs::diff_pipeline_emits_not_enabled_advisory_for_perl_without_adapter`
+- `crates/ripr/src/analysis/pipeline/tests.rs::diff_pipeline_no_preview_advisory_for_rust_only_diff`
 - `crates/ripr/src/app/tests/preview_analyzed_outcome.rs::unrelated_python_refusal_does_not_degrade_a_rust_only_diff`
 - `crates/ripr/src/app/tests/preview_analyzed_outcome.rs::javascript_diff_keeps_the_typescript_adapter_refusal`
 - `crates/ripr/src/analysis/language/perl/tests.rs::supplied_partial_packet_is_disclosed_on_a_rust_only_diff`
@@ -402,10 +401,10 @@ line as printed, runs `ripr config validate`, and reruns the check),
 - `crates/ripr/src/analysis/language/perl/tests.rs::supplied_partial_packet_with_findings_does_not_hide_a_malformed_diff`
 - `crates/ripr/src/app/tests/preview_analyzed_outcome.rs` — production malformed
   Perl failure plus enabled-success and disabled renderer agreement controls.
-- `crates/ripr/src/output/diff_report.rs::tests::diff_report_includes_preview_languages_when_ts_files_in_scope`
-- `crates/ripr/src/output/diff_report.rs::tests::diff_report_omits_preview_languages_for_pure_rust_scope`
-- `crates/ripr/src/analysis/pipeline.rs::tests::non_source_disclosure_message_names_count_and_extensions`
-- `crates/ripr/src/analysis/pipeline.rs::tests::non_source_disclosure_message_silent_for_source_or_empty_diffs`
+- `crates/ripr/src/output/diff_report/tests.rs::diff_report_includes_preview_languages_when_ts_files_in_scope`
+- `crates/ripr/src/output/diff_report/tests.rs::diff_report_omits_preview_languages_for_pure_rust_scope`
+- `crates/ripr/src/analysis/pipeline/tests.rs::non_source_disclosure_message_names_count_and_extensions`
+- `crates/ripr/src/analysis/pipeline/tests.rs::non_source_disclosure_message_silent_for_source_or_empty_diffs`
 
 ## Implementation Mapping
 
@@ -436,7 +435,9 @@ line as printed, runs `ripr config validate`, and reruns the check),
 ## CI Proof
 
 - `RUSTFLAGS="-D warnings" cargo build -p ripr -p xtask` — exit 0 each.
-- `cargo test -p ripr` — all pass including the disclosure tests.
+- `cargo test -p ripr` covers the default adapters.
+- `cargo test -p ripr --features lang-perl --lib supplied_partial_packet`
+  exercises partial-packet disclosure on Rust-only and malformed diffs.
 - `cargo clippy -p ripr -p xtask --all-targets -- -D warnings` clean.
 - `cargo fmt --check` clean.
 - `cargo xtask check-static-language` pass.
@@ -447,15 +448,15 @@ line as printed, runs `ripr config validate`, and reruns the check),
 - `cargo xtask check-spec-format` pass.
 - `cargo xtask check-traceability` pass.
 - `cargo xtask check-output-contracts` pass.
-- Behavioral repro (the #1111 default case): `ripr check --diff <ts.diff>`
-  with NO `ripr.toml` present prints the not-enabled disclosure in both human
-  and `--json`; `ripr check --diff crates/ripr/examples/sample/example.diff`
-  shows NO preview note.
+- For the disabled case, run `ripr check --diff <ts.diff>` with
+  `[languages]` set to `enabled = ["rust"]`. Inspect human output and
+  `--format json`. Repeat with automatic selection and eligible TypeScript
+  project markers to exercise the enabled path.
 
 ## Metrics
 
-- Gate: all disclosure acceptance tests pass, including the default
-  (not-enabled) #1111 case.
+- Gate: all disclosure acceptance tests pass, including the disabled
+  adapter case from #1111.
 - Promote to accepted when an external TypeScript repo exercises the default
   (no-config) disclosure path end-to-end and the silent empty-result gap is
   confirmed closed.
