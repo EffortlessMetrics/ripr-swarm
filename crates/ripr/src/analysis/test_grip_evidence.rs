@@ -67,7 +67,7 @@ use super::classify::{
     qualified_owner_calls_resolve, reach_evidence as classify_reach_evidence,
     related_tests_reach_owner_indirectly, relation_establishes_reach, test_calls_free_function,
     test_count_pins_pushed_collection, test_counts_pushed_collection_argument,
-    test_lends_collection_mutably, whole_signature_parameters,
+    whole_signature_parameters,
 };
 use super::facts::{CallFact, FunctionImplContext};
 use super::new_test_target::{self, NewTestTargetAdmission};
@@ -6280,13 +6280,11 @@ fn oracle_discriminates_seam_in_test(
             return false;
         }
         let count_reads = seam.kind() == SeamKind::CallPresence;
-        // #18861: the name match of the direct-collection reading counts
-        // only for a local the test lends mutably.
-        let direct_read = test_lends_collection_mutably(&test.body, receiver)
-            && assertion_observes_direct_collection_for_probe(&oracle.text, receiver, count_reads)
-            && super::classify::direct_collection_call_reaches_read(
-                test, oracle, receiver, owner, index, pin_syntax,
-            );
+        let direct_read =
+            assertion_observes_direct_collection_for_probe(&oracle.text, receiver, count_reads)
+                && super::classify::direct_collection_call_reaches_read(
+                    test, oracle, receiver, owner, index, pin_syntax,
+                );
         return direct_read
             || assertion_observes_collection_argument(
                 receiver, owner, index, test, oracle, pin_syntax,

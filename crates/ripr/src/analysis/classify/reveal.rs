@@ -25,7 +25,6 @@ use super::propagation_witness::{
     assertion_field_collection_reads, assertion_keyed_getter_reads,
     assertion_observes_direct_collection_in_test_for_probe, direct_collection_mutation_receiver,
     field_collection_insert_key, field_collection_write_appends, field_collection_write_path,
-    test_lends_collection_mutably,
 };
 use super::reach::{invokes_opaque_macro, is_proximity_only};
 use super::rust_string_literals;
@@ -736,16 +735,12 @@ fn collection_observer_confirms(
     let Some(receiver) = direct_collection_mutation_receiver(expression) else {
         return false;
     };
-    // #18861: a test local that only shares the owner parameter's name is
-    // not the owner's collection; the test must lend it mutably.
-    test_lends_collection_mutably(&test.body, receiver)
-        && assertion_observes_direct_collection_in_test_for_probe(
-            &assertion.text,
-            receiver,
-            &test.body,
-            count_reads,
-        )
-        && binding_reaches(test, assertion, receiver)
+    assertion_observes_direct_collection_in_test_for_probe(
+        &assertion.text,
+        receiver,
+        &test.body,
+        count_reads,
+    ) && binding_reaches(test, assertion, receiver)
 }
 
 /// RIPR-SPEC-0228: whether `assertion` observes the field collection `path`
