@@ -1097,7 +1097,7 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             "source files and target/ripr/reports",
             false,
             false,
-            "Runs safe PR shaping and refreshes the reviewer packet.",
+            "Run from the RIPR workspace root. Formats source files, sorts allowlists and refreshes the reviewer packet.",
         ),
         command_entry(
             "install-hooks",
@@ -1433,7 +1433,7 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             "target/ripr/reports and target/ripr/receipts",
             false,
             false,
-            "Review-ready gate; must not mutate tracked files.",
+            "Run from the RIPR workspace root. Checks review readiness without changing tracked files.",
         ),
         command_entry(
             "fixtures [name]",
@@ -2681,7 +2681,7 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             "target/ripr/reports and target/ripr/receipts",
             false,
             false,
-            "Runs the full CI lane and writes local receipts.",
+            "Run from the RIPR workspace root. Runs the full CI lane and writes local receipts.",
         ),
         command_entry(
             "check-policy-all",
