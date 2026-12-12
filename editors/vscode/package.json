@@ -122,6 +122,7 @@
       }
     },
     "mocha": {
+      "glob": "14.0.6",
       "serialize-javascript": "^7.0.5"
     },
     "vscode-languageclient": {
