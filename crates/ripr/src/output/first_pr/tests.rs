@@ -57,10 +57,18 @@ fn resolve_path_drops_the_roots_own_cur_dir() {
     );
 }
 
+use super::freshness::producing_ripr_version;
 use super::git_support::{command_problem, fetch_base_command, git_rev_exists, run_git_within};
 use super::*;
+use crate::app::agent_status::pilot_select_command;
 use crate::config::{detect_python_project, detect_typescript_project};
 use crate::domain::LanguageId;
+use crate::output::review_comments::{
+    SUMMARY_REASON_NAVIGATION_ONLY_CROSS_LANGUAGE, SUMMARY_REASON_NO_SAFE_PLACEMENT,
+};
+use crate::output::start_here_state::START_HERE_PREVIEW_LIMITED;
+use serde_json::json;
+use std::fs;
 use std::time::Duration;
 
 fn start_here_cli_summary(packet: &Value, json_path: &Path, markdown_path: &Path) -> String {
