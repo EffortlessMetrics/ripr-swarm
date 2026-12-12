@@ -1,0 +1,12 @@
+[[extend]]
+id = "RIPR-SPEC-0224"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/row_miss_tests.rs::class_only_check_owns_the_changed_message_beside_other_rows",
+  "crates/ripr/src/analysis/language/typescript/row_miss_tests.rs::unresolved_or_additional_observers_cannot_claim_an_exact_message_omission",
+  "crates/ripr/tests/typescript_error_class_only_change.rs::a_class_only_assertion_names_the_message_it_leaves_unpinned",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/classifier.rs",
+  "crates/ripr/src/analysis/language/typescript/row_discriminator.rs",
+  "crates/ripr/src/analysis/language/typescript/row_miss.rs",
+]
