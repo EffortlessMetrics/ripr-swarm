@@ -245,6 +245,9 @@ mod whole_owner_value;
 // Declared here, not in `tests.rs`, so #7813/#7815 do not collide with #8476.
 mod assertion_helper;
 mod boolean_pin_guard;
+mod boolean_projection_guard;
+#[cfg(test)]
+mod boolean_projection_guard_tests;
 mod close_to_guard;
 mod implementation_tables;
 #[cfg(test)]
@@ -288,6 +291,7 @@ pub(crate) use assertion_selection::{
     TypeScriptAssertionSelection, row_projection_move, select_family_relevant_assertion,
 };
 pub(crate) use boolean_pin_guard::*;
+pub(crate) use boolean_projection_guard::*;
 pub(crate) use boundary_arm_guard::*;
 pub(crate) use boundary_input::*;
 pub(crate) use boundary_selection::{
