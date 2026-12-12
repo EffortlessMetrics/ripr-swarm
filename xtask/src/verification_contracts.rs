@@ -4159,6 +4159,48 @@ mod tests {
     }
 
     #[test]
+    fn review_comments_receipt_identity_is_a_nonempty_string_or_null() -> Result<(), String> {
+        // #19023: a run whose files are not the head commit offers no reusable
+        // identity, so `run_receipt.reusable_cache_identity` may be `null`.
+        // It is still required, and never empty or another type.
+        let root = repo_root()?;
+        let schema = read_json(root.join("schemas/ripr/review-comments.schema.json"))?;
+        let fixture =
+            read_json(root.join("tests/fixtures/verification/ripr/review-comments.valid.json"))?;
+        assert!(fixture["run_receipt"]["reusable_cache_identity"].is_string());
+        let check = |value: &Value| {
+            let mut violations = Vec::new();
+            validate_value_against_schema(
+                value,
+                &schema,
+                &schema,
+                "review comments receipt identity".to_string(),
+                &mut violations,
+            );
+            violations
+        };
+        assert!(check(&fixture).is_empty(), "{:#?}", check(&fixture));
+        let mut unbound = fixture.clone();
+        unbound["run_receipt"]["reusable_cache_identity"] = Value::Null;
+        unbound["run_receipt"]["limitations"] = serde_json::json!([{
+            "category": "worktree_differs_from_head",
+            "repair_route": "check out the head commit, then rerun review-comments",
+        }]);
+        assert!(check(&unbound).is_empty(), "{:#?}", check(&unbound));
+        for bad in [serde_json::json!(""), serde_json::json!(5)] {
+            let mut broken = fixture.clone();
+            broken["run_receipt"]["reusable_cache_identity"] = bad;
+            assert!(!check(&broken).is_empty());
+        }
+        let mut missing = fixture.clone();
+        if let Some(receipt) = missing["run_receipt"].as_object_mut() {
+            receipt.remove("reusable_cache_identity");
+        }
+        assert!(!check(&missing).is_empty());
+        Ok(())
+    }
+
+    #[test]
     fn capped_review_comments_fixture_matches_schema() -> Result<(), String> {
         // A document with brief-cap and policy omissions carries
         // `analysis_scope.cap_omitted_seams` / `omitted_by_policy` (#9301); it

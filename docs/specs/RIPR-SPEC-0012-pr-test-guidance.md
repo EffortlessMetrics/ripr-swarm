@@ -172,6 +172,27 @@ Baseline diff treats a nonzero `budget_stopped_seams` like
 `unevaluated_seams`: absence is not resolution. A caller abort or deadline
 during the stage still ends the attempt.
 
+The diff is the committed `--base`/`--head` range, but owners, tests and
+evidence are read from the files on disk. After diff discovery the command
+compares the tracked files under `--root` with the resolved `head_sha`
+(#19023). When they differ, because of an uncommitted tracked edit or a
+checkout of another commit, the run still produces guidance and the receipt
+stays on its ordinary status, but it carries a `worktree_differs_from_head`
+limitation whose repair route names the head commit and `ripr check`, a
+non-claim, and a `null` `reusable_cache_identity`; the guidance `warnings`
+and stderr say the same. When the comparison cannot be made the limitation is
+`worktree_head_unverified`, with the same `null` identity: an unanswered
+comparison is never read as a match. A receipt without the identity is not a
+completed producer receipt for readers that require one. The comparison is
+git's own: untracked files are not compared, and paths git was told to skip
+(`assume-unchanged`, `skip-worktree`) or normalizes (line endings) read as
+unchanged. A `--head` that never resolved to a commit id is left as the
+receipt already shows it. A CI checkout of a pull request's merge ref with
+`--head` naming the pull request's head commit is such a difference whenever
+the base has moved; the generated workflow checks out the head commit.
+Readers of `base_sha` and `head_sha` alone (the gate's `producer_subject`,
+`pr-ledger record`, the PR summary comment) do not yet act on the limitation.
+
 A propagated `DeadlineExceeded` finalizes the run receipt as `limited_timeout`
 with the active phase. An ordinary source error remains `failed`, even if a
 later clock observation would expire. Default LSP tokens remain deadline-free,

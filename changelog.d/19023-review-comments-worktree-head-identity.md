@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- `ripr review-comments` no longer presents guidance as bound to `--head` when the files it read are not that commit. With an uncommitted tracked edit, or a checkout of another commit, the run still completes, but the run receipt carries a `worktree_differs_from_head` limitation and a `null` `reusable_cache_identity`, and the guidance warnings and stderr say what to do (#19023).

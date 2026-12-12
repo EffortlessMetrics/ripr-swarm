@@ -3149,6 +3149,73 @@ pub fn probe_working_tree_tracked_changes_within(
     }
 }
 
+/// Whether the tracked working tree under `root` holds exactly the content of
+/// one commit (#19023).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum WorktreeCommitMatch {
+    /// Every tracked path under `root` has the commit's content.
+    Matches,
+    /// At least one tracked path differs: an uncommitted edit, staged or not,
+    /// or a checkout of some other commit.
+    Differs,
+    /// The comparison did not run or did not answer. Never read as a match.
+    Unverified(String),
+}
+
+/// Compare the tracked working tree under `root` with `commit`.
+///
+/// A command that takes its diff from commits but reads evidence from files
+/// on disk uses this to say when the two are not the same subject. One
+/// `git diff --quiet <commit> -- .` answers for both an uncommitted tracked
+/// edit and a checkout that is not at `commit`. Untracked files are not
+/// compared, as in [`working_tree_has_tracked_changes`]. `commit` must be a
+/// resolved object id; anything else is `Unverified` without spawning git, so
+/// an unresolved revision can never be read as an option or as a match.
+pub(crate) fn worktree_tracked_content_matches_commit(
+    root: &Path,
+    commit: &str,
+    deadline: Option<Duration>,
+) -> WorktreeCommitMatch {
+    let is_object_id =
+        matches!(commit.len(), 40 | 64) && commit.bytes().all(|byte| byte.is_ascii_hexdigit());
+    if !is_object_id {
+        return WorktreeCommitMatch::Unverified(format!("`{commit}` is not a resolved commit id"));
+    }
+    let result = crate::git::run_git_output_with_deadline(
+        root,
+        &[
+            "diff",
+            "--quiet",
+            "--no-ext-diff",
+            crate::git::SUBMODULE_POINTERS_ONLY,
+            commit,
+            "--",
+            ".",
+        ],
+        deadline.or(Some(WORKING_TREE_PROBE_DEADLINE)),
+    );
+    match result {
+        Ok(out) => match out.status.code() {
+            Some(0) => WorktreeCommitMatch::Matches,
+            // `--quiet` prints nothing for a real difference. Outside a
+            // repository git falls back to its no-index mode and also exits
+            // 1, with an error on stderr; that is not an answer.
+            Some(1) if out.stderr.iter().all(u8::is_ascii_whitespace) => {
+                WorktreeCommitMatch::Differs
+            }
+            _ => {
+                let stderr = String::from_utf8_lossy(&out.stderr);
+                let detail = stderr.lines().next().unwrap_or("unknown git error");
+                WorktreeCommitMatch::Unverified(format!(
+                    "git diff exited with {}: {detail}",
+                    out.status
+                ))
+            }
+        },
+        Err(err) => WorktreeCommitMatch::Unverified(format!("git could not be run: {err}")),
+    }
+}
+
 /// The stderr warning for a failed working-tree probe (#2074). Pure so the
 /// exact phrasings ("git could not be run", "git status exited with") are
 /// unit-testable without capturing stderr.

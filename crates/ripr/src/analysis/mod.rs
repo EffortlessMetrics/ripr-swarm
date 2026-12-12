@@ -131,7 +131,7 @@ pub use diff::records::{
     PathRecordError, StatusRecord, parse_git_path_records, parse_git_status_records,
 };
 pub(crate) use diff::{
-    AnalyzedRevisions, ChangedFile, HeadRefState, another_base_candidate,
+    AnalyzedRevisions, ChangedFile, HeadRefState, WorktreeCommitMatch, another_base_candidate,
     artifact_root_gitignore_entry, artifact_root_pathspec, base_is_checked_out_head,
     base_is_checked_out_head_with_parent, default_base_unresolved_message, doctor_base_history,
     git_operation_advisory, is_shallow_repository, load_diff, load_diff_core,
@@ -141,6 +141,7 @@ pub(crate) use diff::{
     probe_working_tree_tracked_changes_within, resolve_base_commit, resolve_effective_base,
     resolve_effective_base_core, ripr_artifact_roots, untrack_artifacts_command,
     working_tree_has_tracked_changes, working_tree_has_uncommitted_changes,
+    worktree_tracked_content_matches_commit,
 };
 /// Shared RIPR-SPEC-0084 default-base authority and pinned analysis-range
 /// diff assembly (#4003): the one named owner for badge input base/diff,

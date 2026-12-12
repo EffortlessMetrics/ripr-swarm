@@ -822,7 +822,7 @@
           }
         },
         "reusable_cache_identity": {
-          "type": "string",
+          "type": ["string", "null"],
           "minLength": 1
         },
         "limitations": {

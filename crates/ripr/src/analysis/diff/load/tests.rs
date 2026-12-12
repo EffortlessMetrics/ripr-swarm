@@ -4085,6 +4085,67 @@ fn tracked_change_detector_detects_tracked_edit() -> std::io::Result<()> {
     Ok(())
 }
 
+/// #19023: one probe says whether the tracked files on disk are the content
+/// of a named commit. An uncommitted edit (unstaged or staged) and a checkout
+/// of another commit both differ; an untracked file and a restored edit do
+/// not; a revision that is not a resolved id is never read as a match.
+#[test]
+fn worktree_commit_match_tells_the_head_commit_from_every_other_tracked_state()
+-> std::io::Result<()> {
+    let dir = unique_fixture_root("worktree-commit-match")?;
+    ignore_remove_dir_all(&dir);
+    init_git_repo(&dir, "main")?;
+    let rev = |revision: &str| -> std::io::Result<String> {
+        let out = git_ref_output(&dir, revision, None).ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::NotFound, "revision was not resolved")
+        })?;
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    };
+    let first = rev("HEAD")?;
+    fs::write(dir.join("README"), "second\n")?;
+    run_git_checked(&dir, &["commit", "-am", "second"])?;
+    let second = rev("HEAD")?;
+    let probe = |commit: &str| worktree_tracked_content_matches_commit(&dir, commit, None);
+
+    assert_eq!(probe(&second), WorktreeCommitMatch::Matches);
+    // The checkout is at `second`, so it is not the content of `first`.
+    assert_eq!(probe(&first), WorktreeCommitMatch::Differs);
+
+    fs::write(dir.join("scratch.rs"), "fn scratch() {}\n")?;
+    assert_eq!(probe(&second), WorktreeCommitMatch::Matches);
+
+    fs::write(dir.join("README"), "edited\n")?;
+    assert_eq!(probe(&second), WorktreeCommitMatch::Differs);
+    run_git_checked(&dir, &["add", "README"])?;
+    assert_eq!(probe(&second), WorktreeCommitMatch::Differs);
+    // Staged, then restored on disk only. The analyzer reads the disk, and
+    // the disk is the commit's content again.
+    fs::write(dir.join("README"), "second\n")?;
+    assert_eq!(probe(&second), WorktreeCommitMatch::Matches);
+    run_git_checked(&dir, &["reset", "--hard", &second])?;
+    assert_eq!(probe(&second), WorktreeCommitMatch::Matches);
+
+    for unresolved in ["HEAD", "--output=README", "abc123", ""] {
+        assert!(
+            matches!(probe(unresolved), WorktreeCommitMatch::Unverified(_)),
+            "{unresolved:?} is not a resolved commit id"
+        );
+    }
+    let absent = "0".repeat(40);
+    assert!(matches!(probe(&absent), WorktreeCommitMatch::Unverified(_)));
+    let outside = unique_fixture_root("worktree-commit-match-no-repo")?;
+    ignore_remove_dir_all(&outside);
+    fs::create_dir_all(&outside)?;
+    assert!(matches!(
+        worktree_tracked_content_matches_commit(&outside, &second, None),
+        WorktreeCommitMatch::Unverified(_)
+    ));
+
+    ignore_remove_dir_all(&outside);
+    ignore_remove_dir_all(&dir);
+    Ok(())
+}
+
 /// RIPR-SPEC-0116 amendment: the dirty-tree default counts a staged or
 /// unstaged edit of any tracked file, and no untracked file, routed or
 /// not: the working-tree diff cannot contain an untracked file.
