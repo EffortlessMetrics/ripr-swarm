@@ -56,6 +56,19 @@ Existing links in the base manifest or a fragment count as registered.
 A fixture's `Spec:` declaration establishes its owner. Execution evidence
 still comes from the fixture check.
 
+Run `cargo xtask specs source-links RIPR-SPEC-0077` with the relevant ID
+to derive Rust links from the registered document. Under **Test Mapping**,
+start a bullet with `` - `tests/example.rs::rejects_empty_input` ``. Under
+**Implementation Mapping**, use `` - `crates/example/src/lib.rs` ``. Use
+unindented bullets directly under the heading. Subheadings, planned tests,
+fenced examples, comments and module-qualified names stay manual.
+
+The command checks that each file exists inside the checkout and that the
+Rust test scanner finds a single matching declaration in the named file.
+A stale path or ambiguous test stops generation before any fragment is
+printed. Review the sorted additions before saving them. This command
+does not run tests or change the traceability gate.
+
 ## Test Mapping
 
 Tests should make the behavior visible in names or comments.
