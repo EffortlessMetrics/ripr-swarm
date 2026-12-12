@@ -3288,6 +3288,117 @@ fn pilot_discloses_an_unreadable_unchanged_directory_instead_of_aborting() -> Re
     })
 }
 
+/// An unreadable Unix filename may be unrepresentable in a portable report.
+/// Both human summaries must still describe how to recover (#13624).
+#[cfg(unix)]
+#[test]
+fn pilot_guides_recovery_when_skipped_rust_paths_cannot_be_named() -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let scratch = Scratch::new("pilot-pathless-unreadable")?;
+    let root = &scratch.path;
+    let md = root.join("target/ripr/pilot/pilot-summary.md");
+    let json = root.join("target/ripr/pilot/pilot-summary.json");
+    let pilot = || ripr(root, &["pilot", "--root", ".", "--quiet"], &[]);
+    fs::write(root.join("Cargo.toml"), MANIFEST).map_err(|e| e.to_string())?;
+    let empty = pilot()?;
+    assert_eq!(empty.code, Some(0), "{}", empty.stderr);
+    assert!(
+        fs::read_to_string(&md)
+            .map_err(|e| e.to_string())?
+            .contains("no Rust code found")
+    );
+
+    let assert_recovery = |mixed: bool, language: Option<&str>| -> Result<(), String> {
+        let ran = pilot()?;
+        assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+        let summary: serde_json::Value =
+            serde_json::from_slice(&fs::read(&json).map_err(|e| e.to_string())?)
+                .map_err(|e| e.to_string())?;
+        let limits = summary["inventory_evidence_limitations"]
+            .as_array()
+            .ok_or("missing inventory limitations")?;
+        assert!(
+            limits
+                .iter()
+                .any(|limit| limit["category"] == "language_scope_unsupported"
+                    && limit["scope"] == "pass_wide"
+                    && limit.get("path").is_none()),
+            "{summary}"
+        );
+        assert_eq!(
+            limits.iter().any(|limit| limit["path"] == "private.rs"),
+            mixed,
+            "{summary}"
+        );
+        assert_eq!(summary["top_actionable_seams"], serde_json::json!([]));
+        assert!(summary["next"]["repair_command"].is_null(), "{summary}");
+        let markdown = fs::read_to_string(&md).map_err(|e| e.to_string())?;
+        for text in [&ran.stdout, &markdown] {
+            assert!(
+                text.contains("its name could not be included")
+                    && text.contains(
+                        "Restore read access to the skipped workspace paths and rerun `ripr pilot`"
+                    ),
+                "{text}"
+            );
+            assert!(
+                !text.contains("named above") && !text.contains("no Rust code found"),
+                "{text}"
+            );
+            assert!(!text.contains("C:private.rs"), "{text}");
+            assert_eq!(text.contains("`private.rs`"), mixed, "{text}");
+            if let Some(language) = language {
+                assert!(text.contains(language), "{text}");
+            }
+        }
+        Ok(())
+    };
+    for name in ["C:private.rs", "private.rs"] {
+        let file = root.join(name);
+        fs::write(&file, BASE_LIB).map_err(|e| e.to_string())?;
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).map_err(|e| e.to_string())?;
+        match fs::File::open(&file) {
+            Ok(_) => {
+                eprintln!("permission control unavailable: this user can read a mode-000 file");
+                return Ok(());
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {}
+            Err(e) => return Err(e.to_string()),
+        }
+        assert_recovery(name == "private.rs", None)?;
+    }
+    for (name, content, language) in [
+        ("App.java", "class App {}", "Java"),
+        ("app.ts", "export const x = 1;", "typescript"),
+    ] {
+        let file = root.join(name);
+        fs::write(&file, content).map_err(|e| e.to_string())?;
+        assert_recovery(true, Some(language))?;
+        fs::remove_file(file).map_err(|e| e.to_string())?;
+    }
+
+    for name in ["C:private.rs", "private.rs"] {
+        fs::set_permissions(root.join(name), fs::Permissions::from_mode(0o600))
+            .map_err(|e| e.to_string())?;
+    }
+    let restored = pilot()?;
+    assert_eq!(restored.code, Some(0), "{}", restored.stderr);
+    assert!(
+        !restored.stdout.contains("Restore read access"),
+        "{}",
+        restored.stdout
+    );
+    let summary: serde_json::Value =
+        serde_json::from_slice(&fs::read(json).map_err(|e| e.to_string())?)
+            .map_err(|e| e.to_string())?;
+    assert!(
+        summary.get("inventory_evidence_limitations").is_none(),
+        "{summary}"
+    );
+    Ok(())
+}
+
 /// A FIFO named `package.json` or `tsconfig.json` blocks `open` forever. The
 /// TypeScript config readers and the implicit-root probe must treat it as an
 /// unreadable config (#11579), not wait on it.

@@ -3267,7 +3267,7 @@ fn uncovered_top_level_line_beside_file_boundaries_is_a_stated_limit() -> Result
         Ok(unowned_change_findings(
             &packet,
             std::slice::from_ref(file),
-            std::path::Path::new("."),
+            &super::ObservedSources::new(std::path::Path::new(".")),
         ))
     };
 
@@ -5138,6 +5138,146 @@ fn perl_finding_through_a_symlink_out_of_the_root_stays_unresolved() -> Result<(
     std::fs::remove_dir_all(root.join("lib/My")).map_err(|error| error.to_string())?;
     std::os::unix::fs::symlink(&outside, root.join("lib/My")).map_err(|error| error.to_string())?;
     assert_eq!(currentness()?, SourceCurrentness::UnresolvedSubject);
+    Ok(())
+}
+
+/// #6849: currentness needs every in-range added line to be the source line,
+/// compares against the bytes whose digest the packet declares, reads each
+/// file once, and settles CRLF diff text and a line-1 BOM.
+#[test]
+fn perl_currentness_requires_every_in_range_line_and_the_verified_bytes() -> Result<(), String> {
+    use crate::analysis::diff::{ChangedFile, ChangedLine};
+    use crate::domain::SourceCurrentness;
+    let root =
+        std::env::temp_dir().join(format!("ripr-perl-currentness-6849-{}", std::process::id()));
+    struct TempDirGuard(std::path::PathBuf);
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let _guard = TempDirGuard(root.clone());
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("lib/My")).map_err(|error| error.to_string())?;
+    let source_path = root.join("lib/My/App.pm");
+
+    let packet = consume(&bless_fingerprint(EXACT_RETURN_PACKET))?;
+    let mut file = packet
+        .file("file:lib/My/App.pm")
+        .cloned()
+        .ok_or("expected the source file fact")?;
+    let mut change = packet
+        .changes
+        .first()
+        .cloned()
+        .ok_or("expected one change")?;
+    // The change covers lines 15 and 16.
+    change.range.start_line = 15;
+    change.range.end_line = 16;
+
+    let mut lines = vec!["# filler"; 14];
+    lines.extend(["    return $amount / 2;", "1;", "# tail"]);
+    let source = lines.join("\n") + "\n";
+    std::fs::write(&source_path, &source).map_err(|error| error.to_string())?;
+    file.digest = format!("sha256:{}", super::hex_sha256(source.as_bytes()));
+
+    let diff = |added: &[(usize, &str)]| {
+        vec![ChangedFile {
+            path: std::path::PathBuf::from("lib/My/App.pm"),
+            added_lines: added
+                .iter()
+                .map(|&(line, text)| ChangedLine {
+                    line,
+                    text: text.to_string(),
+                    new_side_line: line,
+                })
+                .collect(),
+            removed_lines: Vec::new(),
+        }]
+    };
+    let currentness = |sources: &ObservedSources<'_>,
+                       file: &FileFact,
+                       change: &ChangeFact,
+                       changed: &[ChangedFile]| {
+        perl_change_currentness(
+            sources,
+            changed,
+            file,
+            change,
+            CoordinateLineBasis::OneBased,
+        )
+    };
+
+    // Every in-range added line matches: current.
+    let both = diff(&[(15, "    return $amount / 2;"), (16, "1;")]);
+    assert_eq!(
+        currentness(&ObservedSources::new(&root), &file, &change, &both),
+        SourceCurrentness::CandidateCurrent
+    );
+    // A trivial line that happens to match (`1;` at 16) beside one that does
+    // not (line 15) is a stale diff, not an observed change.
+    let one_trivial = diff(&[(15, "    return $amount;"), (16, "1;")]);
+    assert_eq!(
+        currentness(&ObservedSources::new(&root), &file, &change, &one_trivial),
+        SourceCurrentness::UnresolvedSubject
+    );
+    // An added line outside the range does not count either way.
+    let outside = diff(&[(15, "    return $amount / 2;"), (17, "# changed tail")]);
+    assert_eq!(
+        currentness(&ObservedSources::new(&root), &file, &change, &outside),
+        SourceCurrentness::CandidateCurrent
+    );
+
+    // CRLF diff text against an LF source is the same line.
+    let crlf = diff(&[(15, "    return $amount / 2;\r"), (16, "1;\r")]);
+    assert_eq!(
+        currentness(&ObservedSources::new(&root), &file, &change, &crlf),
+        SourceCurrentness::CandidateCurrent
+    );
+
+    // Bytes that no longer hash to the declared digest (the file changed
+    // after ingestion) are not the verified source, even when the text would
+    // match.
+    let mut stale_file = file.clone();
+    stale_file.digest = "sha256:0000".to_string();
+    assert_eq!(
+        currentness(&ObservedSources::new(&root), &stale_file, &change, &both),
+        SourceCurrentness::UnresolvedSubject
+    );
+
+    // One read per file: once observed, a later on-disk edit cannot change
+    // the answer within the same analysis.
+    let sources = ObservedSources::new(&root);
+    assert_eq!(
+        currentness(&sources, &file, &change, &both),
+        SourceCurrentness::CandidateCurrent
+    );
+    std::fs::write(&source_path, "rewritten\n").map_err(|error| error.to_string())?;
+    assert_eq!(
+        currentness(&sources, &file, &change, &both),
+        SourceCurrentness::CandidateCurrent
+    );
+    // A fresh analysis reads the new bytes, which fail the digest.
+    assert_eq!(
+        currentness(&ObservedSources::new(&root), &file, &change, &both),
+        SourceCurrentness::UnresolvedSubject
+    );
+
+    // A line-1 change in a source that starts with a BOM.
+    let bom_source = "\u{feff}package My::App;\n1;\n";
+    std::fs::write(&source_path, bom_source).map_err(|error| error.to_string())?;
+    file.digest = format!("sha256:{}", super::hex_sha256(bom_source.as_bytes()));
+    change.range.start_line = 1;
+    change.range.end_line = 1;
+    assert_eq!(
+        currentness(
+            &ObservedSources::new(&root),
+            &file,
+            &change,
+            &diff(&[(1, "package My::App;")])
+        ),
+        SourceCurrentness::CandidateCurrent
+    );
     Ok(())
 }
 

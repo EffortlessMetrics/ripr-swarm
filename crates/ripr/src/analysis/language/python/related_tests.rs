@@ -2417,16 +2417,25 @@ fn dunder_method_relation(
         return Some(PythonRelationKind::ProtocolEntryCall);
     }
     if test_constructs_class(test, owner, class) {
-        return Some(
-            if matches!(
-                owner.name.as_str(),
-                "__init__" | "__new__" | "__post_init__"
-            ) {
-                PythonRelationKind::ConstructorCall
-            } else {
-                PythonRelationKind::DunderProtocol
-            },
-        );
+        return Some(if CONSTRUCTOR_DUNDERS.contains(&owner.name.as_str()) {
+            PythonRelationKind::ConstructorCall
+        } else {
+            PythonRelationKind::DunderProtocol
+        });
+    }
+    // `Parts.parse("1.2.3")[1]`: a method called on the class may hand back
+    // an instance (an alternate constructor), and protocol syntax on that
+    // instance runs the dunder. A name heuristic below would grade this as a
+    // gap and advise a direct call the test cannot make more direct (#17859),
+    // so it takes the same uncertain relation as a direct construction. A
+    // body without the dunder's syntax (`assert Parts.sep() == "."` for
+    // `__getitem__`) cannot run it and keeps the heuristic gap; a dunder whose
+    // syntax is not modelled (`__ior__`) is not settled by the body's text.
+    if !CONSTRUCTOR_DUNDERS.contains(&owner.name.as_str())
+        && test_calls_owner_class_method(test, owner, class)
+        && dunder_protocol::dunder_protocol_use(body, &owner.name) != Some(false)
+    {
+        return Some(PythonRelationKind::DunderProtocol);
     }
     if same_stem_related(test, owner) {
         return Some(PythonRelationKind::SameStem);
@@ -2438,6 +2447,25 @@ fn dunder_method_relation(
         return Some(PythonRelationKind::FixtureName);
     }
     None
+}
+
+/// Dunders that run when the class is called, not through protocol syntax on
+/// an instance.
+const CONSTRUCTOR_DUNDERS: [&str; 3] = ["__init__", "__new__", "__post_init__"];
+
+/// Whether the test calls, on the owner's `class` itself, a non-dunder method
+/// that the class body defines (`Parts.parse(...)`, `module.Parts.parse(...)`,
+/// an import alias). The class spelling must reach the owner's module exactly
+/// as [`test_references_owner_class`] requires. An inherited method, a class
+/// attribute that is not a method (`Parts.PATTERN.match(...)`) and a method of
+/// a same-named class from another module do not count.
+fn test_calls_owner_class_method(test: &PythonTest, owner: &PythonOwner, class: &str) -> bool {
+    owner
+        .class_facts
+        .methods
+        .iter()
+        .filter(|method| !is_dunder_name(method))
+        .any(|method| test_constructs_class(test, owner, &format!("{class}.{method}")))
 }
 
 /// Whether the test imports the owner's module, or anything from it or a
