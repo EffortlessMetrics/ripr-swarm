@@ -83,6 +83,25 @@ fn rows<'a>(report: &'a Value, key: &str) -> &'a [Value] {
     report[key].as_array().map_or(&[], Vec::as_slice)
 }
 
+/// Opens the producer's warning when the pull request changed files in a
+/// preview language (Python, TypeScript, JavaScript). The base/head report
+/// lists Rust seams only, so its empty lists say nothing about those files
+/// (#6832). The producer writes this token and the digest reads it.
+pub(crate) const PREVIEW_NOT_PROJECTED: &str = "preview_language_findings_not_projected";
+
+/// True when the report says it left changed preview-language files out.
+pub(crate) fn preview_files_unlisted(report: &Value) -> bool {
+    rows(report, "warnings").iter().any(|warning| {
+        warning["message"]
+            .as_str()
+            .or_else(|| warning.as_str())
+            .is_some_and(|message| message.starts_with(PREVIEW_NOT_PROJECTED))
+    })
+}
+
+/// Said wherever the digest is shown and preview-language files were left out.
+pub(crate) const PREVIEW_UNLISTED_NOTE: &str = "Changed Python, TypeScript or JavaScript files are not covered by this list, so this is not a clean result for them.";
+
 pub(crate) struct ReviewDigest<'a> {
     pub(crate) changed: Vec<&'a Value>,
     pub(crate) context: usize,
@@ -90,6 +109,9 @@ pub(crate) struct ReviewDigest<'a> {
     pub(crate) limited: Vec<&'a Value>,
     pub(crate) bounded: bool,
     pub(crate) complete: bool,
+    /// The pull request changed preview-language files this report does not
+    /// list, so empty lists are not a clean result for them (#17884).
+    pub(crate) preview_unlisted: bool,
 }
 
 impl<'a> ReviewDigest<'a> {
@@ -127,16 +149,29 @@ impl<'a> ReviewDigest<'a> {
             bounded: bounded_report(report),
             complete: report["analysis_outcome"]["analysis_complete"] == true
                 && report["comments"].is_array(),
+            preview_unlisted: preview_files_unlisted(report),
         }
     }
 
-    pub(crate) fn is_clean(&self) -> bool {
+    /// The analysis finished, whole, with no row and no caveat about the
+    /// files this report covers.
+    fn nothing_listed(&self) -> bool {
         self.complete
             && !self.bounded
             && self.changed.is_empty()
             && self.limited.is_empty()
             && self.context == 0
             && self.unverified == 0
+    }
+
+    pub(crate) fn is_clean(&self) -> bool {
+        self.nothing_listed() && !self.preview_unlisted
+    }
+
+    /// No row to show, yet not clean: the only caveat is the changed
+    /// preview-language files the report leaves out.
+    pub(crate) fn only_preview_unlisted(&self) -> bool {
+        self.nothing_listed() && self.preview_unlisted
     }
 
     pub(crate) fn notes(&self) -> Vec<String> {
@@ -155,6 +190,9 @@ impl<'a> ReviewDigest<'a> {
         }
         if self.bounded {
             notes.push("The producer returned a bounded findings document. Counts cover only the reported subset.".into());
+        }
+        if self.preview_unlisted {
+            notes.push(PREVIEW_UNLISTED_NOTE.into());
         }
         if !self.complete {
             notes.push("The analysis did not complete or its report is unreadable for this revision, so this is not a clean result.".into());

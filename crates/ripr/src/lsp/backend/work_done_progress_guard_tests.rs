@@ -1,4 +1,5 @@
 #![cfg(not(ripr_lib_test_skip = "lsp"))]
+use super::refresh_orchestrator::RefreshCancellationGuard;
 use super::*;
 use crate::lsp::progress::ProgressEvent;
 use tower_lsp_server::LspService;
@@ -24,7 +25,7 @@ fn refresh_failure_drops_uncovered_save_digest_before_failure_log_is_sent() -> R
         if !backend.saved_content_digest_matches(&uri, "d") {
             return Err("precondition: digest recorded".to_string());
         }
-        let decision = backend.refresh_scheduler.request(
+        let decision = backend.refresh.scheduler.request(
             PathBuf::from("/workspace"),
             LspAnalysisConfig::default(),
             backend.workspace_revision(),
@@ -92,7 +93,7 @@ fn dropped_refresh_guard_invalidates_only_uncovered_save_digests() -> Result<(),
 
         // `covered` is saved and then covered by a published snapshot.
         backend.record_saved_content_digest_and_advance(&covered_uri, "c".to_string());
-        let first = backend.refresh_scheduler.request(
+        let first = backend.refresh.scheduler.request(
             PathBuf::from("/workspace"),
             LspAnalysisConfig::default(),
             backend.workspace_revision(),
@@ -113,12 +114,7 @@ fn dropped_refresh_guard_invalidates_only_uncovered_save_digests() -> Result<(),
             return Err("precondition: both digests recorded".to_string());
         }
         {
-            let _guard = RefreshCancellationGuard::new(
-                backend,
-                &backend.refresh_scheduler,
-                &backend.refresh_idle,
-                first,
-            );
+            let _guard = RefreshCancellationGuard::new(backend, first);
         }
         let remaining = held(backend);
         if remaining != vec![covered_uri] {
@@ -141,7 +137,7 @@ fn dropped_refresh_guard_ends_active_and_queued_progress_exactly_once() -> Resul
         let backend = service.inner();
         let sink = backend.install_progress_recorder();
 
-        let first = backend.refresh_scheduler.request(
+        let first = backend.refresh.scheduler.request(
             PathBuf::from("/workspace"),
             LspAnalysisConfig::default(),
             1,
@@ -156,7 +152,7 @@ fn dropped_refresh_guard_ends_active_and_queued_progress_exactly_once() -> Resul
         backend
             .emit_recorded_progress_for_decision(&RefreshDecision::Start(Box::new(first.clone())))
             .await?;
-        let second = backend.refresh_scheduler.request(
+        let second = backend.refresh.scheduler.request(
             PathBuf::from("/workspace"),
             LspAnalysisConfig::default(),
             2,
@@ -173,12 +169,7 @@ fn dropped_refresh_guard_ends_active_and_queued_progress_exactly_once() -> Resul
         // cancelled mid-flight: it cancels the active and queued work and
         // must terminate both progress tokens.
         {
-            let _guard = RefreshCancellationGuard::new(
-                backend,
-                &backend.refresh_scheduler,
-                &backend.refresh_idle,
-                first.clone(),
-            );
+            let _guard = RefreshCancellationGuard::new(backend, first.clone());
         }
         // The end sends are spawned from Drop; let them run.
         for _ in 0..20 {
@@ -249,7 +240,7 @@ fn deadline_expiry_drops_refresh_with_named_outcome_and_one_progress_end() -> Re
         let backend = service.inner();
         let sink = backend.install_progress_recorder();
 
-        let decision = backend.refresh_scheduler.request(
+        let decision = backend.refresh.scheduler.request(
             PathBuf::from("/workspace"),
             LspAnalysisConfig::default(),
             1,
@@ -323,10 +314,10 @@ fn deadline_expiry_drops_refresh_with_named_outcome_and_one_progress_end() -> Re
 
         // Fail-closed drop: finishing the attempt frees the scheduler, so
         // the next request starts instead of queueing behind the corpse.
-        if backend.refresh_scheduler.finish(&request, false).is_some() {
+        if backend.refresh.scheduler.finish(&request, false).is_some() {
             return Err("no pending request should follow the dropped attempt".to_string());
         }
-        let next = backend.refresh_scheduler.request(
+        let next = backend.refresh.scheduler.request(
             PathBuf::from("/workspace"),
             LspAnalysisConfig::default(),
             2,

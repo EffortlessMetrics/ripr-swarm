@@ -112,6 +112,71 @@ pub(crate) fn selected_label(
     .flatten()
 }
 
+/// The owner's module holds the owner as its one exported function, and every
+/// other top-level statement is an inert declaration: an import, a function,
+/// class, type, interface or variable declaration (optionally exported). Such
+/// a sibling never mentions the owner's name or `eval`, so nothing in the
+/// module can rebind the owner. Comments are not statements and are allowed.
+/// Expression statements, re-export lists and default exports are refused.
+pub(crate) fn module_admits_owner(file: &Path, module: &str, source: &str, name: &str) -> bool {
+    let owner = source.trim();
+    let owner = owner.strip_prefix("export ").unwrap_or(owner).to_string();
+    let name = name.to_string();
+    super::parse::parse_on_worker(file, module, move |_, module, allocator| {
+        let parsed = Parser::new(allocator, module, SourceType::ts()).parse();
+        if !parsed.errors.is_empty() {
+            return false;
+        }
+        let text = |span: oxc_span::Span| module.get(span.start as usize..span.end as usize);
+        let inert = |declaration: &Declaration<'_>| {
+            matches!(
+                declaration,
+                Declaration::FunctionDeclaration(_)
+                    | Declaration::ClassDeclaration(_)
+                    | Declaration::VariableDeclaration(_)
+                    | Declaration::TSTypeAliasDeclaration(_)
+                    | Declaration::TSInterfaceDeclaration(_)
+            )
+        };
+        let mut owners = 0;
+        for statement in &parsed.program.body {
+            if let Statement::ExportNamedDeclaration(export) = statement
+                && let Some(Declaration::FunctionDeclaration(function)) = &export.declaration
+                && function
+                    .id
+                    .as_ref()
+                    .is_some_and(|id| id.name == name.as_str())
+            {
+                if text(function.span) != Some(owner.as_str()) {
+                    return false;
+                }
+                owners += 1;
+                continue;
+            }
+            let admitted = match statement {
+                Statement::ImportDeclaration(_) => true,
+                Statement::ExportNamedDeclaration(export) => {
+                    export.source.is_none()
+                        && export.specifiers.is_empty()
+                        && export.declaration.as_ref().is_some_and(inert)
+                }
+                _ => statement.as_declaration().is_some_and(&inert),
+            };
+            let Some(sibling) = text(statement.span()) else {
+                return false;
+            };
+            if !admitted
+                || super::classifier::word_occurrences(sibling, &name) > 0
+                || super::classifier::word_occurrences(sibling, "eval") > 0
+            {
+                return false;
+            }
+        }
+        owners == 1
+    })
+    .unwrap_or(false)
+}
+
 /// A test module containing only imports and one direct test registration,
 /// whose first statement directly initializes a local from the owner call.
 /// The caller must separately verify the import binds the actual owner and is

@@ -1256,6 +1256,53 @@ fn durable_attempt_for_seam(
     })
 }
 
+/// The drift half of [`prepare_custody`], shared by the evidence reads
+/// (`ripr_get_gap`, `ripr_get_top_limitation` and their resources): the item
+/// file, its fix-site file and, for a bound seam, the seam's evidence files
+/// (related tests included) must still hash to the bytes the snapshot
+/// captured. A changed file fails with the same typed `stale_snapshot` as the
+/// card and prepare, so an agent that edited a test and skipped
+/// `ripr_refresh` is not served the old "missing discriminator" evidence as
+/// current (#17439). Only captured Rust digests are compared; a snapshot with
+/// no card producers (no captured custody) passes unchecked, as before.
+pub(super) fn verify_item_sources_unchanged(
+    root: &Path,
+    snapshot: &super::workspace::Snapshot,
+    item: &GapItem,
+    surface: &str,
+) -> Result<(), AttemptFailure> {
+    let Some(producers) = &snapshot.card_producers else {
+        return Ok(());
+    };
+    if let Some(binding) = producers
+        .bindings
+        .iter()
+        .find(|binding| binding.item_canonical_id == item.canonical_id)
+    {
+        // Seam evidence paths are native already: passed unchanged.
+        super::repair_card::verify_consumed_source_custody(
+            root,
+            snapshot,
+            item,
+            producers,
+            &binding.seam,
+            surface,
+        )?;
+    }
+    // Rendered stable path text; the digests are keyed by native relative
+    // paths, so each is converted without rewriting a Unix file-name byte
+    // (#15908).
+    let mut paths = vec![super::repair_card::native_item_path(&item.file)];
+    paths.extend(
+        item.repair_readiness
+            .fix_site
+            .as_ref()
+            .filter(|site| !site.file.is_empty())
+            .map(|site| super::repair_card::native_item_path(&site.file)),
+    );
+    super::repair_card::verify_consumed_paths(root, snapshot, item, producers, &paths, surface)
+}
+
 /// #15240: never mint (or replay) a ready transaction over source that
 /// changed after the snapshot captured it, as observed when this check
 /// reads the files (a point-in-time check, like the card's; the server does
@@ -1296,31 +1343,7 @@ fn prepare_custody(
         let fix_path = fix_site
             .filter(|site| !site.file.is_empty())
             .map(|site| super::repair_card::native_item_path(&site.file));
-        if let Some(binding) = producers
-            .bindings
-            .iter()
-            .find(|binding| binding.item_canonical_id == item.canonical_id)
-        {
-            // Seam evidence paths are native already: passed unchanged.
-            super::repair_card::verify_consumed_source_custody(
-                root,
-                snapshot,
-                item,
-                producers,
-                &binding.seam,
-                "repair preparation",
-            )?;
-        }
-        let mut paths = vec![item_file.clone()];
-        paths.extend(fix_path.clone());
-        super::repair_card::verify_consumed_paths(
-            root,
-            snapshot,
-            item,
-            producers,
-            &paths,
-            "repair preparation",
-        )?;
+        verify_item_sources_unchanged(root, snapshot, item, "repair preparation")?;
         // `first_drift` skips a path with no captured digest, so an edit
         // surface that custody cannot vouch for must not ride a ready
         // packet silently: a ready Rust item file, or an existing test the

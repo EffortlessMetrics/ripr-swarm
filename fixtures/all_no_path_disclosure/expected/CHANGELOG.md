@@ -727,3 +727,17 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — all_no_path_disclosure (44)
+
+Reason:
+RIPR-SPEC-0113: give an ordinary Rust change with an empty test inventory a concrete first-test action.
+
+Command:
+`cargo xtask goldens bless all_no_path_disclosure --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/sarif.json`
+- `expected/github.txt`

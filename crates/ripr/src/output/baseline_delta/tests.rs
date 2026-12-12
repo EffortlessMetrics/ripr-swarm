@@ -1146,7 +1146,7 @@ fn baseline_delta_propagates_current_run_limitations() -> Result<(), String> {
           "analysis_scope": {
             "scope": "diff",
             "run_status": "limited_partial_scope",
-            "basis": "rust_partial_diff_budget",
+            "basis": "partial_diff_budget",
             "downstream_consumable": false
           },
           "run_limitations": [
@@ -2247,6 +2247,45 @@ fn absence_predicate_covers_scope_edge_cases() {
     assert!(reason(&scope(json!({"unevaluated_seams": 0})), Some("src/a.rs")).is_none());
     assert!(reason(&scope(json!({"unevaluated_seams": "1"})), Some("src/a.rs")).is_some());
     assert!(reason(&scope(json!({"cap_omitted_seams": 1})), Some("src/a.rs")).is_some());
+    // #18050: strongly gripped policy omissions were evaluated, so they
+    // alone do not block resolution; any other policy omission still does,
+    // and a malformed or overstated strong count establishes nothing.
+    assert!(reason(&scope(json!({"omitted_by_policy": 3})), Some("src/a.rs")).is_some());
+    assert!(
+        reason(
+            &scope(json!({"omitted_by_policy": 3, "strongly_gripped_omitted_seams": 3})),
+            Some("src/a.rs")
+        )
+        .is_none()
+    );
+    assert!(
+        reason(
+            &scope(json!({"omitted_by_policy": 3, "strongly_gripped_omitted_seams": 2})),
+            Some("src/a.rs")
+        )
+        .is_some_and(|r| r.contains("`omitted_by_policy` > 0"))
+    );
+    assert!(
+        reason(
+            &scope(json!({"omitted_by_policy": 1, "strongly_gripped_omitted_seams": 2})),
+            Some("src/a.rs")
+        )
+        .is_some_and(|r| r.contains("more `strongly_gripped_omitted_seams`"))
+    );
+    assert!(
+        reason(
+            &scope(json!({"omitted_by_policy": 3, "strongly_gripped_omitted_seams": "3"})),
+            Some("src/a.rs")
+        )
+        .is_some_and(|r| r.contains("malformed `strongly_gripped_omitted_seams`"))
+    );
+    assert!(
+        reason(
+            &scope(json!({"cap_omitted_seams": 1, "omitted_by_policy": 3, "strongly_gripped_omitted_seams": 3})),
+            Some("src/a.rs")
+        )
+        .is_some_and(|r| r.contains("`cap_omitted_seams` > 0"))
+    );
     assert!(
         reason(
             &scope(json!({"absent_changed_files": ["src/a.rs"]})),
