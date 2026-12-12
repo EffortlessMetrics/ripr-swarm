@@ -37,7 +37,7 @@ pub struct TestIdentity {
 pub enum Registration {
     /// The producer identified a concrete test declaration.
     Registered,
-    /// The framework registers a declaration without a proven body.
+    /// The framework registers a declaration without establishing that its body can run.
     RegistrationOnly,
     /// A parameterized or generated test identity. Selection and activation are still independent.
     Generated,
