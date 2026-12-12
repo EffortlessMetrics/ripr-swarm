@@ -12024,6 +12024,12 @@ fn error_constructor_argument(text: &str) -> Option<String> {
     if constructor_call_span(text, "Err").is_some() {
         return Some(text.strip_prefix("Err(")?.strip_suffix(')')?.to_string());
     }
+    // The parse below admits only one call whose callee is the bare path
+    // `Err`, so a text whose first token is anything else is refused without
+    // parsing it. The gate asks this of every changed return text.
+    if !mask_comments_and_strings(text).trim_start().starts_with("Err") {
+        return None;
+    }
     let parsed = crate::analysis::syntax::parse_clean_source_file_memoized(&format!(
         "fn constructor() {{ {text}; }}"
     ))?;
