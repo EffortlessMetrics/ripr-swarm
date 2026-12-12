@@ -30271,13 +30271,13 @@ fn check_gitignored_files_are_disclosed_not_silent() -> Result<(), String> {
     .map_err(|err| format!("write alpha manifest: {err}"))?;
     std::fs::write(
         root.join("crates/alpha/src/lib.rs"),
-        "pub fn kept() -> u8 { 1 }\n",
+        "mod ignored_gen;\nmod proto_out;\npub fn kept() -> u8 { 1 }\n",
     )
     .map_err(|err| format!("write alpha lib.rs: {err}"))?;
     std::fs::write(
         root.join(".gitignore"),
         "target/\ncrates/alpha/src/ignored_gen.rs\nnode_modules/\n.venv/\n\
-crates/alpha/src/proto_out.rs\nsrc/pkg/_version.py\nsrc/pkg/mentions.py\n\
+crates/alpha/src/proto_out.rs\ncrates/alpha/src/stray.rs\nsrc/pkg/_version.py\nsrc/pkg/mentions.py\n\
 src/pkg/go_style.ts\nsrc/pkg/hand_note.py\n",
     )
     .map_err(|err| format!("write .gitignore: {err}"))?;
@@ -30308,6 +30308,14 @@ src/pkg/go_style.ts\nsrc/pkg/hand_note.py\n",
         "pub fn built() -> u8 { 3 }\n",
     )
     .map_err(|err| format!("write bgen.rs: {err}"))?;
+    // #17747: an ignored Rust file that sits beside the crate root and that
+    // the root never declares is not part of the crate, so the note must not
+    // name it. `ignored_gen.rs` and `proto_out.rs` are declared in `lib.rs`.
+    std::fs::write(
+        root.join("crates/alpha/src/stray.rs"),
+        "pub fn stray() -> u8 { 5 }\n",
+    )
+    .map_err(|err| format!("write stray.rs: {err}"))?;
     // #17747: an ignored file whose header says a tool generated it is build
     // output (hatch-vcs / setuptools-scm `_version.py`, prost `@generated`),
     // so the `git add -f` advice must not name it. A file that only mentions
@@ -30397,6 +30405,14 @@ __version__ = version = '1.0'\n",
             ));
         }
     }
+    if ignored
+        .iter()
+        .any(|path| path == "crates/alpha/src/stray.rs")
+    {
+        return Err(format!(
+            "JSON must not name an ignored Rust file no module declares; got:\n{report}"
+        ));
+    }
     for generated in [
         "src/pkg/_version.py",
         "crates/alpha/src/proto_out.rs",
@@ -30463,7 +30479,7 @@ __version__ = version = '1.0'\n",
     // working-tree diff rather than the committed-history one.
     std::fs::write(
         root.join("crates/alpha/src/lib.rs"),
-        "pub fn kept() -> u8 { 2 }\n",
+        "mod ignored_gen;\nmod proto_out;\npub fn kept() -> u8 { 2 }\n",
     )
     .map_err(|err| format!("dirty alpha lib.rs: {err}"))?;
     let dirty = human(&["check", "--root", &root_str, "--worktree"]);
@@ -30513,6 +30529,15 @@ __version__ = version = '1.0'\n",
                 "worktree JSON must name the ignored source {expected}; got:\n{dirty_report}"
             ));
         }
+    }
+    if dirty_ignored
+        .iter()
+        .any(|path| path == "crates/alpha/src/stray.rs")
+        || dirty.contains("stray.rs")
+    {
+        return Err(format!(
+            "worktree read must not name an ignored Rust file no module declares; got:\n{dirty_report}"
+        ));
     }
     for generated in [
         "src/pkg/_version.py",

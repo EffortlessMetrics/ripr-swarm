@@ -146,6 +146,7 @@ impl CommittedSourceOverlay {
         ));
         out.into_iter()
             .filter(|path| !declares_generated_output(&self.root, path))
+            .filter(|path| !undeclared_rust_module::is_undeclared_rust_module(&self.root, path))
             .collect()
     }
 
@@ -714,6 +715,7 @@ pub(crate) fn untracked_and_ignored_routed_paths(
     let ignored = ignored
         .into_iter()
         .filter(|path| !declares_generated_output(root, path))
+        .filter(|path| !undeclared_rust_module::is_undeclared_rust_module(root, path))
         .collect();
     Ok((untracked, ignored))
 }
@@ -1129,6 +1131,8 @@ fn utf8_path(bytes: &[u8]) -> Result<String, String> {
         )
     })
 }
+
+mod undeclared_rust_module;
 
 #[cfg(test)]
 mod tests;

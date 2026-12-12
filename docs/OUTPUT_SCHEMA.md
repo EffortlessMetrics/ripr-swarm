@@ -4250,7 +4250,13 @@ generator marker in a comment (`@generated`, `DO NOT EDIT` beside the word
 setuptools-scm's `don't track in version control`) is omitted the same way
 (#17747): it is build output, such as the
 `_version.py` that hatch-vcs and setuptools-scm write, so `git add -f` advice
-would lead to committing it.
+would lead to committing it. A gitignored Rust file is omitted too when the
+module file that would declare it is present beside it (`lib.rs`, `main.rs`,
+`mod.rs`, or `<dir>.rs` for files under `<dir>/`) and neither declares it with
+`mod <name>` nor names the file in a string such as `#[path = "..."]` or
+`include!` (#17747): it is not part of the crate. Crate roots, `build.rs`,
+files under `tests/`, `examples/`, `benches/` or `bin/`, and files with no
+such module file beside them stay listed.
 
 Example:
 
