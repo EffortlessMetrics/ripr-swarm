@@ -206,6 +206,21 @@ which ripr does not follow.
 | `stop_reasons` | includes `"transitive_reach_unresolved"` | unchanged |
 | `evidence` | includes the limitation message | unchanged |
 
+#### A reaching test in the owner's own file (#18998)
+
+When the witness test (not a derive witness) is indexed in the same file as
+the changed owner, the evidence also carries
+``limitation_direct_test_route: `owner` is declared in <file>, where the test `name` already lives``.
+A test in that file can call the owner directly whatever its visibility, and
+ripr reads a direct call, so the next step no longer says tests cannot close
+the limitation. Every surface (human, human-full, explain, agent `stop=`,
+MCP) instead names the untraced edge, says a test there that calls the owner
+directly and asserts its result is one ripr can read, and keeps the
+non-claim: the limitation does not establish a missing test. Class,
+`static_limit_kind`, stop reasons and actionability are unchanged. A witness
+in another file, and the integration public-API limit, keep the earlier
+wording.
+
 ## Non-Goals
 
 - Promoting `no_static_path` to `weakly_exposed` or higher — that is the next P3 slice.

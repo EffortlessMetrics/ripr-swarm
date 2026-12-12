@@ -66,7 +66,7 @@ Limitation detail
   non-claim: named limitation only; ripr cannot confirm or deny that this path observes the change
 
 Next step
-  Tests cannot close this static-analysis limitation: ripr cannot trace entry `order_discount` -> owner `is_bulk` through a transitive Rust helper path. Inspect the named path and existing assertions through the public API; add a test only for an independently confirmed gap. This limitation does not establish a missing test
+  ripr cannot trace entry `order_discount` -> owner `is_bulk` through a transitive Rust helper path, so it cannot tell whether the existing tests notice this change. `is_bulk` is declared in src/lib.rs, where the test `discount_boundary` already lives: a test there that calls it directly and asserts its result is one ripr can read. Inspect the existing assertions first; this limitation does not establish a missing test
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/module_reach_super_import_in_file_wrong_module/input --diff <cwd>/fixtures/module_reach_super_import_in_file_wrong_module/diff.patch --mode fast probe:src_lib.rs:predicate:41e056ec
@@ -123,7 +123,7 @@ Limitation detail
   non-claim: named limitation only; ripr cannot confirm or deny that this path observes the change
 
 Next step
-  Tests cannot close this static-analysis limitation: ripr cannot trace entry `order_discount` -> owner `is_bulk` through a transitive Rust helper path. Inspect the named path and existing assertions through the public API; add a test only for an independently confirmed gap. This limitation does not establish a missing test
+  ripr cannot trace entry `order_discount` -> owner `is_bulk` through a transitive Rust helper path, so it cannot tell whether the existing tests notice this change. `is_bulk` is declared in src/lib.rs, where the test `discount_boundary` already lives: a test there that calls it directly and asserts its result is one ripr can read. Inspect the existing assertions first; this limitation does not establish a missing test
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/module_reach_super_import_in_file_wrong_module/input --diff <cwd>/fixtures/module_reach_super_import_in_file_wrong_module/diff.patch --mode fast probe:src_lib.rs:return_value:cc17bcd3

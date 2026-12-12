@@ -2408,6 +2408,23 @@ fn apply_rust_transitive_reach_limit(
         .extend(classify::transitive_reach_limitation_detail_lines(
             witness, owner_name,
         ));
+    // #18998: a test in the owner's own file can call the owner directly,
+    // whatever its visibility. A derive witness names no such test call.
+    if witness.via_derive.is_none()
+        && finding
+            .probe
+            .owner
+            .as_ref()
+            .and_then(|owner| transitive_reach.owner_file(owner, owner_name))
+            .is_some_and(|file| file == witness.test_file.as_path())
+    {
+        finding.evidence.push(format!(
+            "{}`{owner_name}` is declared in {}, where the test `{}` already lives",
+            crate::domain::LIMITATION_DIRECT_TEST_ROUTE_PREFIX,
+            witness.test_file.display().to_string().replace('\\', "/"),
+            witness.test_name
+        ));
+    }
     if let Some(boundary) = finding.probe.owner.as_ref().and_then(|owner| {
         transitive_reach.private_helper_boundary(owner, owner_name, &witness.entry_symbol)
     }) {

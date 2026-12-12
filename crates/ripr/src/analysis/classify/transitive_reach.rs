@@ -2515,6 +2515,26 @@ impl<'a> TransitiveReachIndex<'a> {
         }
     }
 
+    /// The indexed file of the one function `owner_id` names (#18998), in
+    /// the form a test's file is indexed in; `None` when the id is not
+    /// exactly one indexed function.
+    pub(in crate::analysis) fn owner_file(
+        &self,
+        owner_id: &crate::domain::SymbolId,
+        owner_name: &str,
+    ) -> Option<&Path> {
+        let mut owners = self
+            .graph()
+            .by_name
+            .get(owner_name)?
+            .iter()
+            .filter(|function| &function.id == owner_id);
+        match (owners.next(), owners.next()) {
+            (Some(owner), None) => Some(owner.file.as_path()),
+            _ => None,
+        }
+    }
+
     /// Declaration context for display only. The lexical candidate walk is
     /// unchanged; this does not establish runtime reach across this boundary.
     pub(in crate::analysis) fn private_helper_boundary(

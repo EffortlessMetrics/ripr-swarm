@@ -233,3 +233,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — inherent_receiver_async_function (21)
+
+Reason:
+RIPR-SPEC-0114: the reaching test is in the owner's own file, so the next step names the direct-test route (#18998)
+
+Command:
+`cargo xtask goldens bless inherent_receiver_async_function --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

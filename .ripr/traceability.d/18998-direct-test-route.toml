@@ -1,0 +1,12 @@
+# A helper-path limit whose reaching test is in the owner's own file names
+# the direct-test route on every surface (#18998).
+[[extend]]
+id = "RIPR-SPEC-0114"
+tests = [
+  "crates/ripr/src/output/next_step/tests.rs::a_test_in_the_owners_file_gets_the_direct_test_route",
+  "crates/ripr/src/output/next_step/tests.rs::without_a_recorded_direct_route_the_limit_wording_stays",
+]
+code = [
+  "crates/ripr/src/output/next_step.rs::unresolved_edge_guidance",
+  "crates/ripr/src/analysis/classify/transitive_reach.rs::owner_file",
+]
