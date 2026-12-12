@@ -74,38 +74,60 @@ fn unanalyzed_working_tree_note(output: &CheckOutput) -> String {
     note
 }
 
-/// The working-tree disclosure for this run, if any: the RIPR-SPEC-0112
-/// note on a committed-history run with unanalyzed edits, the untracked-
-/// and gitignored-files notes on a working-tree read (RIPR-SPEC-0116), or
-/// the gitignored-files note on a committed-history run whose only excluded
-/// files are gitignored (#7467: ignored files never raise the
-/// uncommitted-edits note, but a result over them must still not read as
-/// covering them). The working-tree arms never offer `--worktree`, which is
-/// already in effect.
-fn render_working_tree_disclosure(out: &mut String, output: &CheckOutput) {
-    if output.unanalyzed_working_tree {
+/// A live Git comparison can put the known untracked files beside its
+/// analyzed revisions. Other inputs keep the existing disclosure fallback.
+fn has_untracked_header(output: &CheckOutput) -> bool {
+    output.analyzed_revisions.is_some()
+        && !output.untracked_working_tree_source_paths.is_empty()
+        && (output.unanalyzed_working_tree
+            || crate::output::analyzed_revisions::is_working_tree_read(output))
+}
+
+/// The bounded empty-scope action can own the remedy instead of the header.
+/// The outside-root action, when present, remains the triage priority.
+fn untracked_repair_in_start_here(output: &CheckOutput) -> bool {
+    has_untracked_header(output)
+        && output.outside_root_changes.is_none()
+        && output.findings.is_empty()
+        && (output.no_scope_provided || triage::explicit_range_is_empty(output))
+}
+
+fn untracked_repair(output: &CheckOutput) -> &'static str {
+    if crate::output::analyzed_revisions::is_working_tree_read(output) {
+        "run `git add -N <paths>` for the new files, then re-run `ripr check`, or pass `--diff PATH`"
+    } else {
+        "run `git add -N <paths>` for the new files, then `ripr check --worktree` to include them and any staged or unstaged tracked edits, or pass `--diff PATH`"
+    }
+}
+
+/// In the bounded report a live untracked disclosure lives in the header.
+/// Gitignored files still need their separate force intent-to-add repair.
+fn render_working_tree_disclosure(out: &mut String, output: &CheckOutput, bounded: bool) {
+    let untracked_disclosed = bounded && has_untracked_header(output);
+    if output.unanalyzed_working_tree && !untracked_disclosed {
         out.push_str(&unanalyzed_working_tree_note(output));
         return;
     }
-    if crate::output::analyzed_revisions::is_working_tree_read(output) {
-        if let Some(message) = crate::output::analyzed_revisions::working_tree_untracked_message(
-            &output.untracked_working_tree_source_paths,
-            escape_terminal_display,
-        ) {
+    let ignored = if crate::output::analyzed_revisions::is_working_tree_read(output) {
+        if !untracked_disclosed
+            && let Some(message) = crate::output::analyzed_revisions::working_tree_untracked_message(
+                &output.untracked_working_tree_source_paths,
+                escape_terminal_display,
+            )
+        {
             out.push_str(&format!("\nNote: {message}\n"));
         }
-        if let Some(message) = crate::output::analyzed_revisions::working_tree_ignored_message(
+        crate::output::analyzed_revisions::working_tree_ignored_message(
             &output.ignored_working_tree_source_paths,
             escape_terminal_display,
-        ) {
-            out.push_str(&format!("\nNote: {message}\n"));
-        }
-        return;
-    }
-    if let Some(message) = crate::output::analyzed_revisions::committed_history_ignored_message(
-        &output.ignored_working_tree_source_paths,
-        escape_terminal_display,
-    ) {
+        )
+    } else {
+        crate::output::analyzed_revisions::committed_history_ignored_message(
+            &output.ignored_working_tree_source_paths,
+            escape_terminal_display,
+        )
+    };
+    if let Some(message) = ignored {
         out.push_str(&format!("\nNote: {message}\n"));
     }
 }
@@ -433,7 +455,9 @@ pub(crate) fn render_bounded_with_config_and_navigation(
 
     if output.findings.is_empty() {
         out.push_str(&no_findings_line(output));
-        out.push_str(&no_behavior_base_hint(output));
+        if !has_untracked_header(output) {
+            out.push_str(&no_behavior_base_hint(output));
+        }
         let empty_range = output.no_scope_provided || triage::explicit_range_is_empty(output);
         if empty_range {
             // The headline (and its base hint, when one prints) is its own
@@ -446,7 +470,7 @@ pub(crate) fn render_bounded_with_config_and_navigation(
         if let Some(note) = empty_scope_note(output, true) {
             tail.push_str(&note);
         }
-        render_working_tree_disclosure(&mut tail, output);
+        render_working_tree_disclosure(&mut tail, output, true);
         render_preview_language_advisories(&mut tail, output, config);
         render_language_runs(&mut tail, output);
         push_after_paragraph(&mut out, &tail);
@@ -456,7 +480,7 @@ pub(crate) fn render_bounded_with_config_and_navigation(
     triage::render_human_triage(&mut out, &triage, output, config, drill_in, provenance);
     let mut tail = String::new();
     render_all_no_path_disclosure(&mut tail, output);
-    render_working_tree_disclosure(&mut tail, output);
+    render_working_tree_disclosure(&mut tail, output, true);
     render_preview_language_advisories(&mut tail, output, config);
     render_language_runs(&mut tail, output);
     push_after_paragraph(&mut out, &tail);
@@ -518,7 +542,7 @@ pub(crate) fn render_full_with_config_and_navigation(
         // RIPR-SPEC-0112: disclose when a committed-history diff left uncommitted working-tree
         // changes were NOT analyzed. An empty result here does NOT mean those changes
         // are covered — they were excluded from the committed-history diff.
-        render_working_tree_disclosure(&mut out, output);
+        render_working_tree_disclosure(&mut out, output, false);
         render_preview_language_advisories(&mut out, output, config);
         render_language_runs(&mut out, output);
         return out;
@@ -593,33 +617,41 @@ pub(crate) fn render_full_with_config_and_navigation(
     // RIPR-SPEC-0112: disclose when a committed-history diff left uncommitted working-tree
     // changes were NOT analyzed. Fires whether or not the committed diff had findings —
     // those uncommitted edits are still unanalyzed regardless.
-    render_working_tree_disclosure(&mut tail, output);
+    render_working_tree_disclosure(&mut tail, output, false);
     render_preview_language_advisories(&mut tail, output, config);
     render_language_runs(&mut tail, output);
     push_after_paragraph(&mut out, &tail);
     out
 }
 
-/// One header line, beside `head:`, when untracked routed files were left out
-/// of a committed-history run: the end-of-report note was missed in agent runs
-/// (#11159), so the count and the exact repair sit where `head:` is read.
-/// Display-only: it never touches the verdict, and it is absent on a
-/// working-tree read (which carries its own untracked disclosure).
-fn untracked_header_line(output: &CheckOutput) -> Option<String> {
-    let untracked = &output.untracked_working_tree_source_paths;
-    if !output.unanalyzed_working_tree || untracked.is_empty() {
+/// Put an excluded untracked path and count beside the Git revisions. The
+/// compact view gives the repair once, in Start here for an empty range and
+/// in this line otherwise. Full output keeps its committed-history header.
+fn untracked_header_line(output: &CheckOutput, bounded: bool) -> Option<String> {
+    if !has_untracked_header(output) || (!bounded && !output.unanalyzed_working_tree) {
         return None;
     }
+    let untracked = &output.untracked_working_tree_source_paths;
     let noun = if untracked.len() == 1 {
         "file"
     } else {
         "files"
     };
     let listing = crate::output::analyzed_revisions::name_paths(untracked, escape_terminal_display);
-    Some(format!(
-        "untracked: {} {noun} not analyzed ({listing}); run `git add -N <paths>` then `ripr check --worktree`, or pass `--diff PATH`\n",
+    let header = format!(
+        "untracked: {} {noun} not analyzed ({listing})",
         untracked.len()
-    ))
+    );
+    if !bounded {
+        return Some(format!(
+            "{header}; run `git add -N <paths>` then `ripr check --worktree`, or pass `--diff PATH`\n"
+        ));
+    }
+    if untracked_repair_in_start_here(output) {
+        Some(format!("{header}\n"))
+    } else {
+        Some(format!("{header}; {}\n", untracked_repair(output)))
+    }
 }
 
 /// Name the analyzed base and head (RIPR-SPEC-0116 amendment): a live
@@ -627,7 +659,7 @@ fn untracked_header_line(output: &CheckOutput) -> Option<String> {
 /// `HEAD` or at the working tree; a candidate-tree subject names its two
 /// trees. A diff read from a file or stdin carries no revisions ripr could
 /// verify, so its header is unchanged.
-fn render_analyzed_revisions(out: &mut String, output: &CheckOutput) {
+fn render_analyzed_revisions(out: &mut String, output: &CheckOutput, bounded: bool) {
     use crate::output::analyzed_revisions::{base_label, head_label};
     if let Some(revisions) = output.analyzed_revisions.as_ref() {
         out.push_str(&format!(
@@ -635,7 +667,7 @@ fn render_analyzed_revisions(out: &mut String, output: &CheckOutput) {
             base_label(revisions),
             head_label(revisions)
         ));
-        if let Some(line) = untracked_header_line(output) {
+        if let Some(line) = untracked_header_line(output, bounded) {
             out.push_str(&line);
         }
         return;
@@ -685,7 +717,7 @@ pub(super) fn render_header_summary(
             crate::output::path::human_path(path)
         ));
     }
-    render_analyzed_revisions(&mut out, output);
+    render_analyzed_revisions(&mut out, output, plain);
     out.push('\n');
     // #4322: the only per-run denominator line a human sees must match the
     // finding vocabulary. All seven classes render with their canonical

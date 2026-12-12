@@ -11428,6 +11428,7 @@ tests = [
   "crates/ripr/src/app/diff_source/tests.rs::forced_sources_win_without_running_the_probe",
   "crates/ripr/src/analysis/diff/load/tests.rs::uncommitted_change_detector_counts_tracked_edits_not_untracked_files",
   "crates/ripr/tests/cli_smoke.rs::check_untracked_files_keep_committed_default_and_working_tree_reads_name_them",
+  "crates/ripr/tests/cli_smoke.rs::check_clean_base_branch_with_untracked_source_leads_with_staging_repair",
   "crates/ripr/tests/cli_smoke.rs::check_gitignored_files_are_disclosed_not_silent",
   "crates/ripr/src/analysis/committed_source/tests.rs::ignored_source_paths_name_files_and_directories_but_not_tracked_or_untracked",
   "crates/ripr/src/analysis/committed_source/tests.rs::vendored_dependency_paths_are_not_user_sources",
