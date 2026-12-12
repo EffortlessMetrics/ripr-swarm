@@ -148,7 +148,11 @@ fn shared_entries_must_be_ungated_test_modules() -> Result<(), String> {
 }
 
 #[test]
-fn zero_test_modules_is_not_a_pass() {
+fn zero_test_modules_is_not_a_pass() -> Result<(), String> {
     let tree = sources(&[("lib.rs", "pub fn f() {}\n")]);
-    assert!(area_findings(&tree, &shared(&[])).is_err());
+    let Err(error) = area_findings(&tree, &shared(&[])) else {
+        return Err("zero test modules must not pass".to_string());
+    };
+    assert!(error.contains("zero subjects is not a pass"), "{error}");
+    Ok(())
 }

@@ -3044,10 +3044,10 @@ fn failure_detail_is_bounded_and_documents_carry_schema() -> Result<(), String> 
 }
 
 #[test]
-fn refresh_limitations_distinguish_cancel_commit_from_teardown_abandon() -> Result<(), String> {
-    // A cancel notification does not stop a running attempt: it still
-    // commits as completed. Only transport teardown abandons an attempt
-    // before commit (#5254 item 2).
+fn refresh_limitations_state_cancel_aborts_the_attempt_without_commit() -> Result<(), String> {
+    // A cancel notification or stdin EOF aborts the running analysis; the
+    // attempt settles as failed and commits nothing (#18022, superseding the
+    // cancel-still-commits wording of #5254 item 2).
     let session = session_with(AnalysisOutcomeKind::CompleteNoFindings, 0)?;
     let document = refresh_document(&session);
     let limitations = document
@@ -3055,8 +3055,10 @@ fn refresh_limitations_distinguish_cancel_commit_from_teardown_abandon() -> Resu
         .and_then(Value::as_array)
         .ok_or_else(|| "refresh document lost its limitations".to_string())?;
     let text = serde_json::to_string(limitations).map_err(|error| error.to_string())?;
-    if !text.contains("still commits as a completed snapshot")
-        || !text.contains("only transport teardown abandons an attempt before it commits")
+    if !text
+        .contains("aborts the analysis through the bounded cancellation a termination signal uses")
+        || !text.contains("commits nothing and keeps the last-known-good snapshot")
+        || text.contains("still commits as a completed snapshot")
     {
         return Err(format!("cancel/commit limitations drifted: {text}"));
     }
@@ -3859,7 +3861,9 @@ fn refresh_document_explains_an_empty_scope() -> Result<(), String> {
             ));
         }
         // No last-good snapshot: no hint at all, even with a desired base
-        // pending; only the verify route falls back to the request's base.
+        // pending. With the failed attempt still recorded there is nothing
+        // to re-check, so no verify route either (#17486); without the
+        // failure the route falls back to the request's base.
         let snapshot_slot = session.last_good.take();
         let no_snapshot_doc = refresh_document(&session);
         if no_snapshot_doc.get("empty_scope_hint").is_some() {
@@ -3867,12 +3871,20 @@ fn refresh_document_explains_an_empty_scope() -> Result<(), String> {
                 "no last-good snapshot must yield no hint: {no_snapshot_doc}"
             ));
         }
-        let no_snapshot = no_snapshot_doc["verify"]["mcp"]["arguments"].clone();
+        if no_snapshot_doc.get("verify").is_some() {
+            return Err(format!(
+                "a failed attempt with no snapshot must offer no verify route: {no_snapshot_doc}"
+            ));
+        }
+        let failure_slot = session.last_failure.take();
+        let pending_doc = refresh_document(&session);
+        let no_snapshot = pending_doc["verify"]["mcp"]["arguments"].clone();
         if no_snapshot != json!({ "source": "worktree", "base": "origin/main" }) {
             return Err(format!(
                 "no-snapshot fallback lost the request base: {no_snapshot}"
             ));
         }
+        session.last_failure = failure_slot;
         session.last_good = snapshot_slot;
         session.last_failure = None;
         if let Some(snapshot) = session.last_good.as_mut().and_then(Arc::get_mut) {
@@ -4302,12 +4314,30 @@ fn failure_recovery_bound_is_exact_byte_counted_and_never_truncated() {
 
 #[test]
 fn available_root_serves_the_resolved_root_and_names_a_restart_otherwise() -> Result<(), String> {
+    // A root that does not exist resolves unavailable with `root_missing`.
+    let (status, resolved) = crate::workspace_status::WorkspaceStatus::resolve_with_root(Some(
+        PathBuf::from("target/ripr-17445-no-such-root/nested"),
+    ));
+    if resolved.is_some() {
+        return Err("a missing explicit root must not resolve".to_string());
+    }
     let root = PathBuf::from("resolved-root");
-    assert_eq!(available_root(Some(&root)), Ok(root.as_path()));
-    let Err(failure) = available_root(None) else {
+    assert_eq!(available_root(Some(&root), &status), Ok(root.as_path()));
+    let Err(failure) = available_root(None, &status) else {
         return Err("an unresolved root must not yield a path".to_string());
     };
     assert_eq!(failure.code, CODE_WORKSPACE_UNAVAILABLE);
+    // #17445: the reply names the startup cause and its next step, not only
+    // that the root is unusable; the code rides `data` for clients.
+    assert_eq!(failure.data["root_error_code"], json!("root_missing"));
+    assert!(
+        failure
+            .detail
+            .contains("the configured root does not exist")
+            && failure.detail.contains("check the path for typos"),
+        "{}",
+        failure.detail
+    );
     assert!(
         failure
             .recovery

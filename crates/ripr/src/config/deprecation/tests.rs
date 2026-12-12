@@ -44,7 +44,7 @@ fn disk_loader_accepts_only_the_registered_spelling_during_grace() -> Result<(),
         assert_eq!(loaded.reports.max_related_tests, 7);
         assert_eq!(loaded.source_text(), Some(text));
         assert_eq!(
-            loaded.deprecation_warnings,
+            loaded.load_warnings,
             [
                 "`reports.fixture_old_limit` is deprecated; use `reports.max_related_tests` before ripr 0.12.0"
             ]
@@ -52,7 +52,7 @@ fn disk_loader_accepts_only_the_registered_spelling_during_grace() -> Result<(),
     }
     let current = load("[reports]\nmax_related_tests = 8", registry)?;
     assert_eq!(current.reports.max_related_tests, 8);
-    assert!(current.deprecation_warnings.is_empty());
+    assert!(current.load_warnings.is_empty());
 
     assert!(refusal(old, SHIPPED)?.contains("unknown field"));
     assert!(refusal(old, at("0.9.9"))?.contains("unknown field"));

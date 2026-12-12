@@ -15,9 +15,10 @@ pub(super) struct SourceText<'a> {
     /// `typer.Typer()` receiver names, scanned once on first use; every
     /// owner in the file asks for them.
     cli_receiver_names: std::cell::OnceCell<Vec<String>>,
-    /// Whether the file's `self.assert*` receivers are visibly stock
-    /// `unittest.TestCase` ones, scanned once on first use.
-    standard_unittest_receivers: std::cell::OnceCell<bool>,
+    /// Which of the file's `self.assert*` receivers are visibly stock
+    /// `unittest.TestCase` ones, per class, scanned once on first use.
+    standard_unittest_receivers:
+        std::cell::OnceCell<super::oracles::stock_receivers::StockUnittestReceivers>,
     trusted_exception_names: std::cell::OnceCell<std::collections::BTreeSet<String>>,
 }
 
@@ -69,9 +70,11 @@ impl SourceText<'_> {
     }
 
     /// Computed by `scan` on the first call and reused after.
-    pub(super) fn standard_unittest_receivers(&self, scan: impl FnOnce(&str) -> bool) -> bool {
-        *self
-            .standard_unittest_receivers
+    pub(super) fn standard_unittest_receivers(
+        &self,
+        scan: impl FnOnce(&str) -> super::oracles::stock_receivers::StockUnittestReceivers,
+    ) -> &super::oracles::stock_receivers::StockUnittestReceivers {
+        self.standard_unittest_receivers
             .get_or_init(|| scan(self.text))
     }
 }
@@ -146,7 +149,7 @@ pub(super) fn normalized_path(path: &Path) -> String {
     normalized
 }
 
-pub(super) fn is_test_file(path: &Path) -> bool {
+pub(in crate::analysis::language) fn is_test_file(path: &Path) -> bool {
     let file_name = path
         .file_name()
         .and_then(|name| name.to_str())
