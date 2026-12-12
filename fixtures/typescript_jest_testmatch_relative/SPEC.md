@@ -17,3 +17,9 @@ Analyze the change from `return NaN` to `return 0` in `diff.patch`.
 ## Then
 
 The one finding reads `no_static_path`. The relative pattern cannot match the absolute filename. The test supplies no coverage.
+
+## Must Not
+
+- Supply an implicit `<rootDir>/` prefix for the literal `src/**/tests.ts`.
+- Credit the assertion in the unselected file or omit the finding for
+  the changed return.

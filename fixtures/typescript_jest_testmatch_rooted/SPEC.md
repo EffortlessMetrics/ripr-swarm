@@ -17,3 +17,10 @@ Analyze the change from `return NaN` to `return 0` in `diff.patch`.
 ## Then
 
 The one finding reads `exposed`. Jest expands `<rootDir>` to the absolute project root. The selected test pins the changed return value.
+
+## Must Not
+
+- Discard `src/tzOffset/tests.ts` because its filename falls outside the
+  built-in conventions. The explicit `<rootDir>/src/**/tests.ts` selects it.
+- Report `no_static_path` or lose the exact assertion that
+  `tzOffset(undefined)` returns zero.
