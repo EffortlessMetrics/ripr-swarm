@@ -1249,6 +1249,59 @@ fn repair_card_compares_against_the_requested_base_on_start_and_retry() -> Resul
     Ok(())
 }
 
+/// #17681 review: the card's detail routes replay the comparison its witness
+/// came from. On a repository with no default base (`trunk`, no
+/// `origin/HEAD`), `ripr repair --base trunk` binds a witness, and the
+/// verbose card's `ripr explain` and `ripr check` routes carry `--base trunk`
+/// on the first start and on the retry; without it they could not run.
+#[test]
+fn repair_card_detail_routes_keep_the_requested_base() -> Result<(), String> {
+    let fixture = Fixture::dir("facade-card-routes-base")?;
+    populate_docs_tip_topic_fixture(&fixture.root)?;
+    let root = &fixture.root;
+    run_git(root, &["branch", "-m", "main", "trunk"])?;
+    let root_arg = root.to_string_lossy().into_owned();
+    let args = [
+        "repair",
+        "--root",
+        root_arg.as_str(),
+        "--base",
+        "trunk",
+        "--verbose",
+    ];
+    for label in ["first start", "retry"] {
+        let repair = run_ripr(root, &args)?;
+        assert_exit(&repair, 0, label);
+        let stdout = stdout_text(&repair);
+        assert!(
+            stdout.contains("(finding probe:"),
+            "{label}: against trunk the card must bind a finding:\n{stdout}"
+        );
+        let routes: Vec<&str> = stdout
+            .lines()
+            .filter(|line| line.contains("detail [") && line.contains("ripr "))
+            .collect();
+        for needle in [
+            "ripr explain --base trunk ",
+            "ripr check --base trunk --json",
+        ] {
+            assert!(
+                routes.iter().any(|line| line.contains(needle)),
+                "{label}: no detail route has `{needle}`:\n{stdout}"
+            );
+        }
+        assert!(
+            !routes
+                .iter()
+                .any(|line| line.contains("ripr explain probe:")
+                    || line.ends_with("ripr check --json")),
+            "{label}: a detail route dropped the requested base:\n{stdout}"
+        );
+    }
+    assert_eq!(attempt_ids(root).len(), 1, "the retry resumes the attempt");
+    Ok(())
+}
+
 /// #8166 Slice A: an explicit seam that is no longer repair-eligible
 /// (its boundary is already gripped, so it is not a headline repair
 /// target) must refuse as a Decision (exit 3) naming the ineligibility

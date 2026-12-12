@@ -240,8 +240,9 @@ pub(crate) fn repair_card_for_entry(
         workspace_identity: &workspace_identity,
         currentness,
         next_command: Some(next_command),
-        // The witness pass above analyzes the default base.
-        analysis_base: None,
+        // The witness pass above analyzes the requested base (`None` is the
+        // default base), so the detail routes replay that same comparison.
+        analysis_base: base,
     })
 }
 
