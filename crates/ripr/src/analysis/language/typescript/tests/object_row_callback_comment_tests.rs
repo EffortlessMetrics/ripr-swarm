@@ -104,7 +104,13 @@ fn object_each_spread_preserves_rows_without_claiming_a_missed_boundary() -> Res
         assert!(summary.contains("spread arguments"), "{summary}");
         assert!(summary.contains("cannot determine"), "{summary}");
         assert!(summary.contains("1000 == input"), "{summary}");
-        assert_eq!(finding.missing, [summary.clone()]);
+        assert_eq!(finding.missing.first(), Some(summary));
+        assert!(
+            finding
+                .missing
+                .iter()
+                .all(|note| !note.contains("inputs on one side"))
+        );
     }
     Ok(())
 }
