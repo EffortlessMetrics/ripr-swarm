@@ -1487,9 +1487,14 @@ fn render_pilot_terminal_unescaped(
                     "  test to add: one that calls `{name}` and {}; ripr will not write it, because no test reaches this code to build on\n",
                     unreached_check_phrase(entry.seam.expected_sink())
                 )),
-                None => out.push_str(&format!(
-                    "  test to add: {TERMINAL_NO_REPAIR_TARGET_TEST}\n"
-                )),
+                None => match super::render_helpers::missing_route_evidence(entry) {
+                    Some(needed) => out.push_str(&format!(
+                        "  test to add: none that ripr can shape yet: it still needs {needed}; add one by hand\n"
+                    )),
+                    None => out.push_str(&format!(
+                        "  test to add: {TERMINAL_NO_REPAIR_TARGET_TEST}\n"
+                    )),
+                },
             }
         } else {
             out.push_str(&format!(
