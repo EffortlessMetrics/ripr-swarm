@@ -10911,6 +10911,56 @@ fn diagnostic_severity_tracks_static_exposure_class() {
     }
 }
 
+/// #17756: the editor shows an unconfirmed-reach `weakly_exposed` /
+/// `reachable_unrevealed` finding at the same effective level as the human
+/// report, GitHub (`notice`) and SARIF (`note`): Information, not Warning.
+/// Base-side evidence is lowered the same way. Reach `yes` (from
+/// `sample_finding`) is the control that keeps Warning.
+#[test]
+fn unconfirmed_reach_finding_diagnostic_is_information_like_ci() {
+    use crate::domain::{Confidence, StageEvidence, StageState};
+    let root = Path::new("/workspace");
+    for class in [
+        ExposureClass::WeaklyExposed,
+        ExposureClass::ReachableUnrevealed,
+    ] {
+        let mut control = sample_finding();
+        control.class = class.clone();
+        assert_eq!(control.ripr.reach.state, StageState::Yes, "{class:?}");
+        assert_eq!(
+            diagnostic_for_finding(root, &control).severity,
+            Some(DiagnosticSeverity::WARNING),
+            "{class:?}: established reach keeps Warning"
+        );
+
+        let callee_only = format!(
+            "{}: observes_callee_outcome",
+            crate::domain::CALLEE_ONLY_REACH_PREFIX
+        );
+        for (state, summary) in [
+            (StageState::Weak, "tests share only a name token"),
+            (StageState::Unknown, "reach not established"),
+            (StageState::Yes, callee_only.as_str()),
+        ] {
+            let mut finding = control.clone();
+            finding.ripr.reach = StageEvidence::new(state, Confidence::Medium, summary);
+            assert_eq!(
+                diagnostic_for_finding(root, &finding).severity,
+                Some(DiagnosticSeverity::INFORMATION),
+                "{class:?}: {summary}"
+            );
+        }
+
+        let mut base_side = control.clone();
+        base_side.source_currentness = crate::domain::SourceCurrentness::BaseDeleted;
+        assert_eq!(
+            diagnostic_for_finding(root, &base_side).severity,
+            Some(DiagnosticSeverity::INFORMATION),
+            "{class:?}: base-side evidence"
+        );
+    }
+}
+
 #[test]
 fn diagnostic_refresh_plan_clears_stale_previous_uris() -> Result<(), String> {
     let stale_uri = test_uri("file:///workspace/src/stale.rs")?;
