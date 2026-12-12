@@ -77,22 +77,26 @@ target, languages.*.handwritten_files) must each name a file under the root.
 "#;
 pub(super) const PILOT_HELP: &str = r#"Find the top test gap in this repo and write a packet you can act on.
 
-Usage: ripr pilot [--root PATH] [--out PATH] [--mode MODE] [--max-seams N] [--timeout-ms MS] [--format FORMAT] [--quiet]
+Usage: ripr pilot [--root PATH] [--base REV] [--out PATH] [--mode MODE] [--max-seams N] [--timeout-ms MS] [--format FORMAT] [--quiet]
 
 Options:
   --root PATH       Workspace root. Defaults to the current directory, then
                     walks up to the enclosing workspace or package, or the git
                     top level; `--root .` pins this directory.
+  --base REV        Base for the current change, as `ripr check --base`
+                    takes it. Defaults to the detected default branch.
   --out PATH        Output directory for the pilot packet. Defaults to
                     target/ripr/pilot under the resolved root (`--root .` pins
-                    this directory).
+                    this directory). A relative --out resolves against the
+                    current directory, not the root.
   --mode MODE       instant, draft, fast, deep, or ready. Defaults to draft unless ripr.toml sets one.
   --max-seams N     Maximum ranked gaps in the pilot summary. Defaults to 5.
   --timeout-ms MS   Maximum analysis budget before writing a partial summary. Defaults to
                     30000; when the default passes, the same run continues for up to
                     240000 more (270000 ms total from start, plus up to about 5 s of
                     cancel grace before the partial summary is written). An explicit value
-                    is a hard limit with no extension.
+                    is a hard limit with no extension. Milliseconds, unlike
+                    `ripr check --timeout SECS`; 0 is refused.
   --format FORMAT   human (default) or json. `--format json` writes the same
                     pilot-summary.json document to stdout and suppresses the
                     human terminal; packet files are still written.
@@ -269,7 +273,10 @@ Options:
                            run partial. A scope that
                            leaves no changed file is an error. Not supported
                            for repo-scoped formats. A bare PATH argument
-                           (`ripr check src/lib.rs`) is the same as --path.
+                           (`ripr check src/lib.rs`) is the same as --path,
+                           and may also be an absolute path under the root or
+                           an existing path relative to the current directory.
+                           Patterns match letter case exactly.
   --exclude GLOB           Skip changed files matching GLOB (repeatable;
                            wins over --path). Same pattern shapes, same
                            disclosure as --path.
@@ -599,9 +606,14 @@ Options:
                            origin/main, origin/master, main, and master.
   --head REV               Head revision for git diff. Defaults to HEAD.
   --mode MODE              instant, draft, fast, deep, or ready. Defaults to draft.
-  --format FORMAT          human, text, md, markdown, or json. Defaults to human.
+  --format FORMAT          human or json. Defaults to human. text, md and
+                           markdown are accepted aliases for the same plain-text
+                           human report; none of them renders Markdown.
   --json                   Shortcut for --format json.
   --no-unchanged-tests     Limit the index to changed Rust files.
+
+ripr diff reads committed history only (the base...head range); uncommitted
+edits are not analyzed. For a working tree with edits, use `ripr check`.
 
 The diff report emits changed files, changed seams, static evidence for those
 seams, the diff runtime status, an explicit full-repo-limited context

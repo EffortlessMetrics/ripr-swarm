@@ -463,6 +463,71 @@ fn hover_over_removed_lines_sharing_a_position_names_every_old_line() -> Result<
     Ok(())
 }
 
+/// #18014: removed code that holds backticks (a TypeScript template
+/// literal) must not end the hover's code span early; the listed statement
+/// sits in a span fenced by a longer backtick run, and the control above
+/// keeps the single-backtick span of backtick-free code.
+#[test]
+fn hover_over_removed_template_literal_keeps_a_well_formed_code_span() -> Result<(), String> {
+    let harness = parity_backend()?;
+    let backend = harness.service.inner();
+    let uri = parity_uri("pricing.rs")?;
+    let removed = |id: &str, expression: &str, old_line: usize| {
+        let mut finding = crate::lsp::tests::sample_finding();
+        finding.id = id.to_string();
+        finding.probe.expression = expression.to_string();
+        finding.source_currentness = crate::domain::SourceCurrentness::BaseDeleted;
+        finding.base_line = Some(old_line);
+        finding
+    };
+    let diagnostic = |id: &str| tower_lsp_server::ls_types::Diagnostic {
+        message: format!("diagnostic {id}"),
+        data: Some(serde_json::json!({"finding_id": id})),
+        range: tower_lsp_server::ls_types::Range::new(
+            tower_lsp_server::ls_types::Position::new(3, 0),
+            tower_lsp_server::ls_types::Position::new(3, 20),
+        ),
+        ..Default::default()
+    };
+    let mut diagnostics = parity_workspace_diagnostics(vec![(
+        uri.clone(),
+        vec![
+            diagnostic("probe:removed:first"),
+            diagnostic("probe:removed:second"),
+        ],
+    )]);
+    diagnostics.snapshot.findings = vec![
+        removed("probe:removed:first", "log.push(total);", 2),
+        removed("probe:removed:second", "log.push(`total ${x}`);", 3),
+    ];
+    commit(backend, diagnostics)?;
+    let params = HoverParams {
+        text_document_position_params: tower_lsp_server::ls_types::TextDocumentPositionParams {
+            text_document: tower_lsp_server::ls_types::TextDocumentIdentifier::new(uri),
+            position: tower_lsp_server::ls_types::Position::new(3, 1),
+        },
+        work_done_progress_params: tower_lsp_server::ls_types::WorkDoneProgressParams::default(),
+    };
+    let hover = backend
+        .hover_for_position(&params)
+        .ok_or_else(|| "removed findings should provide a hover".to_string())?;
+    let tower_lsp_server::ls_types::HoverContents::Markup(markup) = hover.contents else {
+        return Err("hover is not markdown".to_string());
+    };
+    let text = markup.value;
+    for expected in [
+        "not a candidate edit target (old line 2)",
+        "## Other removed code at this position",
+        "- old line 3: ``log.push(`total ${x}`);`` (",
+        "finding `probe:removed:second`",
+    ] {
+        if !text.contains(expected) {
+            return Err(format!("hover lost `{expected}`:\n{text}"));
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn omitted_identities_and_reasons_are_shared_by_both_transports() -> Result<(), String> {
     let harness = parity_backend()?;

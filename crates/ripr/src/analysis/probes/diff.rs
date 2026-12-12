@@ -463,6 +463,30 @@ pub(crate) fn probes_for_file_with_relations(
     // (one visible `static_unknown` each) and are never grouped away; parsed
     // lazily, only when a line sits in a wrapped signature (#8999).
     let signature_cx = SignatureContext::default();
+    // #17366: function headers judged against base source, built only when an
+    // added line sits in a function header.
+    let function_headers = std::cell::OnceCell::new();
+    let function_headers_for = |line: usize| {
+        let function = find_owner_function(index, &changed.path, line)?;
+        let open_line = signature_open_line(index, &changed.path, function, line, &signature_cx)?;
+        (function.start_line..=open_line).contains(&line).then(|| {
+            function_headers.get_or_init(|| {
+                let new = find_file_facts(index, &changed.path)
+                    .filter(|facts| !facts.used_lexical_fallback);
+                let new_source = new.as_ref().map(|facts| -> &str { &facts.source });
+                let reconstructed = match (old_source, new_source) {
+                    (None, Some(source)) => {
+                        crate::analysis::diff::reconstruct_old_source(source, changed)
+                    }
+                    _ => None,
+                };
+                super::function_header::FunctionHeaders::of(
+                    new_source,
+                    old_source.or(reconstructed.as_deref()),
+                )
+            })
+        })
+    };
     for (added_index, added) in changed.added_lines.iter().enumerate() {
         // #11439: a cancelled run stops seeding. The result is discarded by
         // the caller's next (sticky) checkpoint, so the partial list is never
@@ -517,7 +541,13 @@ pub(crate) fn probes_for_file_with_relations(
         {
             continue;
         }
-        if opens_new_function_with_added_body(index, changed, added_index, &signature_cx) {
+        let headers = function_headers_for(added.new_side_line);
+        // #17366: a header git re-aligned but whose tokens match base (its
+        // `where` clause included) is not a changed declaration.
+        if headers.is_some_and(|headers| headers.is_unchanged_header_line(added.new_side_line)) {
+            continue;
+        }
+        if opens_new_function_with_added_body(index, changed, added_index, &signature_cx, headers) {
             continue;
         }
         if let Some(carrier) =
@@ -2504,36 +2534,53 @@ fn scan_signature_open_line(
 /// Whether an added `text` line belongs to the signature of a NEW function
 /// whose body lines are added too: the signature (one line, or the physical
 /// lines from the `fn` line through the line opening the body) starts on the
-/// owner's first line, no line of its span was removed and no removed line
-/// declared a function of the same name (so the signature did not change, even
+/// owner's first line, no line of its span was removed (or, for a function
+/// base source does not hold at all, no line beside its header; #17366) and
+/// no removed line declared a function of the same name (so the signature did
+/// not change, even
 /// when git pairs the old signature with an unrelated inserted line), and
 /// another added body line carries the behavior. A signature has no runtime
 /// behavior of its own (Rust has no default arguments), so probing it, once
 /// per physical line for a wrapped one, only repeats the body findings. One-line
-/// bodies keep their probes.
+/// bodies keep their probes. Type-bound lines keep theirs (#8999) unless base
+/// source holds no function of that name at all (#17431).
 fn opens_new_function_with_added_body(
     index: &RustIndex,
     changed: &ChangedFile,
     added_index: usize,
     cx: &SignatureContext,
+    headers: Option<&super::function_header::FunctionHeaders>,
 ) -> bool {
     let line = changed.added_lines[added_index].new_side_line;
     let Some(function) = find_owner_function(index, &changed.path, line) else {
         return false;
     };
+    // #17366: a function base source does not hold at all may own removed
+    // body lines (git paired the old body with the new helper); its header is
+    // still new. A removed line beside the header keeps the probe.
+    let absent_at_base =
+        headers.is_some_and(|headers| headers.is_header_of_function_absent_at_base(line));
     let Some(open_line) = signature_open_line(index, &changed.path, function, line, cx) else {
         return false;
     };
     line <= open_line
         && function.end_line > open_line
-        && !is_signature_type_bound(index, changed, added_index, cx)
+        // #17431: a bound keeps its probe so a changed bound is disclosed
+        // (#8999). A function base source does not hold has no bound to
+        // change; its behavior is carried by its body probes.
+        && (absent_at_base || !is_signature_type_bound(index, changed, added_index, cx))
         && changed
             .added_lines
             .iter()
             .any(|added| added.new_side_line == function.start_line)
         && !changed.removed_lines.iter().any(|removed| {
-            (function.start_line..=function.end_line).contains(&removed.new_side_line)
-                || declares_fn_named(&removed.text, &function.name)
+            let in_span = if absent_at_base {
+                (function.start_line.saturating_sub(1)..=open_line + 1)
+                    .contains(&removed.new_side_line)
+            } else {
+                (function.start_line..=function.end_line).contains(&removed.new_side_line)
+            };
+            in_span || declares_fn_named(&removed.text, &function.name)
         })
         && changed.added_lines.iter().any(|other| {
             other.new_side_line > open_line
@@ -2996,13 +3043,20 @@ fn build_probe(
     // #9080: no value or effect assertion observes a memory-ordering swap, so
     // a call whose only edit is an atomic `Ordering` variant has no honest
     // value/effect family; it stays an explicit unknown.
-    let family = if matches!(family, ProbeFamily::CallDeletion | ProbeFamily::SideEffect)
-        && before
+    // A value family (a returned `x.compare_exchange(..).is_ok()`) is demoted
+    // only when each changed variant is an argument of an atomic operation:
+    // an `Ordering` that is itself the value can be asserted exactly.
+    let ordering_only = |rule: fn(&str, &str) -> bool| {
+        before
             .as_deref()
             .zip(after.as_deref())
-            .is_some_and(|(before, after)| {
-                super::path_only_argument::only_atomic_ordering_differs(before, after)
-            }) {
+            .is_some_and(|(before, after)| rule(before, after))
+    };
+    let family = if (matches!(family, ProbeFamily::CallDeletion | ProbeFamily::SideEffect)
+        && ordering_only(super::path_only_argument::only_atomic_ordering_differs))
+        || (family != ProbeFamily::StaticUnknown
+            && ordering_only(super::path_only_argument::only_atomic_operation_ordering_differs))
+    {
         ProbeFamily::StaticUnknown
     } else {
         family
@@ -3094,19 +3148,41 @@ pub(crate) fn resolve_probe_source_currentness(
 /// location, and every line of one removed run shares that coordinate. The
 /// old line is read back from the diff: the removed line at the probe's
 /// coordinate whose trimmed text is the probe's `before`. Two removed lines
-/// with the same text in one run cannot be told apart from the probe, so
-/// that case, a candidate-side probe and a probe with no match all return
-/// `None` instead of guessing.
-pub(crate) fn resolve_probe_base_line(changed: &ChangedFile, probe: &Probe) -> Option<usize> {
+/// with the same text in one run cannot be told apart from the probe alone,
+/// so a probe with no twins, a candidate-side probe and a probe with no match
+/// return `None` instead of guessing.
+///
+/// #18014: a probe that has `twins` removed-only probes of the same file,
+/// family, coordinate and text, `rank` of them (zero-based) before it in
+/// production order, names its identical removed line by position.
+///
+/// Probes are produced in removed-line order, so the `rank`th twin belongs to
+/// the `rank`th identical removed line, but only when the count of identical
+/// removed lines equals the count of twins. A family that skipped one of the
+/// identical lines leaves the pairing undetermined and the answer `None`.
+pub(crate) fn resolve_probe_base_line(
+    changed: &ChangedFile,
+    probe: &Probe,
+    rank: usize,
+    twins: usize,
+) -> Option<usize> {
     if probe.after.is_some() {
         return None;
     }
     let before = probe.before.as_deref()?.trim();
-    let mut matches = changed.removed_lines.iter().filter(|removed| {
-        removed.new_side_line == probe.location.line && removed.text.trim() == before
-    });
-    let first = matches.next()?;
-    matches.next().is_none().then_some(first.line)
+    let matches: Vec<usize> = changed
+        .removed_lines
+        .iter()
+        .filter(|removed| {
+            removed.new_side_line == probe.location.line && removed.text.trim() == before
+        })
+        .map(|removed| removed.line)
+        .collect();
+    match matches.as_slice() {
+        [only] => Some(*only),
+        many if many.len() == twins => many.get(rank).copied(),
+        _ => None,
+    }
 }
 
 // A removed line and an added line are considered a plausible pairing only

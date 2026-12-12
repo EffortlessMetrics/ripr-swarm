@@ -87,10 +87,11 @@ fn inline_comment_body_keeps_backtick_text_inside_one_code_span() {
     );
 
     let fallback = comment_body(&serde_json::json!({
-        "missing_discriminator": "input that hits the boundary: a` @octocat\nb"
+        "missing_discriminator": "input that hits the boundary: a` @octocat\nb",
+        "seam": {"expression": "c` @octocat\nd"}
     }));
     assert!(
-        fallback.contains("Changed behavior:\n``a` @octocat b``\n\n"),
+        fallback.contains("Changed behavior:\n``c` @octocat d``\n\n"),
         "{fallback}"
     );
     assert!(
@@ -418,7 +419,8 @@ fn inline_comment_body_bounds_an_oversized_expression() {
     );
 
     let fallback = comment_body(&serde_json::json!({
-        "missing_discriminator": "é".repeat(5_000)
+        "missing_discriminator": "x",
+        "seam": {"expression": "é".repeat(5_000)}
     }));
     assert!(
         fallback.contains(&format!(
@@ -509,15 +511,81 @@ fn inline_comment_publish_plan_skips_an_over_ceiling_body() {
 #[test]
 fn inline_comment_body_fallback_still_uses_repair_card_shape() {
     let body = comment_body(&serde_json::json!({
+        "kind": "predicate_boundary",
+        "seam": {"expression": "amount >= threshold"},
         "missing_discriminator": "input that hits the boundary: amount == threshold"
     }));
 
     assert!(body.contains("### ripr gap: missing boundary assertion"));
-    assert!(body.contains("Changed behavior:\n`amount == threshold`"));
+    assert!(body.contains("Changed behavior:\n`amount >= threshold`"));
     assert!(body.contains("Repair route:\nadd boundary assertion"));
-    assert!(body.contains("Repair:\nAdd one focused boundary assertion"));
+    assert!(
+        body.contains("Repair:\nAdd one focused boundary assertion for `amount == threshold`.")
+    );
     assert!(body.contains("Verify:\n`ripr agent verify`"));
     assert!(!body.contains("RIPR advisory: static evidence"));
+}
+
+/// #18042: the changed behavior is the seam's expression, never the
+/// discriminator the tests lack; with no expression the section is left
+/// out, and only a boundary seam is described as a missing boundary.
+#[test]
+fn inline_comment_fallback_names_the_changed_code_and_the_seam_kind() {
+    let card = |kind: Option<&str>, expression: Option<&str>| {
+        let mut item = serde_json::json!({
+            "missing_discriminator": "10 (equality boundary)",
+            "placement": {"path": "src/lib.rs", "line": 2}
+        });
+        if let Some(kind) = kind {
+            item["kind"] = serde_json::json!(kind);
+        }
+        if let Some(expression) = expression {
+            item["seam"] = serde_json::json!({"line": 2, "expression": expression});
+        }
+        comment_body(&item)
+    };
+
+    let boundary = card(Some("predicate_boundary"), Some("weight >= 10"));
+    assert!(
+        boundary.contains("Changed behavior:\n`weight >= 10`\n\n"),
+        "{boundary}"
+    );
+    assert!(!boundary.contains("Changed behavior:\n`10"), "{boundary}");
+    assert!(
+        boundary
+            .contains("Repair:\nAdd one focused boundary assertion for `10 (equality boundary)`."),
+        "{boundary}"
+    );
+    assert_eq!(
+        changed_behavior_from_body(Some(&boundary)).as_deref(),
+        Some("weight >= 10")
+    );
+
+    let unplaced = card(Some("predicate_boundary"), None);
+    assert!(!unplaced.contains("Changed behavior"), "{unplaced}");
+    assert!(unplaced.contains("`10 (equality boundary)`"), "{unplaced}");
+    let blank = card(Some("predicate_boundary"), Some("  "));
+    assert!(!blank.contains("Changed behavior"), "{blank}");
+
+    let other = card(Some("return_value"), Some("total * 2"));
+    assert!(
+        other.starts_with("### ripr gap: missing discriminator\n\n"),
+        "{other}"
+    );
+    assert!(other.contains("Changed behavior:\n`total * 2`"), "{other}");
+    assert!(other.contains("Repair route:\nadd focused test"), "{other}");
+    assert!(
+        !other.to_lowercase().contains("boundary assertion"),
+        "{other}"
+    );
+    assert!(other.contains("`10 (equality boundary)`"), "{other}");
+
+    // Guidance older than the `kind` field keeps the boundary wording.
+    let legacy = card(None, Some("weight >= 10"));
+    assert!(
+        legacy.starts_with("### ripr gap: missing boundary assertion"),
+        "{legacy}"
+    );
 }
 
 /// #3906: a card that carries the repair start closes with it instead of
@@ -819,6 +887,48 @@ fn a_comment_matched_by_key_is_never_taken_over_by_another_on_its_line() {
     assert_eq!(operations[1].1, "ripr:second:src/a.rs:5");
     assert_eq!(operations[1].2, Some(42));
     assert_eq!(operations.len(), 2);
+}
+
+#[test]
+fn a_fork_plan_says_there_is_nothing_to_configure() {
+    // A fork's token cannot write whatever the base repository sets, so the
+    // plan must not tell its reader to configure write permissions.
+    let guidance = r#"{"comments":[
+            {"id":"a","gap_state":"actionable","dedupe_key":"ripr:a:src/a.rs:5","missing_discriminator":"90","placement":{"path":"src/a.rs","line":5}}
+        ],"summary_only":[],"suppressed":[]}"#;
+    let mut input = CommentPublishPlanInput {
+        root: ".".to_string(),
+        generated_at: "2026-05-10T12:00:00Z".to_string(),
+        mode: CommentMode::Inline,
+        max_inline_comments: 3,
+        pr_guidance_path: Some("comments.json".to_string()),
+        pr_guidance_json: Some(Ok(guidance.to_string())),
+        existing_comments_path: None,
+        existing_comments_json: None,
+        permission: CommentPermissionContext {
+            pull_request: Some(7),
+            event_name: Some("pull_request".to_string()),
+            head_repo: Some("someone/fork".to_string()),
+            base_repo: Some("o/r".to_string()),
+            token_available: true,
+            write_permission: true,
+        },
+    };
+    let markdown =
+        render_comment_publish_plan_markdown(&build_comment_publish_plan_report(input.clone()));
+    assert!(
+        markdown.contains("- nothing to configure: a pull request from a fork"),
+        "{markdown}"
+    );
+    assert!(!markdown.contains("configure safe"), "{markdown}");
+    assert!(!markdown.contains("pull-requests: write"), "{markdown}");
+
+    // The same plan without a usable token names the permission instead.
+    input.permission.head_repo = Some("o/r".to_string());
+    input.permission.write_permission = false;
+    let markdown = render_comment_publish_plan_markdown(&build_comment_publish_plan_report(input));
+    assert!(markdown.contains("`pull-requests: write`"), "{markdown}");
+    assert!(!markdown.contains("nothing to configure"), "{markdown}");
 }
 
 #[test]
@@ -1150,13 +1260,16 @@ fn inline_comment_publish_plan_helper_edges_remain_explicit() {
     assert!(!existing_comment_matches_body(&missing_hash, "body"));
     assert_eq!(
         skipped_summary("suppressed", 2),
-        "2 suppressed recommendation remains visible"
+        "2 suppressed recommendations remain visible"
     );
     assert_eq!(
         skipped_summary("mode_off", 1),
         "inline comment planning is disabled"
     );
-    assert_eq!(skipped_summary("other", 4), "4 recommendation was skipped");
+    assert_eq!(
+        skipped_summary("other", 4),
+        "4 recommendations were skipped"
+    );
     assert_eq!(
         blocked_message_for_markdown("missing", &[]),
         "publishing is not safe"
@@ -1317,4 +1430,38 @@ fn review_verify_is_atomic_at_the_published_body_budget() -> Result<(), String> 
         }
     }
     Ok(())
+}
+
+#[test]
+fn the_default_off_line_is_printed_only_outside_inline_mode() {
+    // #17809: `Mode: inline` followed by "default: inline comments are
+    // off" read as a contradiction on an all-skipped inline plan.
+    let guidance = r#"{"comments":[
+            {"id":"a","gap_state":"static_limitation","dedupe_key":"ripr:a","reason":"RIPR has no test to suggest here.","placement":{"path":"src/parse.rs","line":2}}
+        ],"summary_only":[],"suppressed":[]}"#;
+    let inline = plan_for_guidance(guidance, None);
+    assert_eq!(inline.summary.publishable, 0);
+    assert_eq!(inline.summary.skipped, 1);
+    assert_eq!(inline.summary.blocked, 0);
+    let markdown = render_comment_publish_plan_markdown(&inline);
+    assert!(markdown.contains("Mode: inline\n"), "{markdown}");
+    assert!(
+        markdown.contains("- blocked: 0\n\nSkipped:\n"),
+        "{markdown}"
+    );
+    assert!(
+        !markdown.contains("default: inline comments are off"),
+        "{markdown}"
+    );
+
+    let plan = CommentPublishPlanReport {
+        mode: CommentMode::Plan,
+        ..inline
+    };
+    let markdown = render_comment_publish_plan_markdown(&plan);
+    assert!(markdown.contains("Mode: plan\n"), "{markdown}");
+    assert!(
+        markdown.contains("- blocked: 0\n- default: inline comments are off\n\nSkipped:\n"),
+        "{markdown}"
+    );
 }
