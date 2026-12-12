@@ -725,6 +725,15 @@ impl GapItem {
         self.proof_harness_only
     }
 
+    /// The recovery step for `kind` in this item's language (#17693).
+    fn static_limit_recovery(&self, kind: crate::domain::StaticLimitKind) -> &'static str {
+        kind.next_step_for_language(
+            self.language
+                .as_deref()
+                .and_then(crate::domain::LanguageId::from_wire),
+        )
+    }
+
     /// The producer's typed static limit when this is an `infection_unknown`
     /// predicate item (#11622): ripr named a static limit on the finding
     /// itself, so neither a refresh on unchanged input nor ripr's repair
@@ -740,7 +749,7 @@ impl GapItem {
                 .static_limit_reason
                 .clone()
                 .unwrap_or_else(|| kind.describe().to_string()),
-            "recovery": kind.next_step(),
+            "recovery": self.static_limit_recovery(kind),
         }))
     }
 
@@ -782,7 +791,7 @@ impl GapItem {
                     .static_limit_reason
                     .clone()
                     .unwrap_or_else(|| kind.describe().to_string()),
-                "recovery": kind.next_step(),
+                "recovery": self.static_limit_recovery(kind),
                 "retryable": false,
                 "prohibited_claim": "any exposure verdict or repair route stronger than the producer's typed static limitation: no `exposed` grip, no repair-ready item, and no runtime outcome is claimed",
                 "restart": restart,
