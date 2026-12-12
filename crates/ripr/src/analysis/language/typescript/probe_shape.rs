@@ -308,28 +308,23 @@ fn assigned_function_header(assigned: &str) -> bool {
     {
         return true;
     }
-    let Some((head, body)) = assigned.rsplit_once("=>") else {
-        return false;
-    };
-    if !matches!(body.trim(), "" | "{") {
+    let head = assigned.strip_suffix('{').unwrap_or(assigned).trim_end();
+    if !head.ends_with("=>") {
         return false;
     }
-    let head = head.trim_end();
-    let mut parameters = head.strip_prefix("async ").map_or(head, str::trim_start);
-    if parameters.starts_with('<') {
-        let Some(end) = closing_delimiter(parameters, '<', '>') else {
-            return false;
-        };
-        parameters = parameters[end + 1..].trim_start();
-    } else if !parameters.starts_with('(') {
-        return parameters.starts_with(|ch: char| ch == '_' || ch == '$' || ch.is_alphabetic())
-            && parameters.chars().all(is_javascript_identifier_char);
-    }
-    parameters.starts_with('(')
-        && closing_delimiter(parameters, '(', ')').is_some_and(|end| {
-            let tail = parameters[end + 1..].trim_start();
-            tail.is_empty() || (tail.starts_with(':') && !tail.contains("=>"))
-        })
+    // Complete just the block for the line-text fallback. Parsing the whole
+    // right side distinguishes a curried arrow from a callback return type,
+    // and handles delimiters inside regexes, comments and generic arguments.
+    let expression = format!("{head} {{}}");
+    parse_on_worker(Path::new("header.ts"), &expression, |file, text, allocator| {
+        matches!(
+            Parser::new(allocator, text, source_type_for(file)).parse_expression(),
+            Ok(Expression::ArrowFunctionExpression(arrow))
+                if !arrow.expression && arrow.span.start == 0 && arrow.span.end as usize == text.len()
+        )
+    })
+    // A worker refusal cannot justify field credit for a possible header.
+    .unwrap_or(true)
 }
 
 /// The shape a finding presents (#14381). Analysis keeps the conservative
