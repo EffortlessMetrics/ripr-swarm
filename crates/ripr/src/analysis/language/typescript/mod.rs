@@ -114,6 +114,7 @@ mod tap;
 pub(crate) use fact_store::TypeScriptFileFactStore;
 mod comment_whitespace_only;
 type MultilineRanges = (Vec<(usize, usize)>, Vec<(usize, usize)>);
+mod collection_member_hint;
 #[cfg(test)]
 mod comment_whitespace_only_tests;
 #[cfg(test)]
@@ -296,6 +297,7 @@ pub(crate) use class_entries::*;
 pub(crate) use classifier::*;
 pub(crate) use close_to_guard::*;
 pub(crate) use collapsed_ternary_guard::*;
+pub(crate) use collection_member_hint::*;
 pub(crate) use committed_snapshot::*;
 pub(crate) use comparison_edit_guard::*;
 pub(crate) use custom_matcher_guard::*;
@@ -706,6 +708,11 @@ impl TypeScriptAdapter {
             excluded_file_patterns,
             &changed_sources,
         );
+        let workspace_walk_complete = ts_workspace_walk_is_complete(
+            workspace_scan.truncated,
+            workspace_scan.skipped_links,
+            workspace_scan.unlisted_entries,
+        );
         let mut workspace_files = workspace_scan.files;
         if workspace_scan.truncated {
             // #11767: a cut-short walk may never reach a file the diff itself
@@ -785,6 +792,10 @@ impl TypeScriptAdapter {
             skipped_files += 1;
             read_failures.push(TypeScriptReadFailure { file, error });
         }
+        // #18940: a member can be said to be spelled nowhere only when
+        // the walk reached every source and every source was read.
+        let workspace_read_complete =
+            workspace_walk_complete && read_limits.is_empty() && read_failures.is_empty();
         // Build tsconfig.json alias map unless explicitly opted out (RIPR-SPEC-0099).
         // fail-closed: None when the flag is explicitly set false, when tsconfig is absent, when extends/
         // references are present, or when any other parse/resolution failure occurs.
@@ -1704,6 +1715,8 @@ impl TypeScriptAdapter {
                             context
                                 .removed_throw_candidates
                                 .clone_from(&removed_throw_candidates);
+                            context.collection_member_scan.workspace_read_complete =
+                                workspace_read_complete;
                             context
                         });
                         classify_resolved_owner(
@@ -1914,6 +1927,8 @@ impl TypeScriptAdapter {
                         context
                             .removed_throw_candidates
                             .clone_from(&removed_throw_candidates);
+                        context.collection_member_scan.workspace_read_complete =
+                            workspace_read_complete;
                         context
                     });
                     classify_resolved_owner(

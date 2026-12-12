@@ -23395,6 +23395,7 @@ mod class_receiver_overclaim_tests;
 mod close_to_pin_tests;
 mod closure_entry_tests;
 mod collapsed_ternary_tests;
+mod collection_member_hint_tests;
 mod committed_snapshot_tests;
 mod commonjs_barrel_tests;
 mod commonjs_class_receiver_tests;

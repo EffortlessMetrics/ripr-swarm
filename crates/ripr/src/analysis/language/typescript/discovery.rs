@@ -174,11 +174,15 @@ pub(crate) fn ts_workspace_file_limit() -> usize {
 /// the candidate-source cap or the total-entry backstop tripped (making
 /// `files` a partial set), and how many symlink/junction entries were seen
 /// but deliberately not followed (#4104-D: the count feeds a disclosure so
-/// link-hidden tests are not silently invisible).
+/// link-hidden tests are not silently invisible). `unlisted_entries` counts
+/// directories the walk could not list and entries it could not read or
+/// type (#18940): the walk passes over them, so a claim that no source
+/// holds something must stay off when any exist.
 pub(crate) struct WorkspaceScan {
     pub(crate) files: Vec<PathBuf>,
     pub(crate) truncated: bool,
     pub(crate) skipped_links: usize,
+    pub(crate) unlisted_entries: usize,
 }
 
 /// The workspace scan with the `[languages.typescript] handwritten_files`
@@ -247,6 +251,7 @@ pub(crate) fn visit_workspace_with_changed_paths(
     let mut total_entries = 0usize;
     let mut truncated = false;
     let mut skipped_links = 0usize;
+    let mut unlisted_entries = 0usize;
     let mut alias_links: Vec<PathBuf> = Vec::new();
     let mut preferred = std::collections::BinaryHeap::from([(true, root.to_path_buf())]);
     let mut ordinary = Vec::new();
@@ -267,6 +272,7 @@ pub(crate) fn visit_workspace_with_changed_paths(
                 .strip_prefix(root)
                 .is_ok_and(|p| changed_parents.contains(p));
         let Ok(entries) = std::fs::read_dir(&dir) else {
+            unlisted_entries += 1;
             continue;
         };
         // Files within a directory retain their sorted-name order.
@@ -275,7 +281,13 @@ pub(crate) fn visit_workspace_with_changed_paths(
         // cannot exhaust memory before the backstop reports truncation.
         let remaining = max_total_entries.saturating_sub(total_entries);
         let mut dir_entries: Vec<_> = entries
-            .flatten()
+            .filter_map(|entry| match entry {
+                Ok(entry) => Some(entry),
+                Err(_) => {
+                    unlisted_entries += 1;
+                    None
+                }
+            })
             .take(remaining.saturating_add(1))
             .collect();
         dir_entries.sort_by_key(|entry| entry.file_name());
@@ -303,7 +315,10 @@ pub(crate) fn visit_workspace_with_changed_paths(
             }
             let file_type = match entry.file_type() {
                 Ok(file_type) => file_type,
-                Err(_) => continue,
+                Err(_) => {
+                    unlisted_entries += 1;
+                    continue;
+                }
             };
             if file_type.is_symlink() {
                 // Symlinks and NTFS junctions are NOT followed (fail-closed:
@@ -404,6 +419,7 @@ pub(crate) fn visit_workspace_with_changed_paths(
         files: out,
         truncated,
         skipped_links,
+        unlisted_entries,
     }
 }
 

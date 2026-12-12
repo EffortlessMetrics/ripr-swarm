@@ -10231,6 +10231,9 @@ pub(crate) struct OwnerLineContext<'a> {
     /// `MAX_CROSS_MODULE_ENTRIES`, so none were followed (#13592); a
     /// `no_static_path` finding says so.
     pub(crate) cross_module_fan_in_limited: bool,
+    /// #18940: the owner read once as a lookup collection, for the rows that
+    /// name a member no source spells.
+    pub(crate) collection_member_scan: CollectionMemberScan,
 }
 
 pub(crate) fn owner_line_context<'a>(
@@ -10274,6 +10277,7 @@ pub(crate) fn owner_line_context<'a>(
         single_line_replacement: false,
         removed_throw_candidates: Vec::new(),
         cross_module_fan_in_limited: false,
+        collection_member_scan: CollectionMemberScan::default(),
     }
 }
 
@@ -11414,6 +11418,20 @@ fn classify_resolved_owner_once(
                 alias_map,
                 workspace_root,
                 entry_oracle_is_strong,
+                // #18940: a member of a lookup collection that no other
+                // indexed source spells is the input to add.
+                &sources
+                    .map(|sources| {
+                        ts_unmentioned_collection_members(
+                            owner,
+                            line,
+                            line_text,
+                            old_line_text,
+                            sources,
+                            &context.collection_member_scan,
+                        )
+                    })
+                    .unwrap_or_default(),
             )],
         )
     } else if strongest_strength >= OracleStrength::Strong.rank() && observation_confirmed {
@@ -16007,6 +16025,7 @@ fn module_entry_reach_summary(
     alias_map: Option<&TsAliasMap>,
     workspace_root: Option<&Path>,
     discriminator_unknown: bool,
+    unmentioned_members: &[String],
 ) -> String {
     // Each candidate's reached entries were recorded when it was related
     // (#13592), so naming them costs no further relation scan.
@@ -16057,14 +16076,16 @@ fn module_entry_reach_summary(
     } else {
         "same-module"
     };
+    let member_hint = ts_unmentioned_member_sentence(unmentioned_members, &owner.name, &entries)
+        .unwrap_or_default();
     if discriminator_unknown {
         return format!(
-            "Related tests reach `{}` only through {scope} callers ({}); static evidence cannot confirm whether the changed behavior reaches their assertions, so whether a test checks the changed behavior is not established either way.",
+            "Related tests reach `{}` only through {scope} callers ({}); static evidence cannot confirm whether the changed behavior reaches their assertions, so whether a test checks the changed behavior is not established either way.{member_hint}",
             owner.name, entries
         );
     }
     format!(
-        "Related tests reach `{}` only through {scope} callers ({}); static evidence cannot confirm the changed behavior reaches their assertions. Add a test whose exact-value assertion depends on the changed behavior of `{}`.",
+        "Related tests reach `{}` only through {scope} callers ({}); static evidence cannot confirm the changed behavior reaches their assertions. Add a test whose exact-value assertion depends on the changed behavior of `{}`.{member_hint}",
         owner.name, entries, owner.name
     )
 }

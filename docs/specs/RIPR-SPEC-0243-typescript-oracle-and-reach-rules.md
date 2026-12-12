@@ -1262,6 +1262,36 @@ Candidates come from the first non-empty tier:
    it reaches once, so per-line classification does not rescan them. The importer's calls ride in the per-file export facts
    (file-fact schema 8), so resolution never re-parses an importer, and run
    only for owners of changed files.
+   **Unmentioned collection member (#18940).** When the owner reached only
+   through callers is a module-level `const` array or `Set` literal opened
+   on its first row (`const reserved = new Set([`) and only closed on its
+   last (`]`, `])`, an optional `as const`), every row between is one
+   quoted string member, the code of its file tests membership on it
+   (`reserved.has(` or `reserved.includes(`, comments and strings masked),
+   and the changed row is one quoted member (as is its old text, when there
+   is one), the missing line also names each added or removed member that
+   no indexed source spells as a string literal outside the collection's
+   own rows: "No indexed source spells the changed member `throw` as a
+   string literal outside this collection, so no test appears to pass it;
+   unless one builds it another way, add a case that passes it to a caller
+   of `reserved` (`safeName`)." This is a text fact about the indexed
+   TypeScript and JavaScript sources, and the sentence carries its own
+   limit: a test that builds the member another way (an object key, a table
+   in a file the adapter does not index) is not seen. It never moves the
+   class, and a member a test does spell is not thereby observed. Nothing is
+   named when a source was refused by a read limit or could not be read,
+   when workspace discovery stopped at its limit, passed over a symlink
+   or junction, or could not list a directory or read one of its entries,
+   when the removed row was the collection's last (its line
+   is then the closing row), when the member is spelled elsewhere in the collection's own file (an
+   in-source test), when a row holds an escape, a second token, a comment,
+   a nested literal or a spread, when the literal's tail transforms it
+   (`].map(...)`), for an unchanged member, a class member, or a collection
+   built by a call. The collection is read once per owner and run; a removed
+   member is no longer in it, so at most 16 removed members per owner are
+   read by their own pass and later ones are not named. On knitwork's
+   `reservedNames` (Stryker 9.6.1) the line names a member on 43 mutants,
+   all of which the tests let through, and on no mutant the tests caught.
    **Closure continuation (#13592).** The same-module graph also records
    closure edges: a reference to another top-level declaration that is not a
    recorded bare call, read from the AST of the declaration's code (a
