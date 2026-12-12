@@ -601,6 +601,14 @@ pub(super) fn render_finding(
     };
     let mut tests: Vec<TestRef> = Vec::new();
     let test_ref = test.map(|test| intern_test(&mut tests, root, test));
+    let keep_context = context_adds_detail(finding, terminal);
+    if !keep_context {
+        // Every retained related test, after the record's own `tK`: with
+        // the pointer dropped, these rows are the packet's `related_tests`.
+        for test in &finding.related_tests {
+            intern_test(&mut tests, root, test);
+        }
+    }
     // The Python route's `missing` line is guidance prose, never a value to
     // assert, so that terminal projects only a concrete discriminator.
     let with_missing = terminal.starts_with("open=a test-side")
@@ -641,7 +649,6 @@ pub(super) fn render_finding(
         out.push_str(&line);
         out.push('\n');
     }
-    let keep_context = context_adds_detail(finding, terminal);
     if !keep_context && let Some(line) = seen_line(finding) {
         out.push_str(&line);
         out.push('\n');
@@ -779,23 +786,28 @@ fn before_line(finding: &Finding) -> Option<String> {
         .then(|| format!("before={}", field(&clip(before))))
 }
 
+/// Most related tests an explain record lists in place of the context packet.
+pub(super) const MAX_EXPLAIN_TESTS: usize = 4;
+
 /// Whether `ripr context` still holds something this projection did not print.
-/// For a test-side gap with no concrete missing discriminator and at most one
-/// related test, the packet's remaining body is the same record, `before`,
-/// owner, observed inputs (printed as `seen=`), stage prose that restates
-/// `stages=` and producer-internal limitations, so `next=` is omitted and the
-/// agent writes the test instead of fetching it. The terminal is matched by its
-/// prefix; a reworded terminal keeps `next=` (fails closed). Any other finding keeps the
-/// pointer: the discriminator's reason, observed inputs, flow sink and extra
-/// related tests live only in the packet.
+/// For a test-side gap with no concrete missing discriminator whose related
+/// tests are all retained and number at most [`MAX_EXPLAIN_TESTS`], the
+/// packet's remaining body is the same record, `before`, owner, the related
+/// tests (printed as `tK=` rows), observed inputs (printed as `seen=`), stage
+/// prose that restates `stages=` and producer-internal limitations, so `next=`
+/// is omitted and the agent writes the test instead of fetching it (#18836:
+/// the packet was 57% of the agent loop's tokens and never the first step to
+/// carry an answer). The terminal is matched by its prefix; a reworded
+/// terminal keeps `next=` (fails closed). Any other finding keeps the pointer:
+/// the discriminator's reason, flow sink, and related tests beyond the cap or
+/// cut by the producer's display limit live only in the packet.
 fn context_adds_detail(finding: &Finding, terminal: &str) -> bool {
+    let retained = finding.related_tests.len();
+    let matched = finding.related_tests_total();
     !(terminal.starts_with("open=a test-side")
         && finding.activation.missing_discriminators.is_empty()
-        && finding
-            .related_tests_matched_total
-            .unwrap_or_default()
-            .max(finding.related_tests.len())
-            <= 1)
+        && matched <= retained
+        && retained <= MAX_EXPLAIN_TESTS)
 }
 
 /// Terminal `stop=` rendering for a finding that is not a current edit target:
