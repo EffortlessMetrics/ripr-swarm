@@ -63,7 +63,7 @@ fn removed_probe_base_line_is_the_old_file_line() -> Result<(), String> {
             .map(|probe| {
                 (
                     probe.location.line,
-                    resolve_probe_base_line(&changed, probe),
+                    resolve_probe_base_line(&changed, probe, 0, 1),
                 )
             })
     };
@@ -81,7 +81,7 @@ fn removed_probe_base_line_is_the_old_file_line() -> Result<(), String> {
 }
 
 /// Two removed lines with the same text in one run cannot be told apart
-/// from the probe, and a candidate-side probe has no old line to name.
+/// from the probe alone (no position), and a candidate-side probe has no old line to name.
 #[test]
 fn base_line_is_withheld_when_it_cannot_be_singled_out() -> Result<(), String> {
     let mut twice = removed_only_changed(29, 13, "events.publish(invoice);");
@@ -95,7 +95,7 @@ fn base_line_is_withheld_when_it_cannot_be_singled_out() -> Result<(), String> {
     let Some(removed) = probes.iter().find(|probe| probe.after.is_none()) else {
         return Err("removed-only probe expected".to_string());
     };
-    assert_eq!(resolve_probe_base_line(&twice, removed), None);
+    assert_eq!(resolve_probe_base_line(&twice, removed, 0, 1), None);
 
     let added = ChangedFile {
         path: PathBuf::from("src/lib.rs"),
@@ -110,7 +110,7 @@ fn base_line_is_withheld_when_it_cannot_be_singled_out() -> Result<(), String> {
     let Some(current) = probes.first() else {
         return Err("added probe expected".to_string());
     };
-    assert_eq!(resolve_probe_base_line(&added, current), None);
+    assert_eq!(resolve_probe_base_line(&added, current, 0, 1), None);
     Ok(())
 }
 
@@ -986,4 +986,29 @@ fn a_line_mixing_a_macro_definition_and_other_code_keeps_normal_seeding() {
             .any(|probe| probe.family != ProbeFamily::StaticUnknown),
         "code outside the macro extent keeps an expression probe: {probes:?}"
     );
+}
+
+/// #18014: identical-text removed lines of one run name their own old line by
+/// probe position, but only when the count of twins equals the count of
+/// identical removed lines; otherwise the pairing is undetermined.
+#[test]
+fn identical_removed_lines_are_named_by_position_only_when_it_determines_them() -> Result<(), String>
+{
+    let mut twice = removed_only_changed(29, 13, "events.publish(invoice);");
+    twice.removed_lines.push(ChangedLine {
+        line: 30,
+        new_side_line: 13,
+        text: "events.publish(invoice);".to_string(),
+    });
+    let index = RustIndex::default();
+    let probes = probes_for_file(Path::new("workspace"), &twice, &index);
+    let Some(removed) = probes.iter().find(|probe| probe.after.is_none()) else {
+        return Err("removed-only probe expected".to_string());
+    };
+    assert_eq!(resolve_probe_base_line(&twice, removed, 0, 2), Some(29));
+    assert_eq!(resolve_probe_base_line(&twice, removed, 1, 2), Some(30));
+    // Twin count disagreeing with the identical lines: undetermined.
+    assert_eq!(resolve_probe_base_line(&twice, removed, 0, 3), None);
+    assert_eq!(resolve_probe_base_line(&twice, removed, 2, 2), None);
+    Ok(())
 }

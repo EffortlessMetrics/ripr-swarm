@@ -573,7 +573,7 @@ fn command_specific_help_usage_lines_are_stable() {
     assert!(PR_LEDGER_HELP.contains("read-only advisory history"));
     assert!(PR_LEDGER_HELP.contains("--out-jsonl"));
     assert!(POLICY_HELP.contains("--out-jsonl"));
-    assert!(PR_COMMENTS_HELP.starts_with("Plan or publish bounded inline PR comments"));
+    assert!(PR_COMMENTS_HELP.starts_with("Plan bounded inline PR comments"));
     assert!(PR_COMMENTS_HELP.contains("Usage: ripr pr-comments plan"));
     assert!(PR_COMMENTS_HELP.contains("comment-publish-plan.json"));
     assert!(PR_COMMENTS_HELP.contains("read-only advisory projection"));

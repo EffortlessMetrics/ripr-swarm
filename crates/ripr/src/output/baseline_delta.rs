@@ -1793,9 +1793,35 @@ pub(super) fn absence_not_evaluated_reason(
     // These two are always emitted by a current producer (0 when nothing was
     // dropped); a missing key means the document predates the disclosure, so
     // dropped seams cannot be ruled out.
+    // #18050: the strongly gripped part of `omitted_by_policy` (optional,
+    // present only when nonzero) was evaluated and found a discriminating
+    // test, so it is not a dropped seam. A malformed value, or one above the
+    // policy count, establishes nothing and leaves the whole count standing.
+    let strongly_gripped_omitted = match scope.get("strongly_gripped_omitted_seams") {
+        None => 0,
+        Some(value) => match value.as_u64() {
+            Some(count) => count,
+            None => {
+                return Some(
+                    "the current gate decision's analysis scope has a malformed `strongly_gripped_omitted_seams`, so coverage is not established"
+                        .to_string(),
+                );
+            }
+        },
+    };
     for key in ["cap_omitted_seams", "omitted_by_policy"] {
+        let not_dropped = if key == "omitted_by_policy" {
+            strongly_gripped_omitted
+        } else {
+            0
+        };
         match scope.get(key).map(Value::as_u64) {
-            Some(Some(0)) => {}
+            Some(Some(count)) if count == not_dropped => {}
+            Some(Some(count)) if count < not_dropped => {
+                return Some(format!(
+                    "the current gate decision's analysis scope reports more `strongly_gripped_omitted_seams` than `{key}`, so coverage is not established"
+                ));
+            }
             Some(Some(_)) => {
                 return Some(format!(
                     "the current analysis dropped seams (`{key}` > 0), so absence is not evidence of resolution"
