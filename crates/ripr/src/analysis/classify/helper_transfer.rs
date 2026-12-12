@@ -3370,8 +3370,9 @@ fn file_use_binds_name(source: &str, name: &str, index: &RustIndex) -> bool {
 /// Whether some `use` item of `source` is a `crate::`, `super::` or `self::`
 /// glob (or a bare `*`) whose target may lie outside this file, the only
 /// globs whose target the file text hides. A glob made only of `self` /
-/// `super` segments that climbs no higher than the inline `mod` blocks
-/// enclosing it (`mod tests { use super::*; }`) names a module of this same
+/// `super` segments, written inside an inline `mod` block, that climbs no
+/// higher than the inline `mod` blocks enclosing it (`mod tests { use
+/// super::*; }`) names a module of this same
 /// file, whose own `use` items and types the caller already reads; any other
 /// local glob, or one whose enclosing modules cannot be read, may escape.
 fn file_has_local_glob(source: &str) -> bool {
@@ -3407,7 +3408,9 @@ fn glob_stays_in_file(masked: &str, offset: usize, path: &str) -> bool {
         .iter()
         .filter(|scope| matches!(scope, BlockScope::Module(_)))
         .count();
-    climbs <= depth
+    // A file-level glob (depth 0) stays fail-closed: this file may be an
+    // out-of-line module whose scope the file text alone does not show.
+    depth > 0 && climbs <= depth
 }
 
 /// Every `use` declaration of the masked source with its byte offset, the
