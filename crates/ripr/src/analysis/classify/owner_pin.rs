@@ -62,6 +62,7 @@ mod scalar_exits;
 mod shared_macro_scan;
 pub(super) mod short_circuit;
 mod tuple_receiver;
+mod type_name_counts;
 mod unseen_member;
 pub(in crate::analysis) use fallible_check::{FallibleCheckReceipt, fallible_check_receipt};
 use shared_macro_scan::ScanPart;
@@ -19304,7 +19305,8 @@ pub(in crate::analysis) fn test_receiver_named_type(
 }
 
 /// How many `struct`, `enum`, `union` or `type` items named `name` the
-/// workspace declares, across every module and file. The per-name table is
+/// workspace declares, across every module and file. Associated types are
+/// not counted: a bare path never names one (#17827). The per-name table is
 /// built once per index (every file masked once), then looked up.
 pub(super) fn workspace_type_name_count(name: &str, index: &RustIndex) -> usize {
     index
@@ -19313,16 +19315,8 @@ pub(super) fn workspace_type_name_count(name: &str, index: &RustIndex) -> usize 
             let mut counts: BTreeMap<String, usize> = BTreeMap::new();
             for facts in index.files().values() {
                 let masked = mask_comments_and_strings(&facts.source);
-                for keyword in ["struct", "enum", "union", "type"] {
-                    for offset in whole_word_offsets(&masked, keyword) {
-                        let rest = masked[offset + keyword.len()..].trim_start();
-                        let end = rest
-                            .find(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
-                            .unwrap_or(rest.len());
-                        if end > 0 {
-                            *counts.entry(rest[..end].to_string()).or_default() += 1;
-                        }
-                    }
+                for declared in type_name_counts::declared_type_names(&masked) {
+                    *counts.entry(declared.to_string()).or_default() += 1;
                 }
             }
             counts
