@@ -1835,12 +1835,37 @@ mutant calibrates the rule; ripr reports only the static shape.
     comparison (`assert_doctest_output_matches(call, expected)`, an unknown
     custom helper), so the collected example reaches the owner and the
     finding abstains (`static_unknown`, `opaque_custom_assertion_helper`)
-    instead of claiming no test path (#13869). An example that calls another
+    instead of claiming no test path (#13869). When every opaque comparison
+    among the related tests is such an example, the limit text names the
+    unevaluated doctest instead of a custom helper (#17649). An example that calls another
     function is not read for the owner. Strings are capped at 4 KiB and
     expressions at 48 levels so a reviewed diff cannot exhaust the analyzer. A credited
     example advertises no verification command, because pytest has no node
-    for the synthetic test (`py-idioms-doctest-separator` credited,
+    for the generated assertion. Every doctest pointer names its real file and
+    the 1-based line of the prompt (`py-idioms-doctest-separator` credited,
     `py-idioms-doctest-short-input` stays a gap, #9619).
+    Text files are collected the same way through `--doctest-glob` (#17649).
+    When `addopts` holds one or more `--doctest-glob` patterns (`=value` or
+    the next token) and nothing else the refusals above name, the walk
+    visits the text files under the root that a pattern matches as pytest's
+    `fnmatch_ex` does (a pattern with no `/` matches the file name; one with
+    a `/` matches the end of the path, `*` crossing directories; a character
+    class or an absolute pattern refuses the read), skipping the directories
+    pytest does not recurse into and refusing every file past 4096 visited
+    entries or 32 matches. The `testpaths` and `conftest.py` refusals apply
+    to each file. In such a file, an example `>>> name(...)` followed by an
+    expected line is read when an earlier `>>> from <module> import name`
+    line of the file, with no rename, parentheses or star, imports a
+    function the changed module defines, and no later `>>>` statement
+    rebinds the name. A `# doctest:` directive or a backslash anywhere in
+    the file refuses it. The examples of one file share a namespace, so
+    they are not evaluated. A prompt that refers to `pytest.skip` or obtains
+    a fixture through `getfixture` withholds that file's examples. Mentions in
+    plain prose, output, comments and strings do not withhold a file. The
+    bounded walk and collection-hook checks are shared by all changed modules
+    in the analysis. Each accepted example is kept as the opaque comparison above, and
+    the finding abstains (`static_unknown`,
+    `opaque_custom_assertion_helper`) instead of reading `no_static_path`.
 27. **An assertion helper called through a re-raising wrapper is the
     helper's assertion.** A top-level test statement
     `wrapper(lambda: helper(args))` reads as `helper(args)` when `wrapper`
@@ -2226,6 +2251,24 @@ mutant calibrates the rule; ripr reports only the static shape.
     `cfg["key"]`), and an owner source that does not parse. The membership
     rule does not govern `match` arm patterns. See RIPR-SPEC-0260 and #15691
     for match-arm evidence.
+
+35. **A changed literal argument of a short-circuiting local closure needs a
+    call that reads it** (#18096). The rule only withholds `exposed`; it never
+    credits. It engages on a one-token edit that changes one scalar literal
+    passed as the sole argument of `name(<literal>)`, where the owner holds
+    one top-level `def name(p)` whose body is a single `return <guard> or ...`
+    (or `and`), the guard is `Z`, `not Z`, `Z is None` or `Z is not None`, `Z`
+    is an owner parameter that is never rebound (no assignment, loop target,
+    `with`/`except` alias, walrus, `global` or `nonlocal`), and `p` does not
+    appear in the guard. Every strong related call must bind `Z` (by argument
+    or default) to a literal that settles the connective: a true guard for
+    `or`, a false one for `and`. The closure then returns before it reads its
+    argument, so old and new calls give those calls one result, and the change
+    reads `weakly_exposed` naming the unsettled guard (`not (user is None)`).
+    A call that binds `Z` to a name or object, a call no row reads, a guard
+    over the closure's own argument, a longer closure body, a module-level
+    callee, or an owner that rebinds `Z` keeps the existing verdict, so a test
+    whose `user` object tells the two arguments apart still reads `exposed`.
 
 ### Verdict ladder
 
@@ -3117,6 +3160,8 @@ strong assertions is retained.
   (rule 16), and the strong owner calls rule 20 reads.
 - `crates/ripr/src/analysis/language/python/term_activation.rs`: the
   changed call term and the guarded-return callee (rule 20).
+- `crates/ripr/src/analysis/language/python/closure_argument.rs`: the
+  short-circuiting local closure and its settled guard (rule 35).
 - `crates/ripr/src/analysis/language/python/effect_alignment.rs`: effect
   channels (rule 17), including the called-parameter form and the
   argument-rewrite gate, and self-computed expected values (rule 18).

@@ -1,0 +1,20 @@
+[[extend]]
+id = "RIPR-SPEC-0028"
+fixtures = [
+  "fixtures/python_deleted_guarded_assignment_outside",
+  "fixtures/python_deleted_guarded_assignment_entered",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/python_deleted_guarded_assignment_outside",
+  "fixtures/python_deleted_guarded_assignment_entered",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0156"
+fixtures = [
+  "fixtures/python_deleted_guarded_assignment_outside",
+  "fixtures/python_deleted_guarded_assignment_entered",
+]

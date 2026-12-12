@@ -1440,6 +1440,19 @@ fn classify_change_for_owner_inner<'a>(
             && !connective_swap_only
             && matches!(family, ProbeFamily::Predicate))
         .then(|| {
+            if no_behavior.sole_line_replacement
+                && let Some((old, source)) = old_line_text.zip(owner_source)
+                && let Some(read) = super::boundary::splat_length::evidence(
+                    line,
+                    line_text,
+                    old,
+                    owner,
+                    source,
+                    &related_candidates,
+                )
+            {
+                return Some(read);
+            }
             python_boundary_evidence(
                 line_text,
                 old_line_text,
@@ -1530,6 +1543,21 @@ fn classify_change_for_owner_inner<'a>(
                     &related_candidates,
                     &focus,
                 )
+                // A changed literal argument of a short-circuiting local
+                // closure (#18096) is never read when every strong related
+                // call settles the closure's guard.
+                .or_else(|| {
+                    owner_source.and_then(|source| {
+                        super::closure_argument::python_inactive_closure_argument_evidence(
+                            old,
+                            line_text,
+                            owner,
+                            source,
+                            &related_candidates,
+                            &focus,
+                        )
+                    })
+                })
             })
         })
         .flatten();
@@ -1880,7 +1908,16 @@ fn classify_change_for_owner_inner<'a>(
     let static_limit = if imported_literal_gap {
         None
     } else {
-        static_limit
+        static_limit.or_else(|| {
+            boundary
+                .as_ref()
+                .filter(|read| read.activation == BoundaryActivation::UnplacedSplat)
+                .map(|read| PythonStaticLimit {
+                    kind: StaticLimitKind::UnsupportedSyntax,
+                    evidence: format!("static_limit unsupported_syntax: {}", read.reason),
+                    missing: read.reason.clone(),
+                })
+        })
     };
     // An existing exact-list assertion cannot justify prescribing the same
     // assertion again when this bounded path cannot prove unequal values.
@@ -2586,7 +2623,10 @@ fn classify_change_for_owner_inner<'a>(
         } else if guarded_arm_downgraded {
             "Related tests reach the changed owner, but every strong related test call provably fails the guarding arm, so the changed line never executes under an observed input.".to_string()
         } else if term_downgraded {
-            "Related tests reach the changed term, but every strong related test call gives it the value 0.".to_string()
+            inactive_term
+                .as_ref()
+                .map(|term| term.infection.clone())
+                .unwrap_or_default()
         } else if imported_literal_gap {
             "Related tests reach the changed line, but its integer literal feeds an imported call the adapter does not evaluate.".to_string()
         } else if band_downgraded {
@@ -3178,8 +3218,15 @@ fn classify_change_for_owner_inner<'a>(
             .iter()
             .find(|helper| std::ptr::eq(helper.candidate.test, test))
         {
+            // Name the functions between the caller the test calls and the
+            // owner, so the reach reads as the real call chain (#17855).
+            let through = if helper.via.is_empty() {
+                String::new()
+            } else {
+                format!(" through {}", helper.via.join(" -> "))
+            };
             evidence.push(format!(
-                "{}: {} calls {} ({})",
+                "{}: {} calls {}{through} ({})",
                 if helper.candidate.relation == PythonRelationKind::RouteHelperCall {
                     "route_helper_call"
                 } else if helper.cross_module {

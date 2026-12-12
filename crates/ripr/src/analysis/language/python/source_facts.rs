@@ -77,6 +77,11 @@ pub(super) struct PythonSourceFacts {
     /// again for them.
     #[serde(default)]
     pub(super) derived_bindings: Option<super::derived_expectation::FileBindings>,
+    /// What this non-test module's own level proves about route
+    /// applications: factories and router inclusions (`route_apps.rs`,
+    /// #14144/#14145). Default for a test file or one that does not parse.
+    #[serde(default)]
+    pub(super) route_apps: super::route_apps::RouteAppFacts,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -688,6 +693,7 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
         star_facts: None,
         module_attribute_writes: Vec::new(),
         derived_bindings: None,
+        route_apps: super::route_apps::RouteAppFacts::default(),
     };
     let module = match parse_module_result(file, source) {
         Ok(Mod::Module(module)) => module,
@@ -778,6 +784,20 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
     }) {
         owner.class_facts.module_objects = module_objects.clone();
         owner.class_facts.module_rebound_names = module_rebound_names.clone();
+    }
+    if !is_test_file(file) {
+        let route_receivers: Vec<&str> = snapshot
+            .owners
+            .iter()
+            .flat_map(|owner| owner.route_receivers.iter().map(String::as_str))
+            .collect();
+        snapshot.route_apps = super::route_apps::route_app_facts(
+            written,
+            &module.body,
+            &imports,
+            &module_rebound_names,
+            &route_receivers,
+        );
     }
     mark_rebound_decorators(source, &mut snapshot.owners);
     super::decorator_guidance::mark_pydantic_validators(source, &module.body, &mut snapshot.owners);

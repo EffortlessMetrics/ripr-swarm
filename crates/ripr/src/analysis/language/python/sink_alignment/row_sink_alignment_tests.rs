@@ -44,6 +44,7 @@ fn row_align_owner(name: &str) -> PythonOwner {
         route_dispatch_ambiguous: false,
         route_dict_annotation: false,
         pydantic_validator: false,
+        route_app_aliases: Vec::new(),
     }
 }
 
@@ -90,6 +91,7 @@ fn row_importing_test(name: &str, imported: &str) -> PythonTest {
         simple_literal_parametrize: false,
         generated_inputs: Vec::new(),
         framework: super::super::PythonFramework::Pytest,
+        doctest_example: false,
         assertions: Vec::new(),
         assertion_admission: super::super::admission::PythonAssertionAdmission::NoAssertionLike,
         bare_sibling_modules: Vec::new(),

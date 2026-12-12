@@ -26,7 +26,9 @@ pub(crate) use assertion_dependency::{
 pub(crate) use assertion_dependency::{
     verified_anyhow_identity, verified_bolero_identity, verified_proptest_identity,
 };
-pub(crate) use cargo_input_identity::cargo_input_identity;
+pub(crate) use cargo_input_identity::{
+    cargo_configuration_may_select_a_target, cargo_input_identity,
+};
 pub(in crate::analysis) use cargo_targets::manifest_targets_scanned;
 pub(crate) use cargo_targets::{
     CargoHarnessVerdict, ManifestInventory, context_for_files,

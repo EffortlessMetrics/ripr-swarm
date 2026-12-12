@@ -918,7 +918,36 @@ impl ClassifiedProbeEvidence {
             }
             _ => None,
         };
+        // #18002: an entry call whose rstest case-by-table expansion passed
+        // the row budget contributes no rows, so the two guards above cannot
+        // see its arguments. What the owner receives is unread, the same as
+        // above.
+        let chain_budget_exhausted = match (context.owner_fn, context.helper_chain.as_ref()) {
+            (Some(owner), Some(chain))
+                if !chain_computed_inputs
+                    && chain_row_stop.is_none()
+                    && !matches!(context.probe.family, ProbeFamily::Predicate)
+                    && matches!(infect.state, StageState::Yes | StageState::Weak)
+                    && helper_only_reach(&context.related_tests) =>
+            {
+                crate::analysis::classify::case_table_budget_exhausted(
+                    owner,
+                    &chain_tests,
+                    Some(chain),
+                    context.index,
+                )
+            }
+            _ => false,
+        };
         let infect = match (context.owner_fn, context.helper_chain.as_ref()) {
+            (Some(_), Some(_)) if chain_budget_exhausted => StageEvidence::new(
+                StageState::Unknown,
+                Confidence::Low,
+                format!(
+                    "Infection unknown: {}",
+                    crate::analysis::classify::case_table_budget_reason()
+                ),
+            ),
             (Some(owner), Some(_))
                 if !matches!(context.probe.family, ProbeFamily::Predicate)
                     && (chain_computed_inputs || chain_row_stop.is_some())
@@ -1078,6 +1107,26 @@ impl ClassifiedProbeEvidence {
             }
             _ => propagate,
         };
+        // #16041: the related tests reach the owner only through a generic
+        // entry's trait dispatch, whose hops are not shown to hand the
+        // owner's result to the value they assert (fail closed).
+        let propagate = match context.owner_fn {
+            Some(owner)
+                if context.generic_dispatch_only_reach
+                    && helper_only_reach(&context.related_tests)
+                    && matches!(propagate.state, StageState::Yes | StageState::Weak) =>
+            {
+                StageEvidence::new(
+                    StageState::Unknown,
+                    Confidence::Low,
+                    format!(
+                        "Propagation unknown: the related tests reach `{}` only through a generic entry's trait dispatch, which is not shown to forward its result ({HELPER_RESULT_NOT_FORWARDED})",
+                        owner.name
+                    ),
+                )
+            }
+            _ => propagate,
+        };
         // #15104: nor may the sinks alone credit it (fail closed).
         let propagate = match context.owner_fn {
             Some(owner)
@@ -1127,11 +1176,16 @@ impl ClassifiedProbeEvidence {
         };
         let owner_return_pin = context
             .owner_fn
-            .and_then(|owner| OwnerReturnPin::establish(context.probe, owner, context.index))
-            // #14387: a guard-return pin reads the old owner as the new one
-            // with only the changed line swapped back, which holds only when
-            // the diff changes no other line of the owner.
-            .filter(|pin| pin.closed_guard_old_line_matches(context.owner_sole_change.as_deref()))
+            .and_then(|owner| {
+                let pin = OwnerReturnPin::establish(context.probe, owner, context.index)?;
+                // #14387: a closed guard-return pin needs the actual old owner.
+                // A single paired replacement reconstructs it from the diff.
+                pin.with_closed_guard_old_owner(
+                    context.owner_sole_change.as_deref(),
+                    owner,
+                    context.probe.location.line,
+                )
+            })
             .filter(|pin| {
                 // #17305: the new text of the owner's only changed line.
                 let sole_change = context
@@ -2047,6 +2101,18 @@ impl ClassifiedProbeEvidence {
                     assertion,
                     context.index,
                 )
+            },
+            &|test, assertion, receiver| {
+                context.owner_fn.is_some_and(|owner| {
+                    crate::analysis::classify::direct_collection_call_reaches_read(
+                        test,
+                        assertion,
+                        receiver,
+                        owner,
+                        context.index,
+                        pin_syntax,
+                    )
+                })
             },
         );
         let complete_proximity_oracles_only = reveal.complete_proximity_oracles_only;
@@ -3391,15 +3457,31 @@ fn transitive_caller_names(
     let mut visited = std::collections::HashSet::from([&owner.id]);
     let mut frontier = vec![owner];
     for _ in 0..MAX_CALLER_DEPTH {
+        // `call_names_function` is false unless the call's name equals the
+        // callee's, so only same-named frontier functions are tried. Keying
+        // the frontier by name keeps the result identical while each call
+        // costs one lookup instead of a scan of the whole frontier (#13754).
+        let mut frontier_by_name: std::collections::HashMap<&str, Vec<&FunctionSummary>> =
+            std::collections::HashMap::new();
+        for callee in &frontier {
+            frontier_by_name
+                .entry(callee.name.as_str())
+                .or_default()
+                .push(callee);
+        }
         let mut next = Vec::new();
         for function in index.functions().iter() {
             if visited.contains(&function.id) {
                 continue;
             }
             let reaches = function.calls.iter().any(|call| {
-                frontier
-                    .iter()
-                    .any(|callee| call_names_function(call, callee, function))
+                frontier_by_name
+                    .get(call.name.as_str())
+                    .is_some_and(|callees| {
+                        callees
+                            .iter()
+                            .any(|callee| call_names_function(call, callee, function))
+                    })
             });
             if reaches {
                 visited.insert(&function.id);

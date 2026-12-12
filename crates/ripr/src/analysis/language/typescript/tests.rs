@@ -21882,10 +21882,11 @@ fn owner_extraction_gap_discloses_module_scope_loop() -> Result<(), String> {
     )
 }
 
-/// #17563: a module-scope branch that holds a function is left to the owner
-/// extractor, so it gets no loop-or-branch disclosure.
+/// #17563: the lines of a module-scope branch that a function or class spans
+/// are left to the owner extractor; every other line of the statement is
+/// disclosed as a loop-or-branch gap (#17723 review).
 #[test]
-fn module_scope_branch_holding_a_function_is_not_a_gap_shape() {
+fn module_scope_branch_holding_a_function_discloses_only_its_other_lines() {
     let facts = |source: &str| {
         let allocator = oxc_allocator::Allocator::default();
         let ret =
@@ -21893,14 +21894,41 @@ fn module_scope_branch_holding_a_function_is_not_a_gap_shape() {
                 .parse();
         let mut shapes = Vec::new();
         super::owners::collect_gap_shapes_for_test(&ret.program.body, source, &mut shapes);
-        shapes.iter().map(|shape| shape.shape).collect::<Vec<_>>()
+        shapes
+            .iter()
+            .map(|shape| {
+                assert_eq!(shape.shape, "module-scope loop or branch");
+                shape.lines
+            })
+            .collect::<Vec<_>>()
     };
     assert_eq!(
         facts("if (process.env.X) {\n  globalThis.y = 1\n}\nwhile (false) {}\n"),
-        ["module-scope loop or branch", "module-scope loop or branch"]
+        [(1, 3), (4, 4)]
     );
-    assert!(facts("if (process.env.X) {\n  exports.f = function f() { return 1 }\n}\n").is_empty());
-    assert!(facts("try {\n  module.exports = () => 1\n} catch {}\n").is_empty());
+    // The function's own line is left to its owner; the branch around it
+    // is disclosed.
+    assert_eq!(
+        facts("if (process.env.X) {\n  exports.f = function f() { return 1 }\n}\n"),
+        [(1, 1), (3, 3)]
+    );
+    assert_eq!(
+        facts("try {\n  module.exports = () => 1\n} catch {}\n"),
+        [(1, 1), (3, 3)]
+    );
+    // #17723 review: a changed table write beside an arrow on the next line
+    // is owned by nothing, so its line is disclosed.
+    assert_eq!(
+        facts("if (enabled) {\n  TABLE[0] = 2;\n  callbacks.push(() => 0);\n}\n"),
+        [(1, 2), (4, 4)]
+    );
+    // A multi-line function keeps all of its lines.
+    assert_eq!(
+        facts(
+            "for (const k of keys) {\n  handlers[k] = function () {\n    return k;\n  };\n  seen += 1;\n}\n"
+        ),
+        [(1, 1), (5, 6)]
+    );
     assert!(facts("const a = 1\nmodule.exports = { a }\n").is_empty());
 }
 
@@ -23392,6 +23420,7 @@ mod dropped_term_tests;
 mod enum_member_tests;
 mod error_payload_tests;
 mod export_equals_tests;
+mod export_value_alias_tests;
 mod field_shadowed_method_tests;
 mod floating_promise_tests;
 mod folded_module_constant_tests;
@@ -23434,6 +23463,7 @@ mod nullish_chain_tests;
 mod object_row_callback_comment_tests;
 mod object_row_tests;
 mod out_dir_specifier_tests;
+mod overloaded_method_factory_tests;
 mod overwritten_method_tests;
 mod plain_class_entry_tests;
 mod playwright_fixture_tests;
