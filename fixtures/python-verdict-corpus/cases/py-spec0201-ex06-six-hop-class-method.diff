@@ -1,0 +1,9 @@
+diff --git a/demo/chain.py b/demo/chain.py
+--- a/demo/chain.py
++++ b/demo/chain.py
+@@ -26,4 +26,4 @@
+ 
+     @classmethod
+     def _f(cls):
+-        return 6
++        return 7

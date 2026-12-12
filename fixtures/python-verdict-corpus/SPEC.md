@@ -62,6 +62,21 @@ this repository's license, one per test library or library feature:
   of the same name in another module and a test that calls the helper
   directly. Every module and class name is unique across the subject, because
   a shared name makes the analyzer relate the wrong module's tests.
+- `authored-py-pytest-spec-controls` (#10617) pairs RIPR-SPEC-0028
+  example 6's credited route with a call that leaves the status unchecked.
+  Both 400 and 422 pass. The gap must suggest `response.status_code == 422`.
+  Three additional tests exercise RIPR-SPEC-0201 examples 1, 5 and 6
+  outside the single-return chain model. Each catches the edit. Only
+  the constructed ledger names `python_transitive_reach_unresolved`. The
+  façade constructs its own request, and the six-hop class-method call has
+  no constructor in the test to supply an alternative entry. The original
+  single-return controls still earn credit.
+- `authored-py-pytest-dunder-helper` covers RIPR-SPEC-0201 examples 7
+  and 8. Subscript assignment invokes `__setitem__`, which calls the
+  changed helper. The assertion on the stored value catches the edit.
+  Both that helper and an unused function have zero related tests.
+  The row for the helper records `dynamic_dispatch` and reach unknown.
+  The unused function stays at reach no with no named limit.
 - `authored-py-pytest-shapes`: language shapes. Dataclass defaults, `@property`,
   `@classmethod` and `@staticmethod`; decorator factories and wrappers;
   `asyncio.run` coroutines; list, dict and generator comprehensions and a
@@ -205,9 +220,11 @@ checks this corpus with every other.
 
 Each case scores as ideal, abstained, false actionable, false exposed, or
 false silent, and every row must equal its file under `expected/rows/`.
-Where RIPR-SPEC-0238 names a verdict that differs from today's ("today X"),
-the case keeps today's verdict in its labeling observation and its reasoning
-names the spec's.
+Cases with `record_evidence` also compare the exact missing discriminators
+and static limit kinds at the anchor, including their absence. This pins
+both halves of RIPR-SPEC-0238 example 33 and guards examples 26, 28 and 29
+against spurious limits. Labeling observations retain the historical reading
+when the expected row changes.
 
 ## Must Not
 

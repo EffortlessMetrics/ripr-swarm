@@ -1,0 +1,26 @@
+{
+  "case_id": "py-spec0201-ex05-post-with-local",
+  "subject_id": "authored-py-pytest-spec-controls",
+  "origin": "authored",
+  "anchor": "demo/prepared.py:3",
+  "behavior_family": "return_value",
+  "test_shape": "pytest_module_function_builds_local_instance",
+  "hard_case": true,
+  "truth": "discriminated",
+  "ideal_verdict": "credited",
+  "observed_verdict": "limited",
+  "followed_retarget": false,
+  "changed_since_labeling": false,
+  "observed_classifications": [
+    "no_static_path"
+  ],
+  "observed_evidence": {
+    "static_limit_kinds": [],
+    "missing_discriminators": []
+  },
+  "outcome": "abstained",
+  "contradictions": [],
+  "findings_scored": 1,
+  "findings_contradicted": 0,
+  "contradiction_counts": {}
+}

@@ -1,0 +1,35 @@
+{
+  "case_id": "py-spec0201-ex07-dunder-helper",
+  "subject_id": "authored-py-pytest-dunder-helper",
+  "origin": "authored",
+  "anchor": "mapping.py:9",
+  "behavior_family": "return_value",
+  "test_shape": "pytest_subscript_assignment_calls_helper",
+  "hard_case": true,
+  "truth": "discriminated",
+  "ideal_verdict": "credited",
+  "observed_verdict": "limited",
+  "followed_retarget": false,
+  "changed_since_labeling": false,
+  "observed_classifications": [
+    "static_unknown"
+  ],
+  "observed_evidence": {
+    "static_limit_kinds": [
+      "dynamic_dispatch"
+    ],
+    "missing_discriminators": []
+  },
+  "observed_reach": [
+    {
+      "state": "unknown",
+      "summary": "`_stored` may be reached through a dunder method Python invokes by syntax; the preview adapter cannot bind a test instance to its class, so test reach is not established.",
+      "related_tests_total": 0
+    }
+  ],
+  "outcome": "abstained",
+  "contradictions": [],
+  "findings_scored": 1,
+  "findings_contradicted": 0,
+  "contradiction_counts": {}
+}

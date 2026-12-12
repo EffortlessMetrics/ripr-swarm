@@ -102,6 +102,76 @@ fn anchored_findings_keep_only_candidate_current_findings_on_the_anchor() {
 }
 
 #[test]
+fn opted_in_rows_distinguish_named_limits_and_missing_discriminators() -> Result<(), String> {
+    let mut case = load_corpus(&python_corpus_dir())?
+        .cases
+        .into_iter()
+        .find(|case| case.case_id == "py-spec0201-ex02-same-class-name-from-other-module")
+        .ok_or("missing Python silent control")?;
+    case.anchor = anchor();
+    let project = |case: &Case, findings: Value| {
+        case_row(
+            case,
+            SubjectOrigin::Authored,
+            &json!({"findings": findings}),
+            None,
+            &BTreeSet::new(),
+        )
+        .map(|row| json!(row))
+    };
+    let silent = finding("no_static_path", 10, "candidate_current");
+    let mut named = silent.clone();
+    named["static_limit_kind"] = json!("python_transitive_reach_unresolved");
+    let mut stale = named.clone();
+    stale["source_currentness"] = json!("base_deleted");
+    let mut other = named.clone();
+    other["probe"]["line"] = json!(11);
+    let empty = project(&case, json!([silent, stale, other]))?;
+    let limited = project(&case, json!([named, named]))?;
+    assert_eq!(empty["observed_verdict"], limited["observed_verdict"]);
+    assert_eq!(
+        empty["observed_classifications"],
+        limited["observed_classifications"]
+    );
+    assert_eq!(empty["observed_evidence"]["static_limit_kinds"], json!([]));
+    assert_eq!(
+        limited["observed_evidence"]["static_limit_kinds"],
+        json!(["python_transitive_reach_unresolved"])
+    );
+
+    let mut route = finding("weakly_exposed", 10, "candidate_current");
+    route["activation"] = json!({"missing_discriminators": [
+        {"value": "response.status_code == 422"}, {"value": "body == 'expired'"}
+    ]});
+    let gap = project(&case, json!([route, route]))?;
+    assert_eq!(
+        gap["observed_evidence"]["missing_discriminators"],
+        json!(["body == 'expired'", "response.status_code == 422"])
+    );
+    case.record_evidence = false;
+    let legacy = project(&case, json!([route]))?;
+    assert!(legacy.get("observed_evidence").is_none());
+    Ok(())
+}
+
+#[test]
+fn reach_evidence_keeps_each_state_with_its_claim_and_count() -> Result<(), String> {
+    let mut limited = finding("static_unknown", 10, "candidate_current");
+    limited["ripr"]["reach"] = json!({"state": "unknown", "summary": "may be reached"});
+    limited["related_tests_total"] = json!(0);
+    let mut direct = finding("exposed", 10, "candidate_current");
+    direct["ripr"]["reach"]["summary"] = json!("one direct call");
+    let observations = observed_reach(&[&direct, &limited, &limited])?;
+    assert_eq!(observations.len(), 2);
+    direct["ripr"]["reach"]["summary"] = json!("may be reached");
+    limited["ripr"]["reach"]["summary"] = json!("one direct call");
+    assert_ne!(observations, observed_reach(&[&direct, &limited])?);
+    limited["ripr"]["reach"]["summary"] = Value::Null;
+    assert!(observed_reach(&[&limited]).is_err());
+    Ok(())
+}
+
+#[test]
 fn declared_binding_reads_only_a_let_declaration() {
     assert_eq!(
         declared_binding("    let end = input.rfind(delim).map_or(0, |i| i);"),
@@ -1571,6 +1641,11 @@ fn expected_report_rejects_rows_that_change_scoring_definition() -> Result<(), S
         ("anchor", json!("other.rs:99")),
         ("ideal_verdict", json!("gap")),
         ("packet_provenance", json!("producer")),
+        ("observed_reach", json!([])),
+        (
+            "observed_evidence",
+            json!({"static_limit_kinds": [], "missing_discriminators": []}),
+        ),
     ] {
         let mut changed = original.clone();
         changed[field] = value;

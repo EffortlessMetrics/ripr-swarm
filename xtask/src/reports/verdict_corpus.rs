@@ -204,6 +204,13 @@ pub(crate) struct Case {
     /// (see `verdict_corpus_oracle.rs`); scored apart from the verdict.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) expected_oracle: Option<ExpectedOracle>,
+    /// Pin limit kinds and missing discriminator values even when a change
+    /// to this evidence would leave the class and verdict alone.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) record_evidence: bool,
+    /// Compare the reach claim with its summary and related-test count.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) record_reach: bool,
 }
 
 /// What ripr said when the case was labeled, on the full pinned checkout and
@@ -731,6 +738,68 @@ pub(crate) fn ratio(numerator: usize, denominator: usize) -> Ratio {
     }
 }
 
+/// Evidence from the same candidate-current findings as the verdict. Retain
+/// empty sets so cases can require the absence of a named limitation.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ObservedEvidence {
+    static_limit_kinds: BTreeSet<String>,
+    missing_discriminators: BTreeSet<String>,
+}
+
+fn observed_evidence(anchored: &[&Value]) -> ObservedEvidence {
+    ObservedEvidence {
+        static_limit_kinds: anchored
+            .iter()
+            .filter_map(|finding| finding.get("static_limit_kind")?.as_str())
+            .map(str::to_owned)
+            .collect(),
+        missing_discriminators: anchored
+            .iter()
+            .filter_map(|finding| {
+                finding
+                    .pointer("/activation/missing_discriminators")?
+                    .as_array()
+            })
+            .flatten()
+            .filter_map(|item| item.get("value")?.as_str())
+            .map(str::to_owned)
+            .collect(),
+    }
+}
+
+/// Keep each summary paired with the reach state and count it describes.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ObservedReach {
+    state: String,
+    summary: String,
+    related_tests_total: u64,
+}
+
+fn observed_reach(anchored: &[&Value]) -> Result<BTreeSet<ObservedReach>, String> {
+    anchored
+        .iter()
+        .map(|finding| {
+            let read = |path| {
+                finding
+                    .pointer(path)
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                    .ok_or_else(|| format!("anchored finding lacks reach evidence at {path}"))
+            };
+            Ok(ObservedReach {
+                state: read("/ripr/reach/state")?,
+                summary: read("/ripr/reach/summary")?,
+                related_tests_total: finding
+                    .get("related_tests_total")
+                    .and_then(Value::as_u64)
+                    .ok_or("anchored finding lacks related_tests_total")?,
+            })
+        })
+        .collect()
+}
+
 /// One scored case. The committed expected state is these rows alone: each
 /// carries its own contradiction counts, so the corpus summary is a function
 /// of the rows (`summarize`) and no shared summary file is committed.
@@ -754,6 +823,10 @@ pub(crate) struct CaseRow {
     /// against the full pinned checkout before accepting the new verdict.
     pub(crate) changed_since_labeling: bool,
     pub(crate) observed_classifications: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) observed_evidence: Option<ObservedEvidence>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) observed_reach: Option<BTreeSet<ObservedReach>>,
     pub(crate) outcome: Outcome,
     /// The tests catch the change, every spec example the case cites requires
     /// an abstention and the case accepts `limited`: its spec withholds the
@@ -985,6 +1058,12 @@ pub(crate) fn case_row(
         changed_since_labeling: observed != case.labeling_observation.full_checkout_verdict
             || classes != case.labeling_observation.full_checkout_classifications,
         observed_classifications: classes,
+        observed_evidence: case.record_evidence.then(|| observed_evidence(&anchored)),
+        observed_reach: case
+            .record_reach
+            .then(|| observed_reach(&anchored))
+            .transpose()
+            .map_err(|err| format!("case {}: {err}", case.case_id))?,
         outcome: score(case.truth.state, observed),
         abstention_expected: abstention_expected(case, reject_examples),
         contradictions: contradictions.into_iter().collect(),
@@ -1230,6 +1309,8 @@ pub(crate) fn expected_report(dir: &Path) -> Result<Report, String> {
             || row.ideal_verdict != case.expected.ideal_verdict
             || row.ideal_verdict != case.truth.state.ideal()
             || row.packet_provenance != case.perl_facts.as_ref().map(|facts| facts.provenance)
+            || row.observed_evidence.is_some() != case.record_evidence
+            || row.observed_reach.is_some() != case.record_reach
             || row.outcome != score(case.truth.state, row.observed_verdict)
             || row.abstention_expected != abstention_expected(case, &reject_examples)
         {
