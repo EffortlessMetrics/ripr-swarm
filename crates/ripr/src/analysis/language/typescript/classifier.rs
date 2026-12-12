@@ -10192,6 +10192,9 @@ pub(crate) struct OwnerLineContext<'a> {
     /// Whole-file one-for-one replacement established by the diff-owning driver.
     /// A per-line old counterpart alone cannot rule out other removed calls.
     pub(crate) single_line_replacement: bool,
+    /// One aligned replacement in the owner. Other owners can have their
+    /// own aligned edits. Only a proof confined to this owner can use it.
+    pub(crate) single_owner_replacement: bool,
     /// Trimmed removed lines of the changed file that could have thrown the
     /// old side's error (#13827, [`removed_line_may_throw`]). The message pin
     /// needs every one of them to be the changed throw's own paired old line:
@@ -10243,6 +10246,7 @@ pub(crate) fn owner_line_context<'a>(
         named_limitations_from_ownership,
         named_limitations_from_spy,
         single_line_replacement: false,
+        single_owner_replacement: false,
         removed_throw_candidates: Vec::new(),
         cross_module_fan_in_limited: false,
     }
@@ -10804,8 +10808,24 @@ fn classify_resolved_owner_once(
     // Oracle-based limitations fire from oracle-eligible candidates even when
     // there is no static_limit. We always compute them; they are empty when there
     // are no oracle-eligible candidates or no qualifying assertions.
-    let named_limitations_from_oracle =
-        named_limitations_for_oracle_candidates(owner, related_candidates, &probe_shape.family);
+    let argument_witnesses = super::argument_boundary::witnesses(
+        &probe_shape.family,
+        (
+            line,
+            line_text,
+            old_line_text.filter(|_| context.single_owner_replacement),
+        ),
+        owner,
+        related_candidates,
+        alias_map,
+        workspace_root,
+    );
+    let named_limitations_from_oracle = named_limitations_for_oracle_candidates(
+        owner,
+        related_candidates,
+        &probe_shape.family,
+        &argument_witnesses,
+    );
     // Oracle metadata evidence lines (RIPR-SPEC-0085 §PR5).
     // Emitted from the strongest owner-call-observing assertion across
     // candidates. ADDITIVE: does not change oracle_kind, oracle_strength,
@@ -11135,7 +11155,16 @@ fn classify_resolved_owner_once(
     };
     let mut predicate_activations: Vec<TypeScriptPredicateActivation> = related_candidates
         .iter()
-        .map(|candidate| row_activation(candidate, None))
+        .enumerate()
+        .map(|(index, candidate)| {
+            if matches!(predicate_boundary, TsPredicateBoundary::Parsed { .. })
+                && argument_witnesses.get(index) == Some(&true)
+            {
+                TypeScriptPredicateActivation::Witnessed
+            } else {
+                row_activation(candidate, None)
+            }
+        })
         .collect();
     let mut boundary_fact: Option<Option<TypeScriptBoundaryFact>> = None;
     // Only an unresolved row on a plain owner call path can change with the
