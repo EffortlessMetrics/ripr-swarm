@@ -1,0 +1,36 @@
+# Golden Output Changes
+
+## Pending — python_public_method_helper_reach (1)
+
+Reason:
+RIPR-SPEC-0201: helper_owner_call rows list a test that names an attribute the changed line reads first (#18345)
+
+Command:
+`cargo xtask goldens bless python_public_method_helper_reach --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+
+## Pending — python_public_method_helper_reach (2)
+
+Reason:
+RIPR-SPEC-0201: diff.patch drops its trailing blank context line; input identity only (#18345)
+
+Command:
+`cargo xtask goldens bless python_public_method_helper_reach --reason "..."`
+
+Updated:
+- `expected/check.json`
+
+## Pending — python_public_method_helper_reach (3)
+
+Reason:
+RIPR-SPEC-0028: main #18699 names helper-only rows as exact-value oracles not graded against this probe; class and oracle_alignment unchanged
+
+Command:
+`cargo xtask goldens bless python_public_method_helper_reach --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

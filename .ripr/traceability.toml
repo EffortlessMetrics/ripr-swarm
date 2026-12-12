@@ -17025,7 +17025,7 @@ tests = [
   "crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::getattr_and_foreign_receiver_are_not_edges",
   "crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::nested_inner_function_self_call_is_not_an_edge",
   "crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::lambda_self_call_is_not_an_edge",
-  "crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::depth_five_names_limitation_and_depth_six_stays_silent",
+  "crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::depth_five_relates_and_depth_six_stays_silent",
   "crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::direct_owner_call_stays_related_not_this_limitation",
   "crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::cross_module_function_facade_without_class_construction_stays_silent",
   "crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::no_tests_stay_silent",
@@ -17047,11 +17047,20 @@ tests = [
   "crates/ripr/src/analysis/language/python/dunder_helper_reach_tests.rs::given_dict_subscript_without_owner_import_when_helper_changes_then_no_static_path",
   "crates/ripr/src/analysis/language/python/dunder_helper_reach_tests.rs::given_owner_import_and_dict_subscript_when_helper_changes_then_static_unknown_by_design",
   "crates/ripr/src/analysis/language/python/dunder_helper_reach_tests.rs::given_two_reaching_dunders_when_test_uses_the_second_then_evidence_names_it",
-  "crates/ripr/src/analysis/language/python/dunder_helper_reach_tests.rs::given_helper_called_only_from_init_when_class_constructed_then_reading_unchanged",
+  "crates/ripr/src/analysis/language/python/dunder_helper_reach_tests.rs::given_helper_called_only_from_init_when_class_constructed_then_related_through_init",
   "crates/ripr/src/analysis/language/python/dunder_helper_reach_tests.rs::given_call_chain_from_dunder_when_depth_exceeds_bound_then_helper_has_no_entry",
   "crates/ripr/src/analysis/language/python/related_tests/dunder_protocol/tests.rs::construction_and_protocol_free_dunders_never_match",
   "crates/ripr/src/analysis/language/python/related_tests/dunder_protocol/tests.rs::subscript_kinds_map_to_item_dunders",
   "crates/ripr/src/analysis/language/python/related_tests/dunder_protocol/tests.rs::builtin_and_statement_protocols",
+  "crates/ripr/src/analysis/language/python/same_class_caller_reach_tests.rs::given_intermediate_method_defined_twice_when_helper_changes_then_no_same_class_reach",
+  "crates/ripr/src/analysis/language/python/same_class_caller_reach_tests.rs::given_caller_called_on_another_class_beside_owner_class_reference_then_no_same_class_reach",
+  "crates/ripr/src/analysis/language/python/same_class_caller_reach_tests.rs::given_test_replaces_helper_through_annotated_or_tuple_target_then_no_same_class_reach",
+  "crates/ripr/src/analysis/language/python/same_class_caller_reach_tests.rs::given_keyword_call_before_attribute_setter_when_helper_changes_then_setter_row_first",
+  "crates/ripr/src/analysis/language/python/same_class_caller_reach_tests.rs::given_changed_line_stores_one_attribute_and_reads_another_then_reader_row_first",
+  "crates/ripr/src/analysis/language/python/related_tests/same_class_callers/tests.rs::replacement_guard_reads_every_assignment_target_form",
+  "crates/ripr/src/analysis/language/python/related_tests/same_class_callers/tests.rs::replacement_guard_keeps_reads_and_unrelated_targets",
+  "crates/ripr/src/analysis/language/python/related_tests/same_class_callers/tests.rs::replacement_guard_fails_closed_on_an_unparsable_body",
+  "crates/ripr/src/analysis/language/python/classify/tests.rs::self_attribute_names_skips_store_targets_and_keeps_reads",
   "crates/ripr/src/analysis/language/python/tests.rs::unbound_dunder_reach_stage_is_unknown_while_ordinary_untested_owner_stays_no",
 ]
 fixtures = [
@@ -17068,6 +17077,7 @@ code = [
   "crates/ripr/src/analysis/language/python/related_tests.rs",
   "crates/ripr/src/analysis/language/python/related_tests/dunder_entries.rs",
   "crates/ripr/src/analysis/language/python/related_tests/dunder_protocol.rs",
+  "crates/ripr/src/analysis/language/python/related_tests/same_class_callers.rs",
   "crates/ripr/src/analysis/language/python/static_limits.rs",
 ]
 outputs = [

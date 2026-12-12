@@ -10,6 +10,8 @@ Linked issues:
 
 - [#4765](https://github.com/EffortlessMetrics/ripr-swarm/issues/4765) —
   method owners reached only through other methods are a silent `no_static_path`.
+- [#18332](https://github.com/EffortlessMetrics/ripr-swarm/issues/18332) —
+  slice 2: relate the tests that call a same-class caller as `helper_owner_call`.
 
 Linked PRs:
 
@@ -43,9 +45,11 @@ object's public surface (another method, a protocol method such as
 the analogous situation (`rust_transitive_reach_unresolved`, SPEC-0114). Python
 says nothing, so the finding reads as "no test reaches this".
 
-Relating those tests as `helper_owner_call` is a later slice and depends on
-[#4568](https://github.com/EffortlessMetrics/ripr-swarm/issues/4568)
-(function-to-helper / cross-module façade). This spec names the limitation only.
+Slice 1 named the limitation only. Slice 2 (#18332, "Same-class caller
+relation" below) relates the tests that call a same-class caller as
+`helper_owner_call`; the limitation now attaches only where that relation
+relates no test (a test that only constructs the class, a guard withholds the
+relation, or the instance is built in a fixture or `setUp`).
 
 ## Behavior
 
@@ -79,6 +83,11 @@ non-receiver attributes are not edges. A same-named class imported from another
 module does not fire. A cross-module function façade that never constructs the
 owner class does not fire.
 
+Since slice 2, a test that calls a class method reaching the owner is usually
+related through `helper_owner_call` first, so that entry call names the
+limitation only when that relation is withheld (see "Same-class caller
+relation").
+
 ### When found
 
 Set `Finding.static_limit_kind = Some(StaticLimitKind::PythonTransitiveReachUnresolved)`.
@@ -98,6 +107,86 @@ The classification **stays `no_static_path`**. The witness is **not** added to
 
 Leave the finding exactly as the direct-call classifier produced it.
 
+### Same-class caller relation (slice 2, #18332)
+
+Before the limitation is considered, a method owner relates through the
+same-class methods that call it, the way a module helper relates through the
+functions that call it (#4568) and a method reached from a protocol dunder
+relates through that dunder (#13776, example 7):
+
+1. The owner is a `Method` or `ClassMethod`, not a dunder, its name is defined
+   exactly once in its class body, and no other class of the owner's file
+   defines a method of that name (a subclass there may override the method the
+   `self.` call dispatches to).
+2. A caller is a method of the same file and class whose `same_class_callees`
+   path reaches the owner within five hops (the edges of the trigger
+   condition: `self.` / `cls.` calls and bound-method aliases; no `getattr`,
+   `super()`, nested function, lambda or `@staticmethod` edges).
+   `__init_subclass__` and `__del__` are never callers; `__init__` is. A
+   method name defined more than once in the class body is no hop (the last
+   definition binds it, and the extractor does not tell which one that is),
+   so an earlier definition's edge never stands for a later one (#18375).
+3. A test relates when its own relation to a caller is oracle-eligible: it
+   calls the caller on a receiver bound to the class (`Parser().parse(...)`),
+   or constructs the class for `__init__` (`constructor_call`). For a caller
+   that is not a dunder, the call itself must be on such a receiver: the class
+   imported from the owner's module called through (`Parser.parse(`),
+   constructed inline (`Parser(...).parse(`), bound once to a local (`p =
+   Parser(...)` then `p.parse(`), or a setup-hook or literal fixture instance
+   of the class. A separate reference to the class beside `Other().parse()`
+   relates nothing (#18375). The nearest
+   caller the test relates to is named in the `helper_owner_call: <caller>
+   calls ...` evidence line.
+
+4. The test body names the owner's class through an import of the owner's
+   module, names no other workspace class that defines a method of the
+   owner's name (a subclass or namesake whose method may run instead), and
+   does not replace that name (a patch helper, `setattr`/`delattr`,
+   `obj.name` as the target of a plain, annotated, augmented, tuple, `for`,
+   `with` or `del` statement, or its own `def name(` in the body; a body that
+   does not parse counts as replacing it; any patch decorator on the test
+   withholds it too). The same filter applies to a
+   method owner reached from a protocol dunder (example 7), so a test that
+   patches the owner no longer relates through the dunder.
+5. Row order (#18345): helper rows (`helper_owner_call`, and the module and
+   route helper rows that share the list) whose test body names an
+   attribute the changed line reads through `self.` / `cls.` (with or without
+   its leading underscores, so `self._max_table_width` matches a test that
+   sets `max_table_width`; a method call such as `self._clamp(` is not an
+   attribute read) are listed first, each group keeping its earlier order.
+   The match is textual: the test body mentions the name, whether it sets it
+   or not. A plain or annotated assignment target (`self.output` in
+   `self.output = self.limit`) is a store, not a read; an augmented target
+   (`self.count += 1`) reads. A changed line that only stores names no
+   attribute and leaves the order as it was. A changed line that is a piece
+   of a longer statement (its code ends with `,` outside its own brackets, or
+   it closes a bracket it did not open, as in the keyword line
+   `width=self.width,` of a call) or that starts with `return`, `yield`,
+   `assert` or `raise` stores nothing, so all its attributes read. The keyword-argument preference
+   (#15292) applies inside each group and never moves a helper row that names
+   no such attribute ahead of one that does (#18375). No row gains or loses a
+   relation or an oracle. Consumers that take the first
+   related row see this order: a decorator-control static limit (`skip`,
+   `xfail`, an unresolved `pytest.param` id) names the first such test in it.
+   A later credit-ranked sort (module-value, module-constant or bool credit)
+   may reorder the rows again.
+
+Known limits: the edge list over-approximates (a recorded `self.` call under a
+dead branch or after a `return` still counts); the class reference is read
+from the test body only, so a test that builds the instance in a pytest
+fixture or a unittest `setUp` relates nothing through this route, and a
+subclass defined at module level of the test file is not seen.
+
+The relation is `helper_owner_call`: reach only, never an oracle, so the finding
+reads at most `weakly_exposed` (or `static_unknown` where another limit holds),
+never `exposed`, and the limitation below does not attach because a test is
+related. A test that only constructs the class still relates nothing when
+`__init__` does not reach the owner (example 1 keeps the limitation).
+
+Measured on real mutmut outcomes in #18332: killed mutants in parse and
+jmespath.py move from `no_static_path` to `weakly_exposed`, and surviving ones
+move with them, so the reading stays weak.
+
 ## Required Evidence
 
 - Positive fixture: `fixtures/python_transitive_reach_positive/` — limitation fires.
@@ -111,7 +200,8 @@ Leave the finding exactly as the direct-call classifier produced it.
 
 ## Non-Goals
 
-- Relating the witnessing test at medium confidence (`helper_owner_call`).
+- Relating a test that only constructs the class or only references it; the
+  slice 2 relation needs the test to relate to a caller (#18332).
 - Tracing dunder protocol dispatch (`console.print(table)` → `__rich_console__`)
   except insofar as constructing the class plus an internal `self.` path is
   enough to *name* the limitation. The one exception is a syntactically
@@ -156,7 +246,8 @@ read as written below.
    with no syntactic protocol (`__rich_console__`, `__repr__`, `__call__`)
    never satisfies the rule, constructor and finalizer dunders (`__init__`,
    `__new__`, `__post_init__`, `__init_subclass__`, `__del__`) never start the
-   reach, so a helper called only from `__init__` keeps its earlier reading,
+   protocol reach (a helper `__init__` reaches relates only through the
+   same-class caller relation when a test constructs the class, #18332),
    and dunders never reach another class's helper (name mangling keys the
    helper to its own class).
 8. Whenever the implicit-dunder `dynamic_dispatch` limit attaches (a dunder
@@ -167,16 +258,26 @@ read as written below.
    withholds that claim (#15339). An untested owner with no such limit keeps
    reach `no` with "0 related". The class stays `static_unknown`, and the
    stage never reads `yes` from this rule.
+9. `Parser('a').parse('x, y')` in a test, `parse` -> `self._split` ->
+   `self._strip`: a change in `_split` or `_strip` reads `weakly_exposed` with
+   the test related as `helper_owner_call` through `Parser.parse`, no oracle
+   (#18332). A helper `__init__` reaches relates a test that constructs the
+   class through `Parser.__init__`. A same-file subclass overriding the helper,
+   a same-named class from another module, a `getattr` dispatch, a call only
+   inside a nested function, and a six-hop chain relate nothing.
 
 ## Test Mapping
 
 - `crates/ripr/src/analysis/language/python/transitive_reach.rs`
 - `crates/ripr/src/analysis/language/python/dunder_helper_reach_tests.rs`
+- `crates/ripr/src/analysis/language/python/same_class_caller_reach_tests.rs`
 - `crates/ripr/src/analysis/language/python/tests.rs::unbound_dunder_reach_stage_is_unknown_while_ordinary_untested_owner_stays_no`
 - `fixtures/python_dunder_truthiness_foreign_import/`
 - `crates/ripr-contract/src/domain/language.rs::tests::static_limit_kind_wire_strings_are_stable`
 - `fixtures/python_transitive_reach_positive/`
 - `fixtures/python_transitive_reach_negative/`
+- `fixtures/python_public_method_helper_reach/` (same-class caller relation and row order)
+- `crates/ripr/src/analysis/language/python/classify/tests.rs::self_attribute_names_reads_self_and_cls_attributes_only`
 
 ## Implementation Mapping
 
@@ -185,6 +286,7 @@ read as written below.
 | `StaticLimitKind::PythonTransitiveReachUnresolved` | `crates/ripr-contract/src/domain/language.rs` |
 | Same-class callee facts | `crates/ripr/src/analysis/language/python/same_class_callees.rs` |
 | BFS + post-classify attach | `crates/ripr/src/analysis/language/python/transitive_reach.rs` |
+| Same-class caller relation (slice 2) | `crates/ripr/src/analysis/language/python/related_tests/same_class_callers.rs` |
 | Classifier wiring | `crates/ripr/src/analysis/language/python/classify.rs` |
 | Stop-reason map | `crates/ripr/src/analysis/language/python.rs` |
 
@@ -201,5 +303,6 @@ read as written below.
 
 ## Follow-up Boundary
 
-Relating method-to-method tests as `helper_owner_call` remains owned by #4568
-and is not part of this named-limitation slice.
+Slice 2 (#18332) relates method-to-method tests as `helper_owner_call`.
+`getattr` name dispatch (`getattr(self, "_token_led_" + kind)`) and functions
+passed as values (#18171) remain unrelated.

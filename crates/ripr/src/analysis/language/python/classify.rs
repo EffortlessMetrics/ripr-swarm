@@ -691,6 +691,30 @@ fn classify_change_for_owner_inner<'a>(
             .iter()
             .any(|candidate| std::ptr::eq(candidate.test, helper.candidate.test))
     });
+    // #18345: reach-only rows list first the tests that name an attribute the
+    // changed line reads through `self.` (`max_table_width` for a change to
+    // `table_width > self._max_table_width`), so the rows a reader sees first
+    // are the tests that configure the changed state. Ordering only: no row
+    // gains or loses a relation or an oracle.
+    let changed_attributes = self_attribute_names(line_text);
+    let names_changed_attribute = |test: &PythonTest| {
+        changed_attributes
+            .iter()
+            .any(|name| text_names_identifier(&test.body_text, name))
+    };
+    if !changed_attributes.is_empty() {
+        helper_callers.sort_by_key(|helper| !names_changed_attribute(helper.candidate.test));
+    }
+    // The keyword preference below keeps this order among helper rows
+    // (#18375 review), so it reads which rows are helper rows.
+    let helper_row_tests: Vec<&PythonTest> = if changed_attributes.is_empty() {
+        Vec::new()
+    } else {
+        helper_callers
+            .iter()
+            .map(|helper| helper.candidate.test)
+            .collect()
+    };
     // #12955: with no related test at all, whether too many cross-module
     // callers went unfollowed decides between `no_static_path` and unknown.
     let cross_module_over_cap = related_candidates.is_empty()
@@ -862,6 +886,12 @@ fn classify_change_for_owner_inner<'a>(
         owner,
         line_text,
         old_line_text,
+        &|test: &PythonTest| {
+            helper_row_tests
+                .iter()
+                .any(|helper| std::ptr::eq(*helper, test))
+                .then(|| names_changed_attribute(test))
+        },
     );
     // Match the same first runnable relation the repair-placement producer
     // selects. Strong credit elsewhere already closes the finding.
@@ -3530,4 +3560,191 @@ fn agreed_phrase(agreed: &[bool]) -> &'static str {
         (false, true) => "false",
         _ => "true or both false",
     }
+}
+
+/// The attribute names a line reads through `self.` / `cls.`, each also
+/// without its leading underscores (`self._max_table_width` gives
+/// `_max_table_width` and `max_table_width`), the public spelling a test
+/// sets through a property. A method call (`self._clamp(`) is not an
+/// attribute read, and a receiver must start a name (`myself.`, `a.self.`
+/// and `self.self.` inner receivers do not count).
+///
+/// A plain or annotated assignment target (`self.output = ...`,
+/// `self.output: int = ...`, `self.a, self.b = ...`) is a store, not a read
+/// (#18375 review); an augmented target (`self.count += 1`) reads the
+/// attribute first and stays. A line that only stores gives no names, so it
+/// leaves the row order as it was. A continuation line of a longer statement
+/// stores nothing as far as this line shows, so all its attributes read.
+fn self_attribute_names(line: &str) -> Vec<String> {
+    let is_ident = |c: char| c.is_alphanumeric() || c == '_';
+    let targets_end = assignment_targets_end(line);
+    let mut names = Vec::new();
+    for receiver in ["self.", "cls."] {
+        for (index, _) in line.match_indices(receiver) {
+            if line[..index]
+                .chars()
+                .next_back()
+                .is_some_and(|c| is_ident(c) || c == '.')
+            {
+                continue;
+            }
+            let after = &line[index + receiver.len()..];
+            let name: String = after.chars().take_while(|c| is_ident(*c)).collect();
+            let rest = after[name.len()..].trim_start();
+            if rest.starts_with('(') {
+                continue;
+            }
+            if is_store_target(line, index, rest, targets_end) {
+                continue;
+            }
+            let public = name.trim_start_matches('_').to_string();
+            for candidate in [name, public] {
+                if !candidate.is_empty() && !names.contains(&candidate) {
+                    names.push(candidate);
+                }
+            }
+        }
+    }
+    names
+}
+
+/// Whether the `self.` / `cls.` attribute at byte `index`, followed by
+/// `rest`, is a store target of the line: a whole target (next comes `=`,
+/// `,`, or an annotation `:` at the start of the statement) at bracket depth
+/// zero, left of the last plain
+/// top-level `=` (`targets_end`), or the whole subject of a bare annotation
+/// (`self.output: int`). A subscript or deeper attribute (`self.items[0] =`,
+/// `self.a.b =`) reads the attribute, and so does an augmented target.
+fn is_store_target(line: &str, index: usize, rest: &str, targets_end: Option<usize>) -> bool {
+    // An annotation (`self.output: int`) only starts a statement; elsewhere
+    // a `:` closes a compound header (`if self.ready: x = 1`), which reads.
+    let starts_statement = line[..index].trim().is_empty();
+    let whole_target = rest.starts_with(',')
+        || (rest.starts_with(':') && starts_statement)
+        || (rest.starts_with('=') && !rest.starts_with("=="));
+    if !whole_target {
+        return false;
+    }
+    let mut depth_at_index = None;
+    scan_line_code(line, |offset, _, depth| {
+        if offset >= index {
+            depth_at_index = Some(depth);
+            return false;
+        }
+        true
+    });
+    if depth_at_index != Some(0) {
+        return false;
+    }
+    match targets_end {
+        Some(end) => index < end,
+        None => {
+            rest.starts_with(':')
+                && starts_statement
+                && !line.trim_end().ends_with(':')
+                && !ends_like_statement_piece(line)
+        }
+    }
+}
+
+/// The byte offset of the last plain `=` at bracket depth zero outside a
+/// string (not `==`, `!=`, `<=`, `>=`, `:=` or an augmented `+=`), which
+/// ends the assignment targets of the line; `None` when the line assigns
+/// nothing.
+///
+/// A line that cannot be told from a piece of a longer statement is read as
+/// assigning nothing, so its attributes stay reads: one whose code ends with
+/// `,` outside its own brackets or closes a bracket it did not open (a
+/// continuation line of a call
+/// such as `width=self.width, indent=self.indent,`, where `=` binds a
+/// keyword argument), and one that starts with `return`, `yield`, `assert`
+/// or `raise` (`return self.a, lambda v=1: v`).
+fn assignment_targets_end(line: &str) -> Option<usize> {
+    let bytes = line.as_bytes();
+    let first_word = line
+        .trim_start()
+        .split(|c: char| !c.is_alphanumeric() && c != '_')
+        .next();
+    if matches!(first_word, Some("return" | "yield" | "assert" | "raise")) {
+        return None;
+    }
+    if ends_like_statement_piece(line) {
+        return None;
+    }
+    let mut end = None;
+    scan_line_code(line, |offset, byte, depth| {
+        if byte == b'=' && depth == 0 {
+            let compound = offset
+                .checked_sub(1)
+                .and_then(|at| bytes.get(at))
+                .is_some_and(|prev| b"=!<>:+-*/%&|^@".contains(prev));
+            if !compound && bytes.get(offset + 1) != Some(&b'=') {
+                end = Some(offset);
+            }
+        }
+        true
+    });
+    end
+}
+
+/// Whether the code of `line` ends with a `,` outside any bracket the line
+/// opened, or closes a bracket it did not open: a piece of a statement that
+/// spans lines, not the start of one (`self.out = call(a,` starts one).
+fn ends_like_statement_piece(line: &str) -> bool {
+    let mut ends_with_open_comma = false;
+    let mut closes_unopened_bracket = false;
+    scan_line_code(line, |_, byte, depth| {
+        if !byte.is_ascii_whitespace() {
+            ends_with_open_comma = byte == b',' && depth == 0;
+        }
+        if depth == 0 && matches!(byte, b')' | b']' | b'}') {
+            closes_unopened_bracket = true;
+        }
+        true
+    });
+    closes_unopened_bracket || ends_with_open_comma
+}
+
+/// Visits each byte of `line` outside string literals, up to a `#` comment,
+/// with the bracket depth before it, until `visit` returns false.
+fn scan_line_code(line: &str, mut visit: impl FnMut(usize, u8, usize) -> bool) {
+    let mut depth = 0usize;
+    let mut quote: Option<u8> = None;
+    let mut escaped = false;
+    for (offset, &byte) in line.as_bytes().iter().enumerate() {
+        if let Some(open) = quote {
+            if escaped {
+                escaped = false;
+            } else if byte == b'\\' {
+                escaped = true;
+            } else if byte == open {
+                quote = None;
+            }
+            continue;
+        }
+        if byte == b'#' {
+            return;
+        }
+        if !visit(offset, byte, depth) {
+            return;
+        }
+        match byte {
+            b'\'' | b'"' => quote = Some(byte),
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+}
+
+/// Whether `text` holds `name` as a whole identifier, not inside a longer one.
+fn text_names_identifier(text: &str, name: &str) -> bool {
+    let is_ident = |c: char| c.is_alphanumeric() || c == '_';
+    text.match_indices(name).any(|(index, _)| {
+        !text[..index].chars().next_back().is_some_and(is_ident)
+            && !text[index + name.len()..]
+                .chars()
+                .next()
+                .is_some_and(is_ident)
+    })
 }

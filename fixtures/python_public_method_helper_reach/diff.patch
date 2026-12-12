@@ -1,0 +1,10 @@
+--- a/reach/gauge.py
++++ b/reach/gauge.py
+@@ -3,6 +3,6 @@ class Gauge:
+         self.limit = limit
+ 
+     def _clamp(self, value):
+-        if value > self.limit:
++        if value >= self.limit:
+             return self.limit
+         return value

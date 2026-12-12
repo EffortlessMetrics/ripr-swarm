@@ -650,11 +650,12 @@ const INIT_HELPER_PY: &str = "class Cache:
 ";
 
 #[test]
-fn given_helper_called_only_from_init_when_class_constructed_then_reading_unchanged()
+fn given_helper_called_only_from_init_when_class_constructed_then_related_through_init()
 -> Result<(), String> {
     // Constructor dunders start no dunder search: `_check` has no reaching
-    // dunder, so construction alone neither relates it through a
-    // `helper_owner_call` row nor withdraws the same-class limitation.
+    // dunder. Construction runs `__init__`, which calls `self._check`, so the
+    // same-class caller relation (#18332) relates the test through
+    // `Cache.__init__`: weak reach, no oracle, never `exposed`.
     let mut owners = extract_owners(Path::new("src/cachetools/__init__.py"), INIT_HELPER_PY);
     apply_class_facts(&mut owners);
     let check = owners
@@ -666,13 +667,13 @@ fn given_helper_called_only_from_init_when_class_constructed_then_reading_unchan
 
     let finding = finding_at(INIT_HELPER_PY, tests, "if m < 0:")?;
 
-    assert_ne!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
-    assert_ne!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    assert_reached_without_credit(&finding);
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
     assert!(
-        !finding
+        finding
             .evidence
             .iter()
-            .any(|line| line.starts_with("helper_owner_call:")),
+            .any(|line| line.starts_with("helper_owner_call: Cache.__init__ calls")),
         "{:?}",
         finding.evidence
     );
@@ -681,7 +682,6 @@ fn given_helper_called_only_from_init_when_class_constructed_then_reading_unchan
         Some(StaticLimitKind::DynamicDispatch),
         "{finding:?}"
     );
-    assert_eq!(finding.class, ExposureClass::NoStaticPath, "{finding:?}");
     Ok(())
 }
 

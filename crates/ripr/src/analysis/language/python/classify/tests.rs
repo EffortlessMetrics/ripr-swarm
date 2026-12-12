@@ -8148,3 +8148,110 @@ fn parametrized_splat_length_checks_the_result_selected_by_each_guard() -> Resul
     assert_eq!(separated.class, ExposureClass::Exposed, "{separated:?}");
     Ok(())
 }
+
+// #18345: the related-row reorder keys on the attributes a changed line reads
+// through `self.` / `cls.`, with and without leading underscores, and never on
+// a longer receiver (`myself.`), a chained attribute (`a.self.`, the inner
+// receiver of `self.self.`) or a method call (`self._clamp(`).
+#[test]
+fn self_attribute_names_reads_self_and_cls_attributes_only() {
+    assert_eq!(
+        super::self_attribute_names("if table_width > self._max_table_width:"),
+        vec![
+            "_max_table_width".to_string(),
+            "max_table_width".to_string()
+        ]
+    );
+    assert_eq!(
+        super::self_attribute_names("return cls.limit + myself.other + a.self.x"),
+        vec!["limit".to_string()]
+    );
+    assert!(super::self_attribute_names("if value > limit:").is_empty());
+    assert_eq!(
+        super::self_attribute_names("if self.self.depth > self._clamp(x):"),
+        vec!["self".to_string()]
+    );
+}
+
+// #18375 review: a plain, annotated or tuple assignment target is a store,
+// not a read; an augmented target reads first; a subscript or deeper
+// attribute target reads the attribute it indexes.
+#[test]
+fn self_attribute_names_skips_store_targets_and_keeps_reads() {
+    let names = |line: &str| super::self_attribute_names(line);
+    assert_eq!(
+        names("        self.output = self.limit"),
+        vec!["limit".to_string()]
+    );
+    assert_eq!(
+        names("self.output: int = self.limit"),
+        vec!["limit".to_string()]
+    );
+    assert_eq!(names("self.a, self.b = self.c, 1"), vec!["c".to_string()]);
+    assert_eq!(names("self.a = self.b = self.c"), vec!["c".to_string()]);
+    assert!(names("        self.output = value").is_empty());
+    assert!(names("    self.output: int").is_empty());
+    assert_eq!(
+        names("self.count += self.step"),
+        vec!["count".to_string(), "step".to_string()]
+    );
+    assert_eq!(
+        names("self.items[self.key] = value"),
+        vec!["items".to_string(), "key".to_string()]
+    );
+    assert_eq!(names("self.inner.depth = 1"), vec!["inner".to_string()]);
+    assert_eq!(
+        names("return self.a == self.b"),
+        vec!["a".to_string(), "b".to_string()]
+    );
+    assert_eq!(names("if self.ready: x = 1"), vec!["ready".to_string()]);
+    assert_eq!(
+        names("result = call(limit=self.limit)"),
+        vec!["limit".to_string()]
+    );
+    assert_eq!(names("x = '=' if self.on else 0"), vec!["on".to_string()]);
+}
+
+#[test]
+fn self_attribute_names_reads_attributes_on_continuation_lines() {
+    let names = |line: &str| super::self_attribute_names(line);
+    // Keyword arguments on a continuation line of a call are not targets.
+    assert_eq!(
+        names("    width=self.width, indent=self.indent,"),
+        vec!["width".to_string(), "indent".to_string()]
+    );
+    assert_eq!(names("    self.b, key=1,"), vec!["b".to_string()]);
+    assert_eq!(names("    self.b, key=1)"), vec!["b".to_string()]);
+    assert_eq!(
+        names("    self.k: self.v,  # entry"),
+        vec!["k".to_string(), "v".to_string()]
+    );
+    assert_eq!(names("return self.a, lambda v=1: v"), vec!["a".to_string()]);
+    // Controls: a whole assignment statement still stores its targets.
+    assert_eq!(names("self.a, self.b = self.c, 1"), vec!["c".to_string()]);
+    assert_eq!(
+        names("self.out = call(self.limit,"),
+        vec!["limit".to_string()]
+    );
+    assert_eq!(
+        names("self.out = call(self.limit)  # note,"),
+        vec!["limit".to_string()]
+    );
+}
+
+#[test]
+fn text_names_identifier_matches_whole_identifiers_only() {
+    assert!(super::text_names_identifier(
+        "t.max_table_width = 5",
+        "max_table_width"
+    ));
+    assert!(!super::text_names_identifier(
+        "t.max_table_widths = 5",
+        "max_table_width"
+    ));
+    assert!(!super::text_names_identifier(
+        "t._max_table_width_x",
+        "max_table_width"
+    ));
+    assert!(!super::text_names_identifier("no match here", "limit"));
+}

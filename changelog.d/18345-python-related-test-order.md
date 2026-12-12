@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Python: when a private method relates through the public methods of its class that call it, the tests whose bodies mention an attribute name the changed line reads now come first (`test_max_table_width` for a change to `table_width > self._max_table_width` in prettytable), instead of whichever callers and tests came first. No test gains or loses its link or an oracle ([#18345](https://github.com/EffortlessMetrics/ripr-swarm/issues/18345)).

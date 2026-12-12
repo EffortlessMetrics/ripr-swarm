@@ -28,6 +28,7 @@ mod dunder_protocol;
 mod project_names;
 mod route_response;
 mod route_response_bindings;
+mod same_class_callers;
 mod test_local_shadow;
 pub(super) use dunder_entries::{
     PythonClassFacts, apply_class_facts, operator_entry_in_text_with_factories, with_entry,
@@ -396,11 +397,19 @@ pub(super) fn sort_related_candidates(candidates: &mut [PythonRelatedCandidate<'
 /// the first row and the repair placement name a test that supplies the
 /// changed input when one exists. Order only: no relation, oracle or class is
 /// read from it.
+///
+/// `helper_row_names_attribute` is `Some(names)` for a reach-only helper row
+/// (RIPR-SPEC-0201 item 5, #18345): whether its test names an attribute the
+/// changed line reads. Inside a run, the helper rows that name one keep the
+/// lead over those that do not, and the keyword order applies inside each
+/// group; each helper row stays in a helper row's slot, so a direct row
+/// keeps its place (#18375 review).
 pub(super) fn prefer_candidates_passing_changed_parameters(
     candidates: &mut [PythonRelatedCandidate<'_>],
     owner: &PythonOwner,
     line_text: &str,
     old_line_text: Option<&str>,
+    helper_row_names_attribute: &dyn Fn(&PythonTest) -> Option<bool>,
 ) {
     let names: Vec<&str> = owner
         .parameters
@@ -427,6 +436,35 @@ pub(super) fn prefer_candidates_passing_changed_parameters(
             tie.sort_by_cached_key(|candidate| {
                 keyword_pass_order(&candidate.test.body_text, &names, owner_name)
             });
+            keep_attribute_helper_rows_first(tie, helper_row_names_attribute);
+        }
+    }
+}
+
+/// Stably moves the helper rows whose test names a changed-line attribute
+/// ahead of the other helper rows, within the slots helper rows already hold.
+fn keep_attribute_helper_rows_first(
+    tie: &mut [PythonRelatedCandidate<'_>],
+    helper_row_names_attribute: &dyn Fn(&PythonTest) -> Option<bool>,
+) {
+    let slots: Vec<(usize, bool)> = tie
+        .iter()
+        .enumerate()
+        .filter_map(|(slot, candidate)| {
+            helper_row_names_attribute(candidate.test).map(|names| (slot, names))
+        })
+        .collect();
+    if slots.iter().all(|(_, names)| *names) || slots.iter().all(|(_, names)| !*names) {
+        return;
+    }
+    let mut rows: Vec<(bool, PythonRelatedCandidate<'_>)> = slots
+        .iter()
+        .filter_map(|&(slot, names)| tie.get(slot).map(|candidate| (names, *candidate)))
+        .collect();
+    rows.sort_by_key(|(names, _)| !*names);
+    for (&(slot, _), (_, candidate)) in slots.iter().zip(rows) {
+        if let Some(entry) = tie.get_mut(slot) {
+            *entry = candidate;
         }
     }
 }
@@ -607,8 +645,18 @@ pub(super) fn helper_owner_call_candidates_indexed<'a>(
     all_tests: &'a [PythonTest],
     by_class: Option<&DunderOwnerIndex>,
 ) -> Vec<HelperOwnerCallCandidate<'a>> {
+    // A method owner relates through the same-class methods that call it
+    // (RIPR-SPEC-0201 slice 2), after any protocol dunder that reaches it.
+    let same_class = same_class_callers::same_class_method_callers(owner, owners);
+    let dunders = dunder_entry_callers(owner, owners, by_class);
     let (callers, dunder_module_helper): (Vec<HelperCaller<'_>>, bool) =
-        if let Some(callers) = dunder_entry_callers(owner, owners, by_class) {
+        if dunders.is_some() || !same_class.is_empty() {
+            let mut callers: Vec<&PythonOwner> = dunders.unwrap_or_default();
+            for caller in same_class {
+                if !callers.iter().any(|seen| std::ptr::eq(*seen, caller)) {
+                    callers.push(caller);
+                }
+            }
             (
                 callers
                     .into_iter()
@@ -621,8 +669,24 @@ pub(super) fn helper_owner_call_candidates_indexed<'a>(
         } else {
             (module_function_callers(owner, owners), true)
         };
+    // Method owners, whether reached from a protocol dunder or a same-class
+    // caller (#18332).
+    let method_owner_route = !dunder_module_helper && !owner.class_path.is_empty();
     let mut found =
         helper_candidates_from_callers(owner, callers, all_tests, dunder_module_helper, owners);
+    if method_owner_route {
+        // #18332 review: the test must reach the owner's own class, not a
+        // namesake caller on another class or a subclass that overrides the
+        // owner, and must not patch the owner away.
+        found.retain(|candidate| {
+            same_class_callers::test_keeps_same_class_reach(
+                candidate.candidate.test,
+                &candidate.caller,
+                owner,
+                owners,
+            )
+        });
+    }
     if dunder_module_helper {
         let routed = route_scope_handler_candidates(owner, owners, all_tests, &found);
         found.extend(routed);
