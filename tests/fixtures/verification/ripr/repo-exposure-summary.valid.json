@@ -1,0 +1,480 @@
+{
+  "basis": "canonical_actionable_gap",
+  "format": "repo-exposure-summary-json",
+  "limits": {
+    "top_files_limit": 25,
+    "top_files_total": 30,
+    "top_files_truncated": true
+  },
+  "metadata": {
+    "base": null,
+    "head": "HEAD",
+    "mode": "draft",
+    "root": "."
+  },
+  "metrics": {
+    "canonical_gap_records": 60,
+    "grip_class": {
+      "activation_unknown": 0,
+      "discrimination_unknown": 0,
+      "intentional": 0,
+      "observation_unknown": 0,
+      "opaque": 0,
+      "propagation_unknown": 0,
+      "reachable_unrevealed": 0,
+      "strongly_gripped": 0,
+      "suppressed": 0,
+      "ungripped": 58,
+      "weakly_gripped": 2
+    },
+    "headline_eligible_seams": 60,
+    "raw_actionable_seam_records": 0,
+    "raw_seams": 60,
+    "suppressed_exposure_gaps": 0,
+    "unsuppressed_exposure_gaps": 0
+  },
+  "owner_opt_outs": {
+    "owners": [
+      "src/m1.rs::g",
+      "src/m10.rs::g",
+      "src/m11.rs::g",
+      "src/m12.rs::g",
+      "src/m13.rs::g",
+      "src/m14.rs::g",
+      "src/m15.rs::g",
+      "src/m16.rs::g",
+      "src/m17.rs::g",
+      "src/m18.rs::g",
+      "src/m19.rs::g",
+      "src/m2.rs::g",
+      "src/m20.rs::g",
+      "src/m21.rs::g",
+      "src/m22.rs::g",
+      "src/m23.rs::g",
+      "src/m24.rs::g",
+      "src/m25.rs::g",
+      "src/m26.rs::g",
+      "src/m27.rs::g",
+      "src/m28.rs::g",
+      "src/m29.rs::g",
+      "src/m3.rs::g",
+      "src/m30.rs::g",
+      "src/m4.rs::g",
+      "src/m5.rs::g",
+      "src/m6.rs::g",
+      "src/m7.rs::g",
+      "src/m8.rs::g",
+      "src/m9.rs::g"
+    ],
+    "reason": "owner_mutants_skip",
+    "seam_ids": [
+      "1937f5f47ebfd405",
+      "2820f7a15350aab5",
+      "31eeb3c0941ab2ba",
+      "4a58b396c791aa8a",
+      "500086882fc56973",
+      "50333b9c0fb71c52",
+      "6b5df235aa7a07df",
+      "6c272ec02663fb6d",
+      "72ab912727e83fbf",
+      "7780661293d9d0c7",
+      "795382e09cc1e4d5",
+      "7c8fed683f50b111",
+      "7cf823dbef41cffa",
+      "83d39894088a84d2",
+      "84c3344cf256c1af",
+      "893c69346b152895",
+      "89c4d5418107148d",
+      "8fa2e4dccb455f8a",
+      "a7559945d55bedd1",
+      "afc927f4f48381aa",
+      "b44538090d56cf27",
+      "b8690bbfeba70c27",
+      "bbe9c18c3874d081",
+      "cbe37bf18ef252ed",
+      "cd34c8d332f4693f",
+      "dfec0df92743839f",
+      "e15e41ffb4fc4823",
+      "e5a483a964f8c0d2",
+      "eb88b2019b67e7bd",
+      "f7b9190714b99832"
+    ],
+    "withheld": 30
+  },
+  "reason_breakdown": {
+    "actionability": {},
+    "gap_state": {
+      "static_limitation": 60
+    },
+    "grip_class": {
+      "activation_unknown": 0,
+      "discrimination_unknown": 0,
+      "intentional": 0,
+      "observation_unknown": 0,
+      "opaque": 0,
+      "propagation_unknown": 0,
+      "reachable_unrevealed": 0,
+      "strongly_gripped": 0,
+      "suppressed": 0,
+      "ungripped": 58,
+      "weakly_gripped": 2
+    },
+    "seam_kind": {}
+  },
+  "ripr_version": "0.11.0",
+  "schema_version": "0.1",
+  "scope": "repo",
+  "tool": "ripr",
+  "top_files": [
+    {
+      "canonical_gap_records": 2,
+      "file": "src/m1.rs",
+      "headline_eligible_seams": 2,
+      "raw_seams": 2,
+      "reason_breakdown": {
+        "actionability": {},
+        "grip_class": {
+          "weakly_gripped": 2
+        }
+      },
+      "suppressed_exposure_gaps": 0,
+      "unsuppressed_exposure_gaps": 0
+    },
+    {
+      "canonical_gap_records": 2,
+      "file": "src/m10.rs",
+      "headline_eligible_seams": 2,
+      "raw_seams": 2,
+      "reason_breakdown": {
+        "actionability": {},
+        "grip_class": {
+          "ungripped": 2
+        }
+      },
+      "suppressed_exposure_gaps": 0,
+      "unsuppressed_exposure_gaps": 0
+    },
+    {
+      "canonical_gap_records": 2,
+      "file": "src/m11.rs",
+      "headline_eligible_seams": 2,
+      "raw_seams": 2,
+      "reason_breakdown": {
+        "actionability": {},
+        "grip_class": {
+          "ungripped": 2
+        }
+      },
+      "suppressed_exposure_gaps": 0,
+      "unsuppressed_exposure_gaps": 0
+    },
+    {
+      "canonical_gap_records": 2,
+      "file": "src/m12.rs",
+      "headline_eligible_seams": 2,
+      "raw_seams": 2,
+      "reason_breakdown": {
+        "actionability": {},
+        "grip_class": {
+          "ungripped": 2
+        }
+      },
+      "suppressed_exposure_gaps": 0,
+      "unsuppressed_exposure_gaps": 0
+    },
+    {
+      "canonical_gap_records": 2,
+      "file": "src/m13.rs",
+      "headline_eligible_seams": 2,
+      "raw_seams": 2,
+      "reason_breakdown": {
+        "actionability": {},
+        "grip_class": {
+          "ungripped": 2
+        }
+      },
+      "suppressed_exposure_gaps": 0,
+      "unsuppressed_exposure_gaps": 0
+    },
+    {
+      "canonical_gap_records": 2,
+      "file": "src/m14.rs",
+      "headline_eligible_seams": 2,
+      "raw_seams": 2,
+      "reason_breakdown": {
+        "actionability": {},
+        "grip_class": {
+          "ungripped": 2
+        }
+      },
+      "suppressed_exposure_gaps": 0,
+      "unsuppressed_exposure_gaps": 0
+    },
+    {
+      "canonical_gap_records": 2,
+      "file": "src/m15.rs",
+      "headline_eligible_seams": 2,
+      "raw_seams": 2,
+      "reason_breakdown": {
+        "actionability": {},
+        "grip_class": {
+          "ungripped": 2
+        }
+      },
+      "suppressed_exposure_gaps": 0,
+      "unsuppressed_exposure_gaps": 0
+    },
+    {
+      "canonical_gap_records": 2,
+      "file": "src/m16.rs",
+      "headline_eligible_seams": 2,
+      "raw_seams": 2,
+      "reason_breakdown": {
+        "actionability": {},
+        "grip_class": {
+          "ungripped": 2
+        }
+      },
+      "suppressed_exposure_gaps": 0,
+      "unsuppressed_exposure_gaps": 0
+    },
+    {
+      "canonical_gap_records": 2,
+      "file": "src/m17.rs",
+      "headline_eligible_seams": 2,
+      "raw_seams": 2,
+      "reason_breakdown": {
+        "actionability": {},
+        "grip_class": {
+          "ungripped": 2
+        }
+      },
+      "suppressed_exposure_gaps": 0,
+      "unsuppressed_exposure_gaps": 0
+    },
+    {
+      "canonical_gap_records": 2,
+      "file": "src/m18.rs",
+      "headline_eligible_seams": 2,
+      "raw_seams": 2,
+      "reason_breakdown": {
+        "actionability": {},
+        "grip_class": {
+          "ungripped": 2
+        }
+      },
+      "suppressed_exposure_gaps": 0,
+      "unsuppressed_exposure_gaps": 0
+    },
+    {
+      "canonical_gap_records": 2,
+      "file": "src/m19.rs",
+      "headline_eligible_seams": 2,
+      "raw_seams": 2,
+      "reason_breakdown": {
+        "actionability": {},
+        "grip_class": {
+          "ungripped": 2
+        }
+      },
+      "suppressed_exposure_gaps": 0,
+      "unsuppressed_exposure_gaps": 0
+    },
+    {
+      "canonical_gap_records": 2,
+      "file": "src/m2.rs",
+      "headline_eligible_seams": 2,
+      "raw_seams": 2,
+      "reason_breakdown": {
+        "actionability": {},
+        "grip_class": {
+          "ungripped": 2
+        }
+      },
+      "suppressed_exposure_gaps": 0,
+      "unsuppressed_exposure_gaps": 0
+    },
+    {
+      "canonical_gap_records": 2,
+      "file": "src/m20.rs",
+      "headline_eligible_seams": 2,
+      "raw_seams": 2,
+      "reason_breakdown": {
+        "actionability": {},
+        "grip_class": {
+          "ungripped": 2
+        }
+      },
+      "suppressed_exposure_gaps": 0,
+      "unsuppressed_exposure_gaps": 0
+    },
+    {
+      "canonical_gap_records": 2,
+      "file": "src/m21.rs",
+      "headline_eligible_seams": 2,
+      "raw_seams": 2,
+      "reason_breakdown": {
+        "actionability": {},
+        "grip_class": {
+          "ungripped": 2
+        }
+      },
+      "suppressed_exposure_gaps": 0,
+      "unsuppressed_exposure_gaps": 0
+    },
+    {
+      "canonical_gap_records": 2,
+      "file": "src/m22.rs",
+      "headline_eligible_seams": 2,
+      "raw_seams": 2,
+      "reason_breakdown": {
+        "actionability": {},
+        "grip_class": {
+          "ungripped": 2
+        }
+      },
+      "suppressed_exposure_gaps": 0,
+      "unsuppressed_exposure_gaps": 0
+    },
+    {
+      "canonical_gap_records": 2,
+      "file": "src/m23.rs",
+      "headline_eligible_seams": 2,
+      "raw_seams": 2,
+      "reason_breakdown": {
+        "actionability": {},
+        "grip_class": {
+          "ungripped": 2
+        }
+      },
+      "suppressed_exposure_gaps": 0,
+      "unsuppressed_exposure_gaps": 0
+    },
+    {
+      "canonical_gap_records": 2,
+      "file": "src/m24.rs",
+      "headline_eligible_seams": 2,
+      "raw_seams": 2,
+      "reason_breakdown": {
+        "actionability": {},
+        "grip_class": {
+          "ungripped": 2
+        }
+      },
+      "suppressed_exposure_gaps": 0,
+      "unsuppressed_exposure_gaps": 0
+    },
+    {
+      "canonical_gap_records": 2,
+      "file": "src/m25.rs",
+      "headline_eligible_seams": 2,
+      "raw_seams": 2,
+      "reason_breakdown": {
+        "actionability": {},
+        "grip_class": {
+          "ungripped": 2
+        }
+      },
+      "suppressed_exposure_gaps": 0,
+      "unsuppressed_exposure_gaps": 0
+    },
+    {
+      "canonical_gap_records": 2,
+      "file": "src/m26.rs",
+      "headline_eligible_seams": 2,
+      "raw_seams": 2,
+      "reason_breakdown": {
+        "actionability": {},
+        "grip_class": {
+          "ungripped": 2
+        }
+      },
+      "suppressed_exposure_gaps": 0,
+      "unsuppressed_exposure_gaps": 0
+    },
+    {
+      "canonical_gap_records": 2,
+      "file": "src/m27.rs",
+      "headline_eligible_seams": 2,
+      "raw_seams": 2,
+      "reason_breakdown": {
+        "actionability": {},
+        "grip_class": {
+          "ungripped": 2
+        }
+      },
+      "suppressed_exposure_gaps": 0,
+      "unsuppressed_exposure_gaps": 0
+    },
+    {
+      "canonical_gap_records": 2,
+      "file": "src/m28.rs",
+      "headline_eligible_seams": 2,
+      "raw_seams": 2,
+      "reason_breakdown": {
+        "actionability": {},
+        "grip_class": {
+          "ungripped": 2
+        }
+      },
+      "suppressed_exposure_gaps": 0,
+      "unsuppressed_exposure_gaps": 0
+    },
+    {
+      "canonical_gap_records": 2,
+      "file": "src/m29.rs",
+      "headline_eligible_seams": 2,
+      "raw_seams": 2,
+      "reason_breakdown": {
+        "actionability": {},
+        "grip_class": {
+          "ungripped": 2
+        }
+      },
+      "suppressed_exposure_gaps": 0,
+      "unsuppressed_exposure_gaps": 0
+    },
+    {
+      "canonical_gap_records": 2,
+      "file": "src/m3.rs",
+      "headline_eligible_seams": 2,
+      "raw_seams": 2,
+      "reason_breakdown": {
+        "actionability": {},
+        "grip_class": {
+          "ungripped": 2
+        }
+      },
+      "suppressed_exposure_gaps": 0,
+      "unsuppressed_exposure_gaps": 0
+    },
+    {
+      "canonical_gap_records": 2,
+      "file": "src/m30.rs",
+      "headline_eligible_seams": 2,
+      "raw_seams": 2,
+      "reason_breakdown": {
+        "actionability": {},
+        "grip_class": {
+          "ungripped": 2
+        }
+      },
+      "suppressed_exposure_gaps": 0,
+      "unsuppressed_exposure_gaps": 0
+    },
+    {
+      "canonical_gap_records": 2,
+      "file": "src/m4.rs",
+      "headline_eligible_seams": 2,
+      "raw_seams": 2,
+      "reason_breakdown": {
+        "actionability": {},
+        "grip_class": {
+          "ungripped": 2
+        }
+      },
+      "suppressed_exposure_gaps": 0,
+      "unsuppressed_exposure_gaps": 0
+    }
+  ]
+}
