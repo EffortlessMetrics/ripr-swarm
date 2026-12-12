@@ -1426,3 +1426,10 @@ fn an_enclosing_attribute_gate_stays_linear_in_the_file() -> Result<(), String> 
     );
     Ok(())
 }
+
+/// `normalized` keeps a leading `..` chain instead of popping it (#19173).
+#[test]
+fn normalized_keeps_a_leading_parent_chain() {
+    assert_eq!(normalized(Path::new("../..")), Some(PathBuf::from("../..")));
+    assert_eq!(normalized(Path::new("a/../..")), Some(PathBuf::from("..")));
+}

@@ -48,6 +48,25 @@ fn producer_root_spellings_and_escape_decoys_are_distinct() -> Result<(), String
     Ok(())
 }
 
+/// #19173: a recorded relative root keeps its leading `..` chain, so `../..`
+/// binds `../../target/..` but not a path with fewer `..`.
+#[test]
+fn a_leading_parent_chain_in_the_recorded_root_is_kept() -> Result<(), String> {
+    let root = std::env::current_dir()
+        .and_then(|path| path.canonicalize())
+        .map_err(|error| error.to_string())?;
+    let relative = "target/ripr/workflow/after.check-findings.json";
+    let deep = format!("../../{relative}");
+    let shallow = format!("../{relative}");
+    if !recorded_workflow_path_matches(&root, "../..", Some(&deep), relative)? {
+        return Err("../.. did not bind ../../target/...".to_string());
+    }
+    if recorded_workflow_path_matches(&root, "../..", Some(&shallow), relative)? {
+        return Err("../.. bound ../target/...".to_string());
+    }
+    Ok(())
+}
+
 /// #11444: the canonical root is a verbatim `\\?\D:\..` path on Windows,
 /// while the producer records the invoked spelling (a drive-letter path, either
 /// separator). Both name one place and must bind.

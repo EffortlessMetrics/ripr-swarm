@@ -140,3 +140,6 @@ pub(crate) fn relative_import_base(test_file: &Path, source: &str) -> Option<Pat
     }
     Some(base)
 }
+
+#[cfg(test)]
+mod tests;
