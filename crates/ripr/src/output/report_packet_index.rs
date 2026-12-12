@@ -245,7 +245,7 @@ pub(crate) fn build_report_packet_index_report(
         || entries.iter().any(|grouped| {
             matches!(
                 grouped.entry.status.as_str(),
-                "warn" | "incomplete" | "unreadable" | "acknowledged" | "malformed"
+                "warn" | "incomplete" | "unreadable" | "acknowledged" | "malformed" | "stale"
             )
         })
     {
@@ -351,7 +351,9 @@ const START_HERE_GROUP: &str = "start_here";
 /// hoisted into `Start here:` keeps the `missing` state and the regeneration
 /// command it would have carried inside its group.
 fn push_entry(out: &mut String, entry: &IndexEntry) {
-    if entry.available {
+    if entry.available && entry.status == "stale" {
+        out.push_str(&format!("- {}: stale ({})\n", entry.label, entry.path));
+    } else if entry.available {
         out.push_str(&format!("- {}: {}\n", entry.label, entry.path));
     } else {
         match entry.status.as_str() {
@@ -1013,6 +1015,11 @@ fn status_for_spec(spec: &ArtifactSpec) -> String {
             .map(|status| front_panel_status(&status))
             .unwrap_or_else(|| spec.default_status.to_string());
     }
+    if spec.id == "first_useful_action"
+        && spec.json_path.as_deref().is_some_and(first_action_is_stale)
+    {
+        return "stale".to_string();
+    }
     if spec.id == "check_pr" {
         return read_markdown_status(&spec.path).unwrap_or_else(|| spec.default_status.to_string());
     }
@@ -1046,6 +1053,18 @@ fn front_panel_status(status: &str) -> String {
         // token is not credited as available. `incomplete` lands here too.
         _ => "incomplete".to_string(),
     }
+}
+
+fn first_action_is_stale(path: &Path) -> bool {
+    #[derive(serde::Deserialize)]
+    struct FirstActionState {
+        status: String,
+    }
+
+    crate::bounded_input::read_repository_artifact(path)
+        .ok()
+        .and_then(|text| serde_json::from_str::<FirstActionState>(&text).ok())
+        .is_some_and(|report| report.status == "stale")
 }
 
 fn read_json_status(spec: &ArtifactSpec) -> Option<String> {
