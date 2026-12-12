@@ -6517,22 +6517,16 @@ pub(crate) fn named_import_owner_locals<'t>(
         .collect()
 }
 
-/// Whether a body-local destructuring declaration (`const { cost } = h`,
-/// `const { a: cost } = h`, `let [cost] = fns`) names `local` anywhere in
-/// its pattern, read from the opening bracket to its match so a pattern
-/// spread over several lines or holding a default initializer
-/// (`const { cost = fallback } = h`) is read whole, in every declarator of
-/// the statement. Any mention counts as a shadow: a renamed import local
-/// (`import { owner as local }`, `import local from`) has no destructuring
-/// that could re-anchor it to the owner, so this reads more widely than the
-/// owner-name check and fails closed.
 /// Whether the destructures that name the owner in the test body are
 /// settled enough to trust the line scanner (#6940): each scanned line is a
 /// `const` declaration that is code (not inside a comment or a string), the
 /// masked body has no other destructuring pattern naming the owner (a
 /// renamed, array or multi-line rebind the scanner cannot read), the body
 /// makes no `require` call besides those lines (a second load of the barrel
-/// can rewrite it first), and the file never writes the owner name.
+/// can rewrite it first), the file never writes the owner name, and no
+/// file-level or enclosing binding of the name exists that a call outside a
+/// nested block's destructure would reach. Each scanned pattern's braces
+/// must be code in the masked line, not braces inside a string.
 fn owner_name_destructures_are_settled(
     test: &TypeScriptTest,
     owner_name: &str,
@@ -6578,7 +6572,7 @@ fn destructure_patterns_naming(masked: &str, name: &str) -> usize {
     ["const", "let", "var"]
         .into_iter()
         .map(|keyword| {
-            identifier_offsets(&masked, keyword)
+            identifier_offsets(masked, keyword)
                 .into_iter()
                 .map(|at| {
                     declarator_patterns(&masked[at + keyword.len()..])
@@ -6590,6 +6584,15 @@ fn destructure_patterns_naming(masked: &str, name: &str) -> usize {
         .sum()
 }
 
+/// Whether a body-local destructuring declaration (`const { cost } = h`,
+/// `const { a: cost } = h`, `let [cost] = fns`) names `local` anywhere in
+/// its pattern, read from the opening bracket to its match so a pattern
+/// spread over several lines or holding a default initializer
+/// (`const { cost = fallback } = h`) is read whole, in every declarator of
+/// the statement. Any mention counts as a shadow: a renamed import local
+/// (`import { owner as local }`, `import local from`) has no destructuring
+/// that could re-anchor it to the owner, so this reads more widely than the
+/// owner-name check and fails closed.
 fn local_destructured_in_test_body(body: &str, local: &str) -> bool {
     let masked = ts_mask_literals_and_comments(body);
     ["const", "let", "var"].into_iter().any(|keyword| {
