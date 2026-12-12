@@ -480,6 +480,7 @@ pub use ripr::domain::ORACLE_ALIGNMENT_VALUES
 pub use ripr::domain::OracleKind
 pub use ripr::domain::OracleStrength
 pub use ripr::domain::OwnerKind
+pub use ripr::domain::PreviewLanguageId
 pub use ripr::domain::Probe
 pub use ripr::domain::ProbeFamily
 pub use ripr::domain::ProbeId

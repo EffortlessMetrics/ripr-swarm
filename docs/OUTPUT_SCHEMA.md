@@ -22664,9 +22664,10 @@ language features, not only the package version. Its source prefix is
 `<version>+unknown+src:<digest>` when no commit is recorded. If a dirty or
 commit-less build has no source digest, `process:<pid>:<nanos>` replaces
 `src:<digest>` so persisted entries are not reused across processes.
-Every form ends with
+Every form includes
 `+languages:rust=<bit>,typescript=<bit>,python=<bit>,perl=<bit>`, in that order,
-where each bit is exactly `0` or `1`. These are the analyzer's compiled Cargo
+where each bit is exactly `0` or `1`. An identity-preview build appends
+`+preview:go` after these bits. The four bits are the analyzer's compiled Cargo
 features; `cfg_features_hash` separately identifies the analyzed workspace's
 feature configuration. Different source or language-feature identities report
 `input_changed:analyzer_version` against each other's receipts, even when the

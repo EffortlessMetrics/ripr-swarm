@@ -248,3 +248,11 @@ Preview language evidence does not mean:
 The useful claim is narrower: for enabled preview languages, RIPR surfaces
 syntax-first static evidence, related tests, missing discriminators, static
 limits, and repair-oriented next actions in the same review surfaces as Rust.
+
+## Go identity preview
+
+The opt-in Cargo feature `go-identity-preview` exposes
+`ripr::domain::PreviewLanguageId::Go` for Rust consumers. It serializes as
+`"go"` and displays as `Go` through `display_name()`. Enabling it gives the
+build a distinct cache identity. Findings, the capabilities 0.1 registry,
+project configuration and file routing continue to use the existing languages.

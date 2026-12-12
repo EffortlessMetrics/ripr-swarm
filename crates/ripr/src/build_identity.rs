@@ -62,13 +62,19 @@ pub(crate) fn cache_identity() -> &'static str {
                 cfg!(feature = "lang-python"),
                 cfg!(feature = "lang-perl"),
             ],
+            cfg!(feature = "go-identity-preview"),
         )
     })
 }
 
-fn with_analysis_features(identity: String, [rust, typescript, python, perl]: [bool; 4]) -> String {
+fn with_analysis_features(
+    identity: String,
+    [rust, typescript, python, perl]: [bool; 4],
+    go_preview: bool,
+) -> String {
+    let preview = if go_preview { "+preview:go" } else { "" };
     format!(
-        "{identity}+languages:rust={},typescript={},python={},perl={}",
+        "{identity}+languages:rust={},typescript={},python={},perl={}{preview}",
         u8::from(rust),
         u8::from(typescript),
         u8::from(python),
