@@ -343,6 +343,8 @@ case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_nested_result
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_package_alias_attribute_write
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_package_alias_nested_root
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_patched_callee_reachable_unrevealed
+case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_plain_case_base_python_classes_collected
+case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_plain_case_base_test_subclass_collected
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_reload_rebind_propagation_static_unknown
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_route_response_adjacent_list_tokens
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_route_response_compact_loop
@@ -379,6 +381,8 @@ case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_table_reflect
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_table_reflection_unconnected
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_table_scalar_get_receiver
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_table_subscript_method_call
+case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_unittest_plain_case_base_not_collected
+case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_unittest_project_case_base_collected
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#rust_array_element_drop_exit
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#rust_array_element_drop_exit_return_value
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#rust_array_element_drop_plain
@@ -1861,6 +1865,8 @@ golden fixtures/python_parametrize_tuple_unpack/expected human-full.txt human.tx
 golden fixtures/python_parametrized_boundary_repair_gap/expected human.txt
 golden fixtures/python_patched_callee_reachable_h/expected human-full.txt human.txt
 golden fixtures/python_patched_callee_reachable_unrevealed/expected github.txt human.txt sarif.json
+golden fixtures/python_plain_case_base_python_classes_collected/expected human-full.txt human.txt
+golden fixtures/python_plain_case_base_test_subclass_collected/expected human-full.txt human.txt
 golden fixtures/python_property_based_limit/expected human.txt
 golden fixtures/python_protocol_entry_augmented_bracket_rebind_no_exposed_credit/expected human-full.txt human.txt
 golden fixtures/python_protocol_entry_bracketed_rebind_no_exposed_credit/expected human-full.txt human.txt
@@ -1935,6 +1941,8 @@ golden fixtures/python_unittest_list_equal_effectful_argument/expected human-ful
 golden fixtures/python_unittest_list_equal_equal_values/expected human-full.txt human.txt
 golden fixtures/python_unittest_list_equal_nested_class/expected human-full.txt human.txt
 golden fixtures/python_unittest_oracle_shapes/expected human.txt
+golden fixtures/python_unittest_plain_case_base_not_collected/expected human-full.txt human.txt
+golden fixtures/python_unittest_project_case_base_collected/expected human-full.txt human.txt
 golden fixtures/python_unreached_get_default/expected human-full.txt human.txt
 golden fixtures/python_unreached_get_default_control/expected human-full.txt human.txt
 golden fixtures/python_unreached_match_arm/expected human-full.txt human.txt
