@@ -386,3 +386,67 @@ fn broad_raises_with_excinfo_type_new_is_not_refused_as_stale() -> Result<(), St
     }
     Ok(())
 }
+
+/// A direct old-class assertion is creditable under RIPR-SPEC-0238. An
+/// equivalent second spelling must not drop all stale evidence and let a
+/// failing test close the repair (#13753).
+#[test]
+fn aliased_old_class_beside_a_direct_pin_still_refuses_closure() -> Result<(), String> {
+    let classes =
+        "class OldError(Exception):\n    pass\n\nclass FreshError(Exception):\n    pass\n\n";
+    for (label, imports, expected) in [
+        (
+            "class-alias",
+            "from shop.core import OldError as Legacy",
+            "Legacy",
+        ),
+        (
+            "module-alias",
+            "import shop.core as errors",
+            "errors.OldError",
+        ),
+        (
+            "from-module",
+            "from shop import core as errors",
+            "errors.OldError",
+        ),
+        (
+            "builtin-alias",
+            "from builtins import ValueError as Legacy",
+            "Legacy",
+        ),
+        (
+            "builtin-module",
+            "import builtins as errors",
+            "errors.ValueError",
+        ),
+    ] {
+        let (old, new, source, class_import) = if label.starts_with("builtin") {
+            ("ValueError", "TypeError", "", "")
+        } else {
+            (
+                "OldError",
+                "FreshError",
+                classes,
+                "from shop.core import OldError\n",
+            )
+        };
+        let base = format!("{source}{}", BASE_SOURCE.replace("ValueError", old));
+        let head = format!("{source}{}", HEAD_SOURCE.replace("TypeError", new));
+        let (_guard, root) = repository_with(label, &base, &head)?;
+        let attempt = start_attempt(&root)?;
+        let test = format!(
+            "{class_import}{imports}\n\ndef test_negative():\n    with pytest.raises({old}, match=\"negative quantity\"):\n        validate_qty(-1)\n    with pytest.raises({expected}, match=\"negative quantity\"):\n        validate_qty(-2)\n"
+        );
+        commit_test(&root, &test, label)?;
+        let after = continue_attempt(&root, &attempt)?;
+        let text = combined(&after);
+        if after.status.code() != Some(3) || text.contains("closed: weakly_exposed -> exposed") {
+            return Err(format!("{label}: a stale alias closed the repair:\n{text}"));
+        }
+        need(&text, &format!("pins the old raised type `{old}`"), label)?;
+        need(&text, &format!("new `{new}` raise"), label)?;
+        need(&text, "remains `awaiting_edit`", label)?;
+    }
+    Ok(())
+}
