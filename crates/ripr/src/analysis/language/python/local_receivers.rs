@@ -4,9 +4,9 @@
 //!
 //! Only a plain class qualifies: defined once at module level, with no
 //! decorators, no base other than `object`, no class keywords, and a module
-//! that does not also import or assign its name. Its directly defined methods
-//! are the methods an instance of it dispatches to; with no base there is no
-//! inherited owner method behind them.
+//! that does not also import or assign its name. An instance dispatches to
+//! a directly defined method only if a decorator, a class binding or an
+//! instance attribute cannot replace that method.
 //!
 //! A class that may delegate to the owner records no method: a test double
 //! whose `get` calls `StatusView(False).get(None)`, or calls `self._call(...)`
@@ -16,8 +16,10 @@
 //! imports, defines as a function or assigns at module level. A module with a
 //! star import records no class at all.
 
-use super::module_constants::visit_exprs_in_statements;
-use rustpython_parser::ast::{Expr, Stmt};
+use super::module_callees::{own_scope_bindings, own_scope_binds};
+use super::module_constants::{visit_exprs_in_statements, visit_statements, walk_expr};
+use rustpython_parser::ast::{Arguments, Expr, ExprContext, Stmt, StmtClassDef};
+use std::collections::HashMap;
 
 /// A plain class the test module defines and the method names its body
 /// defines directly.
@@ -35,143 +37,120 @@ impl TestModuleClass {
 
 /// The plain module-level classes in `statements` (see the module docs).
 pub(super) fn plain_module_classes(statements: &[Stmt]) -> Vec<TestModuleClass> {
-    let mut classes = Vec::new();
-    let Some(delegate_names) = module_delegate_names(statements) else {
-        return classes;
+    if !statements
+        .iter()
+        .any(|stmt| matches!(stmt, Stmt::ClassDef(_)))
+    {
+        return Vec::new();
+    }
+    let Some(mut bindings) = binding_counts(statements) else {
+        return Vec::new();
     };
-    let inert = inert_module_classes(statements);
-    for statement in statements {
-        let Stmt::ClassDef(class) = statement else {
+    let builtin_decorators = ["staticmethod", "classmethod"]
+        .into_iter()
+        .filter(|name| !bindings.contains_key(*name))
+        .collect::<Vec<_>>();
+    // A unique class definition is not an imported or assigned delegate
+    // name. Calls to its constructor are checked separately below.
+    let plain: Vec<_> = statements
+        .iter()
+        .filter_map(|statement| {
+            let Stmt::ClassDef(class) = statement else {
+                return None;
+            };
+            let name = class.name.as_str();
+            if bindings.get(name) != Some(&1) {
+                return None;
+            }
+            bindings.remove(name);
+            (class.decorator_list.is_empty()
+                && class.keywords.is_empty()
+                && class
+                    .bases
+                    .iter()
+                    .all(|base| matches!(base, Expr::Name(base) if base.id.as_str() == "object")))
+            .then_some(class)
+        })
+        .collect();
+    let inert = inert_module_classes(&plain);
+    let mut classes = Vec::new();
+    for class in plain {
+        let Some(members) = binding_counts(&class.body) else {
             continue;
         };
-        let name = class.name.as_str();
-        let only_object_base = class
-            .bases
-            .iter()
-            .all(|base| matches!(base, Expr::Name(base) if base.id.as_str() == "object"));
-        if !class.decorator_list.is_empty()
-            || !class.keywords.is_empty()
-            || !only_object_base
-            || module_binds_name_elsewhere(statements, name, statement)
-        {
-            continue;
-        }
-        let defined: Vec<(&str, &[Stmt])> = class
+        let defined: Vec<_> = class
             .body
             .iter()
             .filter_map(|member| match member {
-                Stmt::FunctionDef(function) => {
-                    Some((function.name.as_str(), function.body.as_slice()))
-                }
-                Stmt::AsyncFunctionDef(function) => {
-                    Some((function.name.as_str(), function.body.as_slice()))
-                }
+                Stmt::FunctionDef(function) => Some((
+                    function.name.as_str(),
+                    &function.body,
+                    &function.decorator_list,
+                    &function.args,
+                )),
+                Stmt::AsyncFunctionDef(function) => Some((
+                    function.name.as_str(),
+                    &function.body,
+                    &function.decorator_list,
+                    &function.args,
+                )),
                 _ => None,
             })
             .collect();
-        // One method that may reach the owner (directly, or through `self`)
-        // makes every method of the class a possible path to it.
-        let methods = if defined
+        let mut methods: Vec<String> = defined
             .iter()
-            .any(|(_, body)| may_delegate(body, &delegate_names, &inert))
-        {
-            Vec::new()
-        } else {
-            defined
-                .iter()
-                .map(|(method, _)| method.to_string())
-                .collect()
-        };
+            .map(|(method, ..)| method.to_string())
+            .collect();
+        // A decorator or a second binding can replace the method altogether.
+        // One method that may reach the owner makes even a sibling call
+        // through `self` a possible path to it.
+        if defined.iter().any(|(method, body, decorators, args)| {
+            // The builtin descriptors only change how the receiver is passed.
+            // A class or module binding can replace either decorator.
+            let wrapped = decorators.iter().any(|decorator| {
+                !matches!(decorator, Expr::Name(name)
+                    if builtin_decorators.contains(&name.id.as_str())
+                        && !members.contains_key(name.id.as_str()))
+            });
+            wrapped
+                || members.get(*method) != Some(&1)
+                || may_delegate(body, args, &bindings, &inert, &methods)
+        }) {
+            methods.clear();
+        }
         classes.push(TestModuleClass {
-            name: name.to_string(),
+            name: class.name.to_string(),
             methods,
         });
     }
     classes
 }
 
-/// The module-level names a method body could reach the owner through: every
-/// imported binding and every module-level function. `None` for a star import,
-/// which can bind any name.
-fn module_delegate_names(statements: &[Stmt]) -> Option<Vec<String>> {
-    let mut names = Vec::new();
-    for statement in statements {
-        match statement {
-            Stmt::Import(import) => names.extend(import.names.iter().map(|alias| {
-                alias.asname.as_ref().map_or_else(
-                    || alias.name.split('.').next().unwrap_or_default().to_string(),
-                    |asname| asname.to_string(),
-                )
-            })),
-            Stmt::ImportFrom(import) => {
-                for alias in &import.names {
-                    if alias.name.as_str() == "*" {
-                        return None;
-                    }
-                    names.push(
-                        alias
-                            .asname
-                            .as_ref()
-                            .map_or_else(|| alias.name.to_string(), |asname| asname.to_string()),
-                    );
-                }
-            }
-            Stmt::FunctionDef(function) => names.push(function.name.to_string()),
-            Stmt::AsyncFunctionDef(function) => names.push(function.name.to_string()),
-            Stmt::Assign(assign) => {
-                for target in &assign.targets {
-                    assigned_names(target, &mut names);
-                }
-            }
-            Stmt::AnnAssign(assign) => assigned_names(&assign.target, &mut names),
-            Stmt::AugAssign(assign) => assigned_names(&assign.target, &mut names),
-            _ => {}
-        }
-    }
-    Some(names)
-}
-
-fn assigned_names(target: &Expr, names: &mut Vec<String>) {
-    match target {
-        Expr::Name(name) => names.push(name.id.to_string()),
-        Expr::Tuple(tuple) => tuple
-            .elts
-            .iter()
-            .for_each(|element| assigned_names(element, names)),
-        Expr::List(list) => list
-            .elts
-            .iter()
-            .for_each(|element| assigned_names(element, names)),
-        Expr::Starred(starred) => assigned_names(&starred.value, names),
-        _ => {}
-    }
+/// Count unpacked targets and match captures individually. Only a star
+/// import can bind arbitrary names in this walk.
+fn binding_counts(statements: &[Stmt]) -> Option<HashMap<String, usize>> {
+    let mut counts = HashMap::new();
+    own_scope_bindings(statements, &mut |name| {
+        *counts.entry(name.to_owned()).or_default() += 1;
+    });
+    (!counts.contains_key("*")).then_some(counts)
 }
 
 /// Module-level classes whose construction runs no code of the module: no
 /// decorators, keywords or bases other than `object`, and no method defined
 /// in the body (`class FakeResponse: status_code = 200`).
-fn inert_module_classes(statements: &[Stmt]) -> Vec<String> {
-    statements
+fn inert_module_classes(plain: &[&StmtClassDef]) -> Vec<String> {
+    plain
         .iter()
-        .filter_map(|statement| match statement {
-            Stmt::ClassDef(class)
-                if class.decorator_list.is_empty()
-                    && class.keywords.is_empty()
-                    && class.bases.iter().all(
-                        |base| matches!(base, Expr::Name(base) if base.id.as_str() == "object"),
-                    )
-                    && !class.body.iter().any(|member| {
-                        matches!(
-                            member,
-                            Stmt::FunctionDef(_) | Stmt::AsyncFunctionDef(_) | Stmt::ClassDef(_)
-                        )
-                    })
-                    && !module_binds_name_elsewhere(statements, class.name.as_str(), statement) =>
-            {
-                Some(class.name.to_string())
-            }
-            _ => None,
+        .filter(|class| {
+            !class.body.iter().any(|member| {
+                matches!(
+                    member,
+                    Stmt::FunctionDef(_) | Stmt::AsyncFunctionDef(_) | Stmt::ClassDef(_)
+                )
+            })
         })
+        .map(|class| class.name.to_string())
         .collect()
 }
 
@@ -203,11 +182,30 @@ const INERT_BUILTINS: [&str; 18] = [
 /// any call other than an inert builtin or the construction of an inert
 /// module class. Calls on `self`/`cls`, on parameters and on attributes all
 /// count, so a sibling method or a stored callable cannot hide delegation.
-fn may_delegate(body: &[Stmt], delegate_names: &[String], inert: &[String]) -> bool {
+fn may_delegate(
+    body: &[Stmt],
+    args: &Arguments,
+    bindings: &HashMap<String, usize>,
+    inert: &[String],
+    methods: &[String],
+) -> bool {
     let mut delegates = false;
-    visit_exprs_in_statements(body, &mut |expr| match expr {
+    let mut inspect = |expr: &Expr| match expr {
         Expr::Name(name) => {
-            delegates |= delegate_names.iter().any(|known| known == name.id.as_str());
+            delegates |= bindings.contains_key(name.id.as_str());
+        }
+        // An instance attribute can override a class method, for example
+        // `self.get = impl` with an owner method injected into `__init__`.
+        Expr::Attribute(attr) if attr.ctx != ExprContext::Load => {
+            if methods.iter().any(|method| method == attr.attr.as_str()) {
+                // A distinct parameter is not the bound receiver. A local
+                // assignment could alias it back to `self`.
+                let other_parameter = matches!(attr.value.as_ref(), Expr::Name(base)
+                    if args.posonlyargs.iter().chain(&args.args).skip(1).chain(&args.kwonlyargs)
+                        .any(|arg| arg.def.arg == base.id)
+                        && !own_scope_binds(body, base.id.as_str()));
+                delegates |= !other_parameter;
+            }
         }
         Expr::Call(call) => {
             let inert_call = matches!(
@@ -219,42 +217,22 @@ fn may_delegate(body: &[Stmt], delegate_names: &[String], inert: &[String]) -> b
             delegates |= !inert_call;
         }
         _ => {}
+    };
+    visit_exprs_in_statements(body, &mut inspect);
+    // The statement expression walker reads match subjects and case bodies,
+    // but guards can also call the owner before selecting a case.
+    visit_statements(body, &mut |stmt| {
+        if let Stmt::Match(statement) = stmt {
+            for guard in statement
+                .cases
+                .iter()
+                .filter_map(|case| case.guard.as_deref())
+            {
+                walk_expr(guard, &mut inspect);
+            }
+        }
     });
     delegates
-}
-
-/// Whether a module-level statement other than `class_def` binds `name`: a
-/// second class or function definition, an import or an assignment.
-fn module_binds_name_elsewhere(statements: &[Stmt], name: &str, class_def: &Stmt) -> bool {
-    let target_is =
-        |target: &Expr| matches!(target, Expr::Name(target) if target.id.as_str() == name);
-    statements
-        .iter()
-        .filter(|statement| !std::ptr::eq(*statement, class_def))
-        .any(|statement| match statement {
-            Stmt::ClassDef(other) => other.name.as_str() == name,
-            Stmt::FunctionDef(other) => other.name.as_str() == name,
-            Stmt::AsyncFunctionDef(other) => other.name.as_str() == name,
-            Stmt::Import(import) => import.names.iter().any(|alias| {
-                alias.asname.as_ref().map_or_else(
-                    || alias.name.split('.').next() == Some(name),
-                    |asname| asname.as_str() == name,
-                )
-            }),
-            Stmt::ImportFrom(import) => import.names.iter().any(|alias| {
-                alias.name.as_str() == "*"
-                    || alias
-                        .asname
-                        .as_ref()
-                        .map_or(alias.name.as_str() == name, |asname| {
-                            asname.as_str() == name
-                        })
-            }),
-            Stmt::Assign(assign) => assign.targets.iter().any(target_is),
-            Stmt::AnnAssign(assign) => target_is(&assign.target),
-            Stmt::AugAssign(assign) => target_is(&assign.target),
-            _ => false,
-        })
 }
 
 #[cfg(test)]

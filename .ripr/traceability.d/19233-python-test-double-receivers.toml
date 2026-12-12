@@ -1,0 +1,9 @@
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/src/analysis/language/python/local_receivers/tests.rs::an_injected_instance_method_keeps_the_relation",
+  "crates/ripr/src/analysis/language/python/local_receivers/tests.rs::a_conditional_or_shadowed_receiver_keeps_the_relation",
+  "crates/ripr/src/analysis/language/python/local_receivers/tests.rs::a_wrapped_replaced_or_guarded_method_keeps_the_relation",
+  "crates/ripr/src/analysis/language/python/local_receivers/tests.rs::conftest_dispatch_uses_its_own_module",
+  "crates/ripr/src/analysis/language/python/local_receivers/tests.rs::inert_builtin_descriptors_and_unrelated_bindings_stay_excluded",
+]

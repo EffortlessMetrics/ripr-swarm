@@ -340,7 +340,7 @@ fn read_start(span: TextRange, statements: &[Stmt]) -> TextSize {
 /// nothing where the scope's own statements run; the one exception withholds
 /// only, a walrus written inside a `lambda`. A comprehension's target and a
 /// `global` declaration bind nothing in this scope, so they do not count.
-fn own_scope_binds(statements: &[Stmt], name: &str) -> bool {
+pub(super) fn own_scope_binds(statements: &[Stmt], name: &str) -> bool {
     let mut found = false;
     own_scope_bindings(statements, &mut |bound| found |= bound == name);
     found
@@ -349,7 +349,7 @@ fn own_scope_binds(statements: &[Stmt], name: &str) -> bool {
 /// Every name the scope that holds `statements` binds, through the same
 /// statement walk as [`own_scope_expressions`]. A nested `def`, `async def`
 /// and `class` lends its own name only. Every statement kind is named.
-fn own_scope_bindings(statements: &[Stmt], out: &mut impl FnMut(&str)) {
+pub(super) fn own_scope_bindings(statements: &[Stmt], out: &mut impl FnMut(&str)) {
     for stmt in statements {
         match stmt {
             Stmt::FunctionDef(function) => out(function.name.as_str()),
