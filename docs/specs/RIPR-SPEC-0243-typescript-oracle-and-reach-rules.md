@@ -951,6 +951,15 @@ passes on the old code reaches it and fails on the edit. Both cases need the cha
 
 ### Reach
 
+For direct calls in a test, reach and observation use the runtime identifier
+of the callee (#19168). Parentheses, `as`, `satisfies`, non-null assertions
+and angle-bracket type assertions around that identifier leave the call
+unchanged. For example, `expect((f as T)(1)).toBe(3)` observes the same
+result as `expect(f(1)).toBe(3)`. Binding, shadowing and independent
+observation checks still apply. This rule does not select a callee from
+a conditional, sequence, assignment or member access. Passing `f` as an
+argument or casting it without a call gives no direct call of `f`.
+
 Setup-derived receiver identity requires a known hook callable at the registration
 call. Parsed assignment, update, destructuring and loop targets affect subsequent
 registrations of that binding, including properties of known global roots.
