@@ -1,0 +1,49 @@
+ripr static RIPR exposure analysis
+mode: fast
+root: fixtures/call_wrapped_clamp_separating_input_exposed/input
+
+Summary: 1 changed behavior(s) checked: 1 exposed, 0 weakly_exposed, 0 reachable_unrevealed, 0 no_static_path, 0 infection_unknown, 0 propagation_unknown, 0 static_unknown; 1 of 1 finding(s) unsuppressed
+Terms: exposed = tests appear to notice the change; weakly_exposed = linked to a test, but checked
+  only loosely; reachable_unrevealed = linked to a test, but nothing appears to notice a change
+  (both can rest on a test link ripr could not confirm; the reach stage says which); no_static_path
+  = no test path found; infection_unknown, propagation_unknown, static_unknown = ripr could not tell
+  from the code (analysis limited, not a verdict); finding = one reported gap; unsuppressed = not
+  hidden by your suppression policy
+
+Analysis outcome: findings below (analysis complete; complete_with_findings)
+  Counts: 1 changed file(s), 2 changed line(s), 1 candidate line(s), 1 changed behavior(s) checked, 1 finding(s)
+
+INFO ./src/lib.rs:6
+  id: probe:src_lib.rs:return_value:3cf3d280
+
+Changed
+  before: level(n)
+  after:  level(n.min(4))
+
+Change type
+  a returned value changed
+  family: return_value
+  delta:  value (changes a computed value)
+  owner:  src/lib.rs::to_level
+  gap id (for scripts): gap:rust:src/lib.rs:to_level:return_value:return_value:level_n.min_4
+
+Static exposure
+  exposed (info, confidence 1.00)
+
+Evidence
+  - reach yes: Related tests appear to reach to_level: the_top_level_is_clamped
+  - infection yes: Reachable tests can plausibly activate this changed behavior
+  - propagation yes: Complete propagation witness reaches returned value: level(n.min(4))
+  - observation yes: A related test observes a value or effect near the changed behavior
+  - discriminator yes: Strong oracle found: exact value or pattern assertion
+  - local flow reaches returned value: level(n.min(4)) (line 6)
+  - related test tests/level.rs:2 the_top_level_is_clamped uses strong exact value oracle: assert_eq!(Some(1), call_wrapped_clamp_separating_input_exposed::to_level(1));
+  - related test tests/level.rs:2 the_top_level_is_clamped uses strong exact value oracle: assert_eq!(Some(4), call_wrapped_clamp_separating_input_exposed::to_level(5));
+  - source assertion argument value 1 at line 3
+  - source function argument value n = 1 at line 3
+  - source assertion argument value 4 at line 4
+  - source function argument value n = 5 at line 4
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/call_wrapped_clamp_separating_input_exposed/input --diff <cwd>/fixtures/call_wrapped_clamp_separating_input_exposed/diff.patch --mode fast probe:src_lib.rs:return_value:3cf3d280
+  ripr context --root <cwd>/fixtures/call_wrapped_clamp_separating_input_exposed/input --diff <cwd>/fixtures/call_wrapped_clamp_separating_input_exposed/diff.patch --mode fast --at probe:src_lib.rs:return_value:3cf3d280

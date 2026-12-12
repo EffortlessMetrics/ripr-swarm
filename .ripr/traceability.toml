@@ -1425,11 +1425,13 @@ tests = [
   "crates/ripr/tests/config_link_escape_refusal.rs::a_config_link_to_an_outside_file_is_refused_on_every_route",
   "crates/ripr/tests/config_link_escape_refusal.rs::a_config_link_inside_the_repository_still_loads_on_every_route",
   "crates/ripr/src/cli/commands/check_closer_config_warning_tests.rs::skipped_closer_config_warning_names_both_files_and_the_recovery_root",
+  "crates/ripr/src/cli/commands/check_closer_config_warning_tests.rs::skipped_closer_config_warning_names_the_config_directory_from_below_it",
   "crates/ripr/src/cli/commands/check_closer_config_warning_tests.rs::skipped_closer_config_warning_names_built_in_defaults_when_the_workspace_has_no_file",
   "crates/ripr/src/cli/commands/check_closer_config_warning_tests.rs::skipped_closer_config_warning_keeps_root_dot_when_the_invocation_path_has_an_apostrophe",
   "crates/ripr/src/cli/commands/check_closer_config_warning_tests.rs::skipped_closer_config_warning_stays_quiet_at_the_analysis_root",
   "crates/ripr/src/cli/commands/check_closer_config_warning_tests.rs::skipped_closer_config_warning_names_the_member_entry_when_it_is_a_symlink_to_a_different_file",
   "crates/ripr/tests/cli_smoke.rs::check_from_a_member_crate_warns_when_it_skips_the_closer_ripr_toml",
+  "crates/ripr/tests/cli_smoke.rs::check_below_a_member_names_the_closer_config_directory_as_the_recovery_root",
   "crates/ripr/src/config.rs::tests::explicit_cli_mode_wins_over_config_mode",
   "crates/ripr/src/config.rs::tests::config_discovery_stops_at_unresolvable_git_entries",
   "crates/ripr/src/config.rs::tests::config_mode_applies_when_cli_mode_is_not_explicit",
@@ -3758,6 +3760,9 @@ tests = [
   "crates/ripr/src/output/markdown/tests.rs::given_reference_label_prose_when_neutralized_then_matching_and_safety_hold",
   "crates/ripr/src/output/markdown/tests.rs::given_reference_images_when_code_labels_are_preserved_then_existing_images_still_resolve",
   "crates/ripr/src/output/pr_inline_comment_publish_plan/tests.rs::inline_comment_publish_plan_matches_fixture_corpus",
+  "crates/ripr/src/output/pr_inline_comment_publish_plan/tests.rs::a_comment_github_moved_with_the_code_is_updated_not_duplicated",
+  "crates/ripr/src/output/pr_inline_comment_publish_plan/tests.rs::an_outdated_or_differently_placed_comment_is_not_taken_over",
+  "crates/ripr/src/output/pr_inline_comment_publish_plan/tests.rs::a_comment_matched_by_key_is_never_taken_over_by_another_on_its_line",
   "crates/ripr/src/output/pr_inline_comment_publish_plan/tests.rs::inline_comment_body_prefers_gap_repair_card",
   "crates/ripr/src/output/pr_inline_comment_publish_plan/tests.rs::inline_comment_publish_plan_blocks_missing_dedupe_and_placement",
   "crates/ripr/src/output/pr_inline_comment_publish_plan/tests.rs::inline_comment_publish_plan_allows_same_repo_inline_when_context_is_safe",
@@ -3847,6 +3852,12 @@ id = "RIPR-SPEC-0026"
 name = "Language adapter contract"
 spec = "docs/specs/RIPR-SPEC-0026-language-adapter-contract.md"
 tests = [
+  "crates/ripr/tests/generator_header_skip.rs::generator_headed_typescript_and_python_files_have_no_finding_and_are_named",
+  "crates/ripr/tests/generator_header_skip.rs::a_header_that_does_not_claim_generation_keeps_the_file_analyzed",
+  "crates/ripr/src/analysis/generator_header_tests.rs::generator_markers_in_comments_are_headers",
+  "crates/ripr/src/analysis/generator_header_tests.rs::code_lines_and_partial_markers_are_not_headers",
+  "crates/ripr/src/analysis/generator_header_tests.rs::only_the_first_five_lines_are_read",
+  "crates/ripr/src/analysis/generator_header_tests.rs::a_header_after_a_long_first_line_is_out_of_the_byte_window",
   "crates/ripr/src/analysis/language/python/classify/property_tests.rs",
   "crates/ripr/src/analysis/language/typescript/tests/classification_property_tests.rs",
   "crates/ripr/src/analysis/classify/decision/tests.rs::rust_gating_projection_and_modeled_oracle_upgrade",
@@ -3900,6 +3911,7 @@ tests = [
   "crates/ripr-contract/src/domain/confidence_basis/tests.rs::exposed_without_a_strong_oracle_is_capped_on_the_oracle",
   "crates/ripr-contract/src/domain/confidence_basis/tests.rs::remaining_arms_name_their_own_reason",
   "crates/ripr-contract/src/domain/confidence_basis/tests.rs::infection_and_propagation_unknown_name_their_own_reason",
+  "crates/ripr-contract/src/domain/confidence_basis/tests.rs::caps_serialize_as_their_wire_codes_with_their_summaries",
   "crates/ripr/src/analysis/language/typescript/parse/parse_depth_tests.rs::unmodeled_producers_carry_a_discriminator_not_established_basis",
   "crates/ripr/src/analysis/language/typescript/parse/parse_depth_tests.rs::every_ts_js_preview_finding_in_the_goldens_has_a_confidence_basis",
   "crates/ripr/src/analysis/language/typescript/bun_bridge/bridge_basis_tests.rs::a_discriminated_bridge_is_not_capped_on_the_oracle",
@@ -3918,6 +3930,7 @@ fixtures = [
   "fixtures/ts_full_repo_guidance",
 ]
 code = [
+  "crates/ripr/src/analysis/generator_header.rs",
   "crates/ripr/Cargo.toml",
   "crates/ripr/src/config.rs",
   "crates/ripr-contract/src/config/typescript.rs",
@@ -4385,6 +4398,7 @@ id = "RIPR-SPEC-0028"
 name = "Python preview static facts"
 spec = "docs/specs/RIPR-SPEC-0028-python-preview-static-facts.md"
 tests = [
+  "crates/ripr/tests/python_django_unittest.rs::django_test_case_bases_are_collected_like_test_case",
   "crates/ripr/src/lsp/backend/flat_python_watch_tests.rs::flat_python_root_watchers_cover_only_direct_root_paths",
   "crates/ripr/src/lsp/backend/flat_python_watch_tests.rs::flat_python_registered_events_reload_defaults_and_keep_explicit_config",
   "crates/ripr/src/cli/commands/init_tests.rs::generated_config_handles_flat_python_layout",
@@ -17941,6 +17955,7 @@ tests = [
   "fixtures/rust_slice_table_boundary",
   "crates/ripr/src/output/related_test_role_tests.rs::miss_mutation_never_changes_a_contributing_rows_eligibility",
   "crates/ripr/src/output/related_test_role_tests.rs::examined_only_rows_are_excluded_whatever_miss_they_carry",
+  "crates/ripr-contract/src/domain/typescript_preview_related_test/preview_row_selection_tests.rs::an_exposed_headline_abstains_only_when_distinct_rows_tie_on_rank",
   "crates/ripr/src/output/related_test_role_tests.rs::a_pre_field_artifact_keeps_every_row_eligible",
   "crates/ripr/src/output/related_test_role_tests.rs::the_examined_only_role_round_trips_on_the_wire",
   "crates/ripr/src/output/related_test_role_tests.rs::annotating_an_existing_row_changes_no_decision",
@@ -19476,6 +19491,8 @@ id = "RIPR-SPEC-0238"
 name = "Python oracle and reach rules"
 spec = "docs/specs/RIPR-SPEC-0238-python-oracle-and-reach-rules.md"
 tests = [
+  "crates/ripr/src/analysis/language/python/related_tests/bound_receiver_tests.rs::a_second_construction_of_the_class_keeps_the_receiver_bound",
+  "crates/ripr/src/analysis/language/python/related_tests/bound_receiver_tests.rs::a_construction_bound_to_another_local_is_not_the_receiver",
   "crates/ripr/src/analysis/language/python/approx_band_tests.rs::a_positional_band_is_read_in_pytests_parameter_order",
   "crates/ripr/src/analysis/language/python/property_read_tests.rs::a_literal_comparison_of_a_property_read_is_exposed",
   "crates/ripr/src/analysis/language/python/property_read_tests.rs::an_owner_that_may_not_be_a_plain_builtin_property_keeps_the_limit",
@@ -19706,6 +19723,8 @@ tests = [
   "crates/ripr/src/analysis/language/python/membership_activation_tests.rs",
 ]
 fixtures = [
+  "fixtures/python_local_receiver_expected_instance_exposed",
+  "fixtures/python_local_receiver_other_class_instance_weak",
   "fixtures/python-verdict-corpus/subjects/authored-py-nested-call-9814",
   "fixtures/python-verdict-corpus/subjects/authored-py-pytest-membership",
   "fixtures/python-verdict-corpus/cases/py-membership-removed-member-unpassed.json",
@@ -20238,6 +20257,9 @@ tests = [
   "crates/ripr/src/analysis/language/typescript/tests/match_object_tests.rs::match_object_pin_reads_a_test_body_object_const",
   "crates/ripr/src/analysis/language/typescript/tests/match_object_tests.rs::match_object_with_a_scalar_literal_reads_unknown_while_containers_keep_their_grade",
   "crates/ripr/src/analysis/language/typescript/tests/match_object_tests.rs::match_object_scalar_names_its_own_limitation_and_withholds_the_packet",
+  "crates/ripr/src/analysis/language/typescript/tests/match_object_tests.rs::ava_like_pins_a_listed_returned_field_only_in_an_ava_file",
+  "crates/ripr/src/analysis/language/typescript/tests/match_object_tests.rs::line_writes_object_key_reads_only_key_positions",
+  "crates/ripr/src/analysis/language/typescript/tests/match_object_tests.rs::listed_field_outside_rule_one_names_its_limitation",
   "crates/ripr/src/analysis/language/typescript/tests/getter_matcher_key_tests.rs::literal_key_of_to_match_object_on_the_receiver_credits_the_getter",
   "crates/ripr/src/analysis/language/typescript/tests/getter_matcher_key_tests.rs::a_getter_read_through_the_receiver_stays_exposed_beside_the_matcher_key",
   "crates/ripr/src/analysis/language/typescript/tests/getter_matcher_key_tests.rs::keys_that_do_not_name_the_getter_literally_earn_no_credit",
@@ -20467,6 +20489,10 @@ tests = [
   "crates/ripr/tests/typescript_push_argument_observation.rs::jest_only_literal_timeout_distinguishes_value_from_cardinality",
   "crates/ripr/tests/typescript_push_argument_observation.rs::jest_only_timeout_witness_rejects_dynamic_and_extra_arguments",
   "fixtures/typescript_jest_only_literal_timeout_push_argument_length",
+  "crates/ripr/tests/typescript_effect_owner_result_alias.rs::a_local_bound_to_the_owner_call_does_not_observe_its_side_effect",
+  "crates/ripr/tests/typescript_effect_owner_result_alias.rs::the_inline_owner_call_and_the_aliased_local_read_the_same",
+  "crates/ripr/tests/typescript_effect_owner_result_alias.rs::a_side_channel_local_still_observes_the_changed_effect",
+  "fixtures/typescript_effect_owner_result_local_alias",
   "fixtures/typescript_array_is_array_guard_skipped_input",
   "fixtures/typescript_typeof_guard_skipped_input",
   "fixtures/typescript_typeof_member_guard_skipped_input",
@@ -21509,6 +21535,9 @@ tests = [
   "crates/ripr/src/cli/commands/check_argv_refusal_tests.rs::refused_exposure_summary_keeps_the_normal_summary_shape",
   "crates/ripr/src/output/repo_seams/refusal_tests.rs::refusal_json_escapes_the_message",
   "crates/ripr/tests/cli_smoke.rs::check_refusal_sweep_every_machine_format_prints_a_document",
+  "crates/ripr-contract/src/domain/refusal_remedy/tests.rs::a_semicolon_inside_an_earlier_backtick_span_keeps_the_condition_open",
+  "crates/ripr-contract/src/domain/refusal_remedy/tests.rs::a_command_span_after_earlier_backtick_spans_still_owns_its_trailing_flag",
+  "crates/ripr-contract/src/domain/refusal_remedy/tests.rs::an_open_paren_semicolon_or_colon_glued_to_the_verb_still_separates_it",
 ]
 fixtures = []
 code = [
@@ -23103,6 +23132,8 @@ tests = [
   "crates/ripr/tests/cross_crate_reach.rs::an_inner_attribute_on_a_module_file_stops_the_module_path",
   "crates/ripr/tests/cross_crate_reach.rs::an_attribute_that_can_remove_the_function_stops_the_module_path",
   "crates/ripr/tests/cross_crate_reach.rs::a_re_export_of_a_private_module_is_not_followed",
+  "crates/ripr/tests/cross_crate_reach.rs::a_pin_under_a_tests_gen_directory_is_noticed",
+  "crates/ripr/tests/cross_crate_reach.rs::a_member_crate_in_a_gen_directory_is_analyzed",
   "crates/ripr/src/analysis/classify/helper_transfer/cross_crate_path/tests.rs::a_function_is_named_by_its_chain_of_public_modules",
   "crates/ripr/src/analysis/classify/helper_transfer/cross_crate_path/tests.rs::any_link_that_is_not_plain_public_and_unique_names_no_path",
   "crates/ripr/src/analysis/classify/helper_transfer/cross_crate_hop/tests.rs::only_a_sole_call_spelled_through_the_crate_name_binds",

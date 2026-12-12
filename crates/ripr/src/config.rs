@@ -486,6 +486,10 @@ fn load_for_root_with_keys(
     // Identity stays the discovered canonical path: symlink equality and
     // `source_path` consumers compare filesystem identity, not the display
     // spelling (#7652).
+    if !config.languages_enabled_explicit {
+        add_detected_preview_languages(&mut config, root, UnavailablePython::Skip)
+            .map_err(ConfigLoadFailure::Read)?;
+    }
     config.source_path = Some(path.clone());
     config.source_text = Some(text);
     // Crate names belong to the workspace that owns ripr.toml, not the
@@ -670,15 +674,41 @@ fn same_config_file(left: &Path, right: &Path) -> bool {
 
 fn default_config_for_root(root: &Path) -> Result<RiprConfig, String> {
     let mut config = RiprConfig::default();
+    add_detected_preview_languages(&mut config, root, UnavailablePython::Refuse)?;
+    Ok(config)
+}
+
+/// What project detection does with Python markers in a binary built
+/// without `lang-python`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum UnavailablePython {
+    /// No `ripr.toml`: refuse and name the missing feature.
+    Refuse,
+    /// A `ripr.toml` without a language list: keep the configured Rust run;
+    /// changed Python files stay named in the unavailable-adapter limitation.
+    Skip,
+}
+
+/// Project detection for a configuration that does not list
+/// `languages.enabled` itself: no `ripr.toml`, or one that only tunes other
+/// settings. A file written to change one severity must not switch off the
+/// Python or TypeScript analysis the same repository had with no file; only
+/// an explicit `[languages] enabled` list replaces detection (RIPR-SPEC-0026).
+fn add_detected_preview_languages(
+    config: &mut RiprConfig,
+    root: &Path,
+    unavailable_python: UnavailablePython,
+) -> Result<(), String> {
     if detect_python_project(root) {
-        if !LanguageId::Python.is_available() {
+        if LanguageId::Python.is_available() {
+            if !config.languages.enabled.contains(&LanguageId::Python) {
+                config.languages.enabled.push(LanguageId::Python);
+            }
+        } else if unavailable_python == UnavailablePython::Refuse {
             return Err(
-                "Python project markers were detected, but this ripr binary was built without Cargo feature `lang-python`; use a Python-enabled ripr binary or add `ripr.toml` with `[languages] enabled = [\"rust\"]` to keep Python preview disabled"
+                "Python project markers were detected, but this ripr binary was built without Cargo feature `lang-python`; use a Python-enabled ripr binary or set `[languages] enabled = [\"rust\"]` in `ripr.toml` to keep Python preview disabled"
                     .to_string(),
             );
-        }
-        if !config.languages.enabled.contains(&LanguageId::Python) {
-            config.languages.enabled.push(LanguageId::Python);
         }
     }
     // Unlike Python, a binary built without `lang-typescript` stays silent:
@@ -689,7 +719,7 @@ fn default_config_for_root(root: &Path) -> Result<RiprConfig, String> {
     {
         config.languages.enabled.push(LanguageId::TypeScript);
     }
-    Ok(config)
+    Ok(())
 }
 
 #[cfg(test)]

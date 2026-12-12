@@ -6942,6 +6942,66 @@ fn a_one_line_function_body_classifies_like_the_same_statement_on_its_own_line()
 }
 
 #[test]
+fn a_one_line_function_returned_comparison_is_its_boundary_like_its_own_line() {
+    // #17361: the closing brace of the one-line body must not hide the
+    // returned comparison, or `> 1` -> `>= 1` reads as a return value and an
+    // exact oracle at a non-boundary input is credited as exposed.
+    for (one_line, own_line) in [
+        (
+            "export function f(a: number) { return a >= 1; }",
+            "    return a >= 1;",
+        ),
+        ("function f(a) { return a > 1 }", "    return a > 1"),
+        (
+            "export async function ok(total: number): Promise<boolean> { return total <= limit; }",
+            "    return total <= limit;",
+        ),
+    ] {
+        assert_eq!(
+            classify_probe_shape(one_line),
+            (ProbeFamily::Predicate, DeltaKind::Control),
+            "{one_line}"
+        );
+        assert_eq!(
+            classify_probe_shape(one_line),
+            classify_probe_shape(own_line),
+            "{one_line}"
+        );
+        assert_eq!(
+            typescript_boundary_discriminator(one_line),
+            typescript_boundary_discriminator(own_line),
+            "{one_line}"
+        );
+        assert!(
+            typescript_boundary_discriminator(one_line).is_some(),
+            "{one_line}"
+        );
+    }
+    // Equality and compound returns stay return values in either layout.
+    for (one_line, own_line) in [
+        (
+            "export function f(a: number) { return a === 1; }",
+            "    return a === 1;",
+        ),
+        (
+            "export function f(a: number) { return a > 1 && ready; }",
+            "    return a > 1 && ready;",
+        ),
+    ] {
+        assert_eq!(
+            classify_probe_shape(one_line),
+            (ProbeFamily::ReturnValue, DeltaKind::Value),
+            "{one_line}"
+        );
+        assert_eq!(
+            classify_probe_shape(one_line),
+            classify_probe_shape(own_line),
+            "{one_line}"
+        );
+    }
+}
+
+#[test]
 fn one_line_function_reading_does_not_claim_lookalikes_or_unchanged_guards() {
     use super::probe_shape::{inline_guard_condition, one_line_function_body};
     // `function` must be a whole keyword (reviewer finding on #11564).

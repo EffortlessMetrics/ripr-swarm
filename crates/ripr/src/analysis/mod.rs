@@ -18,6 +18,7 @@ pub(crate) use classify::compares_value_with_its_own_copy;
 #[cfg(all(test, feature = "lang-rust"))]
 pub(crate) use facts::index_build_probe;
 mod generated_rust_corpus;
+mod generator_header;
 pub(crate) use generated_rust_corpus::{
     absent_changed_rust_file_limitations, generated_rust_recovery,
 };
@@ -90,6 +91,9 @@ mod syntax;
 mod test_changes;
 mod trybuild_fixtures;
 pub(crate) mod verus;
+/// Process-wide real-parse counts behind the same opt-in trace (#17484), so a
+/// per-change test can budget parse work without judging wall time.
+pub(crate) mod work_counts;
 pub(crate) use test_changes::{DiffTestChanges, diff_test_changes};
 pub(crate) mod test_grip_evidence;
 pub(crate) mod test_stub;

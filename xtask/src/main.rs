@@ -140,6 +140,7 @@ mod schema_cut_replay;
 mod schema_producer_sweep;
 mod verification_allocation_adapter;
 mod verification_allocation_policy;
+mod verification_allocation_shadow;
 mod verification_contracts;
 mod verification_plan_corpus;
 mod verify_test_shards;
@@ -22759,8 +22760,12 @@ fn local_context_line_findings(line: &str) -> Vec<(String, String)> {
     }
 
     let lower = line.to_ascii_lowercase();
+    // #17573: Codex's project config file is a product path that `ripr init
+    // --agents codex --mcp` writes, not Codex memory or session state. Mask
+    // only that exact path; any other Codex path on the line still matches.
+    let markers_scan = lower.replace(concat!(".", "codex/config.toml"), "");
     for (marker, marker_lower, problem) in local_context_marker_table() {
-        if lower.contains(marker_lower.as_str()) {
+        if markers_scan.contains(marker_lower.as_str()) {
             findings.insert((marker.clone(), problem.clone()));
         }
     }

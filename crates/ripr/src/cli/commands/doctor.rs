@@ -595,9 +595,10 @@ fn primary_runtime_probe(probe: &output::doctor::DoctorRuntimeProbe) -> bool {
     primary_runtime(&probe.language).is_some_and(|(tool, _)| tool == probe.tool)
 }
 
-/// The pytest probe, which only exists when Python is in scope.
+/// The verify-command dependency probes: pytest when Python is in scope, and
+/// installed `node_modules` for a JavaScript/TypeScript package root.
 fn pytest_runtime_probe(probe: &output::doctor::DoctorRuntimeProbe) -> bool {
-    probe.language == "python" && probe.tool == "pytest"
+    (probe.language == "python" && probe.tool == "pytest") || probe.tool == NODE_MODULES_PROBE
 }
 
 fn join_compact(label: &str, parts: &[String]) -> Option<String> {
@@ -968,8 +969,9 @@ Point RIPR_CACHE_DIR at a writable directory.",
         }
         // Compact keeps enabled primary runtimes visible so source-build
         // still reports them as advisory (RIPR-SPEC-0007). Optional extras
-        // (pnpm, …) stay behind `-v`; pytest is the Python verify command, so
-        // its found/missing state stays visible whenever it is probed.
+        // (pnpm, …) stay behind `-v`; pytest and installed node_modules
+        // back the printed verify command, so their found/missing state stays
+        // visible whenever it is probed.
         if verbose
             || (probe.required && probe.status == output::doctor::DoctorStatus::Pass)
             || primary_runtime_probe(probe)
@@ -1410,6 +1412,8 @@ where
         let probe_started = std::time::Instant::now();
         let (status, evidence) = if language == "python" && tool == "pytest" {
             python_pytest_runtime_probe(root, &mut probe)
+        } else if tool == NODE_MODULES_PROBE {
+            node_modules_runtime_probe(root)
         } else {
             probe(tool)
         };
@@ -1417,7 +1421,9 @@ where
         // Evidence that already names the exact install command for the verify
         // interpreter replaces the generic static hint (one message, not two).
         let hint =
-            if language == "python" && tool == "pytest" && evidence.contains("install it with `") {
+            if (language == "python" && tool == "pytest" && evidence.contains("install it with `"))
+                || tool == NODE_MODULES_PROBE
+            {
                 ""
             } else {
                 hint
@@ -1496,6 +1502,83 @@ where
                 "a project virtualenv ({venv}) exists but pytest there is not verified (layout not statically readable); the printed verify command runs {venv}, not PATH `python`"
             ),
         ),
+    }
+}
+
+/// The static dependency probe for a JavaScript/TypeScript package root. The
+/// printed verify command launches the locally installed test runner
+/// (`npx --no-install vitest ...`), which cannot run before the dependencies
+/// are installed, so a missing `node_modules` is named on the first doctor
+/// screen instead of surfacing as an npx error later. Never executes the
+/// package manager.
+const NODE_MODULES_PROBE: &str = "node_modules";
+
+fn node_modules_runtime_probe(root: &Path) -> (output::doctor::DoctorStatus, String) {
+    if root.join("node_modules").is_dir() {
+        return (
+            output::doctor::DoctorStatus::Pass,
+            "dependencies installed (node_modules found at the package root)".to_string(),
+        );
+    }
+    // Yarn Plug'n'Play installs without a node_modules directory.
+    if root.join(".pnp.cjs").is_file() || root.join(".pnp.loader.mjs").is_file() {
+        return (
+            output::doctor::DoctorStatus::Pass,
+            "dependencies installed (Yarn Plug'n'Play files found at the package root)".to_string(),
+        );
+    }
+    // A workspace member resolves dependencies hoisted to a parent package.
+    // The walk stops at the repository boundary, so an unrelated
+    // node_modules above the checkout never counts.
+    if let Some(dir) = hoisted_node_modules_dir(root) {
+        return (
+            output::doctor::DoctorStatus::Pass,
+            format!(
+                "dependencies installed (node_modules found in the parent directory {})",
+                display_path(&dir)
+            ),
+        );
+    }
+    let install = node_install_command(root);
+    (
+        output::doctor::DoctorStatus::Fail,
+        format!(
+            "node_modules not found at the package root, so the printed verify command cannot \
+             launch the project's test runner; install dependencies with `{install}`"
+        ),
+    )
+}
+
+/// The nearest parent directory of `root`, up to and including the
+/// repository top (the first directory with a `.git` entry), that holds a
+/// `node_modules` directory. `None` when `root` is itself the repository top
+/// or no such parent exists inside the repository.
+fn hoisted_node_modules_dir(root: &Path) -> Option<std::path::PathBuf> {
+    if root.join(".git").exists() {
+        return None;
+    }
+    let absolute = std::path::absolute(root).ok()?;
+    for dir in absolute.ancestors().skip(1) {
+        if dir.join("node_modules").is_dir() {
+            return Some(dir.to_path_buf());
+        }
+        if dir.join(".git").exists() {
+            return None;
+        }
+    }
+    None
+}
+
+/// The install command of the package manager the root's lockfile names.
+fn node_install_command(root: &Path) -> &'static str {
+    if root.join("pnpm-lock.yaml").exists() {
+        "pnpm install"
+    } else if root.join("yarn.lock").exists() {
+        "yarn install"
+    } else if root.join("bun.lockb").exists() || root.join("bun.lock").exists() {
+        "bun install"
+    } else {
+        "npm install"
     }
 }
 
@@ -1591,12 +1674,12 @@ fn language_runtime_probe_display_line(probe: &output::doctor::DoctorRuntimeProb
     if probe.status == output::doctor::DoctorStatus::Fail && !probe.required {
         if hint.is_empty() {
             format!(
-                "- {} verify-route runtime: {} — optional",
+                "- {} verify-route runtime: {} — optional for `ripr check`",
                 probe.language, evidence
             )
         } else {
             format!(
-                "- {} verify-route runtime: {} — optional; {}",
+                "- {} verify-route runtime: {} — optional for `ripr check`; {}",
                 probe.language, evidence, hint
             )
         }
@@ -1668,6 +1751,9 @@ fn language_runtime_probes_for_detected(
         // JS-only workspace must not read "typescript".
         let lang = id.as_str();
         probes.push((lang, "node", "install Node.js"));
+        if root.join("package.json").is_file() {
+            probes.push((lang, NODE_MODULES_PROBE, ""));
+        }
         if root.join("bun.lockb").exists() || root.join("bun.lock").exists() {
             probes.push((lang, "bun", "install Bun"));
         }

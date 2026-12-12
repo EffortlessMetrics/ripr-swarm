@@ -506,6 +506,19 @@ witness, `delivery_eligible` or `preview_actionability`; its only code action
 is refresh. The code name keeps its historical `preview` spelling; renaming a
 governed code is a catalog-breaking change and is not worth it for wording.
 
+Unknown-share marker (#17414): the same per-file marker also covers a
+non-preview file whose withheld findings include the `*_unknown` share.
+The findings themselves stay unpublished, as #4418 requires; without the
+marker a file whose only changed behavior ripr could not classify read clean
+in the editor although `ripr check` led with that finding. When every
+withheld finding in the file is `*_unknown`, `data.kind` is
+`unknown_findings_withheld` (limitation `actionable_profile_withheld_unknown`)
+and the message reads `ripr: N changed-behavior finding(s) where ripr could
+not tell from reading the code whether tests would notice the change not
+shown under the actionable profile; ...`. A file holding both shares keeps
+`gap_findings_withheld` and names "unclear static evidence" beside the gap
+wording. Bounds, budget exemption and the refresh-only action are unchanged.
+
 ## Non-Goals
 
 - No autonomous edits by default. The LSP never modifies source; every command

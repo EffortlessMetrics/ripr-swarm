@@ -20,7 +20,8 @@ pub enum OutputFormat {
     /// consumers: repeated prose templates in `evidence_path`/`evidence`/
     /// `missing`/`assertion_texts` become legend codes, and same-value alias
     /// fields are emitted once. The full strings are recoverable from the
-    /// document-head `evidence_legend`; nothing is silently dropped. See
+    /// document-head `evidence_legend`; no finding or verdict is dropped,
+    /// and the one omitted member, `finding_routes`, is documented. See
     /// `docs/OUTPUT_SCHEMA.md` "json-terse".
     JsonTerse,
     /// Unbounded `json` check findings with the producer `artifact` identity
@@ -99,7 +100,7 @@ pub enum OutputFormat {
     /// Agent-ready seam packets per RIPR-SPEC-0005 - one
     /// `write_targeted_test` packet per headline-eligible classified
     /// seam, plus conservative `inspect_static_limitation` packets for
-    /// opaque seams. Schema 0.3 in `docs/OUTPUT_SCHEMA.md` section "Agent
+    /// opaque seams. Schema 0.5 in `docs/OUTPUT_SCHEMA.md` section "Agent
     /// Seam Packets". Strongly-gripped, intentional, and suppressed
     /// seams emit no packet.
     AgentSeamPacketsJson,

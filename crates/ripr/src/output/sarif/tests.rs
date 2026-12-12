@@ -1634,6 +1634,110 @@ fn sarif_repo_seams_keeps_the_seam_cut_beside_a_failed_evidence_warm() -> Result
     Ok(())
 }
 
+/// #17458 row 9: a diff-scoped run whose analysis completed but whose
+/// results the byte budget cut reports `run_status: "incomplete"` beside
+/// `document_complete: false`; `analysis_complete` keeps the analysis
+/// verdict. An already incomplete analysis keeps its status.
+#[test]
+fn sarif_byte_bounded_complete_analysis_reports_incomplete_run_status() -> Result<(), String> {
+    let mut output = sample_output();
+    let template = output.findings[0].clone();
+    output.findings = (0..3)
+        .map(|index| {
+            let mut finding = template.clone();
+            finding.id = format!("finding:bound-{index}");
+            finding.probe.id = ProbeId(format!("probe:src/bound-{index}.rs:1:predicate"));
+            finding.probe.location =
+                SourceLocation::new(format!("src/bound-{index}.rs"), 10 + index, 1);
+            finding
+        })
+        .collect();
+    output.analysis_outcome = Some(complete_with_findings_outcome(3)?);
+    let config = RiprConfig::default();
+
+    let unbounded = parse_json(&render_findings_sarif_with_budget(
+        &output,
+        &config,
+        &[],
+        None,
+    ))?;
+    let props = &unbounded["runs"][0]["properties"];
+    assert_eq!(props["run_status"], "complete", "control: {unbounded}");
+    assert!(props["document_complete"].is_null(), "control: {unbounded}");
+
+    let bounded = parse_json(&render_findings_sarif_with_budget(
+        &output,
+        &config,
+        &[],
+        Some(1),
+    ))?;
+    let props = &bounded["runs"][0]["properties"];
+    assert_eq!(props["document_complete"], false, "{bounded}");
+    assert_eq!(props["run_status"], "incomplete", "{bounded}");
+    assert_eq!(props["analysis_complete"], true, "{bounded}");
+
+    output.analysis_outcome = Some(incomplete_outcome()?);
+    let bounded_incomplete = parse_json(&render_findings_sarif_with_budget(
+        &output,
+        &config,
+        &[],
+        Some(1),
+    ))?;
+    let props = &bounded_incomplete["runs"][0]["properties"];
+    assert_eq!(props["run_status"], "incomplete", "{bounded_incomplete}");
+    assert_eq!(props["analysis_complete"], false, "{bounded_incomplete}");
+    Ok(())
+}
+
+/// #17458 row 9: a repo-seam run cut by the byte budget reports
+/// `run_status: "limited_results_bound"` instead of `complete`, in the
+/// `limited_*` vocabulary of the other repo-seam limits.
+#[test]
+fn sarif_repo_seams_byte_bound_replaces_complete_run_status() -> Result<(), String> {
+    let classified = [
+        classified_seam_at(
+            SeamGripClass::WeaklyGripped,
+            "src/pricing.rs",
+            "pricing::discounted_total",
+            SeamKind::PredicateBoundary,
+            (42, 88),
+            "amount >= discount_threshold",
+        ),
+        classified_seam_at(
+            SeamGripClass::WeaklyGripped,
+            "src/billing.rs",
+            "billing::late_fee",
+            SeamKind::PredicateBoundary,
+            (10, 12),
+            "days > grace_days",
+        ),
+    ];
+    let config = RiprConfig::default();
+    let render = |budget| {
+        parse_json(&render_repo_seams_sarif_with_budget(
+            &classified,
+            None,
+            &[],
+            &config,
+            budget,
+            &CheckoutAnchor::unknown(),
+        ))
+    };
+    let unbounded = render(None)?;
+    assert_eq!(
+        unbounded["runs"][0]["results"].as_array().map(Vec::len),
+        Some(2),
+        "control: {unbounded}"
+    );
+    assert_eq!(unbounded["runs"][0]["properties"]["run_status"], "complete");
+
+    let bounded = render(Some(1))?;
+    let props = &bounded["runs"][0]["properties"];
+    assert_eq!(props["document_complete"], false, "{bounded}");
+    assert_eq!(props["run_status"], "limited_results_bound", "{bounded}");
+    Ok(())
+}
+
 #[test]
 fn sarif_repo_seams_shows_complete_run_status_when_no_cap() -> Result<(), String> {
     let rendered =

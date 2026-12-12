@@ -135,7 +135,7 @@ Routing rules:
 
 - `*.rs` → Rust adapter (always).
 - `*.ts`, `*.tsx`, `*.mts`, `*.cts` → TypeScript adapter (preview; auto-enabled by
-  project detection when no `ripr.toml` exists).
+  project detection when no `languages.enabled` list is configured).
 - `*.js`, `*.jsx`, `*.mjs`, `*.cjs` → TypeScript-family adapter with
   JavaScript preview labels (preview, opt-in).
 - `*.py` → Python adapter (preview, opt-in).
@@ -166,7 +166,8 @@ enabled = ["rust"]
 ```
 
 The default `enabled` value is `["rust"]`. Preview adapters do not run
-when absent from explicit `enabled`. When `ripr.toml` is missing, a
+when absent from explicit `enabled`. When no `enabled` list is configured
+(no `ripr.toml`, or a `ripr.toml` that tunes only other settings), a
 language-specific project detector may add a preview adapter for a recognized
 project root. Python project detection is the first such exception;
 TypeScript project detection follows it, selecting the TypeScript adapter

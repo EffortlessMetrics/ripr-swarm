@@ -587,14 +587,51 @@ fn render_agent_brief(options: &AgentBriefOptions) -> Result<String, CoreError> 
         .map_err(|err| config_load_refusal(&options.root, err))?;
 
     let working_set = resolve_agent_brief_working_set(&input.root, &options.working_set)?;
-    let (classified, _) = analysis::inventory_classified_seams_at_with_config(&input.root, &config)
+    let policy = AgentBriefPolicy::from_config(&config);
+    // #17504: a diff, base or file working set is answered from the
+    // diff-scoped inventory, the route review-comments uses (#12940). The
+    // complete inventory classified every seam in the repository (36 of 41 s
+    // on tokio) and was cut at the repo seam limit before scoping, so a
+    // changed file past the cut read as unmatched. It stays the route for an
+    // explicit seam id and for the repo-wide fallback when nothing in scope
+    // is visible.
+    let scoped = if working_set.seam_id.is_none() && !working_set.files.is_empty() {
+        let mut builder =
+            app::agent_brief::BoundedAgentBrief::new(&working_set, options.max_seams, policy)
+                .map_err(CoreError::from)?;
+        let changed_owner_names = working_set
+            .changed_owners
+            .iter()
+            .map(|owner| owner.owner.clone())
+            .collect::<Vec<_>>();
+        let inventory = analysis::inventory_diff_scoped_streamed_seams_at_with_config(
+            &input.root,
+            &config,
+            &working_set.files,
+            &changed_owner_names,
+            &mut builder,
+        )
         .map_err(CoreError::from)?;
-    let mut selection = select_agent_brief_seams(
-        &classified,
-        &working_set,
-        options.max_seams,
-        AgentBriefPolicy::from_config(&config),
-    );
+        builder
+            .matched_scope()
+            .then_some((builder, inventory.unevaluated_seams))
+    } else {
+        None
+    };
+    let complete;
+    let mut selection = match &scoped {
+        Some((builder, unevaluated)) => {
+            let mut selection = builder.selection().map_err(CoreError::from)?;
+            note_unevaluated_agent_brief_seams(&mut selection, *unevaluated);
+            selection
+        }
+        None => {
+            complete = analysis::inventory_classified_seams_at_with_config(&input.root, &config)
+                .map_err(CoreError::from)?
+                .0;
+            select_agent_brief_seams(&complete, &working_set, options.max_seams, policy)
+        }
+    };
     route_preview_only_empty_brief(&input.root, &config, &working_set, &mut selection);
     add_agent_brief_provenance_warning(&input.root, &mut selection);
     crate::app::agent_brief::attach_agent_brief_arm_results(&input.root, &mut selection);
@@ -604,6 +641,32 @@ fn render_agent_brief(options: &AgentBriefOptions) -> Result<String, CoreError> 
         output::agent_brief::render_agent_brief_json
     };
     render(&input.root, &input.mode, &config, &working_set, &selection).map_err(CoreError::from)
+}
+
+/// A scoped brief whose changed lines and changed owners already filled the
+/// cap leaves the other scoped seams unevaluated (#12940), so the cap count
+/// covers only evaluated seams: it is a floor, and the brief says how many
+/// were skipped instead of implying they were looked at.
+fn note_unevaluated_agent_brief_seams(selection: &mut AgentBriefSelection<'_>, unevaluated: usize) {
+    if unevaluated == 0 {
+        return;
+    }
+    for warning in &mut selection.warnings {
+        if warning.ends_with("omitted by the brief cap") {
+            *warning = format!("at least {warning}");
+        }
+    }
+    let (noun, verb) = if unevaluated == 1 {
+        ("seam", "was")
+    } else {
+        ("seams", "were")
+    };
+    selection.warnings.push(format!(
+        "{unevaluated} scoped {noun} outside changed lines and changed owner functions {verb} \
+         not evaluated: seams on changed lines and in changed owners already filled all {} \
+         brief slots",
+        selection.returned
+    ));
 }
 
 /// #13791: an empty brief over a scope whose changed code is TypeScript or

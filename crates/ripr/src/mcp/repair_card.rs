@@ -873,15 +873,10 @@ impl WorkspaceSession {
             "card": card_value,
             "currentness": {
                 "repository_head": repository_head,
-                "basis": "the analyzed head and the evidence-scope dirty-state probe bound when ripr_refresh committed this snapshot; the adapter never re-resolves git state per read, so edits after the refresh are visible only after the next one",
+                "basis": CURRENTNESS_BASIS,
             },
             "claim_boundary": "One bounded repair card for one canonical item of one committed snapshot, assembled by the same shared application authority as the CLI and standard-LSP handoffs. This projection edits nothing, executes nothing, and never upgrades readiness, actionability, or currentness.",
-            "limitations": [
-                "the card binds the analyzed repository head and commit-time currentness of its snapshot; a HEAD move or edit after ripr_refresh changes what the CLI would bind live, so refresh again before comparing card identities across transports",
-                "the next-action display binds the portable root `.` and is presentation only; the host-local root path is intentionally not projected and the display is never execution authority",
-                "attempt state is re-read from the durable store at card-read time; in-memory session transactions never ride a card and stay reachable through ripr_prepare_repair / ripr_get_repair_attempt",
-                "the card's seam inventory and evidence facts ran with the same resolved workspace configuration as the snapshot's findings; compare cards across transports only at equal config identity",
-            ],
+            "limitations": [CARD_LIMITATIONS],
             "links": {
                 "snapshot": format!("ripr://snapshot/{snapshot_id}"),
                 "gap": format!("ripr://gap/{item_canonical_id}"),
@@ -898,6 +893,21 @@ impl WorkspaceSession {
         bounded_document(document, RECOVERY_REPAIR_TOO_LARGE)
     }
 }
+
+/// What binds the card's currentness (#17485). The analyzed head and the
+/// evidence-scope dirty-state probe are commit-time facts, but every read
+/// re-verifies the captured digests of the card's evidence files and refuses
+/// with `stale_snapshot` when one changed ([`verify_consumed_source_custody`]),
+/// so the basis must not say that such an edit rides the card unseen.
+pub(super) const CURRENTNESS_BASIS: &str = "analyzed head and dirty-state probe bound at ripr_refresh; each read re-checks the card's evidence files and refuses with stale_snapshot if one changed; a HEAD move or other edit needs ripr_refresh";
+
+/// One per-card limitation (#17485). The cross-transport comparison rules
+/// (analyzed head, portable `.` display root, durable-only attempts, equal
+/// config identity) are the same on every card and live in
+/// docs/interop/mcp.md; repeating four sentences on each card cost ~800
+/// bytes of an agent's repair read. The entry is kept, not emptied, so the
+/// array never reads as "no limitations".
+pub(super) const CARD_LIMITATIONS: &str = "compare cards across transports only at the same analyzed head and config identity; the next-action display (root `.`) is presentation, never execution authority; session transactions never ride a card";
 
 /// Fail-closed: only an explicit `repair_ready: true` suppresses guidance.
 fn card_is_not_ready(card: &Value) -> bool {

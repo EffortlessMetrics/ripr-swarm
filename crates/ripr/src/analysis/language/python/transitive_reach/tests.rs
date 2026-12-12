@@ -75,7 +75,7 @@ fn assert_named_limitation(finding: &Finding) {
         finding
             .missing
             .iter()
-            .all(|line| !line.contains("No Python test references")),
+            .all(|line| !line.contains("ripr found no Python test that references")),
         "witnessed limitation must not claim no tests were found: {:?}",
         finding.missing
     );

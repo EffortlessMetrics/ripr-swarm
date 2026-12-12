@@ -585,6 +585,33 @@ impl MemberCrates {
         answer
     }
 
+    /// Whether `crate_root` is a crate no other crate can depend on, so a
+    /// macro it defines or exports stays in it: a binary root
+    /// ([`Self::is_binary_target_root`]), or an integration test, bench or
+    /// example root that automatic discovery alone makes a root
+    /// ([`Self::auto_discovers_target_root`]). A test harness is a binary
+    /// too; nothing can name it as a dependency.
+    pub(crate) fn is_non_importable_target_root(&self, crate_root: &Path) -> bool {
+        self.is_binary_target_root(crate_root)
+            || (self.auto_discovers_target_root(crate_root)
+                && !self.may_be_selected_library_root(crate_root))
+    }
+
+    /// Whether some package in the selected source epoch may name
+    /// `crate_root` as its `[lib] path`, or the library inventory is unknown.
+    /// Cargo lets a sibling package mount an integration test file as its
+    /// library, and that library can export macros (#17106 review).
+    fn may_be_selected_library_root(&self, crate_root: &Path) -> bool {
+        let Some(read_root) = &self.root else {
+            return true;
+        };
+        let file = lexical(&lexical(read_root).join(crate_root));
+        self.library_roots
+            .get_or_init(|| selected_library_roots(read_root))
+            .as_ref()
+            .is_none_or(|roots| roots.contains(&file))
+    }
+
     /// An established binary root cannot export macros to another crate,
     /// even when an opaque invocation emits `#[macro_export]`. Read the
     /// selected source epoch, and refuse unknown or overlapping library
@@ -610,12 +637,7 @@ impl MemberCrates {
         // Cargo permits a sibling package's [lib] path to name this physical
         // source too. Nearest/ancestor manifests alone cannot certify that
         // every interpretation is a non-importable binary.
-        if self
-            .library_roots
-            .get_or_init(|| selected_library_roots(read_root))
-            .as_ref()
-            .is_none_or(|roots| roots.contains(&file))
-        {
+        if self.may_be_selected_library_root(crate_root) {
             return false;
         }
         // Cargo accepts `./parse.rs`; a `..` or absolute path stays refused.
@@ -1455,6 +1477,47 @@ impl MemberCrates {
     }
 }
 
+/// Most manifest text, in bytes, [`parse_manifest`] keeps. A manifest may be
+/// up to 2 MiB, so a count alone would not bound memory; past this budget the
+/// memo is cleared rather than grown, so a long-lived process stays bounded.
+const PARSED_MANIFEST_MEMO_BYTES: usize = 8 * 1024 * 1024;
+
+/// `text` parsed as a TOML table, or `None` when it does not parse.
+///
+/// Target placement asks the nearest manifest about every indexed file, once
+/// per owner crate root, and a workspace root manifest can declare hundreds
+/// of `[[example]]` targets (bevy's is 168 KB), so parsing it per question
+/// dominated `ripr check` there (#17444). The memo is keyed by the exact
+/// text, so a worktree read and a committed read of different bytes never
+/// share an answer, and a parse failure is answered the same way every time.
+fn parse_manifest(text: &str) -> Option<Arc<toml::Table>> {
+    #[derive(Default)]
+    struct Memo {
+        bytes: usize,
+        parsed: std::collections::HashMap<Box<str>, Option<Arc<toml::Table>>>,
+    }
+    static MEMO: OnceLock<Mutex<Memo>> = OnceLock::new();
+    let memo = MEMO.get_or_init(Mutex::default);
+    if let Ok(known) = memo.lock()
+        && let Some(answer) = known.parsed.get(text)
+    {
+        return answer.clone();
+    }
+    let answer = text.parse::<toml::Table>().ok().map(Arc::new);
+    if text.len() <= PARSED_MANIFEST_MEMO_BYTES
+        && let Ok(mut known) = memo.lock()
+    {
+        if known.bytes + text.len() > PARSED_MANIFEST_MEMO_BYTES {
+            known.parsed.clear();
+            known.bytes = 0;
+        }
+        if known.parsed.insert(text.into(), answer.clone()).is_none() {
+            known.bytes += text.len();
+        }
+    }
+    answer
+}
+
 /// The nearest package manifest at or above `directory`, read through the
 /// committed-source overlay. `None` for a virtual workspace, an unreadable
 /// or unparsable manifest, or no manifest below `root`.
@@ -1462,7 +1525,7 @@ fn committed_package(
     read_root: &Path,
     root: &Path,
     directory: &Path,
-) -> Option<(PathBuf, toml::Table)> {
+) -> Option<(PathBuf, Arc<toml::Table>)> {
     for candidate in directory
         .ancestors()
         .take_while(|candidate| candidate.starts_with(root))
@@ -1473,7 +1536,7 @@ fn committed_package(
         );
         match crate::analysis::committed_source::read_cargo_manifest(read_root, &relative) {
             Ok(Some(bytes)) => {
-                let manifest = String::from_utf8(bytes).ok()?.parse::<toml::Table>().ok()?;
+                let manifest = parse_manifest(&String::from_utf8(bytes).ok()?)?;
                 manifest.get("package")?;
                 return Some((candidate.to_path_buf(), manifest));
             }
@@ -1533,7 +1596,7 @@ fn implicit_dependency_features(
 
 struct Package {
     directory: PathBuf,
-    manifest: toml::Table,
+    manifest: Arc<toml::Table>,
 }
 
 impl Package {
@@ -1749,7 +1812,7 @@ fn foreign_dependency_names_in(root: &Path, directory: &Path) -> Option<ForeignD
 /// workspace's `[workspace.package]` one among `manifests`. A missing
 /// edition is 2015; an unknown one, or any target that sets its own
 /// edition, answers `false`.
-fn extern_prelude_paths(manifest: &toml::Table, manifests: &[(PathBuf, toml::Table)]) -> bool {
+fn extern_prelude_paths(manifest: &toml::Table, manifests: &[(PathBuf, Arc<toml::Table>)]) -> bool {
     let edition = manifest
         .get("package")
         .and_then(|package| package.get("edition"));
@@ -1908,7 +1971,7 @@ fn nearest_package_snapshot(
     for candidate in &chain {
         match read_manifest(root, candidate, snapshot) {
             Ok(Some(text)) => {
-                let manifest = text.parse::<toml::Table>().ok()?;
+                let manifest = parse_manifest(&text)?;
                 let package = manifest.get("package")?;
                 if package.get("workspace").is_some() {
                     return None;
@@ -1930,7 +1993,7 @@ fn nearest_package_snapshot(
 }
 
 /// Every manifest from the first directory of `chain` up to the root.
-fn ancestor_manifests(chain: &[PathBuf]) -> Option<Vec<(PathBuf, toml::Table)>> {
+fn ancestor_manifests(chain: &[PathBuf]) -> Option<Vec<(PathBuf, Arc<toml::Table>)>> {
     ancestor_manifests_snapshot(chain.last()?, chain, false)
 }
 
@@ -1938,13 +2001,11 @@ fn ancestor_manifests_snapshot(
     root: &Path,
     chain: &[PathBuf],
     snapshot: bool,
-) -> Option<Vec<(PathBuf, toml::Table)>> {
+) -> Option<Vec<(PathBuf, Arc<toml::Table>)>> {
     let mut manifests = Vec::new();
     for directory in chain {
         match read_manifest(root, directory, snapshot) {
-            Ok(Some(text)) => {
-                manifests.push((directory.clone(), text.parse::<toml::Table>().ok()?))
-            }
+            Ok(Some(text)) => manifests.push((directory.clone(), parse_manifest(&text)?)),
             Ok(None) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(_) => return None,

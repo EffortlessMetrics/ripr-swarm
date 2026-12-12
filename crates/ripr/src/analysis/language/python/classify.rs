@@ -74,6 +74,13 @@ use crate::domain::{
 };
 use std::path::Path;
 
+/// Opening of the `no_static_path` Missing line when no related Python test
+/// was found. It says what ripr could not find, not that no test exists:
+/// real mutation runs kill most changes ripr reads this way (#2379), so the
+/// line asks the user to check existing tests before adding one.
+pub(super) const NO_PYTHON_TEST_REFERENCE_PREFIX: &str =
+    "ripr found no Python test that references ";
+
 #[cfg(test)]
 mod tests;
 
@@ -1908,7 +1915,7 @@ fn classify_change_for_owner_inner<'a>(
             StageState::No,
             StageState::No,
             vec![format!(
-                "No Python test references {}; add a pytest or unittest test that calls the changed owner.",
+                "{NO_PYTHON_TEST_REFERENCE_PREFIX}{}; a test may still run it through a caller, class or fixture ripr does not trace. Check the existing tests before adding a pytest or unittest test that calls the changed owner.",
                 owner.missing_test_reference()
             )],
         )
@@ -3395,7 +3402,7 @@ fn classify_change_for_owner_inner<'a>(
 /// #11069: keep `no_static_path`, but when a test that imports the owner's
 /// package runs commands through a recognised `CliRunner.invoke(...)`, say so
 /// instead of asking for a new test the project may already have. Only
-/// replaces the generic "No Python test references" line; never changes class.
+/// replaces the generic [`NO_PYTHON_TEST_REFERENCE_PREFIX`] line; never changes class.
 fn note_runner_invocation(finding: &mut Finding, owner: &PythonOwner, tests: &[PythonTest]) {
     if !(finding.class == ExposureClass::NoStaticPath
         && finding.related_tests.is_empty()
@@ -3409,7 +3416,7 @@ fn note_runner_invocation(finding: &mut Finding, owner: &PythonOwner, tests: &[P
     let Some(line) = finding
         .missing
         .iter_mut()
-        .find(|line| line.starts_with("No Python test references"))
+        .find(|line| line.starts_with(NO_PYTHON_TEST_REFERENCE_PREFIX))
     else {
         return;
     };

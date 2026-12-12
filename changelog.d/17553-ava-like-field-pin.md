@@ -1,0 +1,3 @@
+<!-- section: Fixed -->
+- TypeScript/JavaScript: AVA `t.like(owner(...), { field: literal })` now counts as an exact check of a returned field it lists, as `toMatchObject` does, so an edit to that field reads `exposed` (#17553).
+- TypeScript/JavaScript: when a related `toMatchObject` or AVA `t.like` already lists a field the changed line sets but ripr cannot confirm it pins the change (for example a one-line `return { ... }`), the finding no longer offers a complete repair packet asking for an assertion the test may already make; it names `typescript_match_object_listed_field_unresolved` instead (#17553).

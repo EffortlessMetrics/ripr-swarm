@@ -15,6 +15,8 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 #[cfg(test)]
+mod bound_receiver_tests;
+#[cfg(test)]
 mod hidden_code_scan_tests;
 #[cfg(test)]
 mod verify_command_tests;
@@ -4118,17 +4120,16 @@ pub(super) fn body_calls_method_on_owner_bound_receiver(
     {
         return true;
     }
-    // Pattern 3: `v = Local(...); v.method(` — a single unambiguous local binding
-    // (reuses the LocalBinding guards: one construction, direct assignment, one
-    // assignment of the bound local) then a method call on that local.
-    if constructions.len() == 1
-        && let Some(var) = binding_target_for_construction(body, constructions[0])
-        && assignment_count(body, &var) == 1
-        && contains_attribute_call(body, &var, method)
-    {
-        return true;
-    }
-    false
+    // Pattern 3: `v = Local(...); v.method(` — an unambiguous local binding
+    // (direct assignment, one assignment of the bound local) then a method
+    // call on that local. Other constructions of the class do not make the
+    // binding ambiguous (`expected = Local(...)` or an inline `Local(...)`
+    // operand, #17495): the bound local's single assignment fixes its class.
+    constructions.iter().any(|&idx| {
+        binding_target_for_construction(body, idx).is_some_and(|var| {
+            assignment_count(body, &var) == 1 && contains_attribute_call(body, &var, method)
+        })
+    })
 }
 
 /// Locals `v` the test binds once to a construction of the owner's class
@@ -4153,14 +4154,18 @@ pub(super) fn owner_method_bound_locals(
             })
             .map(|(idx, _)| idx)
             .collect();
-        if constructions.len() == 1
-            && let Some(var) = binding_target_for_construction(body, constructions[0])
-            && assignment_count(body, &var) == 1
-            && !binds_other_than_assignment(test, &var)
-            && contains_attribute_call(body, &var, method)
-            && !locals.contains(&var)
-        {
-            locals.push(var);
+        // Every construction is read, not only a lone one: a second
+        // construction elsewhere (`expected = Cls(...)`, #17495) leaves this
+        // local's single assignment to the class unambiguous.
+        for &construction in &constructions {
+            if let Some(var) = binding_target_for_construction(body, construction)
+                && assignment_count(body, &var) == 1
+                && !binds_other_than_assignment(test, &var)
+                && contains_attribute_call(body, &var, method)
+                && !locals.contains(&var)
+            {
+                locals.push(var);
+            }
         }
     }
     for path in instance_bound_receivers(test, owner, class, method) {

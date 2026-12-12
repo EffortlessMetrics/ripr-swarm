@@ -106,7 +106,7 @@ Optional guided repair (Rust seams ripr can bind to one test file; it needs comm
   If it refuses (exit 2 or 3), fall back to steps 3-5. `ripr status --root .` resumes an attempt.
 
 Do not read target/ripr/pilot/*.json (2-4 MB).
-MCP is optional and read-only; the CLI above is cheaper. Setup: ripr init --mcp
+MCP is optional and read-only; the CLI above is cheaper. Setup: ripr init --mcp (Codex: --agents codex --mcp)
 ```
 
 ## Optional: register the MCP server
@@ -133,7 +133,7 @@ Register the server if your agent prefers tools. `ripr` must be on `PATH`.
 | Agent | Register |
 | --- | --- |
 | Claude Code | `ripr init --mcp` writes `.mcp.json` (keeps your other servers), or `claude mcp add --scope project ripr -- ripr mcp --stdio`. Claude Code asks you to approve the project server. |
-| Codex | `codex mcp add ripr -- ripr mcp --stdio` (user-global config; `init` never writes it). |
+| Codex | `ripr init --agents codex --mcp` writes `.codex/config.toml` (keeps your other settings); Codex loads it once you trust the project. Or `codex mcp add ripr -- ripr mcp --stdio` for every project (user-global config). |
 | Cursor | `ripr init --agents cursor --mcp` writes `.cursor/mcp.json` (keeps your other servers), or add the entry below by hand. |
 
 Cursor and Claude Code share one entry shape:

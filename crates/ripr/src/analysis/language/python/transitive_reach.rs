@@ -67,7 +67,7 @@ pub(super) fn apply_python_no_static_path_limit(
         .stop_reasons
         .push(StopReason::TransitiveReachUnresolved);
     for line in &mut finding.missing {
-        if line.starts_with("No Python test references") {
+        if line.starts_with(super::classify::NO_PYTHON_TEST_REFERENCE_PREFIX) {
             *line = NO_STATICALLY_REACHABLE_PYTHON_PATH.to_string();
         }
     }

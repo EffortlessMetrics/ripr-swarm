@@ -19,6 +19,7 @@ crates/ripr/src/analysis/facts/build/uninserted_facts_tests.rs
 crates/ripr/src/analysis/facts/index_build_probe_tests.rs
 crates/ripr/src/analysis/facts/index_tests.rs
 crates/ripr/src/analysis/file_guidance_inventory_tests.rs
+crates/ripr/src/analysis/generator_header_tests.rs
 crates/ripr/src/analysis/language/perl/composition_tests.rs
 crates/ripr/src/analysis/language/perl/recommendation_tests.rs
 crates/ripr/src/analysis/language/python/python_identity_review_controls_tests.rs
@@ -41,6 +42,7 @@ crates/ripr/src/analysis/seam_inventory/default_cap_tests.rs
 crates/ripr/src/analysis/seam_inventory/diff_scoped_preparation_probe_tests.rs
 crates/ripr/src/analysis/seam_inventory/evaluation_probe_tests.rs
 crates/ripr/src/analysis/seam_inventory/hash_pass_source_reads_tests.rs
+crates/ripr/src/analysis/seam_inventory/moved_tree_store_tests.rs
 crates/ripr/src/analysis/seam_inventory/second_stage_budget_tests.rs
 crates/ripr/src/analysis/seam_inventory/source_lifetime_probe_tests.rs
 crates/ripr/src/analysis/workspace/cargo_targets/context_tests.rs
@@ -120,6 +122,8 @@ crates/ripr/src/cli/commands/impacted_evidence.rs
 crates/ripr/src/cli/commands/init.rs
 crates/ripr/src/cli/commands/init_agents.rs
 crates/ripr/src/cli/commands/init_agents_tests.rs
+crates/ripr/src/cli/commands/init_codex_mcp.rs
+crates/ripr/src/cli/commands/init_codex_mcp_tests.rs
 crates/ripr/src/cli/commands/init_tests.rs
 crates/ripr/src/cli/commands/init_workflow.rs
 crates/ripr/src/cli/commands/init_workflow/advisory_summary.rs

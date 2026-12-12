@@ -437,6 +437,7 @@ pub(crate) fn render_ci_summary(input: &CiSummaryInput, full: bool) -> Vec<u8> {
             summary.line("- Saved first action: stale. Refresh the Python gap ledger and rerun first-action.");
         }
         summary.panel_gate_diagnosis();
+        summary.code_scanning_note(input.upload_sarif);
         summary.blank();
         summary.line("### Reports in the `ripr-reports` artifact");
         for path in [
@@ -2295,7 +2296,19 @@ impl Summary {
             "- Badge Shields JSON",
             "target/ripr/reports/repo-ripr-badge-shields.json",
         );
+        self.code_scanning_note(upload_sarif);
         self.blank();
+    }
+
+    /// The uploaded diff SARIF is what puts ripr comments on the pull
+    /// request when `RIPR_COMMENT_MODE` is `off`: GitHub code scanning turns
+    /// each result on a changed line into a review comment, notes included
+    /// (#17422). Say so on both pages, where a reader looks for why they are
+    /// there and how to stop them.
+    fn code_scanning_note(&mut self, upload_sarif: bool) {
+        if upload_sarif && self.is_file("target/ripr/reports/ripr-findings.sarif") {
+            self.line("- Code scanning shows each uploaded diff finding on a changed line as a review comment from `github-advanced-security[bot]`, including findings ripr could not judge. `RIPR_COMMENT_MODE` does not control them; set `RIPR_UPLOAD_SARIF` to `\"false\"` in the workflow to stop them.");
+        }
     }
 
     fn generated_or(&mut self, label: &str, path: &str, absent: &str) {

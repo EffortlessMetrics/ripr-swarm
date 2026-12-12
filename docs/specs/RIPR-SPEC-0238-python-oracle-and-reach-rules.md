@@ -1155,7 +1155,10 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
    or class-method owner, the class name in the assertion does not
    credit the identity branch. Such an owner credits `direct` only
    through the bound-receiver branch (`Cls.m(`, `Cls(...).m(`, or
-   `v = Cls(...)` then `v.m(`), through `changed_sink_token` as today, or
+   `v = Cls(...)` then `v.m(`, where `v` is assigned once; another
+   construction of the class in the test, such as `expected = Cls(...)`,
+   leaves that binding intact, #17495), through `changed_sink_token` as
+   today, or
    through rule 17 when the test calls the method on a local bound to its
    class. A method owner has no `alias` tokens: a class import alias is
    the class token again, so that branch no longer credits it (credit

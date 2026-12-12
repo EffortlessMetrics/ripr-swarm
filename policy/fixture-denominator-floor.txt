@@ -950,6 +950,7 @@ case fixtures/evidence-promotion-honesty-corpus/corpus.json#typescript_call_remo
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#typescript_call_removal_multiple_calls
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#typescript_call_removal_throwing_method
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#typescript_call_removal_unbound_argument
+case fixtures/evidence-promotion-honesty-corpus/corpus.json#typescript_effect_owner_result_local_alias
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#typescript_empty_each_registers_no_test_evidence
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#typescript_enum_canonical_alias
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#typescript_enum_wrong_export
@@ -2271,6 +2272,7 @@ golden fixtures/typescript_constructor_callback_no_path/expected human.txt
 golden fixtures/typescript_disabled/expected human.txt
 golden fixtures/typescript_dynamic_assertion_unresolved/expected human-full.txt human.txt
 golden fixtures/typescript_effect_owner_alias/expected human-full.txt human.txt
+golden fixtures/typescript_effect_owner_result_local_alias/expected human-full.txt human.txt
 golden fixtures/typescript_effect_probe_shapes/expected human.txt
 golden fixtures/typescript_empty_each/expected human-full.txt human.txt
 golden fixtures/typescript_enum_canonical_alias/expected human-full.txt human.txt

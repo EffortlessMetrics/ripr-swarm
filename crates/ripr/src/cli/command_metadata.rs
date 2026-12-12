@@ -1439,7 +1439,7 @@ const METADATA: &[CommandMetadata] = &[
         state_target: None,
         accepts_json_flag: JsonFlag::None,
         writes_json_artifacts: true,
-        example: "ripr start-here [same options as first-pr]",
+        example: "ripr start-here --root . --base BASE --head HEAD",
         next_routes: &["first-pr"],
         stop_states: &["--check fails when the composed bundle is stale"],
         exit: EXIT_COMPLETED_OR_FAILED,
@@ -1993,7 +1993,7 @@ const METADATA: &[CommandMetadata] = &[
         state_target: None,
         accepts_json_flag: JsonFlag::Json,
         writes_json_artifacts: false,
-        example: "ripr continue [--attempt ID] --root .",
+        example: "ripr continue --root .",
         next_routes: &["status", "receipt write"],
         stop_states: &[
             "a receipt-ready attempt reports already-complete and exits 0, with or without --attempt (the newest attempt when none is named); one that ended without a receipt refuses with exit 3 (stderr code attempt_ended_without_receipt, or attempt_completion_unconfirmed when no compliant receipt confirms it)",
@@ -2315,7 +2315,7 @@ const METADATA: &[CommandMetadata] = &[
     },
     CommandMetadata {
         id: "cmd:diff",
-        summary: "Analyze the diff between two revisions and write the JSON result to stdout.",
+        summary: "Print the same changed-code analysis as check as a smaller report; prefer check.",
         task: "Inspect one change",
         workflows: &["inspect-change"],
         operation: CommandOperation::ReadOnly,

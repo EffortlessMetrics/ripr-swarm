@@ -46,7 +46,14 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: "0"
       RIPR_GUIDE_PREPARED_HELP: "1"
     strategy:
-      fail-fast: false
+      # Queue runs stop the sibling shard as soon as one shard fails. A failed
+      # shard already makes the group's Result red, and the hosted stop job in
+      # routed-rust.yml can cancel the gates only once this whole workflow has
+      # failed. Without fail-fast that waited a median 8.3 and up to 24.6
+      # minutes after the first failed test step (33 merge-group runs on
+      # 2026-12-07/08), holding every queue entry behind the doomed one.
+      # PR and manual runs keep both shards for complete diagnostics.
+      fail-fast: ${{ github.event_name == 'merge_group' }}
       matrix:
         shard: [1, 2]
     steps:

@@ -3353,6 +3353,26 @@ fn analyze_related_assertions(
                     )
                     .1;
             }
+            // #17327: in a test that calls the owner itself, a shared name
+            // confirms a value probe only in an assertion that names a call
+            // of the owner or a local that may hold its value there
+            // (`let _ = v.is_stable(); assert_eq!(v.major, 1)` does not).
+            if has_token_match
+                && super::discarded_owner_value::token_match_misses_owner_value(
+                    &probe.family,
+                    *reason,
+                    test,
+                    &assertion.text,
+                    match_context.owner_callee.map(|name| {
+                        super::discarded_owner_value::OwnerName {
+                            name,
+                            impl_type: override_owner.as_ref().and_then(|owner| owner.impl_type()),
+                        }
+                    }),
+                )
+            {
+                has_token_match = false;
+            }
             // RIPR-SPEC-0035 / #5830: an equality whose expected side is
             // computed through the changed owner moves with it, so it
             // neither pins the value nor confirms observation.
@@ -6367,9 +6387,32 @@ fn finalize_related_tests_with_direct_rows(
     };
     // The near key clones a row identity, so it is computed once per row;
     // `sort_by_cached_key` is stable like `sort_by_key`.
+    // #8387: when no related test has an established relation (every row is
+    // linked only by file, module or name), a test the diff adds or changes
+    // leads the whole list instead of only its own tier. Its own link is no
+    // weaker evidence than a same-file or doctest neighbour, and the author
+    // wrote it for this change. Ranking only: confidences, rows and credit
+    // are unchanged, and a list with any reach-bearing row keeps today's order.
+    let link_only = |test: &RelatedTest| {
+        test.relation_reason
+            .is_some_and(|reason| is_proximity_only(reason) || is_name_only_relation(reason))
+    };
+    let all_link_only = related.iter().all(link_only);
+    let top_link_rank = if all_link_only {
+        related.iter().map(related_test_rank).max().unwrap_or(0)
+    } else {
+        0
+    };
+    let effective_rank = |test: &RelatedTest| {
+        if all_link_only && touched(test) {
+            top_link_rank
+        } else {
+            related_test_rank(test)
+        }
+    };
     related.sort_by_cached_key(|test| {
         (
-            std::cmp::Reverse(related_test_rank(test)),
+            std::cmp::Reverse(effective_rank(test)),
             !touched(test),
             !near(test),
         )
@@ -6541,7 +6584,7 @@ pub(in crate::analysis) fn oracle_crediting_relations(
 
 /// A relation made only by the test's name or path (a changed token, the
 /// owner's name), with no captured call, helper chain or assertion affinity.
-fn is_name_only_relation(reason: RelationReason) -> bool {
+pub(super) fn is_name_only_relation(reason: RelationReason) -> bool {
     matches!(
         reason,
         RelationReason::WeakTokenSubstring | RelationReason::OwnerNamedTest

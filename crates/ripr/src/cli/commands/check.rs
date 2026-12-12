@@ -13,7 +13,7 @@ use crate::cli::commands_context::{
 use crate::cli::help;
 use crate::cli::parse::{
     disclose_attached_terminal_stdin_read, expect_path_value, expect_value, parse_format,
-    parse_mode, reconcile_root,
+    parse_mode, reconcile_root, reconcile_value,
 };
 use crate::cli::suggest::unknown_argument;
 use crate::config::{CheckInputExplicit, RiprConfig, apply_to_check_input, load_for_root};
@@ -21,7 +21,6 @@ use crate::core_error::CoreError;
 use crate::git::WorkTreeRootProbe;
 use crate::output;
 use crate::output::human::terminal_safe;
-use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 
 fn repo_scope_diff_bound_warning(
@@ -449,10 +448,15 @@ pub(super) fn resolve_implicit_workspace_root(input: &mut CheckInput) -> Result<
 }
 
 /// Stderr line when implicit root resolution skipped a closer `ripr.toml`
-/// (#7468). Recovery is `--root .`: the warning only fires for implicit
-/// check, so cwd is still the invocation directory. That spelling is
-/// shell-neutral (Bash and PowerShell). Explicit `--root` skips the
-/// workspace walk, and config discovery from there loads the closer file.
+/// (#7468). Recovery is `--root` at the directory that holds the closer file,
+/// spelled relative to the invocation directory (#17530): `.` when the file
+/// sits there, `..`/`../..` from below it. `--root .` from a deeper directory
+/// would load the file but analyze a narrower root, where its root-relative
+/// patterns stop matching. Both spellings are shell-neutral (Bash and
+/// PowerShell). Explicit `--root` skips the workspace walk, and config
+/// discovery from there loads the closer file. The narrower root no longer
+/// reads tests outside it, which the line says, because in a workspace those
+/// are often the tests that notice the change.
 fn skipped_closer_config_warning(invocation_root: &Path, analysis_root: &Path) -> Option<String> {
     let (closer, loaded) =
         crate::config::closer_config_skipped_by_analysis_root(invocation_root, analysis_root)?;
@@ -462,9 +466,36 @@ fn skipped_closer_config_warning(invocation_root: &Path, analysis_root: &Path) -
         Some(path) => format!("applied `{}`", output::path::human_path(&path)),
         None => "used built-in defaults".to_string(),
     };
+    let recovery_root = closer
+        .parent()
+        .and_then(|directory| relative_ancestor_spelling(invocation_root, directory))
+        .unwrap_or_else(|| ".".to_string());
+    let target = match closer.parent() {
+        Some(directory) if recovery_root != "." => {
+            format!("`{}`", output::path::human_path(directory))
+        }
+        _ => "this directory".to_string(),
+    };
     Some(format!(
-        "ripr: warning: resolved analysis root `{shown_analysis}` {governed}; ignored closer `{shown_closer}`. Pass `--root .` to analyze this directory with the closer file."
+        "ripr: warning: resolved analysis root `{shown_analysis}` {governed}; ignored closer `{shown_closer}`. Pass `--root {recovery_root}` to analyze {target} with the closer file; tests outside it are then not read."
     ))
+}
+
+/// `.`, `..`, `../..`, ... when `ancestor` is `directory` or one of its
+/// ancestors; `None` otherwise.
+fn relative_ancestor_spelling(directory: &Path, ancestor: &Path) -> Option<String> {
+    let directory = std::fs::canonicalize(directory).ok()?;
+    let ancestor = std::fs::canonicalize(ancestor).ok()?;
+    let below = directory.strip_prefix(&ancestor).ok()?;
+    let depth = below
+        .components()
+        .filter(|component| matches!(component, std::path::Component::Normal(_)))
+        .count();
+    Some(if depth == 0 {
+        ".".to_string()
+    } else {
+        vec![".."; depth].join("/")
+    })
 }
 
 /// Options that consume the next argument as a value. `help_request` skips
@@ -574,6 +605,12 @@ pub(super) fn git_timeout_from_env(
         return Ok(None);
     }
     crate::app::git_timeout_from_env_value(env_value)
+}
+
+/// The argv spelling of a path flag already taken. Every such slot is built
+/// from a UTF-8 argv string, so the round trip is exact (#17579).
+fn path_text(slot: &Option<PathBuf>) -> Option<&str> {
+    slot.as_deref().and_then(Path::to_str)
 }
 
 /// Record one argv output selection, refusing a second one that disagrees
@@ -960,13 +997,17 @@ fn check_inner(
             }
             "--base" => {
                 i += 1;
-                input.base = Some(expect_value(args, i, "--base")?.to_string());
+                let value = expect_value(args, i, "--base")?;
+                reconcile_value(input.base.as_deref(), "--base", value, "check")?;
+                input.base = Some(value.to_string());
                 scope_explicitly_provided = true;
                 base_explicitly_provided = true;
             }
             "--diff" => {
                 i += 1;
-                input.diff_file = Some(PathBuf::from(expect_path_value(args, i, "--diff")?));
+                let value = expect_path_value(args, i, "--diff")?;
+                reconcile_value(path_text(&input.diff_file), "--diff", value, "check")?;
+                input.diff_file = Some(PathBuf::from(value));
                 scope_explicitly_provided = true;
             }
             // #3237/#3278: immutable Git candidate input. The subject
@@ -974,12 +1015,26 @@ fn check_inner(
             // rejected at binding (app::analysis_subject).
             "--candidate-tree" => {
                 i += 1;
-                candidate_tree = Some(expect_value(args, i, "--candidate-tree")?.to_string());
+                let value = expect_value(args, i, "--candidate-tree")?;
+                reconcile_value(
+                    candidate_tree.as_deref(),
+                    "--candidate-tree",
+                    value,
+                    "check",
+                )?;
+                candidate_tree = Some(value.to_string());
                 scope_explicitly_provided = true;
             }
             "--candidate-base" => {
                 i += 1;
-                candidate_base = Some(expect_value(args, i, "--candidate-base")?.to_string());
+                let value = expect_value(args, i, "--candidate-base")?;
+                reconcile_value(
+                    candidate_base.as_deref(),
+                    "--candidate-base",
+                    value,
+                    "check",
+                )?;
+                candidate_base = Some(value.to_string());
             }
             // #9277: repeatable file-scope narrowing. Not a scope provider: it
             // filters the diff another flag (or the default base) supplies.
@@ -1038,7 +1093,9 @@ fn check_inner(
             }
             "--gap-ledger" => {
                 i += 1;
-                gap_ledger = Some(PathBuf::from(expect_value(args, i, "--gap-ledger")?));
+                let value = expect_value(args, i, "--gap-ledger")?;
+                reconcile_value(path_text(&gap_ledger), "--gap-ledger", value, "check")?;
+                gap_ledger = Some(PathBuf::from(value));
             }
             "--no-unchanged-tests" => {
                 input.include_unchanged_tests = false;
@@ -1046,15 +1103,25 @@ fn check_inner(
             }
             "--perl-facts" => {
                 i += 1;
-                input.perl_facts_path = Some(PathBuf::from(expect_value(args, i, "--perl-facts")?));
+                let value = expect_value(args, i, "--perl-facts")?;
+                reconcile_value(
+                    path_text(&input.perl_facts_path),
+                    "--perl-facts",
+                    value,
+                    "check",
+                )?;
+                input.perl_facts_path = Some(PathBuf::from(value));
             }
             "--suppression-policy" => {
                 i += 1;
-                input.suppression_policy = Some(PathBuf::from(expect_path_value(
-                    args,
-                    i,
+                let value = expect_path_value(args, i, "--suppression-policy")?;
+                reconcile_value(
+                    path_text(&input.suppression_policy),
                     "--suppression-policy",
-                )?));
+                    value,
+                    "check",
+                )?;
+                input.suppression_policy = Some(PathBuf::from(value));
             }
             "--output-dir" => {
                 i += 1;
@@ -1065,11 +1132,14 @@ fn check_inner(
             }
             "--write-artifact" => {
                 i += 1;
-                write_artifact = Some(PathBuf::from(expect_path_value(
-                    args,
-                    i,
+                let value = expect_path_value(args, i, "--write-artifact")?;
+                reconcile_value(
+                    path_text(&write_artifact),
                     "--write-artifact",
-                )?));
+                    value,
+                    "check",
+                )?;
+                write_artifact = Some(PathBuf::from(value));
             }
             "--git-timeout" => {
                 i += 1;
@@ -1798,7 +1868,7 @@ fn check_inner(
     let progress = (!crate::cli::progress::progress_silenced(quiet, format.is_machine_readable()))
         .then(|| {
             std::sync::Arc::new(crate::cli::progress::CliProgressSink::for_stderr(
-                std::io::stderr().is_terminal(),
+                crate::cli::progress::stderr_interactive(),
                 crate::cli::progress::ProgressPolicy::STANDARD,
             ))
         });

@@ -26,6 +26,10 @@ pub(super) struct ImportFacts {
     /// can rebuild from its literals, `__file__` and module-level path names
     /// (see [`PathEdit`]).
     pub(super) path_edits: Vec<PathEdit>,
+    /// The code names Django settings for the process (#17400): a plain
+    /// `"DJANGO_SETTINGS_MODULE"` string literal (an `os.environ` write or
+    /// `setdefault`) or a `settings.configure(` call.
+    pub(super) django_settings: bool,
 }
 
 /// The directory a `sys.path` edit adds, rebuilt lexically from the call.
@@ -93,6 +97,14 @@ pub(super) fn scan(source: &str) -> Option<ImportFacts> {
                 at + 1
             }
             Tok::Import => read_import(&tokens, at + 1, &mut facts),
+            Tok::String {
+                value,
+                kind: StringKind::String | StringKind::RawString | StringKind::Unicode,
+                ..
+            } => {
+                facts.django_settings |= value == "DJANGO_SETTINGS_MODULE";
+                at + 1
+            }
             Tok::Name { name } => {
                 match name.as_str() {
                     "pytest_plugins" => facts.pytest_plugins = true,
@@ -104,6 +116,13 @@ pub(super) fn scan(source: &str) -> Option<ImportFacts> {
                     "sys" => facts
                         .path_edits
                         .extend(read_path_edits(&tokens, at + 1, &vars)),
+                    "settings" => {
+                        facts.django_settings |= matches!(
+                            (tokens.get(at + 1), tokens.get(at + 2), tokens.get(at + 3)),
+                            (Some(Tok::Dot), Some(Tok::Name { name }), Some(Tok::Lpar))
+                                if name == "configure"
+                        );
+                    }
                     _ => {}
                 }
                 at + 1

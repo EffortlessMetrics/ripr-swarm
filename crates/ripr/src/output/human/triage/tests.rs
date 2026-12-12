@@ -2682,6 +2682,54 @@ fn ambiguous_no_static_path_stays_static_limited() {
     assert_eq!(triage.state, HumanTriageState::StaticLimited);
 }
 
+/// #17421: a hidden finding on a removed line names its old line, like the
+/// `Removed code` rows, and two removed lines sharing one head anchor stay
+/// two rows instead of collapsing into `(x2)`.
+#[test]
+fn hidden_rows_name_the_old_line_of_removed_code() {
+    let top = super::super::tests::sample_finding();
+    let removed = |id: &str, old: usize| {
+        let mut finding = test_finding(id);
+        finding.probe.family = ProbeFamily::CallDeletion;
+        finding.probe.location = SourceLocation::new("src/lib.rs", 58, 1);
+        finding.class = ExposureClass::ReachableUnrevealed;
+        finding.missing = vec!["No detected assertion observes the changed value".to_string()];
+        finding.source_currentness = crate::domain::SourceCurrentness::BaseDeleted;
+        finding.base_line = Some(old);
+        finding
+    };
+    let mut current = test_finding("finding:current");
+    current.probe.family = ProbeFamily::Predicate;
+    current.probe.location = SourceLocation::new("src/lib.rs", 42, 1);
+    current.class = ExposureClass::InfectionUnknown;
+    current.missing = vec!["No detected boundary input for the changed predicate".to_string()];
+    let mut output = test_output(vec![
+        top,
+        removed("finding:old-67", 67),
+        removed("finding:old-74", 74),
+        current,
+    ]);
+    output.summary.probes = 4;
+    output.summary.findings = 4;
+    let rendered = super::super::render(&output);
+    let hidden = rendered
+        .split_once("Hidden:")
+        .map(|(_, block)| block)
+        .unwrap_or_default();
+    assert!(
+        hidden.contains("    - src/lib.rs (old line 67) ("),
+        "{rendered}"
+    );
+    assert!(
+        hidden.contains("    - src/lib.rs (old line 74) ("),
+        "{rendered}"
+    );
+    assert!(!hidden.contains("src/lib.rs:58"), "{rendered}");
+    assert!(!hidden.contains("(x2)"), "{rendered}");
+    // A finding without an old line keeps the `path:line` row.
+    assert!(hidden.contains("    - src/lib.rs:42 ("), "{rendered}");
+}
+
 #[test]
 fn withheld_key_membership_route_names_only_the_test_to_run() {
     let mut finding = test_finding("finding:key-membership");

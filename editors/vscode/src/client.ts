@@ -2479,7 +2479,10 @@ export class RiprClientController {
             ? status.retry_recovery.detail
             : undefined,
           components: status.components,
-          unavailableLanguages: status.unavailable_languages
+          unavailableLanguages: status.unavailable_languages,
+          withheldCount: typeof status.withheld_findings?.count === 'number'
+            ? status.withheld_findings.count
+            : undefined
         };
         this.lastCompletedStatus = statusForRunStatus(status.run_status, cleanInput);
         this.updateStatus(statusForRunStatus(status.run_status, {
@@ -3605,6 +3608,7 @@ function serverStartedSummary(kind: RiprStatusKind): string {
     case 'analysisQueued':
     case 'analysisRunning':
     case 'analysisReady':
+    case 'analysisFiltered':
     case 'analysisLimited':
     case 'languageNotEnabled':
     case 'gapActionable':
@@ -3653,6 +3657,8 @@ function evidenceFreshnessSummary(kind: RiprStatusKind): string {
     case 'gapArtifactWarning':
     case 'noActionableSeams':
       return 'current saved-workspace status reported by server refresh';
+    case 'analysisFiltered':
+      return 'current saved-workspace status reported by server refresh; the diagnostic profile hides some findings';
     case 'noEnabledLanguages':
       return 'not projected; languages are disabled';
     case 'languageNotEnabled':
@@ -4242,6 +4248,15 @@ interface RiprAnalysisStatusPayload {
   unavailable_languages?: AnalysisStatusUnavailableLanguage[];
   /** #13636: gaps the committed snapshot now finds exposed; the server's rows. */
   resolved_findings?: AnalysisStatusResolvedFindings | null;
+  /** Profile-withheld findings from the committed snapshot (#5276): present
+   * with a zero count when nothing is withheld, null without a snapshot. */
+  withheld_findings?: {
+    count?: number;
+    preview_count?: number;
+    gap_count?: number;
+    classes?: string[];
+    recovery_route?: string | null;
+  } | null;
 }
 
 /** One typed `unavailable_languages` row from `ripr/analysisStatus` (#8585, #2962). */
@@ -4356,6 +4371,37 @@ const LIMITED_RUN_STATUS_PRESENTATIONS: Record<string, { summary: string; detail
 };
 
 /**
+ * `limited` without a degraded component: the server derives `limited` from a
+ * finding or gap artifact that names a static limit (for example an
+ * integration-test call path ripr cannot trace) as well as from a degraded
+ * component such as a git timeout (`derive_run_status_with_outcome`). When
+ * every reported component completed, the limit belongs to the findings
+ * themselves; a retry re-derives the identical result, so the canned "retry
+ * to restore the missing evidence" text would send the user in a loop and
+ * wrongly suggest findings are missing (seen on a real crate, semver).
+ */
+const STATIC_LIMIT_RUN_STATUS_PRESENTATION = {
+  summary: 'ripr analysis completed; some changed behavior is beyond what ripr can trace statically.',
+  detail: 'At least one finding names a static analysis limit, such as a test call path ripr cannot follow. Running the analysis again gives the same result. This is a limit of static reading, not evidence that tests miss the change.',
+  nextStep: `Run ripr: Show Main Analysis Limit to see which limit applies. Findings the default actionable profile hides appear after setting ripr.diagnosticProfile to "full".`
+};
+
+/**
+ * True when the typed component outcomes are present and none degraded, so a
+ * `limited` run status comes from finding-level static limits. A missing or
+ * malformed payload keeps the canned presentation (fail closed).
+ */
+function limitedByFindingStaticLimitOnly(
+  runStatus: string | undefined,
+  components: readonly AnalysisStatusComponent[] | undefined
+): boolean {
+  return runStatus === 'limited'
+    && Array.isArray(components)
+    && components.length > 0
+    && degradedAnalysisComponents(components).length === 0;
+}
+
+/**
  * The components whose outcome degraded this run (`limited` or `failed`),
  * mirroring the server's `ComponentOutcome::is_degraded` so the client
  * prefers the same records the server logged on its degradation channel.
@@ -4442,6 +4488,8 @@ export function statusForRunStatus(
     dirtyRoutedDocuments?: readonly string[];
     components?: readonly AnalysisStatusComponent[];
     unavailableLanguages?: readonly AnalysisStatusUnavailableLanguage[];
+    /** Canonical findings the diagnostic profile withheld (#5276). */
+    withheldCount?: number;
   } = {}
 ): RiprStatusState {
   const status = presentRunStatus(runStatus, input);
@@ -4467,6 +4515,7 @@ function presentRunStatus(
     dirtyRoutedDocuments?: readonly string[];
     components?: readonly AnalysisStatusComponent[];
     unavailableLanguages?: readonly AnalysisStatusUnavailableLanguage[];
+    withheldCount?: number;
   }
 ): RiprStatusState {
   const dirty = input.dirtyRoutedDocuments ?? [];
@@ -4517,6 +4566,16 @@ function presentRunStatus(
     const base = presentRunStatus(runStatus, { ...input, unavailableLanguages: undefined });
     return statusForUnavailableLanguages(unavailable, base);
   }
+  if (limitedByFindingStaticLimitOnly(runStatus, input.components)) {
+    return {
+      kind: 'analysisLimited',
+      summary: STATIC_LIMIT_RUN_STATUS_PRESENTATION.summary,
+      detail: [input.detail, STATIC_LIMIT_RUN_STATUS_PRESENTATION.detail]
+        .filter((line): line is string => Boolean(line))
+        .join('\n'),
+      nextStep: STATIC_LIMIT_RUN_STATUS_PRESENTATION.nextStep
+    };
+  }
   const limited = LIMITED_RUN_STATUS_PRESENTATIONS[runStatus ?? ''];
   if (limited) {
     // #5004: the typed per-component outcomes are the authority. A degraded
@@ -4555,6 +4614,18 @@ function presentRunStatus(
       // re-runs the identical partition, and the server detail names the
       // raise + restart route that actually widens it.
       nextStep: composeLimitedNextStep(runStatus ?? '', limited.nextStep, recoveryStep, input.retryRecovery)
+    };
+  }
+  // A complete run whose actionable profile withheld findings must not
+  // read as "no findings": the persistent status names the hidden count
+  // and the full-profile route, distinct from zero findings, incomplete,
+  // failed and stale states.
+  if (runStatus === 'full' && (input.withheldCount ?? 0) > 0) {
+    return {
+      kind: 'analysisFiltered',
+      summary: `ripr analysis completed; ${input.withheldCount} finding(s) are hidden by the actionable diagnostic profile.`,
+      detail: input.detail,
+      nextStep: 'Set ripr.diagnosticProfile to "full" to publish them. [lsp] diagnostic_profile = "full" in ripr.toml applies only when the ripr.diagnosticProfile editor setting is not set.'
     };
   }
   return {

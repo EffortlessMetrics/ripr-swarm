@@ -700,7 +700,7 @@ pub(crate) fn render_with_config(
     } else {
         &output.findings
     };
-    let finding_alignment = finding_alignment::report_for_findings(aligned_findings);
+    let finding_alignment = finding_alignment::report_for_findings(&output.root, aligned_findings);
     if let Some(report) = finding_alignment.as_ref() {
         out.push_str(",\n");
         out.push_str("  \"finding_alignment\": ");

@@ -294,6 +294,8 @@ fn disclose_seam_facts_cache_miss(compact: bool) {
 /// answer for its inputs, so a loaded entry carrying the stand-in is a miss and
 /// the walk recomputes (and overwrites it). Only the full classified family
 /// needs this: the compact family derives evidence without an `EvidencePass`.
+/// Evidence withdrawn because the tree moved during the pass (#4292) is the
+/// same kind of one-run fact, so an entry holding it is a miss too.
 fn reject_stand_in_entry(
     load: CacheLoad<(
         Vec<ClassifiedSeam>,
@@ -307,9 +309,10 @@ fn reject_stand_in_entry(
 )> {
     match load {
         CacheLoad::Hit((seams, ..))
-            if seams
-                .iter()
-                .any(|seam| test_grip_evidence::is_incomplete_stand_in(&seam.evidence)) =>
+            if seams.iter().any(|seam| {
+                test_grip_evidence::is_incomplete_stand_in(&seam.evidence)
+                    || test_grip_evidence::is_currentness_withdrawn(&seam.evidence)
+            }) =>
         {
             CacheLoad::Miss
         }
@@ -745,6 +748,7 @@ fn inventory_classified_seams_report_collect(
         (state, None)
     };
     let key = state.cache_key();
+    let pre_read_fingerprint = fingerprint.clone();
     store_corpus_fingerprint_mapping(&state, fingerprint, &key, family_store_failures)?;
     // NOTE: the seam-limit key is baked into `key.filename()`, so a capped run
     // and an unbounded run never share a cache file — no fast-path bypass needed.
@@ -866,8 +870,23 @@ fn inventory_classified_seams_report_collect(
     // the fail-closed stand-in. That is one run's transient fault, not a
     // property of the inputs the key names, so it is never stored: the next
     // run recomputes instead of replaying the stand-in as the cached result.
+    //
+    // The evidence pass reads the tree again after the hashing read (target
+    // digests, filesystem currentness), so an edit during the walk can shape
+    // the result while the key still names the bytes hashed before it. Such a
+    // result answers neither tree: store it only when the corpus still reads
+    // as hashed and no evidence was withdrawn for currentness; otherwise the
+    // next stable run recomputes instead of replaying this run's timing.
+    #[cfg(test)]
+    between_passes::run_before_store(root);
     let (store_status, classified_store_stored) = if !evidence_limitations.is_empty() {
         ("skipped_evidence_incomplete".to_owned(), false)
+    } else if classified
+        .iter()
+        .any(|seam| test_grip_evidence::is_currentness_withdrawn(&seam.evidence))
+        || !state.corpus_still_reads_as_hashed(pre_read_fingerprint.as_deref())?
+    {
+        ("skipped_corpus_changed".to_owned(), false)
     } else {
         match cache.store_classified_seams_with_limit_and_fallback(
             &key,
@@ -4765,6 +4784,19 @@ impl OwnedWorkspaceState {
     /// same check here, over the same file set and hash, before it is
     /// accepted. A moved source is refused exactly as on the cold path.
     fn verify_corpus_unchanged(&self) -> Result<(), String> {
+        if self.corpus_bytes_match_hash()? {
+            Ok(())
+        } else {
+            Err(format!(
+                "workspace Rust sources under {} changed during analysis; retry the run",
+                self.workspace_root.display()
+            ))
+        }
+    }
+
+    /// Whether every corpus file still reads as the bytes `files_content_hash`
+    /// names. A file that cannot be read is an error, as for the hashing read.
+    fn corpus_bytes_match_hash(&self) -> Result<bool, String> {
         let mut builder = FilesContentHashBuilder::new();
         for path in &self.files {
             cancellation::checkpoint()?;
@@ -4772,13 +4804,32 @@ impl OwnedWorkspaceState {
                 .map_err(|err| format!("read {} failed: {err}", path.display()))?;
             builder.push(path, &bytes);
         }
-        if builder.finish() == self.files_content_hash {
-            Ok(())
-        } else {
-            Err(format!(
-                "workspace Rust sources under {} changed during analysis; retry the run",
-                self.workspace_root.display()
-            ))
+        Ok(builder.finish() == self.files_content_hash)
+    }
+
+    /// Whether the corpus is still the one hashed into this state's key, so a
+    /// result computed from it may be stored under that key. Where discovery
+    /// took a stat signature (Unix, #3848) the signature must be unchanged:
+    /// its ctime also catches an edit that was undone before the walk ended.
+    /// Elsewhere the files are read again and must hash as before. A file
+    /// that can no longer be read counts as changed.
+    fn corpus_still_reads_as_hashed(
+        &self,
+        pre_read_fingerprint: Option<&str>,
+    ) -> Result<bool, String> {
+        match pre_read_fingerprint {
+            Some(before) => {
+                let after = corpus_fingerprint(&self.workspace_root, &self.files);
+                cancellation::checkpoint()?;
+                Ok(after.as_deref() == Some(before))
+            }
+            None => match self.corpus_bytes_match_hash() {
+                Ok(matches) => Ok(matches),
+                Err(_) => {
+                    cancellation::checkpoint()?;
+                    Ok(false)
+                }
+            },
         }
     }
 

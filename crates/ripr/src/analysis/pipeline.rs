@@ -19,8 +19,9 @@ use crate::analysis::committed_source;
 use crate::analysis::diff_scope_filter::{DiffIntake, DiffScopeFilter};
 
 use crate::analysis::diff_intake_disclosure::{
-    BINARY_SOURCE_RECOVERY, binary_rendered_source_paths, binary_source_detail,
-    deleted_files_disclosure, deleted_path_text,
+    BINARY_SOURCE_RECOVERY, LFS_POINTER_SOURCE_RECOVERY, binary_rendered_source_paths,
+    binary_source_detail, deleted_files_disclosure, deleted_path_text, is_lfs_pointer_source,
+    lfs_pointer_source_detail,
 };
 use crate::analysis::language_outcome::{
     DiffLanguageAggregate, LanguageAggregate, LanguageAnalysisOutcomeV1, diff_scope_label,
@@ -1579,6 +1580,15 @@ fn run_pipeline_for_diff_text_with_language_config(
     let (changed_files, late_out_of_scope): (Vec<_>, Vec<_>) = changed_files
         .into_iter()
         .partition(|file| diff_scope.admits(&file.path));
+    // #17383: a source file stored in Git LFS reaches the diff as pointer
+    // lines, never as code. Reading them as source credited a finding on
+    // `oid sha256:...`; set the file aside and name it as unread below.
+    let (lfs_pointer_files, changed_files): (Vec<_>, Vec<_>) =
+        changed_files.into_iter().partition(is_lfs_pointer_source);
+    let lfs_pointer_sources = lfs_pointer_files
+        .iter()
+        .map(|file| file.path.to_string_lossy().replace('\\', "/"))
+        .collect::<Vec<_>>();
     let mut out_of_scope = OutOfScopeFiles {
         count: parsed_diff.out_of_scope_file_count,
         sample: parsed_diff
@@ -1611,7 +1621,11 @@ fn run_pipeline_for_diff_text_with_language_config(
                     && diff_limitation_in_scope(limitation, languages)
             })
     });
-    if out_of_scope.count > 0 && changed_files.is_empty() && !refused_in_scope {
+    if out_of_scope.count > 0
+        && changed_files.is_empty()
+        && lfs_pointer_sources.is_empty()
+        && !refused_in_scope
+    {
         return Err(scope_matched_nothing_error(diff_scope, &out_of_scope));
     }
     // #10796: the scoped intake completed — publish the adapter-facing scoped
@@ -1638,6 +1652,20 @@ fn run_pipeline_for_diff_text_with_language_config(
     if out_of_scope.count > 0 {
         limitations.push(out_of_scope_limitation(diff_scope, &out_of_scope)?);
     }
+    if !lfs_pointer_sources.is_empty() {
+        limitations.push(
+            AnalysisLimitation::new(
+                AnalysisLimitationKind::LanguageScopeUnsupported,
+                AnalysisStage::DiffParse,
+                AnalysisRecovery::new(
+                    AnalysisRecoveryKind::InspectFailure,
+                    LFS_POINTER_SOURCE_RECOVERY,
+                )?,
+            )
+            .with_affected_items(lfs_pointer_sources.len() as u64)?
+            .with_detail(lfs_pointer_source_detail(&lfs_pointer_sources))?,
+        );
+    }
     let mut harness_projections: Vec<crate::analysis::harness_projection::TestHarnessProjection> =
         Vec::new();
     let deleted_file_count = parsed_diff.deleted_file_count;
@@ -1654,6 +1682,15 @@ fn run_pipeline_for_diff_text_with_language_config(
     // Truncated-stream evidence (#4375): file sections that parsed a textual
     // header but closed without a validated hunk body.
     let truncated_file_sections = parsed_diff.truncated_file_sections;
+    // #17522: TypeScript/JavaScript/Python files whose header says a
+    // generator wrote them are skipped, like Rust's header rule (#4746).
+    let (changed_files, generator_header_skip) =
+        super::generator_header::partition_generator_headers(
+            &options.root,
+            changed_files,
+            languages,
+        )?;
+    limitations.extend(generator_header_skip);
     let analysis_changed_files = changed_files
         .iter()
         .filter(|file| !pure_rename_paths.contains(&file.path))
@@ -2363,6 +2400,8 @@ fn run_pipeline_for_diff_text_with_language_config(
         // two sections of a patch series) already says why nothing was read;
         // the generic "verify the diff is valid" guess would contradict it.
         && !parser_refused_named_files
+        // #17383: the LFS pointer limitation already names the unread files.
+        && lfs_pointer_sources.is_empty()
     {
         disclose!(
             "{}",

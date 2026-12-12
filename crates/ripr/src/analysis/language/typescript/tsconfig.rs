@@ -385,7 +385,11 @@ impl TsAliasMap {
         let mut second = std::collections::hash_map::DefaultHasher::new();
         first.write_u8(0xA7);
         second.write_u8(0x5C);
-        self.root.hash(&mut first);
+        // #17533: the root's identity, not its spelling (`.` from the root,
+        // absolute from a package directory), so the persisted per-file facts
+        // this digest guards are shared across both.
+        let root_identity = std::fs::canonicalize(&self.root).unwrap_or_else(|_| self.root.clone());
+        root_identity.hash(&mut first);
         self.base_url.hash(&mut first);
         self.base_url_absolute.hash(&mut first);
         self.tsconfig_loaded.hash(&mut first);
@@ -439,7 +443,7 @@ impl TsAliasMap {
         self.fallback_withheld.hash(&mut second);
         self.base_url_absolute.hash(&mut second);
         self.base_url.hash(&mut second);
-        self.root.hash(&mut second);
+        root_identity.hash(&mut second);
         (first.finish(), second.finish())
     }
 

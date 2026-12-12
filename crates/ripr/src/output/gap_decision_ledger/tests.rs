@@ -2147,12 +2147,25 @@ fn python_repair_card_corpus_pins_alignment_inventory() -> Result<(), String> {
     // `python_constant_arithmetic_qualified_import_no_exposed_credit` is the
     // same gap through `import src.lib`; its card aligns through the module
     // and is counted on its own below.
+    // #17329: `python_adversarial_buffer_token` and
+    // `python_substring_sink_alignment` each lost their one orthogonal
+    // `strong_oracle_observes_different_sink` card. Both cards named
+    // `buffer == limit` for a changed `len(buffer) <= limit`; the operand
+    // reader no longer drops the call, so no boundary input is named and
+    // neither finding carries a card. Both findings stay `weakly_exposed`
+    // with their evidence, two fewer orthogonal cards.
     if direct_through_module != 1 {
         return Err(format!(
             "corpus inventory drift: direct_through_module={direct_through_module}"
         ));
     }
-    if (direct, no_strong, orthogonal, family_selection) != (45, 37, 51, 5) {
+    // #17344: an existing test that already calls a bool owner on the changed
+    // boundary (`assert is_adult(18)`, `assertFalse(f(..))`) now withholds the
+    // card, so `python_broad_boolean_assertion` and the nine
+    // `python_bool_owner_*` fixtures lose their no-strong-oracle cards; the
+    // new `python_uncredited_bool_assert_off_boundary` control keeps one.
+    // Nine fewer no-strong cards.
+    if (direct, no_strong, orthogonal, family_selection) != (45, 28, 49, 5) {
         return Err(format!(
             "corpus inventory drift: direct={direct}, unknown={no_strong}, orthogonal={orthogonal}, family_selection={family_selection}"
         ));
