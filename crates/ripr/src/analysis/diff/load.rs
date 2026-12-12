@@ -572,14 +572,27 @@ fn cached_worktree_origin(
             head_sha == entry.head_sha && base_sha == entry.base_sha
         }
         None => {
-            // Re-derive the default-base selection from fresh candidate
-            // existence + commits; hit only when the selection (name AND
-            // commit) and HEAD all match what the entry was captured under.
-            let (selected, selected_sha) = probe_default_base_selection(root, git_timeout)?;
-            let head_sha = probe_head_commit_sha(root, git_timeout)?;
-            selected == entry.effective_base
-                && selected_sha == entry.base_sha
-                && head_sha == entry.head_sha
+            // A broken ripr.toml is a miss: the full path reports it.
+            let configured = crate::config::configured_base_ref(root).ok()?;
+            if let Some(configured) = configured {
+                // #17771: a configured `analysis.base_ref` replaces the
+                // candidate search, so the entry is valid only when it was
+                // captured under that ref and both identities still match.
+                let (head_sha, base_sha) =
+                    probe_worktree_identity_shas(root, &configured, git_timeout)?;
+                configured == entry.effective_base
+                    && head_sha == entry.head_sha
+                    && base_sha == entry.base_sha
+            } else {
+                // Re-derive the default-base selection from fresh candidate
+                // existence + commits; hit only when the selection (name AND
+                // commit) and HEAD all match what the entry was captured under.
+                let (selected, selected_sha) = probe_default_base_selection(root, git_timeout)?;
+                let head_sha = probe_head_commit_sha(root, git_timeout)?;
+                selected == entry.effective_base
+                    && selected_sha == entry.base_sha
+                    && head_sha == entry.head_sha
+            }
         }
     };
     if verified {
@@ -1549,6 +1562,20 @@ fn resolve_default_base_typed(
     root: &Path,
     git_timeout: Option<Duration>,
 ) -> Result<String, CoreError> {
+    // #17771: `[analysis] base_ref` is the persistent choice of the repository
+    // and outranks the automatic search. It never falls through to it: a
+    // configured ref that does not resolve is refused with the key named.
+    if let Some(configured) =
+        crate::config::configured_base_ref(root).map_err(CoreError::base_unresolvable)?
+    {
+        if default_base_ref_exists(root, &format!("{configured}^{{commit}}"), git_timeout)? {
+            return Ok(configured);
+        }
+        return Err(CoreError::base_unresolvable(
+            configured_base_unresolved_message(root, &configured),
+        ));
+    }
+
     // Only advance past a higher-priority ref after its probe answers. A
     // deadline cannot establish that a different comparison base is correct.
     if let Some(output) = default_base_probe(
@@ -1576,11 +1603,51 @@ fn resolve_default_base_typed(
     // not run because there was no base to diff against.
     Err(CoreError::base_unresolvable(format!(
         "could not resolve a default base (no origin/main, origin/master, or local main/master \
-         found).{} Pass `--base <ref>` to diff against a specific ref, or run \
-         `{}` for whole-repository exploration.",
+         found).{} Pass `--base <ref>` to diff against a specific ref, set `analysis.base_ref` under \
+         `[analysis]` in ripr.toml to keep one, or run `{}` for whole-repository exploration.",
         default_base_failure_context(root, git_timeout),
         crate::domain::WHOLE_REPO_PILOT_COMMAND,
     )))
+}
+
+/// The refusal for a configured `analysis.base_ref` that names no commit
+/// here (#17771). Names the key and file, and gives literal next steps. The
+/// fetch command is offered only for a plain branch spelling, so the advice
+/// never carries shell metacharacters.
+fn configured_base_unresolved_message(root: &Path, configured: &str) -> String {
+    let git = base_advice::git_in_root_prefix(root);
+    let qualified = configured.strip_prefix("origin/");
+    let branch = qualified.unwrap_or(configured);
+    let plain = !branch.is_empty()
+        && branch
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'/' | b'-'));
+    // A plain `git fetch origin <b>` only writes FETCH_HEAD in a single-branch
+    // clone, so every advised fetch names its destination explicitly.
+    let fetch = if !plain {
+        String::new()
+    } else if qualified.is_some() {
+        format!(
+            "Run `{git}fetch origin refs/heads/{branch}:refs/remotes/origin/{branch}` to fetch it, or "
+        )
+    } else if branch.contains('/') {
+        // `upstream/main` or `refs/heads/x` is not a branch on `origin`;
+        // a guessed fetch would be wrong advice.
+        String::new()
+    } else {
+        format!(
+            "Run `{git}fetch origin refs/heads/{branch}:refs/heads/{branch}` to create a local \
+             `{branch}` branch, or set `analysis.base_ref = \"origin/{branch}\"` after \
+             `{git}fetch origin refs/heads/{branch}:refs/remotes/origin/{branch}`, or "
+        )
+    };
+    format!(
+        "could not resolve `analysis.base_ref = \"{}\"` from ripr.toml to a commit \
+         (the analysis did not run). {fetch}correct `analysis.base_ref` in ripr.toml to a ref \
+         this repository has (`git branch --all` lists them), or remove the key. Pass \
+         `--base <ref>` to override it for one run.",
+        crate::terminal_text::terminal_safe(configured.to_string())
+    )
 }
 
 /// The check-time default-base failure, for doctor: `Some(message)` when a

@@ -69,14 +69,19 @@ pub(crate) fn execute_pr_evidence(mut options: PrEvidenceOptions) -> Result<(), 
         // through the diff loader's authority instead of assuming
         // `origin/main`, which need not exist; nothing resolving is a named
         // failure, never a guessed base recorded in the packet.
-        options.base =
-            crate::analysis::resolve_effective_base(&repo, None, Some(PR_EVIDENCE_GIT_DEADLINE))
-                .map_err(|err| {
-                    format!(
-                        "pr-evidence: {}",
-                        crate::git::without_saved_diff_route(&err.to_string())
-                    )
-                })?;
+        // Resolve from the analysis root, so `--root sub` reads `sub/ripr.toml`
+        // (`analysis.base_ref`) the way `ripr check --root sub` does.
+        options.base = crate::analysis::resolve_effective_base(
+            std::path::Path::new(&options.root),
+            None,
+            Some(PR_EVIDENCE_GIT_DEADLINE),
+        )
+        .map_err(|err| {
+            format!(
+                "pr-evidence: {}",
+                crate::git::without_saved_diff_route(&err.to_string())
+            )
+        })?;
     }
     if options.check {
         check_pr_evidence(&repo, &options)
@@ -94,7 +99,8 @@ Usage: ripr pr-evidence [--base <rev>] [--head <rev>] [--root <path>] [--check]
 
 Options:
   --base <rev>   PR base revision. When omitted, resolved like `ripr check`:
-                 origin/HEAD, then origin/main, origin/master, main, master.
+                 `analysis.base_ref` from ripr.toml when set, else origin/HEAD,
+                 then origin/main, origin/master, main, master.
   --head <rev>   PR head revision. Defaults to HEAD.
   --root <path>  Workspace to analyze, inside the repository of the current
                  directory (Git history and outputs stay there). Defaults to

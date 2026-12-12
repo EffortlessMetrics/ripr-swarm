@@ -25,6 +25,12 @@
           "type": "boolean",
           "description": "Also consider tests the diff did not touch."
         },
+        "base_ref": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^(?!.*[\\u0000-\\u001F\\u007F-\\u009F\\u00AD\\u0600-\\u0605\\u061C\\u06DD\\u070F\\u08E2\\u180E\\u200B-\\u200F\\u202A-\\u202E\\u2060-\\u2064\\u2066-\\u206F\\uFEFF\\uFFF9-\\uFFFB]|.*\\uDB40[\\uDC01\\uDC20-\\uDC7F])[^\\s-][^\\s]*$",
+          "description": "Persistent default comparison base: a Git ref such as develop or origin/develop. An explicit --base or --diff wins; a ref that does not resolve is refused, never ignored."
+        },
         "production_like_targets": {
           "type": "array",
           "items": {
