@@ -1540,3 +1540,93 @@ test('range counts up', () => {
     );
     assert!(!chai[0].has_dynamic_matcher_arg);
 }
+
+#[test]
+fn direct_uvu_tests_distinguish_identity_deep_equality_and_truthiness() {
+    let assertions = only_assertions(
+        "test/index.js",
+        r#"
+import { test } from 'uvu';
+import * as assert from 'uvu/assert';
+import { is as same } from 'uvu/assert';
+import clsx from '../src';
+test('strings', () => {
+  assert.is(clsx('a', 'b'), 'a b', 'separator');
+  same(clsx(''), '');
+  assert.equal([clsx('a')], ['a']);
+  assert.ok(clsx('a'));
+  assert.not(clsx(''));
+});
+test.run();
+"#,
+    );
+    assert_eq!(assertions.len(), 5, "{assertions:?}");
+    for (assertion, rendered) in
+        assertions
+            .iter()
+            .zip(["assert.is(...)", "same(...)", "assert.equal(...)"])
+    {
+        assert_oracle(
+            assertion,
+            OracleKind::ExactValue,
+            OracleStrength::Strong,
+            rendered,
+        );
+    }
+    assert_eq!(
+        assertions[0].observed_expression.as_deref(),
+        Some("clsx('a', 'b')")
+    );
+    assert_eq!(
+        assertions[0].expected_value_or_variant.as_deref(),
+        Some("'a b'")
+    );
+    assert!(assertions[0].compares_reference_identity);
+    assert!(assertions[1].compares_reference_identity);
+    assert!(!assertions[2].compares_reference_identity);
+    assert!(!assertions[2].has_dynamic_matcher_arg);
+    for assertion in &assertions[3..] {
+        assert_eq!(assertion.oracle_kind, OracleKind::SmokeOnly);
+        assert_eq!(assertion.oracle_strength, OracleStrength::Smoke);
+    }
+}
+
+#[test]
+fn uvu_assertions_need_real_bindings_and_a_run_after_the_test() {
+    let namespace = "import * as a from 'uvu/assert';";
+    let check = "a.is(f(1), 2)";
+    for (binding, assertion, finish) in [
+        (namespace, check, ""),
+        (namespace, check, "if (flag) test.run();"),
+        (
+            namespace,
+            check,
+            "test.only('other', () => {}); test.run();",
+        ),
+        (namespace, "const a = fake; a.is(f(1), 2)", "test.run();"),
+        (namespace, "a.is.not(f(1), 2)", "test.run();"),
+        (namespace, "a.is(f(1))", "test.run();"),
+        (namespace, "a.is(f(1), ...expected)", "test.run();"),
+        (namespace, "a.strictEqual(f(1), 2)", "test.run();"),
+        ("import * as a from './uvu/assert';", check, "test.run();"),
+        (
+            "import {is as same} from 'uvu/assert';",
+            "const same = fake; same(f(1), 2)",
+            "test.run();",
+        ),
+        (
+            "export {is as same} from 'uvu/assert';",
+            "same(f(1), 2)",
+            "test.run();",
+        ),
+    ] {
+        let source = format!(
+            "import {{ test }} from 'uvu';\n{binding}\ntest('x', () => {{ {assertion}; }});\n{finish}\n"
+        );
+        let tests = extract_tests(Path::new("test/index.js"), &source);
+        assert!(
+            tests.iter().all(|test| test.assertions.is_empty()),
+            "{source} {tests:?}"
+        );
+    }
+}
