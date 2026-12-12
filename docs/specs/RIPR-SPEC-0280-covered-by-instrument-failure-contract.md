@@ -47,6 +47,7 @@ Policy impact:
   specifies the local skip for an unaffected change set added by #14185. The
   preparation-reuse subsection specifies the boundary added by #13481, with
   its test mapping in `.ripr/traceability.d/8198-combined-preparation.toml`.
+  Rule 9 specifies the per-package skip added by #14201.
   RIPR-SPEC-0191 continues to govern host-scoped `covered_by` selection.
 
 ## Problem
@@ -198,7 +199,7 @@ The local `precommit-v2` composition skips enumeration only when all of these
 hold:
 
 - the composition is not `ci-policy`;
-- the change set is complete;
+- the change set is complete and holds at most 512 paths;
 - the impact plan names no package and no workspace widening;
 - no changed path, including the old path of a rename, is a Rust source, a
   `Cargo.toml` or a `build.rs`, or lies under `policy/`.
@@ -283,6 +284,67 @@ A host whose memory or CPU count cannot be read is left alone. The run says
 on stderr that the cap applies. Hosted `ci-policy` and the standalone
 `cargo xtask check-file-policy` never apply it.
 
+### Rule 9: local `precommit` skips selectors of packages the change cannot reach
+
+A run that Rule 6 does not skip would still build every package's test
+targets just to list their names. On a 4-core, 15.7 GB host with one Cargo
+job (main `4125af6e`, #14201), a one-line edit in `crates/ripr/src` spent
+21 s, 236 s and 569 s building the `repo-policy`, `ripr` and `xtask` test
+targets for enumeration. The `xtask` and `repo-policy` names cannot change
+from that edit.
+
+A test listing comes from the files a package compiles: those under its own
+directory, and any file it pulls in from elsewhere with `#[path = ".."]` or
+`include!("..")`, followed through the files those reach. Local `precommit`
+computes, for each workspace package, whether a changed path (including the
+old path of a rename) lies under its directory or under the directory of
+such a pulled-in file. It does so only when all of these hold:
+
+- the composition is not `ci-policy` and Rule 6 did not skip;
+- the change set is complete and holds at most 512 paths;
+- the impact plan does not widen to the workspace, and no workspace-wide Rust
+  control file changed;
+- no changed path lies under `policy/`, and no `Cargo.toml` changed (a
+  member manifest can change the features a dependent compiles with);
+- no workspace package is a procedural-macro crate; no reached package holds
+  an attribute naming `macro_export` in a file outside its `tests`, `benches`
+  and `examples` directories (only a library exports one to dependents); no
+  changed file (`include!` can splice in any extension) does so in the
+  working tree or at the merge base; no changed `.rs` file is unreadable in
+  both, or present at the merge base but unreadable there; and no change lies
+  inside a package the scan cannot read (a dependent's tests could expand
+  such a macro);
+- the workspace package graph is known.
+
+A selector with exactly one `-p`/`--package` value naming an unreached
+package, applicable on this host, is not built or listed. Its report row
+reads `applicable; not_enumerated; package_unreached_by_local_change;
+not_listed` and carries none of the tokens that mean a listing ran. The
+packet-coverage check does not demand that row's subjects, the run retains no
+coverage subject sidecar, and the `precommit-v2` report names the unreached
+packages under `skipped`. A selector of any other shape (`--manifest-path`,
+`--workspace`, several packages, a joined `-pNAME` or `--package=NAME`) is
+validated as before, and so is every selector of a reached package.
+
+The reach is read from Rust code with a small lexer, so comments and string
+contents do not count. It over-approximates: each place a `#[path]` or
+`include!` may resolve to counts, existing or not; a pulled-in file that
+may declare an out-of-line child module (any `mod` without an inline body,
+including `mod $name;` in a macro) brings in its whole directory, whose Rust
+files are scanned in turn; a `#[path]` (plain, raw-string or inside `cfg_attr`) is resolved from
+every inline-module nesting depth, and a package is reached when one of its
+files cannot be read or holds an `include!` or `#[path]` whose argument is not
+a plain string literal (`include!(concat!(..))`, a macro metavariable, an
+escaped literal), or when a line outside its manifest's dependency, `patch`,
+`replace` and `metadata` tables holds `..` or a backslash, or names `path =`
+or `build =` with an absolute value (a target or build-script path may leave
+the package; read without parsing quotes). A `target` or hidden directory
+directly in a package root is not scanned; a symbolic link inside a package
+makes it reached. `include_str!` and `include_bytes!` with a literal argument
+count as reach too, since a macro can turn data into test names. Over-reaching only costs a
+build. Hosted `ci-policy` and the standalone `cargo xtask check-file-policy`
+build and list every applicable selector.
+
 ## Decisions
 
 1. **Bound by attempts and by summed duration.** Adopted: both
@@ -313,6 +375,13 @@ on stderr that the cap applies. Hosted `ci-policy` and the standalone
    explicit `CARGO_BUILD_JOBS` wins. One job, because two jobs was
    measured to pass once and fail once. Rejected: relying on each session to
    remember the variable, and two jobs.
+7. **Skip unreached packages by the same premise, disclosed.** Adopted:
+   Rule 6's premise per package, with `#[path]`/`include!` reach followed and
+   read conservatively as text. Rejected: skipping by the Cargo dependency
+   graph alone (a dependent's names do not change with its dependency's
+   source, but a `#[path]` into it can), and resolving every binary and
+   integration-test selector in source (a substring filter over a whole
+   target needs the complete module tree, which macros hide).
 
 ## Required Evidence
 
@@ -417,6 +486,11 @@ succeeds, the existing enumeration mode and packet acceptance checks apply.
 11. Local `precommit` on a 4-core host with 16 GB: Cargo children run with
    `CARGO_BUILD_JOBS=1`. With `CARGO_BUILD_JOBS=4` set, or on a 32 GB host,
    nothing is imposed.
+12. Local `precommit` with only `crates/ripr/src/analysis/sort.rs` changed:
+   the `xtask` and `repo-policy` selectors are not built and their rows say
+   `package_unreached_by_local_change`; the `ripr` selectors are built and
+   listed. With `crates/ripr/src/agent/loop_commands.rs` changed instead,
+   `xtask` (which compiles that file through `#[path]`) is listed too.
 
 Source resolution precedes combined preparation: only the native remainder may
 reuse preparation, source-resolved rows remain explicitly not listed, and the
@@ -444,6 +518,13 @@ effect and form part of the effective preparation context.
 - `xtask/src/policy/file_policy.rs`: the policy side of rules 6 and 7.
 - `xtask/src/policy/library_selector.rs`: the resolver side of rule 7.
 - `xtask/src/cargo_job_cap.rs`: rule 8.
+- `xtask/src/covered_by_reach.rs`: the reach side of rule 9.
+- `xtask/src/precommit_v2.rs::tests::unreached_packages_are_computed_only_for_a_bounded_local_change_set`
+  and `composition_passes_unreached_packages_to_policy_and_discloses_them`:
+  the decision and composition side of rule 9.
+- `xtask/src/policy/file_policy.rs::tests::selectors_of_unreached_packages_are_not_built_and_never_read_as_listed`:
+  the policy side of rule 9, including the packet check with and without the
+  mark.
 
 - `xtask/src/policy/file_policy.rs::tests::source_resolution_precedes_native_preparation_reuse`:
   mixed source/native selectors, shared native preparation, retained listings,
@@ -471,6 +552,10 @@ effect and form part of the effective preparation context.
 - `xtask/src/policy/library_selector.rs`: `resolve_in_source` (rule 7).
 - `xtask/src/cargo_job_cap.rs`: `capped_jobs`, `local_precommit_envs`
   (rule 8).
+- `xtask/src/covered_by_reach.rs`: `unreached_packages`;
+  `xtask/src/precommit_v2.rs`: `unreached_coverage_packages`;
+  `xtask/src/policy/file_policy.rs`: `CoverageEnumeration::EnumerateReachedPackages`,
+  `partition_unreached_packages`, `selector_package` (rule 9).
 
 ## Metrics
 
