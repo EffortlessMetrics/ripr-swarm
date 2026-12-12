@@ -15,7 +15,9 @@ use crate::config::language_detection::{detect_languages, is_skipped_walk_dir, i
 use crate::config::{CONFIG_FILE_NAME, DEFAULT_LSP_SEAM_DIAGNOSTICS, RiprConfig};
 use crate::domain::{LanguageId, LanguageStatus};
 use crate::output;
-use std::ffi::OsStr;
+use crate::process_owner::program_path::{
+    judged_exporter_path, path_command, path_lies_under_root, program_name_is_explicit_path,
+};
 use std::path::{Path, PathBuf};
 
 pub(in crate::cli) fn doctor(args: &[String]) -> Result<(), CommandError> {
@@ -485,6 +487,23 @@ fn enabled_languages(config: &Result<RiprConfig, String>) -> Vec<LanguageId> {
         .unwrap_or_default()
 }
 
+/// Names a project file whose ripr settings ripr never reads, so the user is
+/// told why their config is ignored. ripr reads `ripr.toml` only.
+fn ignored_config_source(root: &Path) -> Option<&'static str> {
+    let pyproject = std::fs::read_to_string(root.join("pyproject.toml")).unwrap_or_default();
+    if pyproject.lines().any(|line| {
+        let line = line.trim();
+        line.starts_with("[tool.ripr]") || line.starts_with("[tool.ripr.")
+    }) {
+        return Some("pyproject.toml [tool.ripr]");
+    }
+    let package = std::fs::read_to_string(root.join("package.json")).unwrap_or_default();
+    let has_key = serde_json::from_str::<serde_json::Value>(&package)
+        .ok()
+        .is_some_and(|value| value.get("ripr").is_some_and(|ripr| !ripr.is_null()));
+    has_key.then_some("package.json \"ripr\" key")
+}
+
 fn check_named<'a>(
     report: &'a output::doctor::DoctorReport,
     name: &str,
@@ -708,7 +727,7 @@ fn render_doctor_human_screen(screen: DoctorHumanScreen<'_>) -> Vec<String> {
         }
     }
     if let Ok(loaded) = config {
-        for warning in &loaded.deprecation_warnings {
+        for warning in &loaded.load_warnings {
             lines.push(compact_tilde_line(warning));
         }
     }
@@ -826,7 +845,17 @@ fn render_doctor_human_screen(screen: DoctorHumanScreen<'_>) -> Vec<String> {
                         defaults.lsp_seam_diagnostics
                     ));
                 }
-                None => workspace.push("Config: not found; using built-in defaults".to_string()),
+                None => {
+                    workspace.push("Config: not found; using built-in defaults".to_string());
+                    if let Some(source) = ignored_config_source(root) {
+                        lines.push(format!(
+                            "- Hint: ripr reads only {CONFIG_FILE_NAME}; {source} is ignored."
+                        ));
+                        lines.push(format!(
+                            "- Move the settings into {CONFIG_FILE_NAME} (`ripr init` writes one)."
+                        ));
+                    }
+                }
             }
         } else {
             lines.push(format!("! Config: invalid {CONFIG_FILE_NAME}"));
@@ -2308,108 +2337,6 @@ fn doctor_program(candidate: &str) -> Option<PathBuf> {
     }
 }
 
-fn program_name_is_explicit_path(name: &str) -> bool {
-    !name.is_empty() && (name.contains('/') || name.contains('\\'))
-}
-
-/// True when `name` is a file on PATH. Does not search the process cwd.
-fn path_command(name: &str) -> Option<PathBuf> {
-    let pathext = std::env::var("PATHEXT").ok();
-    path_command_in(
-        name,
-        std::env::var_os("PATH").unwrap_or_default(),
-        pathext.as_deref(),
-        cfg!(windows),
-        &path_command_exists,
-    )
-}
-
-fn path_command_exists(path: &Path) -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        path.metadata()
-            .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
-    }
-    #[cfg(not(unix))]
-    {
-        path.is_file()
-    }
-}
-
-/// PATH-only lookup. Empty and `.` PATH entries are cwd aliases (`where` and
-/// Windows empty PATH components); they are skipped so a checkout `prove.cmd`
-/// cannot read as "available on PATH". Pure over its inputs so the Windows
-/// cwd-first branch is testable on any host (#5103).
-fn path_command_in(
-    name: &str,
-    path: impl AsRef<OsStr>,
-    pathext: Option<&str>,
-    windows: bool,
-    is_present: &dyn Fn(&Path) -> bool,
-) -> Option<PathBuf> {
-    if name.is_empty() || program_name_is_explicit_path(name) {
-        return None;
-    }
-    std::env::split_paths(path.as_ref()).find_map(|dir| {
-        if is_cwd_path_entry(&dir) {
-            return None;
-        }
-        path_command_candidates(&dir, name, pathext, windows)
-            .into_iter()
-            .find(|candidate| is_present(candidate))
-    })
-}
-
-fn is_cwd_path_entry(dir: &Path) -> bool {
-    // Empty and `.` are cwd aliases (`where` / Windows empty PATH components).
-    // `./` equals `.` via Path components on every host. `.\\` equals `.` on
-    // Windows, but Unix Path treats `.\\` as a Normal filename, so keep the
-    // token for host-independent Windows PATH strings (#5103).
-    dir.as_os_str().is_empty() || dir == Path::new(".") || dir == Path::new(".\\")
-}
-
-fn path_command_candidates(
-    dir: &Path,
-    name: &str,
-    pathext: Option<&str>,
-    windows: bool,
-) -> Vec<PathBuf> {
-    if !windows {
-        return vec![dir.join(name)];
-    }
-    // PATHEXT suffixes first, then the extensionless name as a fallback. An
-    // extensionless `perllsp` must not hide `perllsp.bat` from exporter spawn.
-    let mut candidates = Vec::new();
-    let exts = pathext.unwrap_or(".COM;.EXE;.BAT;.CMD");
-    for ext in exts.split(';') {
-        let ext = ext.trim();
-        if ext.is_empty() || ext == "." {
-            continue;
-        }
-        let ext = if ext.starts_with('.') {
-            ext.to_ascii_lowercase()
-        } else {
-            format!(".{}", ext.to_ascii_lowercase())
-        };
-        // `CreateProcessW` (what process spawning uses) launches only these
-        // suffixes directly; interpreter-only entries such as `.PS1`, `.VBS`
-        // or `.JS` would be chosen first and then fail to start (#5351).
-        if !matches!(ext.as_str(), ".com" | ".exe" | ".bat" | ".cmd") {
-            continue;
-        }
-        let candidate = dir.join(format!("{name}{ext}"));
-        if !candidates.contains(&candidate) {
-            candidates.push(candidate);
-        }
-    }
-    let bare = dir.join(name);
-    if !candidates.contains(&bare) {
-        candidates.push(bare);
-    }
-    candidates
-}
-
 /// Rich Perl preview for the doctor (Campaign 31 item 5). Reports everything a
 /// maintainer needs to know whether Perl analysis is available and how to
 /// invoke it: project markers, lang-perl compiled, [perl] producer configured,
@@ -2699,6 +2626,15 @@ impl PerlExporterProbe {
 /// text is small; an unknown binary must not flood the doctor.
 const PERL_EXPORTER_PROBE_OUTPUT_LIMIT: usize = 64 * 1024;
 
+/// Whether doctor must refuse to execute this PATH hit: its canonical path
+/// lies under the analyzed root and the user did not opt in (#5349). The
+/// analyzed checkout is hostile input to a read-only diagnosis. Relative
+/// PATH entries keep working for exporters outside the root because only
+/// the canonical destination is judged, not the PATH spelling.
+fn perl_path_exporter_refused(candidate: &Path, root: &Path, opt_in: bool) -> bool {
+    !opt_in && path_lies_under_root(candidate, root)
+}
+
 /// Probe for a compatible Perl fact exporter. Honors `[perl].executable`
 /// when set; otherwise probes PATH for `perl-ripr-facts` (canonical, post
 /// perl-lsp-swarm #3294), then `perllsp` (the compatibility name managed
@@ -2712,90 +2648,6 @@ const PERL_EXPORTER_PROBE_OUTPUT_LIMIT: usize = 64 * 1024;
 /// run under the configured `[perl].timeout_ms` deadline with bounded
 /// capture and a null stdin, so an LSP server that waits on stdin cannot
 /// hang the doctor. Packet validity is still only checked by `ripr check`.
-/// Lexically normalize an absolute path: drop `.` and resolve `..`
-/// against preceding normal components without touching the filesystem.
-fn lexical_normalize(path: &Path) -> PathBuf {
-    use std::path::Component;
-    let mut out = PathBuf::new();
-    for component in path.components() {
-        match component {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                out.pop();
-            }
-            Component::RootDir | Component::Prefix(_) | Component::Normal(_) => {
-                out.push(component.as_os_str());
-            }
-        }
-    }
-    out
-}
-
-/// The path doctor judges and, when approved, executes for `candidate`
-/// (#5349, findings 2/5/6). A successful `canonicalize` is used verbatim,
-/// so the judged path and the executed path are the same object and a
-/// later symlink swap of the PATH spelling cannot redirect execution.
-/// When `canonicalize(candidate)` fails, the longest existing ancestor
-/// is canonicalized and the remaining suffix is appended lexically:
-/// this resolves an intermediate symlink (for example `outside/link ->
-/// <root>/bin` with a missing final component) to its real location
-/// instead of trusting the textual spelling. When no ancestor
-/// canonicalizes, the lexical absolute form is returned.
-fn judged_exporter_path(candidate: &Path) -> PathBuf {
-    if let Ok(canonical) = std::fs::canonicalize(candidate) {
-        return canonical;
-    }
-    let absolute = if candidate.is_absolute() {
-        candidate.to_path_buf()
-    } else {
-        std::env::current_dir()
-            .map(|cwd| cwd.join(candidate))
-            .unwrap_or_else(|_| candidate.to_path_buf())
-    };
-    for ancestor in absolute.ancestors() {
-        if let Ok(canonical_ancestor) = std::fs::canonicalize(ancestor) {
-            let suffix = absolute.strip_prefix(ancestor).unwrap_or(Path::new(""));
-            let mut resolved = canonical_ancestor;
-            for component in suffix.components() {
-                match component {
-                    std::path::Component::Normal(part) => resolved.push(part),
-                    std::path::Component::CurDir => {}
-                    std::path::Component::ParentDir => {
-                        resolved.pop();
-                    }
-                    std::path::Component::RootDir | std::path::Component::Prefix(_) => {}
-                }
-            }
-            return resolved;
-        }
-    }
-    lexical_normalize(&absolute)
-}
-
-/// Whether `candidate` lies under `root` (#5349). Both sides are judged
-/// through [`judged_exporter_path`], so a symlink or relative PATH entry
-/// pointing into the checkout counts. Fail-closed (finding 5): when
-/// `candidate` cannot be canonicalized, it is still judged by its
-/// ancestor-resolved / lexical location, so a candidate whose resolved
-/// location is inside the root is refused instead of executed. Only a
-/// candidate whose ancestor-resolved location is provably outside the
-/// (similarly resolved) root is allowed; resolvable outside-root
-/// exporters therefore keep working exactly as before.
-fn path_lies_under_root(candidate: &Path, root: &Path) -> bool {
-    let resolved_candidate = judged_exporter_path(candidate);
-    let resolved_root = judged_exporter_path(root);
-    resolved_candidate.starts_with(&resolved_root)
-}
-
-/// Whether doctor must refuse to execute this PATH hit: its canonical path
-/// lies under the analyzed root and the user did not opt in (#5349). The
-/// analyzed checkout is hostile input to a read-only diagnosis. Relative
-/// PATH entries keep working for exporters outside the root because only
-/// the canonical destination is judged, not the PATH spelling.
-fn perl_path_exporter_refused(candidate: &Path, root: &Path, opt_in: bool) -> bool {
-    !opt_in && path_lies_under_root(candidate, root)
-}
-
 fn probe_perl_exporter(root: &Path, config: Option<&RiprConfig>) -> PerlExporterProbe {
     let timeout =
         std::time::Duration::from_millis(config.map_or(30_000, |c| c.perl().timeout_ms()));

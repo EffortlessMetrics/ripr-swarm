@@ -553,7 +553,7 @@ fn trailing_word(text: &str) -> &str {
 
 /// Skip from inside a regex literal to its unescaped closing `/` that is
 /// outside a `[...]` class. An unclosed pattern consumes the rest of the
-/// line: this reader is not a lexer.
+/// line.
 fn skip_regex_contents(chars: impl Iterator<Item = char>) {
     let mut in_class = false;
     let mut escaped = false;
