@@ -1,0 +1,9 @@
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/tests/python_closure_argument.rs::skipped_comprehension_element_is_not_an_observed_edit",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/closure_argument.rs",
+  "crates/ripr/src/analysis/language/python/classify.rs",
+]
