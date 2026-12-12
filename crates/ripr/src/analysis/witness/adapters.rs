@@ -15,7 +15,7 @@ use crate::domain::{
 use std::sync::Arc;
 
 #[cfg(all(test, feature = "lang-typescript"))]
-pub(super) mod preview_parity;
+pub(super) mod preview_parity_tests;
 
 /// Declared adapter input identity. Completeness is never inferred from
 /// producer facts that do not carry it.

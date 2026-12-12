@@ -10,7 +10,7 @@ use super::tests::ts_unique_tempdir;
 use super::*;
 use crate::domain::{ExposureClass, RelatedTestMiss};
 
-mod witness_parity;
+mod witness_parity_tests;
 
 const BELOW_EXACT: &str = "test('below', () => {\n  expect(applyDiscount(50)).toBe(50);\n});\n";
 const AT_WEAK: &str =
