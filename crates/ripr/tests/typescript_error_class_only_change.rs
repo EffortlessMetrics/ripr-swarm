@@ -1,0 +1,247 @@
+//! RIPR-SPEC-0243 rule 4 / #17989: a change of the thrown built-in error
+//! class alone keeps the message, so an assertion that reads only the message
+//! passes on both versions and is not an exact error check for that change.
+
+#![cfg(feature = "lang-typescript")]
+
+use serde_json::Value;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+const RANGE: &str = r#"    throw new RangeError("negative value");"#;
+const TYPE: &str = r#"    throw new TypeError("negative value");"#;
+const RANGE_OTHER_MESSAGE: &str = r#"    throw new RangeError("below zero");"#;
+const TYPE_OTHER_MESSAGE: &str = r#"    throw new TypeError("below zero");"#;
+
+struct Workspace(PathBuf);
+
+impl Drop for Workspace {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn write_file(root: &Path, relative: &str, contents: &str) -> Result<(), String> {
+    let path = root.join(relative);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|error| format!("mkdir {}: {error}", parent.display()))?;
+    }
+    fs::write(&path, contents).map_err(|error| format!("write {}: {error}", path.display()))
+}
+
+/// One seeded change of the owner's throw line and the test body read
+/// against it.
+struct Case<'a> {
+    old_throw: &'a str,
+    new_throw: &'a str,
+    asynchronous: bool,
+    body: &'a str,
+}
+
+impl Case<'_> {
+    fn head(&self) -> &'static str {
+        if self.asynchronous {
+            "export async function check(n: number): Promise<number> {"
+        } else {
+            "export function check(n: number): number {"
+        }
+    }
+
+    fn owner(&self) -> String {
+        format!(
+            "{}\n  if (n < 0) {{\n{}\n  }}\n  return n;\n}}\n",
+            self.head(),
+            self.new_throw
+        )
+    }
+
+    fn diff(&self) -> String {
+        format!(
+            "diff --git a/src/m.ts b/src/m.ts\n--- a/src/m.ts\n+++ b/src/m.ts\n@@ -1,6 +1,6 @@\n {}\n   if (n < 0) {{\n-{}\n+{}\n   }}\n   return n;\n }}\n",
+            self.head(),
+            self.old_throw,
+            self.new_throw
+        )
+    }
+
+    fn workspace(&self) -> Result<Workspace, String> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let parent = std::env::temp_dir();
+        fs::create_dir_all(&parent)
+            .map_err(|error| format!("mkdir {}: {error}", parent.display()))?;
+        let root = parent.join(format!(
+            "ripr-ts-error-class-only-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&root).map_err(|error| format!("mkdir {}: {error}", root.display()))?;
+        let workspace = Workspace(root);
+        let root = &workspace.0;
+        write_file(root, "ripr.toml", "[languages]\nenabled = ['typescript']\n")?;
+        write_file(
+            root,
+            "package.json",
+            r#"{"type":"module","devDependencies":{"vitest":"*"}}"#,
+        )?;
+        assert_ne!(
+            self.old_throw, self.new_throw,
+            "the seeded change must differ"
+        );
+        write_file(root, "src/m.ts", &self.owner())?;
+        write_file(
+            root,
+            "test/m.test.ts",
+            &format!(
+                "import {{ expect, it }} from 'vitest';\nimport {{ check }} from '../src/m';\nit('t', async () => {{\n  {}\n}});\n",
+                self.body
+            ),
+        )?;
+        write_file(root, "change.diff", &self.diff())?;
+        Ok(workspace)
+    }
+
+    /// The finding's class and the oracle kind its verdict was read from.
+    fn read(&self) -> Result<(String, String), String> {
+        let workspace = self.workspace()?;
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_ripr"))
+            .current_dir(&workspace.0)
+            .args(["check", "--quiet", "--format", "json", "--root"])
+            .arg(&workspace.0)
+            .arg("--diff")
+            .arg(workspace.0.join("change.diff"))
+            .output()
+            .map_err(|error| format!("spawn ripr check: {error}"))?;
+        if !output.status.success() {
+            return Err(format!(
+                "ripr check exited {}:\nstdout:\n{}\nstderr:\n{}",
+                output.status,
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            ));
+        }
+        let report: Value =
+            serde_json::from_slice(&output.stdout).map_err(|error| error.to_string())?;
+        let findings = report["findings"]
+            .as_array()
+            .ok_or_else(|| format!("missing findings: {report}"))?;
+        assert_eq!(findings.len(), 1, "one changed owner: {report}");
+        let finding = findings.first().ok_or("missing finding")?;
+        // Fixture construction: the changed statement is the throw on line 3
+        // and the one test relates to the owner by a direct call.
+        assert_eq!(finding["probe"]["family"], "error_path", "{finding}");
+        assert_eq!(finding["probe"]["file"], "src/m.ts", "{finding}");
+        assert_eq!(finding["probe"]["line"], 3, "{finding}");
+        let related = finding["related_tests"]
+            .as_array()
+            .ok_or_else(|| format!("missing related tests: {finding}"))?;
+        assert_eq!(related.len(), 1, "{finding}");
+        assert_eq!(
+            related[0]["relation_reason"], "direct_owner_call",
+            "{finding}"
+        );
+        // The related test keeps its extracted kind; the verdict's own
+        // reading of it is the observation line of the evidence path.
+        assert_eq!(
+            related[0]["oracle_kind"], "exact_error_variant",
+            "{finding}"
+        );
+        let observation = finding["evidence_path"]
+            .as_array()
+            .and_then(|path| {
+                path.iter()
+                    .filter_map(Value::as_str)
+                    .find(|line| line.starts_with("observation "))
+            })
+            .ok_or_else(|| format!("missing observation line: {finding}"))?;
+        let kind = ["broad_error", "exact_error_variant"]
+            .into_iter()
+            .find(|kind| observation.contains(&format!("`{kind}`")))
+            .ok_or_else(|| format!("unread observation line: {observation}"))?;
+        let class = finding["classification"]
+            .as_str()
+            .ok_or_else(|| format!("missing class: {finding}"))?;
+        Ok((class.to_string(), kind.to_string()))
+    }
+}
+
+fn class_only(body: &str) -> Case<'_> {
+    Case {
+        old_throw: RANGE,
+        new_throw: TYPE,
+        asynchronous: false,
+        body,
+    }
+}
+
+fn class_only_async(body: &str) -> Case<'_> {
+    Case {
+        asynchronous: true,
+        ..class_only(body)
+    }
+}
+
+fn weak() -> (String, String) {
+    ("weakly_exposed".to_string(), "broad_error".to_string())
+}
+
+fn exact() -> (String, String) {
+    ("exposed".to_string(), "exact_error_variant".to_string())
+}
+
+#[test]
+fn a_message_assertion_does_not_pin_a_class_only_change() -> Result<(), String> {
+    for body in [
+        r#"expect(() => check(-1)).toThrow("negative value");"#,
+        r#"expect(() => check(-1)).toThrowError("negative value");"#,
+        r#"expect(() => check(-1)).toThrow(/^negative value$/);"#,
+    ] {
+        assert_eq!(class_only(body).read()?, weak(), "{body}");
+    }
+    for body in [
+        r#"await expect(check(-1)).rejects.toThrow("negative value");"#,
+        r#"await expect(check(-1)).rejects.toThrow(/^negative value$/);"#,
+        r#"await expect(check(-1)).rejects.toMatchObject({ message: "negative value" });"#,
+    ] {
+        assert_eq!(class_only_async(body).read()?, weak(), "{body}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_class_assertion_still_pins_a_class_only_change() -> Result<(), String> {
+    // Control: the pinned class is thrown on the old side only.
+    for body in [
+        "expect(() => check(-1)).toThrow(RangeError);",
+        "expect(() => check(-1)).toThrowError(RangeError);",
+    ] {
+        assert_eq!(class_only(body).read()?, exact(), "{body}");
+    }
+    for body in [
+        "await expect(check(-1)).rejects.toThrow(RangeError);",
+        r#"await expect(check(-1)).rejects.toMatchObject({ name: "RangeError", message: "negative value" });"#,
+    ] {
+        assert_eq!(class_only_async(body).read()?, exact(), "{body}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_message_assertion_still_pins_a_changed_message() -> Result<(), String> {
+    // Control: the message changes, with the class or without it, so the
+    // pinned text is on the old side only.
+    for new_throw in [RANGE_OTHER_MESSAGE, TYPE_OTHER_MESSAGE] {
+        for body in [
+            r#"expect(() => check(-1)).toThrow("negative value");"#,
+            r#"expect(() => check(-1)).toThrow(/^negative value$/);"#,
+        ] {
+            let case = Case {
+                new_throw,
+                ..class_only(body)
+            };
+            assert_eq!(case.read()?, exact(), "{new_throw} {body}");
+        }
+    }
+    Ok(())
+}

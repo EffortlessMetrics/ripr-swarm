@@ -303,6 +303,41 @@ fn python_adapter_rejects_feature_backend_and_target_drift() -> Result<(), Strin
 }
 
 #[test]
+fn python_adapter_requires_alpha_linux_only_status() -> Result<(), String> {
+    let contract = parsed_contract(CONTRACT_TEXT)?;
+    for (removed, required) in [
+        (
+            "Release status: alpha, Linux x86-64 only.",
+            "Release status: alpha, Linux x86-64 only.",
+        ),
+        (
+            "macOS, Windows, ARM64 and musl/Alpine have no PyPI wheel yet",
+            "have no PyPI wheel yet",
+        ),
+    ] {
+        assert!(
+            PYTHON_README_TEXT.contains(removed),
+            "fixture lost `{removed}`"
+        );
+        let mutated = PYTHON_README_TEXT.replace(removed, "");
+        let violations = python::validate_python_adapter(
+            &contract,
+            python_sources(
+                PYTHON_MANIFEST_TEXT,
+                &mutated,
+                PYTHON_LICENSE_MIT_TEXT,
+                PYTHON_LICENSE_APACHE_TEXT,
+            ),
+        );
+        assert!(
+            has_violation(&violations, required),
+            "{required}: {violations:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn python_adapter_requires_explicit_feature_selection() -> Result<(), String> {
     let contract = parsed_contract(CONTRACT_TEXT)?;
     for (replacement, field) in [

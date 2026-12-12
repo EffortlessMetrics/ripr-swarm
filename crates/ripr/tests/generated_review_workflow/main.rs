@@ -109,6 +109,29 @@ fn generated_workflow_batches_compact_review_comments() -> Result<(), Box<dyn Er
         "{stdout}"
     );
 
+    // #17809: an inline plan that skipped every recommendation and blocked
+    // nothing has nothing to post; it is not reported as unsafe.
+    let all_skipped = serde_json::json!({
+        "mode": "inline",
+        "summary": {"safe_to_publish": false, "publishable": 0, "skipped": 3, "blocked": 0},
+        "operations": [],
+        "skipped": [
+            {"skip_reason": "not_publishable"},
+            {"skip_reason": "not_publishable"},
+            {"skip_reason": "not_publishable"}
+        ],
+        "blocked": []
+    });
+    let (requests, stdout) = run_pr_comments_requests(&root, &all_skipped)?;
+    assert!(requests.is_empty(), "{requests:?}");
+    assert_eq!(
+        stdout.trim_end(),
+        "No RIPR inline comments to post: 3 recommendations were skipped \
+         (3 not_publishable); see comment-publish-plan.md.",
+        "{stdout}"
+    );
+    assert!(!stdout.contains("not safe"), "{stdout}");
+
     fs::remove_dir_all(root)?;
     Ok(())
 }
@@ -3570,6 +3593,34 @@ fn generated_compact_body_lifts_code_spans_of_any_fence_length() -> Result<(), B
     Ok(())
 }
 
+/// #17654: a push that only updates existing RIPR inline comments sends the
+/// PATCHes and no count-only review, even with leftover or suppressed
+/// recommendations; the summary comment carries those counts.
+#[test]
+fn generated_update_only_plan_sends_no_count_only_review() -> Result<(), Box<dyn Error>> {
+    let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+    let root = std::env::temp_dir().join(format!(
+        "ripr-update-only-review-{}-{nonce}",
+        std::process::id()
+    ));
+    fs::create_dir_all(&root)?;
+    let plan = serde_json::json!({
+        "summary": {"safe_to_publish": true, "publishable": 1, "summary_only": 2, "suppressed": 1},
+        "operations": [{"operation": "update", "safe_to_publish": true,
+            "existing_comment_id": 9, "dedupe_key": "ripr:k",
+            "body": "### ripr gap: weak oracle\n\nRepair:\nAdd one."}]
+    });
+    let ran = run_pr_comments_requests(&root, &plan);
+    let _ = fs::remove_dir_all(&root);
+    let (requests, _) = ran?;
+    let calls: Vec<(&str, &str)> = requests
+        .iter()
+        .map(|request| (request.method.as_str(), request.endpoint.as_str()))
+        .collect();
+    assert_eq!(calls, vec![("PATCH", "pulls/comments/9")], "{requests:?}");
+    Ok(())
+}
+
 /// The CI summary's PR review summary and Recommended next test blocks
 /// print commands a reader copies on
 /// another machine. When `ripr agent start` bound them to the runner's
@@ -5052,6 +5103,92 @@ fn generated_publish_step_sends_every_request_in_order() -> Result<(), Box<dyn E
     Ok(())
 }
 
+/// #17655: with a read-only `pull-requests` token the first comment write
+/// gets HTTP 403. The publish step, replayed with a `gh` that refuses every
+/// write, prints one warning naming the permission and the switches after
+/// the `gh` error, stops there and fails, so its `continue-on-error` shows a
+/// cause on the run page instead of a bare 403.
+/// Unix-only: the stand-in CLI uses a POSIX shell script.
+#[cfg(unix)]
+#[test]
+fn generated_publish_step_names_the_permission_when_a_write_is_refused()
+-> Result<(), Box<dyn Error>> {
+    let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+    let root =
+        std::env::temp_dir().join(format!("ripr-publish-403-{}-{nonce}", std::process::id()));
+    fs::create_dir_all(&root)?;
+    let result = (|| -> Result<(std::process::Output, String), Box<dyn Error>> {
+        let init = run_ripr_init(&root)?;
+        if !init.status.success() {
+            return Err("ripr init failed".into());
+        }
+        let workflow = fs::read_to_string(root.join(".github/workflows/ripr.yml"))?;
+        let block = workflow_step_block(&workflow, "Publish RIPR inline comments")
+            .ok_or("missing publish step")?;
+        let body = block
+            .split_once("\n        run: |\n")
+            .map(|(_, body)| body)
+            .ok_or("publish step has no run block")?;
+        let plan = serde_json::json!({
+            "summary": {"safe_to_publish": true, "publishable": 2},
+            "operations": [
+                {"operation": "update", "safe_to_publish": true, "dedupe_key": "ripr:b",
+                 "existing_comment_id": 77, "body": "card b"},
+                {"operation": "create", "safe_to_publish": true, "dedupe_key": "ripr:a",
+                 "placement": {"path": "src/lib.rs", "line": 1}, "body": "card a"}
+            ]
+        });
+        fs::create_dir_all(root.join("target/ripr/review"))?;
+        fs::write(
+            root.join("target/ripr/review/comment-publish-plan.json"),
+            plan.to_string(),
+        )?;
+        // A stand-in `gh` that logs each call and refuses it the way a
+        // read-only job token does.
+        let bin = root.join("stand-in-bin");
+        fs::create_dir_all(&bin)?;
+        let log = root.join("gh.log");
+        fs::write(
+            bin.join("gh"),
+            format!(
+                "#!/bin/sh\necho \"$*\" >> '{}'\necho 'gh: Resource not accessible by integration (HTTP 403)' >&2\nexit 1\n",
+                log.display()
+            ),
+        )?;
+        let ripr_dir = std::path::Path::new(env!("CARGO_BIN_EXE_ripr"))
+            .parent()
+            .ok_or("ripr binary has no directory")?;
+        let script = format!(
+            "chmod +x '{bin}/gh'\nexport PATH='{bin}:{ripr}':\"$PATH\" GITHUB_REPOSITORY=ripr-test/pricing PR_NUMBER=42 PR_HEAD_SHA=0123abcd\n{body}",
+            bin = bin.display(),
+            ripr = ripr_dir.display(),
+        );
+        let run = run_sh(&script, &root)?;
+        Ok((run, fs::read_to_string(&log)?))
+    })();
+    let _ = fs::remove_dir_all(&root);
+    let (run, log) = result?;
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    assert!(!run.status.success(), "the step must still fail: {stdout}");
+    assert_eq!(log.lines().count(), 1, "stops at the first refusal: {log}");
+    let warnings: Vec<&str> = stdout
+        .lines()
+        .filter(|line| line.starts_with("::warning"))
+        .collect();
+    assert_eq!(
+        warnings,
+        vec![
+            "::warning title=RIPR comment publish failed::RIPR could not write to this pull request (gh error above). The usual cause is a job token without pull-requests: write. To stop writing, set the RIPR_SUMMARY_COMMENT variable to false and keep RIPR_COMMENT_MODE off."
+        ],
+        "{stdout}"
+    );
+    assert!(
+        !stdout.contains("Updated RIPR inline comment"),
+        "no success message for a refused write: {stdout}"
+    );
+    Ok(())
+}
+
 /// The summary step, replayed with a stand-in `gh`: the earlier bot comment
 /// is found in the conversation pages and PATCHed, not duplicated.
 /// Unix-only: the stand-in CLI uses a POSIX shell script.
@@ -5538,7 +5675,8 @@ fn ci_packet_replays_child_stderr_inside_a_stop_commands_window() -> Result<(), 
 /// A pull request can name a file `a<newline>::error ...`, and a child's
 /// report quotes that path, so the path's second line starts a job-log line
 /// with a workflow command. The real `reports ci-packet` pilot step prints the
-/// line (the fixture is live) and the runner reads none of it: the only
+/// line (the fixture is live) with its leading `:` spelled `\u{3a}` (#17467),
+/// so the line stays visible and the runner reads none of it: the only
 /// commands outside a window are the step's own group markers.
 #[cfg(unix)]
 #[test]
@@ -5571,9 +5709,16 @@ fn ci_packet_child_report_cannot_issue_workflow_commands() -> Result<(), Box<dyn
         let stdout = String::from_utf8(output.stdout)?;
         let stderr = String::from_utf8(output.stderr)?;
         assert!(output.status.success(), "{stdout}\n--\n{stderr}");
+        let escaped = format!("\\u{{3a}}{}", &forged[1..]);
         assert!(
-            stdout.lines().any(|line| line == forged),
-            "the pilot report must print the forged line: {stdout}\n--\n{stderr}"
+            stdout.lines().any(|line| line == escaped),
+            "the pilot report must print the forged line, escaped: {stdout}\n--\n{stderr}"
+        );
+        assert!(
+            !stdout
+                .lines()
+                .any(|line| line.trim_start().starts_with(forged)),
+            "the forged line must not reach the log raw: {stdout}"
         );
         assert!(!stderr.contains("INJECTED"), "{stderr}");
         let (read, _) = commands_read_by_the_runner(&stdout)?;
