@@ -1253,6 +1253,21 @@ decides nothing, and the finding keeps its verdict. So do `__class__`,
 `__bases__` or `eval` in the owner module, a call nesting deeper than 16, more
 than 4096 calls, and any name, call, operator or value outside that model.
 
+For a changed module function, the same evaluator also reads a scalar from
+`return [f("value") for f in (str,)][0]` (#19111). The iterable is a
+one-element tuple or list containing the unshadowed builtin `str`, `int` or
+`bool`. The target calls that constructor on one literal of the same type.
+There is one generator, no filter and the index is the integer zero. Both
+sides must qualify. The owning module has an unambiguous import path and
+contains only strings and plain function definitions. The function may
+define plain nested functions before its return. It accepts positional
+arguments with optional literal defaults, and the call supplies only
+literals within its declared arity. A possible competing binding or
+workspace write to the constructor withholds this reading. Access to the
+implicit `__builtins__` mapping in another file also withholds it because
+that file can replace a constructor through the mapping. The assertion
+must still pass on the old result and fail on the new result.
+
 Reflection refuses the credit wherever it appears, in the owner module or in
 any other workspace file: a reflective spelling (`getattr`, `dir`,
 `getmembers`, `locals`, `inspect`, `gc`, `exec`, `compile`, `attrgetter`,

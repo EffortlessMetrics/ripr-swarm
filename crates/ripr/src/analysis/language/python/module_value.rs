@@ -2018,7 +2018,7 @@ fn scan_source<'a>(
         || DYNAMIC_WRITERS.iter().any(|writer| mentions(writer))
         || source.contains("sys.modules");
     let lexes = prior.and_then(|facts| facts.lexes.as_ref());
-    let table_unsafe: Vec<String> = if tables.is_empty() || !mentions_any_table(words, tables) {
+    let mut table_unsafe: Vec<String> = if tables.is_empty() || !mentions_any_table(words, tables) {
         Vec::new()
     } else if let Some(lexes) = lexes {
         let supplied: Vec<String> = lexes
@@ -2041,6 +2041,15 @@ fn scan_source<'a>(
             .into_iter()
             .collect()
     };
+    // CPython installs the shared builtin mapping without a dict literal
+    // in the source. Another module can change a constructor in place via
+    // `__builtins__["str"]` or an alias of the mapping (#19111).
+    if hides_import
+        && mentions("__builtins__")
+        && let Err(index) = table_unsafe.binary_search_by(|name| name.as_str().cmp("__builtins__"))
+    {
+        table_unsafe.insert(index, "__builtins__".to_string());
+    }
     // Reflection reaches a module's dict without naming it, or with a name
     // built at runtime (`getattr(module, n)`, `dir(module)`,
     // `inspect.getmembers`, `locals()`, `fn.__globals__`).

@@ -793,7 +793,13 @@ fn classify_change_for_owner_inner<'a>(
                     if imported.is_empty() {
                         // A one-`return` owner read through a chain of
                         // one-`return` callers a test pins (#9226).
-                        call_chain_credits(&edit, owner, owners, all_tests)
+                        call_chain_credits(
+                            &edit,
+                            owner,
+                            owners,
+                            all_tests,
+                            no_behavior.module_import_unshadowed,
+                        )
                     } else {
                         imported_call = true;
                         imported
