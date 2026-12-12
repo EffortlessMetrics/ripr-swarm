@@ -66,8 +66,12 @@ fn assert_related_through(finding: &Finding, caller: &str) {
         finding
             .related_tests
             .iter()
-            .all(|row| row.oracle.is_none() && row.oracle_strength == OracleStrength::Unknown),
-        "same-class reach must not carry an oracle: {:?}",
+            // #18699: a helper-only row may show the caller-side assertion,
+            // but it is never graded against the changed helper.
+            .all(|row| row.oracle_strength == OracleStrength::Unknown
+                && (row.oracle.is_none()
+                    || row.miss == Some(crate::domain::RelatedTestMiss::ObservationUnconfirmed))),
+        "same-class reach must not carry a graded oracle: {:?}",
         finding.related_tests
     );
     let prefix = format!("helper_owner_call: {caller} calls");
