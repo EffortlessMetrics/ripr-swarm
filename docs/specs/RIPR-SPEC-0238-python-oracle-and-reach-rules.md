@@ -308,7 +308,11 @@ one changed raise only (#12952); the general class-only table row stays weak.
    `assertRaisesRegex` shares the owner, #16972) and counts with the
    non-discriminating patterns; this reading applies only when the raised
    class is a builtin exception other than `KeyError` that neither the owner
-   module nor the owner's own scope binds, so `str()` of the exception is its
+   module nor the owner's own scope binds, or a class the owner module binds
+   exactly once, at top level, with no decorator or keyword, one base and a
+   body of only `pass`, `...` or a docstring, whose base is such a builtin
+   or another such class (`class ParseError(ValueError): pass`, #17973), so
+   `str()` of the exception is its
    one message argument, and only when the owner's own body holds another
    `raise` and no `try` or `with` block that could re-raise the changed
    message wrapped in text the pattern matches (the owner must be a

@@ -1,0 +1,10 @@
+diff --git a/src/lib.py b/src/lib.py
+--- a/src/lib.py
++++ b/src/lib.py
+@@ -6,5 +6,5 @@ def parse(src):
+     if src == "":
+         raise ParseError("Empty document")
+     if not src.endswith("\n"):
+-        raise ParseError("Expected newline at end of document")
++        raise ParseError("expected newline at end of document")
+     return src.strip().split("=")
