@@ -1,0 +1,1 @@
+crates/ripr/tests/typescript_focused_registration.rs|Command::new|1|typescript-preview|#17986: integration test runs the worktree-built ripr binary against isolated temporary TypeScript fixtures to compare a test beside a focused registration with the focused test itself and a node:test file; no shell, network, or user-repository mutation.
