@@ -1241,10 +1241,24 @@ fn python_printed_ledger_receipts_round_trip_colliding_comparators()
         let gap = format!(
             "gap:python:pricing/core.py:bulk_discount_rate:predicate_boundary:predicate:{predicate}"
         );
-        let receipt: serde_json::Value = serde_json::from_slice(&write.stdout)?;
+        // Without --json the printed command reports only `Wrote <path>` (#17769),
+        // so read the receipt back from the file it names.
+        let stdout = String::from_utf8(write.stdout)?;
+        let written = stdout
+            .lines()
+            .find_map(|line| line.strip_prefix("Wrote "))
+            .ok_or("receipt write named no file")?
+            .to_string();
+        let receipt: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(root.join(&written))?)?;
         assert_eq!(receipt["canonical_gap_id"], gap);
-        checks.push((gap, ledger));
+        checks.push((gap, ledger, written));
     }
+    assert_ne!(
+        checks[0].2, checks[1].2,
+        "colliding comparators share a file"
+    );
+    let checks = checks.into_iter().map(|(gap, ledger, _)| (gap, ledger));
 
     // Look up both IDs only after both writes, using each one's own source ledger.
     for (gap, ledger) in checks {
