@@ -63,6 +63,11 @@ pub(super) fn coverage<'a>(
     let Some(observed) = assertion.observed_expression.as_deref().map(str::trim) else {
         return Unresolved;
     };
+    // A direct call can take an earlier return or skip the only throw.
+    // The row does not prove an input-dependent branch was taken.
+    if !single_statement(context.owner, context.line_text) {
+        return Unresolved;
+    }
     let direct = |text: &str| {
         ts_owner_call_names(
             candidate,
@@ -146,6 +151,12 @@ pub(super) fn coverage<'a>(
                 .scope_bindings
                 .iter()
                 .any(|binding| binding.name == pinned)
+                || context.owner.params.iter().any(|param| param == pinned)
+                || context
+                    .owner
+                    .imports
+                    .iter()
+                    .any(|import| import.local == pinned)
             {
                 return Unresolved;
             }
@@ -159,6 +170,24 @@ pub(super) fn coverage<'a>(
         }
         _ => Unresolved,
     }
+}
+
+fn single_statement(owner: &TypeScriptOwner, changed: &str) -> bool {
+    let Some((header, body)) = owner
+        .source_text
+        .as_deref()
+        .and_then(|text| text.split_once('{'))
+    else {
+        return false;
+    };
+    let header = header.trim_start();
+    let header = header.strip_prefix("export ").unwrap_or(header);
+    header.starts_with("function ")
+        && !header.contains(['*', '='])
+        && body
+            .trim_end()
+            .strip_suffix('}')
+            .is_some_and(|statement| statement.trim() == changed.trim())
 }
 
 fn pins_call_argument(payload: &TypeScriptMockPayload, line: &str) -> bool {

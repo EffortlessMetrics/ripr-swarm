@@ -15,7 +15,19 @@ fn inspect(
     check: impl FnOnce(&TsRowMissContext<'_>, &[RowEvidence<'_>]),
 ) -> Result<(), String> {
     let source = format!("export function price(send) {{\n  {new}\n}}\n");
-    let owners = extract_owners(Path::new("src/price.ts"), &source);
+    inspect_source(&source, family, old, new, field, bodies, check)
+}
+
+fn inspect_source(
+    source: &str,
+    family: ProbeFamily,
+    old: &str,
+    new: &str,
+    field: Option<&TypeScriptChangedField>,
+    bodies: &[&str],
+    check: impl FnOnce(&TsRowMissContext<'_>, &[RowEvidence<'_>]),
+) -> Result<(), String> {
+    let owners = extract_owners(Path::new("src/price.ts"), source);
     let owner = owners.iter().find(|o| o.name == "price").ok_or("owner")?;
     let mut tests = String::from("import { price } from '../src/price';\n");
     for (index, body) in bodies.iter().enumerate() {
@@ -222,6 +234,23 @@ fn error_class_alone_does_not_pin_message_containing_equality_text() -> Result<(
                 "{:?}",
                 rows[0].selection
             );
+        },
+    )
+}
+
+#[test]
+fn an_input_can_skip_the_owners_only_throw() -> Result<(), String> {
+    inspect_source(
+        "export function price(n) {\n  if (n < 0) {\n    throw new TypeError('negative');\n  }\n  return n;\n}",
+        ProbeFamily::ErrorPath,
+        "throw new TypeError('bad');",
+        "throw new TypeError('negative');",
+        None,
+        &["expect(() => price(100)).toThrow(TypeError);"],
+        |context, rows| {
+            assert!(context.error_facts.sole_throw_site);
+            assert!(context.error_facts.message_only);
+            assert_eq!(rows[0].observation(context).coverage, Unresolved);
         },
     )
 }
