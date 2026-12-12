@@ -1042,7 +1042,7 @@ pub(crate) fn collect_tests_from_statements<'s, 'a>(
             &scope.hook_calls,
             &mut untrusted_hook_entries,
         );
-        // A proven namespace pick is a declaration in this scope. Resolve it
+        // A namespace pick declares a name in this scope. Resolve it
         // alongside ordinary declarations so other writes and shadows win.
         if let Some(members) = scope.implementation_tables.declaration_members(stmt) {
             for (name, value, _) in &mut level[start..] {
