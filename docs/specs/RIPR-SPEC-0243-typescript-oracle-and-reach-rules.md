@@ -745,6 +745,16 @@ decides whether the throw runs, can fail a class check (the seam family
 filter still decides the class; see example 13). An object payload is
 unaffected.
 
+When both messages are readable and distinct, an exact assertion may
+still leave the changed message unobserved (#6594). If the strongest
+credit for the error path is `broad_error` and the message discriminator
+is missing, the observation explains this difference. The related test
+keeps its extracted `exact_error_variant` and strength under
+RIPR-SPEC-0224. Confidence records the unconfirmed observation. The
+suggested assertion should match just one of the two messages. An
+unchanged message with a changed `cause`, an unreadable message or a
+bare `toThrow()` alone does not justify that suggestion.
+
 A third exception mirrors the second for a class-only change (#17989):
 both sides construct a built-in error class under the same tokens before
 `throw`, the two classes differ, and every other token of the line is
