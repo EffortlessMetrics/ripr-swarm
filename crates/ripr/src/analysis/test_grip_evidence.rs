@@ -28,6 +28,9 @@ pub(crate) mod summary;
 mod whole_value_field_pin;
 pub(crate) use snapshot_owner_binding::{BindingReach, local_is_owner_result_before, text_calls};
 pub(crate) use summary::retain_test_grip_summary;
+mod oracle_summary_reading;
+pub(crate) use oracle_summary_reading::plain_strongest_oracle_reading;
+use oracle_summary_reading::{BRANCH_WITHHELD_NOTE, STRONGEST_ORACLE_SUMMARY_PREFIX};
 mod value_contradiction;
 mod whole_body_match;
 
@@ -5924,19 +5927,19 @@ fn discriminate_evidence(
     let kind_matches = best_kind_matches.unwrap_or(false);
     let mut summary = if best_owner_value_masked {
         format!(
-            "Strongest oracle for seam kind `{}` is `{}` ({OWNER_VALUE_MASKED_SEAM_NOTE})",
+            "{STRONGEST_ORACLE_SUMMARY_PREFIX} `{}` is `{}` ({OWNER_VALUE_MASKED_SEAM_NOTE})",
             seam.kind().as_str(),
             best.as_str()
         )
     } else if best_branch_withheld && kind_matches {
         format!(
-            "Strongest oracle for seam kind `{}` is `{}` (kind matches; the call does not reach the seam's branch)",
+            "{STRONGEST_ORACLE_SUMMARY_PREFIX} `{}` is `{}` ({BRANCH_WITHHELD_NOTE})",
             seam.kind().as_str(),
             best.as_str()
         )
     } else {
         format!(
-            "Strongest oracle for seam kind `{}` is `{}` (kind-match {})",
+            "{STRONGEST_ORACLE_SUMMARY_PREFIX} `{}` is `{}` (kind-match {})",
             seam.kind().as_str(),
             best.as_str(),
             kind_matches

@@ -1268,7 +1268,7 @@ fn per_command_help_renders_the_catalog_example() -> Result<(), String> {
         ),
         (
             &["gate", "evaluate", "--help"][..],
-            "ripr gate evaluate --pr-guidance PATH",
+            "ripr gate evaluate --pr-guidance target/ripr/review/comments.json",
         ),
         (
             &["agent", "--help"][..],

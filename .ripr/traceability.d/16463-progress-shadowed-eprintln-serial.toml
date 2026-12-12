@@ -1,0 +1,6 @@
+[[extend]]
+id = "RIPR-SPEC-0185"
+tests = [
+  "crates/ripr/src/cli/progress/tests.rs::shadowed_eprintln_finishes_the_open_tty_row_through_the_active_sink",
+  "crates/ripr/src/cli/progress/tests.rs::parallel_stderr_owner_install_blocks_until_drop",
+]

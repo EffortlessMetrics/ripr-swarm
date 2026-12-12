@@ -44,9 +44,12 @@ mod implicit_dispatch;
 mod instantiation_sibling;
 mod into_dispatch;
 mod iterator_dispatch;
+mod member_qualifier;
 mod operator_dispatch;
+mod parent_tuple_import;
 mod parse_dispatch;
 mod path_arg;
+mod root_type_rival;
 mod std_receiver;
 mod std_trait_rival;
 mod trait_receiver;
@@ -3240,18 +3243,35 @@ pub(in crate::analysis) fn root_library_names_owner_type(
     owner: &FunctionSummary,
     name: &str,
 ) -> bool {
-    let Some(root) = index.files().get(Path::new("src/lib.rs")) else {
+    library_root_names_owner_type(index, owner, Path::new(""), name)
+}
+
+/// [`root_library_names_owner_type`] for the default library root
+/// `<package>/src/lib.rs` of the package in directory `package` (empty for
+/// the root package, #17528). Module paths are read below that directory.
+fn library_root_names_owner_type(
+    index: &RustIndex,
+    owner: &FunctionSummary,
+    package: &Path,
+    name: &str,
+) -> bool {
+    let lib_root = package.join("src/lib.rs");
+    let Some(root) = index.files().get(&lib_root) else {
         return false;
     };
     if !owner_impl_is_top_level_item(index, owner) {
         return false;
     }
     let root_count = super::owner_pin::source_type_declaration_count(&root.source, name);
-    if owner.file == Path::new("src/lib.rs") {
+    if owner.file == lib_root {
         return root_count == 1;
     }
-    let Some(module) =
-        indexed_library_module_path(index, &owner.file).filter(|module| !module.is_empty())
+    let Some(module) = owner
+        .file
+        .strip_prefix(package)
+        .ok()
+        .and_then(|relative| indexed_library_module_path(index, relative))
+        .filter(|module| !module.is_empty())
     else {
         return false;
     };
@@ -3357,14 +3377,28 @@ pub(super) fn own_crate_name_unshadowed_in_test_crate_root(
 ) -> bool {
     let normalized_test = normalize_path(file);
     let test_segments: Vec<&str> = normalized_test.split('/').collect();
-    let is_test_crate_root = match test_segments.as_slice() {
+    is_test_crate_root_shape(&test_segments)
+        && crate_name_unshadowed_in_file(index, file, body, crate_name)
+}
+
+/// Whether package-relative path segments name an integration-test crate
+/// root: `tests/<name>.rs` or `tests/<name>/main.rs`.
+fn is_test_crate_root_shape(segments: &[&str]) -> bool {
+    match segments {
         ["tests", file] => file.ends_with(".rs"),
         ["tests", _, "main.rs"] => true,
         _ => false,
-    };
-    if !is_test_crate_root {
-        return false;
     }
+}
+
+/// The file and body reading of [`own_crate_name_unshadowed_in_test_crate_root`]
+/// once the caller has established `file` is a test-crate root.
+fn crate_name_unshadowed_in_file(
+    index: &RustIndex,
+    file: &Path,
+    body: &str,
+    crate_name: &str,
+) -> bool {
     let Some(facts) = index.files().get(file) else {
         return false;
     };
@@ -5351,7 +5385,7 @@ fn ident_continues(ch: char) -> bool {
     ch == '_' || ch.is_ascii_alphanumeric() || unicode_ident::is_xid_continue(ch)
 }
 
-fn ident_boundary(text: &str, start: usize, end: usize) -> bool {
+pub(in crate::analysis) fn ident_boundary(text: &str, start: usize, end: usize) -> bool {
     let before_ok = start == 0
         || text
             .get(..start)
@@ -7266,13 +7300,33 @@ fn inherent_receiver_call_resolves_with(
                 if test_module_rebinds_free_function(index, test, head) {
                     return false;
                 }
+                // #18914: `use super::Name;` names this file's own tuple
+                // struct, which is the owner's type only when the owner's
+                // `impl` is a root item of this same file.
+                if !owner_local
+                    && parent_tuple_import::test_module_imports_parent_tuple_struct(
+                        index, test, head,
+                    )
+                {
+                    return false;
+                }
                 if free_fn_returns_type(index, head, impl_type) {
                     return true;
                 }
                 if free_function_declared(index, &test.file, head) {
                     return false;
                 }
+                // #18930: the test file's own root type of that name is the
+                // bare head when the owner's `impl` lives elsewhere.
                 head == impl_type
+                    && (owner_local
+                        || !index
+                            .source_syntax
+                            .get(index, &test.file)
+                            .and_then(|snapshot| snapshot.tree())
+                            .is_some_and(|tree| {
+                                root_type_rival::root_declares_rival_type(&tree, impl_type)
+                            }))
             } else if let Some((krate, ty)) = ty.split_once("::") {
                 // A crate-qualified constructor head (`krate::Ty::new()`,
                 // #14036) or struct literal (`krate::Ty { .. }`, #14407): the
@@ -7281,7 +7335,15 @@ fn inherent_receiver_call_resolves_with(
                 // library. A literal names the type itself; an associated
                 // call must be a constructor of it.
                 owner.is_some_and(|owner| {
-                    own_crate_qualifier(index, test, owner) == Some(krate)
+                    let root = own_crate_qualifier(index, test, owner) == Some(krate);
+                    // #17528: a workspace member's own integration test names
+                    // the member's library the same way; that route credits
+                    // only a constructor, under the same rules below.
+                    (root
+                        || name != CRATE_QUALIFIED_STRUCT_LITERAL
+                            && member_qualifier::member_test_names_owner_type(
+                                index, test, owner, krate, ty,
+                            ))
                         && if name == CRATE_QUALIFIED_STRUCT_LITERAL {
                             // The literal checks no constructor, so the crate
                             // root must name the owner's own type.
@@ -8136,7 +8198,8 @@ fn use_item_binds(item: &ast::Use, name: &str) -> bool {
 }
 
 /// Like [`use_item_binds`], but ignores `use self::*` / `use super::*` that
-/// only reach the immediate parent module (#8917 free-fixture rebind).
+/// only reach the immediate parent module (#8917 free-fixture rebind), and a
+/// `use super::Name;` that names the file root's tuple struct (#18914).
 fn use_item_rebinds_free_function_head(item: &ast::Use, name: &str) -> bool {
     if !use_item_binds(item, name) {
         return false;
@@ -8148,6 +8211,7 @@ fn use_item_rebinds_free_function_head(item: &ast::Use, name: &str) -> bool {
         .split_whitespace()
         .collect();
     !matches!(compact.as_str(), "useself::*;" | "usesuper::*;")
+        && !parent_tuple_import::imports_parent_tuple_struct(item, name)
 }
 
 /// Whether the function enclosing `call` binds `name` by pattern or `use`, so
@@ -8188,41 +8252,11 @@ fn enclosing_fn_rebinds_type_name(call: &SyntaxNode, ty: &str) -> bool {
 /// Whether the test's enclosing module (in the indexed file) imports `name`
 /// or a glob that may rebind a crate-root free function of the same name.
 fn test_module_rebinds_free_function(index: &RustIndex, test: &TestSummary, name: &str) -> bool {
-    let Some(source) = index
-        .files()
-        .get(&test.file)
-        .map(|facts| facts.data().source.as_ref())
-    else {
-        return true;
-    };
-    let Some(tree) = index
-        .source_syntax
-        .get(index, &test.file)
-        .and_then(|s| s.tree())
-    else {
-        return true;
-    };
-    let line_of = |offset: ra_ap_syntax::TextSize| {
-        source
-            .get(..usize::from(offset))
-            .map(|before| 1 + before.bytes().filter(|byte| *byte == b'\n').count())
-    };
-    let mut candidates = tree
-        .syntax()
-        .descendants()
-        .filter_map(ast::Fn::cast)
-        .filter(|function| {
-            function
-                .name()
-                .is_some_and(|bound| bound.text() == test.name)
-                && function.fn_token().is_some_and(|token| {
-                    line_of(token.text_range().start()) == Some(test.start_line)
-                })
-        });
-    let (Some(function), None) = (candidates.next(), candidates.next()) else {
-        return false;
-    };
-    enclosing_module_binds(function.syntax(), name)
+    match parent_tuple_import::test_function_node(index, test) {
+        Err(()) => true,
+        Ok(None) => false,
+        Ok(Some(function)) => enclosing_module_binds(function.syntax(), name),
+    }
 }
 
 /// Whether a parent module item list imports or globs `name` before the call
