@@ -444,13 +444,24 @@ reaches outside the object (one writing the field to a file), every
 whole-object equality in that test is admitted, because the observed field
 may now depend on the written one. Call order is not established, since the owner may be reached
 indirectly. A `&mut self` method that reads no written field (`inv.ship(..)`
-in the corpus case) does not admit: it cannot move the written state. A
-test that takes a `&mut` borrow of a binding (`restock(&mut inv)`,
-`let r = &mut inv;`) other than as an argument to a resolved non-reading
-method of the self type, that passes a binding by value or shared reference
-as a call argument (`publish(&inv)`, `audit.record(inv)`), or that reassigns a
-binding (`inv = restocked(inv);`), is admitted too, since a helper may call a
-reader or read the field itself.
+in the corpus case) does not admit: it cannot move the written state.
+
+A helper hand-off is judged at the read (#18405). In a straight-line test a
+call on an owner-typed local can feed a later helper. For a mutable loan,
+the simple same-file helper must transfer the written state through that
+parameter: it calls a mutating reader, or a read of the changed state guards a
+write. A shared or unresolved hand-off supplies no such link. A local
+initialized from such a read captures the state at its initializer. A helper
+result can carry the written state. Reassigning the receiver from a by-value
+helper requires the same state transfer and a direct return of that parameter.
+A fresh receiver or an identity function cannot link a later non-reading
+receipt to the changed state. A mutable alias must be passed on to a
+call. A resolved non-reading method of the self type cannot transfer the
+written field. Passing an unrelated argument, or handing off the receiver
+after an independent receipt was computed, supplies no evidence for that
+receipt. A generic helper hand-off alone does not establish an external file
+write. The separate rule for a resolved reader method that publishes state
+still applies.
 
 When any owner-side gate fails, the Part C reading stands: any whole-object
 equality confirms. Refusing the confirmation would turn `exposed` into an

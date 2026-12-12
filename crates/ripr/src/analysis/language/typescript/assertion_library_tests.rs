@@ -1478,3 +1478,65 @@ fn exported_bindings_preserve_genuine_imported_runner_expect() {
         );
     }
 }
+
+/// #17780: an all-literal array or nested literal object is a fixed expected
+/// value for a deep comparison; anything that names a value, and any
+/// reference comparison, stays dynamic.
+#[test]
+fn deep_equality_reads_a_literal_array_or_nested_object_as_expected() {
+    let assertions = only_assertions(
+        "test/range.test.js",
+        r#"
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { range } from '../range.js'
+
+test('range counts up', () => {
+  assert.deepEqual(range(0, 3), [0, 1, 2])
+  assert.deepStrictEqual(range(0, 1), { rows: [[0, 'a'], [-1, null]], ok: true })
+  assert.deepEqual(range(0, 2), [0, last])
+  assert.deepEqual(range(0, 2), [...head, 1])
+  assert.deepStrictEqual(range(0, 1), { rows })
+  assert.strictEqual(range(0, 1), [0])
+  assert.notDeepStrictEqual(range(0, 1), [1])
+})
+"#,
+    );
+    let summary: Vec<(OracleKind, Option<&str>, bool)> = assertions
+        .iter()
+        .map(|assertion| {
+            (
+                assertion.oracle_kind.clone(),
+                assertion.expected_value_or_variant.as_deref(),
+                assertion.has_dynamic_matcher_arg,
+            )
+        })
+        .collect();
+    assert_eq!(
+        summary,
+        vec![
+            (OracleKind::ExactValue, Some("[0, 1, 2]"), false),
+            (
+                OracleKind::ExactValue,
+                Some("{ rows: [[0, 'a'], [-1, null]], ok: true }"),
+                false
+            ),
+            (OracleKind::ExactValue, None, true),
+            (OracleKind::ExactValue, None, true),
+            (OracleKind::ExactValue, None, true),
+            (OracleKind::ExactValue, None, true),
+            (OracleKind::RelationalCheck, None, true),
+        ]
+    );
+    // chai's `assert.deepEqual` is a strict deep comparison too.
+    let chai = only_assertions(
+        "test/range.test.js",
+        "const { assert } = require('chai')\nconst { range } = require('../range')\n\nit('range', () => {\n  assert.deepEqual(range(0, 3), [0, 1, 2])\n})\n",
+    );
+    assert_eq!(chai[0].oracle_kind, OracleKind::ExactValue);
+    assert_eq!(
+        chai[0].expected_value_or_variant.as_deref(),
+        Some("[0, 1, 2]")
+    );
+    assert!(!chai[0].has_dynamic_matcher_arg);
+}

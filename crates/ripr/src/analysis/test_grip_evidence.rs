@@ -28,6 +28,9 @@ pub(crate) mod summary;
 mod whole_value_field_pin;
 pub(crate) use snapshot_owner_binding::{BindingReach, local_is_owner_result_before, text_calls};
 pub(crate) use summary::retain_test_grip_summary;
+mod oracle_summary_reading;
+pub(crate) use oracle_summary_reading::plain_strongest_oracle_reading;
+use oracle_summary_reading::{BRANCH_WITHHELD_NOTE, STRONGEST_ORACLE_SUMMARY_PREFIX};
 mod value_contradiction;
 mod whole_body_match;
 
@@ -40,10 +43,11 @@ use value_contradiction::{
     exact_value_assertion_verdict_for_test,
 };
 pub(in crate::analysis) use value_contradiction::{
-    InvisibilityReason, PointerReturnChange, RangeChangeVisibility,
-    change_is_invisible_to_every_assertion, every_owner_call_separates, fold_owner_body_at,
-    owner_change_visibility, range_change_visibility, reached_tail_pin_operands,
-    return_seam_tail_reached_by_call, skipped_branch_change, tuple_branch_reached,
+    InvisibilityReason, PointerReturnChange, RangeChangeVisibility, ReceiverDiscriminants,
+    change_is_invisible_at_receiver_discriminants, change_is_invisible_to_every_assertion,
+    every_owner_call_separates, fold_owner_body_at, owner_change_visibility,
+    range_change_visibility, reached_tail_pin_operands, return_seam_tail_reached_by_call,
+    skipped_branch_change, tuple_branch_reached,
 };
 use whole_value_field_pin::WholeValueFieldPin;
 
@@ -5923,19 +5927,19 @@ fn discriminate_evidence(
     let kind_matches = best_kind_matches.unwrap_or(false);
     let mut summary = if best_owner_value_masked {
         format!(
-            "Strongest oracle for seam kind `{}` is `{}` ({OWNER_VALUE_MASKED_SEAM_NOTE})",
+            "{STRONGEST_ORACLE_SUMMARY_PREFIX} `{}` is `{}` ({OWNER_VALUE_MASKED_SEAM_NOTE})",
             seam.kind().as_str(),
             best.as_str()
         )
     } else if best_branch_withheld && kind_matches {
         format!(
-            "Strongest oracle for seam kind `{}` is `{}` (kind matches; the call does not reach the seam's branch)",
+            "{STRONGEST_ORACLE_SUMMARY_PREFIX} `{}` is `{}` ({BRANCH_WITHHELD_NOTE})",
             seam.kind().as_str(),
             best.as_str()
         )
     } else {
         format!(
-            "Strongest oracle for seam kind `{}` is `{}` (kind-match {})",
+            "{STRONGEST_ORACLE_SUMMARY_PREFIX} `{}` is `{}` (kind-match {})",
             seam.kind().as_str(),
             best.as_str(),
             kind_matches
@@ -6868,6 +6872,10 @@ fn guarded_result_oracle_matches_seam_variant(
         }
         // The shared identity owner (#6695): an `ok_or(Type::Variant)?`
         // seam compares pins the same way an `Err(Type::Variant)` one does.
+        // The owner error-type gate (#6915) is deliberately not applied
+        // here: pins are typed to the owner's error, so a From-converted
+        // variant can only fail to match, while a `None` would fall through
+        // to the Ok-payload arm below and could credit the error line.
         _ => match changed_error_variant(seam.expression()) {
             Some(seam_variant) => {
                 pins.iter().any(|pin| pin == &seam_variant)
