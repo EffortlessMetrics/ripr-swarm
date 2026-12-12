@@ -275,8 +275,19 @@ unreadable parameter list fails open. An empty-object default
 `{}` (so an inherited member stays unreadable), and an omitted argument is
 unreadable (#15357). Only direct owner calls with a strong whole-result assertion count, so a
 test routed through a wrapper is ignored (a false gap, never a false
-credit). A `__proto__` entry in an argument literal is unreadable. If one observed input tells them apart, or any observed input cannot be read
-(a spread, a non-literal value, a non-literal argument, a non-optional read
+credit). A `__proto__` entry in an argument literal is unreadable.
+
+For a synchronous one-parameter function whose only statement returns
+`options.x ?? literal`,
+the exposure check also reads a sole spread `{ ...opts }` that copies a
+non-nullish literal `x` (#19250). The synchronous `test` or `it` callback
+must declare the one-property object as a local `const`, then use it once
+in the asserted call. This copy can withhold exposure. It cannot supply
+missing-input guidance. An accessor, another use, a write, or another
+entry in the copy withholds the inference.
+
+If one observed input tells them apart, or any observed input cannot be read
+(another spread, a non-literal value, a non-literal argument, a non-optional read
 of `undefined`), the ladder result stands. Otherwise, when at least one
 whole-result call is observed, an `exposed` ladder result reads
 `weakly_exposed` with the missing line that no related test passes an input
