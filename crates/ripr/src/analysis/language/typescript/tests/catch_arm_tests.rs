@@ -506,3 +506,57 @@ fn constructor_message_needs_the_throw_the_flow_and_a_distinguishing_pin() -> Re
     }
     Ok(())
 }
+
+#[test]
+fn nested_conversion_guard_can_be_observed_from_a_suite() -> Result<(), String> {
+    let source = ERROR_CLASS.replace(
+        "      shown = '[obj]';",
+        "      try {\n        shown = '[obj]';\n      } catch {\n        shown = 'unknown';\n      }",
+    );
+    let test = "import { SearchError } from '../src/settings';
+describe('search', () => {
+  describe('errors', () => {
+    it('simple', () => { expect(1).toBe(1); });
+    it('message', () => {
+      const c: { self?: unknown } = {};
+      c.self = c;
+      expect(new SearchError(c).message).toBe('no match for [object Object]');
+      expect(new SearchError(1n).message).toBe('no match for 1');
+    });
+  });
+});
+";
+    for (label, source, test, expected) in [
+        (
+            "nested-conversion",
+            source.clone(),
+            test.to_string(),
+            ExposureClass::Exposed,
+        ),
+        (
+            "conversion-finally",
+            source.replace("} catch {", "} finally {"),
+            test.to_string(),
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "sibling-overrides",
+            source,
+            test.replace(
+                "expect(1).toBe(1);",
+                "BigInt.prototype.toJSON = () => '1'; Object.prototype.toJSON = () => 'ok';",
+            ),
+            ExposureClass::WeaklyExposed,
+        ),
+    ] {
+        let finding = super::nested_callback_tests::settings_finding_in(
+            label,
+            &source,
+            (8, "        shown = '[obj]';"),
+            &test,
+            "        shown = String(input);",
+        )?;
+        assert_eq!(finding.class, expected, "{label}");
+    }
+    Ok(())
+}

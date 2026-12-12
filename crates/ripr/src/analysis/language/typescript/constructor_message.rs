@@ -46,11 +46,12 @@ pub(super) fn witnessed(
         if !candidate.relation.uses_oracle() {
             return false;
         }
-        let [pin] = test.assertions.as_slice() else {
+        let [pin, ..] = test.assertions.as_slice() else {
             return false;
         };
         if pin.oracle_kind != OracleKind::ExactValue
             || pin.oracle_strength != OracleStrength::Strong
+            || !test.mocks_in_file.is_empty()
         {
             return false;
         }
@@ -65,7 +66,29 @@ pub(super) fn witnessed(
             return false;
         };
         let class = import.local.clone();
-        let module = import.source.clone();
+        if source.contains("prototype") || source.contains("globalThis") || source.contains("\\u") {
+            return false;
+        }
+
+        if test.member_replacements_in_file.iter().any(|name| {
+            name == &class
+                || matches!(
+                    name.as_str(),
+                    "*" | "JSON"
+                        | "String"
+                        | "BigInt"
+                        | "Error"
+                        | "Object"
+                        | "expect"
+                        | "toJSON"
+                        | "toString"
+                        | "valueOf"
+                        | "prototype"
+                        | "stringify"
+                )
+        }) {
+            return false;
+        }
         let Some(offset) = pin.observed_start else {
             return false;
         };
@@ -74,7 +97,7 @@ pub(super) fn witnessed(
             if !parsed.errors.is_empty() {
                 return None;
             }
-            read_test(parsed.program.body.as_slice(), &class, &module, offset)
+            read_test(parsed.program.body.as_slice(), &class, offset)
         })
         .ok()
         .flatten()
@@ -184,6 +207,24 @@ fn read_constructor(
     let [changed] = catch.body.body.as_slice() else {
         return None;
     };
+    // A nested guard may protect the conversion itself. For the two
+    // supported inputs String succeeds, so its last-resort arm cannot run.
+    let changed = if let Statement::TryStatement(inner) = changed {
+        let [convert] = inner.block.body.as_slice() else {
+            return None;
+        };
+        let [last_resort] = inner.handler.as_ref()?.body.body.as_slice() else {
+            return None;
+        };
+        if inner.finalizer.is_some()
+            || !matches!(assignment(last_resort, name)?, Expression::StringLiteral(_))
+        {
+            return None;
+        }
+        convert
+    } else {
+        changed
+    };
     let span = changed.span();
     if span.source_text(text) != new
         || text[..span.start as usize]
@@ -227,88 +268,117 @@ fn read_constructor(
     })
 }
 
-fn callback<'s, 'a>(
-    stmt: &'s Statement<'a>,
-    allowed: &[&str],
-    imported: &[&str],
+const RUNNER_NAMES: [&str; 4] = ["expect", "it", "test", "describe"];
+
+// Walk just the registration path containing the exact assertion. Require
+// simple sibling registrations or declarations, excluding hooks and shadows.
+fn case_body<'s, 'a>(
+    mut body: &'s [Statement<'a>],
+    class: &str,
+    offset: u32,
 ) -> Option<&'s [Statement<'a>]> {
-    let Statement::ExpressionStatement(stmt) = stmt else {
-        return None;
-    };
-    let Expression::CallExpression(call) = &stmt.expression else {
-        return None;
-    };
-    let [
-        Argument::StringLiteral(_),
-        Argument::ArrowFunctionExpression(callback),
-    ] = call.arguments.as_slice()
-    else {
-        return None;
-    };
-    (allowed
-        .iter()
-        .any(|name| imported.contains(name) && call.callee.is_specific_id(name))
-        && callback.params.items.is_empty()
-        && callback.params.rest.is_none()
-        && !callback.r#async)
-        .then_some(callback.body.statements.as_slice())
+    let mut class_bound = false;
+    let mut framework = Vec::new();
+    loop {
+        let mut target = None;
+        for stmt in body {
+            match stmt {
+                Statement::ImportDeclaration(import) => {
+                    let runner = matches!(import.source.value.as_str(), "vitest" | "@jest/globals");
+                    if !runner && !import.source.value.starts_with('.') {
+                        return None;
+                    }
+                    for spec in import.specifiers.as_ref()? {
+                        let ImportDeclarationSpecifier::ImportSpecifier(spec) = spec else {
+                            return None;
+                        };
+                        let local = spec.local.name.as_str();
+                        if local == class || RUNNER_NAMES.contains(&local) {
+                            if import.import_kind.is_type() || spec.import_kind.is_type() {
+                                return None;
+                            }
+                            if local == class {
+                                if runner || class_bound || RUNNER_NAMES.contains(&local) {
+                                    return None;
+                                }
+                                // The test import table has already resolved named barrel exports.
+                                class_bound = true;
+                            } else {
+                                if !runner || spec.imported.name() != spec.local.name {
+                                    return None;
+                                }
+                                framework.push(local);
+                            }
+                        }
+                    }
+                }
+                Statement::TSTypeAliasDeclaration(_) => {}
+                Statement::FunctionDeclaration(func) => {
+                    let id = func.id.as_ref()?.name.as_str();
+                    if id == class || RUNNER_NAMES.contains(&id) {
+                        return None;
+                    }
+                }
+                Statement::ExpressionStatement(expr) => {
+                    let Expression::CallExpression(call) = &expr.expression else {
+                        return None;
+                    };
+                    let Expression::Identifier(callee) = &call.callee else {
+                        return None;
+                    };
+                    let name = callee.name.as_str();
+                    if !matches!(name, "describe" | "it" | "test") {
+                        return None;
+                    }
+                    let [
+                        Argument::StringLiteral(_),
+                        Argument::ArrowFunctionExpression(callback),
+                    ] = call.arguments.as_slice()
+                    else {
+                        return None;
+                    };
+                    if call.span.start <= offset && offset < call.span.end {
+                        if !callback.params.items.is_empty()
+                            || callback.params.rest.is_some()
+                            || callback.r#async
+                        {
+                            return None;
+                        }
+                        target = Some((name, callback.body.statements.as_slice()));
+                    }
+                }
+                _ => return None,
+            }
+        }
+        let (name, statements) = target?;
+        if !class_bound
+            || (!framework.is_empty()
+                && (!framework.contains(&"expect") || !framework.contains(&name)))
+        {
+            return None;
+        }
+        if name != "describe" {
+            return Some(statements);
+        }
+        body = statements;
+    }
 }
 
-// Require the observed position to be the actual argument of this matcher.
-// Reading the whole test file also excludes mocks and builtin replacements.
-fn read_test(
-    body: &[Statement<'_>],
-    class: &str,
-    module: &str,
-    offset: u32,
-) -> Option<(String, String)> {
-    let [
-        Statement::ImportDeclaration(first),
-        Statement::ImportDeclaration(second),
-        registration,
-    ] = body
-    else {
-        return None;
-    };
-    let (framework, production) = if first.source.value == "vitest" {
-        (first, second)
-    } else {
-        (second, first)
-    };
-    let [ImportDeclarationSpecifier::ImportSpecifier(binding)] =
-        production.specifiers.as_ref()?.as_slice()
-    else {
-        return None;
-    };
-    if production.source.value != module
-        || binding.local.name != class
-        || production.import_kind.is_type()
-        || binding.import_kind.is_type()
-        || matches!(class, "expect" | "describe" | "test" | "it")
-        || framework.source.value != "vitest"
-        || framework.import_kind.is_type()
+// Only the first assertion may earn credit. Later expression statements
+// cannot rebind a local in that assertion or suppress its execution.
+fn read_test(body: &[Statement<'_>], class: &str, offset: u32) -> Option<(String, String)> {
+    let case = case_body(body, class, offset)?;
+    let at = case
+        .iter()
+        .position(|stmt| stmt.span().start <= offset && offset < stmt.span().end)?;
+    let (setup, checks) = case.split_at(at);
+    if !checks
+        .iter()
+        .all(|stmt| matches!(stmt, Statement::ExpressionStatement(_)))
     {
         return None;
     }
-    let mut imported = Vec::new();
-    for spec in framework.specifiers.as_ref()? {
-        let ImportDeclarationSpecifier::ImportSpecifier(s) = spec else {
-            return None;
-        };
-        if s.import_kind.is_type() || s.imported.name() != s.local.name {
-            return None;
-        }
-        imported.push(s.local.name.as_str());
-    }
-    if !imported.contains(&"expect") {
-        return None;
-    }
-    let registration = match callback(registration, &["describe"], &imported) {
-        None => registration,
-        Some([test]) => test,
-        _ => return None,
-    };
-    let (check, setup) = callback(registration, &["it", "test"], &imported)?.split_last()?;
+    let check = checks.first()?;
     let Statement::ExpressionStatement(check) = check else {
         return None;
     };

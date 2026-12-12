@@ -340,9 +340,12 @@ a single exported subclass and only a constructor. It assigns
 from `String(input)` to a string literal, and interpolates only that local
 in the message passed to `super`.
 
-The test file imports the class and Vitest and contains one direct case,
-optionally inside a single suite. A BigInt literal or a plain object made
-cyclic by one self-assignment forces the catch. An exact string assertion
+The conversion itself may sit in a nested `try` with a last-resort literal
+and no `finally`. A BigInt literal or a plain object made cyclic by one
+self-assignment forces the first catch. Conversion to a string succeeds for
+both inputs. The class import may come through a resolved barrel. The first
+assertion of a direct Jest or Vitest case can witness the fallback even
+inside nested suites. An exact string assertion
 on `new Class(input).message` must match one of the two different messages.
 That check witnesses the public return value and earns `exposed`. A
 serializable input, an overwritten or shadowed local, or an expected message
