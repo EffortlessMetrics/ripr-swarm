@@ -300,6 +300,10 @@ existing rules and limits.
   `module` (`const { exports: cfg } = module`) is the exported config; any
   other use of `module` that could carry the export elsewhere (a rest copy,
   an alias of `module`, a call argument) withholds credit too.
+  CommonJS top-level `this` also names the initial exports object. An
+  arrow inherits that receiver. Ordinary functions and class bodies bind
+  their own `this`. A preset write or a call receiving the CommonJS
+  receiver follows the same rule as `exports` (#19018).
   A spread on the root config object
   (`...require("./jest.base")`, `...baseConfig`) and a root key built from a
   variable (`[name]: ...`) refuse too, since the unread base may carry a

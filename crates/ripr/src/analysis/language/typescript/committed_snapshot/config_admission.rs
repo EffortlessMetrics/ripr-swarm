@@ -3,7 +3,7 @@ use super::*;
 /// Admit the exported config's construction, rather than assuming the first
 /// object literal in a merged call is the complete config (#9940). This is a
 /// bounded source reader, not execution of arbitrary JavaScript.
-pub(super) fn exported_config_is_unread(text: &str, jest: bool) -> bool {
+pub(super) fn exported_config_is_unread(text: &str, file_name: &str) -> bool {
     use oxc_ast_visit::{Visit, walk};
 
     fn export_member(object: &Expression<'_>, key: &str) -> bool {
@@ -169,11 +169,39 @@ pub(super) fn exported_config_is_unread(text: &str, jest: bool) -> bool {
         plain_config(expression, program, &mut resolved, false) && resolved.len() == bindings.len()
     }
 
+    #[derive(Default)]
+    struct ExportThis(std::collections::HashSet<u32>);
+
+    // Node binds the CommonJS wrapper's this to exports. Arrow functions
+    // inherit it, while ordinary functions and class bodies have their own.
+    impl<'a> Visit<'a> for ExportThis {
+        fn visit_this_expression(&mut self, receiver: &oxc_ast::ast::ThisExpression) {
+            self.0.insert(receiver.span.start);
+        }
+
+        fn visit_function(
+            &mut self,
+            _: &oxc_ast::ast::Function<'a>,
+            _: oxc_syntax::scope::ScopeFlags,
+        ) {
+        }
+
+        fn visit_class_body(&mut self, _: &oxc_ast::ast::ClassBody<'a>) {}
+    }
+
     // An assignment through another name can select the same preset. Track
     // only explicit identity between bindings; reading a nested option does
     // not give its object the identity of the exported configuration.
-    fn preset_receiver_name<'e>(expression: &'e Expression<'_>) -> Option<&'e str> {
+    fn preset_receiver_name<'e>(
+        expression: &'e Expression<'_>,
+        export_this: &ExportThis,
+    ) -> Option<&'e str> {
         match expression.get_inner_expression() {
+            Expression::ThisExpression(receiver)
+                if export_this.0.contains(&receiver.span.start) =>
+            {
+                Some("exports")
+            }
             Expression::Identifier(id) => Some(id.name.as_str()),
             Expression::StaticMemberExpression(member)
                 if export_member(&member.object, member.property.name.as_str()) =>
@@ -271,13 +299,14 @@ pub(super) fn exported_config_is_unread(text: &str, jest: bool) -> bool {
 
     #[derive(Default)]
     struct PresetBindings {
+        export_this: ExportThis,
         roots: Vec<String>,
         aliases: std::collections::HashMap<String, Vec<String>>,
     }
 
     impl PresetBindings {
         fn add_alias(&mut self, name: &str, value: &Expression<'_>) {
-            if let Some(source) = preset_receiver_name(value) {
+            if let Some(source) = preset_receiver_name(value, &self.export_this) {
                 self.add_named_alias(name, source);
             }
         }
@@ -306,12 +335,12 @@ pub(super) fn exported_config_is_unread(text: &str, jest: bool) -> bool {
                 };
                 value = argument;
             }
-            if let Some(name) = preset_receiver_name(value) {
+            if let Some(name) = preset_receiver_name(value, &self.export_this) {
                 self.roots.push(name.to_owned());
             }
         }
 
-        fn resolve(mut self) -> std::collections::HashSet<String> {
+        fn resolve(&mut self) -> std::collections::HashSet<String> {
             self.roots
                 .extend(["exports".into(), "module.exports".into()]);
             let mut seen = std::collections::HashSet::new();
@@ -329,6 +358,7 @@ pub(super) fn exported_config_is_unread(text: &str, jest: bool) -> bool {
         program: &'p oxc_ast::ast::Program<'a>,
         bindings: Vec<String>,
         preset_roots: std::collections::HashSet<String>,
+        export_this: ExportThis,
         unread: bool,
     }
     impl Writes<'_, '_> {
@@ -369,7 +399,8 @@ pub(super) fn exported_config_is_unread(text: &str, jest: bool) -> bool {
             if value.is_none() && key.is_some_and(|key| export_member(object, key)) {
                 return true;
             }
-            if preset_receiver_name(object).is_some_and(|name| self.preset_roots.contains(name))
+            if preset_receiver_name(object, &self.export_this)
+                .is_some_and(|name| self.preset_roots.contains(name))
                 && key.map_or(!harmless_key, |key| {
                     key == "preset" && !value.is_some_and(literal_preset_is_known)
                 })
@@ -473,7 +504,7 @@ pub(super) fn exported_config_is_unread(text: &str, jest: bool) -> bool {
                     .filter_map(|argument| argument.as_expression())
                     .any(|argument| {
                         config_receiver(argument, &self.bindings)
-                            || preset_receiver_name(argument)
+                            || preset_receiver_name(argument, &self.export_this)
                                 .is_some_and(|name| self.preset_roots.contains(name))
                     })
             {
@@ -482,6 +513,8 @@ pub(super) fn exported_config_is_unread(text: &str, jest: bool) -> bool {
             walk::walk_call_expression(self, call);
         }
     }
+    let jest = file_name.split(['.', '-', '_']).any(|part| part == "jest");
+    let can_bind_exports = jest && !file_name.ends_with(".mjs") && !file_name.ends_with(".mts");
     // Runner JSON configs have no exported expression to follow.
     if text.trim_start().starts_with('{')
         && let Ok(serde_json::Value::Object(config)) = serde_json::from_str(text)
@@ -655,6 +688,9 @@ pub(super) fn exported_config_is_unread(text: &str, jest: bool) -> bool {
                 module_accounted: 0,
                 unread: false,
             };
+            if can_bind_exports && source.contains("this") && !parsed.module_record.has_module_syntax {
+                exports.presets.export_this.visit_program(&parsed.program);
+            }
             exports.visit_program(&parsed.program);
             if exports.unread || exports.module_refs > exports.module_accounted {
                 return true;
@@ -666,6 +702,7 @@ pub(super) fn exported_config_is_unread(text: &str, jest: bool) -> bool {
                 } else {
                     Default::default()
                 },
+                export_this: exports.presets.export_this,
                 bindings: exports.bindings,
                 unread: false,
             };
