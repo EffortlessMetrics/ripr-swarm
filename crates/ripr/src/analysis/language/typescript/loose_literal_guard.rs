@@ -14,6 +14,10 @@
 //!   differ only inside string literals, only in number literals, or only
 //!   in one arithmetic or comparison operator swapped for another, which
 //!   leaves the type of every expression on the line as it was, or
+//! - the change is a one-for-one line replacement whose old and new lines
+//!   give the same property, `return` or binding a value that is a string
+//!   whatever its operands are: a template literal, or a `+` chain with a
+//!   string or template literal operand, or
 //! - the literal is a number and the assertion reads a count that is always
 //!   a number (`x.length`, `x.size`, a mock's call count).
 //!
@@ -54,7 +58,10 @@ pub(crate) fn ts_loose_literal_demotions(
     // of the owner, so the line comparison needs the one-for-one replacement
     // the diff driver established.
     if single_line_replacement
-        && old_line_text.is_some_and(|old| ts_edit_keeps_value_types(old, line_text))
+        && old_line_text.is_some_and(|old| {
+            ts_edit_keeps_value_types(old, line_text)
+                || ts_edit_keeps_a_string_value(old, line_text)
+        })
     {
         return Vec::new();
     }
@@ -269,4 +276,169 @@ fn code_tokens(masked: &str) -> Vec<&str> {
         rest = tail;
     }
     tokens
+}
+
+/// `true` when `old` and `new` each give the same property key, `return` or
+/// binding a value that is a string whatever its operands hold: one template
+/// literal, or a `+` chain of plain operands in which a string or template
+/// literal stands (`"items: " + count` against `` `items: ${count}` ``).
+/// `+` with a string operand concatenates, and every later `+` in the chain
+/// concatenates too, so no operand can make either value another type.
+pub(crate) fn ts_edit_keeps_a_string_value(old: &str, new: &str) -> bool {
+    let (Some((old_target, old_value)), Some((new_target, new_value))) =
+        (assigned_value(old), assigned_value(new))
+    else {
+        return false;
+    };
+    old_target == new_target && is_always_a_string(old_value) && is_always_a_string(new_value)
+}
+
+/// The target and the value text of a line that is one whole `key: value,`
+/// property, `return value;` statement or `const name = value;` binding.
+/// The closing `,` or `;` is required: without it the value may continue on
+/// the next line.
+fn assigned_value(line: &str) -> Option<(&str, &str)> {
+    let line = line.trim();
+    let body = line
+        .strip_suffix(',')
+        .or_else(|| line.strip_suffix(';'))?
+        .trim_end();
+    if let Some(value) = body.strip_prefix("return ") {
+        return Some(("return", value.trim()));
+    }
+    let is_name = |text: &str| {
+        !text.is_empty()
+            && text
+                .chars()
+                .all(|c| c.is_alphanumeric() || c == '_' || c == '$')
+            && !text.starts_with(|c: char| c.is_ascii_digit())
+    };
+    for keyword in ["const ", "let ", "var "] {
+        if let Some(rest) = body.strip_prefix(keyword) {
+            let (name, value) = rest.split_once('=')?;
+            let value = value.trim();
+            // `==` and `=>` are not a binding's `=`.
+            return (is_name(name.trim()) && !value.starts_with(['=', '>']))
+                .then_some((name.trim(), value));
+        }
+    }
+    let (key, value) = body.split_once(':')?;
+    is_name(key.trim()).then_some((key.trim(), value.trim()))
+}
+
+/// `true` when `value` is a `+` chain of plain operands and one operand is a
+/// string or template literal. A plain operand is a literal, or names, member
+/// reads, numbers and balanced `(..)` / `[..]` groups with no other operator
+/// outside a group, so nothing binds looser than `+` (a ternary, `||`, `??`,
+/// a comparison) and nothing subtracts from the chain.
+fn is_always_a_string(value: &str) -> bool {
+    let mut depth = 0usize;
+    let mut operand_has_code = false;
+    let mut operand_is_literal = false;
+    let mut operand_open = false;
+    let mut has_string = false;
+    let mut chars = value.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\'' | '"' | '`' => {
+                // A literal must be a whole operand: `tag`text`` and
+                // `"a".length` are calls and reads, not strings.
+                if depth == 0 && operand_open {
+                    return false;
+                }
+                if !skip_literal(c, &mut chars) {
+                    return false;
+                }
+                if depth == 0 {
+                    operand_open = true;
+                    operand_is_literal = true;
+                    has_string = true;
+                }
+            }
+            '(' | '[' => {
+                depth += 1;
+                operand_open = true;
+                operand_has_code = true;
+            }
+            ')' | ']' => {
+                let Some(next) = depth.checked_sub(1) else {
+                    return false;
+                };
+                depth = next;
+            }
+            _ if depth > 0 => {}
+            '+' => {
+                // `++` and a leading unary `+` are not concatenation.
+                if chars.peek() == Some(&'+')
+                    || !close_operand(
+                        &mut operand_has_code,
+                        &mut operand_is_literal,
+                        &mut operand_open,
+                    )
+                {
+                    return false;
+                }
+            }
+            c if c.is_whitespace() => {
+                // `a b` is not one operand (`x in y`, `typeof x`, `await x`).
+                if operand_open
+                    && chars
+                        .peek()
+                        .is_some_and(|next| !next.is_whitespace() && *next != '+')
+                {
+                    return false;
+                }
+            }
+            c if c.is_alphanumeric() || matches!(c, '_' | '$' | '.') => {
+                if operand_is_literal {
+                    return false;
+                }
+                operand_open = true;
+                operand_has_code = true;
+            }
+            _ => return false,
+        }
+    }
+    depth == 0
+        && close_operand(
+            &mut operand_has_code,
+            &mut operand_is_literal,
+            &mut operand_open,
+        )
+        && has_string
+}
+
+/// Ends the operand being read. `true` when there was one and it was not a
+/// literal joined to other code.
+fn close_operand(has_code: &mut bool, is_literal: &mut bool, open: &mut bool) -> bool {
+    let whole = *open && !(*has_code && *is_literal);
+    *has_code = false;
+    *is_literal = false;
+    *open = false;
+    whole
+}
+
+/// Consumes a literal opened by `quote` up to its closing quote. A template
+/// may hold `${..}` holes; a hole that itself holds a quote or a brace is
+/// refused, so the scan never mistakes nested text for the closing quote.
+fn skip_literal(quote: char, chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> bool {
+    let mut in_hole = false;
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' if !in_hole => {
+                if chars.next().is_none() {
+                    return false;
+                }
+            }
+            '$' if quote == '`' && !in_hole && chars.peek() == Some(&'{') => {
+                let _brace = chars.next();
+                in_hole = true;
+            }
+            '}' if in_hole => in_hole = false,
+            '\'' | '"' | '`' | '{' if in_hole => return false,
+            c if c == quote && !in_hole => return true,
+            _ => {}
+        }
+    }
+    false
 }

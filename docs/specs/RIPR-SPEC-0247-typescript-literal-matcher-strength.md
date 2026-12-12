@@ -220,6 +220,15 @@ edit keeps the value's type:
   qualify: it also concatenates strings. A number or a quoted literal
   alone between `[` and `]` does not qualify either: it selects another
   element or property, whose type the line does not show; or
+- the change replaces lines one for one, the old and new changed lines
+  are each one whole `key: value,` property, `return value;` statement or
+  `const name = value;` binding with the same key or name, and each value
+  is a string whatever its operands hold: one template literal, or a `+`
+  chain in which a string or template literal is an operand
+  (`"items: " + count` against `` `items: ${count}` ``). Every operand of
+  the chain is a literal or names, member reads, numbers and bracketed
+  groups; a ternary, `||`, `??`, a comparison or any other operator
+  outside a group does not qualify; or
 - the literal is a number and the observed expression ends in `.length`,
   `.size`, `.callCount()` or `.callCount`, a count that is a number
   whatever the edit does.

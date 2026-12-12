@@ -355,6 +355,41 @@ fn a_loose_literal_still_pins_an_edit_that_keeps_the_type() -> Result<(), String
 }
 
 #[test]
+fn a_loose_literal_still_pins_a_rewrite_between_string_forms() -> Result<(), String> {
+    // A `+` chain with a string literal operand and a template literal are
+    // strings whatever `n` holds, so the rewrite keeps the value's type.
+    assert_exposed(
+        "concatenation to template",
+        &Case {
+            head: "function label(n) {",
+            old_return: r#"return "items: " + n;"#,
+            new_return: "return `items: ${n}`;",
+            assertion: "assert.equal(label(3), 'items: 3');",
+        },
+    )?;
+    // The new value is a string only when `n` is: the chain has no literal.
+    for (label, new_return) in [
+        ("no literal operand", "return n + n;"),
+        ("looser operator", r#"return n || "items: " + n;"#),
+        (
+            "literal read as a member",
+            r#"return "items: ".length + n;"#,
+        ),
+    ] {
+        assert_weak(
+            label,
+            &Case {
+                head: "function label(n) {",
+                old_return: r#"return "items: " + n;"#,
+                new_return,
+                assertion: "assert.equal(label(3), 'items: 3');",
+            },
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
 fn a_loose_number_literal_still_pins_a_count() -> Result<(), String> {
     // `.length` is a number whatever the owner returns.
     assert_exposed(
