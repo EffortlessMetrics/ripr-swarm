@@ -135,6 +135,11 @@ impl RelationIndex {
         if let Some(indices) = self.by_name.get(&owner.name) {
             set.extend(indices.iter().copied());
         }
+        if let Some((_, member)) = super::namespace_functions::member_name(owner)
+            && let Some(indices) = self.by_name.get(member)
+        {
+            set.extend(indices.iter().copied());
+        }
         // Receiver/construction arms: a Method owner runs when the test
         // constructs its class (`new ClassName(`, an aliased named import,
         // `ns.Class(`) or a ClassMethod call names the class; the import

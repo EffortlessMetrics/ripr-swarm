@@ -1117,5 +1117,8 @@ fn cross_module_reach_wording_names_the_other_module() -> Result<(), String> {
     Ok(())
 }
 
+#[path = "namespace_function_entries.rs"]
+mod namespace_function_entries;
+
 #[path = "static_class_imported_helpers.rs"]
 mod static_class_imported_helpers;

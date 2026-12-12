@@ -524,6 +524,7 @@ impl ReExportIndex {
         // closure entries (#13592) can be imported and called.
         let module_value = owner.owner_kind == OwnerKind::ModuleFunction;
         if self.outbound_calls.is_empty()
+            || namespace_functions::member_name(owner).is_some()
             || owner.class_name.is_some()
             || (module_value && !owner.module_entries.iter().any(|entry| entry.closure))
             || owner.commonjs_whole_function
@@ -571,7 +572,7 @@ impl ReExportIndex {
             });
         }
         let mut best: std::collections::BTreeMap<
-            (String, String, Option<String>),
+            (String, String, Option<String>, bool),
             TypeScriptModuleEntry,
         > = std::collections::BTreeMap::new();
         while let Some(frame) = frontier.pop_front() {
@@ -610,6 +611,7 @@ impl ReExportIndex {
                         normalized_module_path(file),
                         exported.name.clone(),
                         call.static_class.clone(),
+                        exported.namespace_member,
                     );
                     let bound = if frame.closure {
                         MODULE_CLOSURE_MAX_HOPS
@@ -641,6 +643,7 @@ impl ReExportIndex {
                         name: exported.name.clone(),
                         exported_as_default: exported.exported_as_default,
                         class_member: None,
+                        namespace_member: exported.namespace_member,
                         decorated: None,
                         instance_factory: false,
                         instance_kind: TypeScriptInstanceKind::default(),
@@ -661,9 +664,10 @@ impl ReExportIndex {
                             over_fan_in_limit: true,
                         };
                     }
-                    // The exported value is the class. An unrelated function
-                    // imported under the method's spelling cannot continue it.
-                    if call.static_class.is_some() {
+                    // Only a plain function export can continue the import chain.
+                    // A static method or namespace member is reached through its
+                    // receiver, even if a different export uses the same name.
+                    if call.static_class.is_some() || entry.namespace_member {
                         continue;
                     }
                     frontier.push_back(Frame {
@@ -805,6 +809,7 @@ impl ReExportIndex {
                         name: fact.name.clone(),
                         exported_as_default: fact.default_export,
                         class_member: None,
+                        namespace_member: false,
                         decorated: None,
                         instance_factory: true,
                         instance_kind: TypeScriptInstanceKind::Subclass,
@@ -3339,6 +3344,62 @@ fn shared_directory_depth(owner_file: &Path, test_file: &Path) -> usize {
         .count()
 }
 
+fn namespace_function_relation(
+    test: &TypeScriptTest,
+    owner: &TypeScriptOwner,
+    namespace: &str,
+    member: &str,
+    reexport_index: &ReExportIndex,
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+) -> Option<TypeScriptRelationKind> {
+    let view = test.reach_view();
+    let test = view.as_ref().unwrap_or(test);
+    let mocked = reexport_index.mocked_module_names(test, alias_map, workspace_root)?;
+    let owner_module = normalized_module_path(&owner.file);
+    test.imports_in_file.iter().find_map(|import| {
+        let local = &import.local;
+        if import.namespace
+            || test.written_locals_in_file.contains(local)
+            || !test
+                .default_member_only_locals_in_file
+                .iter()
+                .any(|(root, called)| root == local && called == member)
+        {
+            return None;
+        }
+        let imported = import.imported.as_deref()?;
+        let module = normalized_relative_import_module(
+            &test.file,
+            &import.source,
+            alias_map,
+            workspace_root,
+        )?;
+        let ExportResolution::Found(file, found) =
+            reexport_index.resolve_export(&module, imported, 0, &mut Vec::new(), &|path| {
+                mock_names_module(test, &mocked, path)
+            })
+        else {
+            return None;
+        };
+        if file != owner_module
+            || found != namespace
+            || enclosing_scope_shadows(test, local)
+            || local_identifier_declared_in_test_body(&test.body_text, local)
+            || !namespace_functions::calls_member(&test.body_text, local, member)
+        {
+            return None;
+        }
+        Some(
+            if reexport_index.canonical_module(&module) == owner_module {
+                TypeScriptRelationKind::ImportedOwnerCall
+            } else {
+                TypeScriptRelationKind::ReExportChainFollowed
+            },
+        )
+    })
+}
+
 pub(crate) fn owner_call_relation(
     test: &TypeScriptTest,
     owner: &TypeScriptOwner,
@@ -3348,6 +3409,19 @@ pub(crate) fn owner_call_relation(
 ) -> Option<TypeScriptRelationKind> {
     if let Some(view) = test.reach_view() {
         return owner_call_relation(&view, owner, reexport_index, alias_map, workspace_root);
+    }
+    if owner.source_text.is_some()
+        && let Some((namespace, member)) = namespace_functions::member_name(owner)
+    {
+        return namespace_function_relation(
+            test,
+            owner,
+            namespace,
+            member,
+            reexport_index,
+            alias_map,
+            workspace_root,
+        );
     }
     if owner.owner_kind == OwnerKind::ModuleFunction {
         return module_initializer_observer_relation(test, owner, alias_map, workspace_root)
@@ -3858,6 +3932,19 @@ fn reaching_module_entry_positions(
                 }) {
                     return None;
                 }
+            }
+            if entry.namespace_member {
+                let (namespace, member) = entry.name.split_once('.')?;
+                return namespace_function_relation(
+                    test,
+                    stand_in,
+                    namespace,
+                    member,
+                    reexport_index,
+                    alias_map,
+                    workspace_root,
+                )
+                .map(|_| position);
             }
             owner_call_relation(test, stand_in, reexport_index, alias_map, workspace_root)
                 .is_some_and(TypeScriptRelationKind::uses_oracle)

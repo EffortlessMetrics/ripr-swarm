@@ -258,6 +258,8 @@ pub(crate) struct TypeScriptTest {
     /// per directly called member (#15923); read those through
     /// [`TypeScriptTest::namespace_member_calls_in_file`].
     /// Populated once per file by `extract_tests`.
+    /// Named imports whose namespace object retains its identity also carry
+    /// the `(local, member)` pairs they call directly (#18443).
     pub(crate) default_member_only_locals_in_file: Shared<(String, String)>,
     /// What each member the file calls on an ES namespace import of a BARREL
     /// (`import * as lib from '../src'; lib.f()`) resolves to through the

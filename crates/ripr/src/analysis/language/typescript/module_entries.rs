@@ -71,6 +71,10 @@ pub(crate) struct TypeScriptModuleEntry {
     /// (`class_entries`), not an exported top-level name. `name` is then the
     /// method name (`constructor` for a constructor).
     pub(crate) class_member: Option<TypeScriptMethodKind>,
+    /// The qualified name of a member of a runtime namespace, distinct from
+    /// a single (possibly string-literal) module export with the same spelling.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) namespace_member: bool,
     /// `Some` when the entry is an instance method that a bare `@owner`
     /// decorator wraps (`decorated_entries`, RIPR-SPEC-0243 rule 21). `name`
     /// is the method name.
@@ -766,6 +770,7 @@ pub(super) fn export_entry(exported: &str) -> TypeScriptModuleEntry {
         name: exported.to_string(),
         exported_as_default: exported == "default",
         class_member: None,
+        namespace_member: false,
         decorated: None,
         instance_factory: false,
         instance_kind: TypeScriptInstanceKind::default(),

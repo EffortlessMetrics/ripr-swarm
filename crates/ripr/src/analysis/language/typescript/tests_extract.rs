@@ -373,6 +373,19 @@ fn extract_tests_expanding_suite_factories(
         }
         let mut member_only = default_member_only_locals(&imports, &code);
         member_only.extend(namespace_member_call_locals(&imports, &code));
+        let named_imports = imports.iter().filter(|import| {
+            !import.namespace
+                && import
+                    .imported
+                    .as_deref()
+                    .is_some_and(|name| name != "default")
+        });
+        for (local, members) in namespace_functions::stable_member_calls(
+            &ret.program.body,
+            named_imports.map(|import| import.local.as_str()),
+        ) {
+            member_only.extend(members.into_iter().map(|member| (local.to_owned(), member)));
+        }
         if !member_only.is_empty() {
             let member_only: Shared<_> = member_only.into();
             for test in &mut tests {
