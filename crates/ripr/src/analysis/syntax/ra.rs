@@ -2958,6 +2958,47 @@ fn call_is_argument(call: &ast::CallExpr) -> bool {
         .is_some()
 }
 
+/// #18664: a call that is the sole argument of an `Err(..)` construction
+/// (`Err(E::Code(8))`, `Result::Err(..)`, `Err::<T, E>(..)`) is the error
+/// payload, whatever its type is named. Without this, only payloads whose
+/// text happens to contain `Error::` got their own error-path shape, so a
+/// multi-line `Err(\n    E::Code(8),\n)` payload edit was judged by the line
+/// text when the enum was named `E` and by the payload when it was named
+/// `PayError`.
+fn call_is_err_payload(call: &ast::CallExpr) -> bool {
+    let Some(arguments) = call.syntax().parent().and_then(ast::ArgList::cast) else {
+        return false;
+    };
+    if arguments.args().count() != 1 {
+        return false;
+    }
+    let Some(ast::Expr::PathExpr(callee)) = arguments
+        .syntax()
+        .parent()
+        .and_then(ast::CallExpr::cast)
+        .and_then(|outer| outer.expr())
+    else {
+        return false;
+    };
+    let Some(path) = callee.path() else {
+        return false;
+    };
+    let names_err = path
+        .segment()
+        .and_then(|segment| segment.name_ref())
+        .is_some_and(|name| name.text() == "Err");
+    // Bare `Err` or a `..Result::Err` path; `Other::Err(..)` names another
+    // enum's variant and is not the error exit.
+    let result_qualified = match path.qualifier() {
+        None => true,
+        Some(qualifier) => qualifier
+            .segment()
+            .and_then(|segment| segment.name_ref())
+            .is_some_and(|name| name.text() == "Result"),
+    };
+    names_err && result_qualified
+}
+
 fn is_tail_return_value_text(text: &str) -> bool {
     let trimmed = text.trim_start();
     !trimmed.is_empty()

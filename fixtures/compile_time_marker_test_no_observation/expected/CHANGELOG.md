@@ -266,10 +266,11 @@ Updated:
 ## Pending — compile_time_marker_test_no_observation (22)
 
 Reason:
-RIPR-SPEC-0122: formatting-only re-bless; the no-related-test headline says it in plain words (#12907)
+RIPR-SPEC-0008: GitHub annotation and SARIF level follow the human unconfirmed-reach note severity (#17756)
 
 Command:
 `cargo xtask goldens bless compile_time_marker_test_no_observation --reason "..."`
 
 Updated:
-- `expected/human.txt`
+- `expected/sarif.json`
+- `expected/github.txt`
