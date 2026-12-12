@@ -23,6 +23,7 @@ Linked issues:
 - #9103
 - #11136
 - #13622
+- #13753
 
 Linked PRs:
 
@@ -92,20 +93,30 @@ could not be verified without trusting hand-authored JSON.
    with `raise New(...)` (either raise may also be bare, `raise Old` or `raise New`), every strong
    related exact-error assertion expects `Old` exactly (`pytest.raises(Old, ...)`,
    `pytest.raises(expected_exception=Old, ...)`, or a non-empty tuple whose every
-   member is the identically spelled `Old`), no related
-   test names `New`, and `New` is statically known not to be `Old` or a
-   subclass of it (resolved through single top-level module classes and the
-   builtin exception table). Such an assertion is expected to fail wherever the test reaches the new raise. The
-   refusal is the same named gap-binding refusal (exit `3`; the attempt stays
-   `awaiting_edit`), names the assertion, `Old` and `New`, and names the next
-   step: assert `New`, then rerun. The exposure class is unchanged: a
-   pre-existing old-type assertion does notice the edit (RIPR-SPEC-0238
+   member is the identically spelled `Old`), no related test names `New`,
+   and `New` is statically known to be outside the hierarchy rooted at
+   `Old` (resolved through top-level module classes and the builtin
+   exception table). For a single-line replacement, a single expected
+   class can also be a direct import alias or a one-level module attribute
+   (`from shop.core import Old as Legacy` or `import shop.core as errors`
+   followed by `errors.Old`). The owner and pytest imports must be verified.
+   The test imports the owner by its own name and the alias resolves once to
+   the same module or to the untouched builtin in `builtins`. With an alias,
+   a direct assertion on a local class must import it from the owner's module too.
+   A competing
+   binding, write or unknown class identity withholds this reading. A second
+   spelling of the same old class therefore preserves a direct stale pin
+   (#13753). Such an assertion is expected to fail wherever the test reaches
+   the new raise. The repair command exits with code `3`, keeps the attempt
+   in `awaiting_edit`, names the assertion and both classes, and tells the
+   user to assert `New` and rerun. The exposure class stays unchanged because
+   a pre-existing old-type assertion detects the edit (RIPR-SPEC-0238
    example 14). Raise arguments treated as not raising first (constants, plain
    names, and f-strings over those; a named value whose `__format__` raises is a documented limit, where the pin can be wrong) are read, so an f-string message still
    names its type. Any shape the analyzer cannot read exactly (a raise that is
    not one `raise Name(...)` or bare `raise Name` line, a dotted raise (`raise mod.Exc(...)`, whose hierarchy cannot be resolved and could alias an ancestor of the other class), a raise with a `from` cause or keyword
    arguments, a new class derived from `OSError` (whose constructor picks the errno's subclass; its aliases `IOError` and `EnvironmentError` are not resolved) or from a builtin whose constructor validates its arguments (the Unicode errors, `SyntaxError`, exception groups), a new class name that the production module mentions other than in `raise`, `except` or its one class header (a local `TypeError = ValueError`, a parameter, an import), an argument with a call, operator or subscript, a decorated class, a class with several bases, its own `__new__` or `__init__` (or one inherited from a module class), or any class-body statement other than `pass`, a docstring or an undecorated method, a test module
-   that rebinds the expected name, a dotted (attribute) expected class, a tuple with any member other than `Old`, an expected class other than `Old`, such as a broad `Exception` or `BaseException` that still passes against `New`, an aliased or
+   that rebinds the expected name, an unresolved attribute expectation, a tuple with any member other than `Old`, an expected class other than `Old`, such as a broad `Exception` or `BaseException` that still passes against `New`, an unresolved alias or
    imported class, an unresolvable base) records no fact and keeps today's
    closure.
 
@@ -194,7 +205,9 @@ could not be verified without trusting hand-authored JSON.
 - `crates/ripr/tests/python_stale_raised_type_closure.rs` (#13622, behavior 7):
   `stale_old_type_test_is_not_reported_closed_and_names_both_types`,
   `new_type_forms_close_the_gap`,
-  `old_type_assertion_of_a_subclass_raise_is_not_stale_and_does_not_close`.
+  `old_type_assertion_of_a_subclass_raise_is_not_stale_and_does_not_close`,
+  `aliased_old_class_beside_a_direct_pin_still_refuses_closure`,
+  `stale_alias_evidence_requires_the_same_unmodified_class_across_files`.
 - `crates/ripr/src/agent/artifact.rs` tests:
   `stale_raised_type_pin_refuses_python_closure_and_names_both_types`;
   `crates/ripr/src/analysis/stale_raised_type_pin.rs`:
@@ -202,7 +215,8 @@ could not be verified without trusting hand-authored JSON.
   `crates/ripr/src/analysis/language/python/exception_variant_tests.rs`:
   `stale_builtin_raised_type_is_advisory_evidence_and_keeps_the_class`,
   `new_type_or_subclass_assertions_record_no_stale_pin`,
-  `user_class_subclass_records_no_stale_pin`.
+  `user_class_subclass_records_no_stale_pin`,
+  `stale_aliased_expectation_requires_one_unmodified_import_of_the_old_class`.
 
 ## Implementation Mapping
 

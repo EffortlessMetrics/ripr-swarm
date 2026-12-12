@@ -1898,12 +1898,26 @@ fn classify_change_for_owner_inner<'a>(
         && !no_behavior.multi_line_def_header_line
         && exception_variants.is_empty()
     {
+        // Resolving an imported expectation requires both the framework
+        // and the owner's actual module identity. Plain pins need neither.
+        let alias_scope = if no_behavior.sole_line_replacement
+            && no_behavior.module_import_unshadowed
+            && no_behavior.pytest_import_unshadowed
+        {
+            owners
+                .iter()
+                .find(|candidate| candidate.is_module_owner() && candidate.file == owner.file)
+                .map(|module| (owner, module))
+        } else {
+            None
+        };
         super::exception_variant::stale_raised_type_pins(
             line_text,
             old_line_text,
             owner_source,
             &related_candidates,
             &focus,
+            alias_scope,
         )
     } else {
         Vec::new()
