@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Python route analysis no longer names the application a test's client fixture builds when something else can change that client. That covers a second decorator on the fixture, a fixture the test requests that takes the client, and an autouse fixture in the test's module, conftest chain or an imported workspace module that does the same. Such tests now read `static_unknown` instead of carrying the route's oracle and a repair card (#19385).

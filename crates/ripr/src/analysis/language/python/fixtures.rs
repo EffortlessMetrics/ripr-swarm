@@ -79,6 +79,9 @@ pub(super) fn collect_fixture_defs(
                     isolated: false,
                     scope_imports: Vec::new(),
                     client_fixture_chain: Vec::new(),
+                    extra_decorators: decorators.len() > 1,
+                    autouse: is_autouse(decorators, &aliases),
+                    client_patch_possible: false,
                 });
             }
             continue;
@@ -121,6 +124,9 @@ pub(super) fn collect_fixture_defs(
             isolated: false,
             scope_imports: Vec::new(),
             client_fixture_chain: Vec::new(),
+            extra_decorators: decorators.len() > 1,
+            autouse: is_autouse(decorators, &aliases),
+            client_patch_possible: false,
         });
     }
     defs
@@ -310,6 +316,28 @@ fn is_plain_fixture(source: &str, decorators: &[Expr], aliases: &[String]) -> bo
             && !text_for_range(source, decorator.range())
                 .replace(' ', "")
                 .contains("name=")
+    })
+}
+
+/// A fixture decorator whose `autouse=` keyword is anything but a literal
+/// `False`. A value this read cannot settle counts as autouse, so a reader
+/// that refuses autouse fixtures fails closed (#19385).
+fn is_autouse(decorators: &[Expr], aliases: &[String]) -> bool {
+    decorators.iter().any(|decorator| {
+        let Expr::Call(call) = decorator else {
+            return false;
+        };
+        let is_fixture = decorator_names(std::slice::from_ref(decorator))
+            .iter()
+            .any(|name| is_fixture_decorator_name(name, aliases));
+        is_fixture
+            && call.keywords.iter().any(|keyword| {
+                keyword.arg.as_ref().is_some_and(|arg| arg == "autouse")
+                    && !matches!(
+                        &keyword.value,
+                        Expr::Constant(constant) if matches!(constant.value, Constant::Bool(false))
+                    )
+            })
     })
 }
 
@@ -706,6 +734,68 @@ pub(super) fn side_effects_of(
     side
 }
 
+/// Whether an autouse fixture that pytest can run for a test in `test_file`
+/// spells route-client fixture `def`'s name, so it may patch the client before
+/// the request (#19385). The fixture can live in the test's module, in a
+/// conftest up its chain, or in a workspace module any of those imports,
+/// transitively. An imported module or conftest this read cannot fully parse
+/// counts as one that may, so the reading fails closed.
+fn autouse_may_patch_client(
+    test_file: &Path,
+    def: &PythonFixtureDef,
+    defs_by_file: &BTreeMap<PathBuf, Vec<PythonFixtureDef>>,
+    side_by_file: &BTreeMap<PathBuf, FixtureSideEffects>,
+    module_files: &ModuleFiles<'_>,
+) -> bool {
+    let spells_client = |file: &PathBuf| {
+        defs_by_file.get(file).is_some_and(|defs| {
+            defs.iter().any(|other| {
+                other.autouse
+                    && !(other.file == def.file && other.binding == def.binding)
+                    && mentions_identifier(&other.body_text, &def.name)
+            })
+        })
+    };
+    let scope: Vec<PathBuf> = std::iter::once(test_file.to_path_buf())
+        .chain(conftest_chain(test_file))
+        .collect();
+    // A conftest that registers fixtures this read cannot see (a star import,
+    // `pytest_plugins`, a hook) may hold such an autouse fixture.
+    if scope.iter().any(spells_client)
+        || scope
+            .iter()
+            .skip(1)
+            .any(|file| side_by_file.get(file).is_some_and(|side| side.opaque))
+    {
+        return true;
+    }
+    let mut pending: Vec<&str> = scope
+        .iter()
+        .filter_map(|file| side_by_file.get(file))
+        .flat_map(|side| side.imported_modules.iter().map(String::as_str))
+        .collect();
+    let mut seen_modules = BTreeSet::new();
+    let mut seen_files: BTreeSet<&PathBuf> = scope.iter().collect();
+    while let Some(module) = pending.pop() {
+        if module.is_empty() || !seen_modules.insert(module) {
+            continue;
+        }
+        for &file in module_files.files(module) {
+            if !seen_files.insert(file) {
+                continue;
+            }
+            let Some(side) = side_by_file.get(file) else {
+                continue;
+            };
+            if side.opaque || spells_client(file) {
+                return true;
+            }
+            pending.extend(side.imported_modules.iter().map(String::as_str));
+        }
+    }
+    false
+}
+
 /// Mark each attached literal-construction fixture that nothing else visible
 /// to the test can reach (#9619), and record the `from` imports of its scope
 /// (the test's module and every `conftest.py` up its chain) for the owner
@@ -725,9 +815,35 @@ pub(super) fn mark_isolated_fixture_defs(
     // Tests of one file share a scope, so the answer is per (file, fixture).
     type Scope = (bool, Vec<(PathBuf, PythonImport)>);
     let mut cache: BTreeMap<(PathBuf, PathBuf, String), Scope> = BTreeMap::new();
+    let mut client_patch_cache: BTreeMap<(PathBuf, String), bool> = BTreeMap::new();
     for test in tests {
         let test_file = test.file.clone();
+        // A requested fixture runs before the test body, so one that spells a
+        // route-client fixture's name can patch the client the test gets.
+        let requested_spellings: Vec<(String, PathBuf, String)> = test
+            .fixture_defs
+            .iter()
+            .map(|def| (def.binding.clone(), def.file.clone(), def.body_text.clone()))
+            .collect();
         for def in &mut test.fixture_defs {
+            if super::route_client::fixture_client_app_name(&def.body_text).is_some() {
+                let requested = requested_spellings.iter().any(|(binding, file, body)| {
+                    !(binding == &def.binding && file == &def.file)
+                        && mentions_identifier(body, &def.name)
+                });
+                def.client_patch_possible = requested
+                    || *client_patch_cache
+                        .entry((test_file.clone(), def.name.clone()))
+                        .or_insert_with(|| {
+                            autouse_may_patch_client(
+                                &test_file,
+                                def,
+                                defs_by_file,
+                                side_by_file,
+                                &module_files,
+                            )
+                        });
+            }
             if def.literal_construction.is_none()
                 && def.inert_tool.is_none()
                 && def.literal_params.is_none()

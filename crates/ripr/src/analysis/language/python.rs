@@ -941,6 +941,23 @@ struct PythonFixtureDef {
     /// `fixture_owner_call` relation.
     #[serde(default)]
     client_fixture_chain: Vec<PythonFixtureDef>,
+    /// The def carries a decorator besides its fixture decorator. Such a
+    /// decorator can replace the value pytest registers, so the recorded body
+    /// no longer says what the test receives (#19385).
+    #[serde(default)]
+    extra_decorators: bool,
+    /// The fixture decorator passes `autouse` with anything but a literal
+    /// `False`, so pytest may run it for tests that never request it.
+    #[serde(default)]
+    autouse: bool,
+    /// Set when attached, for a route-client fixture: another fixture that can
+    /// run in the test spells this fixture's name, so the client the test
+    /// receives may be patched before the request (#19385). That covers a
+    /// fixture the test requests, and an autouse fixture in the test's module,
+    /// its conftest chain, or a workspace module they import. An imported
+    /// module this read cannot fully parse counts too.
+    #[serde(default)]
+    client_patch_possible: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

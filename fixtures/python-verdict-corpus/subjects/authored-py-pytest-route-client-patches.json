@@ -1,0 +1,53 @@
+{
+  "subject_id": "authored-py-pytest-route-client-patches",
+  "origin": "authored",
+  "version_label": "authored@6a6017da",
+  "license": "MIT OR Apache-2.0",
+  "shared_corpus": null,
+  "retained_files": [
+    {
+      "path": "pyproject.toml",
+      "sha256": "2acea854b7b14ccdabb06bbb15e2a3ad8e5dac9b38626e16c0f29d75e6bd1ad9"
+    },
+    {
+      "path": "routeclients/__init__.py",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "routeclients/mini.py",
+      "sha256": "e09de5eb8db2d7bbdd7b38fb8b84d1732b82ae1cca7f7af8f74983f3d4bc2866"
+    },
+    {
+      "path": "routeclients/shelf.py",
+      "sha256": "9319e32705c8b7817fb37494406a395828ef798e551622f5a8186d60f467d844"
+    },
+    {
+      "path": "routeclients/stock.py",
+      "sha256": "3ffc140525025b2d5a3d818b1fde9716b8386b171d5fb5f6f81f355a2aa8622e"
+    },
+    {
+      "path": "support/__init__.py",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "support/patches.py",
+      "sha256": "0da1899f4c4ee635fa83a201c155fa7c3789cedd3c4460b839156ad88f665cfc"
+    },
+    {
+      "path": "tests/decorated/conftest.py",
+      "sha256": "276b51e9d554015928ef202cc2d202660d86ba7e559bec70d423fcaeaffab35b"
+    },
+    {
+      "path": "tests/decorated/test_stock.py",
+      "sha256": "c0ed9b0c668875bd1ea10abeeb5b8bd9b524da594a97b38e72a335c92cbf3b4d"
+    },
+    {
+      "path": "tests/patched/conftest.py",
+      "sha256": "f0507cede8ee52f358c7c929522ea42ce7d870c9329d5c092eabf9dd04a5e3dc"
+    },
+    {
+      "path": "tests/patched/test_shelf.py",
+      "sha256": "1ea062e02a8d1fe2cdd7ce04020af38c681b549f6d2df8260743ad4d25ffc267"
+    }
+  ]
+}

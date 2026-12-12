@@ -1,0 +1,22 @@
+{
+  "case_id": "py-route-client-imported-autouse-patch",
+  "subject_id": "authored-py-pytest-route-client-patches",
+  "origin": "authored",
+  "anchor": "routeclients/shelf.py:8",
+  "behavior_family": "value_return",
+  "test_shape": "pytest_client_fixture_patched_by_an_imported_autouse_fixture",
+  "hard_case": true,
+  "truth": "not_discriminated",
+  "ideal_verdict": "gap",
+  "observed_verdict": "limited",
+  "followed_retarget": false,
+  "changed_since_labeling": false,
+  "observed_classifications": [
+    "static_unknown"
+  ],
+  "outcome": "abstained",
+  "contradictions": [],
+  "findings_scored": 1,
+  "findings_contradicted": 0,
+  "contradiction_counts": {}
+}

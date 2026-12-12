@@ -899,3 +899,103 @@ fn a_case_capture_that_rebinds_the_app_parameter_stops_the_chain() -> Result<(),
     );
     Ok(())
 }
+
+/// The relation of `tests/test_items.py` to the `items` owner when the
+/// workspace also holds `extra` files (a helper module the conftest imports).
+fn fixture_relation_with(
+    conftest: &str,
+    test: &str,
+    extra: &[(&str, &str)],
+) -> Result<Option<PythonRelationKind>, String> {
+    let mut files = vec![
+        ("app/a.py", OWN_APP),
+        ("tests/conftest.py", conftest),
+        ("tests/test_items.py", test),
+    ];
+    files.extend_from_slice(extra);
+    let (owners, tests) = super::fixtures_tests::workspace(&files);
+    let owner = owners
+        .iter()
+        .find(|owner| owner.name == "items")
+        .ok_or_else(|| "expected items owner".to_string())?;
+    Ok(related_test_candidates(owner, &tests)
+        .first()
+        .map(|candidate| candidate.relation))
+}
+
+/// #19385: a client fixture whose recorded body builds the owner's app is
+/// identified only when nothing else can change what the test receives.
+/// Another decorator can replace the registered value, and another fixture
+/// that runs in the test can patch the client before the request. Either
+/// leaves the application unidentified, so no oracle credit follows.
+#[test]
+fn a_client_fixture_another_decorator_or_fixture_can_change_is_unidentified() -> Result<(), String>
+{
+    let identified = Some(PythonRelationKind::ApiClientRouteCall);
+    let unidentified = Some(PythonRelationKind::ApiClientRouteUnidentifiedApp);
+    let use_client = "def test_items(client):\n    assert client.get(\"/items\").json() == []\n";
+    let own = format!(
+        "{CLIENT_IMPORTS}from app.a import app\n\n@pytest.fixture\ndef client():\n    return TestClient(app)\n"
+    );
+    assert_eq!(fixture_relation(&own)?, identified);
+
+    // A same-file decorator under the fixture decorator.
+    let decorated = format!(
+        "{CLIENT_IMPORTS}from app.a import app\n\ndef replace(fn):\n    return lambda: Store()\n\n@pytest.fixture\n@replace\ndef client():\n    return TestClient(app)\n"
+    );
+    assert_eq!(fixture_relation(&decorated)?, unidentified);
+
+    // An autouse fixture in the same conftest that takes the client.
+    let patch = "\n@pytest.fixture(autouse=True)\ndef stub_routes(client):\n    client.get = lambda path: Store()\n";
+    assert_eq!(fixture_relation(&format!("{own}{patch}"))?, unidentified);
+    // The same fixture without autouse runs only when a test requests it.
+    let requested_only = patch.replace("(autouse=True)", "");
+    assert_eq!(
+        fixture_relation(&format!("{own}{requested_only}"))?,
+        identified
+    );
+    let explicit_off = patch.replace("autouse=True", "autouse=False");
+    assert_eq!(
+        fixture_relation(&format!("{own}{explicit_off}"))?,
+        identified
+    );
+    // ...and a test that requests it gets the patched client.
+    let requests_patch =
+        "def test_items(client, stub_routes):\n    assert client.get(\"/items\").json() == []\n";
+    assert_eq!(
+        fixture_relation_with(&format!("{own}{requested_only}"), requests_patch, &[])?,
+        unidentified
+    );
+
+    // An autouse fixture imported into the conftest from a workspace module.
+    let helper = format!("import pytest\n{patch}");
+    let importing = format!("{own}from support.patches import stub_routes\n");
+    assert_eq!(
+        fixture_relation_with(&importing, use_client, &[("support/patches.py", &helper)])?,
+        unidentified
+    );
+    // Reached through a second workspace module.
+    let relay = "from support.patches import stub_routes\n";
+    let via_relay = format!("{own}from support.relay import stub_routes\n");
+    assert_eq!(
+        fixture_relation_with(
+            &via_relay,
+            use_client,
+            &[("support/patches.py", &helper), ("support/relay.py", relay)]
+        )?,
+        unidentified
+    );
+    // An imported module that does not touch the client changes nothing.
+    let unrelated =
+        "import pytest\n\n@pytest.fixture(autouse=True)\ndef reset_db():\n    return None\n";
+    let importing_unrelated = format!("{own}from support.db import reset_db\n");
+    assert_eq!(
+        fixture_relation_with(
+            &importing_unrelated,
+            use_client,
+            &[("support/db.py", unrelated)]
+        )?,
+        identified
+    );
+    Ok(())
+}
