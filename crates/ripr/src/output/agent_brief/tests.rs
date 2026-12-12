@@ -379,6 +379,7 @@ fn agent_brief_json_renders_loaded_config_and_empty_file_scope() -> Result<(), S
         omitted_by_policy: 0,
         withheld_changed_gaps: Vec::new(),
         omitted_static_limited: 0,
+        omitted_strongly_gripped: 0,
     };
 
     let json = render_agent_brief_json(&root, &Mode::Fast, &config, &working_set, &selection)?;

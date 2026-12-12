@@ -28,7 +28,7 @@ mod index_tests;
 mod local_binding;
 
 pub(crate) use local_binding::{
-    every_mention_bound_locally_in_fragment, every_mention_bound_locally_in_tree, local_let_values,
+    every_mention_bound_locally_in_fragment, every_mention_bound_locally_in_tree,
 };
 
 /// The scopes around one function, innermost first: the function body (and
