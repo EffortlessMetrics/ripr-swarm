@@ -52,6 +52,12 @@ jobs:
         run: |
           verdict="$(jq -er --arg sha "$GITHUB_SHA" 'select(.sha == $sha) | .verdict | select(. == "green" or . == "red" or . == "unknown")' "$RUNNER_TEMP/main-health-sentinel/qualification.json" 2>/dev/null)" || verdict=unknown
           echo "verdict=$verdict" >> "$GITHUB_OUTPUT"
+          # main moved after this run was scheduled: the subject is superseded
+          # and the next run reads the new main. It stays unknown (#17171).
+          if [ "$verdict" = unknown ] && jq -e --arg sha "$GITHUB_SHA" 'select(.sha == $sha) | .reason == "main_moved"' "$RUNNER_TEMP/main-health-sentinel/qualification.json" >/dev/null 2>&1; then
+            echo "::notice title=Observed main superseded::main moved past $GITHUB_SHA during observation; the next scheduled run reads the new main"
+            exit 0
+          fi
           if [ "$verdict" != green ]; then
             echo "::error title=Landed qualification not established::native observation is $verdict; no product proof was run"
             exit 1
@@ -79,7 +85,7 @@ jobs:
           }
           title="main-red: scheduled main-health sentinel found a broken main"
           marker="<!-- main-health-sentinel-tracker -->"
-          number="$(timeout 15 gh api -X GET search/issues -f q="repo:$REPOSITORY is:issue is:open in:title main-red" --jq "[.items[] | select(.title == \"$title\") | .number][0] // empty")"
+          number="$(timeout 15 gh api -X GET search/issues -f q="repo:$REPOSITORY is:issue is:open in:title main-red" --jq "[.items[] | select(.title == \"$title\") | .number][0] // empty")" || { echo "::warning title=Tracker search unavailable::search exited $?; left the main-red tracker unchanged; the judge step carries the $VERDICT verdict"; exit 0; }
           run_url="${{ github.server_url }}/$REPOSITORY/actions/runs/${{ github.run_id }}"
           native_url="${{ github.server_url }}/$REPOSITORY/actions/runs/$native_run"
           if [ "$VERDICT" = red ]; then

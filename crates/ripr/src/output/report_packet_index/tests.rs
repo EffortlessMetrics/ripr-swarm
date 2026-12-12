@@ -1083,6 +1083,72 @@ fn build_report_status_pass_when_all_available_no_issues() -> Result<(), String>
 }
 
 #[test]
+fn stale_first_action_remains_available_and_warns_without_owning_the_gate() -> Result<(), String> {
+    let root = temp_root("stale-first-action")?;
+    let reports = root.join("target/ripr/reports");
+    for name in [
+        "pr-review-front-panel",
+        "first-useful-action",
+        "test-oracle-assistant-proof",
+    ] {
+        write(&reports.join(format!("{name}.md")), "Report\n")?;
+    }
+    write(
+        &reports.join("pr-review-front-panel.json"),
+        r#"{"status":"pass"}"#,
+    )?;
+    let first_action = reports.join("first-useful-action.json");
+    for (input, expected_entry, expected_packet) in [
+        (None, "available", "pass"),
+        (Some("incomplete JSON"), "available", "pass"),
+        (
+            Some(r#"{"status":"actionable","decision":"stale"}"#),
+            "available",
+            "pass",
+        ),
+        (
+            Some(r#"{"status":"stale","decision":"pass"}"#),
+            "stale",
+            "warn",
+        ),
+    ] {
+        if let Some(input) = input {
+            write(&first_action, input)?;
+        }
+        let report = build_report_packet_index_report(input_for_root(&root));
+        let entry = report
+            .groups
+            .iter()
+            .flat_map(|group| &group.entries)
+            .find(|entry| entry.id == "first_useful_action")
+            .ok_or("first action missing from packet")?;
+        let markdown = render_report_packet_index_markdown(&report);
+        if entry.status != expected_entry
+            || !entry.available
+            || entry.authority
+            || report.status != expected_packet
+            || report.summary.gate_authority.is_some()
+            || markdown.contains("First useful action: stale (") != (expected_entry == "stale")
+        {
+            return Err(format!(
+                "unexpected first-action projection: {} / {}\n{markdown}",
+                entry.status, report.status
+            ));
+        }
+    }
+    write(&reports.join("gate-decision.md"), "Gate decision\n")?;
+    write(
+        &reports.join("gate-decision.json"),
+        r#"{"decision":"blocked"}"#,
+    )?;
+    let blocked = build_report_packet_index_report(input_for_root(&root));
+    if blocked.status != "fail" || blocked.summary.gate_authority.is_none() {
+        return Err("a stale first action masked the blocked gate".to_string());
+    }
+    Ok(())
+}
+
+#[test]
 fn build_report_status_fail_when_gate_is_failed() -> Result<(), String> {
     let root = temp_root("status-fail")?;
     write(

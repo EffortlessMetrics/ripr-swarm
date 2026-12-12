@@ -88,6 +88,50 @@ fn a_guard_no_test_input_enters_withdraws_exposed() -> Result<(), String> {
     Ok(())
 }
 
+/// An ESM default import can call the same owner under a different name.
+/// Other project imports and calls entering the arm still refuse a miss.
+#[test]
+fn a_renamed_default_import_can_prove_an_unentered_guard() -> Result<(), String> {
+    let source = "export default function price(n: number) {\n  if (n > 100) {\n    return n * 3;\n  }\n  return n;\n}\n";
+    for (label, extra, call, expected, class) in [
+        (
+            "renamed-miss",
+            "",
+            "cost(5)",
+            "5",
+            ExposureClass::ReachableUnrevealed,
+        ),
+        (
+            "renamed-hit",
+            "",
+            "cost(120)",
+            "240",
+            ExposureClass::Exposed,
+        ),
+        (
+            "other-import",
+            "import helper from '../src/helper';\n",
+            "cost(5)",
+            "5",
+            ExposureClass::Exposed,
+        ),
+    ] {
+        let test = format!(
+            "import cost from '../src/price';\n{extra}test('price', () => {{ expect({call}).toBe({expected}); }});\n"
+        );
+        let finding = finding_at(
+            label,
+            source,
+            3,
+            "    return n * 2;",
+            "    return n * 3;",
+            &test,
+        )?;
+        assert_eq!(finding.class, class, "{label}: {:?}", finding.missing);
+    }
+    Ok(())
+}
+
 #[test]
 fn a_guard_some_test_input_can_enter_keeps_exposed() -> Result<(), String> {
     // Positive control: the entering call keeps the credit.

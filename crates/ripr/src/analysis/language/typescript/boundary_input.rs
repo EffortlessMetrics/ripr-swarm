@@ -1132,7 +1132,10 @@ fn is_call_argument(source: &str, tokens: &[Tok], at: usize) -> bool {
         return false;
     };
     let callee_ok = match callee.kind {
-        Kind::RParen | Kind::RBrack => true,
+        // `pick<number>(NAME)` (#18650): the type-argument list closes on
+        // `>` (or `>>` / `>>>` when lists nest). Nothing declares through
+        // `> (`, and in `a > (NAME)` the name is a read either way.
+        Kind::RParen | Kind::RBrack | Kind::RAngle | Kind::ShiftRight | Kind::ShiftRight3 => true,
         Kind::Ident => {
             // `function name(...)`, `get name(...)`, `async name(...)`, and a
             // generator `*name(...)` declare, they do not call.
