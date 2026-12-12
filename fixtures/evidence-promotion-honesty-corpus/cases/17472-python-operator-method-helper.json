@@ -1,0 +1,24 @@
+{
+  "id": "py_operator_method_helper_reach_only",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_operator_method_helper_reach",
+  "vector": "operator_reach_to_a_method_helper_is_not_an_oracle",
+  "control": "must_stay_weakly_exposed",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    }
+  ]
+}

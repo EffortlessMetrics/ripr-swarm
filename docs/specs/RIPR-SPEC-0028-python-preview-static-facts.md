@@ -640,6 +640,13 @@ string text make no edge, nor does a caller wrapped by any decorator
 `click.argument`, with `import click` in its module) is a caller as well, since
 its decorators build a command that runs the body; an `async def` caller is
 allowed (#4568, #9226).
+A method of the helper's file that calls it is also reached through the
+protocol dunders of its own class that call the method through `self.`
+(`Version(1) < Version(2)` runs `__lt__`, which calls `self.compare`, which
+calls `_cmp`; #17472). Whether a test exercises such a dunder follows the
+module-helper dunder rule (RIPR-SPEC-0201 example 7), these callers are
+scanned after every direct caller, and the relation stays the weak, uncertain
+`helper_owner_call` with no oracle.
 A test is also related with the weak `helper_owner_call` relation when its
 body bare-calls a same-file value helper whose own body calls the owner by the
 direct-call rules, read with the helper's module imports, where a
