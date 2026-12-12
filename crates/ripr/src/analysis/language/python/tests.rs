@@ -2381,6 +2381,21 @@ fn assertion_on_a_receiver_not_bound_to_the_owner_class_is_not_owner_identity() 
             "inline receiver",
             "from src.auth import TokenValidator\nfrom src.billing import PaymentProcessor\n\n\ndef test_validate():\n    TokenValidator([\"a\"]).validate(\"a\")\n    assert PaymentProcessor().validate(\"a\") == True\n",
         ),
+        (
+            // #19180: an attribute read without a call is judged the same way.
+            "attribute of another class",
+            "from src.auth import TokenValidator\n\n\nclass Flags:\n    validate = True\n\n\ndef test_validate():\n    validator = TokenValidator([\"a\"])\n    validator.validate(\"a\")\n    assert Flags.validate == True\n",
+        ),
+        (
+            "attribute of another instance",
+            "from types import SimpleNamespace\nfrom src.auth import TokenValidator\n\n\ndef test_validate():\n    validator = TokenValidator([\"a\"])\n    validator.validate(\"a\")\n    flags = SimpleNamespace(validate=True)\n    assert flags.validate == True\n",
+        ),
+        (
+            // An uncalled bound method object beside a foreign call observes
+            // nothing of the owner's result (review of #19195).
+            "uncalled bound method beside a foreign call",
+            "from src.auth import TokenValidator\nfrom src.billing import PaymentProcessor\n\n\ndef test_validate():\n    validator = TokenValidator([\"a\"])\n    validator.validate(\"a\")\n    assert [PaymentProcessor().validate(\"a\"), validator.validate][0] == True\n",
+        ),
     ] {
         let finding = classify(source)?;
         assert_eq!(
@@ -2394,6 +2409,9 @@ fn assertion_on_a_receiver_not_bound_to_the_owner_class_is_not_owner_identity() 
     for source in [
         "from src.auth import TokenValidator\nfrom src.billing import PaymentProcessor\n\n\ndef test_validate():\n    validator = TokenValidator([\"a\"])\n    proc = PaymentProcessor()\n    assert proc.validate(\"a\") == True\n    assert validator.validate(\"a\") == True\n",
         "from src.auth import TokenValidator\n\n\ndef test_validate():\n    assert TokenValidator([\"a\"]).validate(\"a\") == True\n",
+        // #19180: a longer attribute name on a foreign object is not the
+        // method name, so the bound call beside it still decides.
+        "from types import SimpleNamespace\nfrom src.auth import TokenValidator\n\n\ndef test_validate():\n    validator = TokenValidator([\"a\"])\n    flags = SimpleNamespace(validated=True)\n    assert flags.validated == validator.validate(\"a\")\n",
     ] {
         assert_eq!(classify(source)?.class, ExposureClass::Exposed);
     }

@@ -28,6 +28,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::rc::Rc;
 
+mod owner_name_reference;
 mod route_json;
 use route_json::{json_equivalent_keys, reads_response_json};
 /// The visible read-out of the sink-alignment decision. `ripr`'s value over
@@ -1397,7 +1398,7 @@ pub(super) fn sink_alignment_and_rows(
     // the assertion is not observation of the production return (#8247).
     let observes_imported_owner = |unit: &AlignmentUnit<'_>, group: &[String]| -> bool {
         group.iter().any(|token| {
-            oracle_text_observes_token(&unit.text, token)
+            owner_name_reference::names_in_code(&unit.text, token)
                 && !unit
                     .test
                     .is_some_and(|test| function_scope_stand_in(test, token, owner))
@@ -1809,10 +1810,9 @@ pub(super) fn sink_alignment_and_rows(
             "direct",
             "strong_oracle_observes_owner_method_on_bound_receiver",
             &|unit| {
-                (method_name_token
-                    .as_ref()
-                    .is_some_and(|token| observes(unit, std::slice::from_ref(token)))
-                    || method_result_local_observed(unit))
+                (method_name_token.as_ref().is_some_and(|token| {
+                    owner_name_reference::references_method_in_code(&unit.text, token)
+                }) || method_result_local_observed(unit))
                     && binds_method_receiver(unit)
                     && !asserts_foreign_receiver(unit)
                     && result_gates_ok(unit)

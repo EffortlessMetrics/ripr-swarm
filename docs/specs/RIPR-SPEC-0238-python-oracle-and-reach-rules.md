@@ -1143,6 +1143,19 @@ This reverses the legacy no-token observing exception (#7526), which could
 credit an unrelated strong assertion. Ordinary module-import links retain their
 heuristic relation and do not gain oracle eligibility from this change.
 
+The two owner-name branches and the `alias` branch read the name only in
+code (#19178). The contents of a plain string literal are data: a key or
+value that merely spells the name (`labels["render"] == "string"`,
+`name == "render"`) is not a reference to the owner. An f-string keeps its
+contents, because its replacement fields are code. A keyword argument name
+(`dict(render=...)`) names a parameter of the called function and is not a
+reference. For the bound-receiver branch the method name must also stand as
+an attribute (`.render`) or a call (`render(`); a same-named local
+(`render == "string"`) is neither. An attribute read of that name is
+judged like a call (#8247, #19180): `other.render == "string"` on a receiver
+not bound to the owner class is another object's attribute, not the owner. An exception assertion's body-scoped
+read (#14267) is unchanged.
+
 A name, alias or changed-sink credit also requires that the asserted value can
 depend on the owner's result (#6585). When every call of the owner in the
 assertion sits inside a call that is not a known value-preserving wrapper
