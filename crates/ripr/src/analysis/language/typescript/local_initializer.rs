@@ -190,16 +190,15 @@ fn decimal_integer(expression: &Expression<'_>, source: &str) -> Option<i64> {
         .filter(|value| super::boundary_input::is_safe_number_integer(*value))
 }
 
-/// Read through grouping or a generic call's single numeric input.
+/// Read through grouping or a call's single numeric input.
 /// A comma expression can run the owner and return a different value.
 /// A continuation can transform it. Parse the entire initializer first.
 pub(super) fn normalized_call(test: &TypeScriptTest, value: &str) -> Option<String> {
     let value = value.trim();
     let grouped = value.starts_with('(');
-    let numeric_generic = value.contains('<')
-        && value.contains("number")
-        && (value.contains("as") || value.contains('\n'));
-    if !value.ends_with(')') || !(grouped || numeric_generic) {
+    let numeric_input = value.contains("number")
+        && (value.contains("as") || (value.contains('<') && value.contains('\n')));
+    if !value.ends_with(')') || !(grouped || numeric_input) {
         return None;
     }
     parse_on_worker(&test.file, value, move |file, source, allocator| {
@@ -238,15 +237,15 @@ pub(super) fn normalized_call(test: &TypeScriptTest, value: &str) -> Option<Stri
             if list.len() != args.len() {
                 return None;
             }
-            if let [argument] = call.arguments.as_slice()
-                && let Some(value) = asserted_integer(argument, source)
-            {
-                return Some(format!("{name}({value})"));
-            }
             args
         } else {
             source.get(call.callee.span().end as usize..call.span.end as usize)?
         };
+        if let [argument] = call.arguments.as_slice()
+            && let Some(value) = asserted_integer(argument, source)
+        {
+            return Some(format!("{name}({value})"));
+        }
         grouped.then(|| format!("{name}{suffix}"))
     })
     .ok()?
