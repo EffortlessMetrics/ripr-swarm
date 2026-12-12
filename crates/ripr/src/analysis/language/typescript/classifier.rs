@@ -13006,10 +13006,12 @@ fn ts_apply_post_ladder_rules(
     if let Some(old) = context.old_line_text
         && let Some(dropped) = ts_dropped_boolean_operand(old, context.line_text)
         && !ts_return_change_witnessed(context, old, |old_expression, new_expression, arguments| {
+            // #18980: type-only syntax has no runtime effect; erase it so
+            // the evaluator reads `x as string` and `x!` as `x`.
             literal_eval::return_expressions_agree(
                 &context.owner.file,
-                old_expression,
-                new_expression,
+                &ts_erase_type_only_syntax(old_expression),
+                &ts_erase_type_only_syntax(new_expression),
                 &context.owner.params,
                 arguments,
             ) == Some(false)

@@ -49,7 +49,14 @@ pub(crate) fn ts_dropped_boolean_operand(
     old_line: &str,
     new_line: &str,
 ) -> Option<DroppedBooleanOperand> {
-    let (old, new) = (old_line.trim(), new_line.trim());
+    // #18980: `as T`, `satisfies T` and a non-null `!` have no runtime
+    // effect, so `a && f(x)` against `f(x as string)` drops the conjunct
+    // just as `a && f(x)` against `f(x)` does.
+    let (old, new) = (
+        ts_erase_type_only_syntax(old_line),
+        ts_erase_type_only_syntax(new_line),
+    );
+    let (old, new) = (old.trim(), new.trim());
     let (long, short) = if old.chars().count() > new.chars().count() {
         (old, new)
     } else {
@@ -313,4 +320,188 @@ pub(crate) fn ts_owner_is_expression_bodied_arrow(owner_source: &str) -> bool {
         }
     }
     false
+}
+
+/// `line` with its type-only syntax erased (#18980): `x as T`,
+/// `x as const`, `x satisfies T` and the non-null `x!` read as `x`. The
+/// erased type is an identifier path with optional balanced `<...>`
+/// arguments and `[]` suffixes, joined by single `|` / `&`; `!=`, `!==` and a
+/// prefix `!x` are never touched. When a type after `as` / `satisfies` is not
+/// that shape, or the text after it does not continue an expression, the
+/// line is returned unchanged. An angle cast `<T>x` is not erased: it reads
+/// the same as a comparison on one line.
+pub(crate) fn ts_erase_type_only_syntax(line: &str) -> String {
+    let chars: Vec<char> = line.chars().collect();
+    let masked: Vec<char> = ts_mask_literals_and_comments(line).chars().collect();
+    if masked.len() != chars.len() {
+        return line.to_string();
+    }
+    let mut erased = vec![false; chars.len()];
+    let mut index = 0;
+    while index < masked.len() {
+        let c = masked[index];
+        if c == '!' {
+            if postfix_non_null(&masked, index) {
+                erased[index] = true;
+            }
+            index += 1;
+            continue;
+        }
+        if !is_ident_char(c) {
+            index += 1;
+            continue;
+        }
+        let start = index;
+        while index < masked.len() && is_ident_char(masked[index]) {
+            index += 1;
+        }
+        let word: String = masked[start..index].iter().collect();
+        if !matches!(word.as_str(), "as" | "satisfies")
+            || start == 0
+            || !masked[start - 1].is_whitespace()
+            || !masked.get(index).is_some_and(|c| c.is_whitespace())
+            || !operand_ends_before(&masked, start)
+        {
+            continue;
+        }
+        let Some(end) = type_end(&masked, index) else {
+            return line.to_string();
+        };
+        // Erase the keyword, the type and the whitespace before the keyword.
+        let mut from = start;
+        while from > 0 && masked[from - 1].is_whitespace() {
+            from -= 1;
+        }
+        for slot in &mut erased[from..end] {
+            *slot = true;
+        }
+        index = end;
+    }
+    chars
+        .iter()
+        .zip(&erased)
+        .filter(|(_, erased)| !**erased)
+        .map(|(c, _)| *c)
+        .collect()
+}
+
+fn is_ident_char(c: char) -> bool {
+    c.is_alphanumeric() || matches!(c, '_' | '$')
+}
+
+/// The identifier (or keyword) that ends at `end` in `masked`.
+fn word_ending_at(masked: &[char], end: usize) -> String {
+    let mut start = end;
+    while start > 0 && is_ident_char(masked[start - 1]) {
+        start -= 1;
+    }
+    masked[start..end].iter().collect()
+}
+
+/// The text before `at` (after trailing whitespace) ends an operand that a
+/// postfix type operator may follow: an identifier that is not a keyword, or
+/// a closing bracket.
+fn operand_ends_before(masked: &[char], at: usize) -> bool {
+    let mut end = at;
+    while end > 0 && masked[end - 1].is_whitespace() {
+        end -= 1;
+    }
+    let Some(&last) = end.checked_sub(1).and_then(|before| masked.get(before)) else {
+        return false;
+    };
+    if matches!(last, ')' | ']' | '"' | '\'' | '`') {
+        return true;
+    }
+    if !is_ident_char(last) {
+        return false;
+    }
+    let word = word_ending_at(masked, end);
+    !word.starts_with(|c: char| c.is_ascii_digit()) && !OPERAND_KEYWORDS.contains(&word.as_str())
+}
+
+/// `masked[at]` is `!` written directly after an operand and not the start
+/// of `!=` / `!==`.
+fn postfix_non_null(masked: &[char], at: usize) -> bool {
+    // `if (a)!b` negates `b`; `f()!.x` and `f()!;` assert.
+    let negates_after_paren =
+        masked[..at].last() == Some(&')') && masked.get(at + 1).is_some_and(|&c| is_ident_char(c));
+    at > 0
+        && !masked[at - 1].is_whitespace()
+        && !matches!(masked[at - 1], '"' | '\'' | '`')
+        && masked.get(at + 1) != Some(&'=')
+        && !negates_after_paren
+        && operand_ends_before(masked, at)
+}
+
+/// The end of the type that starts after `from`, followed by text that
+/// continues an expression; `None` when it is not the simple type shape.
+fn type_end(masked: &[char], from: usize) -> Option<usize> {
+    let skip_ws = |mut at: usize| {
+        while masked.get(at).is_some_and(|c| c.is_whitespace()) {
+            at += 1;
+        }
+        at
+    };
+    let mut at = skip_ws(from);
+    loop {
+        // One identifier path: `string`, `const`, `ns.Type`.
+        let start = at;
+        while masked
+            .get(at)
+            .is_some_and(|&c| is_ident_char(c) || c == '.')
+        {
+            at += 1;
+        }
+        if at == start || masked[start].is_ascii_digit() || masked[start] == '.' {
+            return None;
+        }
+        if masked.get(at) == Some(&'<') {
+            let mut depth = 0usize;
+            loop {
+                match masked.get(at)? {
+                    '<' => depth += 1,
+                    '>' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            at += 1;
+                            break;
+                        }
+                    }
+                    c if is_ident_char(*c) || matches!(c, '.' | ',' | ' ' | '[' | ']' | '|') => {}
+                    _ => return None,
+                }
+                at += 1;
+            }
+        }
+        while masked.get(at) == Some(&'[') && masked.get(at + 1) == Some(&']') {
+            at += 2;
+        }
+        let next = skip_ws(at);
+        let joins = |op: char| {
+            masked.get(next) == Some(&op)
+                && masked.get(next + 1) != Some(&op)
+                && masked.get(next + 1) != Some(&'=')
+        };
+        if joins('|') || joins('&') {
+            at = skip_ws(next + 1);
+            continue;
+        }
+        // The type must be followed by something that ends or continues an
+        // expression, never by more of a type or an operand.
+        return match masked.get(next) {
+            None => Some(at),
+            Some(c) if is_ident_char(*c) || matches!(c, '(' | '[' | '.' | '<' | '{') => {
+                // `x as T as U` chains; `in`/`instanceof` etc. are not types.
+                let word = word_ending_at(masked, {
+                    let mut end = next;
+                    while masked.get(end).is_some_and(|c| is_ident_char(*c)) {
+                        end += 1;
+                    }
+                    end
+                });
+                matches!(word.as_str(), "as" | "satisfies").then_some(at)
+            }
+            Some(_) => Some(at),
+        };
+    }
 }
