@@ -1,0 +1,77 @@
+{
+  "schema_version": "0.2",
+  "tool": "ripr",
+  "mode": "fast",
+  "root": "fixtures/rival_method_path_call_other_type/input",
+  "summary": {"changed_rust_files":1,"probes":1,"findings":1,"exposed":0,"weakly_exposed":0,"reachable_unrevealed":0,"no_static_path":1,"infection_unknown":0,"propagation_unknown":0,"static_unknown":0,"changed_files_by_language":[{"language":"rust","files":1}]},
+  "analysis_outcome": {
+    "analysis_complete": true,
+    "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":null,"base_revision":null,"input_identity":"sha256:8c747a1c8a15a35291febc3b29b68ebe33be766f0c37f9fa70a4fba482c2d800","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":2,"candidate_line_count":1,"probe_count":1,"finding_count":1},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
+  },
+  "findings": [
+    {
+      "id": "probe:src_lib.rs:return_value:eab322b5",
+      "classification": "no_static_path",
+      "severity": "warning",
+      "confidence": 0.48,
+      "probe": {
+        "id": "probe:src_lib.rs:return_value:eab322b5",
+        "family": "return_value",
+        "delta": "value",
+        "file": "./src/lib.rs",
+        "line": 15,
+        "expression": "self.s * 2 + 2"
+       },
+      "ripr": {
+        "reach": {"state":"no","confidence":"medium","summary":"No static test path found for the changed owner"},
+        "infect": {"state":"unknown","confidence":"low","summary":"No reachable tests were found, so infection cannot be established"},
+        "propagate": {"state":"yes","confidence":"high","summary":"Complete propagation witness reaches returned value: self.s * 2 + 2"},
+        "observe": {"state":"no","confidence":"medium","summary":"No reachable test oracle found"},
+        "discriminate": {"state":"no","confidence":"medium","summary":"No assertion can discriminate the changed behavior without a reachable test"}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"no","confidence":"medium"},
+        {"stage":"infect","state":"unknown","confidence":"low"},
+        {"stage":"propagate","state":"yes","confidence":"high"},
+        {"stage":"observe","state":"no","confidence":"medium"},
+        {"stage":"discriminate","state":"no","confidence":"medium"}
+      ],
+      "evidence_path": ["reach no: No static test path found for the changed owner", "infection unknown: No reachable tests were found, so infection cannot be established", "propagation yes: Complete propagation witness reaches returned value: self.s * 2 + 2", "observation no: No reachable test oracle found", "discriminator no: No assertion can discriminate the changed behavior without a reachable test", "local flow reaches returned value: self.s * 2 + 2 (line 15)"],
+      "flow_sinks": [
+        {"kind":"return_value","text":"self.s * 2 + 2","line":15}
+      ],
+      "evidence": ["Complete propagation witness reaches returned value: self.s * 2 + 2", "No assertion can discriminate the changed behavior without a reachable test", "No reachable test oracle found", "No reachable tests were found, so infection cannot be established", "No static test path found for the changed owner", "ripr saw a test reaching public API that may call toward this change through a transitive path it does not fully trace (pub to pub(crate) helper chains, macros, or generics). This is not a coverage assessment -- ripr cannot confirm or deny that the change is observed.", "For example, the test `top_is_three_times_n` (tests/check.rs:4) calls `top`, an entry point that may lead here. Inspect it to judge whether this change is observed.", "limitation_last_established_edge: test `top_is_three_times_n` (tests/check.rs:4) -> entry `top`", "limitation_first_unresolved_edge: entry `top` -> owner `unit` through a transitive Rust helper path; helper chain from the owner stops at `unit`: callee `unit` is not a unique function in the workspace", "limitation_analyzer_route: analysis/rust-public-api-transitive-reach", "limitation_non_claim: named limitation only; ripr cannot confirm or deny that this path observes the change"],
+      "missing": ["No relevant oracle was detected", "No static test path reaches the changed owner", "No strong discriminator was detected"],
+      "assertion_texts": {
+      },
+      "activation": {
+        "observed_values": [
+        ],
+        "missing_discriminators": [
+        ]
+      },
+      "observed_values": [
+      ],
+      "missing_discriminators": [
+      ],
+      "related_tests_total": 0,
+      "related_tests": [
+      ],
+      "stop_reasons": ["transitive_reach_unresolved"],
+      "oracle_kind": "unknown",
+      "oracle_strength": "none",
+      "recommended_next_step": "Tests cannot close this static-analysis limitation: ripr cannot trace entry `top` -> owner `unit` through a transitive Rust helper path; helper chain from the owner stops at `unit`: callee `unit` is not a unique function in the workspace. Inspect the named path and existing assertions through the public API; add a test only for an independently confirmed gap. This limitation does not establish a missing test.",
+      "suggested_next_action": "Tests cannot close this static-analysis limitation: ripr cannot trace entry `top` -> owner `unit` through a transitive Rust helper path; helper chain from the owner stops at `unit`: callee `unit` is not a unique function in the workspace. Inspect the named path and existing assertions through the public API; add a test only for an independently confirmed gap. This limitation does not establish a missing test.",
+      "language": "rust",
+      "static_limit_kind": "rust_integration_public_api_path_unresolved",
+      "static_limitation": {
+        "analyzer_route": "analysis/rust-public-api-transitive-reach",
+        "first_unresolved_edge": "entry `top` -> owner `unit` through a transitive Rust helper path; helper chain from the owner stops at `unit`: callee `unit` is not a unique function in the workspace",
+        "kind": "rust_integration_public_api_path_unresolved",
+        "last_established_edge": "test `top_is_three_times_n` (tests/check.rs:4) -> entry `top`",
+        "non_claim": "named limitation only; ripr cannot confirm or deny that this path observes the change"
+      },
+      "source_currentness": "candidate_current"
+    }
+  ]
+}

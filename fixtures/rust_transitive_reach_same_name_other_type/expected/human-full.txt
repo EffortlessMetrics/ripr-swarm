@@ -45,7 +45,7 @@ Evidence
     coverage assessment -- ripr cannot confirm or deny that the change is observed
   - For example, the test `atom_written` (tests/site.rs:6) calls `build_site`, an entry point that may lead here (and 2 other tests). Inspect it to judge whether this change is observed
   - limitation_last_established_edge: test `atom_written` (tests/site.rs:6) -> entry `build_site`
-  - limitation_first_unresolved_edge: entry `build_site` -> owner `full_build` through a transitive Rust helper path
+  - limitation_first_unresolved_edge: entry `build_site` -> owner `full_build` through a transitive Rust helper path; helper chain from the owner stops at `full_build`: call site for `full_build` in `build` is not statically splittable
   - limitation_analyzer_route: analysis/rust-public-api-transitive-reach
   - limitation_non_claim: named limitation only; ripr cannot confirm or deny that this path observes the change
 
@@ -65,12 +65,12 @@ Where to look
 
 Limitation detail
   last established edge: test `atom_written` (tests/site.rs:6) -> entry `build_site`
-  first unresolved edge: entry `build_site` -> owner `full_build` through a transitive Rust helper path
+  first unresolved edge: entry `build_site` -> owner `full_build` through a transitive Rust helper path; helper chain from the owner stops at `full_build`: call site for `full_build` in `build` is not statically splittable
   analyzer route: analysis/rust-public-api-transitive-reach
   non-claim: named limitation only; ripr cannot confirm or deny that this path observes the change
 
 Next step
-  Tests cannot close this static-analysis limitation: ripr cannot trace entry `build_site` -> owner `full_build` through a transitive Rust helper path. Inspect the named path and existing assertions through the public API; add a test only for an independently confirmed gap. This limitation does not establish a missing test
+  Tests cannot close this static-analysis limitation: ripr cannot trace entry `build_site` -> owner `full_build` through a transitive Rust helper path; helper chain from the owner stops at `full_build`: call site for `full_build` in `build` is not statically splittable. Inspect the named path and existing assertions through the public API; add a test only for an independently confirmed gap. This limitation does not establish a missing test
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/rust_transitive_reach_same_name_other_type/input --diff <cwd>/fixtures/rust_transitive_reach_same_name_other_type/diff.patch --mode fast probe:src_queue.rs:predicate:95e16c2d

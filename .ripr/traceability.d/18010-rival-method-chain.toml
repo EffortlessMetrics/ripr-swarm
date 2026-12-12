@@ -1,0 +1,21 @@
+# A helper chain climbs above an inherent method whose name other types share
+# by impl-type identity, and the transitive-reach limitation names where the
+# owner's helper chain stops (#18010).
+[[extend]]
+id = "RIPR-SPEC-0114"
+tests = [
+  "crates/ripr/src/analysis/classify/helper_transfer/rival_method_tests.rs",
+  "crates/ripr/tests/rival_method_chain.rs::each_shared_name_chain_reaches_its_own_exact_test",
+  "crates/ripr/tests/rival_method_chain.rs::a_test_entering_only_another_types_chain_gains_no_link",
+  "crates/ripr/tests/rival_method_chain.rs::a_path_call_returning_another_type_does_not_bind_to_the_path_type",
+  "crates/ripr/tests/rival_method_chain.rs::a_path_call_returning_self_still_binds_to_the_path_type",
+  "crates/ripr/tests/rival_method_chain.rs::an_uppercase_fn_named_like_the_type_does_not_type_its_call_as_a_constructor",
+  "crates/ripr/tests/rival_method_chain.rs::a_generic_parameter_named_like_the_type_does_not_type_its_path_call",
+]
+code = [
+  "crates/ripr/src/analysis/classify/helper_transfer.rs::resolve_chain_for",
+  "crates/ripr/src/analysis/classify/helper_transfer.rs::resolve_rival_method_chain",
+  "crates/ripr/src/analysis/classify/helper_transfer.rs::literal_receiver_type",
+  "crates/ripr/src/analysis/classify/transitive_reach.rs::first_failing_edge",
+  "crates/ripr/src/analysis/test_grip_evidence.rs::generic_parameter_may_shadow",
+]

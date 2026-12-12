@@ -2403,10 +2403,17 @@ fn apply_rust_transitive_reach_limit(
     finding
         .evidence
         .push(classify::transitive_reach_witness_pointer(witness));
+    let failing_edge = finding
+        .probe
+        .owner
+        .as_ref()
+        .and_then(|owner| transitive_reach.first_failing_edge(owner, &witness.entry_symbol));
     finding
         .evidence
         .extend(classify::transitive_reach_limitation_detail_lines(
-            witness, owner_name,
+            witness,
+            owner_name,
+            failing_edge.as_deref(),
         ));
     if let Some(boundary) = finding.probe.owner.as_ref().and_then(|owner| {
         transitive_reach.private_helper_boundary(owner, owner_name, &witness.entry_symbol)

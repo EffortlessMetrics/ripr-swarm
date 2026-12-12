@@ -2557,6 +2557,36 @@ impl<'a> TransitiveReachIndex<'a> {
         ))
     }
 
+    /// The first edge the helper-chain resolver could not follow from the
+    /// owner toward `entry_name` (#18010): the callers of the lowest function
+    /// it resolved, with the resolver's own reason. `None` when the owner is
+    /// not indexed, the chain does reach the entry (a later gate declined, so
+    /// no edge failed here), or no stop is recorded. Display only; the
+    /// lexical candidate walk is unchanged.
+    pub(in crate::analysis) fn first_failing_edge(
+        &self,
+        owner_id: &crate::domain::SymbolId,
+        entry_name: &str,
+    ) -> Option<String> {
+        let owner = self
+            .index
+            .functions()
+            .iter()
+            .find(|function| &function.id == owner_id)?;
+        let chain = super::resolve_chain_for(owner, self.index, true, &[]);
+        if chain.hops.iter().any(|hop| hop.caller.name == entry_name) {
+            return None;
+        }
+        let lowest = chain
+            .hops
+            .last()
+            .map_or(owner.name.as_str(), |hop| hop.caller.name.as_str());
+        let stop = chain.stop_above?;
+        Some(format!(
+            "helper chain from the owner stops at `{lowest}`: {stop}"
+        ))
+    }
+
     /// Every production function, for checks that scan impl owners.
     pub(in crate::analysis) fn production_functions(
         &self,
@@ -2887,6 +2917,7 @@ pub(in crate::analysis) fn transitive_reach_witness_pointer(witness: &Transitive
 pub(in crate::analysis) fn transitive_reach_limitation_detail_lines(
     witness: &TransitiveWitness,
     owner_name: &str,
+    failing_edge: Option<&str>,
 ) -> [String; 4] {
     let location = format!(
         "{}:{}",
@@ -2911,10 +2942,11 @@ pub(in crate::analysis) fn transitive_reach_limitation_detail_lines(
             ),
         },
         format!(
-            "{}entry `{}` -> owner `{}` through a transitive Rust helper path",
+            "{}entry `{}` -> owner `{}` through a transitive Rust helper path{}",
             crate::domain::LIMITATION_FIRST_UNRESOLVED_EDGE_PREFIX,
             witness.entry_symbol,
-            owner_name
+            owner_name,
+            failing_edge.map_or_else(String::new, |edge| format!("; {edge}"))
         ),
         format!(
             "{}analysis/rust-public-api-transitive-reach",

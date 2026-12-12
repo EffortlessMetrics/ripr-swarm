@@ -9310,7 +9310,7 @@
         {
           "type": "expected_limitation_detail",
           "last_established_edge": "test `test_outer_returns_difference` (tests/it.rs:4) -> entry `outer`",
-          "first_unresolved_edge": "entry `outer` -> owner `inner` through a transitive Rust helper path",
+          "first_unresolved_edge": "entry `outer` -> owner `inner` through a transitive Rust helper path; helper chain from the owner stops at `inner`: callee `inner` is not a unique function in the workspace",
           "non_claim": "named limitation only; ripr cannot confirm or deny that this path observes the change"
         },
         {
@@ -9364,7 +9364,7 @@
         {
           "type": "expected_limitation_detail",
           "last_established_edge": "test `greater_than_patch_examples` (tests/version_req.rs:18) -> entry `assert_public_api_accepts`",
-          "first_unresolved_edge": "entry `assert_public_api_accepts` -> owner `matches_greater` through a transitive Rust helper path",
+          "first_unresolved_edge": "entry `assert_public_api_accepts` -> owner `matches_greater` through a transitive Rust helper path; helper chain from the owner stops at `public_entry`: helper chain from `public_entry` exceeds the 3-hop bound",
           "non_claim": "named limitation only; ripr cannot confirm or deny that this path observes the change"
         },
         {
@@ -26243,6 +26243,36 @@
         {"type": "expected_finding_count", "count": 1},
         {"type": "must_promote"},
         {"type": "expected_class", "class": "exposed"}
+      ]
+    },
+    {
+      "id": "rust_same_name_path_call_returning_other_type_not_bound_to_path_type",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/rival_method_path_call_other_type",
+      "vector": "path_call_receiver_whose_declared_return_type_is_another_type",
+      "control": "must_stay_no_static_path",
+      "probe_family": "return_value",
+      "assertions": [
+        {"type": "must_not_report_clean"},
+        {"type": "expected_finding_count", "count": 1},
+        {"type": "must_not_promote"},
+        {"type": "expected_class", "class": "no_static_path"}
+      ]
+    },
+    {
+      "id": "rust_same_name_generic_param_named_like_type_not_bound_to_that_type",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/rival_method_generic_param_named_like_type",
+      "vector": "path_call_receiver_whose_head_is_a_generic_parameter_named_like_a_workspace_type",
+      "control": "must_stay_no_static_path",
+      "probe_family": "return_value",
+      "assertions": [
+        {"type": "must_not_report_clean"},
+        {"type": "expected_finding_count", "count": 1},
+        {"type": "must_not_promote"},
+        {"type": "expected_class", "class": "no_static_path"}
       ]
     }
   ]

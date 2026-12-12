@@ -19,9 +19,10 @@ Start here:
     limitation, not a coverage claim
   No discriminating test identified: only name or file matches were retained, with no established test path (1 matched before the display limit).
   Next step: Tests cannot close this static-analysis limitation: ripr cannot trace entry
-    `read_as_object` -> owner `as_object` through a transitive Rust helper path. Inspect the named
-    path and existing assertions through the public API; add a test only for an independently
-    confirmed gap. This limitation does not establish a missing test
+    `read_as_object` -> owner `as_object` through a transitive Rust helper path; helper chain from
+    the owner stops at `as_object`: callee `as_object` is not a unique function in the workspace.
+    Inspect the named path and existing assertions through the public API; add a test only for an
+    independently confirmed gap. This limitation does not establish a missing test
   Evidence: reach weak · infection yes · propagation yes · observation yes · assertion weak
     Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach weak: No test is seen calling as_object; tests share only its file or a name token: foreign_helper
