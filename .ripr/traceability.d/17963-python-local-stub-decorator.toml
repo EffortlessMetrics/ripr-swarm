@@ -1,0 +1,11 @@
+[[extend]]
+id = "RIPR-SPEC-0238"
+code = [
+  "crates/ripr/src/analysis/language/python/test_activation.rs",
+  "crates/ripr/src/analysis/language/python/source_facts.rs",
+  "crates/ripr/src/analysis/language/python/fact_store.rs",
+]
+tests = [
+  "crates/ripr/src/analysis/language/python/unreachable_assertion_tests.rs::a_local_decorator_returning_a_stub_controls_only_the_replaced_test",
+  "crates/ripr/src/analysis/language/python/unreachable_assertion_tests.rs::forwarding_identity_and_ambiguous_decorators_keep_the_existing_reading",
+]
