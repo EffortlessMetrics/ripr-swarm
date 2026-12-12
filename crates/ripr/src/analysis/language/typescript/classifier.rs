@@ -11104,9 +11104,16 @@ fn classify_resolved_owner_once(
     // the same value later feeds the boundary-input evidence line.
     // #10399: the boundary is the comparison the edit changed, never a
     // neighbouring one on the same line.
-    let boundary_text =
-        typescript_changed_boundary_text(file, &probe_shape.family, old_line_text, line_text);
-    let boundary_text = boundary_text.as_ref();
+    let (selected, column) =
+        boundary_selection::changed_boundary(file, &probe_shape.family, old_line_text, line_text);
+    let operand_on_line = column.is_none_or(|column| {
+        boundary_selection::comparison_starts_at_column(owner, line, line_text, column)
+    });
+    let boundary_text = if operand_on_line {
+        selected.as_ref()
+    } else {
+        ""
+    };
     let predicate_boundary = ts_predicate_boundary(&probe_shape, boundary_text);
     // #12281: the negation sends every input down the other branch only when
     // every call evaluates the guard, so it must also be the first statement
@@ -11197,6 +11204,18 @@ fn classify_resolved_owner_once(
                 alias_map,
                 workspace_root,
             ));
+    // An off-boundary argument in the test does not establish a miss when
+    // the owner may call itself with another input (#18223). Keep positive
+    // witnesses and the row's existing unresolved activation.
+    let recursive_boundary_unresolved = !boundary_witnessed
+        && matches!(predicate_boundary, TsPredicateBoundary::Parsed { .. })
+        && owner
+            .source_text
+            .as_deref()
+            .and_then(mock_payload_guard::masked_owner_body)
+            .is_some_and(|body| {
+                !mock_payload_guard::identifier_offsets(&body, &owner.name).is_empty()
+            });
     // RIPR-SPEC-0254 rule 2: some strong assertion calls the owner with a
     // changed key.
     let lookup_witnessed = lookup_change.as_ref().is_none_or(|change| {
@@ -11463,6 +11482,11 @@ fn classify_resolved_owner_once(
                         owner.name
                     )
                 })
+        } else if recursive_boundary_unresolved {
+            format!(
+                "The body of `{}` refers to its own name. A recursive call can reach the changed comparison with a different input, so the test's written arguments do not establish a missing boundary case.",
+                owner.name
+            )
         } else if boundary_witnessed {
             ts_observation_guard_limitation(&probe_shape, boundary_text, changed_field.as_ref())
         } else {
@@ -11800,6 +11824,7 @@ fn classify_resolved_owner_once(
         ));
     }
     let missing_discriminators = if matches!(class, ExposureClass::WeaklyExposed)
+        && !recursive_boundary_unresolved
         && has_owner_call_evidence
         && static_limit.is_none()
         && boundary_arm_operand.is_none()
@@ -12129,6 +12154,9 @@ fn classify_resolved_owner_once(
         // independent of relation credit, so the next step names the proof
         // the related test still lacks. The relation uncertainty stays
         // disclosed in `missing` and the related-test evidence lines.
+        ExposureClass::WeaklyExposed if recursive_boundary_unresolved || !operand_on_line => {
+            "Trace the values reaching the changed comparison from the existing test before choosing another input.".to_string()
+        }
         _ if let Some(discriminator) = missing_discriminators.first() => {
             weak_oracle_recommendation(
                 &strongest_kind,

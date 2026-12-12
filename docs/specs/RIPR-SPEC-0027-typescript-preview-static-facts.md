@@ -548,6 +548,11 @@ whole-side and verbatim-line gates need the source line's statement context and
 line identity, so a fact stays available on a compound line whose single
 comparison sits next to the statement opening (`if (total > 100 && ready) {`)
 and refuses on narrowed text alone or on a line holding several comparisons.
+When the comparison opens a continuation line, the operand must also start
+there in the owner's parsed expression. For example, `return base +` followed
+by `a > 60` compares the sum. A test calling a recursive owner can also reach
+the comparison with different inputs inside that call. An off-boundary argument
+written in the test supplies no missing boundary case for such an owner (#18223).
 Returned-ternary arm edits retain their sole condition boundary only when the
 condition tokens are unchanged.
 
