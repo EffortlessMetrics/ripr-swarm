@@ -1879,12 +1879,26 @@ fn collect_scope_bindings(
                 );
                 let mut writes = Vec::new();
                 let mut returned = false;
+                // NestJS testing modules this callback compiles (#18085). The
+                // file-wide import scan runs only for a callback that compiles
+                // one, so a file with many hooks is not rescanned per hook.
+                let mut modules = super::nest_testing_module::testing_modules(body);
+                if !modules.is_empty() && !super::nest_testing_module::imports_nest_testing(source)
+                {
+                    modules.clear();
+                }
                 for inner in body {
                     // Only a runner hook's writes are recorded; any other
                     // callback's writes stay unrecorded, so they withhold.
                     let mut callback_sites = Vec::new();
                     let start = writes.len();
-                    collect_hook_assignment(inner, source, &mut writes, &mut callback_sites);
+                    collect_hook_assignment(
+                        inner,
+                        source,
+                        &mut writes,
+                        &mut callback_sites,
+                        &modules,
+                    );
                     if phase != Phase::Interleaved {
                         sites.extend(callback_sites);
                     }
@@ -1942,6 +1956,7 @@ fn collect_hook_assignment(
     source: &str,
     out: &mut Vec<(String, ScopeValue)>,
     sites: &mut Vec<usize>,
+    modules: &[super::nest_testing_module::TestingModule],
 ) {
     match stmt {
         Statement::BlockStatement(block) => {
@@ -1951,7 +1966,7 @@ fn collect_hook_assignment(
             collect_registration_scope_names(&block.body, &mut locals, true);
             let mut writes = Vec::new();
             for inner in &block.body {
-                collect_hook_assignment(inner, source, &mut writes, &mut Vec::new());
+                collect_hook_assignment(inner, source, &mut writes, &mut Vec::new(), &[]);
             }
             out.extend(
                 writes
@@ -1987,10 +2002,14 @@ fn collect_hook_assignment(
                     &assignment.left
             {
                 sites.push(target.span.start as usize);
-                out.push((
-                    target.name.to_string(),
-                    constructed_value(&assignment.right),
-                ));
+                // A NestJS testing module's `get(X)` hands back its `X`
+                // instance, like `new X()` (#18085).
+                let value =
+                    match super::nest_testing_module::resolved_class(&assignment.right, modules) {
+                        Some(class) => ScopeValue::Constructed(class),
+                        None => constructed_value(&assignment.right),
+                    };
+                out.push((target.name.to_string(), value));
                 return;
             }
         }

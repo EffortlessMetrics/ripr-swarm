@@ -166,6 +166,7 @@ mod module_entries;
 mod module_value_reads;
 #[cfg(test)]
 mod negated_jest_assertion_tests;
+mod nest_testing_module;
 mod nested_owner_call;
 #[cfg(test)]
 mod new_declaration_tests;

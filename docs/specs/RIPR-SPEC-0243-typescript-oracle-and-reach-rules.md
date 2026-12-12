@@ -2921,6 +2921,21 @@ the masker.
     okAsync(1); r.andThen(...)`) relates the implementation. A diff that
     touches only a signature line maps to no method owner.
 
+24. **NestJS testing-module receivers (2026-12-09, #18085).** Adopted: a
+    test-scope receiver that a `beforeEach`/`beforeAll` hook writes as
+    `name = <module>.get(X)` or `name = await <module>.resolve(X)` (type
+    arguments allowed, exactly one argument) is a receiver of `X`, like
+    `name = new X()`, when the file imports from `@nestjs/testing`, the same
+    hook declares `const <module> = await Test.createTestingModule({...}).compile()`
+    with nothing chained between the two calls, and `X` is a bare entry of
+    that module's own `providers` or `controllers` array. A chained call
+    (`overrideProvider`, `overrideGuard`, `useMocker`) or a spread entry
+    refuses the module, and a `{ provide: X, ... }` entry refuses `X`, because
+    `useValue`, `useClass` and `useFactory` hand back another object. The
+    receiver then passes the ordinary scope-receiver rebinding and replacement
+    checks. A module and receiver declared inside the test body are not read
+    yet and keep their current reading.
+
 ### Counted removal receiver witness (#10157)
 
 This bounded successor to #9667's removed-call rule 19 adds call-deletion

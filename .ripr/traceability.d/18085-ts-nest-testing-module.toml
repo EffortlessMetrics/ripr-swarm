@@ -1,0 +1,11 @@
+# Registers the NestJS testing-module receiver tests (#18085) under RIPR-SPEC-0243.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/nest_testing_module_tests.rs::a_testing_module_get_in_a_hook_relates_the_provided_class",
+  "crates/ripr/src/analysis/language/typescript/tests/nest_testing_module_tests.rs::a_testing_module_that_does_not_hand_back_the_class_stays_unrelated",
+]
+fixtures = [
+  "fixtures/typescript_nest_testing_module_get",
+  "fixtures/typescript_nest_testing_module_override",
+]
