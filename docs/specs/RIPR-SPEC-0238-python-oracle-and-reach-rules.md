@@ -2082,7 +2082,10 @@ mutant calibrates the rule; ripr reports only the static shape.
     accepts simple local assignments, conditionals and returns, including
     `isinstance` checks against intact scalar builtins. It declines unknown
     calls and possible writes through shared objects on either side of the
-    edit. The call-site reader requires direct references and handles up to
+    edit. For these additional cases it requires scalar arguments and
+    declines arithmetic and unresolved names. User-defined comparisons
+    can mutate shared objects and the parent can catch evaluation errors.
+    The call-site reader requires direct references and handles up to
     sixteen calls. A live call whose result is returned, passed on or
     asserted keeps the credit, and so does a related test that calls the
     nested name itself.

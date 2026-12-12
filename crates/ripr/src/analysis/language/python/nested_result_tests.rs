@@ -128,3 +128,28 @@ fn ignored_nested_results_include_predicates_and_local_edits() -> Result<(), Str
     assert_eq!(old_effect.class, ExposureClass::Exposed);
     Ok(())
 }
+
+#[test]
+fn discarded_calls_can_still_affect_the_enclosing_result() -> Result<(), String> {
+    for (new, old, tail) in [
+        (
+            "if v == 2:\n            return True\n        return False",
+            "if v == 1:",
+            "seen = []\n    class Item:\n        def __eq__(self, n):\n            seen.append(n)\n            return False\n    _name(Item())\n    return seen[0]",
+        ),
+        (
+            "n = 1 // v\n        return n",
+            "n = 1 // (v+1)",
+            "try:\n        _name(value)\n    except ZeroDivisionError:\n        return 2\n    return 1",
+        ),
+        (
+            "n = missing_name\n        return n",
+            "n = 1",
+            "try:\n        _name(value)\n    except NameError:\n        return 2\n    return 1",
+        ),
+    ] {
+        let finding = nested_finding(new, old, tail, "render(0) == 1")?;
+        assert_eq!(finding.class, ExposureClass::Exposed, "{new}");
+    }
+    Ok(())
+}

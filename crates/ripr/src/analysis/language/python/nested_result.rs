@@ -1,9 +1,10 @@
 //! A test of an enclosing function needs a call path and an observation
 //! path to the nested edit (RIPR-SPEC-0238 rule 31, #12182, #19169).
 
-use super::arm_activation::builtin_names_intact;
+use super::arm_activation::{builtin_names_intact, scalar_kind};
 use super::assertion_selection::PythonAssertionFocus;
-use super::guard_activation::{GuardedArmGap, python_guarded_arm_gap};
+use super::boundary::{strong_owner_call_rows_with_gaps, unrebound_constants};
+use super::guard_activation::{GuardedArmGap, name_rebound_in_owner, python_guarded_arm_gap};
 use super::module_constants::{visit_exprs_in_statements, visit_statements};
 use super::related_tests::{PythonRelatedCandidate, contains_call_name};
 use super::source_facts::parse_module_result;
@@ -11,7 +12,7 @@ use super::source_utils::{SourceText, line_for_range_start};
 use super::table_rows::UnvariedTableOperand;
 use super::{PythonOwner, PythonTest};
 use crate::domain::OwnerKind;
-use rustpython_parser::ast::{Expr, Mod, Stmt};
+use rustpython_parser::ast::{CmpOp, Expr, ExprCall, ExprContext, Mod, Stmt, UnaryOp};
 use std::path::Path;
 
 pub(super) enum NestedGap {
@@ -54,6 +55,29 @@ pub(super) fn python_nested_result_gap(
     let Mod::Module(module) = parse_module_result(&owner.file, source).ok()? else {
         return None;
     };
+    // Even a comparison can call user code. Only read discarded calls
+    // whose full argument list is scalar on each observed parent call.
+    let constants = unrebound_constants(parent, candidates);
+    let (rows, gaps) = strong_owner_call_rows_with_gaps(parent, &constants, candidates, focus);
+    let scalar_call = |call: &ExprCall| {
+        call.keywords.is_empty()
+            && call.args.len() == owner.parameters.len()
+            && call.args.iter().all(|arg| match arg {
+                Expr::Constant(_) => true,
+                Expr::Name(name) => {
+                    let name = name.id.as_str();
+                    !gaps
+                        && !rows.is_empty()
+                        && rows.iter().all(|row| {
+                            row.bindings
+                                .get(name)
+                                .is_some_and(|binding| scalar_kind(&binding.value).is_some())
+                        })
+                        && !name_rebound_in_owner(source, parent, name)
+                }
+                _ => false,
+            })
+    };
     let text = SourceText::new(source);
     let mut sites = None;
     let mut only_result = false;
@@ -61,9 +85,9 @@ pub(super) fn python_nested_result_gap(
         let Stmt::FunctionDef(def) = stmt else { return };
         let line = line_for_range_start(&text, def.range);
         if line == parent.start_line {
-            sites = call_sites(&text, &def.body, &owner.name);
+            sites = call_sites(&text, &def.body, &owner.name, &scalar_call);
         } else if line == owner.start_line {
-            only_result = def.decorator_list.is_empty() && value_body(&def.body);
+            only_result = def.decorator_list.is_empty() && value_body(&def.body, owner);
         }
     });
 
@@ -86,7 +110,7 @@ pub(super) fn python_nested_result_gap(
     // A discarded return can still mutate a value the test reads. Inspect
     // the whole nested body for predicate and local-assignment edits, and
     // refuse an effect on either side of the replacement.
-    if only_result && old_line_text.is_none_or(value_line) {
+    if only_result && old_line_text.is_none_or(|old| value_line(old, owner)) {
         if (source.contains("isinstance")
             || old_line_text.is_some_and(|old| old.contains("isinstance")))
             && !builtin_names_intact(
@@ -104,7 +128,12 @@ pub(super) fn python_nested_result_gap(
 
 /// A bare mention can hand the nested function to another caller. Require
 /// a direct call at each reference and bound the number of guard walks.
-fn call_sites(text: &SourceText<'_>, body: &[Stmt], name: &str) -> Option<Vec<(usize, bool)>> {
+fn call_sites(
+    text: &SourceText<'_>,
+    body: &[Stmt],
+    name: &str,
+    scalar_call: &impl Fn(&ExprCall) -> bool,
+) -> Option<Vec<(usize, bool)>> {
     let mut references = 0;
     let mut calls = Vec::new();
     let mut dynamic_scope = false;
@@ -132,7 +161,9 @@ fn call_sites(text: &SourceText<'_>, body: &[Stmt], name: &str) -> Option<Vec<(u
             _ => return,
         };
         let Expr::Call(call) = value else { return };
-        if let Some((_, discarded)) = calls.iter_mut().find(|(range, _)| *range == call.range) {
+        if let Some((_, discarded)) = calls.iter_mut().find(|(range, _)| *range == call.range)
+            && scalar_call(call)
+        {
             *discarded = match stmt {
                 Stmt::Assign(assign) => {
                     let [Expr::Name(local)] = assign.targets.as_slice() else {
@@ -158,7 +189,7 @@ fn call_sites(text: &SourceText<'_>, body: &[Stmt], name: &str) -> Option<Vec<(u
     )
 }
 
-fn value_line(line: &str) -> bool {
+fn value_line(line: &str, owner: &PythonOwner) -> bool {
     let line = line.trim();
     let statement = if line.ends_with(':') {
         format!("{line} pass")
@@ -166,37 +197,58 @@ fn value_line(line: &str) -> bool {
         line.to_string()
     };
     matches!(parse_module_result(Path::new("<nested-edit>"), &statement),
-        Ok(Mod::Module(module)) if value_body(&module.body))
+        Ok(Mod::Module(module)) if value_body(&module.body,owner))
 }
 
-fn value_body(body: &[Stmt]) -> bool {
-    let mut safe = true;
-    visit_statements(body, &mut |stmt| {
-        safe &= match stmt {
-            Stmt::Return(_) | Stmt::If(_) | Stmt::Pass(_) => true,
-            Stmt::Assign(assign) => matches!(assign.targets.as_slice(), [Expr::Name(_)]),
-            _ => false,
-        };
-    });
-    visit_exprs_in_statements(body, &mut |expr| {
-        safe &= match expr {
-            Expr::Constant(_)
-            | Expr::Name(_)
-            | Expr::IfExp(_)
-            | Expr::Compare(_)
-            | Expr::UnaryOp(_)
-            | Expr::BinOp(_)
-            | Expr::BoolOp(_) => true,
-            Expr::Call(call) => {
-                matches!(call.func.as_ref(), Expr::Name(id) if id.id.as_str() == "isinstance")
-                    && call.keywords.is_empty()
-                    && matches!(call.args.as_slice(), [Expr::Name(_), Expr::Name(kind)]
-                        if matches!(kind.id.as_str(), "int" | "float" | "str" | "bool"))
-            }
-            _ => false,
-        };
-    });
-    safe
+/// Only read names bound by the call or a prior unconditional assignment.
+/// Unresolved names and arithmetic can raise errors that the parent handles.
+fn value_body(body: &[Stmt], owner: &PythonOwner) -> bool {
+    let mut bound: Vec<&str> = owner.parameters.iter().map(|p| p.name.as_str()).collect();
+    for stmt in body {
+        let mut safe = true;
+        let block = std::slice::from_ref(stmt);
+        visit_statements(block, &mut |stmt| {
+            safe &= match stmt {
+                Stmt::Return(_) | Stmt::If(_) | Stmt::Pass(_) => true,
+                Stmt::Assign(assign) => matches!(assign.targets.as_slice(), [Expr::Name(_)]),
+                _ => false,
+            };
+        });
+        visit_exprs_in_statements(block, &mut |expr| {
+            safe &= match expr {
+                Expr::Constant(_) | Expr::IfExp(_) | Expr::BoolOp(_) => true,
+                Expr::Name(name) => {
+                    name.ctx == ExprContext::Store
+                        || bound.contains(&name.id.as_str())
+                        || matches!(
+                            name.id.as_str(),
+                            "isinstance" | "int" | "float" | "str" | "bool"
+                        )
+                }
+                Expr::Compare(c) => c
+                    .ops
+                    .iter()
+                    .all(|op| matches!(op, CmpOp::Eq | CmpOp::NotEq | CmpOp::Is | CmpOp::IsNot)),
+                Expr::UnaryOp(op) => op.op == UnaryOp::Not,
+                Expr::Call(call) => {
+                    matches!(call.func.as_ref(), Expr::Name(id) if id.id.as_str() == "isinstance")
+                        && call.keywords.is_empty()
+                        && matches!(call.args.as_slice(), [Expr::Name(_), Expr::Name(kind)]
+                            if matches!(kind.id.as_str(), "int" | "float" | "str" | "bool"))
+                }
+                _ => false,
+            };
+        });
+        if !safe {
+            return false;
+        }
+        if let Stmt::Assign(assign) = stmt
+            && let [Expr::Name(local)] = assign.targets.as_slice()
+        {
+            bound.push(local.id.as_str());
+        }
+    }
+    true
 }
 
 fn discarded_gap(owner: &PythonOwner, statements_only: bool) -> NestedGap {
