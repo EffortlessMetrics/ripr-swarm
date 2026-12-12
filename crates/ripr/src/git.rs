@@ -645,7 +645,7 @@ fn filter_pins_for_probe_exit(
 /// `<key> LF <value> NUL`. `system`, `global` and `command` scopes are the
 /// user's; everything else (`local`, `worktree`, an unknown scope, or any
 /// entry of an unscoped listing) is the repository's.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 fn filter_pins_from_listing(stdout: &[u8], with_scope: bool) -> RepositoryFilterPins {
     filter_pins_from_listing_with(stdout, with_scope, "ssh")
 }
