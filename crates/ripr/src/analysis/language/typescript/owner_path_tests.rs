@@ -31,6 +31,9 @@ struct Case {
     relation: TypeScriptRelationKind,
     disposition: TypeScriptOwnerPathDisposition,
     observes: bool,
+    /// The frozen pre-#5523 formula's answer when a later fix deliberately
+    /// departs from it (#6940); `None` means it equals `observes`.
+    legacy_observes: Option<bool>,
 }
 
 fn no_reexports() -> ReExportIndex {
@@ -98,7 +101,7 @@ fn check(case: &Case) -> Result<(), String> {
     );
     assert_eq!(
         legacy_candidate_observes_owner_call(candidate, &owner, None, None),
-        case.observes,
+        case.legacy_observes.unwrap_or(case.observes),
         "{}: the legacy formula must give the same answer",
         case.name
     );
@@ -132,6 +135,7 @@ const DIRECT: Case = Case {
     relation: TypeScriptRelationKind::DirectOwnerCall,
     disposition: TypeScriptOwnerPathDisposition::TrustedOwnerPath,
     observes: true,
+    legacy_observes: None,
 };
 
 #[test]
@@ -490,16 +494,31 @@ fn owner_path_multiline_dynamic_import_destructure_stays_unknown() -> Result<(),
     })
 }
 
-/// Known gap, pinned: a same-name binding in an enclosing `describe` scope
-/// refuses the direct relation, but the disposition gates do not check it
-/// yet, so the call reads as unanchored and its assertion stays readable,
-/// exactly as before #5523. Moving it to `RejectedLocalShadow` changes
-/// output and is tracked separately.
+/// A same-name binding in an enclosing `describe` scope shadows the owner,
+/// so the call runs that local and its assertion observes no owner call
+/// (#6940).
 #[test]
-fn owner_path_enclosing_scope_shadow_is_not_yet_a_rejection() -> Result<(), String> {
+fn owner_path_enclosing_scope_shadow_is_a_local_shadow() -> Result<(), String> {
     check(&Case {
         name: "enclosing describe-scope shadow",
         test_source: "import { applyDiscount } from '../src/pricing';\ndescribe('pricing', () => {\n  const applyDiscount = (x: number) => 42;\n  it('discounts', () => {\n    expect(applyDiscount(100)).toBe(42);\n  });\n});\n",
+        relation: TypeScriptRelationKind::SameFileProximity,
+        disposition: TypeScriptOwnerPathDisposition::RejectedLocalShadow,
+        observes: false,
+        // The frozen formula never checked enclosing scopes.
+        legacy_observes: Some(true),
+        ..DIRECT
+    })
+}
+
+/// Discriminating control: a heuristic-linked test (the owner name is not
+/// imported, so no trusted relation returns early) whose enclosing
+/// `describe` declares only another name stays unanchored and readable.
+#[test]
+fn owner_path_enclosing_scope_other_name_is_not_a_shadow() -> Result<(), String> {
+    check(&Case {
+        name: "enclosing describe-scope other name",
+        test_source: "describe('pricing', () => {\n  const fake = (x: number) => 42;\n  it('discounts', () => {\n    expect(applyDiscount(100)).toBe(90);\n  });\n});\n",
         relation: TypeScriptRelationKind::SameFileProximity,
         disposition: TypeScriptOwnerPathDisposition::OwnerNameCallUnanchored,
         observes: true,
