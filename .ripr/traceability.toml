@@ -15913,6 +15913,8 @@ tests = [
   "crates/ripr/tests/member_reexport_owner_call.rs::an_integration_test_of_the_reexporting_package_is_noticed",
   "crates/ripr/tests/member_reexport_owner_call.rs::a_disabled_import_of_the_reexport_grants_nothing",
   "crates/ripr/tests/member_reexport_owner_call.rs::an_uncommitted_dependency_retarget_grants_nothing_in_committed_mode",
+  "crates/ripr/tests/closure_literal_row_tables.rs::closures_over_literal_rows_read_like_the_for_table_and_the_helper_fn",
+  "crates/ripr/tests/closure_literal_row_tables.rs::a_for_each_table_without_the_boundary_row_reads_like_the_for_table",
   "crates/ripr/tests/build_env_macro_in_test.rs::a_test_that_reads_its_build_environment_pins_like_one_that_does_not",
   "crates/ripr/tests/build_env_macro_in_test.rs::a_rebound_build_environment_macro_keeps_the_assertion_uncredited",
   "crates/ripr/tests/build_env_macro_in_test.rs::a_test_that_reads_an_included_file_pins_like_one_that_does_not",
