@@ -1,0 +1,10 @@
+diff --git a/src/lib.py b/src/lib.py
+--- a/src/lib.py
++++ b/src/lib.py
+@@ -1,5 +1,5 @@
+ def total(a, b):
+-    limit = a + 4
++    limit = a + 3
+     if b > limit:
+         raise ValueError("over the limit")
+     return b

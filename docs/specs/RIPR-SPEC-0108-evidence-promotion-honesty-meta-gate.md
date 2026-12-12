@@ -621,6 +621,7 @@ gate-specific artifacts.
 | rust_owner_pin_token_direct / rust_owner_pin_token_called_closure | rust | token-bearing positive controls: exactly one finding, `must_promote`, `expected_class=exposed` |
 | rust_owner_pin_no_assertion | rust | removal control: exactly one finding, `expected_class=reachable_unrevealed` |
 | rust_owner_pin_unknown_singleton | rust | original-cardinality control: refusing an equality cannot manufacture an Unknown-helper match; exactly one return-value finding remains `reachable_unrevealed` |
+| rust_base_cfg_reexport_twin | rust | The base test calls a cfg-only stand-in for an unchanged re-export. Exactly one return-value finding must stay at or below `propagation_unknown`. |
 | rust_owner_pin_nested_test / rust_owner_pin_cfg_false_module / rust_owner_pin_cfg_false_file / rust_owner_pin_cfg_attr_module / rust_owner_pin_out_of_line_cfg | rust | non-collectable test controls: one collected runtime smoke/outer test, one return-value finding, `expected_class=reachable_unrevealed` and `must_not_promote` |
 | ts_strong_oracle_control | typescript | typescript_strong_oracle |
 | ts_ava_t_is_exact_value | typescript | ts_runner_detect_ava_devdep (`expected_oracle=exact_value/strong`, `expected_class=exposed`, no repair packet or receipt command) |
@@ -734,6 +735,21 @@ Rust family coverage for free-function receiver identity (#7006):
 | family | corpus case | expected state |
 |---|---|---|
 | receiver-qualified-only call against a free-function owner | `rust_free_function_receiver_qualified_call` | `no_static_path` (method-call syntax never resolves to a free function, and no other spelling can reach it unseen; #13080) |
+
+Primitive literal receiver rule (#17944): a trait impl method on a primitive
+self type (`impl Shout for str`, `impl Avg for i32`) is reached by a method
+call whose receiver is a literal of that type by its spelling: a string
+literal (plain or raw) is a `str`, a char a `char`, `true`/`false` a `bool`,
+`b'a'` a `u8`, and a numeric literal only with its type suffix (`14i32`). The
+typed-receiver rules for trait impls still apply, with "the name declares one
+workspace type" read for a primitive as "no workspace type declares it", and no
+`use .. as str` in the impl's file. An unsuffixed number (`14.avg(16)`) stays
+name-only, since inference may pick another impl, and a byte string
+(`b"ab"`) is an array, not a `str`. A method name that the primitive
+families also define as an inherent method (`to_uppercase`, `abs`, `trim`)
+is withheld: Rust's method probe picks the inherent method first, so
+`"ab".to_uppercase()` never runs `impl Loud for str`. Unit tests in
+`classify/related_tests/trait_receiver/tests.rs` pin both directions.
 
 Positive controls (same-entity relations must still fire; preview/advisory
 per support policy, no gate, badge, or RIPR Zero role):
