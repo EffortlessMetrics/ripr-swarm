@@ -24,6 +24,7 @@ fn sole_return(root: &Path, owner: &TypeScriptOwner, line: usize, new: &str) -> 
     let name = owner.name.clone();
     let parameter = owner.params.first()?.clone();
     super::parse::parse_on_worker(&owner.file, &source, move |_, source, allocator| {
+        let lines = SourceText::new(source);
         let parsed = Parser::new(allocator, source, SourceType::ts()).parse();
         if !parsed.errors.is_empty() {
             return None;
@@ -48,8 +49,8 @@ fn sole_return(root: &Path, owner: &TypeScriptOwner, line: usize, new: &str) -> 
             && param.initializer.is_none()
             && super::owners::binding_identifier_name(&param.pattern) == Some(parameter.as_str())
             && body.directives.is_empty()
-            && line_for_offset(source, ret.span.start as usize) == line
-            && line_for_offset(source, ret.span.end as usize) == line)
+            && lines.line_for_offset(ret.span.start as usize) == line
+            && lines.line_for_offset(ret.span.end as usize) == line)
             .then_some(())
     })
     .ok()?
@@ -77,6 +78,7 @@ fn direct_argument(
     let owner_import = owner_import.to_string();
     let source = read_small_source(root, &test.file)?;
     super::parse::parse_on_worker(&test.file, &source, move |_, source, allocator| {
+        let lines = SourceText::new(source);
         let parsed = Parser::new(allocator, source, SourceType::ts()).parse();
         if !parsed.errors.is_empty() {
             return None;
@@ -174,7 +176,7 @@ fn direct_argument(
             || !matches!(&expect.callee, Expression::Identifier(id) if id.name == "expect")
             || !matches!(&call.callee, Expression::Identifier(id) if id.name == name.as_str())
             || call.span.start != offset
-            || line_for_offset(source, expect.span.start as usize) != line
+            || lines.line_for_offset(expect.span.start as usize) != line
         {
             return None;
         }

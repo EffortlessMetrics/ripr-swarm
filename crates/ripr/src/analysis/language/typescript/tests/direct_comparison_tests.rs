@@ -75,6 +75,10 @@ fn direct_comparison_pins_both_results_to_the_asserted_call() -> Result<(), Stri
             finding.evidence
         );
         assert_eq!(finding.ripr.propagate.state, StageState::Yes);
+        assert_eq!(
+            finding.confidence_basis,
+            [crate::domain::ConfidenceCap::SyntaxFirstNoTypeResolution]
+        );
         assert!(
             finding.ripr.infect.summary.contains("true")
                 && finding.ripr.infect.summary.contains("false")
@@ -278,6 +282,13 @@ fn a_same_named_javascript_file_cannot_supply_the_typescript_result() -> Result<
     ] {
         let test = TEST.replace("../src/owner", specifier);
         let finding = finding_with_sibling(label, SOURCE, OLD, &test, Some(sibling))?;
+        assert_eq!(
+            finding
+                .confidence_basis
+                .contains(&crate::domain::ConfidenceCap::PreviewStagesNotModeled),
+            !positive,
+            "{label}"
+        );
         assert_eq!(
             finding.ripr.infect.state == StageState::Yes,
             positive,

@@ -12227,7 +12227,7 @@ fn classify_resolved_owner_once(
     // #10700: the score above is a per-class constant, so name why it is
     // capped. Evidence-derived and explanatory only: it never changes the
     // score or any actionability decision.
-    let confidence_basis = crate::domain::ConfidenceCap::for_preview(
+    let mut confidence_basis = crate::domain::ConfidenceCap::for_preview(
         &class,
         &crate::domain::ConfidenceBasisInputs {
             has_related_test: has_oracle_eligible_relation,
@@ -12241,6 +12241,13 @@ fn classify_resolved_owner_once(
             boundary_input_matched: boundary_witnessed || loop_count_credit.is_some(),
         },
     );
+
+    if comparison.is_some() {
+        // This calculation supplies both intermediate stages. Keep the
+        // syntax-only cap, but do not contradict the two stage summaries.
+        confidence_basis
+            .retain(|cap| *cap != crate::domain::ConfidenceCap::PreviewStagesNotModeled);
+    }
 
     let mut evidence = vec![format!("owner: {}", owner.name)];
     // The activation already pairs a live assertion and the boundary input in
