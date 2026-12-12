@@ -251,6 +251,12 @@ fn published_install_spec(out: &Path) -> PublishedInstallSpec {
     }
 }
 
+fn published_install_executable(install_root: &Path) -> PathBuf {
+    install_root
+        .join("bin")
+        .join(format!("ripr{}", std::env::consts::EXE_SUFFIX))
+}
+
 pub(crate) fn run(args: &[String]) -> Result<(), String> {
     let options = parse_options(args)?;
     let out = absolute(&options.out)?;
@@ -289,9 +295,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
         if failed {
             return finish(&options, &out, "unavailable", setup_steps, Vec::new(), None);
         }
-        spec.install_root
-            .join("bin")
-            .join("ripr")
+        published_install_executable(&spec.install_root)
             .display()
             .to_string()
     } else {
@@ -2014,6 +2018,12 @@ mod tests {
         );
         let spec = published_install_spec(&out);
         assert_eq!(spec.install_root, out.join("install-root"));
+        assert_eq!(
+            published_install_executable(&spec.install_root),
+            out.join("install-root")
+                .join("bin")
+                .join(format!("ripr{}", std::env::consts::EXE_SUFFIX))
+        );
         assert_eq!(
             install.envs,
             spec.env_pairs()

@@ -3644,46 +3644,94 @@ fn only_a_spelled_include_invocation_is_parsed_for_include() {
     assert_eq!(nesting_parse_calls(), before + 1);
 }
 
-/// #18913: a package flag only ever turns on, so once a `#[path]` of the
-/// package has switched module-path remapping on, its other `#[path]` files
-/// are not parsed again for it. The control package keeps the flag off
-/// (every `#[path]` there selects a `cfg` alternative), so each of its
-/// files is still read.
+/// #18222: the per-file reading behind [`scan_call_identity_shapes`] fans
+/// out off the rayon pool and runs in line on a pool worker; the fold keeps
+/// index order, so both produce the same shapes.
 #[test]
-fn a_settled_remap_flag_stops_the_per_file_path_parse() {
-    use crate::analysis::syntax::nesting_parse_calls;
-    const MOUNTED_TESTS: &str = "#[cfg(test)]\n#[path = \"unit_tests.rs\"]\nmod tests;\n";
-    let mounted = index(&[
-        ("src/a.rs", MOUNTED_TESTS),
-        ("src/b.rs", MOUNTED_TESTS),
-        ("src/c.rs", MOUNTED_TESTS),
-    ]);
-    let package = package_key_in(&mounted, Path::new("src/a.rs"));
-    let before = nesting_parse_calls();
-    let shape = call_identity_shape(&mounted, package.as_deref());
-    assert!(shape.remaps_module_paths);
-    assert!(!shape.remaps_test_modules);
-    assert!(!shape.mounts_outside_directory);
-    assert!(!shape.includes_source);
-    assert_eq!(nesting_parse_calls(), before + 1);
-
-    let pairs = index(&[
-        ("src/a.rs", PAIR_ROOT),
-        ("src/b.rs", PAIR_ROOT),
-        ("src/c.rs", PAIR_ROOT),
-    ]);
-    let before = nesting_parse_calls();
-    let shape = call_identity_shape(&pairs, package.as_deref());
-    assert!(!shape.remaps_module_paths);
-    assert_eq!(nesting_parse_calls(), before + 3);
-
-    // A `tests/` file can still turn on the test-module flag after a
-    // `src/` file turned on the any-module flag, so it is still read.
-    let mixed = index(&[
-        ("src/a.rs", MOUNTED_TESTS),
-        ("tests/it.rs", "#[path = \"support.rs\"]\nmod support;\n"),
-    ]);
-    let shape = call_identity_shape(&mixed, package.as_deref());
-    assert!(shape.remaps_module_paths);
-    assert!(shape.remaps_test_modules);
+fn call_identity_shapes_agree_fanned_out_and_in_line() -> Result<(), Box<dyn std::error::Error>> {
+    let root = std::env::temp_dir().join(format!(
+        "ripr-call-identity-fanout-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_nanos()
+    ));
+    let files: &[(&str, &str)] = &[
+        (
+            "Cargo.toml",
+            "[workspace]\nmembers = [\"crates/inc\", \"crates/mount\"]\n",
+        ),
+        (
+            "crates/inc/Cargo.toml",
+            "[package]\nname = \"inc\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        ),
+        (
+            "crates/inc/src/lib.rs",
+            "include!(\"gen.rs\");\npub mod a;\n",
+        ),
+        ("crates/inc/src/main.rs", "fn main() {}\n"),
+        ("crates/inc/src/a.rs", "pub fn f() -> i32 { 1 }\n"),
+        (
+            "crates/mount/Cargo.toml",
+            "[package]\nname = \"mount\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        ),
+        (
+            "crates/mount/src/lib.rs",
+            "#[path = \"../../inc/src/a.rs\"]\npub mod moved;\n",
+        ),
+        (
+            "crates/mount/tests/t.rs",
+            "#[path = \"t/helper.rs\"]\nmod helper;\n#[test]\nfn t() { assert_eq!(1, 1); }\n",
+        ),
+        ("crates/mount/tests/t/helper.rs", "pub fn h() {}\n"),
+    ];
+    for (path, text) in files {
+        let path = root.join(path);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(path, text)?;
+    }
+    let sources: Vec<PathBuf> = files
+        .iter()
+        .filter(|(path, _)| path.ends_with(".rs"))
+        .map(|(path, _)| PathBuf::from(path))
+        .collect();
+    let index = crate::analysis::facts::build_index(&root, &sources);
+    let _ = std::fs::remove_dir_all(&root);
+    let index = index?;
+    let project = |shapes: BTreeMap<Option<String>, Arc<PackageCallIdentityShape>>| {
+        shapes
+            .into_iter()
+            .map(|(package, shape)| {
+                (
+                    package,
+                    (
+                        shape.remaps_module_paths,
+                        shape.remaps_test_modules,
+                        shape.includes_source,
+                        shape.mounts_outside_directory,
+                        format!("{:?}", shape.layout),
+                    ),
+                )
+            })
+            .collect::<BTreeMap<_, _>>()
+    };
+    assert!(crate::analysis::classify::owner_pin::nested_parallelism_allowed());
+    let fanned_out = project(scan_call_identity_shapes(&index));
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(2).build()?;
+    let in_line = pool.install(|| {
+        assert!(!crate::analysis::classify::owner_pin::nested_parallelism_allowed());
+        project(scan_call_identity_shapes(&index))
+    });
+    assert_eq!(fanned_out, in_line);
+    // Fixture controls: one package includes a file, the other mounts one
+    // outside its directory and remaps a test module.
+    let flags: Vec<_> = fanned_out
+        .values()
+        .map(|shape| (shape.0, shape.1, shape.2, shape.3))
+        .collect();
+    assert!(flags.iter().any(|flags| flags.2), "{fanned_out:?}");
+    assert!(flags.iter().any(|flags| flags.3), "{fanned_out:?}");
+    assert!(flags.iter().any(|flags| flags.1), "{fanned_out:?}");
+    Ok(())
 }

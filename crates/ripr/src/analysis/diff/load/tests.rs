@@ -254,6 +254,22 @@ fn utf16_diff_that_cannot_decode_exactly_fails_closed() -> std::io::Result<()> {
 }
 
 #[test]
+fn utf16_byte_order_mark_with_no_text_fails_closed() -> std::io::Result<()> {
+    // #17739: a bare mark is not a diff and must not decode to an empty one.
+    for bom in [vec![0xFF, 0xFE], vec![0xFE, 0xFF]] {
+        let Err(message) = decode_diff_text("diff file change.diff", bom) else {
+            return Err(std::io::Error::other("a bare mark must fail closed"));
+        };
+        assert!(message.contains("byte-order mark"), "{message}");
+    }
+    // Control: a mark followed by text still decodes.
+    let text = decode_diff_text("diff file change.diff", vec![0xFF, 0xFE, b'a', 0])
+        .map_err(std::io::Error::other)?;
+    assert_eq!(text, "a");
+    Ok(())
+}
+
+#[test]
 fn utf8_diff_is_not_read_as_utf16() -> std::io::Result<()> {
     // Negative control: a UTF-8 BOM and a first byte that is half of a
     // UTF-16 mark both stay on the byte-preserving UTF-8 route.
@@ -1906,6 +1922,59 @@ fn default_base_failure_names_the_branches_that_would_work() -> std::io::Result<
         "an unrelated branch must not be offered as a base, got: {err}"
     );
     ignore_remove_dir_all(&dir);
+    Ok(())
+}
+
+/// A clone whose remote is not called `origin` gets no default base, and the
+/// failure offers the remote's default branch as the example `--base` rather
+/// than whichever branch sorts first (`upstream/base` before `upstream/main`).
+#[test]
+fn default_base_failure_example_prefers_the_remote_default_branch() -> std::io::Result<()> {
+    let origin = unique_fixture_root("remote-default-origin")?;
+    init_git_repo(&origin, "main")?;
+    run_git_checked(&origin, &["branch", "base"])?;
+    run_git_checked(&origin, &["branch", "a-release"])?;
+    let origin_url = format!("file://{}", origin.display());
+    let dir = unique_fixture_path("remote-default-clone");
+    let dir_arg = dir.to_string_lossy().to_string();
+    run_git_checked(
+        dir.parent().unwrap_or(Path::new(".")),
+        &["clone", "-q", "-o", "upstream", &origin_url, &dir_arg],
+    )?;
+    run_git_checked(&dir, &["checkout", "-q", "-b", "feat"])?;
+    run_git_checked(&dir, &["branch", "-q", "-D", "main"])?;
+    run_git_checked(
+        &dir,
+        &["rev-parse", "--verify", "refs/remotes/upstream/HEAD"],
+    )?;
+
+    let err = resolve_default_base(&dir, None).expect_err("no origin and no local main");
+    assert!(
+        err.contains("Other branches here: `upstream/main`, ")
+            && err.contains("for example `--base upstream/main`")
+            && err.contains("`upstream/base`"),
+        "the remote's default branch leads the list and the example, got: {err}"
+    );
+
+    // Without the remote's HEAD pointer, a `main`/`master` still leads.
+    run_git_checked(&dir, &["remote", "set-head", "upstream", "-d"])?;
+    let err = resolve_default_base(&dir, None).expect_err("no default candidate");
+    assert!(
+        err.contains("for example `--base upstream/main`"),
+        "a main branch is the example ahead of earlier-sorting names, got: {err}"
+    );
+
+    // A local branch that only ends in `/main` is not a default branch: Git
+    // lists local refs first, so a suffix match would make it the example.
+    run_git_checked(&dir, &["branch", "-q", "feature/main", "upstream/main"])?;
+    let err = resolve_default_base(&dir, None).expect_err("no default candidate");
+    assert!(
+        err.contains("for example `--base upstream/main`") && err.contains("`feature/main`"),
+        "`feature/main` is listed but never leads, got: {err}"
+    );
+
+    ignore_remove_dir_all(&dir);
+    ignore_remove_dir_all(&origin);
     Ok(())
 }
 
