@@ -1656,7 +1656,21 @@ mutant calibrates the rule; ripr reports only the static shape.
     test definition rebound later in the same scope (a second `def` of the
     name, `name = None`) is never collected, so it carries an activation
     control (`py-trap-exit-before-assert`, `py-trap-shadowed-test`; the
-    `py-trap-conditional-exit` control stays credited).
+    `py-trap-conditional-exit` control stays credited). A top-level `if` of
+    the test body whose arm that runs leaves the test the same way is a
+    definite exit when its condition evaluates from source alone: literals,
+    `not`, `and`/`or`, a test-local name bound once to a literal before the
+    `if` and written nowhere else in the function, and `self.NAME` where the
+    enclosing class body binds `NAME` once to a literal and every other
+    spelling of `NAME` in the file is a `self.NAME` read. Assertions are then
+    read only from the statements before the `if` and from its taken arm
+    (`enabled = False` with `if not self.enabled: return`, #18853). Any other
+    condition is not evaluated and the later assertions stay read, so a
+    condition on the test's data keeps its credit. The class attribute is not
+    read for a class another class of the file subclasses or a mixin member,
+    where a subclass may rebind it; a write from another file is not seen
+    (`python_class_flag_early_return_weak`,
+    `python_class_flag_early_return_exposed`).
 24. **A test the collector skips is activation-controlled.** A parametrize
     decorator over an empty literal table (`[]` or `()`) and an
     unconditional module-level `pytest.importorskip(...)`,

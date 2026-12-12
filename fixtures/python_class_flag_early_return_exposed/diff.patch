@@ -1,0 +1,10 @@
+diff --git a/pkg/sizes.py b/pkg/sizes.py
+index 81cd0a0..c84b360 100644
+--- a/pkg/sizes.py
++++ b/pkg/sizes.py
+@@ -1,4 +1,4 @@
+ def size(value):
+     if value == 1:
+-        return "1 Byte"
++        return "one Byte"
+     return f"{value}B"
