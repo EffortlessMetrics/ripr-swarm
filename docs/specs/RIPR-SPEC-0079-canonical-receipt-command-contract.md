@@ -98,6 +98,7 @@ ripr receipt write --gap <canonical_gap_id> --packet <packet_id> \
 | `--packet <packet_id>` | required | Identifies the repair packet the agent acted on. |
 | `--verify-command "<cmd>"` | required | The exact shell command that was run to verify the repair (e.g. `cargo test -p ripr`). Quoted. |
 | `--status <verify_status>` | required | The outcome of the verify command. See valid values below. |
+| `--json` | optional | Print the receipt JSON to stdout. Without it, stdout is one `Wrote <path>` line and the receipt is only in the file (#17769). |
 | `--out <path>` | optional | Write the receipt JSON to this path. When omitted, writes to `target/ripr/receipts/<canonical_gap_id>.json` with filename-unsafe characters percent-encoded (see default path portability below). |
 
 The default output path is relative to the process's current directory;
@@ -413,6 +414,7 @@ Integration smoke tests — `crates/ripr/tests/cli_smoke.rs`:
 
 - `receipt_write_then_check_exits_zero`
 - `receipt_write_with_packet_id_smoke`
+- `receipt_write_prints_json_only_under_json_flag` (#17769)
 - `receipt_write_missing_gap_exits_nonzero_smoke`
 - `receipt_write_invalid_status_exits_nonzero_smoke`
 - `receipt_check_missing_file_exits_nonzero_smoke`

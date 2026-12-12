@@ -1,0 +1,12 @@
+# Registers the #18227 TypeScript prototype-replacement proofs under RIPR-SPEC-0243.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+          "crates/ripr/tests/typescript_prototype_replacement.rs::a_prototype_write_outside_the_test_body_withholds_the_relation",
+          "crates/ripr/tests/typescript_prototype_replacement.rs::controls_without_a_prototype_write_keep_exposed",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/method_replacement_guard.rs",
+  "crates/ripr/src/analysis/language/typescript/tests_extract.rs",
+  "crates/ripr/src/analysis/language/typescript/prototype_write_guard.rs",
+]

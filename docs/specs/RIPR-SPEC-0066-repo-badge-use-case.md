@@ -16,7 +16,8 @@ Linked ADRs:
 
 Linked plan:
 
-- plans/use-case-specs/implementation-plan.md (planned)
+- [use-case implementation plan](../../plans/use-case-specs/implementation-plan.md) (historical mapping)
+- [Current execution plan](../../plans/rust-one-shot-evidence-to-repair.md) (RIPR-PLAN-0062)
 
 Linked issues:
 
@@ -78,6 +79,10 @@ The user should be able to answer:
 Is this repo currently clean, actionable, limited, or stale —
 and is the number I am looking at current and complete?
 ```
+
+[RIPR-SPEC-0009](RIPR-SPEC-0009-defaults-first-adoption.md) defines the configured-visible repo badge basis. This use case
+adds public messages for current, limited and stale inputs. The committed
+endpoint transition is tracked under the deferred pipeline work below.
 
 ### User-facing badge states (closed vocabulary)
 
@@ -270,6 +275,16 @@ artifact — never a silent green.
 - Badge: `ripr: limited`. `limited_reason` carries the category and
   repair route. No count is rendered.
 
+### Diff-first preview languages only (#18309)
+
+- Source: repo root whose only analyzable source is Python, TypeScript or
+  JavaScript; repo mode emits no seams for them (`analyzed_seams = 0`).
+- Badge: `ripr: limited`, `run_status = "limited_diff_first_preview"`,
+  `limited_reason` names the language and the diff-first route, and
+  `preview_skipped` lists the language. Never `0 actionable`. A mixed root
+  that holds Rust source keeps the Rust verdict (even with zero analyzed
+  seams) and lists the skipped language in `preview_skipped`.
+
 ### Stale endpoint
 
 - Source: committed `badges/ripr.json` older than the configured
@@ -368,7 +383,7 @@ precedence, and every reject-list entry) is pinned by unit tests on
 ## Implementation Mapping
 
 - docs/specs/RIPR-SPEC-0066-repo-badge-use-case.md — this document.
-- plans/use-case-specs/implementation-plan.md (planned) — the "badge
+- [use-case implementation plan](../../plans/use-case-specs/implementation-plan.md) — the "badge
   projection" slice: emit the `limited` / `stale` / `unknown` public
   states, the `N actionable` count-message format (replacing today's
   bare-count message), and the required sidecar fields (bumping

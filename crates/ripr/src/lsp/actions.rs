@@ -24,7 +24,7 @@ use crate::analysis::ClassifiedSeam;
 use crate::analysis::repair_route::{
     cross_language_test_target_unresolved, repair_packet_eligibility,
 };
-use crate::analysis::test_grip_evidence::{RelatedTestGrip, RelationConfidence};
+use crate::analysis::test_grip_evidence::{RelatedTestGrip, RelationConfidence, RelationReason};
 use crate::app::repair_attempt::REPAIR_ATTEMPT_DIRECTORY;
 use crate::domain::{EvidenceState, OracleStrength};
 use crate::lsp::gap_artifacts::command_specs_for_projection;
@@ -72,20 +72,31 @@ pub(super) fn code_action_response(
         // absent; other clients keep the legacy omission.
         actions.push(action);
     }
-    if let Some(diagnostic) = params.context.diagnostics.iter().find(|d| {
-        is_ripr_diagnostic(d)
-            && !is_seam_diagnostic(d)
-            && !is_gap_diagnostic(d)
-            && !is_delivery_limitation(d)
-    }) {
+    // #18817: one Inspect action per finding in the request. A changed
+    // comparison in a `return` is a `predicate` and a `return_value` finding
+    // on one line, and the editor sends both diagnostics; answering only the
+    // first left the other finding's context unreachable from Quick Fix.
+    let finding_diagnostics = inspectable_finding_diagnostics(&params.context.diagnostics);
+    let several_findings = finding_diagnostics.len() > 1;
+    for diagnostic in &finding_diagnostics {
+        let title = if several_findings {
+            format!(
+                "{INSPECT_FINDING_CONTEXT_TITLE} ({})",
+                finding_action_label(diagnostic)
+            )
+        } else {
+            INSPECT_FINDING_CONTEXT_TITLE.to_string()
+        };
         actions.push(copy_context_action(
-            INSPECT_FINDING_CONTEXT_TITLE,
+            &title,
             INSPECT_FINDING_CONTEXT_COMMAND_TITLE,
             "copy_finding_context",
             copy_context_target(params, diagnostic),
             diagnostic,
             snapshot,
         ));
+    }
+    if let Some(diagnostic) = finding_diagnostics.first() {
         // #13636: with no spot inventory (deferred by a quick save, or not
         // built in this configuration) the finding has no seam-bound start.
         // A disabled-capable client sees the start inert with the blocker
@@ -1484,6 +1495,57 @@ fn push_gap_actions(
             context.diagnostic,
             Some(context.snapshot),
         ));
+    }
+}
+
+/// The finding diagnostics of a code-action request that each get an
+/// Inspect action (#18817): ripr diagnostics that are not a seam, gap or
+/// delivery limitation, one per `finding_id` in request order. A diagnostic
+/// without a finding id is kept as sent; only repeated ids collapse.
+fn inspectable_finding_diagnostics(diagnostics: &[Diagnostic]) -> Vec<&Diagnostic> {
+    let mut seen = std::collections::BTreeSet::new();
+    diagnostics
+        .iter()
+        .filter(|d| {
+            is_ripr_diagnostic(d)
+                && !is_seam_diagnostic(d)
+                && !is_gap_diagnostic(d)
+                && !is_delivery_limitation(d)
+        })
+        .filter(|d| match diagnostic_finding_id(d) {
+            Some(id) => seen.insert(id.to_string()),
+            None => true,
+        })
+        .collect()
+}
+
+fn diagnostic_finding_id(diagnostic: &Diagnostic) -> Option<&str> {
+    diagnostic
+        .data
+        .as_ref()
+        .and_then(|data| data.get("finding_id"))
+        .and_then(serde_json::Value::as_str)
+}
+
+/// What tells several Inspect actions on one line apart (#18817): the
+/// finding's probe family when the diagnostic names one, else its finding
+/// id, else its code.
+fn finding_action_label(diagnostic: &Diagnostic) -> String {
+    let data = diagnostic.data.as_ref();
+    if let Some(family) = data
+        .and_then(|data| data.get("probe_family"))
+        .and_then(serde_json::Value::as_str)
+        .filter(|family| !family.is_empty())
+    {
+        return family.to_string();
+    }
+    if let Some(id) = diagnostic_finding_id(diagnostic) {
+        return id.to_string();
+    }
+    match &diagnostic.code {
+        Some(tower_lsp_server::ls_types::NumberOrString::String(code)) => code.clone(),
+        Some(tower_lsp_server::ls_types::NumberOrString::Number(code)) => code.to_string(),
+        None => "finding".to_string(),
     }
 }
 
@@ -2916,6 +2978,7 @@ fn is_delivery_limitation(diagnostic: &Diagnostic) -> bool {
                 || code == super::diagnostic_catalog::DIAGNOSTIC_ANALYSIS_FAILED_CODE
                 || code == super::diagnostic_catalog::DIAGNOSTIC_QUARANTINE_WITHDRAWN_CODE
                 || code == super::diagnostic_catalog::DIAGNOSTIC_LANGUAGE_NOT_ANALYZED_CODE
+                || code == super::diagnostic_catalog::DIAGNOSTIC_EMPTY_SCOPE_CODE
                 || code == super::diagnostic_catalog::DIAGNOSTIC_PREVIEW_WITHHELD_CODE
     )
 }
@@ -3029,18 +3092,27 @@ fn copy_seam_packet_target(
 /// proximity (same file, same module, a token substring) never runs the
 /// seam, so its oracle belongs to other code, and it is never offered: with
 /// no other related test there is no navigation, matching the witness fix
-/// site (#5354). Tests whose relation runs the owner
-/// (`RelationReason::establishes_reach`) are tried before name, import or
-/// fixture affinities, so a strong name-matched test never wins over a test
-/// that calls the change; within each group a strong oracle comes first, then
-/// the lowest relation-confidence rank.
+/// site (#5354). An assertion-target affinity is token coincidence unless the
+/// evidence pass confirmed the owner is not a function: a doctest asserting
+/// `LevelFilter::Warn` shares the `LevelFilter` token with a changed
+/// `LevelFilter::max` body but never calls it, so it is not offered either
+/// (#18052). Tests whose relation runs the owner
+/// (`RelationReason::establishes_reach`, read with the same owner rule as the
+/// review cards, #15805) are tried before name, import or fixture
+/// affinities, so a strong name-matched test never wins over a test that
+/// calls the change; within each group a strong oracle comes first, then the
+/// lowest relation-confidence rank.
 fn best_related_test_for_editor(seam: &ClassifiedSeam) -> Option<&RelatedTestGrip> {
     let tests = &seam.evidence.related_tests;
     let pick = |reaches: bool| {
         let group = || {
             tests.iter().filter(move |test| {
+                let owner_is_function = test.assertion_targets_non_function != Some(true);
+                let token_coincidence = owner_is_function
+                    && test.relation_reason == RelationReason::AssertionTargetAffinity;
                 !test.relation_reason.is_proximity_only()
-                    && test.relation_reason.establishes_reach(true) == reaches
+                    && !token_coincidence
+                    && test.relation_reason.establishes_reach(owner_is_function) == reaches
             })
         };
         group()

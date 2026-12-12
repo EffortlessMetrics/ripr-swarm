@@ -1,0 +1,16 @@
+schema_version = "1"
+producer = "xtask specs close"
+spec_id = "RIPR-SPEC-0070"
+spec_path = "docs/specs/RIPR-SPEC-0070-downstream-review-consumer-use-case.md"
+content_digest = "sha256:c2ddc8f91f41fb01eccd563e15809326a928e00566d15bea8838f54d4c3eee7b"
+status_observed = "proposed"
+observed_at = "2026-12-09"
+reviewed_by = "OpenAI Codex review for #2708 (verified by landing PR review)"
+disposition = "retain_proposed_named_evidence_gap"
+disposition_detail = "The windowed-selection test matched complete ranking and omissions. #3423 closed #1041 after field mapping with the downstream rail. The broader producer export and reject-list fixtures remain proposed, including the cache-persistence and structured preflight-skip limitations. Large-closure replay #4693 and index handoff #4692 remain separate obligations."
+reasons_inspected = []
+evidence_refs = []
+limitations = []
+receipt_id = "sha256:d98877607655de3513dbb48a4fc2407d53785133c8eada9aa54b9e7214935d08"
+claim_boundary = "An asserted, content-bound record that this exact spec content was observed by the named reviewer and reached the labeled advisory maintenance disposition; the PR review that lands the receipt is the verification act."
+non_claims = ["specification correctness or completeness", "normative document status, requirement lifecycle, implementation, evidence, or support state", "acceptance, deprecation, supersession, migration, merge eligibility, or branch protection"]

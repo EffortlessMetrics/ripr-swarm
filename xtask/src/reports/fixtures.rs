@@ -2205,7 +2205,7 @@ const REPAIR_REFUSAL_RULES: &[RefusalRule] = &[
 ///
 /// Masking the whole tail of every refusal let wording regress with the gate
 /// green (#12003), so only an arm whose sentence embeds a language, file or
-/// command (`REPAIR_REFUSAL_RULES`) and the seam count keep a `<reason>` mask;
+/// command (`REPAIR_REFUSAL_RULES`) keep a `<reason>` mask and the seam count is masked alone;
 /// all other arms, including their evidence lists and advice, are compared
 /// verbatim. A repair start that flips to a refusal, or the refusal line
 /// disappearing, is also drift.
@@ -2280,7 +2280,8 @@ fn transitional_refusal_aliases_apply(
 }
 
 /// Replace the seam count of the untied-seams opening so the count (which
-/// moves with unrelated seams) is not golden-pinned.
+/// moves with unrelated seams) is not golden-pinned. The rest of the sentence,
+/// including its advice, is kept verbatim so rewording it is golden drift.
 fn normalize_seam_count(body: &str) -> Option<String> {
     let rest = body.strip_prefix("ripr found ")?;
     let digits = rest.chars().take_while(char::is_ascii_digit).count();
@@ -2293,10 +2294,11 @@ fn normalize_seam_count(body: &str) -> Option<String> {
         .or_else(|| after.strip_prefix(" spot"))
         .or_else(|| after.strip_prefix(" seams"))
         .or_else(|| after.strip_prefix(" seam"))?;
-    after.strip_prefix(
+    let tail = after.strip_prefix(
         " in this finding's file, but could not tie one to this finding's changed line",
     )?;
-    Some(format!("{SEAMS_UNTIED_OPENING}<reason>"))
+    // Only the count is masked; the advice tail stays compared verbatim (#17303).
+    Some(format!("{SEAMS_UNTIED_OPENING}{tail}"))
 }
 
 /// Opening of the `PreviewPacketNotComplete` sentence (#12086). It embeds the
@@ -5165,6 +5167,38 @@ mod tests {
             ),
             "  no repair start offered: classifying the finding's seams failed<reason>"
         );
+    }
+
+    /// #17303: only the untied-seams count is masked; the advice tail is pinned.
+    #[test]
+    fn untied_seams_mask_hides_only_the_count() {
+        let wrap = |body: &str| format!("  {REPAIR_REFUSAL_MARKER}{body}\n");
+        let sentence = |count: &str, noun: &str, tail: &str| {
+            format!(
+                "ripr found {count} {noun} in this finding's file, but could not tie one to this finding's changed line{tail}"
+            )
+        };
+        let tail = ", so it cannot pick one for you; `ripr pilot` lists them, or follow the Next step above";
+        let masked = |count: &str, noun: &str, tail: &str| {
+            mask_repair_refusal_reason(&wrap(&sentence(count, noun, tail)))
+        };
+        // The count (and its plural) varies: equal.
+        assert_eq!(masked("3", "spots", tail), masked("12", "spots", tail));
+        assert_eq!(masked("1", "spot", tail), masked("7", "spots", tail));
+        // The masked line keeps the advice tail verbatim.
+        assert!(masked("3", "spots", tail).ends_with(&format!("{tail}\n")));
+        // Negative experiment: advice reworded, truncated or dropped is drift.
+        for changed in [
+            ", so it cannot pick one for you; run `ripr pilot`",
+            ", so it cannot pick one for you",
+            "",
+        ] {
+            assert_ne!(
+                masked("3", "spots", tail),
+                masked("3", "spots", changed),
+                "tail `{changed}` must be drift"
+            );
+        }
     }
 
     #[test]

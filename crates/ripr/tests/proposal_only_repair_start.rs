@@ -671,3 +671,41 @@ fn package_name_preflight_agrees_with_cargo_metadata() -> Result<(), String> {
     }
     Ok(())
 }
+
+const PRIVATE_DISCOUNT_FN: &str = "pub(crate) fn discount(amount: i32, threshold: i32) -> i32 {\n    if amount >= threshold {\n        amount - 10\n    } else {\n        amount\n    }\n}\n";
+
+/// #15279: a seam in a private module has no place in `tests/`, which links
+/// the library from outside. The refusal must not send the reader there; it
+/// names the crate's own out-of-line test module and keeps the stub route.
+#[test]
+fn private_owner_refusal_names_the_in_crate_test_module_not_tests_dir() -> Result<(), String> {
+    let lib = "mod pricing;\n\npub fn public_total() {}\n\n#[cfg(test)]\nmod tests;\n";
+    let fixture = fixture_with("a0-private-owner", lib, true)?;
+    write(&fixture.root, "src/pricing.rs", PRIVATE_DISCOUNT_FN)?;
+    write(
+        &fixture.root,
+        "src/tests.rs",
+        "use crate::pricing::discount;\n\n#[test]\nfn discounts() {\n    assert!(discount(5, 10) <= 5);\n}\n",
+    )?;
+    commit_all(&fixture.root, "private owner")?;
+    let output = start(&fixture.root)?;
+    let text = combined(&output);
+    if output.status.success()
+        || !text.contains(NO_TEST_ROUTE_CODE)
+        || !text.contains("src/pricing.rs:")
+    {
+        return Err(format!("expected a no-test-route refusal\n{text}"));
+    }
+    if text.contains("by hand in a file in `tests/`") || text.contains("safely add to") {
+        return Err(format!("private owner was sent to `tests/`\n{text}"));
+    }
+    if !text.contains("`src/tests.rs`")
+        || !text.contains("ripr agent stub")
+        || !text.contains("cannot confirm that a file in `tests/` can import its owner")
+    {
+        return Err(format!(
+            "refusal names neither `src/tests.rs` nor the stub\n{text}"
+        ));
+    }
+    Ok(())
+}
