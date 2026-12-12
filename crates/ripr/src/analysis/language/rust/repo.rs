@@ -151,6 +151,8 @@ impl RustAdapter {
 
         for path in &production_files {
             let probes = analysis_probes::probes_for_repo_file_seeded(&options.root, path, &index);
+            let source = rust_index::find_file_facts(&index, path)
+                .map(|facts| crate::analysis::diff::OwnerSource::new(facts.data().source.as_ref()));
             for seeded in probes {
                 seeded.record_span(&mut parser_spans);
                 let probe = seeded.probe;
@@ -172,7 +174,7 @@ impl RustAdapter {
                         &transitive_reach,
                         None,
                         Some(&value_origins),
-                        None,
+                        classifier::OwnerInput::Repo(source.as_ref()),
                     );
                 finding.language = Some(LanguageId::Rust);
                 finding.source_currentness = SourceCurrentness::CandidateCurrent;

@@ -156,7 +156,7 @@ fn read_in(
     Ok(constant_tail_change(
         &probe,
         &function,
-        &changed_file,
+        &OwnerChanges::new(&changed_file, Some(new)),
         &index,
         &modules,
         // As in production: the diff-wide base-side scan, here over the
@@ -708,8 +708,7 @@ fn read_deleted_guard(
     Ok(deleted_guard_agreement(
         &probe,
         &function,
-        &changed_file,
-        &index,
+        &OwnerChanges::new(&changed_file, Some(new)),
         &modules,
     ))
 }

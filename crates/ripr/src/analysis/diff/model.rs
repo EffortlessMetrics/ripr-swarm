@@ -5,6 +5,7 @@ use std::path::PathBuf;
 // Comparisons inside the standard library's ordered collections are excluded.
 #[cfg(test)]
 thread_local! {
+    static PAIRING_PASSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static RUN_WORK: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
 }
 macro_rules! run_work {
@@ -78,6 +79,8 @@ impl ChangedFile {
     /// Built in one pass over the file's lines, so a large added block costs
     /// O(n log n), not a scan per line.
     pub(crate) fn replacement_counterparts(&self) -> BTreeMap<usize, &ChangedLine> {
+        #[cfg(test)]
+        PAIRING_PASSES.update(|passes| passes + 1);
         let mut pairs = BTreeMap::new();
         for run in self.replacement_runs() {
             if run.interrupted || run.removed.len() != run.len() {
