@@ -545,3 +545,29 @@ fn a_capped_related_test_list_without_a_strong_row_decides_no_strength_relation(
     }
     Ok(())
 }
+
+// #19196: a moved or renamed item has a new gap id at head. Head-side readers
+// look the delta up by that id, so the row is keyed by it and the base id is
+// kept beside it.
+#[test]
+fn a_mapped_delta_is_keyed_by_the_head_gap_id() -> Result<(), String> {
+    let base = snapshot_text(&[seam_json("gap:before", "weak")]);
+    let head = snapshot_text(&[seam_json("gap:after", "weak")]);
+    let value = compare_text(&base, &head)?;
+    let delta = &value["deltas"][0];
+    if value["deltas"].as_array().map(Vec::len) != Some(1)
+        || delta["match_kind"] != "rename_or_move"
+        || delta["canonical_gap_id"] != "gap:after"
+        || delta["base_canonical_gap_id"] != "gap:before"
+    {
+        return Err(format!("mapped row is not keyed by the head id: {value}"));
+    }
+
+    // An exact match has one id and carries no separate base id.
+    let value = compare_text(&base, &base)?;
+    let delta = &value["deltas"][0];
+    if delta["canonical_gap_id"] != "gap:before" || delta.get("base_canonical_gap_id").is_some() {
+        return Err(format!("exact row changed: {value}"));
+    }
+    Ok(())
+}
