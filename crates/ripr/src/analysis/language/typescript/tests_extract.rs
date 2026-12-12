@@ -4,6 +4,8 @@ use super::*;
 
 #[path = "tests_extract_hook_identity.rs"]
 mod hook_identity;
+#[path = "local_registration.rs"]
+mod local_registration;
 use hook_identity::HookCalls;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -338,6 +340,14 @@ fn extract_tests_expanding_suite_factories(
             &SourceText::new(source),
             &imports,
             &mut scope,
+            &mut tests,
+        );
+        local_registration::collect(
+            &ret.program,
+            file,
+            &SourceText::new(source),
+            &imports,
+            &scope,
             &mut tests,
         );
         // Comments, module specifiers and call-statement name literals are

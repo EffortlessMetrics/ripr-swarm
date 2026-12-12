@@ -27,6 +27,7 @@ crates/ripr/src/analysis/language/python/table_reads_tests.rs
 crates/ripr/src/analysis/language/rust/injected_classify_panic_tests.rs
 crates/ripr/src/analysis/language/typescript/decorated_entries_tests.rs
 crates/ripr/src/analysis/language/typescript/literal_mask_tests.rs
+crates/ripr/src/analysis/language/typescript/local_registration.rs
 crates/ripr/src/analysis/language/typescript/parse/injected_worker_panic_tests.rs
 crates/ripr/src/analysis/language/typescript/tests/issue7483_masker_tests.rs
 crates/ripr/src/analysis/language/typescript/tests/issue7813_alias_member_tests.rs
