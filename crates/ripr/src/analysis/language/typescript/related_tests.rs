@@ -6147,6 +6147,8 @@ fn owner_name_destructure_inits(test: &TypeScriptTest, owner_name: &str) -> Vec<
 struct OwnerNameDestructure {
     init: String,
     binds_owner_name: bool,
+    /// Declared with `const`, so no later write can rebind it.
+    is_const: bool,
 }
 
 fn owner_name_destructure_bindings(
@@ -6166,6 +6168,7 @@ fn owner_name_destructure_bindings(
             let after_keyword = ["const ", "let ", "var "]
                 .into_iter()
                 .find_map(|keyword| trimmed.strip_prefix(keyword))?;
+            let is_const = trimmed.starts_with("const ");
             let open = after_keyword.find('{')?;
             let close_rel = after_keyword[open..].find('}')? + open;
             let owner_parts: Vec<&str> = after_keyword[open + 1..close_rel]
@@ -6190,6 +6193,7 @@ fn owner_name_destructure_bindings(
                     .unwrap_or("")
                     .to_string(),
                 binds_owner_name,
+                is_const,
             })
         })
         .collect()
@@ -6257,6 +6261,15 @@ fn owner_name_required_through_reexport(
         return false;
     }
     let bindings = owner_name_destructure_bindings(test, &owner.name);
+    // Only `const` bindings: a `let`/`var` destructure can be reassigned
+    // or read before its hoisted declaration runs. And every destructuring
+    // pattern of the masked body that names the owner must be one of these
+    // lines: a renamed rebind elsewhere (`const { other: owner } = ...`) or
+    // an accepted line that sits inside a comment or string leaves the
+    // call's binding in doubt.
+    if !owner_name_destructures_are_settled(test, &owner.name, &bindings) {
+        return false;
+    }
     let mut through_reexport = false;
     for binding in &bindings {
         if destructure_requires_owner_through_reexport(
@@ -6321,7 +6334,13 @@ fn owner_name_destructure_binding_mismatch(
         ImportSourceResolution::OtherModule => Some(OwnerBindingMismatch::Unrelated),
         ImportSourceResolution::Unresolved => Some(OwnerBindingMismatch::Unresolved),
     };
-    owner_name_destructure_bindings(test, &owner.name)
+    let bindings = owner_name_destructure_bindings(test, &owner.name);
+    // The barrel exemption needs the same settled bindings the relation arm
+    // does, or a rebind the line scanner missed reads as the owner.
+    let reexport_index = reexport_index.filter(|_| {
+        !bindings.is_empty() && owner_name_destructures_are_settled(test, &owner.name, &bindings)
+    });
+    bindings
         .iter()
         .map(|binding| {
             let init = &binding.init;
@@ -6497,6 +6516,37 @@ pub(crate) fn named_import_owner_locals<'t>(
 /// (`import { owner as local }`, `import local from`) has no destructuring
 /// that could re-anchor it to the owner, so this reads more widely than the
 /// owner-name check and fails closed.
+/// Whether every destructure that names the owner in the test body is a
+/// `const` line the line scanner read (#6940): see
+/// [`owner_name_required_through_reexport`].
+fn owner_name_destructures_are_settled(
+    test: &TypeScriptTest,
+    owner_name: &str,
+    bindings: &[OwnerNameDestructure],
+) -> bool {
+    bindings.iter().all(|binding| binding.is_const)
+        && destructure_patterns_naming(&test.body_text, owner_name) == bindings.len()
+}
+
+/// How many `const`/`let`/`var` destructuring patterns in `body`, with
+/// literals and comments masked, reference `name` (#6940).
+fn destructure_patterns_naming(body: &str, name: &str) -> usize {
+    let masked = ts_mask_literals_and_comments(body);
+    ["const", "let", "var"]
+        .into_iter()
+        .map(|keyword| {
+            identifier_offsets(&masked, keyword)
+                .into_iter()
+                .map(|at| {
+                    declarator_patterns(&masked[at + keyword.len()..])
+                        .filter(|pattern| ts_references_identifier(pattern, name))
+                        .count()
+                })
+                .sum::<usize>()
+        })
+        .sum()
+}
+
 fn local_destructured_in_test_body(body: &str, local: &str) -> bool {
     let masked = ts_mask_literals_and_comments(body);
     ["const", "let", "var"].into_iter().any(|keyword| {

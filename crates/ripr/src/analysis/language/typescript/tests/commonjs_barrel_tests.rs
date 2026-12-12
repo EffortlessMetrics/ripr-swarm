@@ -634,6 +634,29 @@ fn body_local_destructured_require_controls_stay_unchained() -> Result<(), Strin
         "module.exports = { parse: require('./parse') };\n",
         "test('parses', () => {\n  const { parse } = interop(require('../lib/index.js'));\n  expect(parse('a=1')).toEqual(['a=1']);\n});\n",
     )?;
+    // Review of #6940: a renamed rebind of the owner name in another block,
+    // a reassignable `let`, and a destructure line inside a comment or a
+    // template string never bind the call to the owner.
+    not_chained(
+        "cjs-c-body-renamed-rebind",
+        "module.exports = { parse: require('./parse') };\n",
+        "test('parses', () => {\n  const { parse } = require('../lib/index.js');\n  {\n    const { other: parse } = require('../lib/other.js');\n    expect(parse('a=1')).toEqual(['a=1']);\n  }\n});\n",
+    )?;
+    not_chained(
+        "cjs-c-body-let-reassigned",
+        "module.exports = { parse: require('./parse') };\n",
+        "test('parses', () => {\n  let { parse } = require('../lib/index.js');\n  parse = () => ['a=1'];\n  expect(parse('a=1')).toEqual(['a=1']);\n});\n",
+    )?;
+    not_chained(
+        "cjs-c-body-commented",
+        "module.exports = { parse: require('./parse') };\n",
+        "test('parses', () => {\n  /*\n  const { parse } = require('../lib/index.js');\n  */\n  expect(parse('a=1')).toEqual(['a=1']);\n});\n",
+    )?;
+    not_chained(
+        "cjs-c-body-template",
+        "module.exports = { parse: require('./parse') };\n",
+        "test('parses', () => {\n  const text = `\n  const { parse } = require('../lib/index.js');\n  `;\n  expect(parse(text)).toEqual(['a=1']);\n});\n",
+    )?;
     not_chained(
         "cjs-c-body-mocked",
         "module.exports = { parse: require('./parse') };\n",

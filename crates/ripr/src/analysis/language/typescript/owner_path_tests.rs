@@ -691,6 +691,13 @@ fn owner_path_require_destructure_through_barrel_controls() -> Result<(), String
         test_source: "test('discounts', () => {\n  const { applyDiscount } = require('../src/index');\n  expect(applyDiscount(100)).toBe(90);\n  {\n    const { applyDiscount } = require('../src/factory');\n    expect(applyDiscount(10)).toBe(9);\n  }\n});\n",
         ..rejected
     })?;
+    // Review of #6940: a renamed rebind of the owner name elsewhere in the
+    // body leaves the binding unsettled, so the barrel line is not exempt.
+    check(&Case {
+        name: "barrel plus a renamed rebind",
+        test_source: "test('discounts', () => {\n  const { applyDiscount } = require('../src/index');\n  {\n    const { discount: applyDiscount } = require('../src/factory');\n    expect(applyDiscount(10)).toBe(9);\n  }\n});\n",
+        ..rejected
+    })?;
     // Without the index (re-export tracing off) the barrel is just another
     // module, exactly as before #6940.
     check(&Case {
