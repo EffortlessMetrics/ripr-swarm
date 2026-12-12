@@ -140,3 +140,22 @@ fn a_change_before_the_throw_site_keeps_the_message_reading() {
         "  if (b) throw new TypeError('bad');"
     ));
 }
+
+/// A built-in class swap carries the same message on both versions (#17989):
+/// a payload without a class check reads alike on both and earns no credit.
+/// Pins main's class-only rule on this arm after the #17576 merge.
+#[test]
+fn a_builtin_class_only_swap_never_credits_a_payload_without_a_class_check() {
+    let old = "throw new RangeError(\"bad\");";
+    let new = "throw new TypeError('bad');";
+    assert!(ErrorChangeFacts::read(Some(old), new).builtin_class_only);
+    assert!(!credits("{ message: 'bad' }", old, new));
+    assert!(credits("{ name: 'TypeError', message: 'bad' }", old, new));
+    assert!(credits("new TypeError('bad')", old, new));
+    // A `name` neither side carries fails on both versions.
+    assert!(!credits(
+        "{ name: 'SyntaxError', message: 'bad' }",
+        old,
+        new
+    ));
+}

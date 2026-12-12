@@ -126,8 +126,12 @@ pub(super) fn exact_message_payload_credits(text: &str, facts: &ErrorChangeFacts
             || facts.separates_shape(&pinned.message);
     }
     // A change before the throw site (`if (a) throw ...` to `if (b) throw
-    // ...`) keeps the existing reading.
-    if !facts.throw_prefix_unchanged || !thrown_message_unchanged(facts) {
+    // ...`) keeps the existing reading. A built-in class swap (#17989) never
+    // does: both versions carry the same message, so only a class check can
+    // credit it.
+    if !facts.builtin_class_only
+        && (!facts.throw_prefix_unchanged || !thrown_message_unchanged(facts))
+    {
         return true;
     }
     // The change lies inside the thrown expression and the thrown message
