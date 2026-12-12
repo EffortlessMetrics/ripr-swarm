@@ -604,25 +604,22 @@ impl ReExportIndex {
                 };
                 for exported in &call.entries {
                     let total = frame.hops + 1 + usize::from(exported.hops);
-                    let key = (
-                        normalized_module_path(file),
-                        exported.name.clone(),
-                        call.static_class.clone(),
-                        exported.namespace_member,
-                    );
+                    let key = (normalized_module_path(file), exported.name.clone());
                     let bound = if frame.closure {
                         MODULE_CLOSURE_MAX_HOPS
                     } else {
                         MODULE_ENTRY_MAX_HOPS
                     };
-                    // A call chain is preferred over a closure chain, then
-                    // the shorter chain.
-                    if total > bound
-                        || key.0 == owner_module
-                        || best.get(&key).is_some_and(|seen| {
-                            (seen.closure, usize::from(seen.hops)) <= (frame.closure, total)
-                        })
-                    {
+                    if total > bound || key.0 == owner_module {
+                        continue;
+                    }
+                    // A receiver-qualified call must not displace a plain export
+                    // with the same name. Within that identity prefer a call
+                    // chain over a closure chain, then the shorter chain.
+                    let key = (key, call.static_class.clone(), exported.namespace_member);
+                    if best.get(&key).is_some_and(|seen| {
+                        (seen.closure, usize::from(seen.hops)) <= (frame.closure, total)
+                    }) {
                         continue;
                     }
                     let mut via = frame.via.clone();
@@ -661,14 +658,12 @@ impl ReExportIndex {
                             over_fan_in_limit: true,
                         };
                     }
-                    // Only a plain function export can continue the import chain.
-                    // A static method or namespace member is reached through its
-                    // receiver, even if a different export uses the same name.
-                    if call.static_class.is_some() || entry.namespace_member {
-                        continue;
-                    }
                     frontier.push_back(Frame {
-                        stand_in: module_entry_owner(&skeleton, &entry),
+                        // Only a plain export can be imported by the next module.
+                        stand_in: match (&call.static_class, entry.namespace_member) {
+                            (None, false) => module_entry_owner(&skeleton, &entry),
+                            _ => continue,
+                        },
                         hops: total,
                         via,
                         names,
