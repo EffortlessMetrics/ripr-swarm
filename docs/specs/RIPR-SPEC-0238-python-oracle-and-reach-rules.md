@@ -2083,8 +2083,9 @@ mutant calibrates the rule; ripr reports only the static shape.
     `isinstance` checks against intact scalar builtins. It declines unknown
     calls and possible writes through shared objects on either side of the
     edit. The call-site reader requires direct references and handles up to
-    sixteen calls. A related test that calls the nested name itself keeps
-    its existing reading.
+    sixteen calls. A live call whose result is returned, passed on or
+    asserted keeps the credit, and so does a related test that calls the
+    nested name itself.
 32. **An assertion helper called as a module attribute reads like an
     imported helper only when the module binding is provably stable**
     (#13629). A call statement `module.helper(args)` substitutes `helper`'s
