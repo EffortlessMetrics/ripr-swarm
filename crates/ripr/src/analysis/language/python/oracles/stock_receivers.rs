@@ -19,7 +19,9 @@
 //!   (`T.LIMIT`) and `super(T, self)` hand nothing on. A decorated class,
 //!   `type(..)` or `__class__` anywhere in the file, and text the lexer cannot
 //!   follow to the end refuse too. Not covered: an instance handed on
-//!   (`soften(T("test_x"))`) and a class patched from another file.
+//!   (`soften(T("test_x"))`), `cls` handed on from a classmethod, the module
+//!   handed on (`sys.modules[__name__]`, `globals()`), and a class patched
+//!   from another file.
 //!
 //! A call is judged by the innermost class statement that contains it, so a
 //! mixin with an unseen base elsewhere in the file no longer refuses every
@@ -370,18 +372,27 @@ impl<'m> Scope<'m> {
     fn reaches_class_without_name(&self) -> bool {
         let text = self.text;
         let mut hidden = PythonHiddenCode::new(text);
-        let mut spots: Vec<usize> = ["type(self", "__class__"]
-            .iter()
-            .flat_map(|needle| text.match_indices(needle).map(|(at, _)| at))
-            .collect();
+        let is_word = |ch: char| ch.is_alphanumeric() || ch == '_';
+        let mut spots: Vec<usize> = Vec::new();
+        for (at, _) in text.match_indices("__class__") {
+            spots.push(at);
+        }
+        // `type(self)`, with any spaces or tabs around the parenthesis.
+        for (at, _) in text.match_indices("type") {
+            let rest = text[at + "type".len()..].trim_start_matches([' ', '\t']);
+            let Some(inner) = rest.strip_prefix('(') else {
+                continue;
+            };
+            let inner = inner.trim_start_matches([' ', '\t']);
+            if inner.starts_with("self")
+                && !inner["self".len()..].chars().next().is_some_and(is_word)
+                && !text[..at].chars().next_back().is_some_and(is_word)
+            {
+                spots.push(at);
+            }
+        }
         spots.sort_unstable();
-        spots.into_iter().any(|at| {
-            let word_before = text[..at]
-                .chars()
-                .next_back()
-                .is_some_and(|ch| ch.is_alphanumeric() || ch == '_');
-            !word_before && !hidden.hides(at)
-        })
+        spots.into_iter().any(|at| !hidden.hides(at))
     }
 
     fn class_is_stock(&self, class: &ast::StmtClassDef, depth: usize) -> bool {

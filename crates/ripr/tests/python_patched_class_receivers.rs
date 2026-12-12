@@ -140,7 +140,13 @@ fn a_class_handed_on_as_a_value_does_not_keep_stock_assert_receivers() -> Result
         (
             "type-of-self",
             format!(
-                "{HEAD}\n\nclass AgeChecks(TestCase):\n    def setUp(self):\n        helpers.soften(type(self))\n\n{BOUNDARY}"
+                "{HEAD}\n\nclass AgeChecks(TestCase):\n    def setUp(self):\n        helpers.soften(type( self ))\n\n{BOUNDARY}"
+            ),
+        ),
+        (
+            "dunder-class",
+            format!(
+                "{HEAD}\n\nclass AgeChecks(TestCase):\n    def setUp(self):\n        helpers.soften(self.__class__)\n\n{BOUNDARY}"
             ),
         ),
         (

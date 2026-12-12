@@ -447,8 +447,10 @@ mock expectations, and custom `assert_*` helpers.
   A class decorator other than `unittest.skip`, `skipIf`, `skipUnless` or
   `expectedFailure` (spelled through `unittest`), `type(self` or `__class__`
   anywhere in the file, and text the lexer cannot follow to the end refuse
-  the same way. An instance handed on (`soften(AgeChecks("test_x"))`) and a
-  class patched from another file are not detected.
+  the same way. An instance handed on (`soften(AgeChecks("test_x"))`), `cls`
+  handed on from a classmethod such as `setUpClass`, the module handed on
+  (`sys.modules[__name__]`, `globals()`) and a class patched from another
+  file are not detected.
   `is not`, `is None`, `isinstance`, `assertIsNot`, `assertIsNotNone`, bare
   truthiness on a non-bool owner and non-literal arguments stay uncredited
   (the pytest `is True` / `is False` forms take the #15310 parametrize-argname
