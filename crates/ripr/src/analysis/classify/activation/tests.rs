@@ -4272,6 +4272,51 @@ fn rstest_case_rows_cross_constant_table_rows_for_owner_call_inputs() {
     assert!(pairs.contains(&("99", "100")));
 }
 
+/// An rstest test calling `eq(left, right)` with `cases` `#[case]` rows
+/// and a `for right in [..]` table of `table` rows.
+fn case_by_table_rows(cases: usize, table: usize) -> Vec<Vec<ParameterValue>> {
+    let table_cells = (0..table)
+        .map(|row| row.to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let body = format!(
+        "fn t(#[case] left: u32) {{\n    for right in [{table_cells}] {{\n        assert_eq!(eq(left, right), left == right);\n    }}\n}}"
+    );
+    let mut test = test_with_body_calls(&body, &[(13, "eq(left, right)")]);
+    test.calls[0].name = "eq".into();
+    let mut attrs = vec!["#[rstest]".to_string()];
+    attrs.extend((0..cases).map(|case| format!("#[case({})]", 1000 + case)));
+    test.attrs = attrs.into();
+    owner_call_parameter_values(
+        &[&test],
+        "eq",
+        false,
+        &["left".to_string(), "right".to_string()],
+    )
+}
+
+#[test]
+fn rstest_case_by_table_expansion_past_its_budget_contributes_no_rows() {
+    // #18002: 64 x 64 = 4096 rows is the whole budget and expands in full;
+    // 65 x 64 = 4160 is past it, so the call contributes no rows at all
+    // rather than a truncated subset that could misstate which inputs ran.
+    // 65 x 63 = 4095 still expands, so 65 cases alone are readable and the
+    // empty result comes from the budget. The classifier then keeps the
+    // boundary unresolved (owner_pin_execution case_table_budget).
+    let at_budget = case_by_table_rows(64, 64);
+    assert_eq!(at_budget.len(), 4096);
+    assert!(at_budget.iter().any(|row| {
+        row.iter()
+            .any(|cell| cell.parameter == "left" && cell.value == "1063")
+            && row
+                .iter()
+                .any(|cell| cell.parameter == "right" && cell.value == "63")
+    }));
+    assert_eq!(case_by_table_rows(65, 63).len(), 4095);
+    assert!(case_by_table_rows(65, 64).is_empty());
+    assert!(!case_table_product_within_budget(usize::MAX, 2));
+}
+
 #[test]
 fn rstest_case_columns_stay_correlated_without_inventing_cross_pairs() {
     // #7127 negative control: columns of one `#[case(a, b, c)]` row zip
