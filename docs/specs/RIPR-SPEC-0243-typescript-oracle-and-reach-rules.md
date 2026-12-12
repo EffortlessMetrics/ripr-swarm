@@ -1482,6 +1482,16 @@ package name, which is always on. Anything else is unresolved, and an
 owner import through an unresolved alias reports
 `typescript_path_alias_unresolved`.
 
+When the workspace root is known, a direct relative import must also
+identify the edited file (#11034). An explicit sibling such as `x.js`
+beside `x.ts` names its own file. A missing JavaScript spelling can name
+one compatible TypeScript source under the extension rewrites in
+RIPR-SPEC-0099. An extensionless import with competing source files,
+a join above the workspace, or an uncertain file probe cannot establish
+the binding. These probes use the same committed or working files as the
+analysis. A possibly matching second binding still withholds credit when
+another member could replace the observed one under rule 5.
+
 Mocks and spies: `vi.` or `jest.` with `mock`, `doMock`,
 `unstable_mockModule` or `setMock`, and `mock.module` from `bun:test` or
 `node:test`, are mocks at any depth. A non-string specifier counts as an

@@ -134,6 +134,17 @@ pub(crate) fn output_language_for(path: &Path) -> DomainLanguageId {
     }
 }
 
+/// Source extensions a JavaScript output spelling can stand for.
+pub(crate) fn typescript_rewrite_targets(ext: &str) -> &'static [&'static str] {
+    match ext {
+        "js" => &["ts", "tsx"],
+        "jsx" => &["tsx"],
+        "mjs" => &["mts"],
+        "cjs" => &["cts"],
+        _ => &[],
+    }
+}
+
 pub(crate) fn relative_import_base(test_file: &Path, source: &str) -> Option<PathBuf> {
     // Lexically normalize the joined path so `..` segments collapse before
     // probing; the test file and specifier are workspace-relative strings.
