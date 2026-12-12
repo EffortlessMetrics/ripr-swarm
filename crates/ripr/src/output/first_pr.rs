@@ -1,6 +1,7 @@
 use crate::agent::command_specs::report_regeneration_command_spec_from_display;
 use crate::agent::loop_commands::{
     PILOT_BEFORE_SNAPSHOT_ARTIFACT, check_repo_exposure_command, display_path, shell_arg,
+    tokenize_command_words,
 };
 use crate::app::agent_status::pilot_select_command;
 use crate::domain::CommandSpec;
@@ -3153,7 +3154,7 @@ fn why_for_gap_inner(kind: &str, language: Option<&str>) -> String {
 /// unbalanced quotes, a trailing escape, another program, or an unquoted
 /// shell operator (a redirect or a chained command writes elsewhere).
 fn ripr_command_words(command: &str) -> Option<Vec<(String, bool)>> {
-    let words = tokenize_command_words(command)?;
+    let words = tokenize_command_words(command, |_, _| false, |_| false)?.pop()?;
     if words.first().map(|(word, _)| word.as_str()) != Some("ripr") {
         return None;
     }
@@ -3161,52 +3162,6 @@ fn ripr_command_words(command: &str) -> Option<Vec<(String, bool)>> {
         !quoted && matches!(word.as_str(), ">" | ">>" | "|" | "&&" | "||" | ";")
     });
     (!operator).then_some(words)
-}
-
-/// Split a printed command into words, each with whether any part of it was
-/// quoted. `None` for unbalanced quotes or a trailing escape. Shell operators
-/// stay ordinary unquoted words: the caller decides what they mean.
-fn tokenize_command_words(command: &str) -> Option<Vec<(String, bool)>> {
-    let mut words: Vec<(String, bool)> = Vec::new();
-    let mut current = String::new();
-    let mut quoted_word = false;
-    let mut in_word = false;
-    let mut quote: Option<char> = None;
-    let mut chars = command.chars();
-    while let Some(character) = chars.next() {
-        match (quote, character) {
-            (Some(active), value) if value == active => quote = None,
-            (Some('"'), '\\') => current.push(chars.next()?),
-            (Some(_), value) => current.push(value),
-            (None, '\'' | '"') => {
-                quote = Some(character);
-                quoted_word = true;
-                in_word = true;
-            }
-            (None, '\\') => {
-                current.push(chars.next()?);
-                in_word = true;
-            }
-            (None, value) if value.is_whitespace() => {
-                if in_word {
-                    words.push((std::mem::take(&mut current), quoted_word));
-                }
-                quoted_word = false;
-                in_word = false;
-            }
-            (None, value) => {
-                current.push(value);
-                in_word = true;
-            }
-        }
-    }
-    if quote.is_some() {
-        return None;
-    }
-    if in_word {
-        words.push((current, quoted_word));
-    }
-    Some(words)
 }
 
 /// Value of the last unquoted `flag` in a ripr command's words.

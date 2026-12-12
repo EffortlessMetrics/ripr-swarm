@@ -51,10 +51,17 @@ impl Subject {
         Ok(Self(root))
     }
 
+    fn check_command(&self, format: &str) -> std::process::Command {
+        let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_ripr"));
+        command
+            .args(["check", "--quiet", "--format", format, "--root"])
+            .arg(&self.0);
+        command
+    }
+
     fn check_json(&self) -> Result<String, String> {
-        let output = std::process::Command::new(env!("CARGO_BIN_EXE_ripr"))
-            .args(["check", "--quiet", "--format", "json", "--root"])
-            .arg(&self.0)
+        let output = self
+            .check_command("json")
             .arg("--diff")
             .arg(self.0.join("change.diff"))
             .output()
@@ -66,6 +73,23 @@ impl Subject {
             ));
         }
         String::from_utf8(output.stdout).map_err(|e| e.to_string())
+    }
+
+    fn readiness(&self) -> Result<serde_json::Value, String> {
+        let output = self
+            .check_command("repo-exposure-json")
+            .output()
+            .map_err(|error| error.to_string())?;
+        if !output.status.success() {
+            return Err(String::from_utf8_lossy(&output.stderr).into_owned());
+        }
+        let report: serde_json::Value =
+            serde_json::from_slice(&output.stdout).map_err(|error| error.to_string())?;
+        report["limitations"]
+            .as_array()
+            .and_then(|rows| rows.iter().find_map(|row| row.get("typescript_readiness")))
+            .cloned()
+            .ok_or_else(|| format!("missing readiness in {report}"))
     }
 }
 
@@ -122,5 +146,65 @@ fn single_runner_script_keeps_the_package_manager_fallback() -> Result<(), Strin
     if !json.contains("pnpm test -- test/size.test.js") {
         return Err(format!("expected the pnpm fallback in: {json}"));
     }
+    Ok(())
+}
+
+#[test]
+fn readiness_counts_registered_node_suites_under_a_dispatcher() -> Result<(), String> {
+    let subject = Subject::create("pnpm run /^test:/", NODE_TEST_JS)?;
+    let one = subject.readiness()?;
+    assert_eq!(one["runner_status"], "resolved");
+    assert_eq!(one["verify_command_count"], 1);
+    assert!(
+        subject
+            .check_json()?
+            .contains("node --test test/size.test.js")
+    );
+    let foreign = format!(
+        "/*\nimport {{ test }} from 'node:test';\n*/\nimport {{ mock }} from 'node:test';\n{UVU_TEST_JS}"
+    );
+    let foreign_only = Subject::create("pnpm run /^test:/", &foreign)?;
+    assert!(!foreign_only.check_json()?.contains("node --test"));
+    assert_eq!(foreign_only.readiness()?["verify_command_count"], 0);
+    std::fs::write(subject.0.join("test/other.test.js"), &foreign)
+        .map_err(|error| error.to_string())?;
+    let mixed = subject.readiness()?;
+    assert_eq!(mixed["runner_status"], "partial");
+    assert_eq!(mixed["test_file_count"], 2);
+    assert_eq!(mixed["verify_command_count"], 1);
+    Ok(())
+}
+
+#[test]
+fn only_a_direct_runner_with_a_quoted_pattern_accepts_the_file() -> Result<(), String> {
+    for (script, count) in [
+        ("node scripts/runner.cjs -t 'a|b'", 1),
+        ("node scripts/runner.cjs -t 'a|b'|cat", 0),
+        ("NODE_ENV=test sh -c 'node --test'", 0),
+        ("env NODE_ENV=test sh -c 'node --test'", 0),
+        ("NODE_ENV=test bash -o pipefail -c 'uvu tests'", 0),
+        ("xo&&sh -c 'node --test'", 0),
+        ("env NODE_ENV=test node scripts/runner.cjs -t 'a|b'", 1),
+    ] {
+        let subject = Subject::create(script, UVU_TEST_JS)?;
+        assert_eq!(
+            subject
+                .check_json()?
+                .contains("pnpm test -- test/size.test.js"),
+            count == 1
+        );
+        assert_eq!(
+            subject.readiness()?["verify_command_count"],
+            count,
+            "{script}"
+        );
+    }
+    let registered = Subject::create("env CI=1 sh -c 'node --test'", NODE_TEST_JS)?;
+    assert!(
+        registered
+            .check_json()?
+            .contains("node --test test/size.test.js")
+    );
+    assert_eq!(registered.readiness()?["verify_command_count"], 1);
     Ok(())
 }

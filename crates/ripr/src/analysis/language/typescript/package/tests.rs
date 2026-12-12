@@ -1283,12 +1283,54 @@ fn test_script_that_chains_or_dispatches_cannot_forward_a_file() {
         "xo && ava",
         "tsc; uvu tests",
         "cat list | xargs uvu",
+        "uvu tests 'a|b'&&echo done",
+        "uvu tests \"unfinished|pattern",
+        "uvu -t 'a|b' # trailing file would be commented out",
+        "sh -c 'uvu && report'",
+        "NODE_ENV=test sh -c 'node --test'",
+        "env NODE_ENV=test sh -c 'node --test'",
+        "NODE_ENV=test bash -o pipefail -c 'uvu tests'",
+        "bash -O extglob -c 'uvu tests'",
+        "sh -c 'node --test'&&echo done",
+        "uvu tests;",
+        "/usr/bin/env -S 'sh -c uvu'",
+        "CI=1 cross-env NODE_ENV=test pnpm run test:unit",
+        "/bin/bash -e -c 'uvu && report'",
     ] {
         assert!(test_script_cannot_forward_file(script), "{script}");
     }
-    for script in ["uvu tests", "tap", "node --test", "c8 uvu tests", ""] {
+    for script in [
+        "uvu tests",
+        "tap",
+        "node --test",
+        "c8 uvu tests",
+        "",
+        "jest -t 'a|b'",
+        "CI=1 NODE_ENV='test mode' node runner.cjs -t 'a|b'",
+        "env NODE_ENV=test node runner.cjs",
+        r#"uvu -t "a;b&&c""#,
+        r"uvu -t a\|b",
+    ] {
         assert!(!test_script_cannot_forward_file(script), "{script}");
     }
+}
+
+#[test]
+fn an_inline_shell_program_is_not_a_framework_signal() {
+    for script in [
+        "NODE_ENV=test sh -c 'node --test'",
+        "env CI=1 bash -ec 'jest'",
+        "bash -o pipefail -c 'node --test'",
+        "xo && sh -c 'node --test'",
+        "xo&&env CI=1 bash -c 'jest'",
+        "xo # node --test",
+        "env -S 'sh -c vitest'",
+    ] {
+        let pkg = format!(r#"{{"scripts":{{"test":"{script}"}}}}"#);
+        assert_eq!(detect_framework(&pkg), None, "{script}");
+    }
+    let direct = r#"{"scripts":{"test":"env CI=1 node --test"}}"#;
+    assert_eq!(detect_framework(direct), Some(TsFramework::NodeTest));
 }
 
 #[test]
