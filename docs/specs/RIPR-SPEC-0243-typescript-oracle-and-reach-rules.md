@@ -1655,8 +1655,14 @@ StaticUnknown families always pass it.
   through their receiver or arguments, except that a receiver that is a
   parameter or import (an undeclared, non-builtin identifier) may run
   test-supplied code. `console`, `Math`, `JSON` and the other builtin
-  receivers, and pure string/array methods, never write the state. A bare
-  name of a test-built instance (`const r = new X()`), a callee that does not
+  receivers, and pure string/array methods, never write the state, unless
+  the test replaces that method with its own code (`console.log = (..) =>
+  ..`, or a spy or stub on it). The asserted root is resolved only when it is
+  an import, a `new X()` instance, or a local initialized from a literal that
+  names nothing and that the test never mentions again outside the
+  assertion; a local copied from other state, built from any other call, or
+  written or passed on after its declaration may hold what the statement
+  writes. A bare name of a test-built instance (`const r = new X()`), a callee that does not
   resolve to exactly one body (an import, a method inherited from an imported
   base class, a name declared twice, a bare `super(...)`, an unreadable
   file), a spy or mock call record (`spy.mock.calls`, a local made by
