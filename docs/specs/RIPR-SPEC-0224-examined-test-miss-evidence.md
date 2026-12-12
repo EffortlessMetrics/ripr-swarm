@@ -436,7 +436,14 @@ not yet satisfy all of it, and these gaps are tracked rather than claimed away:
   preview can still identify a place to add the missing assertion when no
   existing assertion supplies a headline.
   For a modeled Python predicate, the credited assertion must contain the
-  located call at the edited boundary. A name-only or file-only preview
+  located call at the edited boundary (#17225). Parameter cases from a
+  single source call share its original statement, even when the boundary
+  value appears in a later case. Multiple calls on one line remain ambiguous.
+  A lone test that discards the located boundary call and asserts on a
+  different input cannot supply the headline. For Python namesakes, qualify
+  an uncertain relation with the file and test start line so it affects only
+  the corresponding row. Legacy name-only evidence remains conservative.
+  A name-only or file-only preview
   relation remains navigational even when the legacy row omits a domain
   relation. Artifact replay preserves a unique observer’s source identity
   and abstains when that identity is ambiguous.

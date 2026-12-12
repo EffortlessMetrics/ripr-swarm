@@ -196,6 +196,13 @@ impl PythonBoundaryEvidence {
         alignments: &[super::sink_alignment::PythonRowSinkAlignment],
         candidates: &[PythonRelatedCandidate<'_>],
     ) -> Vec<String> {
+        // A lone boundary witness needs no ranking evidence, but a split
+        // call still needs an explicit abstention. Preserve the original
+        // behavior for readers that supply no statement location.
+        let singleton = rows.len() == 1;
+        if singleton && self.observed_calls.is_empty() {
+            return Vec::new();
+        }
         let mut observers = Vec::new();
         for ((row, state), candidate) in rows.iter().zip(alignments).zip(candidates) {
             if state.state
@@ -216,6 +223,9 @@ impl PythonBoundaryEvidence {
                     })
             });
             if matched {
+                if singleton {
+                    return Vec::new();
+                }
                 observers.push(row.headline_observer_evidence());
             }
         }
@@ -508,11 +518,19 @@ pub(super) fn python_boundary_evidence(
     let mut observed_calls = std::collections::BTreeSet::new();
     let mut call_counts = BTreeMap::new();
     for row in &rows {
+        // Each source call contributes one row or one run of parametrized
+        // cases. Two distinct calls on a line must stay ambiguous (#17225).
+        if row.expansion.is_some_and(|case| !case.first) {
+            continue;
+        }
         *call_counts.entry((&row.file, row.line)).or_insert(0usize) += 1;
     }
     let mut record_observed = |row: &CallRow| {
         if call_counts.get(&(&row.file, row.line)) == Some(&1) {
-            observed_calls.insert((row.file.clone(), row.line, row.text.trim().to_string()));
+            let statement = row
+                .expansion
+                .map_or(row.text.as_str(), |case| &row.text[..case.statement_len]);
+            observed_calls.insert((row.file.clone(), row.line, statement.trim().to_string()));
         }
     };
     let mut observed_new = false;
@@ -1968,9 +1986,18 @@ pub(super) struct Binding {
     pub(super) from_default: bool,
 }
 
+/// Preserve the original statement boundary independently of display labels.
+/// A parameter value can itself contain the label delimiter.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct CaseExpansion {
+    first: bool,
+    statement_len: usize,
+}
+
 /// One analyzable call to the owner from a strong related test.
 #[derive(Clone, Debug)]
 pub(super) struct CallRow {
+    pub(super) expansion: Option<CaseExpansion>,
     /// Test file the call was read from (#8389).
     pub(super) file: std::path::PathBuf,
     pub(super) line: usize,
@@ -2152,7 +2179,7 @@ fn candidate_call_rows(
                                 })
                             })
                         });
-                        rows.extend(parametrize.cases.iter().map(|case| {
+                        rows.extend(parametrize.cases.iter().enumerate().map(|(index, case)| {
                             parametrize_case_row(
                                 &candidate.test.file,
                                 line,
@@ -2160,11 +2187,12 @@ fn candidate_call_rows(
                                 &bindings,
                                 (&elements, &dict_keys),
                                 &case_arguments,
-                                case,
+                                (index, case),
                             )
                         }));
                     }
                     _ => rows.push(CallRow {
+                        expansion: None,
                         file: candidate.test.file.clone(),
                         line,
                         text,
@@ -2453,7 +2481,7 @@ fn parametrize_case_row(
     bindings: &BTreeMap<String, Binding>,
     (elements, dict_keys): ArgumentDisplays<'_>,
     case_arguments: &[(String, String)],
-    case: &BTreeMap<String, String>,
+    (index, case): (usize, &BTreeMap<String, String>),
 ) -> CallRow {
     let mut bindings = bindings.clone();
     let mut elements = elements.clone();
@@ -2481,6 +2509,10 @@ fn parametrize_case_row(
         }
     }
     CallRow {
+        expansion: Some(CaseExpansion {
+            first: index == 0,
+            statement_len: text.len(),
+        }),
         file: file.to_path_buf(),
         line,
         text: format!("{text}{PARAMETRIZE_ROW_MARKER}{}]", shown.join(", ")),

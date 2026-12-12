@@ -2996,14 +2996,14 @@ fn classify_change_for_owner_inner<'a>(
         format!("owner: {}", owner.qualified_name),
         format!("owner_kind: {}", owner.kind_label()),
     ];
-    if related.len() > 1 && matches!(class, ExposureClass::Exposed) {
+    if matches!(class, ExposureClass::Exposed) {
         if let Some(boundary) = &boundary {
             evidence.extend(boundary.headline_observers(
                 &related,
                 &row_alignments,
                 &related_candidates,
             ));
-        } else {
+        } else if related.len() > 1 {
             surfaced_alignment.append_headline_observers(&related, &row_alignments, &mut evidence);
         }
     }
@@ -3202,11 +3202,24 @@ fn classify_change_for_owner_inner<'a>(
             ));
         }
         if candidate.relation.is_uncertain() {
-            evidence.push(format!(
+            // A heuristic namesake in another file must not veto this
+            // finding's exact observer. Preserve legacy evidence when the
+            // name alone is unique or a source path is not representable.
+            let mut item = format!(
                 "related_test_uncertain: {} ({})",
                 candidate.relation.as_str(),
                 test.name
-            ));
+            );
+            if related
+                .iter()
+                .filter(|row| row.name == test.name)
+                .nth(1)
+                .is_some()
+                && let Some(path) = test.file.to_str()
+            {
+                item.push_str(&format!(" at {}:{}", path.replace('\\', "/"), test.line));
+            }
+            evidence.push(item);
         }
         if let Some(control) = super::test_activation::never_runs(test) {
             evidence.push(format!(
