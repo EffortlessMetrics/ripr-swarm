@@ -1037,6 +1037,7 @@ Diff options:
 Update options:
   --baseline PATH               Reviewed baseline ledger to refresh.
   --current PATH                Current gate-decision JSON from `ripr gate evaluate`.
+                                A decision with status config_error is refused.
   --remove-resolved             Shrink-only mode; remove identities absent from current evidence.
   --migrate-legacy-identities   Replace reviewed legacy fallback identities with the
                                 unambiguously joined current canonical gap id. One of
@@ -1172,6 +1173,7 @@ Usage:
 Update options:
   --baseline PATH               Reviewed baseline ledger to refresh.
   --current PATH                Current gate-decision JSON from `ripr gate evaluate`.
+                                A decision with status config_error is refused.
   --remove-resolved             Shrink-only mode; remove identities absent from current evidence.
   --migrate-legacy-identities   Replace reviewed legacy fallback identities with the
                                 unambiguously joined current canonical gap id. One of

@@ -1,0 +1,11 @@
+# `ripr baseline update` refuses a config_error current gate decision and
+# leaves the reviewed baseline unchanged (#17842).
+[[extend]]
+id = "RIPR-SPEC-0016"
+tests = [
+  "crates/ripr/tests/baseline_update_config_error.rs::baseline_update_refuses_config_error_decision_and_keeps_the_ledger",
+  "crates/ripr/tests/baseline_update_config_error.rs::baseline_update_completed_empty_decision_still_removes_resolved",
+]
+code = [
+  "crates/ripr/src/output/baseline_update.rs",
+]
