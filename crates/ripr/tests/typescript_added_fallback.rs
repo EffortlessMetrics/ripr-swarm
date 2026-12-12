@@ -144,6 +144,78 @@ fn finding(
     )
 }
 
+/// The values written in the test need not be the values compared by the
+/// owner. Check the public finding, including its proposed missing input.
+#[test]
+fn predicate_boundary_guidance_follows_the_compared_input() -> Result<(), String> {
+    const RECURSIVE: &str = "  return a > 1 ? a < 3 || f(a - 2) : false;";
+    let cases = [
+        ("recursive", RECURSIVE, "5", "a == 1", false, None),
+        (
+            "recursive-at-boundary",
+            RECURSIVE,
+            "1",
+            "a == 1",
+            false,
+            Some("exposed"),
+        ),
+        (
+            "far",
+            "  return a > 1;",
+            "5",
+            "a == 1",
+            true,
+            Some("weakly_exposed"),
+        ),
+        (
+            "continued-sum",
+            "  return base +\n    a > 60;",
+            "58, 2",
+            "a == 60",
+            false,
+            None,
+        ),
+        (
+            "sum-away-from-boundary",
+            "  return base +\n    a > 60;",
+            "60, 2",
+            "a == 60",
+            false,
+            Some("weakly_exposed"),
+        ),
+        (
+            "continued-conjunction",
+            "  return base === 0 &&\n    a > 60;",
+            "60",
+            "a == 60",
+            false,
+            Some("exposed"),
+        ),
+    ];
+    for (label, body, args, boundary, names_missing, expected_class) in cases {
+        let owner = format!("export function f(a: number, base = 0): boolean {{\n{body}\n}}\n");
+        let changed = body.lines().last().ok_or("missing comparison")?;
+        let old = changed.replacen(" > ", " >= ", 1);
+        let found = finding(
+            label,
+            "f",
+            &owner,
+            (1 + body.lines().count(), &old),
+            &format!("expect(f({args})).toBe(true);"),
+        )?;
+        assert_eq!(
+            found.text.contains(boundary),
+            names_missing,
+            "{label}: {}",
+            found.text
+        );
+        if let Some(expected) = expected_class {
+            assert_eq!(found.class, expected, "{label}: {}", found.text);
+        }
+    }
+    Ok(())
+}
+
 /// Checks `(label, assertion, expected class)` rows and reports each miss.
 fn assert_rows(
     name: &str,
