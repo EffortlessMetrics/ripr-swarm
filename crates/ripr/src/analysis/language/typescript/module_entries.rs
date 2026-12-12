@@ -936,6 +936,27 @@ fn callback_result<'a>(
             self.rebound |= id.name == self.parameter;
         }
 
+        // A matcher may replace the captured callback before invoking it.
+        // Only writes to the binding count, not writes to a same-named field.
+        fn visit_simple_assignment_target(&mut self, target: &SimpleAssignmentTarget<'a>) {
+            self.rebound |= match target {
+                SimpleAssignmentTarget::AssignmentTargetIdentifier(id) => id.name == self.parameter,
+                _ => matches!(
+                    target.get_expression().map(Expression::get_inner_expression),
+                    Some(Expression::Identifier(id)) if id.name == self.parameter
+                ),
+            };
+            walk::walk_simple_assignment_target(self, target);
+        }
+
+        fn visit_assignment_target_property_identifier(
+            &mut self,
+            target: &AssignmentTargetPropertyIdentifier<'a>,
+        ) {
+            self.rebound |= target.binding.name == self.parameter;
+            walk::walk_assignment_target_property_identifier(self, target);
+        }
+
         fn visit_ts_type(&mut self, _it: &TSType<'a>) {}
     }
     let mut invocation = Invocation {

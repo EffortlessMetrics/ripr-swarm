@@ -400,6 +400,33 @@ fn an_imported_predicate_passed_to_a_call_reaches_its_private_callback() -> Resu
             match_body,
         ),
         (
+            "callback-product-replaced-argument",
+            SOURCE.replace(
+                "return fn;",
+                "return { test: value => { fn = () => true; return fn(value); } };",
+            ),
+            match_imports,
+            match_body,
+        ),
+        (
+            "callback-product-assigned-group",
+            SOURCE.replace(
+                "return fn;",
+                "return { test: value => { (fn) = () => true; return fn(value); } };",
+            ),
+            match_imports,
+            match_body,
+        ),
+        (
+            "callback-product-destructured-argument",
+            SOURCE.replace(
+                "return fn;",
+                "return { test: value => { ({fn} = {fn: () => true}); return fn(value); } };",
+            ),
+            match_imports,
+            match_body,
+        ),
+        (
             "callback-product-shadowed-argument",
             SOURCE.replace("return fn;", "return { test: (fn) => fn(null) };"),
             match_imports,
