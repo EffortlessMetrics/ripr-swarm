@@ -14,6 +14,7 @@ mod rolling_observation;
 mod rust_analysis_feedback;
 mod subject;
 
+pub(crate) use packet::retained_generation;
 pub(crate) use release_judgments::check_release_judgments;
 
 pub(crate) const MANIFEST_PATH: &str = "metrics/rust-judged-behavior-panel/manifest.json";

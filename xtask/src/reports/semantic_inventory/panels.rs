@@ -132,29 +132,6 @@ pub(super) fn collect(c: &mut Collector<'_>) -> Checked<()> {
     packets(c)
 }
 
-pub(super) fn verify_packet(
-    c: &mut Collector<'_>,
-    path: &str,
-    id: &str,
-    digest: &str,
-) -> Checked<()> {
-    let bytes = std::fs::read(c.require(path)?).map_err(|e| format!("read {path}: {e}"))?;
-    if format!(
-        "sha256:{}",
-        crate::python_judged_panel_replay::sha256_hex(&bytes)
-    ) != digest
-    {
-        return Err(format!("packet digest mismatch: {path}"));
-    }
-    let text = std::str::from_utf8(&bytes).map_err(|e| format!("read {path}: {e}"))?;
-    let packet = python::parse_json_without_duplicate_keys(text)
-        .map_err(|e| format!("parse {path}: {e}"))?;
-    if field(&packet, "case_id", path)? != id {
-        return Err(format!("packet case mismatch: {path}"));
-    }
-    Ok(())
-}
-
 fn packets(c: &mut Collector<'_>) -> Checked<()> {
     let current = format!("{RUST}/portable/current.json");
     let pointer = c.json(&current)?;
@@ -163,30 +140,18 @@ fn packets(c: &mut Collector<'_>) -> Checked<()> {
     let generations = format!("{RUST}/portable/generations");
     for generation in c.children(&generations)? {
         let file = format!("{generation}/packet-index.json");
-        let index = c.json(&file)?;
-        let generation_id = field(&index, "generation_id", &file)?;
-        if generation != format!("{generations}/{generation_id}") {
-            return Err(format!("wrong packet generation in {file}"));
-        }
-        for item in entries(&index, "packets", &file)? {
-            let id = field(item, "case_id", &file)?;
-            for (key, kind) in [
-                ("packet_path", "panel_replay_packet"),
-                ("attestation_path", "panel_attestation"),
+        c.require(&file)?;
+        let dir = c.require(&generation)?;
+        let generation_id = dir
+            .file_name()
+            .and_then(|v| v.to_str())
+            .ok_or("invalid packet generation")?;
+        for item in rust::retained_generation(&dir)? {
+            let id = item.case_id;
+            for (path, kind) in [
+                (item.packet_path.as_str(), "panel_replay_packet"),
+                (item.attestation_path.as_str(), "panel_attestation"),
             ] {
-                if key == "attestation_path" && item.get(key).is_none() {
-                    continue;
-                }
-                let path = field(item, key, &file)?;
-                let (dir, digest) = if key == "packet_path" {
-                    ("packets", "packet_sha256")
-                } else {
-                    ("attestations", "attestation_sha256")
-                };
-                if path != format!("{generation}/{dir}/{id}.json") {
-                    return Err(format!("wrong {key} for {id} in {file}"));
-                }
-                verify_packet(c, path, id, field(item, digest, &file)?)?;
                 let mut row = Artifact::new(
                     path,
                     "",
@@ -196,7 +161,7 @@ fn packets(c: &mut Collector<'_>) -> Checked<()> {
                     "retained_replay",
                     Disposition::RetainAsOutputContractOnly,
                 );
-                if key == "packet_path" {
+                if kind == "panel_replay_packet" {
                     row.product_output_authority =
                         "Recorded replay for the packet's subject and producer".into();
                 }
@@ -205,7 +170,7 @@ fn packets(c: &mut Collector<'_>) -> Checked<()> {
                 } else {
                     "historical generation"
                 };
-                row.provenance = format!("{state}; {}", field(&index, "generation_id", &file)?);
+                row.provenance = format!("{state}; {generation_id}");
                 c.add(row)?;
             }
         }

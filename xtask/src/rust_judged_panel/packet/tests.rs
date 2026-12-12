@@ -1829,3 +1829,31 @@ fn resolve_repository_gitdir_follows_relative_and_absolute_gitfiles() -> Result<
     fs::remove_dir_all(&root).map_err(|error| error.to_string())?;
     Ok(())
 }
+
+#[test]
+fn inventory_checks_retained_packets_without_an_active_pointer() -> Result<(), String> {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .ok_or("xtask manifest lacks repository parent")?;
+    let current: PortableCurrent = read_strict_json(&repo.join(CURRENT_PATH), "current")?;
+    let scratch = TestRoot(scratch("inventory-retained-generation")?);
+    let path = Path::new(&current.index_path)
+        .parent()
+        .ok_or("missing index directory")?;
+    let generation = scratch.0.join(path);
+    copy_tree(&repo.join(path), &generation)?;
+    let entries = super::retained_generation(&generation)?;
+    let packet = scratch
+        .0
+        .join(&entries.first().ok_or("empty generation")?.packet_path);
+    let mut bytes = fs::read(&packet).map_err(|e| e.to_string())?;
+    bytes.push(b' ');
+    fs::write(&packet, bytes).map_err(|e| e.to_string())?;
+    let error = super::retained_generation(&generation)
+        .err()
+        .ok_or("retained digest mismatch accepted")?;
+    if !error.contains("retained generation packet digest") {
+        return Err(format!("unexpected mismatch: {error}"));
+    }
+    Ok(())
+}

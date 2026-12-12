@@ -153,26 +153,6 @@ fn dangling_components_and_nested_subject_links_are_rejected_before_loading() ->
 }
 
 #[test]
-fn retained_packet_requires_both_the_recorded_bytes_and_the_case() -> Checked<()> {
-    let scratch = Scratch::create()?;
-    let path = "packet.json";
-    let text = r#"{"case_id":"a"}"#;
-    fs::write(scratch.0.join(path), text).map_err(|e| e.to_string())?;
-    let mut c = Collector::new(&scratch.0);
-    let digest = format!(
-        "sha256:{}",
-        crate::python_judged_panel_replay::sha256_hex(text.as_bytes())
-    );
-    panels::verify_packet(&mut c, path, "a", &digest)?;
-    if panels::verify_packet(&mut c, path, "b", &digest).is_ok()
-        || panels::verify_packet(&mut c, path, "a", "stale").is_ok()
-    {
-        return Err("packet granted another case or digest".into());
-    }
-    Ok(())
-}
-
-#[test]
 fn a_reused_mutant_id_cannot_bind_a_different_edit() -> Checked<()> {
     let edit = serde_json::json!({"subject":"pkg","file":"src","operator_family":"comparison","mutator":"flip","original":"  x > 0","mutated":"  x < 0"});
     let receipt = serde_json::json!({"subject":"pkg","file":"src","operator_family":"comparison","mutator":"flip","original":"x > 0","mutated":"x < 0"});
