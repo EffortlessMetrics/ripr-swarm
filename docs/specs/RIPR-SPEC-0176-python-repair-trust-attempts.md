@@ -465,6 +465,28 @@ to an unrelated regression all remain representable, and a passing execution
 alone can never mark an attempt accepted or closed because the schema admits
 no lifecycle state at all.
 
+## Cohort reporting
+
+`cargo xtask python-repair-trust report [--manifest <path>] [--attempts <file-or-dir>] [--receipts <file-or-dir>]`
+reads the same validated evidence as `check` and `check-verification`. It emits
+`target/ripr/reports/python-repair-trust/report.json` and `report.md` from
+one set of rows. Every selected attempt appears, including an attempt with
+no lifecycle envelope or verification receipt. An absent default manifest
+yields an unestablished denominator and `not_run`. A provided selection
+manifest can establish its denominator before a single attempt starts.
+
+Counts cover the recorded lifecycle stages, final states, repository and
+family diversity, target states, relation, oracle, and strata. Executed
+verification, static movement, currentness of an execution, and rollback
+are separate observations. One verification receipt per selected identity
+may enter a report. Its repository head must match the accepted selection head.
+Shared patch, analyzer, config, execution, or movement
+identities must agree with the lifecycle envelope where both record them.
+The output retains the selection, envelope, and receipt digests. Reports
+disclose independently adjudicated target correctness, command scope
+validity, and severe false-actionable cases as unmeasured by these inputs.
+The report performs no selection, edits, verification execution, or acceptance.
+
 ## Acceptance Examples
 
 - A corpus with six selections across four strata and six attempt rows —
