@@ -338,7 +338,7 @@ pub(crate) fn check_canonical() -> Result<(), String> {
     check_at(Path::new(".")).map(|_| ())
 }
 
-fn check_at(root: &Path) -> Result<RustJudgedPanelManifest, String> {
+pub(crate) fn check_at(root: &Path) -> Result<RustJudgedPanelManifest, String> {
     let manifest = check_seed_at(root)?;
     packet::validate_at(root, &manifest)?;
     rolling_observation::validate_at(root, &manifest)?;

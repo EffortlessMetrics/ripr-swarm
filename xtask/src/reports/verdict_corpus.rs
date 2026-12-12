@@ -4083,6 +4083,11 @@ pub(crate) fn parse_corpus_args(args: &[String]) -> Result<CorpusArgs, String> {
 }
 
 pub(crate) fn verdict_corpus(args: &[String]) -> Result<(), String> {
+    if let Some((sub, rest)) = args.split_first()
+        && sub == "inventory"
+    {
+        return super::semantic_inventory::run(rest);
+    }
     if args.first().map(String::as_str) == Some("relabel") {
         return super::verdict_corpus_relabel::relabel(&args[1..]);
     }

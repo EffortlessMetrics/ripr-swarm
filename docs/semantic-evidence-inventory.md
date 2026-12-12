@@ -1,0 +1,15 @@
+# Semantic evidence inventory
+
+Run `cargo xtask verdict-corpus inventory` from the repository root to index retained semantic evidence offline. The command writes `inventory.json` and `inventory.md` under `target/ripr/reports/semantic-evidence-inventory/`. Use `--out <dir>` to choose a different output directory.
+
+The JSON maps each artifact ID to a repository path and, for multi-record files, a row locator. Each record names its source, language when known, responsibility, disposition, limitations and evidence authorities. The Markdown gives counts of artifact records by kind. The source index groups explicit citations of a subject and retains each owner. Neither artifact counts nor source counts are a semantic accuracy denominator.
+
+A verdict label, labeling-time observation and retained mutation run each get their own record. A judged-panel first pass and a later terminal judgment both appear in `overlapping_truth_owners` if they claim truth for the same source. A replay packet records what its producer observed. A golden owns expected product output. A capability row points to the governed declaration. Unjudged selections retain `unknown` truth.
+
+The inventory covers ordinary and manifest-only fixture families, evidence-promotion controls, verdict corpora and their accepted false or missed-credit allowances, Rust and Python panels, runtime calibration, Bun and Perl evidence, real-repository manifests and retained bundles. Language-adapter test modules are candidates for individual review. A source path in historical free text can refer to an external checkout, a prior scratch run or a proposed case. Such a citation alone cannot establish a present repository artifact.
+
+Regenerate after the evidence changes. Review source rows and limitations when selecting a case for migration. Existing fixture files, judgments, support declarations and runtime receipts retain their own authority. [Inventory acceptance](https://github.com/EffortlessMetrics/ripr-swarm/issues/6312)
+
+## External Perl language facts
+
+The upstream `perl-corpus` owns Perl language-shape and parser facts. RIPR's committed fact packets record their producer and distinguish producer output from edited packets. The external corpus reference has no pinned local case in this inventory. The Perl pack tracks the versioned offline binding. [Perl corpus linkage](https://github.com/EffortlessMetrics/ripr-swarm/issues/6325)
