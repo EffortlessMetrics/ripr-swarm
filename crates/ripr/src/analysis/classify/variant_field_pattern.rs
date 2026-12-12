@@ -19,6 +19,8 @@ pub(super) use equality::{ChangedInitializer, equality_pins_constructed_field};
 
 use crate::analysis::extract::mask_comments_and_strings;
 
+mod macro_built;
+
 const PATTERN_MACROS: [&str; 3] = [
     "assert_matches!(",
     "debug_assert_matches!(",
@@ -142,7 +144,10 @@ pub(super) fn production_literal_heads(
                 // build the value with no `Last {` head to count.
                 + renamed::rename_sites(&masked, last)
         })
-        .sum()
+        .sum::<usize>()
+        // #18242: a macro that takes the variant name builds a value with no
+        // `Last {` head to count.
+        + macro_built::macro_built_heads(index, last)
 }
 
 /// Whether the `Last {` head at `at` is a `struct Last {` declaration.

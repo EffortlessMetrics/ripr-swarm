@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- A changed field of a Rust struct variant, such as `index` in `Err(DecodeError::InvalidChar { c, index: idx + 1 })`, no longer reads `exposed` through a literal pattern assertion when a `macro_rules!` that builds `Enum::$v { .. }` is invoked with the variant name (`bad!(InvalidChar)`): a test that never reaches the changed literal can still match, so the finding now reads `weakly_exposed` (#18242).

@@ -1,0 +1,6 @@
+[package]
+name = "rust_variant_field_pattern_macro_built_control"
+version = "0.1.0"
+edition = "2024"
+
+[workspace]

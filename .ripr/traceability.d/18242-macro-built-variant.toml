@@ -1,0 +1,15 @@
+# A macro that builds a variant from its name counts as one more production source (#18242).
+[[extend]]
+id = "RIPR-SPEC-0225"
+tests = [
+  "crates/ripr/src/analysis/classify/variant_field_pattern/macro_built/tests.rs::an_identifier_parameter_builder_is_counted",
+  "crates/ripr/src/analysis/classify/variant_field_pattern/macro_built/tests.rs::a_call_passing_the_bare_variant_name_is_counted",
+  "crates/ripr/src/analysis/classify/variant_field_pattern/macro_built/tests.rs::a_call_inside_a_test_body_is_counted",
+  "crates/ripr/src/analysis/classify/variant_field_pattern/macro_built/tests.rs::a_local_macro_shadowing_an_assertion_name_is_found",
+  "crates/ripr/tests/variant_field_pattern.rs::a_variant_a_macro_builds_from_its_name_stays_unconfirmed",
+]
+fixtures = [
+  "fixtures/rust_variant_field_pattern_macro_built_control",
+  "fixtures/rust_variant_field_pattern_macro_unrelated_credited",
+]
+code = ["crates/ripr/src/analysis/classify/variant_field_pattern/macro_built.rs"]
