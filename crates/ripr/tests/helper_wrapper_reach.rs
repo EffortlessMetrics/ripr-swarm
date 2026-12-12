@@ -2958,15 +2958,33 @@ fn forwarder_method_that_drops_or_transforms_the_result_is_not_credited() -> Res
     Ok(())
 }
 
+const FIN_ITEM: &str = "pub struct Fin;\nimpl Fin {\n    pub fn grow(&mut self, wanted: usize) -> Result<bool, Overflow> {\n        Ok(wanted > 1)\n    }\n}";
+
+/// #18017: a method name another type shares is not identity, but a receiver
+/// the test built as the forwarder's own type still reaches it.
 #[test]
-fn forwarder_method_name_shared_with_another_type_is_not_related() -> Result<(), String> {
-    let other = "pub struct Fin;\nimpl Fin {\n    pub fn grow(&mut self, wanted: usize) -> Result<bool, Overflow> {\n        Ok(wanted > 1)\n    }\n}";
-    let finding = forwarder_finding(other, FORWARDING_METHOD, GROW_TESTS)?;
+fn forwarder_method_name_shared_with_another_type_relates_by_receiver_type() -> Result<(), String> {
+    let finding = forwarder_finding(FIN_ITEM, FORWARDING_METHOD, GROW_TESTS)?;
+    assert_eq!(
+        relation_of(&finding, "grow_pins_the_boundary"),
+        Some("helper_owner_call"),
+        "{finding}"
+    );
+    assert_eq!(finding["ripr"]["reach"]["state"], "yes", "{finding}");
+    Ok(())
+}
+
+#[test]
+fn forwarder_method_name_shared_with_another_type_is_not_related_through_that_type()
+-> Result<(), String> {
+    let tests = "        let mut fin = Fin;\n        assert_eq!(fin.grow(3), Ok(true));\n        assert_eq!(fin.grow(4), Ok(true));";
+    let finding = forwarder_finding(FIN_ITEM, FORWARDING_METHOD, tests)?;
     assert_ne!(
         relation_of(&finding, "grow_pins_the_boundary"),
         Some("helper_owner_call"),
         "{finding}"
     );
+    assert_ne!(finding["ripr"]["reach"]["state"], "yes", "{finding}");
     assert_ne!(finding["classification"], "exposed", "{finding}");
     Ok(())
 }
@@ -3899,5 +3917,58 @@ fn unwrap_tail_handler_reached_through_a_local_alias_is_not_credited() -> Result
     ] {
         assert_unwrap_tail_not_credited(&extra, tail)?;
     }
+    Ok(())
+}
+
+/// A free `kb` beside `ByteSize::kb`, with one test. `test_call` is the
+/// expression the test asserts on.
+fn shared_name_source(free_body: &str, assoc_body: &str, test_call: &str) -> String {
+    format!(
+        "pub const KB: u64 = 1000;\n\npub struct ByteSize(pub u64);\n\npub fn kb(size: u64) -> u64 {{\n    {free_body}\n}}\n\nimpl ByteSize {{\n    pub const fn kb(size: u64) -> ByteSize {{\n        ByteSize({assoc_body})\n    }}\n}}\n\n#[cfg(test)]\nmod tests {{\n    use super::*;\n\n    #[test]\n    fn two_kilobytes() {{\n        assert_eq!({test_call}, 2000);\n    }}\n}}\n"
+    )
+}
+
+const SHARED_NAME_FREE_DIFF: &str = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -6 +6 @@ pub fn kb(size: u64) -> u64 {\n-    size * KB\n+    size + KB\n";
+const SHARED_NAME_ASSOC_DIFF: &str = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -11 +11 @@ impl ByteSize {\n-        ByteSize(size * KB)\n+        ByteSize(size + KB)\n";
+
+// #18921: the tests call only `ByteSize::kb(..)`, which can never be the free
+// `fn kb`, so a change to the free function has no test path. It used to read
+// `static_unknown` ("ripr cannot tell which `kb` a test calls"), which hid 46
+// cargo-mutants survivors in bytesize.
+#[test]
+fn free_owner_sharing_its_name_with_an_associated_fn_is_not_entered_by_a_type_qualified_call()
+-> Result<(), String> {
+    let finding = family_finding(
+        &shared_name_source("size + KB", "size * KB", "ByteSize::kb(2).0"),
+        SHARED_NAME_FREE_DIFF,
+        "return_value",
+    )?;
+    assert_eq!(finding["classification"], "no_static_path", "{finding}");
+    assert_eq!(finding["ripr"]["reach"]["state"], "no", "{finding}");
+    let text = finding.to_string();
+    assert!(
+        !text.contains("not unique") && !text.contains("helper_identity_unresolved"),
+        "no identity abstention for a call that cannot target the owner: {finding}"
+    );
+    Ok(())
+}
+
+// #18921 controls: a call that does target the changed owner keeps its reach,
+// whichever of the two same-named functions changed.
+#[test]
+fn shared_name_owner_keeps_its_reach_when_the_test_call_targets_it() -> Result<(), String> {
+    let free = family_finding(
+        &shared_name_source("size + KB", "size * KB", "kb(2)"),
+        SHARED_NAME_FREE_DIFF,
+        "return_value",
+    )?;
+    assert_eq!(free["classification"], "exposed", "{free}");
+
+    let assoc = family_finding(
+        &shared_name_source("size * KB", "size + KB", "ByteSize::kb(2).0"),
+        SHARED_NAME_ASSOC_DIFF,
+        "return_value",
+    )?;
+    assert_eq!(assoc["classification"], "exposed", "{assoc}");
     Ok(())
 }

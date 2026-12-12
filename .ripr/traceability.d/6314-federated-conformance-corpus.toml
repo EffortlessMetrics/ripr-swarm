@@ -1,0 +1,23 @@
+[[behavior]]
+id = "RIPR-SPEC-0460"
+name = "Federated semantic conformance corpus"
+spec = "docs/specs/RIPR-SPEC-0460-federated-semantic-conformance-corpus.md"
+tests = []
+fixtures = []
+code = []
+outputs = ["docs/specs/RIPR-SPEC-0460-federated-semantic-conformance-corpus.md", "docs/spec-index.d/RIPR-SPEC-0460.md", "policy/doc-artifacts.d/RIPR-SPEC-0460.toml"]
+metrics = ["spec_contract_registered"]
+semantic_intent = [
+  "intent-negative-golden-rebless planned_fixture",
+  "intent-negative-missing-judgment planned_fixture",
+  "intent-negative-output-as-truth planned_fixture",
+  "intent-negative-partial-run planned_fixture",
+  "intent-negative-split-witness planned_fixture",
+  "intent-negative-stronger-markdown planned_fixture",
+  "intent-negative-synthetic-substitution planned_fixture",
+  "intent-non-claim-verification-denominator not_proven",
+  "intent-not-applicable-absent-boundary not_applicable",
+  "intent-positive-judgment-correction planned_fixture",
+  "intent-positive-portable-identity planned_fixture",
+  "intent-positive-successor-observations planned_fixture",
+]

@@ -281,8 +281,9 @@ fn every_command_help_renders_its_catalog_example() -> Result<(), String> {
 }
 
 /// #9864: richer hand-written example sections are not replaced by the
-/// one-line catalog field. `check` owns the only hand-written `Examples:`
-/// sections today; both must render byte-identical to their constants.
+/// one-line catalog field. `check` owns hand-written `Examples:` sections
+/// that must render byte-identical to their constants (`gate` and `baseline`
+/// also carry hand-written examples, checked in cli_help_hierarchy).
 #[test]
 fn hand_written_examples_survive_the_catalog_renderer() {
     assert_eq!(
@@ -573,7 +574,7 @@ fn command_specific_help_usage_lines_are_stable() {
     assert!(PR_LEDGER_HELP.contains("read-only advisory history"));
     assert!(PR_LEDGER_HELP.contains("--out-jsonl"));
     assert!(POLICY_HELP.contains("--out-jsonl"));
-    assert!(PR_COMMENTS_HELP.starts_with("Plan or publish bounded inline PR comments"));
+    assert!(PR_COMMENTS_HELP.starts_with("Plan bounded inline PR comments"));
     assert!(PR_COMMENTS_HELP.contains("Usage: ripr pr-comments plan"));
     assert!(PR_COMMENTS_HELP.contains("comment-publish-plan.json"));
     assert!(PR_COMMENTS_HELP.contains("read-only advisory projection"));

@@ -43,3 +43,27 @@ fn computed_operands_name_no_truncated_boundary() {
         Some("amount == threshold")
     );
 }
+
+/// Matrix multiplication computes an operand, and a string literal cut apart
+/// by the delimiter scan names nothing; whole literals and plain operands
+/// still name the boundary.
+#[test]
+fn matmul_and_cut_string_operands_name_no_boundary() {
+    for line in [
+        "    if n < a @ b:",
+        "    if a @ b < n:",
+        "    if n < \"a&&b\":",
+        "    if \"a&&b\" < n:",
+        "    if n < \"a b\":",
+    ] {
+        assert_eq!(python_boundary_discriminator(line), None, "{line}");
+    }
+    assert_eq!(
+        python_boundary_discriminator("    if n < b:").as_deref(),
+        Some("n == b")
+    );
+    assert_eq!(
+        python_boundary_discriminator("    if n < -1:").as_deref(),
+        Some("n == -1")
+    );
+}
