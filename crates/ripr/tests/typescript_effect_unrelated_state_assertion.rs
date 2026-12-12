@@ -305,3 +305,27 @@ fn a_spy_call_record_keeps_the_side_channel_reading() -> Result<(), String> {
     }
     Ok(())
 }
+
+#[test]
+fn an_arrow_helper_above_the_last_line_is_read_from_its_own_initializer() -> Result<(), String> {
+    // #18766 review: the initializer offset of `const audit = (..) => {..}`
+    // was taken from the end of the file, so an arrow helper on any line but
+    // the last was read from the wrong text.
+    for (helper_body, expected) in [
+        ("log.push(msg);", "exposed"),
+        ("void msg;", "weakly_exposed"),
+    ] {
+        let helper = format!(
+            "const audit = (msg: string): void => {{\n  {helper_body}\n}};\nexport const tail = 1;"
+        );
+        let old = owner("audit('processed ' + n);", &helper);
+        let new = owner(";", &helper);
+        let test = if expected == "exposed" {
+            LOG_TEST.replace("['start']", "['start', 'processed 2']")
+        } else {
+            LOG_TEST.to_string()
+        };
+        assert_eq!(class(&old, &new, &test)?, expected, "{helper}");
+    }
+    Ok(())
+}

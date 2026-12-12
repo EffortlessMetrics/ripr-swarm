@@ -549,7 +549,9 @@ fn declaration_bodies<'s>(source: &'s str, name: &str) -> Vec<&'s str> {
                     _ => {}
                 }
             }
-            eq.and_then(|k| expression_body(source, source.len() - tail.len() + k + 1))
+            // `tail` is a suffix of this line, not of `source`.
+            let tail_at = after_at + (after.len() - tail.len());
+            eq.and_then(|k| expression_body(source, tail_at + k + 1))
         } else {
             None
         };
