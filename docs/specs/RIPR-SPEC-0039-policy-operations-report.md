@@ -410,7 +410,12 @@ Malformed required input:
 
 ## Test Mapping
 
-Follow-up implementation should include:
+- `crates/ripr/src/output/policy_operations/tests.rs::policy_operations_malformed_readiness_blocks_all_modes`
+- `crates/ripr/src/output/policy_operations/tests.rs::policy_operations_acknowledgeable_ceiling_blocks_baseline`
+- `crates/ripr/src/output/policy_operations/tests.rs::policy_operations_scans_nested_preview_records`
+- `crates/ripr/src/cli/commands/tests.rs::policy_operations_command_writes_reports`
+
+The original coverage plan called for the following checks.
 
 - CLI option parsing tests for `ripr policy operations`.
 - JSON and Markdown fixture cases for advisory-only, visible-only,
