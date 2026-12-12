@@ -2120,6 +2120,47 @@ fn seam_label(entry: &crate::analysis::ClassifiedSeam) -> String {
     )
 }
 
+/// The crate's existing out-of-line `#[cfg(test)] mod name;` file (for example
+/// `src/tests.rs`), when the crate root next to `seam_file`'s `src/` directory
+/// declares exactly one and that file exists. `None` when it cannot be found
+/// cheaply and unambiguously, so the caller falls back to generic wording.
+fn crate_out_of_line_test_module_file(root: &Path, seam_file: &Path) -> Option<String> {
+    let src_dir = seam_file
+        .ancestors()
+        .find(|dir| dir.file_name().is_some_and(|name| name == "src"))?;
+    // The seam's own module tree: `src/main.rs` (and modules only it
+    // declares) belong to the binary, and a `src/bin/` target is its own
+    // crate, so only a seam under the library tree may name the library's
+    // test module. Anything else falls back to generic wording.
+    let relative = seam_file.strip_prefix(src_dir).ok()?;
+    if relative.starts_with("bin") || relative == Path::new("main.rs") {
+        return None;
+    }
+    let crate_root = src_dir.join("lib.rs");
+    if !root.join(&crate_root).is_file() {
+        return None;
+    }
+    let source = std::fs::read_to_string(root.join(&crate_root)).ok()?;
+    let mut files = crate::analysis::governed_cfg_test_modules(&source)?
+        .into_iter()
+        .filter(|module| {
+            !module.is_inline && module.parent_modules.is_empty() && module.enabled_in_test_build
+        })
+        .filter_map(|module| {
+            [
+                src_dir.join(format!("{}.rs", module.name)),
+                src_dir.join(&module.name).join("mod.rs"),
+            ]
+            .into_iter()
+            .find(|candidate| root.join(candidate).is_file())
+        });
+    let only = files.next()?;
+    files
+        .next()
+        .is_none()
+        .then(|| crate::analysis::stable_path_text(&only))
+}
+
 /// The two-sentence refusal for a seam whose repair has no test file ripr can
 /// edit (#10978): where the change is, why ripr cannot pick a place for the
 /// test, and what to do next, with the stub command pre-filled. `source` is
@@ -2152,7 +2193,32 @@ pub(crate) fn no_test_route_refusal(
         })
         .unwrap_or_default();
     let is_production_rust = file.ends_with(".rs") && !crate::analysis::is_test_surface_path(&file);
+    // #15279: a file in `tests/` links the library from outside, so it cannot
+    // name a private owner. Only a crate-root `pub fn` of a library root can
+    // take the `tests/` advice; every other owner needs a test inside the crate.
+    let in_crate_only = is_production_rust
+        && !source.is_some_and(|text| {
+            crate::analysis::new_test_target::seam_owner_importable_by_integration_tests(
+                root,
+                entry.seam.file(),
+                text,
+                line,
+            )
+        });
     let (why, place) = match inline.as_slice() {
+        [] if in_crate_only && is_production_rust => (
+            format!(
+                "`{file}` has no `#[cfg(test)]` test module and ripr cannot confirm that a file in `tests/` can import its owner"
+            ),
+            match crate_out_of_line_test_module_file(root, entry.seam.file()) {
+                Some(module_file) => format!(
+                    "the crate's existing test module in `{module_file}` (or a new `#[cfg(test)]` module inside the crate)"
+                ),
+                None => format!(
+                    "a `#[cfg(test)]` module inside the crate, for example a new `mod tests` in `{file}`"
+                ),
+            },
+        ),
         [] => (
             format!(
                 "it found no test in `tests/` that it can safely add to and `{file}` has no `#[cfg(test)]` test module"
@@ -2176,7 +2242,11 @@ pub(crate) fn no_test_route_refusal(
                     "`{file}` has {} test modules ({listed}) and ripr cannot tell which one to edit",
                     names.len()
                 ),
-                "one of those modules or in a file in `tests/`".to_string(),
+                if in_crate_only {
+                    "one of those modules".to_string()
+                } else {
+                    "one of those modules or in a file in `tests/`".to_string()
+                },
             )
         }
         _ => (
@@ -4866,7 +4936,52 @@ pub(crate) enum ContinueSelection {
         trust_bound: usize,
     },
     /// Several current attempts exist: select one explicitly.
-    Ambiguous { candidates: Vec<String> },
+    Ambiguous { candidates: Vec<ContinueCandidate> },
+}
+
+/// One current attempt offered for explicit selection (#15266): its id plus
+/// what it repairs, so the list needs no separate `ripr status` call.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct ContinueCandidate {
+    pub(crate) attempt_id: String,
+    pub(crate) seam_id: String,
+    /// `file:line` of the changed code, read from the attempt's retained
+    /// `agent_packet` artifact; `None` when that packet is missing,
+    /// unreadable or carries no location for the attempt's seam.
+    pub(crate) location: Option<String>,
+}
+
+/// An eligible attempt as tallied, before its location is resolved. The
+/// packet read is deferred until selection is actually ambiguous.
+struct EligibleAttempt {
+    attempt_id: String,
+    seam_id: String,
+    manifest: Box<RepairAttemptManifest>,
+}
+
+/// The `file:line` the retained packet names for `seam_id`, if any.
+/// The packet is read through the store's verified, bounded artifact reader.
+fn retained_packet_location(
+    root: &Path,
+    manifest: &RepairAttemptManifest,
+    seam_id: &str,
+) -> Option<String> {
+    let bytes = crate::app::repair_attempt::read_attempt_artifact_by_role(
+        root,
+        manifest,
+        "agent_packet",
+        crate::app::repair_attempt::ATTEMPT_ARTIFACT_DISPLAY_READ_LIMIT,
+    )?;
+    let value: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    let packet = value.get("packets")?.as_array()?.iter().find(|packet| {
+        packet.get("seam_id").and_then(serde_json::Value::as_str) == Some(seam_id)
+    })?;
+    let file = packet
+        .get("file")?
+        .as_str()
+        .filter(|file| !file.is_empty())?;
+    let line = packet.get("line")?.as_u64()?;
+    Some(format!("{file}:{line}"))
 }
 
 /// Tally of the attempts an implicit `ripr continue` sees. The newest attempt
@@ -4876,7 +4991,7 @@ pub(crate) enum ContinueSelection {
 /// and no prepared or trust-bound attempt exists anywhere in the store.
 #[derive(Default)]
 struct ContinueTally {
-    eligible: Vec<String>,
+    eligible: Vec<EligibleAttempt>,
     prepared: usize,
     terminal: usize,
     trust_bound: usize,
@@ -4919,8 +5034,11 @@ impl ContinueTally {
                     // the attempt is ended, not a continue candidate.
                     self.terminal += 1;
                 } else {
-                    self.eligible
-                        .push(manifest.repair_attempt_id.as_str().to_string());
+                    self.eligible.push(EligibleAttempt {
+                        attempt_id: manifest.repair_attempt_id.as_str().to_string(),
+                        seam_id: manifest.seam_id.clone(),
+                        manifest: Box::new(manifest.clone()),
+                    });
                 }
             }
             RepairAttemptState::Prepared => self.prepared += 1,
@@ -5040,13 +5158,19 @@ pub(crate) fn select_continue_attempt(
         ..
     } = tally;
     if eligible.len() > 1 {
-        return Ok(ContinueSelection::Ambiguous {
-            candidates: eligible,
-        });
+        let candidates = eligible
+            .into_iter()
+            .map(|attempt| ContinueCandidate {
+                location: retained_packet_location(root, &attempt.manifest, &attempt.seam_id),
+                attempt_id: attempt.attempt_id,
+                seam_id: attempt.seam_id,
+            })
+            .collect();
+        return Ok(ContinueSelection::Ambiguous { candidates });
     }
     match eligible.into_iter().next() {
-        Some(id) => Ok(ContinueSelection::Proceed {
-            attempt_id: RepairAttemptId::parse(id)
+        Some(attempt) => Ok(ContinueSelection::Proceed {
+            attempt_id: RepairAttemptId::parse(attempt.attempt_id)
                 .map_err(|error| format!("continue selection: {error}"))?,
         }),
         None => {
