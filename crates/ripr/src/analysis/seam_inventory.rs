@@ -16,7 +16,6 @@
 //!
 //! Both contracts are pinned by tests in this file.
 
-use super::classify::changed_error_variant;
 use super::generated_rust_corpus::{
     AnalyzableRustCorpus, absent_changed_rust_file_limitations, discover_analyzable_rust_corpus,
     discover_analyzable_rust_corpus_for_changed_paths,
@@ -53,6 +52,7 @@ use crate::config::RiprConfig;
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -1363,6 +1363,10 @@ pub(crate) fn inventory_seam_grip_class_counts_at_with_config(
 /// not the full related-test/evidence payload carried by repo exposure. This
 /// mirrors the compact repo-badge count path while retaining the seam records
 /// needed to deduplicate canonical repair items.
+///
+/// Test-only since #18294: every production format, the repo-exposure summary
+/// included, reads the complete classified report.
+#[cfg(test)]
 pub(crate) fn inventory_compact_classified_seams_at_with_config(
     root: &Path,
     config: &RiprConfig,
@@ -1557,6 +1561,7 @@ fn build_index_timed(
     Ok((cached, build_started.elapsed()))
 }
 
+#[cfg(test)]
 fn inventory_compact_classified_seams_from_state_with_config(
     state: &OwnedWorkspaceState,
     mut cached: super::facts::CachedRustIndex,
@@ -3543,6 +3548,81 @@ impl<'a> DiffScopeInputs<'a> {
     }
 }
 
+/// The identity a shared complete-scope preparation is reused under: the
+/// root, the workspace key (corpus bytes, configuration, providers) and the
+/// build mode.
+#[derive(PartialEq, Eq)]
+struct SharedPreparationKey {
+    root: PathBuf,
+    workspace: super::seam_cache::RepoSeamCacheKey,
+    single_pass: bool,
+}
+
+/// An open sharing scope: `None` until its first complete-scope lookup
+/// prepares a workspace.
+type SharedPreparationSlot = Option<(
+    SharedPreparationKey,
+    Rc<PreparedDiffScopedClassifiedWorkspace>,
+)>;
+
+thread_local! {
+    /// `Some` while [`with_shared_complete_preparation`] runs on this thread.
+    static SHARED_COMPLETE_PREPARATION: std::cell::RefCell<Option<SharedPreparationSlot>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Run `body` with one complete-workspace preparation shared by every
+/// complete-scope inventory it requests on this thread (the `--at` entry,
+/// stub-choice and file-guidance lookups). Each of those lookups otherwise
+/// rebuilt the whole-workspace index and evidence memos for the same corpus:
+/// on a large workspace a `check` with stub routes paid that build once per
+/// lookup. A lookup reuses the preparation only when its root, workspace key
+/// and build mode equal the stored one, so it evaluates against the same
+/// immutable index it would have built; the shared index's own memos are
+/// pure in their keys, as in the multi-scope rerun (#3862). The preparation
+/// is dropped when `body` returns. A nested call joins the open scope.
+pub(crate) fn with_shared_complete_preparation<T>(body: impl FnOnce() -> T) -> T {
+    struct Close;
+    impl Drop for Close {
+        fn drop(&mut self) {
+            SHARED_COMPLETE_PREPARATION.with(|slot| slot.borrow_mut().take());
+        }
+    }
+    let opened = SHARED_COMPLETE_PREPARATION.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        let opened = slot.is_none();
+        if opened {
+            *slot = Some(None);
+        }
+        opened
+    });
+    let _close = opened.then_some(Close);
+    body()
+}
+
+fn shared_complete_preparation(
+    key: &SharedPreparationKey,
+) -> Option<Rc<PreparedDiffScopedClassifiedWorkspace>> {
+    SHARED_COMPLETE_PREPARATION.with(|slot| {
+        let slot = slot.borrow();
+        let (stored, prepared) = slot.as_ref()?.as_ref()?;
+        (stored == key).then(|| Rc::clone(prepared))
+    })
+}
+
+/// Keep `prepared` for the open scope, replacing an earlier preparation (a
+/// changed corpus or configuration makes that one unusable anyway).
+fn store_shared_complete_preparation(
+    key: SharedPreparationKey,
+    prepared: &Rc<PreparedDiffScopedClassifiedWorkspace>,
+) {
+    SHARED_COMPLETE_PREPARATION.with(|slot| {
+        if let Some(open) = slot.borrow_mut().as_mut() {
+            *open = Some((key, Rc::clone(prepared)));
+        }
+    });
+}
+
 pub(crate) fn prepare_diff_scoped_classified_workspace(
     root: &Path,
     config: &RiprConfig,
@@ -3868,9 +3948,48 @@ fn inventory_diff_scoped_classified_seams_inner<'a>(
         bound_inventory_reuse::store(key, identity, &persisted);
         return Ok(persisted);
     }
-    let prepared =
-        prepare_diff_scoped_classified_workspace_from_state(state, config, !reuse_requested)?;
-    let inventory = evaluate_diff_scoped_classified_seams_from_prepared(
+    // A complete-scope lookup inside `with_shared_complete_preparation`
+    // evaluates against the one preparation of this exact corpus key that
+    // an earlier lookup in the same pass built, instead of rebuilding it.
+    let share_key = reuse_identity
+        .filter(|_| complete_scope_reuse.is_some())
+        .and(workspace_cache_key.as_ref())
+        .map(|key| SharedPreparationKey {
+            root: root.to_path_buf(),
+            workspace: key.clone(),
+            single_pass: !reuse_requested,
+        });
+    let shared = share_key.as_ref().and_then(shared_complete_preparation);
+    let (prepared, cache_stats, own_observation) = match shared {
+        Some(prepared) => {
+            // As for a reused result: the preparation is for the hashed
+            // corpus; confirm it is still those bytes, and carry this
+            // invocation's own observation of that corpus.
+            state.verify_corpus_unchanged()?;
+            trace_latency_phase(
+                "diff_scoped_inventory",
+                "shared_preparation_reused",
+                Duration::ZERO,
+            );
+            (
+                prepared,
+                DiffScopedCacheStatsAttribution::Omit,
+                Some(state.consumed.clone()),
+            )
+        }
+        None => {
+            let prepared = Rc::new(prepare_diff_scoped_classified_workspace_from_state(
+                state,
+                config,
+                !reuse_requested,
+            )?);
+            if let Some(key) = share_key {
+                store_shared_complete_preparation(key, &prepared);
+            }
+            (prepared, DiffScopedCacheStatsAttribution::Preparation, None)
+        }
+    };
+    let mut inventory = evaluate_diff_scoped_classified_seams_from_prepared(
         &prepared,
         PreparedDiffScopedEvaluationInput {
             changed_files,
@@ -3879,9 +3998,12 @@ fn inventory_diff_scoped_classified_seams_inner<'a>(
             with_repo_seam_limit,
             stages,
             consumer,
-            cache_stats: DiffScopedCacheStatsAttribution::Preparation,
+            cache_stats,
         },
     )?;
+    if let Some(consumed) = own_observation {
+        inventory.consumed_sources = consumed;
+    }
     if let Some(identity) = reuse_identity {
         bound_inventory_reuse::store(&inventory.workspace_cache_key, identity, &inventory);
         if let Some(cache) = persisted_cache.as_ref() {
@@ -4946,8 +5068,28 @@ impl FileSeamIndex {
         seams_from_index_files_with_context(std::slice::from_ref(&file.to_path_buf()), &self.index)
     }
 
-    pub(crate) fn classify_in_file(&self, file: &Path) -> Result<Vec<ClassifiedSeam>, String> {
+    /// Classify the file's seams that `select` keeps, and return them with the
+    /// number of seams in the file. `select` sees every seam of the file and
+    /// answers one flag per seam, in order; a seam without a `true` flag gets
+    /// no evidence pass. Evidence is per seam, so each returned entry equals
+    /// its entry in the whole-file result. Every seam still goes through the
+    /// same seam walk and admission, so the count is the whole-file result's
+    /// length whenever every seam receives evidence. When the evidence
+    /// context cannot be built (no seam receives evidence), the count still
+    /// reports the seams found rather than zero.
+    pub(crate) fn classify_in_file_where(
+        &self,
+        file: &Path,
+        select: &SeamSelection<'_>,
+    ) -> Result<(Vec<ClassifiedSeam>, usize), String> {
         let (seams, shared_context) = self.seams_in_file_with_context(file)?;
+        let seams_in_file = seams.len();
+        let keep = select(&seams);
+        let seams = seams
+            .into_iter()
+            .zip(keep)
+            .filter_map(|(seam, keep)| keep.then_some(seam))
+            .collect::<Vec<_>>();
         let (evidence, evidence_limitations) =
             test_grip_evidence::evidence_for_seams_reporting_failure_with_shared_context(
                 &seams,
@@ -4955,7 +5097,10 @@ impl FileSeamIndex {
                 shared_context,
             )?;
         require_complete_evidence(&evidence_limitations, "in-file seam classification")?;
-        Ok(seam_classification::classify_seams(&seams, &evidence))
+        Ok((
+            seam_classification::classify_seams(&seams, &evidence),
+            seams_in_file,
+        ))
     }
 }
 
@@ -5073,6 +5218,7 @@ thread_local! {
 /// is built (and stored for the next consumer) only when the shared one
 /// does not already cover the whole set. With no shared index this is
 /// the historical bounded builder.
+#[cfg(test)]
 pub(crate) fn classify_seams_in_file_with_shared_index(
     root: &Path,
     config: &RiprConfig,
@@ -5080,9 +5226,35 @@ pub(crate) fn classify_seams_in_file_with_shared_index(
     evidence_files: &[PathBuf],
     seam_index: &mut Option<FileSeamIndex>,
 ) -> Result<Vec<ClassifiedSeam>, String> {
+    classify_seams_in_file_with_shared_index_where(
+        root,
+        config,
+        file,
+        evidence_files,
+        seam_index,
+        &|seams| vec![true; seams.len()],
+    )
+    .map(|(classified, _)| classified)
+}
+
+/// Picks the seams of one file that get an evidence pass: one flag per seam
+/// of the slice, in order (see [`FileSeamIndex::classify_in_file_where`]).
+pub(crate) type SeamSelection<'a> = dyn Fn(&[RepoSeam]) -> Vec<bool> + 'a;
+
+/// [`classify_seams_in_file_with_shared_index`] that classifies only the
+/// seams `select` keeps (see [`FileSeamIndex::classify_in_file_where`])
+/// and also returns the number of seams in the file.
+pub(crate) fn classify_seams_in_file_with_shared_index_where(
+    root: &Path,
+    config: &RiprConfig,
+    file: &Path,
+    evidence_files: &[PathBuf],
+    seam_index: &mut Option<FileSeamIndex>,
+    select: &SeamSelection<'_>,
+) -> Result<(Vec<ClassifiedSeam>, usize), String> {
     let context = production_role_context(root, config, std::iter::once(file));
     if !workspace::seeds_repo_seams(file, &context) {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), 0));
     }
     let mut files = vec![file.to_path_buf()];
     for evidence_file in evidence_files {
@@ -5091,10 +5263,10 @@ pub(crate) fn classify_seams_in_file_with_shared_index(
         }
     }
     if let Some(index) = seam_index.as_ref().filter(|index| index.covers(&files)) {
-        return index.classify_in_file(file);
+        return index.classify_in_file_where(file, select);
     }
     let built = FileSeamIndex::build(root, config, &files)?;
-    let classified = built.classify_in_file(file)?;
+    let classified = built.classify_in_file_where(file, select)?;
     *seam_index = Some(built);
     Ok(classified)
 }
@@ -5683,7 +5855,7 @@ fn build_seam_from_shape(
     let expression = shape.text.clone();
     let required_discriminator = match written_field {
         Some(field) => RequiredDiscriminator::FieldValue { field },
-        None => required_discriminator_for(kind, &expression),
+        None => required_discriminator_for(kind, &expression, owner_fact),
     };
     let expected_sink = if kind == SeamKind::PredicateBoundary
         && crate::analysis::classify::predicate_branch_side_effect_only_in_body(
@@ -5863,7 +6035,11 @@ fn seam_kind_from_probe_shape(kind: ProbeShapeKind) -> Option<SeamKind> {
     }
 }
 
-fn required_discriminator_for(kind: SeamKind, expression: &str) -> RequiredDiscriminator {
+fn required_discriminator_for(
+    kind: SeamKind,
+    expression: &str,
+    owner: &rust_index::FunctionSummary,
+) -> RequiredDiscriminator {
     match kind {
         SeamKind::PredicateBoundary => RequiredDiscriminator::BoundaryValue {
             description: expression.to_string(),
@@ -5873,10 +6049,13 @@ fn required_discriminator_for(kind: SeamKind, expression: &str) -> RequiredDiscr
             // expression. Activation evidence and route compatibility both
             // speak in terms of the exact error variant. Preserve an
             // unparseable expression so downstream checks remain fail-closed.
-            // `changed_error_variant` is the shared diff/repo identity owner,
-            // so an `ok_or(Type::Variant)?` line (#6695) is variant-gated here
-            // exactly as the diff-mode reveal gate gates it.
-            variant: changed_error_variant(expression).unwrap_or_else(|| expression.to_string()),
+            // `owner_returned_error_variant` is the shared diff/repo identity
+            // owner, so an `ok_or(Type::Variant)?` line (#6695) is
+            // variant-gated here exactly as the diff-mode sink is: when `?`
+            // converts the variant into another error type the owner
+            // returns, the identity stays opaque (#6915).
+            variant: crate::analysis::classify::owner_returned_error_variant(expression, owner)
+                .unwrap_or_else(|| expression.to_string()),
         },
         SeamKind::ReturnValue => RequiredDiscriminator::ReturnValue {
             description: expression.to_string(),
