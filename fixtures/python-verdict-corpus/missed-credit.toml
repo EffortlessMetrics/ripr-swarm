@@ -37,6 +37,10 @@ case = "py-spec0201-ex06-six-hop-class-method"
 reason = "RIPR-SPEC-0201 example 6 stops the walk after five hops. The test calls the entry class method and catches the sixth helper edit."
 
 [[entry]]
+case = "py-spec0201-ex07-dunder-helper"
+reason = "RIPR-SPEC-0201 examples 7 and 8 require an implicit dunder limit. The subscript assignment reaches the changed helper and the assertion catches its edit."
+
+[[entry]]
 case = "py-spec0233-ex11-fluent-helper"
 reason = "Tests discriminate the change but ripr abstains; accepted baseline carried over from the retired missed_credit_ceiling line (#10222). Delete this file when the row credits."
 

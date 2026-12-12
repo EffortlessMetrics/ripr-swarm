@@ -155,6 +155,23 @@ fn opted_in_rows_distinguish_named_limits_and_missing_discriminators() -> Result
 }
 
 #[test]
+fn reach_evidence_keeps_each_state_with_its_claim_and_count() -> Result<(), String> {
+    let mut limited = finding("static_unknown", 10, "candidate_current");
+    limited["ripr"]["reach"] = json!({"state": "unknown", "summary": "may be reached"});
+    limited["related_tests_total"] = json!(0);
+    let mut direct = finding("exposed", 10, "candidate_current");
+    direct["ripr"]["reach"]["summary"] = json!("one direct call");
+    let observations = observed_reach(&[&direct, &limited, &limited])?;
+    assert_eq!(observations.len(), 2);
+    direct["ripr"]["reach"]["summary"] = json!("may be reached");
+    limited["ripr"]["reach"]["summary"] = json!("one direct call");
+    assert_ne!(observations, observed_reach(&[&direct, &limited])?);
+    limited["ripr"]["reach"]["summary"] = Value::Null;
+    assert!(observed_reach(&[&limited]).is_err());
+    Ok(())
+}
+
+#[test]
 fn declared_binding_reads_only_a_let_declaration() {
     assert_eq!(
         declared_binding("    let end = input.rfind(delim).map_or(0, |i| i);"),
@@ -1624,6 +1641,7 @@ fn expected_report_rejects_rows_that_change_scoring_definition() -> Result<(), S
         ("anchor", json!("other.rs:99")),
         ("ideal_verdict", json!("gap")),
         ("packet_provenance", json!("producer")),
+        ("observed_reach", json!([])),
         (
             "observed_evidence",
             json!({"static_limit_kinds": [], "missing_discriminators": []}),

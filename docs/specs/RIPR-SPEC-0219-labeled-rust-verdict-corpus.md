@@ -292,11 +292,18 @@ limit from silence on `no_static_path`, or check the exact assertion a
 repair suggests (#10617). The sets do not change verdicts or scores.
 Other cases omit the field.
 
+A case can independently set `record_reach` to true. Its `observed_reach`
+array pairs each anchored finding's reach state and summary with its total
+related-test count. The projection rejects missing values and sorts and
+deduplicates the triples. This keeps a claim of possible reach under
+`dynamic_dispatch` distinct from a claim of no reach, even when neither
+finding has related tests (RIPR-SPEC-0201 examples 7 and 8).
+
 Every consumer deriving a report from committed rows first checks each row's
 subject, truth, origin, anchor, ideal verdict, packet provenance, evidence
-selection and scored outcome against its case and subject definitions. Missing or extra rows and
-missing subjects fail; inconsistent rows are rejected, never silently corrected
-or excluded from denominators. Public-proof receipts and scoreboard populations
+selection and scored outcome against its case and subject definitions.
+Missing or extra rows and missing subjects fail. Inconsistent rows are
+rejected, never silently corrected or excluded from denominators. Public-proof receipts and scoreboard populations
 use this same corpus-owned check. It establishes record consistency, not fresh
 analyzer execution, retained-byte validation or independent re-adjudication of
 jointly changed definitions and observations. The scoreboard retains its
@@ -811,6 +818,7 @@ Tests live in `xtask/src/reports/verdict_corpus_tests.rs`:
 - `summary_derived_from_blessed_rows_equals_the_run_summary`
 - `expected_report_rejects_rows_that_change_scoring_definition`
 - `opted_in_rows_distinguish_named_limits_and_missing_discriminators`
+- `reach_evidence_keeps_each_state_with_its_claim_and_count`
 - `validator_rejects_a_case_that_borrows_another_cases_diff`
 - `check_all_finds_every_language_corpus_and_refuses_one_without_a_header`
 - `contradiction_counts_use_one_per_finding_unit`

@@ -1019,6 +1019,7 @@ fn toy_case(case_id: &str, state: TruthState, toolchain: &str) -> Case {
         perl_facts: None,
         expected_oracle: None,
         record_evidence: false,
+        record_reach: false,
     }
 }
 

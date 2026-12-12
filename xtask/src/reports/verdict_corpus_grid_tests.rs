@@ -24,6 +24,7 @@ fn row(
         changed_since_labeling: false,
         observed_classifications: Vec::new(),
         observed_evidence: None,
+        observed_reach: None,
         outcome,
         abstention_expected: false,
         contradictions: Vec::new(),

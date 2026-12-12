@@ -71,6 +71,12 @@ this repository's license, one per test library or library feature:
   façade constructs its own request, and the six-hop class-method call has
   no constructor in the test to supply an alternative entry. The original
   single-return controls still earn credit.
+- `authored-py-pytest-dunder-helper` covers RIPR-SPEC-0201 examples 7
+  and 8. Subscript assignment invokes `__setitem__`, which calls the
+  changed helper. The assertion on the stored value catches the edit.
+  Both that helper and an unused function have zero related tests.
+  The row for the helper records `dynamic_dispatch` and reach unknown.
+  The unused function stays at reach no with no named limit.
 - `authored-py-pytest-shapes`: language shapes. Dataclass defaults, `@property`,
   `@classmethod` and `@staticmethod`; decorator factories and wrappers;
   `asyncio.run` coroutines; list, dict and generator comprehensions and a
