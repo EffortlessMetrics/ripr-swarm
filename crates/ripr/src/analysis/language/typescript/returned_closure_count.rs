@@ -324,9 +324,12 @@ fn witness(
         };
         let (mock, factory_call) = factory(make)?;
         let (wrapper, wrapped_call) = factory(wrap)?;
-        if [mock, wrapper]
-            .iter()
-            .any(|name| ["expect", "vi", owner.as_str()].contains(name))
+        // A later const shadows imports even at the earlier factory call.
+        let shadows_import = |name| {
+            ["expect", "vi", owner.as_str()].contains(&name) || helper.as_deref() == Some(name)
+        };
+        if shadows_import(mock)
+            || shadows_import(wrapper)
             || spelling(source, &factory_call.callee) != "vi.fn"
             || spelling(source, wrapped_call) != format!("{owner}({mock})")
         {
@@ -351,7 +354,7 @@ fn witness(
             || [result1, result2]
                 .into_iter()
                 .flatten()
-                .any(|n| [owner.as_str(), "vi", "expect", mock, wrapper].contains(&n))
+                .any(|n| shadows_import(n) || [mock, wrapper].contains(&n))
         {
             return None;
         }

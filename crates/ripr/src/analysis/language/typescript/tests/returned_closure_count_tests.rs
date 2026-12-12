@@ -122,6 +122,29 @@ fn a_count_after_two_calls_observes_the_private_closure_flag() -> Result<(), Str
 }
 
 #[test]
+fn a_shadowed_helper_cannot_create_the_mock() -> Result<(), String> {
+    let helper = Some("export function constant<T>(value: T) { return () => value; }");
+    let setup = SETUP.replace("() => ({})", "constant({})");
+    let body = format!("{setup}\n{FIRST}\n{SECOND}\n{COUNT}");
+    let control = classify("unshadowed-helper", &body, helper)?;
+    assert_eq!(control.class, ExposureClass::Exposed);
+
+    for local in ["mock", "wrapped", "ret1", "ret2"] {
+        let shadowed = body.replace(local, "constant");
+        let finding = classify(&format!("shadow-{local}"), &shadowed, helper)?;
+        assert_ne!(finding.class, ExposureClass::Exposed, "{local}");
+        assert!(
+            finding
+                .related_tests
+                .iter()
+                .all(|row| row.oracle_strength != OracleStrength::Strong),
+            "{local}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn a_closure_count_requires_the_same_wrapper_spy_and_late_assertion() -> Result<(), String> {
     for (label, body) in [
         ("single", format!("{FIRST}\n{COUNT}")),
