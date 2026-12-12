@@ -4198,7 +4198,7 @@ pub(crate) fn is_literal_array_argument(arg: &Argument<'_>) -> bool {
     }
 }
 
-fn literal_array_elements(array: &oxc_ast::ast::ArrayExpression<'_>) -> bool {
+pub(super) fn literal_array_elements(array: &oxc_ast::ast::ArrayExpression<'_>) -> bool {
     use oxc_ast::ast::ArrayExpressionElement as Element;
     array.elements.iter().all(|element| match element {
         Element::StringLiteral(_)
