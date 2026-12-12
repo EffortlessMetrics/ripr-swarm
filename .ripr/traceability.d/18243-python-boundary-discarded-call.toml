@@ -1,0 +1,11 @@
+# RIPR-SPEC-0028 boundary rule: a boundary call whose result is discarded (#18243).
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/src/analysis/language/python/boundary/discarded_call/tests.rs::a_boundary_call_whose_result_is_discarded_does_not_activate_the_boundary",
+  "crates/ripr/src/analysis/language/python/boundary/discarded_call/tests.rs::a_boundary_call_a_strong_assertion_reads_keeps_the_credit",
+]
+fixtures = [
+  "fixtures/python_boundary_discarded_call_weakly_exposed",
+  "fixtures/python_boundary_asserted_call_control",
+]

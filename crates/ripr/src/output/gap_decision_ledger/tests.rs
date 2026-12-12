@@ -2147,6 +2147,10 @@ fn python_repair_card_corpus_pins_alignment_inventory() -> Result<(), String> {
     // `python_constant_arithmetic_qualified_import_no_exposed_credit` is the
     // same gap through `import src.lib`; its card aligns through the module
     // and is counted on its own below.
+    // #18243: `python_boundary_discarded_call_weakly_exposed` no longer lets a
+    // boundary call whose result is thrown away activate the boundary; its
+    // card names the boundary input and stays direct-aligned, one more direct
+    // card.
     // #17329: `python_adversarial_buffer_token` and
     // `python_substring_sink_alignment` each lost their one orthogonal
     // `strong_oracle_observes_different_sink` card. Both cards named
@@ -2159,7 +2163,7 @@ fn python_repair_card_corpus_pins_alignment_inventory() -> Result<(), String> {
             "corpus inventory drift: direct_through_module={direct_through_module}"
         ));
     }
-    if (direct, no_strong, orthogonal, family_selection) != (45, 37, 49, 5) {
+    if (direct, no_strong, orthogonal, family_selection) != (46, 37, 49, 5) {
         return Err(format!(
             "corpus inventory drift: direct={direct}, unknown={no_strong}, orthogonal={orthogonal}, family_selection={family_selection}"
         ));

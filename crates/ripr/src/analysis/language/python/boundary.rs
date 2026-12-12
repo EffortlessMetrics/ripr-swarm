@@ -596,6 +596,11 @@ pub(super) fn python_boundary_evidence(
         });
     let mut same_result = false;
     for row in &rows {
+        // A call whose result no strong assertion reads places an input the
+        // test does not observe (#18243).
+        if discarded_call::result_is_discarded(row, related_candidates) {
+            continue;
+        }
         let left_candidates = candidates(&left, row);
         let right_candidates = candidates(&right, row);
         let placed_new = left_candidates.iter().find_map(|left_value| {
@@ -2943,6 +2948,8 @@ fn test_body_after_header(text: &str) -> Option<&str> {
 
 #[cfg(test)]
 mod numeric_coercion_tests;
+
+mod discarded_call;
 
 #[cfg(test)]
 mod literals_equal_tests;
