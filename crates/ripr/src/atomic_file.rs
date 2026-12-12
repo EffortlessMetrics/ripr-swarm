@@ -543,17 +543,26 @@ fn map_replace_failure(
     label: &str,
     error_path_policy: ErrorPathPolicy,
 ) -> String {
-    let subject = error_path_policy.suffix(&failure.subject);
-    let err = failure.error;
     // A refused special destination already explains itself; its error kind
     // is ripr's own, not the filesystem's.
     let next = match failure.stage {
         Stage::NoFileName | Stage::SpecialDestination => None,
-        _ => write_destination_next_step(&err),
+        _ => write_destination_next_step(&failure.error),
     }
     .map(|step| format!("; {step}"))
     .unwrap_or_default();
-    let message = match failure.stage {
+    let message = replace_failure_text(failure, label, error_path_policy);
+    format!("{message}{next}")
+}
+
+fn replace_failure_text(
+    failure: ReplaceFailure,
+    label: &str,
+    error_path_policy: ErrorPathPolicy,
+) -> String {
+    let subject = error_path_policy.suffix(&failure.subject);
+    let err = failure.error;
+    match failure.stage {
         Stage::CreateDirectory => format!("failed to create {label} directory{subject}: {err}"),
         Stage::NoFileName => format!("atomic write path{subject} has no file name"),
         Stage::SpecialDestination => format!("refusing to replace {label}{subject}: {err}"),
@@ -564,8 +573,7 @@ fn map_replace_failure(
         }
         Stage::Sync => format!("failed to fsync {label} temp file{subject}: {err}"),
         Stage::Finalize => format!("failed to finalize {label}{subject}: {err}"),
-    };
-    format!("{message}{next}")
+    }
 }
 
 /// The next step for a write refused because of where it goes, or `None`
