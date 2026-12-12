@@ -224,6 +224,21 @@ fn an_array_alias_does_not_credit_unrelated_writes_or_copies() -> Result<(), Str
 }
 
 #[test]
+fn replacing_an_exported_store_member_disconnects_the_alias() -> Result<(), String> {
+    let declaration =
+        "export const store = { entries: [] as string[] };\nexport const log = store.entries;";
+    let helper = "function audit(msg: string) { store.entries.push(msg); }";
+    let old = owner("audit('processed ' + n);", helper)
+        .replace("export const log: string[] = [];", declaration);
+    let new = old.replace("audit('processed ' + n);", ";");
+    let test = LOG_TEST
+        .replace("log, process", "log, store, process")
+        .replace("process(2);", "store.entries = [];\n  process(2);");
+    assert_eq!(class(&old, &new, &test)?, "weakly_exposed");
+    Ok(())
+}
+
+#[test]
 fn an_unresolvable_callee_keeps_the_side_channel_reading() -> Result<(), String> {
     // The callee is not defined in the owner's file, so static reading cannot
     // rule out that it writes the asserted state.

@@ -1653,7 +1653,8 @@ StaticUnknown families always pass it.
   three levels). For a bare named import from this module, an exact read
   of an exported array alias also observes calls that mutate the original
   array (#18820). This covers one hop from `export const log = entries` or
-  `export const log = store.entries` to an array literal in a module constant.
+  `export const log = store.entries` to an array literal in a private module
+  constant. An importer could replace a member of an exported store.
   A copy, a shadow of the source binding, or a use of that binding outside
   the alias initializer and method receivers leaves this route unresolved.
   A method call on a receiver other than `this`/`super` and a

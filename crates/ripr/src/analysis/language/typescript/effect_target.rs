@@ -609,7 +609,9 @@ fn array_alias(file: &std::path::Path, source: &str, observed: &str) -> Option<S
         body.iter().find_map(|statement| {
             let declaration = match statement {
                 Statement::VariableDeclaration(decl) if !exported => decl,
-                Statement::ExportNamedDeclaration(export) => {
+                // Only the alias can be exported. An importer could replace
+                // store.entries without changing the already captured log.
+                Statement::ExportNamedDeclaration(export) if exported => {
                     let Declaration::VariableDeclaration(decl) = export.declaration.as_ref()?
                     else {
                         return None;
