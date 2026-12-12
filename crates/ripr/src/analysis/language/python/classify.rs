@@ -1694,6 +1694,17 @@ fn classify_change_for_owner_inner<'a>(
             })
             .flatten()
     });
+    // #19203: the reading's rows come from owner calls in related tests only.
+    // A strong test that reaches the owner through a caller passes an input
+    // no row holds, so "every observed input" is unestablished and the
+    // earlier verdict stands, as for a strong call no row binds. A gap about
+    // what the assertion reads (`chained_receiver`) is not about inputs.
+    let guarded_arm_gap = guarded_arm_gap.filter(|gap| {
+        gap.chained_receiver
+            || !super::caller_rows::strong_test_reaches_owner_through_caller(
+                owner, owners, all_tests, &focus,
+            )
+    });
     // #17847: Hypothesis `@example` rows are not every input a `@given`
     // test passes. An activation gap read off them (no example enters the
     // guard or sits on the boundary) abstains as `property_based_test` instead

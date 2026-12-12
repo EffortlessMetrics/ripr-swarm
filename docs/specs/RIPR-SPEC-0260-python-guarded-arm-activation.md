@@ -200,6 +200,26 @@ verdict. A derived observation (`Owner.make().method()` where the edited
 constructor argument only reaches the assertion through `method`) is not
 covered and still reads `exposed` (#9429, third shape).
 
+## Callers outside the row set (#19203)
+
+Every reading above draws its rows from owner calls in related tests. A test
+that reaches the owner only through a caller (`parse(s)` returning
+`to_int(s)`, the bounded `helper_owner_call` scan of #4568 and #12955) is not
+a related test, so its input is not a row and may be the very input the
+reading tells the user to add. When such a test's selected assertion is
+strong, "every observed input leaves the changed line unexecuted" is not
+established: the reading is refused and the existing verdict stands, like a
+strong owner call no row binds. A caller test with a weaker assertion could
+not notice the edit either, so it leaves the reading in place. A chained
+receiver reading is about what the assertion reads, not which inputs run, and
+is unaffected.
+
+The caller's inputs are not translated into rows, so a strong caller test
+whose input also misses the arm still refuses the reading. That keeps the
+earlier verdict rather than a repair instruction that may ask for an input the
+suite already has: a wrong actionable signal costs more than a missed
+advisory.
+
 ## Literal match alternative edits (#15691)
 
 For an edit to the alternatives of a literal or-pattern on a bare parameter,

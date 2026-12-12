@@ -1,0 +1,114 @@
+//! A guarded-arm reading says every observed input leaves the changed line
+//! unexecuted. Its rows come from owner calls only, so a strong test that
+//! reaches the owner through a same-module caller (#19203) makes that claim
+//! unestablished: the reading is refused and the earlier verdict stands. A
+//! caller test with only a weak assertion, or no caller test at all, keeps the
+//! reading and its "add a test input" advice.
+#![cfg(feature = "lang-python")]
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+const GUARD_SOURCE: &str = "def to_int(s):\n    if s == \"x\":\n        r = -2\n    else:\n        r = 4\n    return r\n\n\ndef parse(s):\n    return to_int(s)\n";
+const GUARD_DIFF: &str = "diff --git a/app.py b/app.py\nindex 0000000..1111111 100644\n--- a/app.py\n+++ b/app.py\n@@ -1,6 +1,6 @@\n def to_int(s):\n     if s == \"x\":\n-        r = -1\n+        r = -2\n     else:\n         r = 4\n     return r\n";
+const DIRECT_TEST: &str =
+    "from app import parse, to_int\n\n\ndef test_to_int():\n    assert to_int(\"4\") == 4\n";
+
+const GET_SOURCE: &str = "TABLE = {\"a\": 1}\n\n\ndef look(k):\n    return TABLE.get(k, -1)\n\n\ndef lookup(k):\n    return look(k)\n";
+const GET_DIFF: &str = "diff --git a/app.py b/app.py\nindex 0000000..1111111 100644\n--- a/app.py\n+++ b/app.py\n@@ -2,4 +2,4 @@ TABLE = {\"a\": 1}\n \n \n def look(k):\n-    return TABLE.get(k, 0)\n+    return TABLE.get(k, -1)\n";
+const GET_DIRECT_TEST: &str =
+    "from app import look, lookup\n\n\ndef test_look():\n    assert look(\"a\") == 1\n";
+
+const UNENTERED_ADVICE: &str = "every observed input leaves the";
+
+fn check(label: &str, source: &str, diff: &str, test: &str) -> Result<String, String> {
+    let root: PathBuf = std::env::temp_dir().join(format!(
+        "ripr-py-caller-rows-{label}-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(root.join("tests")).map_err(|error| format!("mkdir: {error}"))?;
+    for (path, text) in [
+        ("pyproject.toml", "[project]\nname = \"rows\"\n"),
+        ("app.py", source),
+        ("change.diff", diff),
+        ("tests/test_app.py", test),
+    ] {
+        fs::write(root.join(path), text).map_err(|error| format!("write {path}: {error}"))?;
+    }
+    let output = run(&root)?;
+    let _ = fs::remove_dir_all(&root);
+    Ok(output)
+}
+
+fn run(root: &Path) -> Result<String, String> {
+    let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
+        .current_dir(root)
+        .args([
+            "check",
+            "--root",
+            ".",
+            "--diff",
+            "change.diff",
+            "--format",
+            "human-full",
+        ])
+        .output()
+        .map_err(|error| format!("spawn ripr: {error}"))?;
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+fn is_exposed(out: &str) -> bool {
+    out.contains("Static exposure\n  exposed (")
+}
+
+#[test]
+fn strong_caller_test_entering_the_arm_refuses_the_unentered_reading() -> Result<(), String> {
+    let test = format!("{DIRECT_TEST}\n\ndef test_parse_bad():\n    assert parse(\"x\") == -1\n");
+    let out = check("strong", GUARD_SOURCE, GUARD_DIFF, &test)?;
+    if out.contains(UNENTERED_ADVICE) || !is_exposed(&out) {
+        return Err(format!(
+            "a strong test already sends \"x\" through `parse`, so the arm is not shown unentered:\n{out}"
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn strong_caller_test_refuses_the_unreached_get_default_reading() -> Result<(), String> {
+    let test = format!(
+        "{GET_DIRECT_TEST}\n\ndef test_lookup_missing():\n    assert lookup(\"z\") == -1\n"
+    );
+    let out = check("get", GET_SOURCE, GET_DIFF, &test)?;
+    if out.contains(UNENTERED_ADVICE) || !is_exposed(&out) {
+        return Err(format!(
+            "a strong test already reaches the default through `lookup`:\n{out}"
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn weak_caller_test_keeps_the_unentered_reading() -> Result<(), String> {
+    let test =
+        format!("{DIRECT_TEST}\n\ndef test_parse_bad():\n    assert parse(\"x\") is not None\n");
+    let out = check("weak", GUARD_SOURCE, GUARD_DIFF, &test)?;
+    if !out.contains(UNENTERED_ADVICE) || is_exposed(&out) {
+        return Err(format!(
+            "a weak caller test cannot tell the edit apart, so the reading should stay:\n{out}"
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn no_caller_test_keeps_the_unentered_reading() -> Result<(), String> {
+    let out = check("none", GUARD_SOURCE, GUARD_DIFF, DIRECT_TEST)?;
+    if !out.contains(UNENTERED_ADVICE) || is_exposed(&out) {
+        return Err(format!(
+            "with only the direct test, no observed input enters the arm:\n{out}"
+        ));
+    }
+    Ok(())
+}

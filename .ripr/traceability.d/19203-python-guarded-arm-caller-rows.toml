@@ -1,0 +1,13 @@
+# Registers the caller-row completeness check for guarded-arm readings (#19203) under RIPR-SPEC-0260.
+[[extend]]
+id = "RIPR-SPEC-0260"
+tests = [
+  "crates/ripr/tests/python_guarded_arm_caller_rows.rs::strong_caller_test_entering_the_arm_refuses_the_unentered_reading",
+  "crates/ripr/tests/python_guarded_arm_caller_rows.rs::strong_caller_test_refuses_the_unreached_get_default_reading",
+  "crates/ripr/tests/python_guarded_arm_caller_rows.rs::weak_caller_test_keeps_the_unentered_reading",
+  "crates/ripr/tests/python_guarded_arm_caller_rows.rs::no_caller_test_keeps_the_unentered_reading",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/caller_rows.rs",
+  "crates/ripr/src/analysis/language/python/classify.rs",
+]
