@@ -720,18 +720,18 @@ fn row_values<'a>(
 
 /// How a `pytest.param(..., marks=...)` value always keeps the case from
 /// passing on its assertions: a bare or reason-only `pytest.mark.skip`, an
-/// assigned `skipif(True, reason="...")`, or a condition-free
+/// inline or assigned `skipif(True, reason="...")`, or a condition-free
 /// `pytest.mark.xfail` without `raises=` (its failures are
 /// tolerated, or under `strict` only an unexpected pass fails). One such mark
 /// in a list decides the row, and a skip wins over an xfail because the body
 /// never runs. None when no mark is one of them.
 fn marks_fate(value: &Expr, scope: ParametrizeScope<'_>) -> Option<RowFate> {
-    // Read a local assignment only in marks=skip or a literal sequence.
+    // Read a called mark directly or inside a literal sequence.
     // A named list can be mutated before the decorator runs.
     let skipped = match value {
-        Expr::List(list) => list.elts.iter().any(|item| assigned_skip(item, scope)),
-        Expr::Tuple(tuple) => tuple.elts.iter().any(|item| assigned_skip(item, scope)),
-        other => assigned_skip(other, scope),
+        Expr::List(list) => list.elts.iter().any(|item| called_skip(item, scope)),
+        Expr::Tuple(tuple) => tuple.elts.iter().any(|item| called_skip(item, scope)),
+        other => called_skip(other, scope),
     };
     if skipped {
         return Some(RowFate::Skipped);
@@ -758,12 +758,11 @@ enum RowFate {
     ExpectedFailure,
 }
 
-/// An assigned mark needs a real import for its root (#17963). The only
-/// skipif condition read here is the boolean literal True with a string
+/// Both inline and assigned skipif calls need a real pytest import (#17963).
+/// The only condition read here is the boolean literal True with a string
 /// reason. Pytest skips it on every run, independent of the environment.
-fn assigned_skip(mark: &Expr, scope: ParametrizeScope<'_>) -> bool {
-    let Expr::Name(_) = mark else { return false };
-    let assigned @ Expr::Call(call) = scope.resolve(mark) else {
+fn called_skip(mark: &Expr, scope: ParametrizeScope<'_>) -> bool {
+    let resolved @ Expr::Call(call) = scope.resolve(mark) else {
         return false;
     };
     let Some(name) = expr_full_name(&call.func) else {
@@ -773,7 +772,8 @@ fn assigned_skip(mark: &Expr, scope: ParametrizeScope<'_>) -> bool {
     if !scope.imports.iter().any(|import| import.alias == root) {
         return false;
     }
-    if mark_fate(assigned, scope) == Some(RowFate::Skipped) {
+    // Ordinary inline skip and xfail calls still use mark_fate below.
+    if matches!(mark, Expr::Name(_)) && mark_fate(resolved, scope) == Some(RowFate::Skipped) {
         return true;
     }
     let ([Expr::Constant(condition)], [reason]) = (call.args.as_slice(), call.keywords.as_slice())

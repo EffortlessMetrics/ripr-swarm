@@ -275,6 +275,65 @@ fn a_named_literal_true_skipif_skips_a_parameter_but_false_still_runs() {
 }
 
 #[test]
+fn an_inline_literal_true_skipif_needs_a_verified_pytest_import() {
+    let read = |bindings: &str, marks: &str, extra: &str| {
+        first(&format!(
+            "import pytest\n{bindings}\n@pytest.mark.parametrize('n', [pytest.param(2, marks={marks}){extra}])\ndef test_price(n):\n    assert price(n) == 6\n"
+        ))
+    };
+    for (bindings, marks) in [
+        ("", "pytest.mark.skipif(True, reason='backend')"),
+        (
+            "from pytest import mark as m",
+            "[m.skipif(True, reason='backend')]",
+        ),
+        (
+            "import pytest as pt",
+            "(pt.mark.skipif(True, reason='backend'),)",
+        ),
+    ] {
+        assert_eq!(
+            activation_control(&read(bindings, marks, "")),
+            Some("pytest.mark.skip"),
+            "{marks}"
+        );
+        let mixed = read(bindings, marks, ", 3");
+        assert_eq!(activation_control(&mixed), None, "{marks}");
+        assert!(
+            mixed.parametrize.as_ref().is_some_and(|table|
+                matches!(table.cases.as_slice(), [case] if case.get("n").is_some_and(|n| n == "3"))
+            ),
+            "{marks}"
+        );
+    }
+    for (bindings, marks) in [
+        ("", "pytest.mark.skipif(False, reason='active')"),
+        ("", "[pytest.mark.skipif(1, reason='integer')]"),
+        ("", "pytest.mark.skipif('True', reason='expression')"),
+        ("why = 'backend'", "pytest.mark.skipif(True, reason=why)"),
+        ("mark = other", "mark.skipif(True, reason='unknown')"),
+        (
+            "from other import mark",
+            "mark.skipif(True, reason='different package')",
+        ),
+        (
+            "from pytest import mark as m\nm = other",
+            "[m.skipif(True, reason='rebound')]",
+        ),
+        (
+            "marks = [pytest.mark.skipif(True, reason='backend')]\nmarks.clear()",
+            "marks",
+        ),
+    ] {
+        assert_eq!(
+            activation_control(&read(bindings, marks, "")),
+            None,
+            "{marks}"
+        );
+    }
+}
+
+#[test]
 fn a_rebound_shadowed_or_conditional_param_mark_is_not_an_unconditional_skip() {
     for binding in [
         "skip = pytest.mark.skip(reason='disabled')\nskip = pytest.mark.slow",

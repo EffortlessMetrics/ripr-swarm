@@ -1652,11 +1652,11 @@ mutant calibrates the rule; ripr reports only the static shape.
     `pytest.param` row carries an unconditional skip (#17845). An inline
     list or tuple in `marks=` can name a module-level call to
     `pytest.mark.skip` with an optional reason (#17963). These sequences
-    and `marks=skip` also recognize a name bound to
+    and a single mark also recognize an inline or locally assigned
     `pytest.mark.skipif(True, reason="disabled")` with the literal boolean
-    `True` and a literal string reason. The assignment must precede the
-    decorator, the name must remain unshadowed and the pytest import must
-    resolve. In a mixed table only the skipped rows drop out. No condition
+    `True` and a literal string reason. The pytest import must resolve.
+    For an assigned mark the binding must precede the decorator and remain
+    unshadowed. In a mixed table only the skipped rows drop out. No condition
     expressions are evaluated and named containers gain no new reading.
     Gap cases: `py-trap-skipped-test`, `py-idioms-skipped-test`,
     `py-trap-empty-table`, `py-trap-shadowed-test`, and the `py-unrun-*`
