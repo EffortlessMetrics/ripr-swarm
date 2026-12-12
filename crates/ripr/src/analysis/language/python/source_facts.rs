@@ -12,9 +12,7 @@ use super::source_utils::{
 use super::{PythonFramework, PythonOwner, PythonTest, expr_full_name};
 use crate::domain::{LanguageId as DomainLanguageId, OwnerKind, StaticLimitKind};
 use rustpython_parser::{
-    Mode,
     ast::{self, Expr, Mod, Ranged, Stmt},
-    parse,
     text_size::{TextRange, TextSize},
 };
 use std::{
@@ -605,18 +603,12 @@ fn ini_section_present(path: &Path, section: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// Parse `source` as a Python module, memoized per thread (#17677).
+///
+/// Returns an owned copy of the shared tree; callers that only read the tree
+/// can borrow it through [`super::module_parse::parse_module_shared`] instead.
 pub(super) fn parse_module_result(path: &Path, source: &str) -> Result<Mod, String> {
-    if let Some(reason) = super::parse_budget::nesting_budget_reason(source) {
-        return Err(reason);
-    }
-    crate::analysis::work_counts::record_python_module_parse();
-    let source_path = path.to_string_lossy();
-    let module = parse(source, Mode::Module, source_path.as_ref())
-        .map_err(|err| format!("parse_error: {err}"))?;
-    match module {
-        Mod::Module(_) => Ok(module),
-        _ => Err("parse_error: expected Python module; fix the Python syntax error in the changed file and rerun".to_string()),
-    }
+    super::module_parse::parse_module_shared(path, source).map(|module| (*module).clone())
 }
 
 #[cfg(test)]
