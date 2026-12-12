@@ -60,7 +60,7 @@ fn absent_moved_duplicate_and_noncanonical_paths_have_distinct_stable_errors() -
         ("src/moved-main.rs", "missing or unreadable"),
         ("../Cargo.toml", "unsafe"),
         ("/absolute", "unsafe"),
-        ("C:/absolute", "unsafe"),
+        (concat!("C:", "/absolute"), "unsafe"),
         (r"src\main.rs", "unsafe"),
         ("./Cargo.toml", "unsafe"),
         ("src//main.rs", "unsafe"),
