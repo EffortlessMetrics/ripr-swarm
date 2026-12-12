@@ -248,6 +248,26 @@ Anything else keeps the reading above. Test mapping:
 `crates/ripr/src/analysis/language/typescript/throw_boundary_tests.rs`.
 Implementation: `throw_boundary_guard.rs` (`ts_throw_boundary_pin_facts`).
 
+### Throw snapshots and a braced boundary guard (#18988)
+
+For a single replacement of `<=` with `<` or `>=` with `>` on the first
+statement of a synchronous function or arrow, the positive callback check
+above also covers a block containing only the throw. The owner must have
+plain parameters, one numeric comparison and no `else`. Other arguments to
+the call may be dense arrays of literals. A hole, spread, computed value or
+second throw withholds this additional credit.
+
+An explicit Vitest or Jest `expect` import also admits
+`toThrowErrorMatchingSnapshot()` and `toThrowErrorMatchingInlineSnapshot`
+with one nonempty literal string or template without interpolation. Both fail
+when the callback returns normally, before reading or writing a snapshot.
+The check supplies broad throw evidence and gains exact credit only at the
+changed boundary. It establishes neither snapshot contents nor an error
+payload. An async modifier, negation, visible matcher registration or a
+dynamic snapshot receives no such credit.
+`crates/ripr/tests/typescript_throw_snapshot_boundary.rs` checks the
+rendered finding and the uncredited controls.
+
 ## Metrics
 
 - `tothrow_exact_payload_upgrades_to_exact_error_variant`: fixture

@@ -11031,6 +11031,9 @@ fn classify_resolved_owner_once(
     pin_facts.extend(ts_throw_boundary_pin_facts(
         &probe_shape.family,
         line_text,
+        old_line_text
+            .filter(|_| context.single_line_replacement)
+            .map(|old| (line, old)),
         owner,
         related_candidates,
         alias_map,
