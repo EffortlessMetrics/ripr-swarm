@@ -331,6 +331,76 @@ fn an_item_position_macro_beside_an_arrow_test_adds_no_test() -> Result<(), Stri
 }
 
 #[test]
+fn string_content_in_an_arrow_row_does_not_hide_the_test() -> Result<(), String> {
+    // #18979: a string literal's content is data. `"ten!"` invokes no macro,
+    // `"let us"` binds nothing and `"a|b"` is no closure, whether the body
+    // spells the string or a row passes it in.
+    for (label, body) in [
+        (
+            "a string in the transcriber",
+            "    macro_rules! gate_cases {\n        ($($name:ident: $input:expr => $want:expr),*) => {\n            $( #[test] fn $name() { assert_eq!(gate($input), $want, \"open! let us use a|b for it\"); } )*\n        };\n    }\n\n    gate_cases!(nine_is_closed: 9 => false, ten_is_open: 10 => true);\n",
+        ),
+        (
+            "a string passed to a one-row generator",
+            "    macro_rules! gate_case {\n        ($name:ident: $input:expr => $want:expr, $why:expr) => {\n            #[test] fn $name() { assert_eq!(gate($input), $want, \"{}\", $why); }\n        };\n    }\n\n    gate_case!(nine_is_closed: 9 => false, \"closed!\");\n    gate_case!(ten_is_open: 10 => true, \"let it match a|b\");\n",
+        ),
+        (
+            "a string passed by the row",
+            "    macro_rules! gate_cases {\n        ($($name:ident: $input:expr => $want:expr, $why:expr);*) => {\n            $( #[test] fn $name() { assert_eq!(gate($input), $want, \"{}\", $why); } )*\n        };\n    }\n\n    gate_cases!(nine_is_closed: 9 => false, \"closed!\"; ten_is_open: 10 => true, \"let it match a|b\");\n",
+        ),
+    ] {
+        let generated = TempRepo::create(body)?.predicate()?;
+        assert_eq!(
+            state(&generated.ripr.reach.state),
+            "Yes",
+            "{label}: {generated:?}"
+        );
+        assert_eq!(
+            generated.class,
+            ExposureClass::Exposed,
+            "{label}: {generated:?}"
+        );
+        let mut names: Vec<_> = generated
+            .related_tests
+            .iter()
+            .map(|test| test.name.as_str())
+            .collect();
+        names.sort_unstable();
+        assert_eq!(
+            names,
+            vec!["nine_is_closed", "ten_is_open"],
+            "{label}: {generated:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_scope_word_beside_a_string_in_an_arrow_row_still_adds_no_test() -> Result<(), String> {
+    // The string is skipped; the `let` and the foreign macro next to it are
+    // still read, and so is a macro name the string sits inside.
+    for (label, body) in [
+        (
+            "a let closure beside a string",
+            "    macro_rules! gate_cases {\n        ($($name:ident => ($input:expr, $want:expr))*) => {\n            $( #[test] fn $name() { let gate = |_: u32| true; assert_eq!(gate($input), $want, \"open!\"); } )*\n        };\n    }\n\n    gate_cases! { ten_is_open => (10, true) }\n",
+        ),
+        (
+            "a foreign macro taking a string",
+            "    macro_rules! gate_cases {\n        ($($name:ident => ($input:expr, $want:expr))*) => {\n            $( #[test] fn $name() { shadow!(\"open\"); assert_eq!(gate($input), $want); } )*\n        };\n    }\n\n    gate_cases! { ten_is_open => (10, true) }\n",
+        ),
+    ] {
+        let predicate = TempRepo::create(body)?.predicate()?;
+        assert!(predicate.related_tests.is_empty(), "{label}: {predicate:?}");
+        assert_ne!(
+            state(&predicate.ripr.reach.state),
+            "Yes",
+            "{label}: {predicate:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn an_uninvoked_generator_adds_no_test() -> Result<(), String> {
     let uninvoked = TempRepo::create(GENERATOR)?.predicate()?;
     assert!(uninvoked.related_tests.is_empty(), "{uninvoked:?}");
