@@ -9031,7 +9031,7 @@ fn owner_call_parameter_values_reporting(
                     let table_column = !values.is_empty()
                         && crate::analysis::syntax::constant_table_column(
                             &test.body,
-                            argument.trim(),
+                            crate::analysis::syntax::dereferenced_identifier(argument),
                         )
                         .is_some();
                     Some((parameter, values, argument.trim(), table_column))
@@ -11719,7 +11719,7 @@ fn owner_argument_values_in(test: &TestSummary, argument: &str, text_cells: bool
     if !direct.is_empty() {
         return direct;
     }
-    let name = argument.trim();
+    let name = crate::analysis::syntax::dereferenced_identifier(argument);
     if !is_plain_identifier(name) {
         return Vec::new();
     }
