@@ -18,6 +18,12 @@ binary and runs the gate at a 512 KiB base, so the largest step is 2 MiB; the
 report is kept as the `size-scaling` artifact, which is the trend. It is not
 part of the required PR workflow.
 
+The gate runs on any host: it measures one binary, so the host only changes the
+absolute times, and the report records the host it ran on as `host`
+(`<os>-<arch>`). A Windows run of the same binary and the same sizes reaches the
+same verdicts as the nightly's Linux run (#18780); the numbers are not
+comparable with the trend artifact, because the trend is the nightly's.
+
 Outputs: `target/ripr/reports/size-scaling.{json,md}`. The workspaces are owned
 and disposable under `target/ripr/size-scaling/<pid>`; a run refuses to reuse an
 existing root and fails if it cannot remove its own.

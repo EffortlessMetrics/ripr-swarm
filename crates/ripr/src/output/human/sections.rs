@@ -1,12 +1,14 @@
 use crate::config::RiprConfig;
 use crate::domain::{
-    CALLEE_ONLY_REACH_PREFIX, ExposureClass, Finding, LanguageId, LanguageStatus,
-    MISSING_DISCRIMINATOR_VALUE_PREFIX, ProbeFamily, RelatedTestMiss, RiprEvidence, StageState,
+    ExposureClass, Finding, LanguageId, LanguageStatus, MISSING_DISCRIMINATOR_VALUE_PREFIX,
+    ProbeFamily, RelatedTestMiss, RiprEvidence, StageState,
 };
 use crate::output::agent_seam_packets::{
     allowed_edit_surface_for_gap_route, gap_record_packet_do_not_do,
     validate_agent_gap_record_packet,
 };
+use crate::output::finding_severity::is_callee_only_reach;
+pub(in crate::output::human) use crate::output::finding_severity::reach_claim_is_unsupported;
 use crate::output::next_step::reconcile_next_step;
 use crate::output::path::display_path;
 use crate::output::perl_preview_card::{PerlPreviewCard, PerlRawEvidenceRef, perl_preview_card};
@@ -39,18 +41,17 @@ const TYPED_STATIC_LIMITATION_PREFIX: &str = "Typed static limitation (";
 ///
 /// Only a single terminal period is stripped: a value ending in an ellipsis
 /// ("TypeScript preview advisory: ...") or an abbreviation keeps its dots.
-/// A lone `.` value is a path (the repository root in
-/// `typescript_package_root: .`), not a sentence period: stripping it left an
-/// empty value with a trailing space in the rendered line.
 pub(super) fn trim_field_period(value: &str) -> &str {
-    let Some(body) = value.strip_suffix('.') else {
-        return value;
-    };
-    let path_dot = body.is_empty() || body.ends_with(char::is_whitespace) || body.ends_with('/');
-    if body.ends_with('.') || path_dot {
-        value
+    // A lone `.` after a space or slash is a path (`typescript_package_root: .`,
+    // the repository root), not a sentence period (#17783).
+    if value.ends_with('.')
+        && !value.ends_with("..")
+        && !value.ends_with(" .")
+        && !value.ends_with("/.")
+    {
+        value.strip_suffix('.').unwrap_or(value)
     } else {
-        body
+        value
     }
 }
 
@@ -90,29 +91,13 @@ fn next_step_prefix(step: &str) -> &'static str {
     }
 }
 
-/// #9004: base-side evidence (`base_deleted`, `moved_or_renamed`) is never a
-/// candidate edit target, so it must not read as an actionable warning. A
-/// configured `warning` is shown as `note`; `off`, `info` and `note` are kept.
-/// Display only: counts, JSON and classification are unchanged.
-///
-/// #15336: the same downgrade covers a reached-class finding whose reach the
-/// evidence does not establish ([`reach_claim_is_unsupported`]): it is a
-/// possible gap, not a confirmed one, so it must not read as a warning beside
-/// a `Why` line that says no test is confirmed to reach the change. It applies
-/// wherever this human finding renderer runs, `check` and `explain` alike, so
-/// one finding never changes severity between the two.
+/// The severity word the human finding renderer prints: the shared effective
+/// severity (#9004 base-side, #15336 unsupported reach), the same level
+/// GitHub annotations and SARIF use (#17756). It applies wherever this human
+/// finding renderer runs, `check` and `explain` alike, so one finding never
+/// changes severity between the two.
 fn display_severity(finding: &Finding, config: &RiprConfig) -> &'static str {
-    let configured = config
-        .severity_for_file(&finding.probe.location.file)
-        .for_exposure(&finding.class);
-    if (finding.source_currentness.is_base_side()
-        || reach_claim_is_unsupported(&finding.class, &finding.ripr))
-        && configured == crate::config::ConfigSeverity::Warning
-    {
-        crate::config::ConfigSeverity::Note.as_str()
-    } else {
-        configured.as_str()
-    }
+    crate::output::finding_severity::effective_finding_severity(finding, config).as_str()
 }
 
 /// Plain name for what kind of change a finding covers (#10691). A display
@@ -1098,7 +1083,7 @@ fn render_finding_block(
         .unwrap_or_else(|| {
             (
                 static_limit_kind.describe_for_family(&finding.probe.family),
-                static_limit_kind.next_step(),
+                static_limit_kind.next_step_for_language(finding.language),
             )
         });
         out.push_str("\nStatic limitation\n");
@@ -1848,14 +1833,6 @@ const UNESTABLISHED_REACH_HINT: &str = "test reach to this change is not establi
 /// "not established" hint rather than naming a link the evidence lacks.
 const UNREVEALED_WEAK_REACH_HINT: &str = "no test is confirmed to reach this change; related tests are linked only by a shared file or name";
 
-/// Whether the reach stage is callee-only evidence: every related test
-/// exercises the seam's converted callee and none invokes the changed
-/// owner. The summary prefix is the single-source marker shared with the
-/// producer (`analysis::classify::reach`).
-fn is_callee_only_reach(reach: &crate::domain::StageEvidence) -> bool {
-    reach.summary.starts_with(CALLEE_ONLY_REACH_PREFIX)
-}
-
 /// Whether a weak reach stage comes from file or name proximity alone, read
 /// from the producer's shared summary marker.
 fn is_proximity_only_reach(reach: &crate::domain::StageEvidence) -> bool {
@@ -1911,20 +1888,6 @@ fn unresolved_fixture_hint(finding: &Finding) -> Option<String> {
         "test `{test}` parametrizes {noun} {} with an `indirect=` ripr cannot settle, so it cannot tell whether a fixture changes the value; check `indirect=` and any fixture of that name",
         names.join(", ")
     ))
-}
-
-/// Whether a finding sits in a class whose plain name claims a reaching test
-/// ("partly noticed", "reached but not noticed") while its reach stage does
-/// not establish one. The per-finding hint and the Summary line both ask
-/// this, so they cannot disagree (#15295).
-pub(in crate::output::human) fn reach_claim_is_unsupported(
-    class: &ExposureClass,
-    ripr: &RiprEvidence,
-) -> bool {
-    matches!(
-        class,
-        ExposureClass::WeaklyExposed | ExposureClass::ReachableUnrevealed
-    ) && (ripr.reach.state != StageState::Yes || is_callee_only_reach(&ripr.reach))
 }
 
 fn classification_hint(

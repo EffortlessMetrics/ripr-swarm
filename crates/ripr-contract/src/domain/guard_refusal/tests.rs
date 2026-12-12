@@ -12,6 +12,17 @@ fn value_guard_reason_is_recognized() {
     );
 }
 
+/// #7044: a `== e` guard that returns only at the expected value is the same
+/// value-dependent analyzer limit, worded without claiming it spares `e`.
+#[test]
+fn value_guard_firing_at_the_expected_value_is_recognized() {
+    let reason = "an earlier `if weight(4) == 12 { return; }` returns only at the value the assertion expects, so whether the assertion runs depends on the value of `weight(4)`, which ripr does not evaluate";
+    assert_eq!(
+        guard_refusal_kind(reason),
+        Some(GuardRefusalKind::ValueGuard)
+    );
+}
+
 #[test]
 fn guarded_return_reason_is_recognized() {
     let reason = "the assertion is inside a block that an earlier `if weight(4) < 1000 { return; }` can skip";

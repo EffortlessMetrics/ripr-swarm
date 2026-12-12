@@ -579,7 +579,7 @@ fn placed_file_is_edition_2015(root: &Path, file: &Path) -> bool {
     };
     let Some((manifest, package)) = file_dir.ancestors().find_map(|dir| {
         let manifest = dir.join("Cargo.toml");
-        let parsed = std::fs::read_to_string(root.join(&manifest))
+        let parsed = crate::bounded_input::read_metadata_toml(root.join(&manifest))
             .ok()?
             .parse::<toml::Table>()
             .ok()?;
@@ -1117,11 +1117,25 @@ fn stub_body(
         // in a `#![no_std]` crate's test too, and the format string reaches
         // the trait impl even when an inherent `fn to_string(&self)` would
         // shadow `ToString::to_string`.
+        // #17744: an arm of `match f.align()` runs only when the spec names
+        // that alignment, and shows only when the width leaves room to pad.
+        let alignment = format_alignment::alignment_flag(seam, signature, source);
+        let spec = match alignment {
+            Some(flag) => format!(":{flag}width${}", spec.trim_start_matches(':')),
+            None => spec.to_string(),
+        };
         let rendered = format!("std::format!(\"{{{subject}{spec}}}\")");
         lines.insert(0, "extern crate std;".to_string());
+        if let Some(flag) = alignment {
+            let label = format!(
+                "ripr: choose a width wider than the unpadded text, so the `{flag}` alignment has padding to place"
+            );
+            lines.push(format!("let width: usize = todo!(\"{}\");", escape(&label)));
+            fill_ins.push(label);
+        }
         let label = format!(
             "ripr: write the exact text `{rendered}` should produce{}",
-            before_predicate_change(seam, discriminator_hint(seam, &[subject.to_string()]))
+            after_predicate_change(seam, discriminator_hint(seam, &[subject.to_string()]))
         );
         lines.push(format!(
             "let expected: &str = todo!(\"{}\");",
@@ -1321,7 +1335,7 @@ fn stub_body(
             } else {
                 discriminator_hint(seam, &input_names)
             };
-            let hint = before_predicate_change(seam, hint);
+            let hint = after_predicate_change(seam, hint);
             let label = match traits {
                 ValueTraits::Unknown => format!(
                     "ripr: assert that `actual` is the value `{}` should return{hint}",
@@ -1391,7 +1405,7 @@ fn stub_body(
         } else {
             format!(" for {}", inputs_text(&written_inputs))
         };
-        let hint = before_predicate_change(seam, hint);
+        let hint = after_predicate_change(seam, hint);
         for (binding, ty) in targets {
             let label = if pushed.as_ref().is_some_and(|(name, _)| name == &binding) {
                 format!(
@@ -2238,11 +2252,13 @@ fn chosen_inputs_text(inputs: &[String]) -> String {
 }
 
 /// A predicate change alters which branch the written inputs reach, so the
-/// value the developer writes is the one the code returned before the change.
-/// The label says so instead of letting it read as the changed code's result.
-fn before_predicate_change(seam: &RepoSeam, hint: String) -> String {
+/// label names which side to pin: what the changed code returns now, the
+/// same rule as the repair card and the `ripr init --agents` block (#17726).
+/// Either side discriminates the change at the boundary input, but only the
+/// current value passes against the working tree the loop verifies.
+fn after_predicate_change(seam: &RepoSeam, hint: String) -> String {
     if seam.kind() == SeamKind::PredicateBoundary {
-        format!("{hint} before the predicate change")
+        format!("{hint} after the predicate change (what the changed code returns now)")
     } else {
         hint
     }
@@ -2685,6 +2701,7 @@ fn escape(text: &str) -> String {
 }
 
 mod expected_value;
+mod format_alignment;
 mod length_inputs;
 mod match_inputs;
 mod receiver;
