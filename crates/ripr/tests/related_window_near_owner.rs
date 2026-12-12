@@ -139,6 +139,72 @@ fn wrapper_tests_fill_the_window_before_file_only_neighbours() -> Result<(), Str
     Ok(())
 }
 
+/// #17225: adding a comparison leaves no single boundary. The literal
+/// return values differ at five years, even though both tests expect 20.
+#[cfg(feature = "lang-typescript")]
+#[test]
+fn typescript_exact_return_headline_follows_the_asserted_call() -> Result<(), String> {
+    use ripr::ExposureClass::{Exposed, WeaklyExposed};
+
+    let scratch = Scratch::create()?;
+    scratch.write("package.json", r#"{"type":"module"}"#)?;
+    scratch.write(
+        "src/pricing.ts",
+        "export function discount(years: number): number {\n  return years > 5 ? 20 : years === 5 ? 15 : 0;\n}\n",
+    )?;
+    scratch.write(
+        "change.diff",
+        "diff --git a/src/pricing.ts b/src/pricing.ts\n--- a/src/pricing.ts\n+++ b/src/pricing.ts\n@@ -2 +2 @@\n-  return years >= 5 ? 20 : 0;\n+  return years > 5 ? 20 : years === 5 ? 15 : 0;\n",
+    )?;
+    let observed = "expect(discount(5)).toBe(20);";
+    let ordinary = "expect(discount(6)).toBe(20);";
+    for (first, second, separator, class, expected) in [
+        (ordinary, observed, "\n", Exposed, Some(("second", 4))),
+        (observed, ordinary, "\n", Exposed, Some(("first", 3))),
+        // Two tests starting on one line have no unique observer location.
+        (ordinary, observed, " ", Exposed, None),
+        // Reaching the input outside the assertion does not read its result.
+        (
+            ordinary,
+            "discount(5); expect(discount(6)).toBe(20);",
+            "\n",
+            WeaklyExposed,
+            None,
+        ),
+        (
+            ordinary,
+            "expect(discount(5)).toBe(99);",
+            "\n",
+            WeaklyExposed,
+            None,
+        ),
+    ] {
+        scratch.write(
+            "test/years.test.ts",
+            &format!(
+                r#"import {{ expect, it }} from 'vitest';
+import {{ discount }} from '../src/pricing';
+it('first', () => {{ {first} }});{separator}it('second', () => {{ {second} }});
+"#
+            ),
+        )?;
+        let output = analyze_change(&scratch, LanguageId::TypeScript)?;
+        let [finding] = output.findings.as_slice() else {
+            return Err(format!("expected one change for {first} / {second}"));
+        };
+        assert_eq!(finding.related_tests.len(), 2);
+        assert_eq!(finding.class, class, "{first} / {second}");
+        assert_eq!(
+            finding
+                .headline_related_test()
+                .map(|row| (row.name.as_str(), row.line)),
+            expected,
+            "{first} / {second}"
+        );
+    }
+    Ok(())
+}
+
 #[cfg(feature = "lang-typescript")]
 #[test]
 fn javascript_boundary_headline_follows_the_asserted_input() -> Result<(), String> {
