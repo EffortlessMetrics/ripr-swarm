@@ -1641,6 +1641,45 @@ StaticUnknown families always pass it.
   the relation kind. A same-named free export cannot stand for a method.
   Other effect confirmations and value-family rules stay unchanged (#7514).
 
+  **Effect target (#18059).** A strong assertion whose observed expression
+  is a plain state read (a name, member path or index path, optionally ending
+  in `.length`) confirms a changed side effect only when that state may be
+  written by the changed statement: the statement names the asserted root
+  identifier as the head of an access path (a property after a `.`, a string
+  or a comment is not the root; `this.<property>` counts when the asserted
+  root is the instance under test), or a call hands it the root as an
+  argument or receiver, or a bare, `this.` or `super.` callee that resolves
+  to exactly one declaration in the owner's file names it in its body (up to
+  three levels). A method call on another receiver may run test-supplied
+  code unless the receiver is sealed in the owner's file: declared once, not
+  exported, bound to an object literal or to `new C(..)` of a non-exported,
+  non-extending class named nowhere else, mentioned elsewhere only as a
+  method-call receiver (`sink.m(..)`), and with no `this` in its body. A
+  parameter, an import, a global such as `console`, `process`, `globalThis`
+  or `window`, an exported binding, and a private binding the file hands out
+  (an exported class, a mutator that writes `sink.m = f`, a getter that
+  returns it, a method that writes through `this`) can all have their methods
+  replaced by a test, a hook, a helper module or a setup file, so they keep
+  the reading. On a sealed receiver (or a `this`/`super` field), a method
+  declared in the owner's file (a class or object-literal member, resolved
+  by name to exactly one body) is read like a callee; with no declaration
+  there, only a builtin collection or string method, which writes nothing
+  but its receiver, is ruled out. A `new` construction reads the file's one
+  `constructor` body, and keeps the reading when there is not exactly one.
+  The asserted root is resolved only when it is an import or a `new X()`
+  instance. A test local initialized from a literal that names nothing and
+  that the test never mentions again outside the assertion cannot be written
+  by anything, so it never witnesses the change. Any other local (copied
+  from other state, built from another call, written or passed on after its
+  declaration) may hold what the statement writes. A bare name of a test-built instance (`const r = new X()`), a callee that does not
+  resolve to exactly one body (an import, a method inherited from an imported
+  base class, a name declared twice, a bare `super(...)`, an unreadable
+  file), a spy or mock call record (`spy.mock.calls`, a local made by
+  `vi.spyOn`, `mock.method` and the like) and any observed expression that is
+  not a plain state read keep the existing side-channel reading. Only credit is withdrawn:
+  an exact `expect(log)` cannot notice deleting `audit(..)` when `audit` never
+  touches `log`, so the finding reads `weakly_exposed`.
+
 **Rule 6. Value-family references match whole identifiers.** In the value
 branch, "references the owner" and "contains a changed token" mean a whole
 identifier occurrence: the characters on both sides are not `[A-Za-z0-9_$]`.

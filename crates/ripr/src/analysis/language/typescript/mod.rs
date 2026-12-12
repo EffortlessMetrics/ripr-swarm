@@ -99,6 +99,7 @@ mod discovery;
 mod dropped_operand_guard;
 mod dropped_term_guard;
 mod effect_owner_result;
+mod effect_target;
 mod enum_member_guard;
 mod error_payload_guard;
 mod export_equals;

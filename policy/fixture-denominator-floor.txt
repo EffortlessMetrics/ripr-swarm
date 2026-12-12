@@ -2282,7 +2282,9 @@ golden fixtures/typescript_dynamic_assertion_unresolved/expected human-full.txt 
 golden fixtures/typescript_effect_owner_alias/expected human-full.txt human.txt
 golden fixtures/typescript_effect_owner_result_derived_values/expected human-full.txt human.txt
 golden fixtures/typescript_effect_owner_result_local_alias/expected human-full.txt human.txt
+golden fixtures/typescript_effect_target_state_assertion/expected human-full.txt human.txt
 golden fixtures/typescript_effect_probe_shapes/expected human.txt
+golden fixtures/typescript_effect_unrelated_state_assertion/expected human-full.txt human.txt
 golden fixtures/typescript_empty_each/expected human-full.txt human.txt
 golden fixtures/typescript_enum_canonical_alias/expected human-full.txt human.txt
 golden fixtures/typescript_enum_wrong_export/expected human-full.txt human.txt
