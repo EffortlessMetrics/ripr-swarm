@@ -389,15 +389,24 @@ fn manifest_test_script_cannot_forward_file(pkg_json: &str) -> bool {
     })
 }
 
+fn script_commands(script: &str) -> Option<Vec<Vec<crate::agent::loop_commands::CommandWord>>> {
+    crate::agent::loop_commands::tokenize_command_words(
+        script,
+        |ch, starts_word| ch == '#' && starts_word,
+        |ch| matches!(ch, ';' | '|' | '&' | '\n' | '\r'),
+    )
+}
+
 fn test_script_cannot_forward_file(script: &str) -> bool {
-    let Some(words) =
-        crate::agent::loop_commands::tokenize_command_words(script, |ch, starts_word| {
-            matches!(ch, ';' | '|' | '&' | '\n' | '\r') || ch == '#' && starts_word
-        })
-    else {
+    let Some(commands) = script_commands(script) else {
         return true;
     };
-    let Some((first, second)) = script_executable(&words) else {
+    // Even a trailing separator (and therefore an empty final command)
+    // keeps an appended file from reaching the runner.
+    let [words] = commands.as_slice() else {
+        return true;
+    };
+    let Some((first, second)) = script_executable(words) else {
         return true;
     };
     match first {
@@ -447,8 +456,10 @@ fn script_executable(words: &[(String, bool)]) -> Option<(&str, &str)> {
     if matches!(first, "sh" | "bash" | "dash" | "zsh" | "ksh")
         && std::iter::once(second)
             .chain(tokens)
-            .take_while(|arg| arg.starts_with('-'))
-            .any(|arg| arg == "--command" || !arg.starts_with("--") && arg.contains('c'))
+            .take_while(|arg| *arg != "--" && arg.starts_with(['-', '+']))
+            // -o, -O and long options may consume a value before a later
+            // command flag, as in bash -o pipefail -c 'node --test'.
+            .any(|arg| arg.starts_with("--") || arg.contains(['c', 'o', 'O']))
     {
         return None;
     }
@@ -826,11 +837,11 @@ fn detect_framework_signals(pkg_json: &str) -> Vec<TsFramework> {
     };
     // Preserve composite scripts such as "xo && ava", but do not infer a
     // framework from text inside an opaque inline shell program.
-    if crate::agent::loop_commands::tokenize_command_words(&test_script, |_, _| false)
-        .as_deref()
-        .and_then(script_executable)
-        .is_none()
-    {
+    if script_commands(&test_script).is_none_or(|commands| {
+        commands
+            .iter()
+            .any(|words| script_executable(words).is_none())
+    }) {
         return signals;
     }
     let script_has_word = |word: &str| -> bool {

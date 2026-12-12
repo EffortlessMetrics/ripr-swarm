@@ -1280,6 +1280,10 @@ fn test_script_that_chains_or_dispatches_cannot_forward_a_file() {
         "sh -c 'uvu && report'",
         "NODE_ENV=test sh -c 'node --test'",
         "env NODE_ENV=test sh -c 'node --test'",
+        "NODE_ENV=test bash -o pipefail -c 'uvu tests'",
+        "bash -O extglob -c 'uvu tests'",
+        "sh -c 'node --test'&&echo done",
+        "uvu tests;",
         "/usr/bin/env -S 'sh -c uvu'",
         "CI=1 cross-env NODE_ENV=test pnpm run test:unit",
         "/bin/bash -e -c 'uvu && report'",
@@ -1307,6 +1311,10 @@ fn an_inline_shell_program_is_not_a_framework_signal() {
     for script in [
         "NODE_ENV=test sh -c 'node --test'",
         "env CI=1 bash -ec 'jest'",
+        "bash -o pipefail -c 'node --test'",
+        "xo && sh -c 'node --test'",
+        "xo&&env CI=1 bash -c 'jest'",
+        "xo # node --test",
         "env -S 'sh -c vitest'",
     ] {
         let pkg = format!(r#"{{"scripts":{{"test":"{script}"}}}}"#);

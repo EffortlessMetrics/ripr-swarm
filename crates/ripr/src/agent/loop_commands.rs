@@ -526,15 +526,18 @@ pub(crate) fn shell_path(path: &Path) -> String {
     shell_arg(&display_path(path))
 }
 
-/// Read POSIX-style shell words and whether each contains a quoted segment.
-/// Reject malformed input or an unquoted operator selected by the caller,
-/// including operators adjacent to a word. The predicate also receives
-/// whether the character starts a shell word.
+/// A POSIX-style shell word and whether any segment was quoted.
+pub(crate) type CommandWord = (String, bool);
+
+/// Split at selected unquoted separators, including those adjacent to words.
+/// The rejection predicate also receives whether the character starts a word.
 pub(crate) fn tokenize_command_words(
     command: &str,
     reject_unquoted: impl Fn(char, bool) -> bool,
-) -> Option<Vec<(String, bool)>> {
-    let mut words: Vec<(String, bool)> = Vec::new();
+    separator: impl Fn(char) -> bool,
+) -> Option<Vec<Vec<CommandWord>>> {
+    let mut commands = Vec::new();
+    let mut words = Vec::new();
     let mut current = String::new();
     let mut quoted_word = false;
     let mut in_word = false;
@@ -555,9 +558,12 @@ pub(crate) fn tokenize_command_words(
                 in_word = true;
             }
             (None, value) if reject_unquoted(value, !in_word) => return None,
-            (None, value) if value.is_whitespace() => {
+            (None, value) if value.is_whitespace() || separator(value) => {
                 if in_word {
                     words.push((std::mem::take(&mut current), quoted_word));
+                }
+                if separator(value) {
+                    commands.push(std::mem::take(&mut words));
                 }
                 quoted_word = false;
                 in_word = false;
@@ -574,7 +580,8 @@ pub(crate) fn tokenize_command_words(
     if in_word {
         words.push((current, quoted_word));
     }
-    Some(words)
+    commands.push(words);
+    Some(commands)
 }
 
 /// Render `value` as one argv token for an advisory command string, quoted
