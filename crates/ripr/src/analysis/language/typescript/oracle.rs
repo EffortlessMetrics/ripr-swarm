@@ -4018,8 +4018,20 @@ fn instance_class_argument(
     }
 }
 
+/// A string literal, or a template literal with no `${...}` substitution
+/// (#18987): that template is exactly a string, so the message guards read
+/// it the same way. A template holding a backslash or a line break stays
+/// broad, so no escape or multi-line raw text reaches the text guards.
 pub(crate) fn safe_error_literal_payload_text(arg: &Argument<'_>, source: &str) -> Option<String> {
-    matches!(arg, Argument::StringLiteral(_)).then(|| source_text_for_argument(arg, source))?
+    match arg {
+        Argument::StringLiteral(_) => source_text_for_argument(arg, source),
+        Argument::TemplateLiteral(template) if template.expressions.is_empty() => {
+            let text = source_text_for_argument(arg, source)?;
+            let inner = text.strip_prefix('`')?.strip_suffix('`')?;
+            (!inner.contains(['`', '\\', '\n', '\r'])).then_some(text)
+        }
+        _ => None,
+    }
 }
 
 pub(crate) fn safe_error_object_payload_text(arg: &Argument<'_>, source: &str) -> Option<String> {

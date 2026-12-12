@@ -692,7 +692,11 @@ The exact error payload override reads `exact_error_variant` / strong for
 argument that is a string literal, an all-literal object, or a member path
 whose first segment starts with an ASCII uppercase letter, and for
 `.rejects.toMatchObject` with an all-literal object. A regex, a lowercase
-identifier and a template literal stay `broad_error` / weak.
+identifier and a template literal stay `broad_error` / weak, except that a
+template literal with no `${...}` substitution, no backslash and no line
+break is exactly a string and reads as that string literal does, here, in
+chai's `throw` (rule 10) and in every message comparison of rule 4
+(amended 2026-12-10, #18987).
 
 **Rule 4. A payload that passes on both versions is not exact.** A
 payload whose whole text is `Error` reads `broad_error` / weak, because

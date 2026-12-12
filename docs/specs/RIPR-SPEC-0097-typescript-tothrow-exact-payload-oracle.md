@@ -99,7 +99,10 @@ packets.
 
 ## Non-Goals
 
-- Upgrading `.toThrow(dynamicExpression)` or template-literal arguments.
+- Upgrading `.toThrow(dynamicExpression)` or a template-literal argument
+  with a `${...}` substitution, a backslash or a line break. A template
+  with none of them is exactly a string and reads as one (#18987,
+  RIPR-SPEC-0243 rule 3).
 - Type inference to distinguish class references from variable references.
 - Runtime validation of whether the exact payload matches the actual thrown error.
 - Emitting actionable repair packets from TypeScript preview findings
