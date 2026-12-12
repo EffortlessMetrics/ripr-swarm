@@ -1126,7 +1126,7 @@ class NativeFactsControls(SourceFixture):
 
     def test_existing_current_main_fence_stays_strict_and_ancestor_reuse_is_explicit(self):
         api, _, _, sha, anchor = self.native()
-        self.assertEqual(SEED.NATIVE.observe(SEED.NATIVE.REPOSITORY, sha, api)["reason"], "main_moved_or_unreadable")
+        self.assertEqual(SEED.NATIVE.observe(SEED.NATIVE.REPOSITORY, sha, api)["reason"], "main_moved")
         run, observed = SEED.landed_native(api, sha)
         self.assertEqual(run["id"], NATIVE_FIXTURES.RUN)
         self.assertEqual(observed, anchor)

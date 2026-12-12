@@ -304,10 +304,14 @@ Updated:
 ## Pending — atomic_ordering_swap_strong_object_oracle (24)
 
 Reason:
-RIPR-SPEC-0108: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+RIPR-SPEC-0108 #9080: add the returned compare_exchange(..).is_ok() ordering-only edit; both edits stay static_unknown
 
 Command:
 `cargo xtask goldens bless atomic_ordering_swap_strong_object_oracle --reason "..."`
 
 Updated:
+- `expected/check.json`
 - `expected/human.txt`
+- `expected/human-full.txt`
+- `expected/sarif.json`
+- `expected/github.txt`

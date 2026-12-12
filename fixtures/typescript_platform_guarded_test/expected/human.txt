@@ -9,7 +9,7 @@ Changed file(s) by language: typescript = 1
 
 Analysis outcome: limitations below (analysis incomplete)
   The 1 finding(s) below cover only the analyzed scope; behavior outside it has no finding.
-  Limitation: a test or credited assertion sits under a condition static analysis cannot evaluate during language analysis; file: tests/guarded.test.ts; affected items: 1; `isWindows` at tests/guarded.test.ts:7; recovery: inspect the failure — Static analysis cannot evaluate the branch condition; runtime coverage establishes whether the check executes.
+  Limitation: a test or credited assertion sits under a condition static analysis cannot evaluate during language analysis; file: tests/guarded.test.ts; affected items: 1; `isWindows` at tests/guarded.test.ts:7; recovery: check these changes another way — Static analysis cannot evaluate the branch condition; runtime coverage establishes whether the check executes.
 
 Start here:
   State: preview language, advisory only
@@ -29,6 +29,7 @@ Start here:
     loop static analysis cannot evaluate, so whether it runs is not established; that evidence
     cannot show whether a new assertion is needed, so check it by hand. No repair packet is emitted
   Evidence: reach yes · infection unknown · propagation unknown · observation unknown · assertion unknown
+    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 1 related test(s) found for owner `isAdult`
     - infection unknown: TypeScript preview adapter does not yet model infection
     - 4 more detail line(s) in --format human-full

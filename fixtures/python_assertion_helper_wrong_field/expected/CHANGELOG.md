@@ -305,10 +305,11 @@ Updated:
 ## Pending — python_assertion_helper_wrong_field (25)
 
 Reason:
-RIPR-SPEC-0238: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+RIPR-SPEC-0122: #17795 Python repair route on SARIF and GitHub
 
 Command:
 `cargo xtask goldens bless python_assertion_helper_wrong_field --reason "..."`
 
 Updated:
-- `expected/human.txt`
+- `expected/sarif.json`
+- `expected/github.txt`

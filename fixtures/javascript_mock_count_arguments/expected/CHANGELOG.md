@@ -95,10 +95,10 @@ Updated:
 ## Pending — javascript_mock_count_arguments (9)
 
 Reason:
-RIPR-SPEC-0243: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+RIPR-SPEC-0243: an all-literal array is a fixed expected value for node:assert deepEqual (#17780)
 
 Command:
 `cargo xtask goldens bless javascript_mock_count_arguments --reason "..."`
 
 Updated:
-- `expected/human.txt`
+- `expected/check.json`

@@ -25,6 +25,7 @@ Start here:
   Related test: test/notify.test.js:5 notify arguments
   Next step — JavaScript preview advisory: changed behavior is observed under a strong oracle; verify the assertion targets the changed boundary value
   Evidence: reach yes · infection unknown · propagation unknown · observation yes · assertion yes
+    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 1 related test(s) found for owner `notify`
     - infection unknown: JavaScript preview adapter does not yet model infection
     - 5 more detail line(s) in --format human-full

@@ -12,7 +12,7 @@ Analysis outcome: findings below (analysis complete)
 
 Start here:
   State: preview language, advisory only
-  Safe next action: preview-language evidence is advisory; the repair packet is blocked by the named static limitation, not by missing fields; resolve the limitation and rerun preview evidence before acting
+  Safe next action: preview-language evidence is advisory; the repair packet is blocked by a named static limitation that comes from the changed production code, so a test change will not clear it; check the changed behavior by hand
   File: src/cache.ts:2
   Language: typescript
   Language status: preview
@@ -27,6 +27,7 @@ Start here:
     the concrete dispatch key or add analyzer support for explicit dispatch-map resolution before
     issuing a repair packet.; no actionable repair packet is emitted
   Evidence: reach yes · infection unknown · propagation unknown · observation yes · assertion yes
+    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 1 related test(s) found for owner `dispatchAction`
     - infection unknown: TypeScript preview adapter does not yet model infection
     - 4 more detail line(s) in --format human-full
@@ -35,7 +36,7 @@ Next: drill into the top finding:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/ts_static_limit/input --diff <cwd>/fixtures/ts_static_limit/diff.patch --mode fast probe:src_cache.ts:typescript_preview:bac50022
   ripr context --root <cwd>/fixtures/ts_static_limit/input --diff <cwd>/fixtures/ts_static_limit/diff.patch --mode fast --at probe:src_cache.ts:typescript_preview:bac50022
-  no repair start offered: ripr has no complete repair packet for this TypeScript finding (static limit `dynamic_dispatch` prevents bounded TypeScript repair guidance); add or strengthen the test by hand as the Next step above says, then rerun `ripr check`
+  no repair start offered: ripr has no complete repair packet for this TypeScript finding (static limit `dynamic_dispatch` prevents bounded TypeScript repair guidance); a test change cannot clear that limit, so check the changed code by hand instead of adding a test (`ripr check --format human-full` prints the Static limitation guidance)
   Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;

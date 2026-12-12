@@ -1808,7 +1808,7 @@ fn push_empty_ranking_follow_up(out: &mut String, context: PilotSummaryContext<'
         // #15278: no ranked gap is not "no test to add" while check
         // reports a gap on the change.
         None => match change_check_follow_up(context) {
-            Some((CheckFollowUp::ReadsOpen, check)) => out.push_str(&format!(
+            Some((CheckFollowUp::ReadsOpen(_), check)) => out.push_str(&format!(
                 "Pilot ranked no gap, but `ripr check` reads your changed code as a gap or cannot tell: run `{check}` and follow its next step.\n"
             )),
             Some((CheckFollowUp::Unconfirmed, check)) => out.push_str(&format!(
@@ -1909,6 +1909,9 @@ fn scope_rank_label(context: PilotSummaryContext<'_>, rust_ranking_empty: bool) 
 enum CurrentChangeLabel {
     PartOfChange {
         base: Option<String>,
+        /// #16230: what `ripr check` reads on the other changed spots the
+        /// inventory reads as gripped, with the bound check command.
+        check: Option<(CheckFollowUp, String)>,
     },
     Elsewhere {
         base: Option<String>,
@@ -1996,7 +1999,10 @@ fn current_change_label(
         .filter(|change| change.is_changed())?;
     let base = change.base().map(str::to_string);
     Some(if change.touches(top) {
-        CurrentChangeLabel::PartOfChange { base }
+        CurrentChangeLabel::PartOfChange {
+            base,
+            check: change_check_follow_up(context),
+        }
     } else {
         CurrentChangeLabel::Elsewhere {
             base,
@@ -2014,8 +2020,9 @@ fn current_change_label(
 /// What `ripr check` adds on a changed spot the inventory reads as gripped
 /// (#15278).
 enum CheckFollowUp {
-    /// Check reads a gap or a limit on the changed code.
-    ReadsOpen,
+    /// Check reads a gap or a limit on the changed code at this many spots
+    /// the inventory reads as gripped.
+    ReadsOpen(usize),
     /// Check could not confirm its reading in pilot's deadline.
     Unconfirmed,
 }
@@ -2026,7 +2033,7 @@ fn change_check_follow_up(context: PilotSummaryContext<'_>) -> Option<(CheckFoll
     let change = context.current_change?;
     let seams = change.seams()?;
     let follow_up = if seams.check_reads_open > 0 {
-        CheckFollowUp::ReadsOpen
+        CheckFollowUp::ReadsOpen(seams.check_reads_open)
     } else if seams.check_unconfirmed {
         CheckFollowUp::Unconfirmed
     } else {
@@ -2036,9 +2043,14 @@ fn change_check_follow_up(context: PilotSummaryContext<'_>) -> Option<(CheckFoll
 }
 
 fn bound_check_command(context: PilotSummaryContext<'_>, change: &PilotCurrentChange) -> String {
+    let base = context
+        .requested_base
+        .map(|base| format!(" --base {}", crate::agent::loop_commands::shell_arg(base)))
+        .unwrap_or_default();
     format!(
-        "ripr check --root {}{}",
+        "ripr check --root {}{}{}",
         shell_path(&crate::agent::loop_commands::bound_root_path(context.root)),
+        base,
         change.check_selector()
     )
 }
@@ -2186,11 +2198,42 @@ impl CurrentChangeLabel {
         reason
     }
 
+    /// #16230: the top pick is on the change, yet `ripr check` reads the
+    /// change's lines on their own and can lead with a different one: a
+    /// changed spot pilot's whole-spot reading counts as gripped while check
+    /// reads a gap there. The clause reports only check's reading that pilot
+    /// already ran (#15278); it never predicts which finding check leads with.
+    fn check_elsewhere(check: Option<&(CheckFollowUp, String)>, code: bool) -> String {
+        let Some((follow_up, command)) = check else {
+            return String::new();
+        };
+        let command = if code {
+            format!("`{command}`")
+        } else {
+            command.clone()
+        };
+        match follow_up {
+            CheckFollowUp::ReadsOpen(open) => {
+                let which = match open {
+                    1 => "1 other changed spot".to_string(),
+                    open => format!("{open} other changed spots"),
+                };
+                format!(
+                    ". `ripr check` reads {which} as a gap or cannot tell, though pilot's whole-spot reading sees a test notice it (check reads only your changed lines), so check's Start here can name a different gap: run {command}"
+                )
+            }
+            CheckFollowUp::Unconfirmed => format!(
+                ". ripr could not confirm what `ripr check` reads on the other changed spots pilot's whole-spot reading sees a test notice (check reads only your changed lines), so check's Start here can name a different gap: run {command}"
+            ),
+        }
+    }
+
     fn terminal(&self) -> String {
         match self {
-            Self::PartOfChange { base } => format!(
-                "part of it (this gap is on {})",
-                Self::changed_line(base.as_ref(), false)
+            Self::PartOfChange { base, check } => format!(
+                "part of it (this gap is on {}){}",
+                Self::changed_line(base.as_ref(), false),
+                Self::check_elsewhere(check.as_ref(), false)
             ),
             Self::Elsewhere {
                 base,
@@ -2206,9 +2249,10 @@ impl CurrentChangeLabel {
 
     fn markdown(&self) -> String {
         match self {
-            Self::PartOfChange { base } => format!(
-                "part of it (this gap is on {})",
-                Self::changed_line(base.as_ref(), true)
+            Self::PartOfChange { base, check } => format!(
+                "part of it (this gap is on {}){}",
+                Self::changed_line(base.as_ref(), true),
+                Self::check_elsewhere(check.as_ref(), true)
             ),
             Self::Elsewhere {
                 base,
@@ -2851,16 +2895,7 @@ fn terminal_grip_phrase(class: crate::analysis::seams::SeamGripClass) -> &'stati
 }
 
 fn terminal_kind_label(kind: crate::analysis::seams::SeamKind) -> &'static str {
-    use crate::analysis::seams::SeamKind as Kind;
-    match kind {
-        Kind::PredicateBoundary => "comparison",
-        Kind::ErrorVariant => "error value",
-        Kind::ReturnValue => "return value",
-        Kind::FieldConstruction => "struct field",
-        Kind::SideEffect => "side effect",
-        Kind::MatchArm => "match branch",
-        Kind::CallPresence => "call",
-    }
+    super::render_helpers::seam_kind_label(kind)
 }
 
 /// The owning function without its `file::` prefix, which the line already
@@ -2891,16 +2926,7 @@ fn terminal_pick_note(class: crate::analysis::seams::SeamGripClass, in_change: b
 /// The function no test is seen calling, for a gap whose reach stage is
 /// `no` (#15278). `None` for every other class, or when no name is known.
 fn unreached_owner_name(entry: &ClassifiedSeam) -> Option<&str> {
-    if entry.class != crate::analysis::seams::SeamGripClass::Ungripped {
-        return None;
-    }
-    entry
-        .seam
-        .owner()
-        .rsplit("::")
-        .next()
-        .map(str::trim)
-        .filter(|name| !name.is_empty())
+    super::render_helpers::unreached_owner_name(entry)
 }
 
 /// What a test that calls an unreached owner must check, by the seam's
@@ -2921,16 +2947,19 @@ fn unreached_check_phrase(sink: crate::analysis::seams::ExpectedSink) -> &'stati
 fn terminal_why_line(entry: &ClassifiedSeam) -> String {
     // #15278: with no test reaching the code, the strongest-oracle summary
     // describes tests that never run it; say what is missing instead.
-    if let Some(name) = unreached_owner_name(entry) {
-        return format!(
-            "no test is seen calling `{name}`, so no assertion can notice a change here"
-        );
+    if let Some(reason) = super::render_helpers::unreached_why(entry) {
+        return reason;
     }
     if let Some(missing) = entry.evidence.missing_discriminators.first() {
         return format!(
             "the tests we looked at do not check {} ({})",
             missing.value, missing.reason
         );
+    }
+    // #17340: never the raw `Strongest oracle for seam kind ... (kind-match
+    // true)` record; say what the related tests do and do not check.
+    if let Some(reading) = super::render_helpers::plain_discriminator_reading(entry) {
+        return format!("ripr's reading of the code: {reading}");
     }
     let summary = entry.evidence.discriminate.summary.trim();
     if !summary.is_empty() {

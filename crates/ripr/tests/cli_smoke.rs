@@ -18,6 +18,9 @@ mod agent_brief_scoped_inventory;
 #[path = "cli_smoke/agent_journey_budget.rs"]
 mod agent_journey_budget;
 #[cfg(feature = "lang-rust")]
+#[path = "cli_smoke/agent_loop_work_budget.rs"]
+mod agent_loop_work_budget;
+#[cfg(feature = "lang-rust")]
 #[path = "cli_smoke/agent_output_budget.rs"]
 mod agent_output_budget;
 #[cfg(feature = "lang-rust")]
@@ -28397,6 +28400,75 @@ fn receipt_default_long_gap_path_round_trips_smoke() -> Result<(), Box<dyn std::
     Ok(())
 }
 
+/// `receipt write` prints the JSON document only under `--json`; without it
+/// stdout is one `Wrote <path>` line and the file still carries the receipt
+/// (#17769).
+#[test]
+fn receipt_write_prints_json_only_under_json_flag() -> Result<(), Box<dyn std::error::Error>> {
+    let out_dir = unique_temp_workspace("receipt-write-stdout");
+    std::fs::create_dir_all(&out_dir)?;
+    let args = |out: &str, json: bool| -> Vec<String> {
+        let mut args: Vec<String> = [
+            "receipt",
+            "write",
+            "--gap",
+            "demo:gap:1",
+            "--verify-command",
+            "cargo test",
+            "--status",
+            "passed",
+            "--out",
+            out,
+        ]
+        .iter()
+        .map(|arg| arg.to_string())
+        .collect();
+        if json {
+            args.push("--json".to_string());
+        }
+        args
+    };
+    let run = |out: &str, json: bool| {
+        let args = args(out, json);
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        run_ripr(&refs)
+    };
+
+    let plain_path = out_dir.join("plain.json");
+    let plain_str = plain_path.to_str().ok_or("plain path is not valid UTF-8")?;
+    let plain = run(plain_str, false);
+    assert_success(&plain);
+    let plain_stdout = String::from_utf8_lossy(&plain.stdout);
+    assert_eq!(
+        plain_stdout.lines().count(),
+        1,
+        "stdout must be one line: {plain_stdout}"
+    );
+    assert!(
+        plain_stdout.starts_with("Wrote ") && plain_stdout.contains("plain.json"),
+        "stdout must name the written file: {plain_stdout}"
+    );
+    assert!(
+        !plain_stdout.contains("schema_version") && !plain_stdout.contains('{'),
+        "stdout must not carry the JSON document without --json: {plain_stdout}"
+    );
+    let written: serde_json::Value = serde_json::from_slice(&std::fs::read(&plain_path)?)?;
+    assert_eq!(written["canonical_gap_id"], "demo:gap:1");
+
+    let json_path = out_dir.join("json.json");
+    let json_str = json_path.to_str().ok_or("json path is not valid UTF-8")?;
+    let json = run(json_str, true);
+    assert_success(&json);
+    let printed: serde_json::Value = serde_json::from_slice(&json.stdout)?;
+    assert_eq!(printed["canonical_gap_id"], "demo:gap:1");
+    assert!(!String::from_utf8_lossy(&json.stdout).starts_with("Wrote "));
+    let on_disk: serde_json::Value = serde_json::from_slice(&std::fs::read(&json_path)?)?;
+    assert_eq!(on_disk["canonical_gap_id"], printed["canonical_gap_id"]);
+
+    ignore_remove_dir_all(&out_dir);
+    Ok(())
+}
+
 /// Smoke: `ripr receipt write` with `--packet` records packet_id correctly.
 #[test]
 fn receipt_write_with_packet_id_smoke() -> Result<(), Box<dyn std::error::Error>> {
@@ -28418,6 +28490,7 @@ fn receipt_write_with_packet_id_smoke() -> Result<(), Box<dyn std::error::Error>
         "not_run",
         "--out",
         out_path_str,
+        "--json",
     ]);
     assert_success(&write_output);
     let stdout = String::from_utf8_lossy(&write_output.stdout);
@@ -28782,7 +28855,8 @@ fn check_mode_fast_alone_on_empty_range_names_compared_base_smoke() {
     // The empty range must be disclosed as nothing-changed, not as no-scope.
     assert!(
         stdout.contains("State: nothing in scope")
-            && stdout.contains("does NOT mean no behavior changed"),
+            && stdout.contains("the diff against the comparison base is empty")
+            && !stdout.contains("submodule pointer changes"),
         "empty range must disclose nothing-changed; got stdout:\n{stdout}\nstderr:\n{}",
         String::from_utf8_lossy(&output.stderr)
     );
@@ -29388,7 +29462,10 @@ fn check_default_base_deletion_only_range_does_not_claim_no_behavior_changed_in_
         // The bounded human render names the base in the triage line instead
         // of restating the range (#9922).
         let names_base = stdout.contains("main...HEAD")
-            || (label == "human" && stdout.contains("compared against `main`"));
+            || (label == "human"
+                && (stdout.contains("compared against `main`")
+                    || stdout.contains("against `main`, the diff deleted")))
+            || (label == "json" && stdout.contains("against main, the diff deleted"));
         if !names_base {
             return Err(format!(
                 "{label}: fixture must resolve the default base `main`:\n{stdout}"
@@ -29402,7 +29479,9 @@ fn check_default_base_deletion_only_range_does_not_claim_no_behavior_changed_in_
                 "{label}: an empty range must still say nothing was analyzed:\n{stdout}"
             ));
         }
+        // #17931: a deleted file is named instead of reading as an empty range.
         if !(stdout.contains("no analyzable changed files")
+            || stdout.contains("the diff deleted 1 file(s), first `src/old.rs`")
             || label == "human" && stdout.contains("no changed files were compared against"))
         {
             return Err(format!(
@@ -30097,7 +30176,9 @@ fn check_gitignored_files_are_disclosed_not_silent() -> Result<(), String> {
     .map_err(|err| format!("write alpha lib.rs: {err}"))?;
     std::fs::write(
         root.join(".gitignore"),
-        "target/\ncrates/alpha/src/ignored_gen.rs\nnode_modules/\n.venv/\n",
+        "target/\ncrates/alpha/src/ignored_gen.rs\nnode_modules/\n.venv/\n\
+crates/alpha/src/proto_out.rs\nsrc/pkg/_version.py\nsrc/pkg/mentions.py\n\
+src/pkg/go_style.ts\nsrc/pkg/hand_note.py\n",
     )
     .map_err(|err| format!("write .gitignore: {err}"))?;
     run_git(&root, &["add", "."])?;
@@ -30127,6 +30208,39 @@ fn check_gitignored_files_are_disclosed_not_silent() -> Result<(), String> {
         "pub fn built() -> u8 { 3 }\n",
     )
     .map_err(|err| format!("write bgen.rs: {err}"))?;
+    // #17747: an ignored file whose header says a tool generated it is build
+    // output (hatch-vcs / setuptools-scm `_version.py`, prost `@generated`),
+    // so the `git add -f` advice must not name it. A file that only mentions
+    // a marker in code, not in a header comment, stays disclosed.
+    std::fs::create_dir_all(root.join("src/pkg"))
+        .map_err(|err| format!("create src/pkg: {err}"))?;
+    for (path, body) in [
+        (
+            "src/pkg/_version.py",
+            "# file generated by vcs-versioning\n# don't change, don't track in version control\n\
+__version__ = version = '1.0'\n",
+        ),
+        (
+            "crates/alpha/src/proto_out.rs",
+            "// This file is @generated by prost-build.\npub fn decoded() -> u8 { 4 }\n",
+        ),
+        (
+            "src/pkg/go_style.ts",
+            "// Code generated by schema-tool. DO NOT EDIT.\nexport const kind = 1;\n",
+        ),
+        // A hand-written "do not edit" warning without "generated" is not a
+        // generator marker, so this file stays disclosed.
+        (
+            "src/pkg/hand_note.py",
+            "# do not edit below this line without asking\nLIMIT = 3\n",
+        ),
+        (
+            "src/pkg/mentions.py",
+            "MARKER = \"@generated\"\n\ndef local_helper():\n    return MARKER\n",
+        ),
+    ] {
+        std::fs::write(root.join(path), body).map_err(|err| format!("write {path}: {err}"))?;
+    }
     // Cargo build output under the root `target/` is noise, not a staging
     // candidate: it must never be named by the disclosure.
     std::fs::create_dir_all(root.join("target/release/build/crunchy-x/out"))
@@ -30174,10 +30288,23 @@ fn check_gitignored_files_are_disclosed_not_silent() -> Result<(), String> {
     for expected in [
         "crates/alpha/src/ignored_gen.rs",
         "crates/alpha/target/bgen.rs",
+        "src/pkg/mentions.py",
+        "src/pkg/hand_note.py",
     ] {
         if !ignored.iter().any(|path| path == expected) {
             return Err(format!(
                 "JSON must name the ignored file {expected}; got:\n{report}"
+            ));
+        }
+    }
+    for generated in [
+        "src/pkg/_version.py",
+        "crates/alpha/src/proto_out.rs",
+        "src/pkg/go_style.ts",
+    ] {
+        if ignored.iter().any(|path| path == generated) {
+            return Err(format!(
+                "JSON must not name the generator-marked ignored file {generated}; got:\n{report}"
             ));
         }
     }
@@ -30251,6 +30378,13 @@ fn check_gitignored_files_are_disclosed_not_silent() -> Result<(), String> {
             ));
         }
     }
+    for generated in ["_version.py", "proto_out.rs", "go_style.ts"] {
+        if dirty.contains(generated) {
+            return Err(format!(
+                "worktree read must not name the generator-marked ignored file {generated}; got:\n{dirty}"
+            ));
+        }
+    }
     if dirty.contains("node_modules") || dirty.contains(".venv") {
         return Err(format!(
             "worktree read must not name vendored dependency files; got:\n{dirty}"
@@ -30267,13 +30401,29 @@ fn check_gitignored_files_are_disclosed_not_silent() -> Result<(), String> {
         .as_array()
         .cloned()
         .unwrap_or_default();
-    if !dirty_ignored
-        .iter()
-        .any(|path| path == "crates/alpha/src/ignored_gen.rs")
-    {
-        return Err(format!(
-            "worktree JSON must name the ignored source; got:\n{dirty_report}"
-        ));
+    // The human note shortens its list ("and N more"), so the worktree
+    // producer's hand-written controls are pinned here, in the full JSON list.
+    for expected in [
+        "crates/alpha/src/ignored_gen.rs",
+        "src/pkg/mentions.py",
+        "src/pkg/hand_note.py",
+    ] {
+        if !dirty_ignored.iter().any(|path| path == expected) {
+            return Err(format!(
+                "worktree JSON must name the ignored source {expected}; got:\n{dirty_report}"
+            ));
+        }
+    }
+    for generated in [
+        "src/pkg/_version.py",
+        "crates/alpha/src/proto_out.rs",
+        "src/pkg/go_style.ts",
+    ] {
+        if dirty_ignored.iter().any(|path| path == generated) {
+            return Err(format!(
+                "worktree JSON must not name the generator-marked ignored file {generated}; got:\n{dirty_report}"
+            ));
+        }
     }
     if dirty_ignored.iter().any(|path| {
         path.as_str()
@@ -30337,16 +30487,11 @@ fn check_committed_rejects_conflicting_diff_sources() -> Result<(), String> {
     Ok(())
 }
 
-/// RIPR-SPEC-0112 (default base, clean): a bare `ripr check` on a clean
-/// worktree must not claim uncommitted edits were excluded, and keeps the
-/// no-scope disclosure for its empty committed diff.
-/// #4012: the disclosure on an established-but-empty default range names the
-/// compared base instead of the legacy "no analysis scope was provided" note —
-/// a scope WAS established (the default base was resolved and compared), so
-/// the legacy wording would be the dishonest claim #4012 repairs. The
-/// disclosure-only shape (no working-tree note) is what this test pins.
+/// A clean committed range names the compared base and the next edit. It
+/// needs neither the working-tree disclosure nor a skipped-file caveat
+/// (#4012, #17440).
 #[test]
-fn check_default_base_with_clean_worktree_keeps_no_scope_note_only() -> Result<(), String> {
+fn check_default_base_with_clean_worktree_names_the_empty_range() -> Result<(), String> {
     let root = unique_temp_workspace("unanalyzed-wt-default-base-clean");
     std::fs::create_dir_all(root.join("src")).map_err(|err| format!("create src: {err}"))?;
     run_git(&root, &["init", "-b", "main"])?;
@@ -30378,9 +30523,11 @@ fn check_default_base_with_clean_worktree_keeps_no_scope_note_only() -> Result<(
             "clean tracked worktree must not disclose uncommitted edits; got:\n{stdout}"
         ));
     }
-    if !stdout.contains("does NOT mean no behavior changed") {
+    if !stdout.contains("the diff against the comparison base is empty")
+        || stdout.contains("submodule pointer changes")
+    {
         return Err(format!(
-            "empty default-base run must keep the no-scope disclosure (base-naming form per #4012); got:\n{stdout}"
+            "the clean default-base run must explain the empty diff without a skipped-file warning:\n{stdout}"
         ));
     }
     // Clean-install walk (0.11): on the base branch Start-here says the tree
@@ -36784,6 +36931,42 @@ fn swarm_queue_assigns_current_source_and_blocks_changed_head()
         stale["summary"]["blocked_review_total"], 1,
         "the blocked denominator must stay visible"
     );
+
+    std::fs::remove_dir_all(&root)?;
+    Ok(())
+}
+
+/// Without `--language` the queue applies no language filter, so a Rust-only
+/// ledger is queued; `--language` still narrows it (#17769).
+#[test]
+fn swarm_queue_without_language_considers_every_ledger_language()
+-> Result<(), Box<dyn std::error::Error>> {
+    let (root, _) = producer_verify_packet("swarm-queue-all-languages")?;
+    let queue = |extra: &[&str]| -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+        let mut args = vec![
+            "swarm",
+            "queue",
+            "--root",
+            ".",
+            "--gap-ledger",
+            "gap-ledger.json",
+            "--top",
+            "1",
+        ];
+        args.extend_from_slice(extra);
+        let output = run_command(env!("CARGO_BIN_EXE_ripr"), Some(&root), &args)?;
+        assert_success(&output);
+        Ok(serde_json::from_slice(&output.stdout)?)
+    };
+
+    let unfiltered = queue(&[])?;
+    assert_eq!(unfiltered["summary"]["assignable_total"], 1, "{unfiltered}");
+    assert_eq!(unfiltered["packets"].as_array().map(Vec::len), Some(1));
+    let rust = queue(&["--language", "rust"])?;
+    assert_eq!(rust["summary"]["assignable_total"], 1, "{rust}");
+    let python = queue(&["--language", "python"])?;
+    assert_eq!(python["summary"]["assignable_total"], 0, "{python}");
+    assert_eq!(python["packets"].as_array().map(Vec::len), Some(0));
 
     std::fs::remove_dir_all(&root)?;
     Ok(())

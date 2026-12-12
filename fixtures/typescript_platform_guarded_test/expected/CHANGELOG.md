@@ -299,10 +299,11 @@ Updated:
 ## Pending — typescript_platform_guarded_test (26)
 
 Reason:
-RIPR-SPEC-0243: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+RIPR-SPEC-0147: a scope ripr does not analyze by design, where nothing failed, carries recovery verify_separately instead of inspect_failure (#17623)
 
 Command:
 `cargo xtask goldens bless typescript_platform_guarded_test --reason "..."`
 
 Updated:
+- `expected/check.json`
 - `expected/human.txt`
