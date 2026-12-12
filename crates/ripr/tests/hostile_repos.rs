@@ -3394,6 +3394,94 @@ fn committed_run_keeps_a_declared_bin_despite_a_staged_alternate_layout() -> Res
     Ok(())
 }
 
+/// #17514: a workspace member whose `Cargo.toml` is a FIFO (or a link to one)
+/// must not block `ripr check` forever. Every reader that walks member
+/// manifests (module graph ancestors, package identity, facade and owner-pin
+/// manifests) refuses a non-regular file instead of opening it. The run must
+/// complete within the deadline and still report the root crate's change.
+#[cfg(unix)]
+#[test]
+fn fifo_member_manifest_does_not_hang_check() -> Result<(), String> {
+    let scratch = Scratch::new("fifo-member-manifest")?;
+    let root = scratch.path.join("repo");
+    repo(&root, |root| {
+        change_lib(root)?;
+        fs::create_dir_all(root.join("sub/src")).map_err(|e| format!("mkdir failed: {e}"))?;
+        fs::write(root.join("sub/src/lib.rs"), "pub fn z() -> u32 { 1 }\n")
+            .map_err(|e| format!("write sub failed: {e}"))
+    })?;
+    let fifo = root.join("sub/Cargo.toml");
+    nix::unistd::mkfifo(&fifo, nix::sys::stat::Mode::S_IRWXU)
+        .map_err(|e| format!("mkfifo failed: {e}"))?;
+    // Fixture premise: the member manifest really is a FIFO.
+    let kind = fs::symlink_metadata(&fifo)
+        .map_err(|e| format!("stat fifo failed: {e}"))?
+        .file_type();
+    assert!(std::os::unix::fs::FileTypeExt::is_fifo(&kind));
+
+    let ran = ripr(&root, &["check", "--base", "main"], &[])?;
+    assert_sane(&ran, "check with a FIFO member manifest")?;
+    assert!(
+        ran.stdout.contains("src/lib.rs"),
+        "the root crate's change must still be reported:\n{}\n{}",
+        ran.stdout,
+        ran.stderr
+    );
+    Ok(())
+}
+
+/// #17514 review row: a member whose test imports `pretty_assertions::assert_eq`
+/// sends the macro-root check through the drop-in manifest walk
+/// (`facts/drop_in.rs`), which read ancestor manifests and `.cargo/config`
+/// with a plain `read_to_string`. With the committed member `Cargo.toml`
+/// replaced by a FIFO in the work tree, `check --committed` blocked there.
+#[cfg(unix)]
+#[test]
+fn fifo_member_manifest_under_a_drop_in_macro_import_does_not_hang() -> Result<(), String> {
+    let scratch = Scratch::new("fifo-drop-in-manifest")?;
+    let root = scratch.path.join("repo");
+    let w = |rel: &str, body: &str| -> Result<(), String> {
+        let path = root.join(rel);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("mkdir failed: {e}"))?;
+        }
+        fs::write(path, body).map_err(|e| format!("write {rel} failed: {e}"))
+    };
+    fs::create_dir_all(&root).map_err(|e| format!("mkdir root failed: {e}"))?;
+    git(&root, &["init", "-q", "-b", "main"])?;
+    w(
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"sub\"]\nresolver = \"2\"\n",
+    )?;
+    w(
+        "sub/Cargo.toml",
+        "[package]\nname = \"sub\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n[dev-dependencies]\npretty_assertions = \"1\"\n",
+    )?;
+    w("sub/src/lib.rs", BASE_LIB)?;
+    w(
+        "sub/tests/t.rs",
+        "use pretty_assertions::assert_eq;\nuse sub::total;\n#[test]\nfn t() { assert_eq!(total(1), 3); }\n",
+    )?;
+    git(&root, &["add", "-A"])?;
+    git(&root, &["commit", "-q", "-m", "base"])?;
+    git(&root, &["checkout", "-q", "-b", "feat"])?;
+    w("sub/src/lib.rs", CHANGED_LIB)?;
+    git(&root, &["add", "-A"])?;
+    git(&root, &["commit", "-q", "-m", "change"])?;
+    let fifo = root.join("sub/Cargo.toml");
+    fs::remove_file(&fifo).map_err(|e| format!("remove manifest failed: {e}"))?;
+    nix::unistd::mkfifo(&fifo, nix::sys::stat::Mode::S_IRWXU)
+        .map_err(|e| format!("mkfifo failed: {e}"))?;
+    // Fixture premise: the committed member manifest is a FIFO in the work tree.
+    let kind = fs::symlink_metadata(&fifo)
+        .map_err(|e| format!("stat fifo failed: {e}"))?
+        .file_type();
+    assert!(std::os::unix::fs::FileTypeExt::is_fifo(&kind));
+
+    let ran = ripr(&root, &["check", "--base", "main", "--committed"], &[])?;
+    assert_sane(&ran, "check --committed with a FIFO member manifest")
+}
+
 /// #17494: a workspace member `Cargo.toml` that is a symlink to a file
 /// outside the repository is not read through the link. Before, `ripr rerun`
 /// JSON quoted that file's offending line in its package-graph detail (the

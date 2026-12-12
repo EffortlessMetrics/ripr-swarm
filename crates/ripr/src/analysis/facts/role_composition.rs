@@ -866,7 +866,11 @@ impl WorkspaceMountScan {
         }
         let mut sources = Vec::with_capacity(files.len());
         for path in files {
-            let text = std::fs::read_to_string(&path).ok()?;
+            // The walk keeps any non-directory named `*.rs` or `Cargo.toml`,
+            // a FIFO or device included: read regular files only, bounded
+            // (#17514).
+            let bytes = crate::bounded_input::read_repository_file_bytes(&path).ok()?;
+            let text = String::from_utf8(bytes).ok()?;
             let manifest = path.ends_with("Cargo.toml");
             sources.push((relative(&path), text, manifest));
         }
