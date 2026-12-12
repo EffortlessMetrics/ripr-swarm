@@ -108,7 +108,7 @@ const REPAIR_BEFORE_COLD: ((u64, u64), (u64, u64)) = ((4, 12), (4, 12));
 /// seams a second time on another thread, and that pass re-parses each
 /// related test body once because the parse memo is per thread. The ceiling
 /// follows the joined measurement; removing the second parse is tracked in
-/// the join's follow-up issue.
+/// #17712.
 const CONTINUE: ((u64, u64), (u64, u64)) = ((5, 22), (5, 22));
 
 /// The verdict for one single-gap step against the full cold check: it may
