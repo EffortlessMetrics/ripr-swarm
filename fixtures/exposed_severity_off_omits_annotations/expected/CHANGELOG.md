@@ -14,3 +14,14 @@ Updated:
 - `expected/human-full.txt`
 - `expected/sarif.json`
 - `expected/github.txt`
+
+## Pending — exposed_severity_off_omits_annotations (2)
+
+Reason:
+RIPR-SPEC-0017: finding annotations carry the author-facing class title (#18577)
+
+Command:
+`cargo xtask goldens bless exposed_severity_off_omits_annotations --reason "..."`
+
+Updated:
+- `expected/github.txt`
