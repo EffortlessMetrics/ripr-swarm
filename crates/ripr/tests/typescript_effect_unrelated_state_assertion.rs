@@ -166,6 +166,64 @@ fn a_helper_that_writes_the_asserted_state_is_still_observed() -> Result<(), Str
 }
 
 #[test]
+fn a_mutation_of_the_module_array_behind_an_imported_alias_is_observed() -> Result<(), String> {
+    let direct = "const entries: string[] = [];\nexport const log = entries;";
+    let member = "const store = { entries: [] as string[], other: [] as string[] };\nexport const log = store.entries;";
+    let test = LOG_TEST.replace("['start']", "['start', 'processed 2']");
+    for (declaration, helper) in [
+        (direct, "function audit(msg: string) { entries.push(msg); }"),
+        (
+            member,
+            "function audit(msg: string) { store.entries.push(msg); }",
+        ),
+        (
+            direct,
+            "function audit(msg: string) { save(msg); }\nfunction save(msg: string) { entries.push(msg); }",
+        ),
+    ] {
+        let old = owner("audit('processed ' + n);", helper)
+            .replace("export const log: string[] = [];", declaration);
+        let new = old.replace("audit('processed ' + n);", ";");
+        assert_eq!(class(&old, &new, &test)?, "exposed", "{helper}");
+    }
+    Ok(())
+}
+
+#[test]
+fn an_array_alias_does_not_credit_unrelated_writes_or_copies() -> Result<(), String> {
+    let direct = "const entries: string[] = [];\nexport const log = entries;";
+    let member = "const store = { entries: [] as string[], other: [] as string[] };\nexport const log = store.entries;";
+    for (declaration, action) in [
+        (direct, "void entries.length;"),
+        (direct, "const entries: string[] = []; entries.push(msg);"),
+        (member, "store.other.push(msg);"),
+        (
+            "const entries: string[] = [];\nexport const log = entries.slice();",
+            "entries.push(msg);",
+        ),
+        (
+            "const entries: string[] = [];\nexport const log = [...entries];",
+            "entries.push(msg);",
+        ),
+        (
+            "const store = { entries: [] as string[] };\nexport const log = store.entries;\nstore.entries = [];",
+            "store.entries.push(msg);",
+        ),
+    ] {
+        let helper = format!("function audit(msg: string) {{ {action} }}");
+        let old = owner("audit('processed ' + n);", &helper)
+            .replace("export const log: string[] = [];", declaration);
+        let new = old.replace("audit('processed ' + n);", ";");
+        assert_eq!(
+            class(&old, &new, LOG_TEST)?,
+            "weakly_exposed",
+            "{declaration} {action}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn an_unresolvable_callee_keeps_the_side_channel_reading() -> Result<(), String> {
     // The callee is not defined in the owner's file, so static reading cannot
     // rule out that it writes the asserted state.

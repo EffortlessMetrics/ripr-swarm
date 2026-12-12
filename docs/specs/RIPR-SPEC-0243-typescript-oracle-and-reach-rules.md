@@ -1650,7 +1650,13 @@ StaticUnknown families always pass it.
   root is the instance under test), or a call hands it the root as an
   argument or receiver, or a bare, `this.` or `super.` callee that resolves
   to exactly one declaration in the owner's file names it in its body (up to
-  three levels). A method call on a receiver other than `this`/`super` and a
+  three levels). For a bare named import from this module, an exact read
+  of an exported array alias also observes calls that mutate the original
+  array (#18820). This covers one hop from `export const log = entries` or
+  `export const log = store.entries` to an array literal in a module constant.
+  A copy, a shadow of the source binding, or a use of that binding outside
+  the alias initializer and method receivers leaves this route unresolved.
+  A method call on a receiver other than `this`/`super` and a
   `new` construction are not resolved by name: they reach the state only
   through their receiver or arguments, except that a receiver that is a
   parameter or import (an undeclared, non-builtin identifier) may run

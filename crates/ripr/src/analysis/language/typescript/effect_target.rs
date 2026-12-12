@@ -591,15 +591,169 @@ fn receiver_may_run_test_code(receiver: &str, method: &str, source: &str) -> boo
     true
 }
 
+/// A local array the test reads through a module-level constant (#18820).
+/// Accept one hop only: `const log = entries` or `const log = store.entries`.
+/// A copy of the array and an arbitrary property getter do not alias it.
+fn array_alias(file: &std::path::Path, source: &str, observed: &str) -> Option<String> {
+    use oxc_ast::ast::{
+        BindingPattern, Declaration, Expression, ObjectPropertyKind, Statement,
+        VariableDeclarationKind,
+    };
+    use oxc_ast_visit::{Visit, walk};
+
+    fn initializer<'a>(
+        body: &'a [Statement<'a>],
+        name: &str,
+        exported: bool,
+    ) -> Option<&'a Expression<'a>> {
+        body.iter().find_map(|statement| {
+            let declaration = match statement {
+                Statement::VariableDeclaration(decl) if !exported => decl,
+                Statement::ExportNamedDeclaration(export) => {
+                    let Declaration::VariableDeclaration(decl) = export.declaration.as_ref()?
+                    else {
+                        return None;
+                    };
+                    decl
+                }
+                _ => return None,
+            };
+            if declaration.declare || declaration.kind != VariableDeclarationKind::Const {
+                return None;
+            }
+            declaration.declarations.iter().find_map(|binding| {
+                let BindingPattern::BindingIdentifier(id) = &binding.id else {
+                    return None;
+                };
+                (id.name == name).then_some(binding.init.as_ref()?.get_inner_expression())
+            })
+        })
+    }
+
+    fn path<'a>(expr: &'a Expression<'a>) -> Option<(&'a str, Option<&'a str>)> {
+        match expr.get_inner_expression() {
+            Expression::Identifier(id) => Some((id.name.as_str(), None)),
+            Expression::StaticMemberExpression(member) if !member.optional => {
+                let Expression::Identifier(id) = &member.object else {
+                    return None;
+                };
+                Some((id.name.as_str(), Some(member.property.name.as_str())))
+            }
+            _ => None,
+        }
+    }
+
+    // One reference initializes the alias. Refuse a shadow or any other
+    // use besides a method receiver: the store can otherwise escape or
+    // have its array replaced between initialization and the changed call.
+    struct Uses<'s> {
+        name: &'s str,
+        field: Option<&'s str>,
+        bindings: usize,
+        reads: usize,
+        receivers: usize,
+    }
+    impl<'a> Visit<'a> for Uses<'_> {
+        fn visit_binding_identifier(&mut self, id: &oxc_ast::ast::BindingIdentifier<'a>) {
+            self.bindings += usize::from(id.name == self.name);
+        }
+        fn visit_identifier_reference(&mut self, id: &oxc_ast::ast::IdentifierReference<'a>) {
+            self.reads += usize::from(id.name == self.name);
+        }
+        fn visit_call_expression(&mut self, call: &oxc_ast::ast::CallExpression<'a>) {
+            if let Expression::StaticMemberExpression(member) = &call.callee
+                && path(&member.object) == Some((self.name, self.field))
+            {
+                self.receivers += 1;
+            }
+            walk::walk_call_expression(self, call);
+        }
+    }
+
+    if source.len() > 65_536 || !source.contains("const") || !source.contains(observed) {
+        return None;
+    }
+    let observed = observed.to_owned();
+    super::parse::parse_on_worker(file, source, move |file, source, allocator| {
+        let parsed = super::Parser::new(allocator, source, super::source_type_for(file)).parse();
+        if !parsed.errors.is_empty() {
+            return None;
+        }
+        let body = &parsed.program.body;
+        let (root, field) = path(initializer(body, &observed, true)?)?;
+        let value = initializer(body, root, false)?;
+        let target = match (value, field) {
+            (Expression::ArrayExpression(_), None) => root.to_string(),
+            (Expression::ObjectExpression(object), Some(key)) => {
+                let mut found = false;
+                for item in &object.properties {
+                    let ObjectPropertyKind::ObjectProperty(prop) = item else {
+                        return None;
+                    };
+                    if prop.computed {
+                        return None;
+                    }
+                    if prop.key.static_name()?.as_ref() == key {
+                        if found
+                            || !matches!(
+                                prop.value.get_inner_expression(),
+                                Expression::ArrayExpression(_)
+                            )
+                        {
+                            return None;
+                        }
+                        found = true;
+                    }
+                }
+                if !found {
+                    return None;
+                }
+                format!("{root}.{key}")
+            }
+            _ => return None,
+        };
+        let mut uses = Uses {
+            name: root,
+            field,
+            bindings: 0,
+            reads: 0,
+            receivers: 0,
+        };
+        uses.visit_program(&parsed.program);
+        (uses.bindings == 1 && uses.reads == uses.receivers + 1).then_some(target)
+    })
+    .ok()
+    .flatten()
+}
+
+fn mutates_array(call: &Call, alias: &str) -> bool {
+    matches!(
+        call.name.as_str(),
+        "push"
+            | "pop"
+            | "shift"
+            | "unshift"
+            | "splice"
+            | "sort"
+            | "reverse"
+            | "fill"
+            | "copyWithin"
+    ) && call
+        .receiver
+        .as_ref()
+        .is_some_and(|receiver| receiver.split_whitespace().collect::<String>() == alias)
+}
+
 /// `true` when `call` may write the asserted path.
 fn call_reaches(
     call: &Call,
     source: &str,
     segments: &[String],
+    alias: Option<&str>,
     visited: &mut BTreeSet<String>,
     depth: usize,
 ) -> bool {
-    if call.dynamic {
+    if call.dynamic || alias.is_some_and(|target| mutates_array(call, target)) {
         return true;
     }
     // The statement is handed the state, or reads it through its receiver.
@@ -648,7 +802,7 @@ fn call_reaches(
     }
     callees(body)
         .iter()
-        .any(|inner| call_reaches(inner, source, segments, visited, depth + 1))
+        .any(|inner| call_reaches(inner, source, segments, alias, visited, depth + 1))
 }
 
 /// `true` when the observed state may be written by the changed statement.
@@ -658,6 +812,7 @@ pub(super) fn observed_may_reach_changed_statement(
     root_binding: ObservedRoot,
     changed_line: &str,
     owner_file_source: Option<&str>,
+    alias_source: Option<&std::path::Path>,
 ) -> bool {
     if root_binding == ObservedRoot::Double {
         return true;
@@ -677,8 +832,16 @@ pub(super) fn observed_may_reach_changed_statement(
         return true;
     }
     let masked_source = ts_mask_literals_and_comments(source);
+    let alias = alias_source.and_then(|file| array_alias(file, source, observed.trim()));
     let mut visited = BTreeSet::new();
-    callees(&changed)
-        .iter()
-        .any(|call| call_reaches(call, &masked_source, &segments, &mut visited, 0))
+    callees(&changed).iter().any(|call| {
+        call_reaches(
+            call,
+            &masked_source,
+            &segments,
+            alias.as_deref(),
+            &mut visited,
+            0,
+        )
+    })
 }

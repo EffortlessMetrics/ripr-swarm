@@ -1670,11 +1670,25 @@ fn ts_effect_observed_may_reach_changed_statement(
     };
     let source =
         workspace_root.and_then(|root| std::fs::read_to_string(root.join(&owner.file)).ok());
+    // Follow a module alias only for the bare name imported from this
+    // owner file. A local or another module's export can have the same name.
+    let alias_source = (observed.trim() == root
+        && binding == effect_target::ObservedRoot::Plain
+        && test.imports_in_file.iter().any(|import| {
+            import.local == root
+                && import.imported.as_deref() == Some(root.as_str())
+                && !import.namespace
+                && import_source_matches_owner(import, &test.file, owner, None, workspace_root)
+        })
+        && !enclosing_scope_shadows(test, &root)
+        && !local_identifier_declared_in_test_body(&test.body_text, &root))
+    .then_some(owner.file.as_path());
     effect_target::observed_may_reach_changed_statement(
         observed,
         binding,
         line_text,
         source.as_deref(),
+        alias_source,
     )
 }
 
