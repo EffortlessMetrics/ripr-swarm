@@ -638,6 +638,16 @@ as `T`, and `impl AsRef<str>` / `impl AsRef<[u8]>` as `&str` / `&[u8]` (#8361).
 Any other `impl Trait` parameter, including `impl AsRef<Path>` whose `Path`
 could be shadowed, still refuses as `parameter_unsupported`.
 
+A stub for the `fmt` method of a `std::fmt` trait formats the value and
+compares the text. When the changed arm belongs to `match <formatter>.align()`
+and its whole pattern is `Some(..Alignment::Left|Center|Right)`, the format
+spec names that alignment and takes a `width` fill-in
+(`std::format!("{subject:^width$}")`), because `Formatter::align` is `None`
+for a spec with no alignment and the arm would never run (#17744). The arm
+must have no guard or attribute, every earlier arm must be `None` or another
+alignment written the same way, and the formatter parameter must not be `mut`
+or rebound before the match. Any other arm keeps the plain spec.
+
 A method stub placed in an inline test module builds its receiver from a
 constructor instead of a labelled `todo!()` when one is established
 (#8361, #14825). A constructor is an associated function of an inherent impl
@@ -893,6 +903,14 @@ completeness, with the shared repair-packet validator as the only authority:
   must resolve the limitation and rerun preview evidence before acting.
   Without a structured static-limit kind the finding falls through to the
   exposed and closed-packet rules below.
+- When that limit is `dynamic_dispatch`, `metaprogramming`,
+  `missing_import_graph` or `decorator_indirection` on a TypeScript or
+  JavaScript finding, the adapter raised it from the changed production line or
+  the owner's own decorator, so no test change clears it (#17693). The action
+  says so and asks for a hand check instead of a rerun; the `Static limitation`
+  `Next:` line (`StaticLimitKind::next_step_for_language`) and the
+  `no repair start offered` line say the same and never tell the reader to add
+  a test. Rust, Python and Perl wording is unchanged.
 - An `exposed` preview finding says there is no repair to make and must be
   verified independently, in every preview language (#4216).
 - Otherwise, when `preview_actionability_for` projects a packet the shared

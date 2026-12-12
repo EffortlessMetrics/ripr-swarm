@@ -32,6 +32,23 @@ fn a_named_import_withholds_only_the_matching_bare_owner_call() {
 
     let rebound = format!("fn t() {{\n    use super::alternate::inc;\n    {chain}\n}}\n");
     assert!(reach_names(&rebound).is_empty());
+
+    // Even a named import of the owner itself binds the bare spelling.
+    let owner = format!("fn t() {{\n    use super::inc;\n    {chain}\n}}\n");
+    assert!(reach_names(&owner).is_empty());
+}
+
+#[test]
+fn a_claimed_trial_span_withholds_a_bare_call_without_a_complete_function() {
+    // harness_registry passes the span from the trial path to its closing `)`.
+    let span = r#"libtest_mimic::Trial::test("mapped", || {
+        let _values = [1, 2].into_iter().map(inc).collect::<Vec<_>>();
+        Ok(())
+    })"#;
+    assert!(reach_names(span).is_empty());
+
+    let function = format!("fn register() {{\n    vec![{span}];\n}}\n");
+    assert_eq!(reach_names(&function), vec!["inc".to_string()]);
 }
 
 #[test]
