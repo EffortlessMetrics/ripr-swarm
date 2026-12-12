@@ -78,3 +78,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_stub_todo_guard_expected_value (8)
+
+Reason:
+RIPR-SPEC-0231: explain related test matches when ripr cannot name a test that would notice the change (#17440 item 6)
+
+Command:
+`cargo xtask goldens bless rust_stub_todo_guard_expected_value --reason "..."`
+
+Updated:
+- `expected/human.txt`
