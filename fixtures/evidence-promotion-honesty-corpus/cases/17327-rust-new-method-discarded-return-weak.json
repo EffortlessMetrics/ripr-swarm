@@ -1,0 +1,21 @@
+{
+  "id": "rust_new_method_discarded_return_weak_stays_weak",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/rust_new_method_discarded_return_weak",
+  "vector": "new_method_return_discarded_beside_unrelated_assert",
+  "control": "must_stay_weakly_exposed",
+  "probe_family": "return_value",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    }
+  ]
+}

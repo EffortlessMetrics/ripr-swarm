@@ -1,0 +1,21 @@
+{
+  "id": "rust_new_method_exact_return_assert_exposed_stays_exposed",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/rust_new_method_exact_return_assert_exposed",
+  "vector": "new_method_return_asserted_exactly",
+  "control": "must_stay_exposed",
+  "probe_family": "return_value",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "must_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    }
+  ]
+}

@@ -1,0 +1,24 @@
+{
+  "id": "rust_sibling_crate_local_macro_mentions_assert_eq_exposed_stays_exposed",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/rust_sibling_crate_local_macro_mentions_assert_eq_exposed",
+  "vector": "sibling_crate_macro_mentioning_assert_eq_keeps_credit",
+  "control": "must_stay_exposed",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "must_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    }
+  ]
+}

@@ -1,0 +1,19 @@
+# Registers the 2026-12-08 real-repo exposed/weak honesty pairs (#17412) under RIPR-SPEC-0108.
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/python_guarded_branch_input_enters_guard_exposed",
+  "fixtures/python_guarded_branch_truthy_smoke_weak",
+  "fixtures/python_unittest_bool_assert_on_boundary_exposed",
+  "fixtures/python_unittest_mixin_file_off_boundary_weak",
+  "fixtures/rust_new_method_discarded_return_weak",
+  "fixtures/rust_new_method_exact_return_assert_exposed",
+  "fixtures/rust_sibling_crate_local_macro_agreeing_input_weak",
+  "fixtures/rust_sibling_crate_local_macro_mentions_assert_eq_exposed",
+  "fixtures/rust_unwrap_or_tail_agreeing_input_weak",
+  "fixtures/rust_unwrap_tail_exact_return_exposed",
+  "fixtures/typescript_effect_edit_inline_owner_return_weak",
+  "fixtures/typescript_effect_edit_observed_log_exposed",
+  "fixtures/typescript_multi_line_comparison_agreeing_input_weak",
+  "fixtures/typescript_one_line_comparison_boundary_input_exposed",
+]
