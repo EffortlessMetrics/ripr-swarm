@@ -7416,6 +7416,92 @@ fn classify_change_emits_predicate_probe_fact_discriminator() -> Result<(), Stri
     Ok(())
 }
 
+/// #17566: a one-line object literal whose old and new lines differ in one
+/// field names that field in the missing check, not the literal's first
+/// field. Two changed fields keep the line-text reading.
+#[test]
+fn missing_check_names_the_changed_field_of_a_one_line_object() -> Result<(), String> {
+    let owner = "export function render(name: string) {\n  return { tag: 'div', text: `Hello ${name}` };\n}\n";
+    let test = |oracle: &str| {
+        format!(
+            "import {{ expect, test }} from 'vitest';\nimport {{ render }} from '../src/render';\n\ntest('renders', () => {{\n  {oracle}\n}});\n"
+        )
+    };
+    let finding_for =
+        |label: &str, oracle: &str, old: &str, new: &str| -> Result<Finding, String> {
+            let root = ts_unique_tempdir(label)?;
+            ts_write_file(&root.join("src/render.ts"), &owner.replace(old, new))?;
+            ts_write_file(&root.join("tests/render.test.ts"), &test(oracle))?;
+            let line = |text: &str| crate::analysis::diff::ChangedLine {
+                line: 2,
+                text: owner.lines().nth(1).unwrap_or_default().replace(old, text),
+                new_side_line: 2,
+            };
+            let changed = ChangedFile {
+                path: PathBuf::from("src/render.ts"),
+                added_lines: vec![line(new)],
+                removed_lines: vec![line(old)],
+            };
+            let result = TypeScriptAdapter.analyze_diff(
+                &ts_analysis_options(root.clone()),
+                &OraclePolicy::default(),
+                &[changed],
+            );
+            let _ = std::fs::remove_dir_all(&root);
+            let finding = result?
+                .findings
+                .into_iter()
+                .next()
+                .ok_or_else(|| format!("{label}: expected a finding"))?;
+            assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{label}");
+            Ok(finding)
+        };
+    let truthy = "expect(render('bo')).toBeTruthy();";
+    let values = |label: &str, old: &str, new: &str| -> Result<Vec<String>, String> {
+        Ok(missing_discriminator_values(&finding_for(
+            label, truthy, old, new,
+        )?))
+    };
+    assert_eq!(
+        values("changed-field-text", "Hello", "Hi")?,
+        vec!["text == `Hi ${name}`"]
+    );
+    assert_eq!(
+        values("changed-field-tag", "'div'", "'span'")?,
+        vec!["tag == 'span'"]
+    );
+    assert_eq!(
+        values(
+            "changed-field-both",
+            "tag: 'div', text: `Hello",
+            "tag: 'span', text: `Hi"
+        )?,
+        vec!["tag == 'span'"],
+        "two changed fields keep the first-field reading"
+    );
+    // A strong assertion on the unchanged sibling `tag`: the limitation that
+    // names the changed sink names `text`'s new value, not `'div'`.
+    let sibling = finding_for(
+        "changed-field-sibling-oracle",
+        "expect(render('bo').tag).toBe('div');",
+        "Hello",
+        "Hi",
+    )?;
+    let sink_line = sibling
+        .missing
+        .iter()
+        .find(|line| line.contains("changed value sinks to"))
+        .ok_or_else(|| {
+            format!(
+                "expected a changed-sink limitation in {:?}",
+                sibling.missing
+            )
+        })?;
+    assert!(sink_line.contains("(``Hi ${name}``)"), "{sink_line}");
+    assert!(!sink_line.contains("'div'"), "{sink_line}");
+    Ok(())
+}
+
 #[test]
 fn classify_change_emits_return_value_probe_fact_discriminator() -> Result<(), String> {
     let finding = classify_weak_direct_line("    return amount - discount;")?;
@@ -23290,6 +23376,7 @@ mod commonjs_export_tests;
 mod commonjs_function_header_tests;
 mod commonjs_helper_reach_tests;
 mod commonjs_inline_class_tests;
+mod commonjs_inline_export_tests;
 mod commonjs_named_class_export_tests;
 mod commonjs_unexported_sibling_tests;
 mod comparison_edit_tests;
@@ -23305,6 +23392,7 @@ mod dropped_term_tests;
 mod enum_member_tests;
 mod error_payload_tests;
 mod export_equals_tests;
+mod export_value_alias_tests;
 mod field_shadowed_method_tests;
 mod floating_promise_tests;
 mod folded_module_constant_tests;
@@ -23324,6 +23412,7 @@ mod issue10925_alias_resolution_tests;
 mod issue10925_shadow_index_tests;
 mod issue10925_shadow_scan_tests;
 mod issue7507_shadow_tests;
+mod jsx_barrel_render_tests;
 mod literal_arm_return_tests;
 mod literal_container_tests;
 mod literal_matcher_tests;
@@ -23346,6 +23435,7 @@ mod nullish_chain_tests;
 mod object_row_callback_comment_tests;
 mod object_row_tests;
 mod out_dir_specifier_tests;
+mod overloaded_method_factory_tests;
 mod overwritten_method_tests;
 mod plain_class_entry_tests;
 mod playwright_fixture_tests;
@@ -23362,6 +23452,7 @@ mod returned_dataflow_tests;
 mod returned_expression_tests;
 mod returned_value_witness_tests;
 mod rounding_mode_tests;
+mod runner_test_include_tests;
 mod scope_receiver_tests;
 mod spec0243_owner_tests;
 mod spy_module_object_tests;
