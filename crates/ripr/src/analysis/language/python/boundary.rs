@@ -497,8 +497,14 @@ pub(super) fn python_boundary_evidence(
                         .into_iter()
                         .all(|operand| resolves(operand) || !names_parameter(operand)))
         });
-        if !unread_inputs && !rows.is_empty() && !read_some_input {
-            let call = &rows[0];
+        // The quoted call is the first by file and line, so the reason (and
+        // every artifact that carries it) is the same on every run.
+        if !unread_inputs
+            && !read_some_input
+            && let Some(call) = rows
+                .iter()
+                .min_by(|a, b| (&a.file, a.line, &a.text).cmp(&(&b.file, b.line, &b.text)))
+        {
             return Some(PythonBoundaryEvidence {
                 activation: BoundaryActivation::UnreadInput,
                 observed_calls: Default::default(),

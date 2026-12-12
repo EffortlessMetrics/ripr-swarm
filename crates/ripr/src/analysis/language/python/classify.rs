@@ -2279,7 +2279,15 @@ fn classify_change_for_owner_inner<'a>(
         )
     } else if strongest_strength >= OracleStrength::Strong.rank()
         && alignment.observes()
-        && let Some(gap) = boundary_gap
+        && let Some(gap) = boundary_gap.filter(|gap| {
+            // An unread boundary input names no discriminator; a message-pin
+            // gap on the same edit (#18850: an argument call that raises
+            // first) says more about why the oracle cannot observe it, so it
+            // gives the reason instead (#18095).
+            !(gap.activation == BoundaryActivation::UnreadInput
+                && gap.discriminator.is_none()
+                && message_pin_gap.is_some())
+        })
     {
         // A strong oracle observes the owner's output, but no strong related
         // call is statically placed on the changed boundary. Unresolved calls
