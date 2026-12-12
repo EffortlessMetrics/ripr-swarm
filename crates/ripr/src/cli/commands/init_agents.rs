@@ -81,6 +81,9 @@ pub(super) struct AgentLanguages {
     pub(super) python_not_enabled: bool,
     /// TypeScript/JavaScript detected but not enabled.
     pub(super) typescript_not_enabled: bool,
+    /// Language detection stopped at its entry budget, so an undetected
+    /// language cannot be treated as absent (#16387).
+    pub(super) detection_partial: bool,
 }
 
 impl AgentLanguages {
@@ -90,6 +93,7 @@ impl AgentLanguages {
         python: false,
         typescript: false,
         python_not_enabled: false,
+        detection_partial: false,
         typescript_not_enabled: false,
     };
 
@@ -97,8 +101,13 @@ impl AgentLanguages {
     /// languages `enabled` (the effective `[languages].enabled`) turns on.
     /// Nothing covered means Rust, the primary language.
     pub(super) fn detect(root: &Path, enabled: &[LanguageId]) -> Self {
-        let found = crate::config::language_detection::detect_languages(root);
-        Self::from_languages(&found, enabled)
+        let outcome = crate::config::language_detection::detect_languages_with_outcome(root);
+        let mut languages = Self::from_languages(&outcome.languages, enabled);
+        // A partial walk cannot prove a language absent (#16387): keep the
+        // block's language choice, but disclose the incomplete scan instead
+        // of silently writing instructions for the wrong language set.
+        languages.detection_partial = outcome.partial;
+        languages
     }
 
     fn from_languages(found: &[LanguageId], enabled: &[LanguageId]) -> Self {
@@ -114,6 +123,7 @@ impl AgentLanguages {
             python,
             typescript,
             python_not_enabled: python_found && !python,
+            detection_partial: false,
             typescript_not_enabled: typescript_found && !typescript,
         }
     }
@@ -171,7 +181,24 @@ impl AgentLanguages {
 
     /// The instruction text written between the markers.
     pub(super) fn block(self) -> String {
-        format!("{}{}", self.language_block(), self.not_enabled_note())
+        format!(
+            "{}{}{}",
+            self.language_block(),
+            self.not_enabled_note(),
+            self.detection_partial_note()
+        )
+    }
+
+    /// Disclosure when the detection walk stopped at its entry budget, so
+    /// the written language set may be incomplete (#16387).
+    fn detection_partial_note(self) -> String {
+        if !self.detection_partial {
+            return String::new();
+        }
+        "\nNote: language detection stopped at its entry budget on this root, so a language \
+         present only in unscanned directories may be missing above. Pin the set with \
+         `[languages] enabled` in ripr.toml, or run `ripr init --agents` from the subproject root.\n"
+            .to_string()
     }
 
     fn language_block(self) -> String {
@@ -281,6 +308,7 @@ MCP is optional and read-only; the CLI above is cheaper. Setup: ripr init --mcp 
                 python: bits & 2 != 0,
                 typescript: bits & 4 != 0,
                 python_not_enabled: false,
+                detection_partial: false,
                 typescript_not_enabled: false,
             })
             .map(Self::cursor_frontmatter)
