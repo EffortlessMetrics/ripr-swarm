@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Extracting a helper out of a generic function no longer leaves the old function's unchanged `where` clause and the new helper's `fn` line as `static_unknown` findings that no test could close. Git aligns the old header with the new helper, so those lines read as added; ripr now compares each function header with the same-named function in base source, so `verify` can reach `complete`. A changed bound, a changed signature of a function that exists at base and a rename keep their findings (#17366).

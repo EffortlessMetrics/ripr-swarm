@@ -211,7 +211,7 @@
         {"kind":"unknown","text":"if quantity > 50:","line":2}
       ],
       "evidence": ["owner: bulk_discount", "owner_kind: function"],
-      "missing": ["No Python test references `bulk_discount(`; add a pytest or unittest test that calls the changed owner."],
+      "missing": ["ripr found no Python test that references `bulk_discount(`; a test may still run it through a caller, class or fixture ripr does not trace. Check the existing tests before adding a pytest or unittest test that calls the changed owner."],
       "assertion_texts": {
       },
       "activation": {
@@ -230,8 +230,8 @@
       "stop_reasons": [],
       "oracle_kind": "unknown",
       "oracle_strength": "none",
-      "recommended_next_step": "Python preview: no statically linked test calls `bulk_discount(`; add a test that calls the changed owner with a focused boundary assertion, run the project's native Python test command, then rerun `ripr check` to refresh the finding.",
-      "suggested_next_action": "Python preview: no statically linked test calls `bulk_discount(`; add a test that calls the changed owner with a focused boundary assertion, run the project's native Python test command, then rerun `ripr check` to refresh the finding.",
+      "recommended_next_step": "Python preview: no statically linked test calls `bulk_discount(`; check the existing tests for a call ripr does not trace, and if none runs it, add a test that calls the changed owner with a focused boundary assertion, run the project's native Python test command, then rerun `ripr check` to refresh the finding.",
+      "suggested_next_action": "Python preview: no statically linked test calls `bulk_discount(`; check the existing tests for a call ripr does not trace, and if none runs it, add a test that calls the changed owner with a focused boundary assertion, run the project's native Python test command, then rerun `ripr check` to refresh the finding.",
       "language": "python",
       "language_status": "preview",
       "owner_kind": "function",

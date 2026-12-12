@@ -2119,3 +2119,41 @@ fn strip_jsonc_leaves_non_trailing_comma_errors_for_the_parser() -> Result<(), S
     }
     Ok(())
 }
+
+// ── `..` in a nested config's own template (#18068) ───────────────────
+
+#[test]
+fn nested_config_template_climbing_to_a_sibling_directory_resolves() -> Result<(), String> {
+    // radashi layout: `tests/tsconfig.json` maps the package's own name to
+    // `../src/mod.ts`. `tsc` anchors the template at `tests/` and applies the
+    // `..` lexically, which names `src/mod.ts` inside the workspace.
+    let root = temp_dir("nested-template-parent");
+    write(
+        &root,
+        "tsconfig.json",
+        r#"{"compilerOptions":{"paths":{"selfpkg":["./src/mod.ts"]}}}"#,
+    );
+    write(
+        &root,
+        "tests/tsconfig.json",
+        r#"{"compilerOptions":{"paths":{"selfpkg":["../src/mod.ts"],"@/*":["../src/*"],"outside":["../../outside/mod.ts"]}}}"#,
+    );
+    write(&root, "src/mod.ts", "export * from './owner.ts';\n");
+    write(&root, "src/owner.ts", "export function owner() {}\n");
+    let map = load_alias_map(&root).ok_or("the root config should parse")?;
+    let nested = map
+        .nested_for(&root.join("tests"))
+        .map_err(|()| "the tests config must compile")?;
+    assert_eq!(resolved(&nested, "selfpkg").as_deref(), Some("src/mod.ts"));
+    assert_eq!(
+        resolved(&nested, "@/owner").as_deref(),
+        Some("src/owner.ts")
+    );
+    // A template that climbs above the workspace root still fails closed.
+    assert_eq!(resolved(&nested, "outside"), None);
+    // A `..` captured from the specifier is never applied, even when the
+    // template's own `..` is.
+    assert_eq!(resolved(&nested, "@/../src/owner"), None);
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
+}
