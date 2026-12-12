@@ -638,18 +638,29 @@ fn rule_10_node_assert_payloads_under_the_message_guard() {
         &payload(Kind::AssertThrowsRegex, "/^Error: bl.nk$/"),
         &facts
     ));
-    assert!(error_payload_credits(
+    // A message object needs the owner read: no other site may throw the
+    // pinned message (#18868).
+    let owned = facts.clone().with_owner_source(
+        Some("async function f() {\n  throw new Error(\"blank\");\n}"),
+        &[],
+        r#"throw new Error("blank");"#,
+    );
+    assert!(!error_payload_credits(
         &payload(Kind::AssertRejectsObject, r#"{ message: "blank" }"#),
         &facts
     ));
+    assert!(error_payload_credits(
+        &payload(Kind::AssertRejectsObject, r#"{ message: "blank" }"#),
+        &owned
+    ));
     assert!(!error_payload_credits(
         &payload(Kind::AssertRejectsObject, r#"{ message: "other" }"#),
-        &facts
+        &owned
     ));
     // A quoted `message` key reads the same as a bare one.
     assert!(error_payload_credits(
         &payload(Kind::AssertRejectsObject, r#"{ "message": "blank" }"#),
-        &facts
+        &owned
     ));
     // `node:assert` tests the regex against `String(err)`: a regex
     // without the `Error: ` prefix matches neither version.
@@ -807,6 +818,54 @@ fn removed_line_may_throw_flags_throws_rejections_and_calls() {
         "",
     ] {
         assert!(!removed_line_may_throw(line), "{line}");
+    }
+}
+
+#[test]
+fn a_message_object_gets_no_credit_when_another_site_throws_the_pinned_message() {
+    use TypeScriptErrorPayloadKind as Kind;
+    // #18868: `parse('')` reaches the first, unchanged throw, which still
+    // throws the pinned old message on both versions.
+    let changed = "throw new TypeError('invalid media-type')";
+    let owner = |other: &str| {
+        format!(
+            "function parse (header) {{\n  if (header.length === 0) {{\n    {other}\n  }}\n  if (!header.includes('/')) {{\n    {changed}\n  }}\n  return header\n}}"
+        )
+    };
+    let facts = |other: &str| {
+        ErrorChangeFacts::read(Some("throw new TypeError('invalid media type')"), changed)
+            .with_owner_source(Some(&owner(other)), &["header".to_string()], changed)
+    };
+    let pinned_old = payload(
+        Kind::AssertThrowsObject,
+        "{ message: 'invalid media type' }",
+    );
+    let pinned_new = payload(
+        Kind::AssertThrowsObject,
+        "{ message: 'invalid media-type' }",
+    );
+    let duplicate = facts("throw new TypeError('invalid media type')");
+    assert!(!error_payload_credits(&pinned_old, &duplicate));
+    // The new message is thrown nowhere else, so pinning it still separates.
+    assert!(error_payload_credits(&pinned_new, &duplicate));
+    // Another site with a different literal message cannot pass the test.
+    let distinct = facts("throw new TypeError('empty media type')");
+    assert!(error_payload_credits(&pinned_old, &distinct));
+    // A forwarded error or a message built at run time may be either one.
+    assert!(!error_payload_credits(&pinned_old, &facts("throw header")));
+    assert!(!error_payload_credits(
+        &pinned_new,
+        &facts("throw new TypeError(`invalid ${header}`)")
+    ));
+    for kind in [
+        Kind::AssertRejectsObject,
+        Kind::AvaThrowsObject,
+        Kind::AvaThrowsAsyncObject,
+    ] {
+        assert!(!error_payload_credits(
+            &payload(kind, "{ message: 'invalid media type' }"),
+            &duplicate
+        ));
     }
 }
 
