@@ -4645,6 +4645,75 @@ fn is_simple_operand(operand: &str) -> bool {
         && opens == closes
 }
 
+/// Whether `owner`'s parameter list starts with a `self` receiver.
+fn owner_takes_self_receiver(owner: &FunctionSummary) -> bool {
+    let Some(arguments) = signature_arguments(owner) else {
+        return false;
+    };
+    split_top_level_args(&arguments)
+        .first()
+        .is_some_and(|first| {
+            let first = first.trim();
+            let first = first.strip_prefix('&').unwrap_or(first).trim_start();
+            // `&'a self` / `&'a mut self`: step past the lifetime.
+            let first = match first.strip_prefix('\'') {
+                Some(rest) => rest
+                    .trim_start_matches(|ch: char| ch == '_' || ch.is_ascii_alphanumeric())
+                    .trim_start(),
+                None => first,
+            };
+            let first = first.strip_prefix("mut ").unwrap_or(first).trim_start();
+            first == "self" || first.starts_with("self:")
+        })
+}
+
+/// The `(` opening the owner call's argument list in `text`, with how many
+/// leading call arguments are the receiver rather than a declared
+/// parameter. The owner name must sit at an identifier boundary (so
+/// `rescore(` is not `score(`) and be followed by `(`. A free owner is a
+/// bare call (the caller already trimmed `text` to it). An associated owner
+/// is reached through a receiver (`x.score(a)`: no receiver argument) or a
+/// path (`Type::score(x, a)`: the receiver is argument 0 when the owner
+/// takes `self`); a bare same-named call cannot be the method, and any
+/// other spelling is unresolved (#18005). An owner whose item context is
+/// not established (lexical fallback, generic impls) keeps every spelling
+/// except a bare call of a `self`-taking owner. Masked text locates the site so a
+/// quoted or commented mention is skipped; the offset indexes the raw text.
+fn owner_call_open(
+    text: &str,
+    name: &str,
+    context: &crate::analysis::facts::FunctionImplContext,
+    owner_takes_receiver: bool,
+) -> Option<(usize, usize)> {
+    use crate::analysis::facts::FunctionImplContext;
+    let qualified_may_be_owner = !matches!(context, FunctionImplContext::Free);
+    let bare_may_be_owner = match context {
+        FunctionImplContext::Free => true,
+        FunctionImplContext::Impl { .. } => false,
+        FunctionImplContext::Unknown => !owner_takes_receiver,
+    };
+    if name.is_empty() {
+        return None;
+    }
+    let masked = crate::analysis::extract::mask_comments_and_strings(text);
+    masked.match_indices(name).find_map(|(at, _)| {
+        let end = at + name.len();
+        if !super::related_tests::ident_boundary(&masked, at, end)
+            || !masked[end..].starts_with('(')
+        {
+            return None;
+        }
+        let before = masked[..at].trim_end();
+        if before.ends_with('.') && !before.ends_with("..") {
+            return qualified_may_be_owner.then_some((end, 0));
+        }
+        if before.ends_with("::") {
+            return qualified_may_be_owner.then_some((end, usize::from(owner_takes_receiver)));
+        }
+        bare_may_be_owner.then_some((end, 0))
+    })
+}
+
 /// Why a compared parameter's input is unreadable when it comes from a
 /// call (RIPR-SPEC-0032, #6615): no row gives the parameter a value, and a
 /// direct owner call passes it an argument the syntax tree reads as built
@@ -4663,6 +4732,7 @@ fn call_built_input_reason(
     index: &crate::analysis::rust_index::RustIndex,
 ) -> Option<String> {
     let free_owner = is_free(owner);
+    let owner_takes_receiver = owner_takes_self_receiver(owner);
     compared.into_iter().flatten().find_map(|parameter| {
         if call_values
             .iter()
@@ -4676,11 +4746,12 @@ fn call_built_input_reason(
                 .filter(|call| call.name == owner.name)
                 .find_map(|call| {
                     let text = owner_name_call_text(&call.text, &owner.name, free_owner)?;
-                    let open = text.find(&format!("{}(", call.name))? + call.name.len();
+                    let (open, receiver_argument) =
+                        owner_call_open(text, &call.name, &owner.impl_context, owner_takes_receiver)?;
                     let contents = delimited_contents_at(text, open)?;
                     let arguments =
                         crate::analysis::syntax::fn_signature::call_argument_facts(&contents)?;
-                    let argument = arguments.get(position)?;
+                    let argument = arguments.get(position + receiver_argument)?;
                     (argument.built_by_call
                         && owner_row_argument_values(
                             test,
