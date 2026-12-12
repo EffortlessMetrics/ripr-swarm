@@ -526,6 +526,16 @@ implies but does not spell out:
   file declares no `const` or `static` of that name, imports no item by
   that name, and has no glob import of a module, since Rust compares a
   pattern that names a constant by value;
+- a bare CamelCase pattern with no path and no payload (`Zero =>`) is a
+  variant only when the owner's file declares no `const` or `static` of
+  that name, imports no item by that name except from a CamelCase type
+  (`use Kind::Zero`), renames no import to it, has no glob import of a
+  module (a glob of a CamelCase type's variants does not count) and no
+  item macro, since Rust resolves such a name to a constant first and
+  compares it by value: with `const Zero: Option<u32> = Some(0);` the
+  `Zero` arm takes `Some(0)`, so that input cannot rule it out (#18857).
+  `None` is demoted only by an explicit declaration or import of that
+  name. Otherwise the arm is not provable;
 - only an `assert_eq!` operand confirms a selected arm: any `assert_ne!`
   form (`debug_assert_ne!`, `prop_assert_ne!`) passes for many arm results
   (`assert_ne!(reason(None), 2)` holds whether the arm yields 0 or 1);
