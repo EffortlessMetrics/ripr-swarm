@@ -6342,7 +6342,7 @@ fn corpus_pins_the_typescript_commit() -> Result<(), String> {
     // The large-workspace rows are regression gates (#11676, #11794): the
     // pin above fixes what is measured, these fix how much slack it gets.
     for (id, ms, rss) in [
-        ("vscode-typescript", 90_000.0, 1024.0),
+        ("vscode-typescript", 7_500.0, 512.0),
         ("typescript-compiler", 5_000.0, 256.0),
     ] {
         let entry = config
