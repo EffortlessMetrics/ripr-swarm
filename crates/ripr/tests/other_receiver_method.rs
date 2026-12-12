@@ -94,13 +94,9 @@ fn an_assertion_on_the_owners_own_receiver_is_credited() -> Result<(), String> {
         "    let m = chan::Meta::new(1);\n    assert_eq!(m.discount(100), 91);\n",
         "    assert_eq!(chan::Meta::new(1).discount(100), chan::Flag::new(1).discount(101) - 1);\n",
     ] {
-        // #17712: on the public history join the #12010 identity gate has no
-        // route for a dot call on a receiver, so the owner's own receiver
-        // reads weakly_exposed (swarm main: exposed). The other type's
-        // receiver still gets no owner credit in the tests above.
         assert_eq!(
             class_with(body)?,
-            ExposureClass::WeaklyExposed,
+            ExposureClass::Exposed,
             "the assertion reads the changed owner:\n{body}"
         );
     }
@@ -122,6 +118,52 @@ fn an_assertion_on_another_types_same_named_method_is_not_credited() -> Result<(
             class_with(body)?,
             ExposureClass::Exposed,
             "the assertion reads `Flag::discount`, not the owner:\n{body}"
+        );
+    }
+    Ok(())
+}
+
+/// #17712: the #12010 identity gate credits a `&self` owner only when a
+/// compared operand of the assertion is the call itself (or one immutable
+/// local bound to it) on a receiver of the owner's type. Each body below
+/// calls the owner on its own receiver, so the test is related, and asserts
+/// a value the change does not move: each passes on both sides of the
+/// change when run.
+#[test]
+fn a_related_test_whose_assertion_does_not_compare_the_owners_call_is_not_credited()
+-> Result<(), String> {
+    for body in [
+        // Arithmetic absorbs the owner's value.
+        "    let m = Meta::new(1);\n    assert_eq!(m.discount(100) * 0, 0);\n",
+        // The compared local was reassigned after the owner's call.
+        "    let m = Meta::new(1);\n    let mut got = m.discount(100);\n    got = 91;\n    assert_eq!(got, 91);\n",
+        // The compared local is a later binding that drops the owner's value.
+        "    let m = Meta::new(1);\n    let got = m.discount(100);\n    let got = 91 + got * 0;\n    assert_eq!(got, 91);\n",
+        // A closure parameter of the other type shadows the owner's receiver.
+        "    let m = Meta::new(1);\n    let _ = m.discount(100);\n    let check = |m: Flag| assert_eq!(m.discount(100), 100);\n    check(Flag::new(1));\n",
+    ] {
+        assert_ne!(
+            class_with(body)?,
+            ExposureClass::Exposed,
+            "the assertion does not compare the owner's value:\n{body}"
+        );
+    }
+    Ok(())
+}
+
+/// #17712: the compared operand is the owner's call behind a borrow, or one
+/// immutable local bound to it. Each body fails on the old comparison.
+#[test]
+fn the_owners_call_behind_a_borrow_or_one_immutable_local_is_credited() -> Result<(), String> {
+    for body in [
+        "    let m = Meta::new(1);\n    assert_eq!(&m.discount(100), &91);\n",
+        "    let m = Meta::new(1);\n    let got = m.discount(100);\n    assert_eq!(got, 91);\n",
+        "    let m = Meta::new(1);\n    assert_eq!(m.discount(100), 91);\n    assert_eq!(m.discount(99), 99);\n",
+    ] {
+        assert_eq!(
+            class_with(body)?,
+            ExposureClass::Exposed,
+            "the assertion compares the changed owner's value:\n{body}"
         );
     }
     Ok(())

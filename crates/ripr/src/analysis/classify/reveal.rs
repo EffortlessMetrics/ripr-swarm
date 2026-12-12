@@ -152,6 +152,12 @@ pub(in crate::analysis) struct ReturnOracleAdmission<'a> {
     /// Affirmative call-site/established-carrier binding, never absence of a veto.
     pub(in crate::analysis) effect_observer_identity: &'a dyn Fn(&TestSummary, &OracleFact) -> bool,
     pub(in crate::analysis) value_observer_identity: &'a dyn Fn(&TestSummary, &OracleFact) -> bool,
+    /// #17712: whether a compared operand of the assertion is a method call
+    /// whose own receiver the inherent receiver authority binds to this owner
+    /// (`related_tests::assertion_compares_inherent_owner_call`). This is the
+    /// sink identity of a `&self` owner: the operand, not a call beside it.
+    pub(in crate::analysis) compared_method_owner_call:
+        &'a dyn Fn(&TestSummary, &OracleFact) -> bool,
     /// RIPR-SPEC-0040 builder override (#6613): whether the owner type's
     /// method `(type, setter, field)` plainly stores its argument in the
     /// field (`builder_override::setter_plainly_writes`). Only a verified
@@ -287,6 +293,7 @@ fn reveal_evidence_with_test_answers(
             effect_state_carried: &|_, _| true,
             effect_observer_identity: &|_, _| false,
             value_observer_identity: identity,
+            compared_method_owner_call: &|_, _| false,
             setter_writes_field: &|_, _, _| true,
             collection_argument_observed: &|_, _| false,
             successful_push_call: &|_, _| false,
@@ -346,6 +353,7 @@ fn reveal_evidence_with_exit(
             effect_state_carried: &|_, _| true,
             effect_observer_identity: &|_, _| false,
             value_observer_identity: &|_, _| false,
+            compared_method_owner_call: &|_, _| false,
             setter_writes_field: &|_, _, _| true,
             collection_argument_observed: &|_, _| false,
             successful_push_call: &|_, _| false,
@@ -425,6 +433,7 @@ fn reveal_evidence_proximity_reach_pinning(
             effect_state_carried: &|_, _| true,
             effect_observer_identity: &|_, _| false,
             value_observer_identity: &|_, _| false,
+            compared_method_owner_call: &|_, _| false,
             setter_writes_field: &|_, _, _| true,
             collection_argument_observed: &|_, _| false,
             successful_push_call: &|_, _| false,
@@ -3995,6 +4004,18 @@ fn analyze_related_assertions(
                             .owner_callee
                             .is_some_and(|owner| bound_result_identity(test, assertion, owner)))
                     || record_field_identity
+                    // #17712: a `&self` owner is called on a receiver, which
+                    // the free-call reader above refuses by design. The
+                    // assertion's compared operand must itself be the call
+                    // and its receiver must resolve to the owner's type, so a
+                    // call on another receiver, a nested call and a name
+                    // match stay unresolved.
+                    || (*reason == RelationReason::DirectOwnerCall
+                        && !import_defeats_owner
+                        && !cross_package_defeats_owner
+                        && !match_context.owner_shadowed
+                        && constructed_field_sink_identity
+                        && (return_admission.compared_method_owner_call)(test, assertion))
                     // Composed with swarm's strict owner-result field read
                     // (#15274): `let q = owner(..); assert_eq!(q.total, 7)`
                     // reads the changed field on the owner's own result, the
