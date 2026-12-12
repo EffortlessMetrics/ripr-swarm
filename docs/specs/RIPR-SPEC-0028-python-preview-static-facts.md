@@ -1383,7 +1383,33 @@ values defined in RIPR-SPEC-0026:
   repair shape; `functools.lru_cache` (bare or called with arguments), and
   bare `functools.cache` / `functools.cached_property`, including the same
   names qualified as `functools.*`, are not this limit when they bind from
-  `functools`)
+  `functools`; Django template-library registrations `register.filter`,
+  `register.simple_tag`, `register.simple_block_tag` and `register.tag`, bare
+  or called, and `register.inclusion_tag(...)` in its call form only (bare
+  `@register.inclusion_tag` takes the function as the template name and binds
+  Django's inner decorator), are not this limit on a module-level function
+  bound once whose own `def` carries the registration with only literal call
+  arguments (a function argument such as `@register.filter(replace)` returns
+  that function, which wraps the owner), when `register` is bound once to `template.Library()` from
+  `from django import template` or to `Library()` from
+  `from django.template import Library`, because they return the function
+  unchanged (#18099). A pydantic validator (`field_validator`,
+  `model_validator`, `validator`, `root_validator` on a method of a top-level
+  class, the decorator bound once by an unaliased `from pydantic import` /
+  `from pydantic.v1 import` or spelled `pydantic.<name>` after `import
+  pydantic`, and the class deriving from pydantic's `BaseModel` directly or
+  through at most four same-module classes) keeps the limit, is reached by a
+  test that builds that exact model (`Model(...)` or a validating class method
+  such as `Model.model_validate(...)`) as `constructor_call` reach evidence,
+  and names the model-construction next step; a lookalike decorator or a
+  model of unestablished ancestry gets neither, and construction of a subclass
+  that inherits the validator is not yet read as reach; a view or permission decorator (`login_required`, `*_required`,
+  `require_*`, `csrf_protect`, `authorize`, `admins_only` and similar) keeps
+  the limit and names a request-client next step with an allowed and a
+  rejected caller, and an exemption decorator (`csrf_exempt`,
+  `login_not_required`, `*_exempt`, `*_not_required`) keeps the limit and
+  names a request that the relaxed check would otherwise reject, instead of
+  calling the undecorated function)
 - `mocked_module` (e.g., `@patch(...)`, `patch.object(...)` (#4565) or `monkeypatch.setattr(...)`
   observed at the related-test call site)
 - `opaque_custom_assertion_helper` (e.g., a related test observes the changed

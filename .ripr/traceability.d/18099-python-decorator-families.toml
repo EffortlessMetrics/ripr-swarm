@@ -1,0 +1,26 @@
+# Registers the #18099 decorator families (Django template registration, pydantic validators, request guards) under RIPR-SPEC-0238.
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/tests/python_decorator_families.rs::django_template_filter_called_directly_is_exposed",
+  "crates/ripr/tests/python_decorator_families.rs::filter_on_an_unknown_register_keeps_the_limit",
+  "crates/ripr/tests/python_decorator_families.rs::pydantic_validator_is_reached_by_model_construction_with_its_own_next_step",
+  "crates/ripr/tests/python_decorator_families.rs::permission_decorated_view_names_a_request_test",
+  "crates/ripr/src/analysis/language/python/template_registration/tests.rs::every_identity_method_on_a_template_library_is_transparent",
+  "crates/ripr/src/analysis/language/python/template_registration/tests.rs::receiver_not_bound_to_a_django_library_stays_limited",
+  "crates/ripr/src/analysis/language/python/template_registration/tests.rs::bare_inclusion_tag_stays_limited",
+  "crates/ripr/src/analysis/language/python/template_registration/tests.rs::call_with_a_non_literal_argument_stays_limited",
+  "crates/ripr/tests/python_decorator_families.rs::filter_called_with_a_function_keeps_the_limit",
+  "crates/ripr/src/analysis/language/python/decorator_guidance/tests.rs::exemption_decorators_get_their_own_request_advice",
+  "crates/ripr/tests/python_decorator_families.rs::bare_inclusion_tag_keeps_the_limit",
+  "crates/ripr/src/analysis/language/python/decorator_guidance/tests.rs::marked_validator_gets_construction_advice",
+  "crates/ripr/src/analysis/language/python/decorator_guidance/tests.rs::other_decorators_keep_the_generic_advice",
+  "crates/ripr/src/analysis/language/python/decorator_guidance/tests.rs::lookalike_validators_are_not_marked",
+  "crates/ripr/tests/python_decorator_families.rs::lookalike_validator_is_not_reached_by_construction",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/template_registration.rs",
+  "crates/ripr/src/analysis/language/python/decorator_guidance.rs",
+  "crates/ripr/src/analysis/language/python/static_limits.rs",
+  "crates/ripr/src/analysis/language/python/related_tests.rs",
+]

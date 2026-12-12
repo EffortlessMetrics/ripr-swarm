@@ -1087,19 +1087,14 @@ fn render_finding_block(
     // reader understands *why* ripr could not resolve the path. Fail-closed
     // disclosure only — `describe()` asserts no coverage.
     if let Some(static_limit_kind) = &finding.static_limit_kind {
-        let (description, next) = [
-            crate::domain::PYTHON_CALL_ARGUMENT_LIMIT,
-            crate::domain::PYTHON_CASE_ID_LIMIT,
-        ]
-        .into_iter()
-        .find(|(cause, _)| finding.missing.iter().any(|line| line.starts_with(cause)))
-        .map(|(cause, next)| (std::borrow::Cow::Borrowed(cause), next))
-        .unwrap_or_else(|| {
-            (
-                static_limit_kind.describe_for_family(&finding.probe.family),
-                static_limit_kind.next_step_for_language(finding.language),
-            )
-        });
+        let (description, next) = crate::domain::python_static_limit_guidance(&finding.missing)
+            .map(|(cause, next)| (std::borrow::Cow::Borrowed(cause), next))
+            .unwrap_or_else(|| {
+                (
+                    static_limit_kind.describe_for_family(&finding.probe.family),
+                    static_limit_kind.next_step_for_language(finding.language),
+                )
+            });
         out.push_str("\nStatic limitation\n");
         out.push_str(&format!(
             "  {} \u{2014} {}\n",
