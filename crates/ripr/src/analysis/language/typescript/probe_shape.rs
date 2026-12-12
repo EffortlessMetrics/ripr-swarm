@@ -217,6 +217,16 @@ pub(crate) fn classify_probe_shape_detail(line_text: &str) -> TypeScriptProbeSha
     {
         return TypeScriptProbeShape::new(ProbeFamily::Predicate, DeltaKind::Control);
     }
+    // A line that opens with a logical operator continues a condition
+    // (`|| Array.isArray(value)`): no statement starts that way, so a call
+    // in it is an operand of the condition, not a side-effect statement
+    // (#18982).
+    if ["||", "&&", "??"]
+        .iter()
+        .any(|operator| leading.starts_with(operator) && !leading[2..].starts_with('='))
+    {
+        return TypeScriptProbeShape::new(ProbeFamily::Predicate, DeltaKind::Control);
+    }
     if is_object_literal_field_line(leading) {
         return TypeScriptProbeShape::new(ProbeFamily::FieldConstruction, DeltaKind::Value);
     }
