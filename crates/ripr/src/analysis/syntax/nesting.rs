@@ -264,7 +264,9 @@ thread_local! {
 fn parse_source_file_uncached(text: &str) -> (Parse<SourceFile>, usize) {
     #[cfg(all(test, feature = "lang-python"))]
     preview_diff_tests::record_parse(text);
+    crate::analysis::work_counts::record_rust_file_parse();
     let validated = |parse: &Parse<SourceFile>| {
+        crate::analysis::work_counts::record_rust_syntax_parse();
         #[cfg(test)]
         VALIDATION_PASSES.with(|passes| passes.set(passes.get() + 1));
         parse.errors().len()

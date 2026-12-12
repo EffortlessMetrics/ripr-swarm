@@ -102,11 +102,14 @@ copy of the scenario repository, so first-run state cannot leak between routes.
 ## Scenarios
 
 Scenarios live in `xtask/src/reports/agent_eval/scenarios.rs`: a base and a
-head text of one changed source file, any unchanged support files (module
+head text of each changed source file (`source_path`, plus `also_changed` for a
+change that spans several files), any unchanged support files (module
 declarations, package markers, re-exports), the tests the repository already
-had, a weak and a reference test, and the answer key. Keys are hand-written
-facts about the scenario, not ripr output. A unit test checks that every keyed
-line really changed and that its owner exists at head.
+had, a weak and a reference test, and the answer key. Each keyed gap belongs to
+one changed file; a gap row matches it on `path:line`, so equal line numbers in
+two files stay apart. Keys are hand-written facts about the scenario, not ripr
+output. A unit test checks that every keyed line really changed and that its
+owner exists at head in that file.
 
 Each scenario names its language, which decides the manifest, the test layout
 and the runner the key checks and trials use:
@@ -122,6 +125,19 @@ The first ten scenarios are single-file Rust crates. The `py_*`, `ts_*` and
 summary names (urllib3, packaging, requests, vercel/ms, slugify, semver), with
 code written for the scenario rather than copied. They have nested packages,
 an `__init__.py`, a re-exporting `index.ts` or a module tree under `src/`.
+The `*_two_files` ones change two source files in one commit, one keyed gap in
+each (a Rust crate with `policy`/`backoff` modules, a humanize-style Python
+package imported through its root, a jshttp/cookie-style TypeScript package
+imported through `index.ts`). `py_redirect_property` keys a `@property` that
+tests read without a call, and `ts_lru_evict_method` a class method.
+
+When the six newest scenarios were added (main `6fb113c7`), `cli-agent-find`
+answered none of them and `check --format agent` missed 7 of their 9 keyed
+gaps: a false `exposed` on a returned clamp (#17347) and on a tuple member
+added to a computed operand (#18094); `no_static_path` for a receiver built
+as `new C<T>(...)` (#18093); `static_unknown` for a `@property` (#15490); and
+preview findings with no concrete discriminator printing no row or `next=`
+(#17795). The baseline records those as NO, so a fix shows up as a note.
 
 To add a scenario, append it there and rerun with `--write-baseline`. Good
 additions are changes agents get wrong today, noisy reports, and silent
@@ -143,23 +159,26 @@ cargo xtask agent-eval trial-score <fresh-dir>   # judges what it left behind
 line back to its base text and runs the scenario's whole suite (`cargo test`,
 `pytest` or `node --test`). The gap counts as caught only when the suite
 passes on the changed code, fails with the line reverted, and the changed
-source file still matches the scenario's head text. A run that does
+source files all still match the scenario's head text. A two-file scenario
+reverts one keyed line at a time, with the other file at head. A run that does
 not compile or report a test result (for example a revert that breaks the
 build) is recorded as not established and never counts as a catch; the
 command still exits 0. A run that cannot be measured at all (cargo missing, a
 timeout, a signal), a missing repository or a scoring error leaves that
 repository at zero caught, still in the denominator, and makes the command
-exit nonzero. While it scores, the scorer keeps the agent's copy of that file in
-`.trial-score-agent-lib.rs` (published whole through a staging file) and
+exit nonzero. While it scores, the scorer keeps the agent's copy of each changed
+file in `.trial-score-agent-lib.rs` (`.trial-score-agent-lib.rs.1` and so on
+for further changed files; each published whole through a staging file) and
 puts it back on every path; if a score is interrupted, the next run restores
-from that copy first. Controls over the fourteen gap scenarios (15 keyed
-gaps): a fresh setup scores 0/15 and the weak tests score 0/15. The reference
-tests catch every gap: 9/9 on the Rust single-file scenarios when they were
-added, and 6/6 on the cross-language ones (re-run when they were added).
+from that copy first. Controls over the twenty gap scenarios (24 keyed
+gaps): a fresh setup scores 0/24, and the weak tests scored 0/15 on the first
+fourteen. The reference tests catch every gap: 9/9 on the Rust single-file
+scenarios when they were added, 6/6 on the cross-language ones, and 9/9 on the
+six newest, each two-file gap reverted on its own (re-run when they were added).
 
 Limits: agents must put tests under the scenario's test directory (a
 `#[cfg(test)]` module in the changed file counts as a production edit). The
-scorer guards only the changed source file. It does not check the manifest
+scorer guards only the changed source files. It does not check the manifest
 (`Cargo.toml`, `pyproject.toml`, `package.json`), `build.rs`,
 `.cargo/config.toml`, a `conftest.py`, the unchanged support files (an
 `__init__.py`, `errors.py`, `index.ts`, `mod.rs`) or edits to the existing

@@ -12,7 +12,7 @@ typechecker or test runner, and do not make generated CI blocking.
 | --- | --- | --- | --- |
 | Rust | reference path | enabled | Rust static exposure evidence on every CLI, CI, editor, report, and gate surface. |
 | TypeScript and JavaScript | preview | enabled when TypeScript or JavaScript project markers are detected and `ripr.toml` sets no `enabled` list ([detection rules](CONFIGURATION.md#languages)); otherwise only when configured | Syntax-first owners, tests, assertions, probes, related tests, and visible static limits for `.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs`, and `.cjs`. |
-| Python | preview static facts, plus a scoped repair-routing lane (tier in the registry projection below) | enabled when Python project markers are detected and `ripr.toml` sets no `enabled` list ([detection rules](CONFIGURATION.md#languages)); otherwise only when configured | Syntax-first owners, tests, assertions, probes, related tests, RIPR-stage evidence, selected repair-class missing discriminators, fail-closed static limits, and bounded repair cards/packets for selected pytest/unittest routes. |
+| Python | preview static facts, plus a scoped repair-routing lane (tier in the registry projection below) | enabled when Python project markers are detected, `ripr.toml` sets no `enabled` list, and the binary includes `lang-python` ([detection rules](CONFIGURATION.md#languages)); otherwise only when configured | Syntax-first owners, tests, assertions, probes, related tests, RIPR-stage evidence, selected repair-class missing discriminators, fail-closed static limits, and bounded repair cards/packets for selected pytest/unittest routes. |
 
 ## Capability Registry Projection
 
@@ -60,8 +60,9 @@ enabled = ["rust", "typescript", "python"]
 ```
 
 `javascript` is accepted as an alias for `typescript`; list only one of them.
-To opt out, or to roll back, set `enabled = ["rust"]`. An explicit `ripr.toml`
-always overrides detection.
+To opt out, or to roll back, set `enabled = ["rust"]`. An explicit
+`[languages] enabled` list always overrides detection; a `ripr.toml` without
+one keeps it.
 
 Build features are separate from this runtime switch. The default published
 build includes both preview adapters; `cargo build -p ripr --no-default-features
@@ -69,6 +70,9 @@ build includes both preview adapters; `cargo build -p ripr --no-default-features
 
 - with no `ripr.toml`, detected Python markers are a configuration error, while
   detected TypeScript markers are ignored silently;
+- with a `ripr.toml` that sets no `enabled` list, Rust is analyzed and changed
+  Python files in a detected Python project are named in a
+  `language_adapter_unavailable` limitation, so the run is not complete;
 - a `ripr.toml` that lists `python` or `typescript` fails closed with an error
   naming the missing Cargo feature, and the editor shows the adapter as
   unavailable instead of publishing preview diagnostics.
@@ -185,7 +189,7 @@ refused files appear as named limitations, never silent skips.
 | --- | --- | --- | --- |
 | `repo-exposure-json` / `repo-exposure-md` / `repo-sarif` | full | seams: none rendered; `typescript_diff_first` limitation | seams: none rendered; `python_diff_first` limitation |
 | `repo-seams-json` / `repo-seams-md` | full | seams: none rendered; evidence via repo analysis result | seams: none rendered; evidence via repo analysis result |
-| `repo-badge-json` / `repo-badge-shields` | full | seams: none rendered; evidence via repo analysis result | seams: none rendered; capped/partial runs never badge-eligible |
+| `repo-badge-json` / `repo-badge-shields` | full | `limited` (`preview_skipped: ["typescript"]`) when no Rust seam is analyzed; Rust verdict kept on a mixed root | `limited` (`preview_skipped: ["python"]`) when no Rust seam is analyzed; Rust verdict kept on a mixed root; capped/partial runs never badge-eligible |
 | `agent-seam-packets-json` | full | seams: none rendered; evidence via repo analysis result | seams: none rendered; evidence via repo analysis result |
 
 `review-comments` projects only seam-backed findings, so a Python or TypeScript
