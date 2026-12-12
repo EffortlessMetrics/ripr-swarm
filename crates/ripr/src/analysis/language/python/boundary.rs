@@ -887,7 +887,13 @@ fn len_local_parameter(
             .iter()
             .any(|parameter| parameter.name == argument)
         && !name_rebound_in_owner(owner_source, owner, argument);
-    if !parameter_ok {
+    // A physical line can hide a second binding in an inline suite, e.g.
+    // `if (lambda q: q)(gnu): n = 5` (#19113). Confirm both names against
+    // the parsed body before assigning the literal's length to the local.
+    if !parameter_ok
+        || owner.term_facts.body_binding_count(local) != Some(1)
+        || owner.term_facts.body_binding_count(argument) != Some(0)
+    {
         return None;
     }
     let changed_index = owner_source
