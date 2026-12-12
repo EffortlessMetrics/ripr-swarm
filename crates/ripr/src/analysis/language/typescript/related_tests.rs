@@ -6149,6 +6149,9 @@ struct OwnerNameDestructure {
     binds_owner_name: bool,
     /// Declared with `const`, so no later write can rebind it.
     is_const: bool,
+    /// Index of the line in the test body, to check it against the masked
+    /// body (a line inside a comment or a string is not code).
+    line: usize,
 }
 
 fn owner_name_destructure_bindings(
@@ -6160,7 +6163,8 @@ fn owner_name_destructure_bindings(
         return Vec::new();
     }
     body.lines()
-        .filter_map(|line| {
+        .enumerate()
+        .filter_map(|(line_index, line)| {
             let trimmed = line.trim_start();
             if trimmed.starts_with("//") {
                 return None;
@@ -6194,6 +6198,7 @@ fn owner_name_destructure_bindings(
                     .to_string(),
                 binds_owner_name,
                 is_const,
+                line: line_index,
             })
         })
         .collect()
@@ -6516,22 +6521,43 @@ pub(crate) fn named_import_owner_locals<'t>(
 /// (`import { owner as local }`, `import local from`) has no destructuring
 /// that could re-anchor it to the owner, so this reads more widely than the
 /// owner-name check and fails closed.
-/// Whether every destructure that names the owner in the test body is a
-/// `const` line the line scanner read (#6940): see
-/// [`owner_name_required_through_reexport`].
+/// Whether the destructures that name the owner in the test body are
+/// settled enough to trust the line scanner (#6940): each scanned line is a
+/// `const` declaration that is code (not inside a comment or a string), the
+/// masked body has no other destructuring pattern naming the owner (a
+/// renamed, array or multi-line rebind the scanner cannot read), the body
+/// makes no `require` call besides those lines (a second load of the barrel
+/// can rewrite it first), and the file never writes the owner name.
 fn owner_name_destructures_are_settled(
     test: &TypeScriptTest,
     owner_name: &str,
     bindings: &[OwnerNameDestructure],
 ) -> bool {
-    bindings.iter().all(|binding| binding.is_const)
-        && destructure_patterns_naming(&test.body_text, owner_name) == bindings.len()
+    if test
+        .written_locals_in_file
+        .iter()
+        .any(|name| name == owner_name)
+    {
+        return false;
+    }
+    let body = &test.body_text;
+    let masked = ts_mask_literals_and_comments(body);
+    let masked_lines: Vec<&str> = masked.lines().collect();
+    if masked_lines.len() != body.lines().count() {
+        return false;
+    }
+    bindings.iter().all(|binding| {
+        binding.is_const
+            && masked_lines
+                .get(binding.line)
+                .is_some_and(|line| line.trim_start().starts_with("const "))
+    }) && destructure_patterns_naming(&masked, owner_name) == bindings.len()
+        && identifier_offsets(&masked, "require").len() == bindings.len()
 }
 
-/// How many `const`/`let`/`var` destructuring patterns in `body`, with
-/// literals and comments masked, reference `name` (#6940).
-fn destructure_patterns_naming(body: &str, name: &str) -> usize {
-    let masked = ts_mask_literals_and_comments(body);
+/// How many `const`/`let`/`var` destructuring patterns in `masked` (a body
+/// with literals and comments masked) reference `name` (#6940).
+fn destructure_patterns_naming(masked: &str, name: &str) -> usize {
     ["const", "let", "var"]
         .into_iter()
         .map(|keyword| {

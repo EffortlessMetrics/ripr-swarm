@@ -631,13 +631,6 @@ fn owner_path_require_destructure_through_barrel_is_trusted() -> Result<(), Stri
         reexport_index: star_barrel,
         relation: TypeScriptRelationKind::ReExportChainFollowed,
         ..DIRECT
-    })?;
-    check(&Case {
-        name: "require destructure of a barrel and of the owner module",
-        test_source: "test('discounts', () => {\n  const { applyDiscount } = require('../src/index');\n  expect(applyDiscount(100)).toBe(90);\n  {\n    const { applyDiscount } = require('../src/pricing');\n    expect(applyDiscount(10)).toBe(9);\n  }\n});\n",
-        reexport_index: star_barrel,
-        relation: TypeScriptRelationKind::ReExportChainFollowed,
-        ..DIRECT
     })
 }
 
@@ -689,6 +682,14 @@ fn owner_path_require_destructure_through_barrel_controls() -> Result<(), String
     check(&Case {
         name: "barrel plus an unrelated destructure",
         test_source: "test('discounts', () => {\n  const { applyDiscount } = require('../src/index');\n  expect(applyDiscount(100)).toBe(90);\n  {\n    const { applyDiscount } = require('../src/factory');\n    expect(applyDiscount(10)).toBe(9);\n  }\n});\n",
+        ..rejected
+    })?;
+    // The file writes the owner name twice (two declarations), so the
+    // binding is not settled and the barrel line keeps the old reading,
+    // even though both destructures reach the owner: a missed credit only.
+    check(&Case {
+        name: "require destructure of a barrel and of the owner module",
+        test_source: "test('discounts', () => {\n  const { applyDiscount } = require('../src/index');\n  expect(applyDiscount(100)).toBe(90);\n  {\n    const { applyDiscount } = require('../src/pricing');\n    expect(applyDiscount(10)).toBe(9);\n  }\n});\n",
         ..rejected
     })?;
     // Review of #6940: a renamed rebind of the owner name elsewhere in the

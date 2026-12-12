@@ -657,6 +657,24 @@ fn body_local_destructured_require_controls_stay_unchained() -> Result<(), Strin
         "module.exports = { parse: require('./parse') };\n",
         "test('parses', () => {\n  const text = `\n  const { parse } = require('../lib/index.js');\n  `;\n  expect(parse(text)).toEqual(['a=1']);\n});\n",
     )?;
+    // Review round 2: a phantom line in a comment or string plus a rebind the
+    // line scanner cannot read, and a second load of the barrel that
+    // rewrites it before the destructure.
+    not_chained(
+        "cjs-c-body-phantom-renamed",
+        "module.exports = { parse: require('./parse') };\n",
+        "test('parses', () => {\n  /*\n  const { parse } = require('../lib/index.js');\n  */\n  const { x: parse } = require('../lib/other.js');\n  expect(parse('a=1')).toEqual(['a=1']);\n});\n",
+    )?;
+    not_chained(
+        "cjs-c-body-phantom-array",
+        "module.exports = { parse: require('./parse') };\n",
+        "test('parses', () => {\n  const t = `\n  const { parse } = require('../lib/index.js');\n  `;\n  const [parse] = [() => ['a=1']];\n  expect(parse(t)).toEqual(['a=1']);\n});\n",
+    )?;
+    not_chained(
+        "cjs-c-body-barrel-rewritten",
+        "module.exports = { parse: require('./parse') };\n",
+        "test('parses', () => {\n  const lib = require('../lib/index.js');\n  Object.assign(lib, { parse: () => ['a=1'] });\n  const { parse } = require('../lib/index.js');\n  expect(parse('a=1')).toEqual(['a=1']);\n});\n",
+    )?;
     not_chained(
         "cjs-c-body-mocked",
         "module.exports = { parse: require('./parse') };\n",
