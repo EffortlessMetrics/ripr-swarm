@@ -1466,10 +1466,9 @@ pub(crate) fn expect_assertion_from_expression(
     } else if matcher == "toMatchObject"
         && !negated
         && async_modifier.is_none()
-        && bindings.expect_binding == ExpectBinding::Vitest
-        && !bindings.registers_matchers
+        && bindings.vitest_string_equality()
         && matches!(expect_call.arguments.as_slice(), [actual] if actual.as_expression().is_some())
-        && matches!(outer_call.arguments.as_slice(), [expected] if string_or_string_array(expected))
+        && matches!(outer_call.arguments.as_slice(), [expected] if expected.as_expression().is_some_and(string_or_string_array))
     {
         // RIPR-SPEC-0250 rule 4: Vitest compares strings by value and
         // arrays by length and position. No element admits an object subset.
@@ -2300,6 +2299,11 @@ impl TypeScriptAssertionBindings {
     pub(crate) fn with_context_expect(mut self) -> Self {
         self.expect_binding = ExpectBinding::Runner;
         self
+    }
+
+    /// Whether the file and local scope establish Vitest's built-in equality.
+    pub(super) fn vitest_string_equality(&self) -> bool {
+        self.expect_binding == ExpectBinding::Vitest && !self.registers_matchers
     }
 
     /// Whether a bare `expect(...)` call reaches the Jest/Vitest matcher API
@@ -4045,15 +4049,13 @@ pub(crate) fn is_scalar_literal_argument(arg: &Argument<'_>) -> bool {
 }
 
 /// Only flat, dense arrays of string literals qualify, including `[]`.
-fn string_or_string_array(argument: &Argument<'_>) -> bool {
-    match argument {
-        Argument::StringLiteral(_) => true,
-        Argument::ArrayExpression(array) => array.elements.iter().all(|element| {
-            matches!(
-                element,
-                oxc_ast::ast::ArrayExpressionElement::StringLiteral(_)
-            )
-        }),
+pub(super) fn string_or_string_array(value: &Expression<'_>) -> bool {
+    match value {
+        Expression::StringLiteral(_) => true,
+        Expression::ArrayExpression(array) => array
+            .elements
+            .iter()
+            .all(|item| matches!(item.as_expression(), Some(Expression::StringLiteral(_)))),
         _ => false,
     }
 }

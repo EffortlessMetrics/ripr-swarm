@@ -70,6 +70,22 @@ fn vitest_string_match_object_observes_the_changed_return() -> Result<(), Box<dy
             true,
             "test.each([['a',['A','!']],['foo',['FOO','!']]])('%s', (input, expected) => { expect(shout(input)).toMatchObject(expected); });",
         ),
+        (true, "test('array', () => { expect(shout('b')).toMatchObject(['B', '!']); });"),
+        (true, "test.each([['a',['A','!']], ['foo',['FOO','!'],[]]])('%s', (input, expected, extra?) => {
+            if (extra) {
+                expect(shout(input, extra)).toMatchObject(expected);
+            } else {
+                expect(shout(input)).toMatchObject(expected);
+            }
+        });"),
+        (true, "test.each([['a',['A','!'],[]]])('%s', (input, expected, extra?) => {
+            if (extra) { expect(shout(input, extra)).toMatchObject(expected); }
+            else { return; }
+        });"),
+        (true, "test.each([['a',['A','!']]])('%s', (input, expected, extra?) => {
+            if (extra) { return; }
+            else { expect(shout(input)).toMatchObject(expected); }
+        });"),
     ] {
         let row = finding(VITEST, test, array)?;
         assert_eq!(
@@ -81,10 +97,10 @@ fn vitest_string_match_object_observes_the_changed_return() -> Result<(), Box<dy
         assert_eq!(oracle["oracle_kind"], "exact_value", "{test}");
         assert_eq!(oracle["oracle_strength"], "strong", "{test}");
         assert_eq!(oracle["oracle"], "expect(...).toMatchObject(...)", "{test}");
-        assert!(
-            !row.to_string()
-                .contains("typescript_match_object_scalar_unresolved")
-        );
+        let evidence = row["evidence"].to_string();
+        assert!(!evidence.contains("typescript_match_object_scalar_unresolved"));
+        assert!(!evidence.contains("typescript_dynamic_assertion_unresolved"));
+        assert!(!evidence.contains("typescript_table_case_unresolved"));
     }
     Ok(())
 }
@@ -140,6 +156,31 @@ fn match_object_requires_vitest_and_literal_string_elements() -> Result<(), Box<
         assert_ne!(
             row["related_tests"][0]["oracle_kind"], "exact_value",
             "{imports} {body}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn array_rows_require_one_safe_read_in_the_selected_branch() -> Result<(), Box<dyn Error>> {
+    for test in [
+        "test.each([['a',['A','!']]])('%s', (input, expected) => { expected.push('x'); expect(shout(input)).toMatchObject(expected); });",
+        "test.each([['a',['A','!']]])('%s', (input, expected) => { expect(shout(input, expected)).toMatchObject(expected); });",
+        "test.each([['a',['A','!']],['foo',[dynamic]]])('%s', (input, expected) => { expect(shout(input)).toMatchObject(expected); });",
+        "test.each([['a',['A','!']],['foo',['FOO','!'],'x']])('%s', (input, expected, extra?) => {
+            if (extra) { expect(shout(input, extra)).toMatchObject(expected); }
+            else { expect(shout(input)).toMatchObject(expected); }
+        });",
+        "test.each([['a',['A','!']],['foo',['FOO','!'],[]]])('%s', (input, expected, extra?) => {
+            if (extra) { expect(shout(input, extra)).toMatchObject(expected); }
+            else { expected.push('x'); expect(shout(input)).toMatchObject(expected); }
+        });",
+    ] {
+        let row = finding(VITEST, test, true)?;
+        assert_ne!(row["classification"], "exposed", "{test}");
+        assert_eq!(
+            row["related_tests"][0]["oracle_kind"], "relational_check",
+            "{test}"
         );
     }
     Ok(())

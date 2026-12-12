@@ -153,7 +153,12 @@ position. A direct `expect(value).toMatchObject(expected)` with an
 unshadowed `import { expect } from "vitest"` reads `exact_value` / strong
 when `expected` is a string literal or a flat, dense array of string
 literals, including `[]`. This includes literal `test.each` rows after
-substitution. The ordinary derived-property guard still applies. A file
+substitution. Positional rows of strings and string arrays may substitute
+an array cell once as a direct argument in one assertion. If a callback
+consists of `if (extra) { ... } else { ... }` on its optional last parameter,
+a supplied array selects the first block and an omitted argument selects
+the second. Each selected block must contain a single qualifying comparison.
+The ordinary derived-property guard still applies. A file
 that may register matchers or mentions `addEqualityTesters` receives no
 new credit.
 
