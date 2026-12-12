@@ -1,0 +1,17 @@
+{
+  "id": "rust_match_arm_let_bound_value_returned_in_tuple_promotes",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/match_arm_let_bound_tuple_return_selected",
+  "vector": "let_bound_match_value_returned_unchanged_in_the_tail_tuple_with_an_exact_tuple_pin",
+  "probe_family": "match_arm",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 2
+    },
+    {
+      "type": "must_promote"
+    }
+  ]
+}

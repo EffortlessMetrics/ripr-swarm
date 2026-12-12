@@ -152,6 +152,7 @@ mod conditional_body;
 use conditional_body::arm_body_change_is_conditional;
 mod guard_entry;
 mod literal_payload;
+mod tuple_return;
 pub(in crate::analysis) use guard_entry::{GuardEntry, GuardEntryEvidence, named_integer_bound};
 
 /// RIPR-SPEC-0229 decision 6: an integer scrutinee computed from its
@@ -2885,8 +2886,10 @@ fn enclosing_match(
             || rest
                 .strip_prefix("as")
                 .is_some_and(|after| after.starts_with(char::is_whitespace))
-            || let_binding_before(&head[..keyword])
-                .is_some_and(|name| !binding_returned_bare(rest, &name))
+            || let_binding_before(&head[..keyword]).is_some_and(|name| {
+                !binding_returned_bare(rest, &name)
+                    && !tuple_return::binding_returned_in_tuple(rest, &name)
+            })
     });
     Some(EnclosingMatch {
         scrutinee: scrutinee.to_string(),
