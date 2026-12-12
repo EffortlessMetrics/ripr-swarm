@@ -114,6 +114,12 @@ shows through its diagnostics and commands, are in the
 - Hover prefers a column-precise finding over a line-level one on the same
   line.
 
+- `ripr: Inspect Test Gap - Copy Context` from the Command Palette copies the
+  finding under the cursor, asks which one when the line holds several
+  findings, and names a line whose findings the actionable profile hides,
+  instead of failing with "ripr context failed" on a changed comparison
+  ([#18817](https://github.com/EffortlessMetrics/ripr-swarm/issues/18817)).
+
 - Start the server when Workspace Trust is granted or a first folder is added.
   Activation in an untrusted or folderless window was recorded as a running
   session, so those events did nothing until `ripr: Restart Server`.

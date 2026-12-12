@@ -749,6 +749,75 @@ function startRepairActionDescription(command: vscode.Command): string | undefin
   }
 }
 
+/** One ripr finding the palette `Copy Context` can copy from the cursor line. */
+interface CursorFindingChoice extends vscode.QuickPickItem {
+  target: RiprContextTarget;
+}
+
+/**
+ * The finding diagnostics on the cursor line, as the context targets their
+ * own Inspect quick fix carries. Run from the Command Palette, `Copy Context`
+ * has no target, and the line selector it fell back to is refused when the
+ * line holds more than one finding (a changed comparison is usually both a
+ * `predicate` and a `return_value` finding), so the copy failed on exactly
+ * the lines a user points at. Diagnostics under the cursor win over the rest
+ * of the line; one finding per id.
+ */
+function cursorFindingChoices(editor: vscode.TextEditor, documentUri: vscode.Uri): CursorFindingChoice[] {
+  if (editor.document.uri.toString() !== documentUri.toString()) {
+    return [];
+  }
+  const position = editor.selection.active;
+  const onLine = vscode.languages
+    .getDiagnostics(documentUri)
+    .filter((diagnostic) =>
+      diagnostic.source === 'ripr'
+      && diagnostic.range.start.line <= position.line
+      && diagnostic.range.end.line >= position.line
+      && typeof diagnosticFindingId(diagnostic) === 'string'
+    );
+  const containing = onLine.filter((diagnostic) => diagnostic.range.contains(position));
+  const candidates = containing.length > 0 ? containing : onLine;
+  const choices = new Map<string, CursorFindingChoice>();
+  for (const diagnostic of candidates) {
+    const findingId = diagnosticFindingId(diagnostic);
+    if (!findingId || choices.has(findingId)) {
+      continue;
+    }
+    const data = (diagnostic as { data?: Record<string, unknown> }).data ?? {};
+    const probeId = typeof data.probe_id === 'string' ? data.probe_id : findingId;
+    const family = typeof data.probe_family === 'string' ? data.probe_family : undefined;
+    const code = diagnosticCodeText(diagnostic);
+    choices.set(findingId, {
+      label: [code, family].filter(Boolean).join(' · ') || findingId,
+      description: findingId,
+      detail: diagnostic.message,
+      target: {
+        uri: documentUri.toString(),
+        line: diagnostic.range.start.line + 1,
+        finding_id: findingId,
+        probe_id: probeId,
+      },
+    });
+  }
+  return [...choices.values()];
+}
+
+function diagnosticFindingId(diagnostic: vscode.Diagnostic): string | undefined {
+  const data = (diagnostic as { data?: unknown }).data;
+  if (typeof data !== 'object' || data === null) {
+    return undefined;
+  }
+  const findingId = (data as { finding_id?: unknown }).finding_id;
+  return typeof findingId === 'string' && findingId.trim() !== '' ? findingId : undefined;
+}
+
+/** How many findings a refused `ripr context` line selector matched, if it says. */
+function ambiguousSelectorMatchCount(message: string): number | undefined {
+  const match = /selector "[^"]*" matched (\d+) findings/.exec(message);
+  return match ? Number(match[1]) : undefined;
+}
+
 export {
   actionableGapQueueSuppressedMessage,
   commandForAction,
@@ -818,6 +887,26 @@ export class AgentHandoffController {
       return;
     }
 
+    if (!target && editor) {
+      // From the Command Palette: copy the finding the cursor is on, the way
+      // its Inspect quick fix would, instead of a line selector that the CLI
+      // refuses when the line holds several findings.
+      const choices = cursorFindingChoices(editor, documentUri);
+      if (choices.length > 1) {
+        const picked = await this.host.runtime.showQuickPick(choices, {
+          placeHolder: 'This line has several ripr findings: pick the one to copy context for',
+          matchOnDescription: true,
+          matchOnDetail: true,
+        });
+        if (!picked) {
+          return;
+        }
+        target = picked.target;
+      } else if (choices.length === 1) {
+        target = choices[0].target;
+      }
+    }
+
     const client = this.host.getClient();
     if (client && (target?.finding_id || target?.seam_id || target?.gap_id)) {
       try {
@@ -873,7 +962,13 @@ export class AgentHandoffController {
     const relativePath = path.relative(workspaceFolder.uri.fsPath, documentUri.fsPath);
     const activeLine = editor ? editor.selection.active.line + 1 : undefined;
     const line = lineFromTarget(target) ?? activeLine ?? 1;
-    const selector = `${relativePath}:${line}`;
+    const lineSelector = `${relativePath}:${line}`;
+    // A known finding id names exactly one finding; the line selector is
+    // refused when its line holds several.
+    const findingId = typeof target?.finding_id === 'string' && target.finding_id.trim() !== ''
+      ? target.finding_id.trim()
+      : undefined;
+    const selector = findingId ?? lineSelector;
     // An empty base lets `ripr context` resolve the repository's default
     // branch the same way the language server does.
     const baseRef = config.baseRef.trim();
@@ -897,8 +992,39 @@ export class AgentHandoffController {
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       this.host.output.appendLine(`ripr context failed: ${message}`);
+      const matched = findingId ? undefined : ambiguousSelectorMatchCount(message);
+      if (matched !== undefined && matched > 1) {
+        this.warnAmbiguousContextLine(lineSelector, matched, config);
+        return;
+      }
       this.host.warnWithOutput(`ripr context failed for ${selector}.`);
     }
+  }
+
+  /**
+   * The several-findings refusal of a line selector, said as what to do
+   * instead of a bare "context failed". Not awaited, like every other
+   * warning: the copy command ends while the notification stays open.
+   */
+  private warnAmbiguousContextLine(lineSelector: string, matched: number, config: RiprConfig): void {
+    const showAll = 'Show All Findings';
+    const hidden = config.diagnosticProfile !== 'full';
+    const message = hidden
+      ? `${lineSelector} has ${matched} ripr findings, and the actionable profile hides them. `
+        + 'Show all findings (set ripr.diagnosticProfile to "full"), then put the cursor on the one you want and run Copy Context again.'
+      : `${lineSelector} has ${matched} ripr findings. Put the cursor on the one you want, or use its Quick Fix (Ctrl+. or Cmd+.), and copy its context from there.`;
+    const shown = hidden
+      ? this.host.runtime.showWarningMessage(message, showAll)
+      : this.host.runtime.showWarningMessage(message);
+    void Promise.resolve(shown)
+      .then(async (choice) => {
+        if (choice === showAll) {
+          await vscode.commands.executeCommand('workbench.action.openSettings', 'ripr.diagnosticProfile');
+        }
+      })
+      .catch((error) => {
+        this.host.output.appendLine(`ripr warning notification failed: ${String(error)}`);
+      });
   }
 
   async startCurrentRepair(): Promise<void> {
