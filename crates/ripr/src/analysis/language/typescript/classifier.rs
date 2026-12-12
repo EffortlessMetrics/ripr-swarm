@@ -11654,7 +11654,7 @@ fn classify_resolved_owner_once(
         };
         // The stronger fact wins: a changed line no test input enters is
         // infection `no`, whatever shape the edit has.
-        let untaken = if weak {
+        let untaken = if weak && !is_predicate {
             ts_unentered_guard(&post_ladder_context)
         } else {
             None
@@ -11664,10 +11664,33 @@ fn classify_resolved_owner_once(
         } else {
             None
         };
-        if let Some(guard) = untaken {
+        // A changed message can share a line with the condition. The
+        // condition runs even when the guarded throw is never entered.
+        if is_predicate
+            && (weak || exposed)
+            && let Some(guard) = ts_unentered_inline_throw(&post_ladder_context)
+        {
             verdict.class = ExposureClass::ReachableUnrevealed;
             verdict.discriminate_state = StageState::Unknown;
-            verdict.missing = vec![guard.missing(&owner.name)];
+            verdict.missing = vec![format!(
+                "No related test call enters `{}` in `{}`: {}. The changed throw never runs. Add a test input that enters the guard.",
+                guard.condition, owner.name, guard.observed
+            )];
+            infection = Some(TsInfectionVerdict {
+                state: StageState::No,
+                shape: "branch_not_entered",
+                summary: format!(
+                    "No related test call enters `{}`: {}.",
+                    guard.condition, guard.observed
+                ),
+            });
+        } else if let Some(guard) = untaken {
+            verdict.class = ExposureClass::ReachableUnrevealed;
+            verdict.discriminate_state = StageState::Unknown;
+            verdict.missing = vec![format!(
+                "The change to `{}` sits inside `{}`, and no related test call enters it: {}. The changed line never runs under the tests, so no assertion can observe it. Add a test input that enters the guard.",
+                owner.name, guard.condition, guard.observed
+            )];
             infection = Some(TsInfectionVerdict {
                 state: StageState::No,
                 shape: "branch_not_entered",
@@ -12543,10 +12566,15 @@ fn ts_apply_post_ladder_rules(
         }
     }
     // #8569: a changed line under an `if` arm no related test call enters.
-    if let Some(guard) = ts_unentered_guard(context) {
+    if !matches!(context.probe_shape.family, ProbeFamily::Predicate)
+        && let Some(guard) = ts_unentered_guard(context)
+    {
         verdict.class = ExposureClass::WeaklyExposed;
         verdict.discriminate_state = StageState::Weak;
-        verdict.missing = vec![guard.missing(&context.owner.name)];
+        verdict.missing = vec![format!(
+            "The change to `{}` sits inside `{}`, and no related test call enters it: {}. The changed line never runs under the tests, so no assertion can observe it. Add a test input that enters the guard.",
+            context.owner.name, guard.condition, guard.observed
+        )];
         return;
     }
     // #15393: a changed default parameter value no related call lets apply.
@@ -12898,26 +12926,34 @@ fn ts_catch_arm_json_parse_unreached(context: &TsPostLadderContext<'_>) -> Optio
         .then_some(param)
 }
 
-/// The guard no related test call enters, and what the tests pass instead.
-struct TsUnenteredGuard {
-    inline: bool,
-    condition: String,
-    observed: String,
+/// #11034. A predicate edit could move the branch, so the guard alone
+/// cannot exclude a call unless only the message at a unique throw changed.
+fn ts_unentered_inline_throw(context: &TsPostLadderContext<'_>) -> Option<TsUnenteredGuard> {
+    let error = context.ladder.error_facts;
+    if !context.single_line_replacement
+        || !error.sole_throw_site
+        || !error.message_only
+        || error.old_message.is_none()
+        || error.new_message.is_none()
+    {
+        return None;
+    }
+    let owner = context.owner;
+    let condition = super::guard_entry_guard::inline_throw_guard(
+        owner.source_text.as_deref()?,
+        owner.start_line,
+        context.line,
+        context.line_text,
+        &owner.name,
+        &owner.params,
+    )?;
+    ts_excluded_guard_inputs(context, &[condition], true)
 }
 
-impl TsUnenteredGuard {
-    fn missing(&self, owner: &str) -> String {
-        // The condition still runs on a single-line throw.
-        let subject = if self.inline {
-            "changed throw"
-        } else {
-            "changed line"
-        };
-        format!(
-            "The change to `{owner}` sits inside `{}`, and no related test call enters it: {}. The {subject} never runs under the tests, so no assertion can observe it. Add a test input that enters the guard.",
-            self.condition, self.observed
-        )
-    }
+/// The guard no related test call enters, and what the tests pass instead.
+struct TsUnenteredGuard {
+    condition: String,
+    observed: String,
 }
 
 /// #8569: `Some` when the changed line sits under `if` / `else` arms and
@@ -12927,27 +12963,18 @@ impl TsUnenteredGuard {
 /// non-call owner reference, a recursive owner, a rebound or defaulted
 /// parameter, a non-literal argument) returns `None`, keeping the verdict.
 fn ts_unentered_guard(context: &TsPostLadderContext<'_>) -> Option<TsUnenteredGuard> {
-    use super::guard_entry_guard::{
-        CallInputs, call_excludes_arm, enclosing_conditions, parameter_defaults, parameter_shapes,
-    };
+    use super::guard_entry_guard::enclosing_conditions;
     let owner = context.owner;
     let source = owner.source_text.as_deref()?;
     if context.candidates.is_empty() {
         return None;
     }
-    // An inline message edit is classified as a predicate because its
-    // line starts with `if`. A change to the predicate itself may take a
-    // different arm, so never use the new guard alone to exclude it.
-    let inline = matches!(context.probe_shape.family, ProbeFamily::Predicate);
-    let enclosing = if inline {
-        None
-    } else {
-        enclosing_conditions(source, owner.start_line, context.line, context.line_text)
-    };
-    let isolated_throw = enclosing.is_none();
+    let enclosing = enclosing_conditions(source, owner.start_line, context.line, context.line_text);
+    let after_nonzero_return = enclosing.is_none();
     let conditions = enclosing.or_else(|| {
         let error = context.ladder.error_facts;
         if !context.single_line_replacement
+            || !matches!(context.probe_shape.family, ProbeFamily::ErrorPath)
             || !error.sole_throw_site
             || !error.message_only
             || error.old_message.is_none()
@@ -12955,12 +12982,7 @@ fn ts_unentered_guard(context: &TsPostLadderContext<'_>) -> Option<TsUnenteredGu
         {
             return None;
         }
-        let read = match context.probe_shape.family {
-            ProbeFamily::Predicate => super::guard_entry_guard::inline_throw_guard,
-            ProbeFamily::ErrorPath => super::guard_entry_guard::isolated_throw_after_return,
-            _ => return None,
-        };
-        read(
+        super::guard_entry_guard::isolated_throw_after_return(
             source,
             owner.start_line,
             context.line,
@@ -12970,6 +12992,22 @@ fn ts_unentered_guard(context: &TsPostLadderContext<'_>) -> Option<TsUnenteredGu
         )
         .map(|condition| vec![condition])
     })?;
+    ts_excluded_guard_inputs(context, &conditions, after_nonzero_return)
+}
+
+fn ts_excluded_guard_inputs(
+    context: &TsPostLadderContext<'_>,
+    conditions: &[super::guard_entry_guard::GuardCondition],
+    isolated_throw: bool,
+) -> Option<TsUnenteredGuard> {
+    use super::guard_entry_guard::{
+        CallInputs, call_excludes_arm, parameter_defaults, parameter_shapes,
+    };
+    if context.candidates.is_empty() {
+        return None;
+    }
+    let owner = context.owner;
+    let source = owner.source_text.as_deref()?;
     // A destructured options parameter leaves `owner.params` empty (arity is
     // unknown); read the signature itself for it.
     let (params, defaults, options) = if owner.params.is_empty() {
@@ -13085,7 +13123,7 @@ fn ts_unentered_guard(context: &TsPostLadderContext<'_>) -> Option<TsUnenteredGu
             }
             for arguments in owner_calls {
                 // An actual argument named `undefined` may also bind a local value.
-                // Isolated throw guards admit only direct numeric arguments.
+                // Isolated throws require a numeric argument at every position.
                 if isolated_throw
                     && (arguments.len() != params.len()
                         || arguments
@@ -13102,7 +13140,7 @@ fn ts_unentered_guard(context: &TsPostLadderContext<'_>) -> Option<TsUnenteredGu
                     options: &options,
                     arguments: &arguments,
                 };
-                if !call_excludes_arm(&inputs, &conditions) {
+                if !call_excludes_arm(&inputs, conditions) {
                     return None;
                 }
                 observed.push(if arguments.is_empty() {
@@ -13119,7 +13157,6 @@ fn ts_unentered_guard(context: &TsPostLadderContext<'_>) -> Option<TsUnenteredGu
     observed.sort();
     observed.dedup();
     Some(TsUnenteredGuard {
-        inline,
         condition: conditions
             .iter()
             .map(|condition| condition.display())

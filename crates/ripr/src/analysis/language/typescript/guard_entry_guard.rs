@@ -18,7 +18,7 @@ use super::{ts_mask_literals_and_comments, ts_parameter_is_stable};
 
 /// One condition an enclosing block needs (`want == true`) or needs to be
 /// false (`want == false`, an `else` arm) for the changed line to run.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct GuardCondition {
     pub(crate) text: String,
     pub(crate) want: bool,
@@ -168,7 +168,7 @@ pub(crate) fn inline_throw_guard(
     Some(GuardCondition {
         text: condition.trim().to_owned(),
         want: true,
-        entry_prefix: None,
+        ..GuardCondition::default()
     })
 }
 
