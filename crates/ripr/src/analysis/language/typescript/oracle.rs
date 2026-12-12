@@ -1514,8 +1514,15 @@ pub(crate) fn expect_assertion_from_expression(
     // typescript_dynamic_assertion_unresolved limitation. RIPR-SPEC-0243 rule 2
     // (#8712): a negated matcher operand is not an expected value, so a negated
     // assertion carries no expected value and no expected-value evidence line.
-    let (expected_value_or_variant, has_dynamic_matcher_arg) = if negated || throw_snapshot {
+    let (expected_value_or_variant, has_dynamic_matcher_arg) = if negated {
         (None, false)
+    } else if throw_snapshot {
+        // Only the verified inline form carries literal snapshot text.
+        let text = outer_call
+            .arguments
+            .first()
+            .and_then(|arg| source_text_for_argument(arg, source));
+        (text, false)
     } else {
         match instance_class_argument(matcher, async_modifier, outer_call) {
             Some(class) => (Some(class), false),

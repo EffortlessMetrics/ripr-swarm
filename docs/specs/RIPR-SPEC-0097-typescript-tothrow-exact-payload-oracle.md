@@ -268,6 +268,22 @@ dynamic snapshot receives no such credit.
 `crates/ripr/tests/typescript_throw_snapshot_boundary.rs` checks the
 rendered finding and the uncredited controls.
 
+### A positive integer guard and an inline error snapshot (#18988)
+
+For `!Number.isInteger(n) || n <= 0` changed to
+`!Number.isInteger(n) || n < 0`, the literal zero passes the integer
+check. A Vitest callback at that input can pin the removed
+`throw new Error('message')` with the exact inline snapshot
+`[Error: message]`. The message must be a nonempty single-line string
+literal. The first-statement, binding and argument restrictions above
+still apply. Only the comparison operator may change.
+
+Accepting zero can lead to a different exception, for example
+`Array(Infinity)` raises a `RangeError`. Both `toThrow()` and
+`toThrow(Error)` accept that exception. Neither supplies this evidence.
+An external snapshot, another message or class, or a computed expectation
+also receives no credit under this rule.
+
 ## Metrics
 
 - `tothrow_exact_payload_upgrades_to_exact_error_variant`: fixture

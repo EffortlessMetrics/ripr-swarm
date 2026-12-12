@@ -138,3 +138,69 @@ fn require_the_positive_literal_call_and_its_own_single_throw() -> Result<(), Bo
     assert_ne!(unrelated["classification"], "exposed");
     Ok(())
 }
+
+/// At size zero, Array(Infinity) throws a RangeError once the first
+/// throw disappears. A broad assertion passes on both sides.
+const INTEGER_GUARD: &str = "if (!Number.isInteger(size) || size <= 0) {\n    throw new Error('bad');\n  }\n  const count = Math.ceil(arr.length / size);\n  const out = Array(count);";
+
+#[test]
+fn an_inline_error_snapshot_distinguishes_a_later_range_error() -> Result<(), Box<dyn Error>> {
+    for assertion in [
+        PIN.to_owned(),
+        PIN.replace("`[Error: bad]`", "'[Error: bad]'"),
+        format!("{PIN} {}", PIN.replace(", 0)", ", Math.PI)")),
+    ] {
+        let row = finding(INTEGER_GUARD, &assertion, "vitest")?;
+        assert_eq!(
+            row["classification"], "exposed",
+            "{assertion}: {}",
+            row["evidence_path"]
+        );
+        assert_eq!(row["related_tests"][0]["oracle_kind"], "exact_value");
+        assert_eq!(row["related_tests"][0]["oracle_strength"], "strong");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_broad_throw_or_unmatched_snapshot_does_not_distinguish_two_errors()
+-> Result<(), Box<dyn Error>> {
+    for assertion in [
+        "expect(() => chunk([1, 2, 3], 0)).toThrow();".to_owned(),
+        "expect(() => chunk([1, 2, 3], 0)).toThrow(Error);".to_owned(),
+        "expect(() => chunk([1, 2, 3], 0)).toThrowErrorMatchingSnapshot();".to_owned(),
+        PIN.replace("[Error:", "[RangeError:"),
+        PIN.replace("bad", "other"),
+        PIN.replace(", 0)", ", -1)"),
+        PIN.replace(", 0)", ", offset)"),
+        PIN.replace(".toThrow", ".not.toThrow"),
+        PIN.replace("`[Error: bad]`", "snapshot"),
+        PIN.replace("bad", "${message}"),
+        PIN.replace("[1, 2, 3]", "[...xs]"),
+    ] {
+        let row = finding(INTEGER_GUARD, &assertion, "vitest")?;
+        assert_ne!(row["classification"], "exposed", "{assertion}");
+    }
+    for guard in [
+        INTEGER_GUARD.replace("Integer(size)", "Integer(arr)"),
+        INTEGER_GUARD.replace("!Number", "Number"),
+        INTEGER_GUARD.replace("||", "&&"),
+        INTEGER_GUARD.replace("isInteger", "isNaN"),
+        INTEGER_GUARD.replace("<= 0", "/* <= */ < 0"),
+        INTEGER_GUARD.replace("'bad'", "message"),
+        INTEGER_GUARD.replace("new Error", "new TypeError"),
+        INTEGER_GUARD.replace("throw", "prepare(); throw"),
+        format!("size = 4;\n  {INTEGER_GUARD}"),
+    ] {
+        let row = finding(&guard, PIN, "vitest")?;
+        assert_ne!(row["classification"], "exposed", "{guard}");
+    }
+    for runner in ["@jest/globals", "./helpers"] {
+        assert_ne!(
+            finding(INTEGER_GUARD, PIN, runner)?["classification"],
+            "exposed",
+            "{runner}"
+        );
+    }
+    Ok(())
+}
