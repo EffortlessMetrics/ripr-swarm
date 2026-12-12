@@ -80,7 +80,7 @@ use crate::analysis::extract::{
     mask_comments_and_strings, outer_assertion_condition, test_body_defines_callee_fn,
     test_body_let_shadow_line,
 };
-use crate::analysis::facts::drop_in::DropInManifests;
+use crate::analysis::facts::drop_in::{DOCTEST_CLAIMS_ROOT, DropInManifests};
 use crate::analysis::facts::expanded_assertion_view;
 use crate::analysis::facts::member_crates::LibraryExportSummary;
 use crate::analysis::facts::{
@@ -95,7 +95,7 @@ use crate::analysis::syntax::{
     AssertionContextRefusal, ClaimsMacroKind, GeneratedTestPins, HelperLoan, ItemNesting,
     MacroBindingCandidates, MacroBindingKind, MacroBindingSite, OwnerPinAssertions, PatternPins,
     RootShadow, TRUSTED_MACRO_NAMES, attribute_settles_test_outcome, cfg_if_module_name,
-    claims_macro_names, claims_payload_variant, drop_in_assertion_leaf,
+    claims_macro_names, claims_payload_variant, drop_in_assertion_leaf, eager_doctest_let_macros,
     empty_macro_binding_ambiguities, err_return_guard_key, generated_test_pins,
     is_test_scoped_trusted_macro, local_empty_macro_names, macro_binding_scan, module_path_targets,
     owner_pin_assertions, owner_pin_assertions_with_default_features, parse_clean_source_file,
@@ -171,6 +171,9 @@ pub(in crate::analysis) struct OwnerReturnPin {
     /// Per test file: whether the owner's trait is in scope. The trait is
     /// fixed per pin and the scan masks the whole file, so it runs once.
     trait_scope_by_file: SyncMemo<BTreeMap<PathBuf, bool>>,
+    /// #17762: whether the owner's trait is declared exactly once, at the
+    /// top level of the owner crate's root file (one workspace scan per pin).
+    root_glob_trait: SyncMemo<Option<bool>>,
     /// Same-named module-level rivals in the owner's package, settled per
     /// test by the call's spelled path (#6544). `None` when there are none.
     /// Shared per analysis run with the relation stage's identity (#7716).
@@ -2919,8 +2922,9 @@ impl OwnerPinSyntax {
     /// synthetic source. `ambiguous` already holds what the workspace and
     /// the holding file may rebind (conservative: that file's items are not
     /// in the example's scope, but its exported macros may be). The
-    /// example's own bindings are added on top; no module of it resolves
-    /// and no drop-in crate is verified for it, so each stays broad. A
+    /// example's own bindings are added on top. Only its claims imports can
+    /// use registry-package proof from the holding target. Other drop-ins
+    /// and unresolved modules keep their conservative binding refusal. A
     /// `std::`/`core::`-rooted `assert_eq!` needs root proof this path does
     /// not establish for the example's crate, so it refuses.
     fn doctest_refusal(
@@ -2938,7 +2942,15 @@ impl OwnerPinSyntax {
                 index.macro_scope_crates(),
                 &context_macros,
                 &|_, _| false,
-                &|_| false,
+                &|krate| {
+                    krate == "claims"
+                        && macro_root_verified_in_contexts(
+                            &test.file,
+                            DOCTEST_CLAIMS_ROOT,
+                            index,
+                            self.target_roots(index),
+                        )
+                },
             )
             .into_iter()
             .map(|(name, _)| name),
@@ -6209,6 +6221,7 @@ impl OwnerReturnPin {
             owner_file: owner.file.clone(),
             owner_start_line: owner.start_line,
             trait_scope_by_file: SyncMemo::default(),
+            root_glob_trait: SyncMemo::default(),
             identity,
             closed_owner,
             guard_operands,
@@ -6340,6 +6353,7 @@ impl OwnerReturnPin {
             owner_file: owner.file.clone(),
             owner_start_line: owner.start_line,
             trait_scope_by_file: SyncMemo::default(),
+            root_glob_trait: SyncMemo::default(),
             identity: None,
         })
     }
@@ -6478,6 +6492,7 @@ impl OwnerReturnPin {
             owner_file: owner.file.clone(),
             owner_start_line: owner.start_line,
             trait_scope_by_file: SyncMemo::default(),
+            root_glob_trait: SyncMemo::default(),
             identity: None,
         })
     }
@@ -6585,6 +6600,7 @@ impl OwnerReturnPin {
             owner_file: owner.file.clone(),
             owner_start_line: owner.start_line,
             trait_scope_by_file: SyncMemo::default(),
+            root_glob_trait: SyncMemo::default(),
             identity: None,
         })
     }
@@ -8269,12 +8285,147 @@ impl OwnerReturnPin {
         if let Some(known) = self.trait_scope_by_file.borrow().get(&test.file) {
             return *known;
         }
-        let in_scope = trait_in_scope(source, trait_name, index);
+        let in_scope = trait_in_scope(source, trait_name, index)
+            || self.crate_root_glob_delivers_trait(test, source, trait_name, index);
         self.trait_scope_by_file
             .borrow_mut()
             .insert(test.file.clone(), in_scope);
         in_scope
     }
+
+    /// #17762: a test's `use <owner crate>::*;` brings the owner's trait
+    /// into scope when that trait is declared at the top level of the
+    /// owner's crate-root file, so `W(14).a(16)` resolves to `impl T2 for W`
+    /// the way the same call to an inherent method does. Fail-closed: the
+    /// glob must be exactly the owner crate's root, the trait name must be
+    /// declared nowhere else in the workspace, and a trait in a submodule
+    /// (which the root glob does not deliver unless re-exported) is refused.
+    fn crate_root_glob_delivers_trait(
+        &self,
+        test: &TestSummary,
+        test_source: &str,
+        trait_name: &str,
+        index: &RustIndex,
+    ) -> bool {
+        // An explicit import of a foreign item with the trait's name shadows
+        // the glob's, so the call may bind to that other trait.
+        if file_imports_foreign_callee_name(test_source, trait_name, &index.package_names) {
+            return false;
+        }
+        let masked = mask_comments_and_strings(test_source);
+        let glob_of_owner_root =
+            super::reveal::all_use_statements(&masked)
+                .iter()
+                .any(|statement| {
+                    let statement = statement.trim();
+                    let statement = statement.strip_suffix(';').unwrap_or(statement).trim_end();
+                    statement
+                        .strip_prefix("use")
+                        .map(str::trim)
+                        .and_then(split_glob_prefix)
+                        .is_some_and(|(first, rest)| {
+                            rest.is_empty()
+                                && self
+                                    .binding(index.doctest_source(test).is_some())
+                                    .krate_root_names_owner_crate(
+                                        first,
+                                        &test.file,
+                                        test_source,
+                                        index,
+                                    )
+                        })
+                });
+        if !glob_of_owner_root {
+            return false;
+        }
+        if let Some(known) = *self.root_glob_trait.borrow() {
+            return known;
+        }
+        let declared = self.trait_declared_once_at_owner_root(trait_name, index);
+        *self.root_glob_trait.borrow_mut() = Some(declared);
+        declared
+    }
+
+    /// The trait is declared exactly once in the workspace, at brace depth 0
+    /// of the owner crate's root file, and nowhere nested (#17762).
+    fn trait_declared_once_at_owner_root(&self, trait_name: &str, index: &RustIndex) -> bool {
+        let root = composed_root(&self.owner_file, index);
+        let mut declared_at_root = false;
+        for (file, facts) in index.files().iter() {
+            let declarations = top_level_trait_declarations(&facts.source, trait_name);
+            if declarations.nested > 0 || declarations.top_level > 1 {
+                return false;
+            }
+            if declarations.top_level == 1 {
+                // The glob reaches only a plain `pub` trait; a private or
+                // `pub(crate)` root trait is not imported into a test crate.
+                if *file != root || !declarations.public {
+                    return false;
+                }
+                declared_at_root = true;
+            }
+        }
+        declared_at_root
+    }
+}
+
+/// How often a source declares a trait: at brace depth 0, and anywhere
+/// deeper (an inline module or a function body). `public` records whether
+/// every depth-0 declaration is plain `pub` (optionally `pub unsafe`).
+struct TraitDeclarations {
+    top_level: usize,
+    nested: usize,
+    public: bool,
+}
+
+fn top_level_trait_declarations(source: &str, trait_name: &str) -> TraitDeclarations {
+    let masked = mask_comments_and_strings(source);
+    let mut declarations = TraitDeclarations {
+        top_level: 0,
+        nested: 0,
+        public: true,
+    };
+    for offset in whole_word_offsets(&masked, "trait") {
+        let names_trait = masked[offset + "trait".len()..]
+            .trim_start()
+            .strip_prefix(trait_name)
+            .is_some_and(|after| {
+                !after.starts_with(|character: char| {
+                    character.is_ascii_alphanumeric() || character == '_'
+                })
+            });
+        if !names_trait {
+            continue;
+        }
+        let depth = masked[..offset]
+            .chars()
+            .fold(0i32, |depth, character| match character {
+                '{' => depth + 1,
+                '}' => depth - 1,
+                _ => depth,
+            });
+        if depth == 0 {
+            declarations.top_level += 1;
+            declarations.public &= declared_plain_pub(&masked[..offset]);
+        } else {
+            declarations.nested += 1;
+        }
+    }
+    declarations
+}
+
+/// Whether the text before a `trait` keyword ends in a plain `pub`
+/// visibility, allowing one `unsafe` between them. `pub(crate)` and a
+/// missing visibility both answer false.
+fn declared_plain_pub(before: &str) -> bool {
+    let before = before.trim_end();
+    let before = before
+        .strip_suffix("unsafe")
+        .filter(|rest| rest.ends_with(char::is_whitespace))
+        .map_or(before, str::trim_end);
+    before.strip_suffix("pub").is_some_and(|rest| {
+        !rest.ends_with(|character: char| character.is_ascii_alphanumeric() || character == '_')
+    })
 }
 
 /// Identity-only view shared by return pins and targeted owner selection.
@@ -13742,9 +13893,17 @@ fn bound_by_macro(masked: &str, name: &str) -> bool {
 /// [`bound_by_macro`] where the macros in `bounded` are also known to bind
 /// nothing: the caller verified their import (claims' assertion macros).
 fn bound_by_macro_with(masked: &str, name: &str, bounded: &[&str]) -> bool {
+    bound_by_macro_unless(masked, name, |macro_name, _| bounded.contains(&macro_name))
+}
+
+/// A caller can certify individual invocations by the offset of their opening
+/// delimiter, without granting other macros that share the final path segment.
+fn bound_by_macro_unless(masked: &str, name: &str, admitted: impl Fn(&str, usize) -> bool) -> bool {
     macro_invocations(masked)
         .into_iter()
-        .filter(|(macro_name, _)| !is_bounded_macro(macro_name) && !bounded.contains(macro_name))
+        .filter(|&(macro_name, delimiter)| {
+            !is_bounded_macro(macro_name) && !admitted(macro_name, delimiter)
+        })
         .any(|(_, delimiter)| {
             let (open, close) = match masked.as_bytes()[delimiter] {
                 b'(' => (b'(', b')'),
@@ -14080,13 +14239,74 @@ fn free_call_reaches_definition(
             && !syntax.file_cfg_gated(index, &owner.file)))
         && !test_body_shadows_owner(test, &owner.name)
         && !binds_outside_let(&masked_body, &owner.name)
-        && !bound_by_macro(&masked_body, &owner.name)
+        && (!bound_by_macro(&masked_body, &owner.name)
+            || index.doctest_source(test).is_some_and(|source| {
+                doctest_reads_claims_operand(test, source, &owner.name, index, syntax)
+            }))
         && !file_renames_to(&facts.source, &owner.name)
         && if test_build_helper {
             binding.bare_call_reaches_owner_uncached(test, &facts.source, index, syntax, true)
         } else {
             binding.bare_call_reaches_owner(test, &facts.source, index, syntax)
         }
+}
+
+/// A direct owner call in a verified claims payload is evaluated. Use the
+/// registered example's own top-level statements and bindings. A nested,
+/// qualified, or unrelated invocation keeps its original binding treatment.
+fn doctest_reads_claims_operand(
+    test: &TestSummary,
+    source: &str,
+    owner: &str,
+    index: &RustIndex,
+    syntax: &OwnerPinSyntax,
+) -> bool {
+    let imported = source_imported_claims_macros(source, (test.start_line, test.end_line));
+    if imported.is_empty()
+        || !macro_root_verified_in_contexts(
+            &test.file,
+            DOCTEST_CLAIMS_ROOT,
+            index,
+            syntax.target_roots(index),
+        )
+    {
+        return false;
+    }
+    let masked = mask_comments_and_strings(source);
+    let ambiguous: BTreeSet<_> = trusted_macro_binding_sites(
+        source,
+        index.macro_scope_crates(),
+        &assertion_context_macros(),
+        &|_, _| false,
+        &|krate| krate == "claims",
+    )
+    .into_iter()
+    .map(|(name, _)| name)
+    .collect();
+    // A rebound assertion before the call may expand to an early return.
+    if macro_invocations(&masked)
+        .iter()
+        .any(|(name, _)| ambiguous.contains(*name))
+    {
+        return false;
+    }
+    let admitted_offsets: BTreeSet<_> = eager_doctest_let_macros(source)
+        .into_iter()
+        .filter_map(|call| {
+            let text = call.syntax().text().to_string();
+            let (name, operand) = claims_payload_call(&text)?;
+            if !imported.contains(&name) || !is_bare_owner_call(operand, owner) {
+                return None;
+            }
+            Some(usize::from(
+                call.token_tree()?.syntax().text_range().start(),
+            ))
+        })
+        .collect();
+    !admitted_offsets.is_empty()
+        && !bound_by_macro_unless(&masked, owner, |_, offset| {
+            admitted_offsets.contains(&offset)
+        })
 }
 
 /// Executable helper admission shares lexical call identity and item refusal,
