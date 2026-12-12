@@ -3229,6 +3229,16 @@ fn jest_preset_roots_reached_through_unfollowed_values_refuse() -> Result<(), St
         ),
         (
             "jest.config.cjs",
+            "const config = { testTimeout: 5000 }; module.exports = config; module.exports.default = config;",
+            Strong,
+        ),
+        (
+            "jest.config.cjs",
+            "const config = { testTimeout: 5000 }; module.exports = config; module.exports.other = config;",
+            Medium,
+        ),
+        (
+            "jest.config.cjs",
             "let cfg; ({ exports: cfg } = module); cfg.testTimeout = 5000;",
             Strong,
         ),

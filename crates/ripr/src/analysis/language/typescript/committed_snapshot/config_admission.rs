@@ -532,10 +532,20 @@ pub(super) fn exported_config(text: &str, file_name: &str) -> RootScan {
             let assign = assignment.operator == oxc_syntax::operator::AssignmentOperator::Assign;
             self.unread |=
                 self.target_is_unread(&assignment.left, assign.then_some(&assignment.right));
-            // An alias, an export or a destructuring read; storing the root
-            // on a member is not followed.
+            // An alias, an export or a destructuring read. The interop
+            // spelling `module.exports.default = config` re-exports the same
+            // object; storing the root on any other member is not followed.
+            let interop_default = assignment
+                .left
+                .as_member_expression()
+                .is_some_and(|member| {
+                    member.static_property_name() == Some("default")
+                        && preset_receiver_name(member.object(), &self.export_this)
+                            .is_some_and(|name| self.preset_roots.contains(name))
+                });
             if assign
-                && (commonjs(&assignment.left)
+                && (interop_default
+                    || commonjs(&assignment.left)
                     || matches!(
                         assignment.left,
                         AssignmentTarget::AssignmentTargetIdentifier(_)

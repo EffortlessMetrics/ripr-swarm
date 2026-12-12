@@ -314,9 +314,11 @@ existing rules and limits.
   it cannot name, so it withholds credit, whatever is written afterwards.
   Followed positions are a member receiver, an alias initializer or
   assignment (including a destructuring default onto a plain name, which
-  aliases it), a write destination, an export, a known wrapper argument, a
-  `typeof` operand, a loop subject and a spread copy. An unknown preset written on a call
-  result (`cfg.valueOf().preset = 'custom-project'`) withholds credit too
+  aliases it), a write destination, an export (including the interop
+  spelling `module.exports.default = config`), a known wrapper argument, a
+  `typeof` operand, a loop subject and a spread copy. An unknown preset
+  written on a call result (`cfg.valueOf().preset = 'custom-project'`)
+  withholds credit too
   (#19468).
   A spread on the root config object
   (`...require("./jest.base")`, `...baseConfig`) and a root key built from a
