@@ -1,0 +1,28 @@
+# Registers the Jest testMatch name-only test exclusion tests and fixtures (#17556) under RIPR-SPEC-0085 and the honesty corpus (RIPR-SPEC-0108).
+[[extend]]
+id = "RIPR-SPEC-0085"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/runner_test_exclude_tests.rs::a_test_named_script_outside_test_match_is_production",
+  "crates/ripr/src/analysis/language/typescript/tests/runner_test_exclude_tests.rs::a_file_test_match_names_stays_a_test",
+  "crates/ripr/src/analysis/language/typescript/tests/runner_test_exclude_tests.rs::a_file_with_a_test_shape_stays_a_test",
+  "crates/ripr/src/analysis/language/typescript/tests/runner_test_exclude_tests.rs::a_directory_convention_test_is_never_reclassified",
+  "crates/ripr/src/analysis/language/typescript/tests/runner_test_exclude_tests.rs::no_config_or_an_unbounded_config_excludes_nothing",
+  "crates/ripr/src/analysis/language/typescript/tests/runner_test_exclude_tests.rs::every_config_on_the_path_must_exclude_the_file",
+  "crates/ripr/src/analysis/language/typescript/tests/runner_test_exclude_tests.rs::package_json_and_typed_configs_are_read",
+  "crates/ripr/src/analysis/language/typescript/tests/runner_test_exclude_tests.rs::widening_only_grows_the_match",
+  "crates/ripr/src/analysis/language/typescript/tests/runner_test_exclude_tests.rs::absolute_spellings_are_matched_for_double_star_patterns",
+  "crates/ripr/src/analysis/language/typescript/tests/runner_test_exclude_tests.rs::test_shape_reading_is_broad",
+]
+fixtures = [
+  "fixtures/typescript_jest_testmatch_excluded_test_name",
+  "fixtures/typescript_jest_testmatch_names_test_name",
+  "fixtures/typescript_jest_test_regex_test_name_unread",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/typescript_jest_testmatch_excluded_test_name",
+  "fixtures/typescript_jest_testmatch_names_test_name",
+  "fixtures/typescript_jest_test_regex_test_name_unread",
+]

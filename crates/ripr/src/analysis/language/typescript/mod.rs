@@ -213,6 +213,7 @@ mod rounding_mode_guard;
 mod row_miss;
 #[cfg(test)]
 mod row_miss_tests;
+mod runner_test_exclude;
 mod runner_test_include;
 #[cfg(test)]
 mod self_comparing_assertion_tests;
@@ -747,6 +748,14 @@ impl TypeScriptAdapter {
             workspace_read_budget,
         );
         let source_cache = workspace_read.sources;
+        // #17556: a file named like a test (`src/scripts/test.js`) that a
+        // readable Jest config excludes is production code, so its edits are
+        // probed.
+        let runner_excluded = runner_test_exclude::jest_excluded_name_only_tests(
+            &options.root,
+            &workspace_files,
+            &source_cache,
+        );
         // #17394: files a runner config's include patterns name are tests too,
         // so the code they call is not read as having no test path.
         let runner_tests = runner_test_include::runner_included_test_files(
@@ -755,9 +764,15 @@ impl TypeScriptAdapter {
             is_test_file,
         );
         let is_test = |path: &Path| {
-            is_test_file(path)
+            (is_test_file(path)
+                && (runner_excluded.is_empty()
+                    || !runner_excluded.contains(&normalized_path(path))))
                 || (!runner_tests.is_empty() && runner_tests.contains(&normalized_path(path)))
         };
+        // Changed files skipped as tests only by name whose source shows no
+        // test shape: when they hold every changed line, say so (#17556).
+        let mut name_only_test_skips: Vec<PathBuf> = Vec::new();
+        let mut probed_changed_files = 0usize;
         // Normalized-key view of the cache so Phase 2 can look a changed
         // file's source up regardless of path-separator spelling (the
         // `parse_limit_for_file` convention).
@@ -1189,7 +1204,7 @@ impl TypeScriptAdapter {
             &source_cache,
             &options.root,
             alias_map_ref,
-            is_test_file,
+            is_test,
             &export_facts_by_file,
         );
 
@@ -1349,6 +1364,13 @@ impl TypeScriptAdapter {
             // operates on production owners. Test file edits are still
             // counted in the file tally.
             if is_test(&changed.path) {
+                if runner_test_exclude::is_name_only_runtime_test_file(&changed.path)
+                    && source_by_normalized
+                        .get(&normalized_path(&changed.path))
+                        .is_some_and(|source| !runner_test_exclude::looks_like_test_source(source))
+                {
+                    name_only_test_skips.push(changed.path.clone());
+                }
                 continue;
             }
             // Declaration files are counted but never probed: they are
@@ -1356,6 +1378,7 @@ impl TypeScriptAdapter {
             if is_typescript_declaration_file(&changed.path) {
                 continue;
             }
+            probed_changed_files += 1;
 
             let private_boundaries = source_by_normalized
                 .get(&normalized_path(&changed.path))
@@ -2081,6 +2104,29 @@ impl TypeScriptAdapter {
                     gap.shape, limitation.sample_source
                 ))?,
             );
+        }
+        // #17556: every changed line sat in files read as tests only by
+        // name, with no test shape in their source. When no readable runner
+        // config says so, they may be production code, so the zero is not a
+        // complete answer.
+        if probed_changed_files == 0 {
+            for file in &name_only_test_skips {
+                limitations.push(
+                    AnalysisLimitation::new(
+                        AnalysisLimitationKind::LanguageScopeUnsupported,
+                        AnalysisStage::LanguageAdapter,
+                        AnalysisRecovery::new(
+                            AnalysisRecoveryKind::Retry,
+                            "Rename the file, or set a literal Jest testMatch that excludes it, then re-run the analysis.",
+                        )?,
+                    )
+                    .with_path(normalized_path(file))?
+                    .with_affected_items(1)?
+                    .with_detail(
+                        "typescript_name_only_test_classification: the file was read as a test by its name alone and its source shows no test call; no readable runner config excludes it, so its changed lines were not probed",
+                    )?,
+                );
+            }
         }
         // Capped-read bounds are named limitations, never silent skips. The
         // recovery names the env knobs so operators can raise the bounds.

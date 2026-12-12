@@ -41,6 +41,15 @@ pub(crate) fn is_test_file(path: &Path) -> bool {
         && (has_test_file_stem(path) || has_test_directory_component(path))
 }
 
+/// Whether a path is a test file only by its name: the stem matches a test
+/// convention and no directory component does (#17556). A runner config can
+/// say such a file is production code (`src/scripts/test.js`).
+pub(crate) fn is_name_only_test_file(path: &Path) -> bool {
+    is_typescript_or_javascript_source(path)
+        && has_test_file_stem(path)
+        && !has_test_directory_component(path)
+}
+
 /// `true` for a TypeScript declaration file (`.d.ts`, `.d.mts`, `.d.cts`):
 /// type-only, erased at compile time, so its changes carry no runtime
 /// behavior.
