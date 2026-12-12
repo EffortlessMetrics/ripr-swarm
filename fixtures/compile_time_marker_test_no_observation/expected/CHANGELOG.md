@@ -266,6 +266,18 @@ Updated:
 ## Pending — compile_time_marker_test_no_observation (22)
 
 Reason:
+RIPR-SPEC-0008: GitHub annotation and SARIF level follow the human unconfirmed-reach note severity (#17756)
+
+Command:
+`cargo xtask goldens bless compile_time_marker_test_no_observation --reason "..."`
+
+Updated:
+- `expected/sarif.json`
+- `expected/github.txt`
+
+## Pending — compile_time_marker_test_no_observation (23)
+
+Reason:
 RIPR-SPEC-0122: the Summary's unconfirmed-link qualifier says no test is known to notice or reach the change (#18346)
 
 Command:

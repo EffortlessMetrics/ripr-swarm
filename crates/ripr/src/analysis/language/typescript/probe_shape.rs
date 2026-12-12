@@ -1535,7 +1535,13 @@ fn comparison_operand_before(expression: &str, operator_start: usize) -> Option<
     let left = expression.get(..operator_start)?.trim_end();
     // A quoted literal is one operand whatever it holds; splitting it at an
     // embedded `-` or space would name a truncated value (#11256).
+    // A literal that ends a concatenation (`prefix + "a" === kind`) is part
+    // of a larger operand, so it names nothing (#17365).
     if let Some(literal) = trailing_string_literal(left) {
+        let prefix = left.get(..left.len() - literal.len())?;
+        if ends_computed_operand(prefix) {
+            return None;
+        }
         return Some(literal.to_string());
     }
     let start = left
@@ -1563,7 +1569,12 @@ fn comparison_operand_before(expression: &str, operator_start: usize) -> Option<
 fn comparison_operand_after(expression: &str, operator_end: usize) -> Option<String> {
     let right = expression.get(operator_end..)?.trim_start();
     if right.starts_with(['"', '\'']) {
-        return leading_string_literal(right).map(str::to_string);
+        let literal = leading_string_literal(right)?;
+        // `kind === "a" + suffix` compares the concatenation, not `"a"` (#17365).
+        if continues_computed_operand(right.get(literal.len()..)?) {
+            return None;
+        }
+        return Some(literal.to_string());
     }
     let (sign, unsigned) = match right.strip_prefix('-') {
         Some(rest) => ("-", rest.trim_start()),
@@ -1595,21 +1606,27 @@ fn typescript_minus_is_unary(before: &str) -> bool {
                 .rsplit(|ch: char| !(ch.is_alphanumeric() || ch == '_' || ch == '$'))
                 .next()
                 .unwrap_or("");
-            matches!(
-                word,
-                "return"
-                    | "typeof"
-                    | "case"
-                    | "in"
-                    | "of"
-                    | "void"
-                    | "yield"
-                    | "await"
-                    | "else"
-                    | "delete"
-                    | "instanceof"
-                    | "throw"
-            )
+            // `foo.delete - 1` subtracts from a property that shares a
+            // keyword's name; only a bare keyword makes the `-` a sign.
+            let property = before
+                .get(..before.len() - word.len())
+                .is_some_and(|head| head.trim_end().ends_with('.'));
+            !property
+                && matches!(
+                    word,
+                    "return"
+                        | "typeof"
+                        | "case"
+                        | "in"
+                        | "of"
+                        | "void"
+                        | "yield"
+                        | "await"
+                        | "else"
+                        | "delete"
+                        | "instanceof"
+                        | "throw"
+                )
         }
         Some(_) => true,
     }

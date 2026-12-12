@@ -84,6 +84,18 @@ Updated:
 ## Pending — python_patched_callee_reachable_unrevealed (7)
 
 Reason:
+RIPR-SPEC-0008: GitHub annotation and SARIF level follow the human unconfirmed-reach note severity (#17756)
+
+Command:
+`cargo xtask goldens bless python_patched_callee_reachable_unrevealed --reason "..."`
+
+Updated:
+- `expected/sarif.json`
+- `expected/github.txt`
+
+## Pending — python_patched_callee_reachable_unrevealed (8)
+
+Reason:
 RIPR-SPEC-0122: the Summary's unconfirmed-link qualifier says no test is known to notice or reach the change (#18346)
 
 Command:
