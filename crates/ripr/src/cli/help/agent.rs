@@ -345,9 +345,10 @@ Options:
   --json              Required until a human receipt surface exists.
   --test NAME         Optional focused test added or changed by the agent.
   --command CMD       Optional verification command that was run. Repeatable.
-  --out PATH          Write the JSON receipt to a file instead of stdout. A
-                      relative path resolves against the resolved root, not
-                      the current directory.
+  --out PATH          Write the workflow receipt to a file instead of stdout.
+                      Relative paths resolve against --root. To include it in
+                      `ripr agent review-summary`, use
+                      --out target/ripr/reports/agent-receipt.json.
 
 The receipt command narrows a saved agent verify artifact to one seam and adds
 handoff metadata for review. The verify JSON path and the before/after snapshot

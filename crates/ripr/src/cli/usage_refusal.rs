@@ -47,7 +47,7 @@ pub(crate) const CODE_INVALID_VALUE: &str = "invalid_value";
 
 /// Machine code of an input the argv named (a file, directory or receipt)
 /// that could not be used, for a run that cannot complete without it
-/// (#15260). The message keeps the human cause; `next` is a help pointer.
+/// (#15260). The default recovery is command help; the owner can supply a known route.
 pub(crate) const CODE_INPUT_UNUSABLE: &str = "input_unusable";
 
 thread_local! {
@@ -222,11 +222,23 @@ pub(crate) fn invalid_value_with_next(value: &str, message: &str, next: &str) ->
 /// owners keep their own wording; only the code travels. No `next` is lifted
 /// from the message, which embeds caller-controlled paths.
 pub(crate) fn input_unusable(token: Option<&str>, message: &str) -> String {
+    input_unusable_with_next(token, message, None)
+}
+
+/// As above, with an optional command supplied by the input family owner.
+pub(crate) fn input_unusable_with_next(
+    token: Option<&str>,
+    message: &str,
+    next: Option<&'static str>,
+) -> String {
     record(RefusalBlock {
         code: CODE_INPUT_UNUSABLE.to_string(),
         message: message.to_string(),
         token: token.filter(|token| !token.is_empty()).map(str::to_string),
-        next: None,
+        next: next.map(|command| RefusalNext {
+            purpose: PURPOSE_STATED_STEP,
+            command: command.to_string(),
+        }),
         disposition: None,
         choices: None,
     });

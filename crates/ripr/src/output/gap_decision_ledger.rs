@@ -1526,10 +1526,6 @@ fn gap_record_from_repo_exposure_seam(seam: &Value) -> Option<GapRecord> {
             })
         })
         .map(ToString::to_string);
-    let receipt_command = string_at(canonical_item, &["receipt_command"])
-        .or_else(|| string_at(evidence, &["receipt_command"]))
-        .filter(|command| command_display_is_nonblank(command))
-        .map(ToString::to_string);
     let command_specs = match command_specs_from_value(Some(canonical_item)) {
         // FIX (round-1 review): producer-supplied regeneration specs are
         // preserved beside verify/receipt instead of being discarded.
@@ -1555,6 +1551,41 @@ fn gap_record_from_repo_exposure_seam(seam: &Value) -> Option<GapRecord> {
         .map(ToString::to_string)
         .unwrap_or_else(|| format!("gap:rust:{seam_id}"));
     let gap_id = format!("gap:repo:{canonical_gap_id}");
+    // #16329: the Rust packet's `receipt_command` writes the agent workflow
+    // document, which `ripr receipt check --ledger` refuses (no `kind`). The
+    // ledger instead prints the canonical writer, keyed by this record's
+    // `canonical_gap_id` (the key the ledger cross-reference matches), and
+    // replaces the typed spec of the legacy writer with the canonical one so
+    // the string and typed routes name the same command.
+    let receipt_route = (repairability == "repairable")
+        .then_some(verify_command)
+        .flatten()
+        .map(|verify| {
+            let display = receipt_write_command(&canonical_gap_id, verify, None);
+            let expected_write = crate::app::receipt::receipt_default_path(&canonical_gap_id)
+                .components()
+                .map(|part| part.as_os_str().to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+                .join("/");
+            let spec = crate::agent::command_specs::receipt_write_command_spec(
+                &canonical_gap_id,
+                verify,
+                expected_write,
+                display.clone(),
+            );
+            (display, spec)
+        });
+    let receipt_command = receipt_route.as_ref().map(|(display, _)| display.clone());
+    // A typed route that fails validation (for example a display past the
+    // command-spec length cap) would make the written ledger unreadable, so
+    // the row keeps only the printed string route.
+    let receipt_spec = receipt_route
+        .map(|(_, spec)| spec)
+        .filter(|spec| spec.validate().is_ok());
+    let command_specs = command_specs.and_then(|mut specs| {
+        specs.receipt = receipt_spec.into_iter().collect();
+        (!specs.verify.is_empty() || !specs.regeneration.is_empty()).then_some(specs)
+    });
     let file = string_at(evidence, &["location", "file"])
         .or_else(|| string_at(seam, &["file"]))
         .map(ToString::to_string);

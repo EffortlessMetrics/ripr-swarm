@@ -1,5 +1,4 @@
-//! Dispatch for `ripr agent` (including the legacy `ripr agent receipt`
-//! alias).
+//! Dispatch for `ripr agent`.
 //!
 //! This is the CLI adapter layer only. Analysis, evaluation, and rendering
 //! semantics live in `crate::app`, `crate::analysis`, and `crate::output`.

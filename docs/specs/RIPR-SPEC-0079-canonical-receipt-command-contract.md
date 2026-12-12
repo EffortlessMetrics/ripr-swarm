@@ -29,8 +29,8 @@ Linked PRs:
 Support-tier impact:
 
 - None. This spec defines the canonical receipt command syntax and
-  alias rules. No existing contract is modified beyond naming which
-  command is canonical in the `receipt_command` field. No language,
+  its relationship to agent workflow receipts. The `receipt_command` field
+  names the canonical gap receipt writer. No language,
   surface, or evidence class is promoted to a stronger support tier.
 - Claim boundaries remain governed by the canonical ledger in
   [support tiers](../status/SUPPORT_TIERS.md); nothing here promotes a tier.
@@ -47,19 +47,16 @@ Policy impact:
 
 A repair packet is only safe to delegate when its `receipt_command`
 field names a command that actually writes a receipt with provenance.
-Today two different commands are emitted into the same
+When #1123 was filed, two different commands appeared in the same
 `receipt_command` slot:
 
 - `ripr agent receipt --root .. --verify-json .. --seam-id .. --json`
-  — the real receipt writer: snapshots before/after state, records
-  sha256 artifact provenance, and writes a structured receipt file.
-  Built by `agent_receipt_command()` (`crates/ripr/src/agent/loop_commands.rs:106`).
-  This is the dominant form (~28 files) and is the true receipt
-  command.
+  — the agent workflow writer. It reads an agent verify result and records
+  the before, after and verify artifact hashes for one seam.
 
 - `ripr outcome --before .. --after ..` — computes before/after
   **evidence movement**, not a receipt. Built by `outcome_command()`
-  (`crates/ripr/src/agent/loop_commands.rs:155`). This command is
+  (`crates/ripr/src/agent/loop_commands.rs:155`). This command was
   mis-placed in the `receipt_command` field of
   `crates/ripr/src/output/agent_seam_packets.rs` (9 occurrences),
   `crates/ripr/src/output/first_pr.rs:3125`,
@@ -82,14 +79,14 @@ This spec writes that contract.
 The canonical receipt command is:
 
 ```
-ripr receipt write --gap <canonical_gap_id> --packet <packet_id> \
+ripr receipt write --gap <canonical_gap_id> [--packet <packet_id>] \
   --verify-command "<cmd>" --status <verify_status> [--out <path>]
 ```
 
 | Argument | Required | Description |
 | --- | --- | --- |
 | `--gap <canonical_gap_id>` | required | Identifies the gap this receipt closes. Must be a `canonical_gap_id` as defined below. |
-| `--packet <packet_id>` | required | Identifies the repair packet the agent acted on. |
+| `--packet <packet_id>` | optional | Identifies the repair packet the agent acted on. |
 | `--verify-command "<cmd>"` | required | The exact shell command that was run to verify the repair (e.g. `cargo test -p ripr`). Quoted. |
 | `--status <verify_status>` | required | The outcome of the verify command. See valid values below. |
 | `--json` | optional | Print the receipt JSON to stdout. Without it, stdout is one `Wrote <path>` line and the receipt is only in the file (#17769). |
@@ -172,7 +169,7 @@ record kind such as an agent receipt, or another tool) is rejected with a
 non-zero exit and a message naming the field, the expected value and the next
 step. The message echoes the found value only when it is a short printable
 string and otherwise names its shape, because the file is untrusted input.
-There is one receipt schema; reading another is a separate decision.
+The canonical checker supports only this gap receipt schema.
 
 This is the first provenance floor for the receipt writer. It does not yet
 bind the receipt to an analysis artifact, configuration digest, executed
@@ -239,20 +236,17 @@ When neither `canonical_gap_id` nor `packet_id` context is available,
 Behavior). A receipt without a bound gap has no evidential value and
 MUST NOT be written.
 
-### Legacy alias behavior
+### Agent workflow receipts
 
 `ripr agent receipt --root <root> --verify-json <path> --seam-id <id> --json`
-is accepted as a legacy alias for `ripr receipt write`. Agents using
-`ripr agent receipt` directly continue to work during the transition.
-New emitters MUST use `ripr receipt write`. The `ripr agent receipt`
-alias is documented but not promoted; it will be deprecated in a
-future release once all emitters have migrated (tracked in issue
-#1123).
+writes the workflow provenance for one seam. It prints JSON to stdout unless
+given `--out`. The repair loop saves its workflow receipt at
+`target/ripr/reports/agent-receipt.json`, where `ripr agent status` and
+`ripr agent review-summary` read it. See the
+[receipt map](../AGENT_DISPATCH_WORKFLOW.md#where-receipts-live).
 
-`ripr agent receipt` is the current real writer
-(`agent_receipt_command()` at `crates/ripr/src/agent/loop_commands.rs:106`).
-`ripr receipt write` will be implemented as a thin front over this
-existing machinery in the implementation PR (PR 3 of issue #1123).
+For a canonical gap receipt, use `ripr receipt write` and validate the
+result with `ripr receipt check`. The checker rejects recognized workflow receipts with exit 2 and directs the caller to `ripr agent review-summary` in the workflow root.
 
 ### `ripr outcome` is not a receipt command
 
@@ -288,15 +282,6 @@ rule above). A receipt command that varies between the LSP repair
 packet, the PR summary, the review card, and the agent seam packet for
 the same gap+packet pair is a defect. PR 2 of issue #1123 enforces
 this alignment across all emitters and updates golden fixtures.
-
-### Sequencing note
-
-`ripr receipt write` does not exist yet; only `ripr agent receipt`
-exists. Because emitters cannot emit a command that does not exist, PR
-3 (implement `ripr receipt write / check` as a thin front over
-`agent_receipt_command()`) MUST land before or together with PR 2
-(align all emitters). PR 1 (this spec) is a pure docs/contract PR with
-no code changes.
 
 ## Non-Goals
 
@@ -334,7 +319,7 @@ no code changes.
 `ripr receipt write`:
 
 - `--gap <canonical_gap_id>` (required)
-- `--packet <packet_id>` (required; null recorded if genuinely unavailable)
+- `--packet <packet_id>` (optional; omission records a null packet ID)
 - `--verify-command "<cmd>"` (required)
 - `--status <verify_status>` (required)
 - `--out <path>` (optional)
@@ -358,6 +343,7 @@ Receipt JSON written to `--out` or `target/ripr/receipts/<canonical_gap_id>.json
   "packet_id_available": true,
   "verify_command": "cargo test -p ripr",
   "verify_status": "passed",
+  "current_head": "0123456789abcdef0123456789abcdef01234567",
   "written_at": "2026-06-11T00:00:00Z",
   "limits_note": "Static evidence only. Receipt records what was run; does not certify semantic correctness."
 }
@@ -373,9 +359,11 @@ non-zero on any error, printing a human-readable message to stderr.
 3. `ripr receipt write ... --status invalid_status` exits non-zero with an explicit error listing valid `verify_status` values.
 4. `ripr receipt check --gap crates_ripr_src_lib.rs:error_path:c1a03250` exits 0 when a valid receipt is present.
 5. `ripr receipt check --path target/ripr/receipts/nonexistent.json` exits non-zero with an explicit "not found" error.
-6. `ripr agent receipt --root . --verify-json target/ripr/workflow/agent-verify.json --seam-id <id> --json` is accepted as the legacy alias and produces the same receipt output.
+6. `ripr agent receipt --root . --verify-json target/ripr/workflow/agent-verify.json --seam-id <id> --json` produces a workflow receipt. Passing that document to `ripr receipt check --path` exits 2.
 7. No surface emits `ripr outcome ...` in the `receipt_command` field; any such occurrence is a failing test.
 8. A long punctuation-containing `canonical_gap_id` writes to the bounded default path and is found again by `ripr receipt check --gap <canonical_gap_id>`.
+9. Every `receipt_command` a Rust-route gap ledger (`ripr reports gap-ledger --repo-exposure`) prints is the canonical `ripr receipt write --gap <canonical_gap_id> --verify-command <the packet's verify command> --status not_run`, with no `--out` and no shell syntax. Replaying it as argv writes a receipt that `ripr receipt check --ledger <that ledger> --gap <canonical_gap_id>` accepts as `receipt_ok`. When the row carries typed command routes, its typed receipt route is the same `ripr receipt write` argv with id `ripr:receipt:write` and the default receipt path as its expected write, replacing the legacy `ripr agent receipt` typed route; a typed route that would fail command-spec validation (for example an over-long display) is left out and the row keeps the string route. A row with no verify command carries no `receipt_command`.
+10. The canonical checker recognizes a workflow receipt only by the producer's shape: every `verification.commands_run` element is a string, `complete` and `incomplete` outcome statuses pair with an `analysis_outcome` object, and `missing` and `invalid` pair with `null` and an error string. A document that breaks that shape keeps the generic refusal and does not get the `ripr agent review-summary` route. Because `review-summary` reads only `target/ripr/reports/agent-receipt.json`, a workflow receipt checked from any other path names that file as the place to copy it and gets no runnable `review-summary` route.
 
 ## Test Mapping
 
@@ -409,8 +397,17 @@ Integration smoke tests — `crates/ripr/tests/cli_smoke.rs`:
 - `receipt_write_invalid_status_exits_nonzero_smoke`
 - `receipt_check_missing_file_exits_nonzero_smoke`
 - `receipt_help_exits_zero_smoke`
-- `agent_receipt_legacy_alias_still_dispatches_smoke`
+- `agent_receipt_requires_workflow_inputs_smoke`
+- `agent_receipt_writes_one_seam_handoff_json`
 - `receipt_default_long_gap_path_round_trips_smoke`
+
+Ledger round trip — `crates/ripr/tests/receipt_ledger_round_trip.rs`:
+
+- `rust_ledger_receipt_command_writes_a_receipt_the_ledger_check_accepts`
+
+Workflow receipt recognition — `crates/ripr/src/output/agent_receipt/tests.rs`:
+
+- `workflow_receipt_recognition_follows_producer_shape`
 
 0.10 receipt lookup — `crates/ripr/tests/cli_smoke/receipt_legacy_nested.rs`:
 

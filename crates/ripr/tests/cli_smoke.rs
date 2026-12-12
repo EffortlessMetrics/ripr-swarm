@@ -14231,6 +14231,85 @@ fn agent_receipt_writes_one_seam_handoff_json() -> Result<(), Box<dyn std::error
     assert!(text.contains(r#""kind": "improved""#));
     assert!(text.contains(r#""test_changed": "pricing_boundary""#));
     assert!(text.contains(r#""cargo test pricing_boundary""#));
+
+    let path = receipt.display().to_string();
+    let check = run_ripr(&["receipt", "check", "--path", &path]);
+    assert_eq!(check.status.code(), Some(2));
+    assert!(check.stdout.is_empty());
+    let stderr = String::from_utf8(check.stderr)?;
+    assert!(stderr.contains("ripr agent review-summary"), "{stderr}");
+    assert!(!stderr.contains("rewrite"), "{stderr}");
+
+    // #18231 review: `agent review-summary` reads only the default workflow
+    // receipt, so the same document checked from another path gets the step
+    // that puts it there, not a runnable route that reviews another file.
+    let custom = root.join("custom-agent-receipt.json");
+    std::fs::write(&custom, &text)?;
+    let custom_check = run_ripr(&[
+        "receipt",
+        "check",
+        "--path",
+        &custom.display().to_string(),
+        "--json",
+    ]);
+    assert_eq!(custom_check.status.code(), Some(2));
+    let custom_refusal: serde_json::Value = serde_json::from_slice(&custom_check.stdout)?;
+    assert_eq!(
+        custom_refusal["error"]["next"]["command"], "ripr receipt check --help",
+        "{custom_refusal}"
+    );
+    let custom_message = custom_refusal["error"]["message"].as_str().unwrap_or("");
+    assert!(
+        custom_message.contains("reviews only target/ripr/reports/agent-receipt.json")
+            && custom_message.contains("copy this file to that path"),
+        "{custom_message}"
+    );
+
+    let workflow: serde_json::Value = serde_json::from_str(&text)?;
+    let mut foreign = workflow.clone();
+    foreign["kind"] = "other".into();
+    let mut partial = workflow.clone();
+    partial["provenance"]["verify_artifact"] = serde_json::Value::Null;
+    let lookalike =
+        serde_json::json!({"schema_version":"0.5","tool":"ripr","seam":{},"provenance":{}});
+    // #16329 review: a non-string `commands_run` element, and an outcome
+    // status paired with the wrong outcome shape, are not producer output.
+    let mut object_command = workflow.clone();
+    object_command["verification"]["commands_run"] = serde_json::json!([{}]);
+    let mut missing_with_object = workflow.clone();
+    missing_with_object["analysis_outcome_status"] = "missing".into();
+    missing_with_object["status"] = "incomplete".into();
+    missing_with_object["analysis_outcome"] = serde_json::json!({});
+    for (case, document, command) in [
+        (
+            "object command",
+            object_command,
+            "ripr receipt check --help",
+        ),
+        (
+            "missing status with outcome object",
+            missing_with_object,
+            "ripr receipt check --help",
+        ),
+        ("workflow", workflow, "ripr agent review-summary"),
+        ("lookalike", lookalike, "ripr receipt check --help"),
+        ("foreign kind", foreign, "ripr receipt check --help"),
+        ("missing provenance", partial, "ripr receipt check --help"),
+    ] {
+        std::fs::write(&receipt, serde_json::to_vec(&document)?)?;
+        let output = run_ripr(&["receipt", "check", "--path", &path, "--json"]);
+        assert_eq!(output.status.code(), Some(2), "{case}");
+        let refusal: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+        assert_eq!(refusal["error"]["code"], "input_unusable", "{case}");
+        assert_eq!(refusal["error"]["next"]["command"], command, "{case}");
+        assert_eq!(
+            refusal["error"]["message"]
+                .as_str()
+                .map(|m| format!("ripr: {m}")),
+            Some(String::from_utf8(output.stderr)?.trim_end().to_string()),
+            "{case}"
+        );
+    }
     std::fs::remove_dir_all(root)?;
     Ok(())
 }
@@ -28697,6 +28776,15 @@ fn receipt_help_exits_zero_smoke() {
         stdout.contains("canonical repair receipts"),
         "help should describe the receipt command"
     );
+    assert!(stdout.contains("target/ripr/reports/agent-receipt.json"));
+    assert!(stdout.contains("ripr agent review-summary"));
+    assert!(!stdout.contains("legacy alias"), "{stdout}");
+
+    let write = run_ripr(&["receipt", "write", "--help"]);
+    assert_success(&write);
+    let help = String::from_utf8_lossy(&write.stdout);
+    assert!(help.contains("ripr receipt check --path"), "{help}");
+    assert!(!help.contains("legacy alias"), "{help}");
 }
 
 /// Smoke (RIPR-SPEC-0110 control 4): `ripr receipt check --ledger` where the
@@ -28904,22 +28992,15 @@ fn receipt_check_rejects_present_invalid_canonical_gap_id() -> Result<(), Box<dy
     Ok(())
 }
 
-/// Smoke: `ripr agent receipt` (legacy alias) still exits non-zero with a
-/// parse error rather than panicking or silently succeeding with no args —
-/// which confirms the alias is still wired.
+/// The workflow writer requires agent inputs when invoked without arguments.
 #[test]
-fn agent_receipt_legacy_alias_still_dispatches_smoke() {
-    // ripr agent receipt without any args should return a parse error, not panic.
+fn agent_receipt_requires_workflow_inputs_smoke() {
     let output = run_ripr(&["agent", "receipt"]);
-    assert_failure(&output);
+    assert_eq!(output.status.code(), Some(2));
     let stderr = String::from_utf8_lossy(&output.stderr);
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let combined = format!("{stderr}{stdout}");
-    // Should say "requires --json" or "requires --verify-json" or similar — any
-    // parse error from the agent receipt handler means the alias is dispatching.
     assert!(
-        combined.contains("requires") || combined.contains("missing"),
-        "agent receipt should still dispatch and return a parse error; got: {combined}"
+        stderr.contains("agent receipt requires --verify-json"),
+        "{stderr}"
     );
 }
 

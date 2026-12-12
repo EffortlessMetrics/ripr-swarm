@@ -104,6 +104,35 @@ pub(crate) fn agent_receipt_command_spec(
     )
 }
 
+/// Typed form of the canonical `ripr receipt write` route (RIPR-SPEC-0079,
+/// #16329). The caller supplies the rendered `display` (the output layer's
+/// `receipt_write_command`) and the cwd-relative default receipt path the
+/// command writes, so this agent-layer helper does not import either owner.
+pub(crate) fn receipt_write_command_spec(
+    canonical_gap_id: &str,
+    verify_command: &str,
+    expected_write: String,
+    display: String,
+) -> CommandSpec {
+    command_spec(
+        "ripr:receipt:write",
+        CommandRole::Receipt,
+        CommandExecutionMode::Direct,
+        vec![
+            "receipt".to_string(),
+            "write".to_string(),
+            "--gap".to_string(),
+            canonical_gap_id.to_string(),
+            "--verify-command".to_string(),
+            verify_command.to_string(),
+            "--status".to_string(),
+            "not_run".to_string(),
+        ],
+        vec![expected_write],
+        display,
+    )
+}
+
 /// The retained-artifact routes a regeneration command rebuilds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AgentArtifactRoute {

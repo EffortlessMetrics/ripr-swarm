@@ -8428,7 +8428,6 @@ tests = [
   "crates/ripr/tests/cli_smoke.rs::receipt_write_invalid_status_exits_nonzero_smoke",
   "crates/ripr/tests/cli_smoke.rs::receipt_check_missing_file_exits_nonzero_smoke",
   "crates/ripr/tests/cli_smoke.rs::receipt_help_exits_zero_smoke",
-  "crates/ripr/tests/cli_smoke.rs::agent_receipt_legacy_alias_still_dispatches_smoke",
   "crates/ripr/tests/cli_smoke.rs::receipt_default_long_gap_path_round_trips_smoke",
   "crates/ripr/tests/cli_smoke/receipt_legacy_nested.rs::receipt_check_gap_explains_a_0_10_receipt_for_a_rust_gap_id",
   "crates/ripr/tests/cli_smoke/receipt_legacy_nested.rs::receipt_check_gap_finds_a_0_10_receipt_under_a_linked_target",
