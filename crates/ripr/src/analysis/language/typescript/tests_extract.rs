@@ -2152,7 +2152,6 @@ fn identity_helpers(statements: &[Statement<'_>], code: &str) -> Vec<String> {
 /// A load without a single literal argument records `NON_LITERAL_LOAD`.
 fn dynamic_load_specifiers(source: &str) -> Vec<String> {
     let mut specifiers: Vec<String> = Vec::new();
-    let mut may_alias_loader = None;
     for callee in ["import", "require", "requireActual", "importActual"] {
         for (at, _) in source.match_indices(callee) {
             if source[..at]
@@ -2186,16 +2185,16 @@ fn dynamic_load_specifiers(source: &str) -> Vec<String> {
                         .is_some_and(|tail| tail.starts_with([')', ',']))
                 })
                 .unwrap_or_else(|| NON_LITERAL_LOAD.to_string());
+            if specifiers.contains(&specifier) {
+                continue;
+            }
             if callee == "require"
                 && specifier == NON_LITERAL_LOAD
                 && ordinary_require_statement(source, at, open)
-                && !*may_alias_loader.get_or_insert_with(|| may_alias_require(source))
             {
                 continue;
             }
-            if !specifiers.contains(&specifier) {
-                specifiers.push(specifier);
-            }
+            specifiers.push(specifier);
         }
     }
     specifiers
@@ -2223,6 +2222,15 @@ fn ordinary_require_statement(source: &str, at: usize, open: usize) -> bool {
     if !head.is_empty() && !head.ends_with([';', '{', '}']) {
         return false;
     }
+    // A binding or import may alias a real loader (`const loader =
+    // import.meta;`). Only exempt an ambient receiver used once. With a
+    // second require site retain the file's conservative load reading.
+    if source.contains("\\u")
+        || word_occurrences(source, "require").nth(1).is_some()
+        || word_occurrences(source, name).nth(1).is_some()
+    {
+        return false;
+    }
     let Some((argument, rest)) = source[open..].split_once(')') else {
         return false;
     };
@@ -2230,29 +2238,6 @@ fn ordinary_require_statement(source: &str, at: usize, open: usize) -> bool {
     !argument.is_empty()
         && argument.chars().all(is_javascript_identifier_char)
         && (rest.trim_start().starts_with([';', '}']) || rest.trim().is_empty())
-}
-
-fn may_alias_require(source: &str) -> bool {
-    // `const loader = module;` and `const loader = { require };` can
-    // give an otherwise ordinary receiver a real loader. Scan only once.
-    source
-        .split(|c| !is_javascript_identifier_char(c))
-        .any(|name| {
-            matches!(
-                name,
-                "module"
-                    | "mainModule"
-                    | "createRequire"
-                    | "global"
-                    | "globalThis"
-                    | "window"
-                    | "self"
-            )
-        })
-        || source.match_indices("require").any(|(at, name)| {
-            !source[..at].trim_end().ends_with('.')
-                && !source[at + name.len()..].trim_start().starts_with(':')
-        })
 }
 
 /// The entry `dynamic_load_specifiers` records for a load whose argument is

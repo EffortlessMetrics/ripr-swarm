@@ -1490,7 +1490,8 @@ the relation, since it could reach the sibling outside `local.member(` calls
 fail-closed rule, not a check of which names the second binding uses (#13750).
 A discarded method call such as `logger.require(message);` is not by
 itself evidence of a dynamic module load (#18679). This exception requires
-a simple receiver and one identifier argument. A bare `require(message)`,
+an ambient receiver and one identifier argument, with no other mention of
+the receiver or `require` in the file. A bare `require(message)`,
 a module receiver, signs of a loader alias, a literal specifier or a call
 whose result is used keeps the previous load check.
 A second binding that names a barrel counts too (#14083 A4): a named import

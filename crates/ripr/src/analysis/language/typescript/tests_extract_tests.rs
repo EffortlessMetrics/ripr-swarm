@@ -2290,6 +2290,7 @@ fn every_dynamic_load_callee_records_its_literal_specifier() {
         );
     }
     for call in [
+        "const loader = import.meta; loader.require(path);",
         "const loader = module; loader.require(path);",
         "const loader = { require }; loader.require(path);",
         "const m = loader.require(path);",
@@ -2306,6 +2307,15 @@ fn every_dynamic_load_callee_records_its_literal_specifier() {
             "{call}"
         );
     }
+    let imported = "import loader from './loader'; it('loads', () => { loader.require(path); });";
+    let tests = extract_tests(file, imported);
+    assert_eq!(tests.len(), 1);
+    assert!(
+        tests[0]
+            .dynamic_load_specifiers_in_file
+            .iter()
+            .any(|s| s == super::tests_extract::NON_LITERAL_LOAD)
+    );
     // Control: a callee outside the list records nothing.
     assert!(specifiers_of("jest.requireMock('../src/a')").is_empty());
 }

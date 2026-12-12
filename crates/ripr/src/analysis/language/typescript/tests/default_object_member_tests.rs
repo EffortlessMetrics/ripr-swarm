@@ -940,7 +940,7 @@ fn a_second_binding_the_resolver_cannot_place_withholds_beside_credited_controls
     for (label, binding) in [
         (
             "unrelated-require-member",
-            "const logger = { require: console.log }; const message = 'ready'; logger.require(message);",
+            "const message = 'ready'; logger.require(message);",
         ),
         ("package-default", "import lodash from 'lodash';"),
         ("package-namespace", "import * as path from 'node:path';"),
