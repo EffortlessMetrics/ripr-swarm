@@ -23414,6 +23414,7 @@ mod decorated_reach_tests;
 mod default_class_declaration_tests;
 mod default_object_member_tests;
 mod derived_operand_tests;
+mod direct_comparison_tests;
 mod directory_specifier_tests;
 mod dropped_operand_tests;
 mod dropped_term_tests;
