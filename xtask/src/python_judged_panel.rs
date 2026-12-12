@@ -1821,7 +1821,10 @@ mod tests {
                 "retained inventory aggregates drifted from the historical n=7 record: {aggregates:?}"
             ));
         }
-        if !missing_directions(aggregates).is_empty() || report.warnings.len() != 3 {
+        // Two historical hand-trimmed sweep renditions (click, six) keep a
+        // one-line anchor drift. The synthetic direct-boundary seed now flips
+        // the anchored line itself, so it no longer drifts.
+        if !missing_directions(aggregates).is_empty() || report.warnings.len() != 2 {
             return Err(format!(
                 "retained inventory lost coverage or drifted warnings: {:?}",
                 report.warnings
