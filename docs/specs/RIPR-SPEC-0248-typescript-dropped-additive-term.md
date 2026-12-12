@@ -24,6 +24,7 @@ Linked issues:
 - #7418 (evaluate a same-module call term)
 - #9515 (TypeScript grid false verdicts: property-test rows)
 - #9437 (false-exposed TypeScript rows: rounding-function swap)
+- #18872 (a non-zero term whose sum never reaches the returned value)
 - #17784 (string concatenation read as a numeric term)
 
 Linked PRs:
@@ -214,11 +215,11 @@ test may not need.
 
 ### Known limits
 
-- A non-zero fold is necessary, not sufficient. The fold does not ask
-  whether the tested call reaches the changed line (`if (a > 10) return
-  a + t;` tested with `f(1, 5)`) or whether the surrounding expression
-  still lets the term move the result (`c ? a : b + t`, `a ?? b + t`).
-  Those shapes keep the pre-rule credit.
+- A non-zero fold is necessary, not sufficient. Since #18872 a non-zero
+  fold keeps the credit only where the changed sum is the value every call
+  returns (see "Amendment 2026-12-10: the sum must reach the returned
+  value"). The fold still does not ask whether a non-literal operand
+  changes the result some other way.
 - Method shorthand and accessors in an object or class literal inside
   the owner body (`{ add(fee) { ... } }`) are not read as nested
   functions, and a declarator scan stops at its first `=`, so a nested
@@ -244,6 +245,67 @@ test may not need.
   identity (`"n=" + 0` differs from `"n="`). Dropping `+ name` from
   `greeting + name` therefore reads `weakly_exposed` even when the test
   pins `"Hi Bob"`. That costs a false gap, never false credit.
+
+## Amendment 2026-12-10: the sum must reach the returned value
+
+The over-credit audit (#18849, #18872) found rule 1 crediting a non-zero
+term that never moves the asserted value. `const unused = a + b;` becoming
+`const unused = a + b + b;`, tested with `expect(wrap(1, 5)).toBe(6)`,
+folds `b` to `5`, yet the returned `a + b` is unchanged and the test passes
+on both versions.
+
+A non-zero fold now keeps the credit only when all of these hold:
+
+- The changed line is the whole expression the owner returns: a
+  `return <expression>;` line (or the multi-line `return` rule 18 shares),
+  the body of an expression-bodied arrow, or the lone `return` of a
+  one-line owner `function f(a) { return <expression>; }`.
+- That `return` runs for every call: nothing before it in the owner can
+  branch or return early, and the owner is neither `async` nor a
+  generator (`changed_return_runs_unconditionally`).
+- The added or dropped span sits where nothing folds the sum away: every
+  bracket around it is a grouping `( )`, an array element `[ ]` or an
+  object property value `{ k: ... }` with no call, member, index or
+  optional chain applied to it, and beside the sum at every level there is
+  no operator that binds looser than `+` (comparison, logical, `??`,
+  conditional, bitwise, assignment, arrow, comma, `in`, `instanceof`,
+  `typeof`). Outer levels also may not scale the group with `*`, `/` or
+  `%`. A span inside a string or template literal is never credited.
+
+The same holds for a term witnessed by the string amendment (#17784): the
+audit's string cases (`wrap('a', '*')` with the dead store, the untaken
+branch and `(str + ch + ch).trim().slice(0, 1)`) are not credited.
+
+Otherwise the finding reads `weakly_exposed` with the missing line "The
+change to `wrap` only adds or drops the additive term `b`, which is not
+shown to reach the asserted value: ...". The amendment only withdraws
+credit.
+
+Acceptance examples (tested with `wrap(1, 5)`):
+
+- `const unused = a + b + b;` with `return a + b;` unchanged:
+  `weakly_exposed` (fixture `javascript_dropped_term_dead_store_control`).
+- `return a + b + b;` inside `if (a > 3) { ... }`: not credited. The
+  unentered-guard reader reads it first as `reachable_unrevealed`, because
+  no test call enters `a > 3`; this gate would otherwise leave it
+  `weakly_exposed`.
+- `return Math.sign(a + b + b);` and `(s + c + c).trim().slice(0, 1)`:
+  `weakly_exposed`.
+- `return a + b + b;`, `return 2 + (a + b + b);`,
+  `return { v: a + b + b };` and the arrow `(a, b) => a + b + b`:
+  `exposed`.
+
+Known limits:
+
+- A sum stored in a local and then returned unchanged
+  (`const t = a + b + b; return t;`) reads `weakly_exposed`; the local is
+  not followed to the `return`. That costs a missed credit, never a false
+  one.
+- A `return` after an early `if` that the tested call does not take, or
+  inside a branch it does take, reads `weakly_exposed`: the path condition
+  is not evaluated.
+- `2 * (a + b + b)` reads `weakly_exposed` even though a non-zero factor
+  keeps the change visible.
 
 ## Amendment 2026-10-22: rules 2 and 3
 
@@ -385,6 +447,9 @@ Known limits of rules 2 and 3:
 
 - `crates/ripr/src/analysis/language/typescript/dropped_term_guard.rs`:
   `ts_dropped_additive_term`, `ts_parameter_is_stable`.
+- `crates/ripr/src/analysis/language/typescript/dropped_term_reach.rs`:
+  `ts_term_span_reaches_value`, `ts_one_line_returned_expression`; called
+  from `ts_dropped_term_reaches_result` in `classifier.rs` (#18872).
 - `crates/ripr/src/analysis/language/typescript/classifier.rs`:
   `ts_apply_post_ladder_rules`, `ts_dropped_term_witness`.
 - `crates/ripr/src/analysis/language/typescript/value_hiding_guard.rs`:
