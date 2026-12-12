@@ -822,6 +822,44 @@ fn fifo_include_targets_do_not_block_the_run() -> Result<(), String> {
     Ok(())
 }
 
+/// #19017: `ripr init --mcp` read an existing `.mcp.json`,
+/// `.cursor/mcp.json` or `.codex/config.toml` behind only a symlink check, so
+/// a FIFO there blocked `open` forever. Each run must refuse it by name and
+/// write nothing.
+#[cfg(unix)]
+#[test]
+fn fifo_mcp_configs_are_refused_by_init() -> Result<(), String> {
+    let scratch = Scratch::new("fifo-init-mcp")?;
+    let cases: [(&str, &[&str]); 3] = [
+        (".mcp.json", &["init", "--mcp", "--root", "."]),
+        (
+            ".cursor/mcp.json",
+            &["init", "--mcp", "--agents", "cursor", "--root", "."],
+        ),
+        (
+            ".codex/config.toml",
+            &["init", "--mcp", "--agents", "codex", "--root", "."],
+        ),
+    ];
+    for (index, (config, args)) in cases.into_iter().enumerate() {
+        let root = scratch.path.join(format!("r{index}"));
+        let fifo = root.join(config);
+        if let Some(parent) = fifo.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("mkdir failed: {e}"))?;
+        }
+        plant_fifo(&fifo)?;
+        let ran = ripr(&root, args, &[])?;
+        assert_no_panic(&ran, &format!("init --mcp with a FIFO {config}"))?;
+        if ran.code == Some(0) || !ran.stderr.contains("is not a regular file") {
+            return Err(format!(
+                "expected a named refusal for a FIFO {config}\n{:?}\n{}",
+                ran.code, ran.stderr
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// A tracked source file replaced by a FIFO in the working tree is never
 /// opened under `--committed`, and the run says it is incomplete rather than
 /// reporting a clean zero.
@@ -870,6 +908,32 @@ fn fifo_metadata_files_are_refused_instead_of_blocking() -> Result<(), String> {
     fifo("Cargo.toml")?;
     let ran = ripr(&root, &["check"], &[])?;
     assert_no_panic(&ran, "fifo Cargo.toml")
+}
+
+/// #19025: `ripr first-pr` read the checkout's `xtask/src/command.rs` and
+/// `target/ripr/reports/repo-exposure-latency.json`, and `ripr doctor` read
+/// `target/ripr/reports/start-here.json`, with plain opens, so a FIFO at any
+/// of them blocked the run forever. Each run must now finish.
+#[cfg(unix)]
+#[test]
+fn fifo_first_pr_and_start_here_inputs_do_not_block() -> Result<(), String> {
+    let scratch = Scratch::new("fifo-first-pr")?;
+    let root = scratch.path.join("r");
+    repo(&root, change_lib)?;
+    let reports = root.join("target/ripr/reports");
+    fs::create_dir_all(root.join("xtask/src")).map_err(|e| format!("mkdir failed: {e}"))?;
+    fs::create_dir_all(&reports).map_err(|e| format!("mkdir failed: {e}"))?;
+    plant_fifo(&root.join("xtask/src/command.rs"))?;
+    plant_fifo(&reports.join("repo-exposure-latency.json"))?;
+    let ran = ripr(&root, &["first-pr", "--root", "."], &[])?;
+    assert_no_panic(&ran, "first-pr with FIFO checkout inputs")?;
+
+    let _ = fs::remove_file(reports.join("start-here.json"));
+    fs::write(reports.join("start-here.md"), "# Start here\n")
+        .map_err(|e| format!("write start-here.md failed: {e}"))?;
+    plant_fifo(&reports.join("start-here.json"))?;
+    let ran = ripr(&root, &["doctor"], &[])?;
+    assert_no_panic(&ran, "doctor with a FIFO start-here.json")
 }
 
 #[test]
