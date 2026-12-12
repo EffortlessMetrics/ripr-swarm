@@ -11,3 +11,14 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human.txt`
+
+## Pending — rust_let_bound_assertion_macro (2)
+
+Reason:
+RIPR-SPEC-0120: explain related test matches when ripr cannot name a test that would notice the change (#17440 item 6)
+
+Command:
+`cargo xtask goldens bless rust_let_bound_assertion_macro --reason "..."`
+
+Updated:
+- `expected/human.txt`
