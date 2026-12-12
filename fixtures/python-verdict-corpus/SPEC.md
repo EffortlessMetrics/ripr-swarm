@@ -105,6 +105,15 @@ this repository's license, one per test library or library feature:
   that `app`, with one exact assertion (discriminated) and one `is not None`
   assertion (not discriminated). Run under Python 3.13.18 and pytest 9.1.1;
   the second with FastAPI 0.141.1 and httpx 0.29.0.
+- `authored-py-pytest-route-client-patches`: #19385. A framework-free route
+  registry (the `mini.py` of `authored-py-pytest-route-clients`) whose client
+  fixtures are built over the route's own app, then changed before the test
+  reads them: `tests/decorated` stacks a second decorator that replaces the
+  registered client with a canned stub, and `tests/patched` imports an autouse
+  fixture from `support.patches` that swaps the client's `get`. Both exact
+  assertions pass after the edit, so the truth is `not_discriminated`, and
+  removing the decorator or the import makes both fail. Run under Python
+  3.13.18 and pytest 9.2.0.
 - `authored-py-pytest-fixture-patch`: RIPR-SPEC-0238's fixture-substitution
   read, one directory per case so a conftest reaches only its own test. An
   autouse conftest fixture, a requested module fixture and a `setUp`

@@ -3913,6 +3913,12 @@ fn client_app_source(
         return None;
     }
     let def = test.fixture_defs.iter().find(|def| def.name == root)?;
+    // Another decorator can replace the value pytest registers, and another
+    // fixture that runs in this test can patch the client before the request,
+    // so neither body says which application answers (#19385).
+    if def.extra_decorators || def.client_patch_possible {
+        return None;
+    }
     let application = super::route_client::fixture_client_app_name(&def.body_text)?;
     // The fixture's own local bindings are not module imports.
     if super::route_client::rebinds_name(&def.body_text, application.spelled_name()) {
@@ -3949,7 +3955,7 @@ fn client_app_source(
     let mut chain = def.client_fixture_chain.iter();
     for _ in 0..super::route_client::MAX_CLIENT_FIXTURE_CHAIN {
         let next = chain.next()?;
-        if next.name != parameter {
+        if next.name != parameter || next.extra_decorators {
             return None;
         }
         let returned = super::route_client::fixture_returned_name(&next.body_text)?;
