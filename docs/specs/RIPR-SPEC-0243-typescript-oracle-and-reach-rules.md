@@ -3692,7 +3692,9 @@ keys); do not take the next number.
   a class exported under its own name keeps its named reading; a
   `module.exports.prototype` write, a `default` property, a compound static
   write and an export read stay `no_static_path`. Runtime columns (Jest 29.7,
-  Vitest) are in the test comments.
+  Vitest) are in the test comments. The fixture
+  `fixtures/javascript_class_source_prototype_assign_withheld` and its
+  honesty-corpus case pin the `Object.assign` row at `no_static_path`.
 - #16314 (rule 29, replaced class method):
   `crates/ripr/src/analysis/language/typescript/tests/replaced_method_tests.rs`
   runs `analyze_diff` on a method replaced by a constructor `this.total = ...`

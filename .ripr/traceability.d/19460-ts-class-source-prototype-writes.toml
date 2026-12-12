@@ -7,6 +7,11 @@ tests = [
           "crates/ripr/tests/typescript_class_source_prototype_writes.rs::a_write_beside_the_whole_export_does_not_credit_a_named_require",
           "crates/ripr/tests/typescript_class_source_prototype_writes.rs::a_class_exported_both_ways_keeps_its_named_reading",
           "crates/ripr/tests/typescript_class_source_prototype_writes.rs::a_prototype_or_interop_write_through_the_export_stays_withheld",
+          "crates/ripr/src/analysis/language/typescript/prototype_write_guard/tests.rs::source_member_writes_skip_reparenting_and_name_alias_members",
+          "fixtures/javascript_class_source_prototype_assign_withheld",
+]
+fixtures = [
+  "fixtures/javascript_class_source_prototype_assign_withheld",
 ]
 code = [
   "crates/ripr/src/analysis/language/typescript/commonjs_default_class.rs",
