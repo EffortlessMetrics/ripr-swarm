@@ -7554,6 +7554,32 @@ fn assertion_is_self_comparing(assertion: &TypeScriptAssertion, observed: &str) 
     normalize(expected) == normalize(observed)
 }
 
+/// A spread leaves argument positions unknown even after a literal table
+/// row has been substituted. Only an assertion on the owner call itself
+/// supports naming this limitation (#11256).
+fn ts_observes_spread_call(
+    candidate: &TypeScriptRelatedCandidate<'_>,
+    owner: &TypeScriptOwner,
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+) -> bool {
+    let test = candidate.test;
+    if !candidate.relation.uses_oracle()
+        || !test.body_text.contains("...")
+        || local_identifier_declared_in_test_body(&test.body_text, &owner.name)
+    {
+        return false;
+    }
+    let names = ts_owner_call_names(candidate, owner, alias_map, workspace_root);
+    let receivers = unshadowed_owner_namespace_receivers(test, owner, alias_map, workspace_root);
+    test.assertions.iter().any(|assertion| {
+        assertion.oracle_strength.rank() >= OracleStrength::Strong.rank()
+            && ts_oracle_kind_matches_seam(&assertion.oracle_kind, &ProbeFamily::Predicate)
+            && ts_observed_owner_call_arguments(test, assertion, &names, owner, &receivers)
+                .is_some_and(|args| args.iter().any(|arg| starts_with_spread(arg)))
+    })
+}
+
 /// Build the named limitation for a predicate whose boundary no strong
 /// assertion reaches (RIPR-SPEC-0027 boundary witness).
 pub(crate) fn ts_predicate_boundary_limitation(
@@ -11264,6 +11290,23 @@ fn classify_resolved_owner_once(
                 },
             ));
 
+    let spread_limitation = if !boundary_witnessed
+        && let TsPredicateBoundary::Parsed { left, right, .. } = &predicate_boundary
+        && related_candidates
+            .iter()
+            .zip(&predicate_activations)
+            .any(|(candidate, activation)| {
+                *activation == TypeScriptPredicateActivation::Unresolved
+                    && ts_observes_spread_call(candidate, owner, alias_map, workspace_root)
+            }) {
+        Some(format!(
+            "A strong assertion observes a call to `{}` with spread arguments. ripr cannot determine whether those inputs exercise the changed predicate boundary `{left} == {right}`.",
+            owner.name
+        ))
+    } else {
+        None
+    };
+
     let (class, reach_state, observe_state, discriminate_state, missing) = if related.is_empty()
         && is_private_member_owner(owner)
     {
@@ -11458,6 +11501,8 @@ fn classify_resolved_owner_once(
                 })
         } else if boundary_witnessed {
             ts_observation_guard_limitation(&probe_shape, boundary_text, changed_field.as_ref())
+        } else if let Some(limitation) = &spread_limitation {
+            limitation.clone()
         } else {
             ts_predicate_boundary_limitation(&probe_shape, boundary_text, &owner.name)
         };
@@ -12011,6 +12056,7 @@ fn classify_resolved_owner_once(
         // changed predicate boundary. An unrecognised line shape has no
         // predicate to witness, so it must not claim one (#8672).
         match missing_discriminators.first() {
+            _ if let Some(limitation) = &spread_limitation => limitation.clone(),
             _ if !probe_shape.specific => "TypeScript preview adapter: strong oracle found but the preview adapter does not recognise the shape of the changed line; discriminate unknown.".to_string(),
             Some(discriminator) => format!(
                 "TypeScript preview adapter: strong oracle found but no strong assertion observes an owner call at the changed predicate boundary; missing proof: `{}`.",
