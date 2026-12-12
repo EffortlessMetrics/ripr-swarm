@@ -162,7 +162,7 @@ fn render_body(
         body.push_str(&format!("Changed-line findings requiring manual review: {}. First: {} — {}. Inspect the changed behavior and its tests in the diff check report.\n\n", digest.limited.len(), code(&format!("{}:{}", text(&row["file"]), row["line"])), code(&crate::output::review_comments::digest::limitation_label(row))));
     }
     if digest.is_clean() {
-        body.push_str("RIPR found no weak-evidence spots in this revision (static, advisory; not a statement that the tests are sufficient).\n");
+        body.push_str("RIPR found no weak-evidence spots on the changed lines of this revision (static, advisory; not a statement that the tests are sufficient).\n");
     }
     if !rows.is_empty() {
         let spots = if total == 1 {
@@ -200,6 +200,9 @@ fn render_body(
         {
             body.push_str(&format!("\nStart the top repair: `{command}`\n"));
         }
+    }
+    if let Some(context) = digest.context_note() {
+        body.push_str(&format!("\n{context}\n"));
     }
     if let Some(url) = safe_url(run_url) {
         body.push_str(&format!("\n[Full report and artifacts]({url})\n"));
