@@ -31,7 +31,7 @@ fn git_output_with_input(args: &[&str], input: Vec<u8>) -> Result<std::process::
         .map_err(|err| format!("failed to run read-only git probe: {err}"))?;
     writer
         .join()
-        .map_err(|_| "read-only git probe input writer panicked".to_string())?
+        .map_err(|panic| format!("read-only git probe input writer panicked: {panic:?}"))?
         .map_err(|err| format!("failed to write read-only git probe input: {err}"))?;
     Ok(output)
 }
