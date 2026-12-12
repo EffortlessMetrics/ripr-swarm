@@ -12,7 +12,8 @@
 //! 5. `shutdown` returns a `null` result and transitions state;
 //! 6. requests after `shutdown` fail `-32600` (InvalidRequest per LSP);
 //! 7. the `exit` notification terminates the process;
-//! 8. stdin EOF / malformed frames do not hang the server;
+//! 8. stdin EOF / malformed frames do not hang the server, and a refused
+//!    well-framed body is answered without ending the session (#14219);
 //! 9. transport/typed-payload bounds stay bounded under adversarial input
 //!    (issue #2034);
 //! 10. `ripr.collectContext` / `ripr.collectEvidenceContext` with a missing
@@ -162,6 +163,10 @@ struct LspSession {
     stdin: Option<ChildStdin>,
     events: Receiver<WireEvent>,
     next_id: u64,
+    /// Reply `null` to every server-to-client request as it is read, the way
+    /// an editor acknowledges `client/registerCapability`. Off by default:
+    /// most cases model a client that never answers.
+    answer_server_requests: bool,
 }
 
 impl LspSession {
@@ -226,6 +231,7 @@ impl LspSession {
             stdin: Some(stdin),
             events,
             next_id: 1,
+            answer_server_requests: false,
         })
     }
 
@@ -323,7 +329,16 @@ impl LspSession {
             .checked_duration_since(Instant::now())
             .ok_or_else(|| format!("timed out waiting {RESPONSE_TIMEOUT:?} for {waiting_for}"))?;
         match self.events.recv_timeout(remaining) {
-            Ok(WireEvent::Message(message)) => Ok(message),
+            Ok(WireEvent::Message(message)) => {
+                if self.answer_server_requests
+                    && message.get("method").is_some()
+                    && let Some(id) = message.get("id")
+                {
+                    let reply = serde_json::json!({"jsonrpc": "2.0", "id": id, "result": null});
+                    self.send_frame(reply.to_string().as_bytes())?;
+                }
+                Ok(message)
+            }
             Ok(WireEvent::Failed(err)) => Err(format!(
                 "stdout framing failed while awaiting {waiting_for}: {err}"
             )),
@@ -1054,6 +1069,70 @@ fn malformed_frame_yields_parse_error_then_the_server_exits() -> Result<(), Stri
     ))
 }
 
+/// #14219: one well-framed body the codec refuses gets the codec's own
+/// null-id error, and the session keeps serving the frames behind it: a
+/// request is answered and `shutdown` then `exit` still exits 0. Unlike a
+/// header violation (above), the frame boundary is intact, so there is a
+/// next frame to recover at.
+fn refused_body_is_answered_and_the_session_keeps_serving(
+    body: &[u8],
+    code: i64,
+    case: &str,
+) -> Result<(), String> {
+    let mut session = LspSession::spawn()?;
+    handshake(&mut session)?;
+    session.send_frame(body)?;
+    let deadline = Instant::now() + RESPONSE_TIMEOUT;
+    let reply = loop {
+        let message = session.await_message(deadline, case)?;
+        if message.get("error").is_some() {
+            break message;
+        }
+    };
+    if !reply.get("id").is_some_and(serde_json::Value::is_null) {
+        return Err(format!(
+            "{case}: the reply must carry a null id, got: {reply}"
+        ));
+    }
+    if reply
+        .pointer("/error/code")
+        .and_then(serde_json::Value::as_i64)
+        != Some(code)
+    {
+        return Err(format!("{case}: expected error {code}, got: {reply}"));
+    }
+    let hover = session.request("textDocument/hover", hover_params())?;
+    expect_result(&hover, &format!("hover after {case}"))?;
+    shutdown_exit_and_wait(&mut session)
+}
+
+#[test]
+fn lone_surrogate_did_open_is_answered_and_the_session_keeps_serving() -> Result<(), String> {
+    // `JSON.stringify` writes an unpaired surrogate in a JavaScript string
+    // as this escape; serde_json refuses it, so before #14219 the whole
+    // session ended and an editor reopening the buffer looped on restarts.
+    refused_body_is_answered_and_the_session_keeps_serving(
+        br#"{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///ripr-lsp-lifecycle/lone.rs","languageId":"rust","version":1,"text":"fn f() {} // \ud800"}}}"#,
+        PARSE_ERROR,
+        "lone-surrogate didOpen",
+    )
+}
+
+#[test]
+fn invalid_request_body_is_answered_and_the_session_keeps_serving() -> Result<(), String> {
+    refused_body_is_answered_and_the_session_keeps_serving(
+        br#"{"jsonrpc":"2.0","id":3,"method":7}"#,
+        INVALID_REQUEST,
+        "request with a numeric method",
+    )?;
+    refused_body_is_answered_and_the_session_keeps_serving(
+        b"42",
+        INVALID_REQUEST,
+        "bare JSON number",
+    )?;
+    refused_body_is_answered_and_the_session_keeps_serving(b"{nope", PARSE_ERROR, "non-JSON body")
+}
+
 // ── `InitializeParams.processId` (documented limitation) ──
 
 #[test]
@@ -1214,13 +1293,8 @@ fn deeply_nested_json_is_rejected_bounded() -> Result<(), String> {
     if rendered.contains("[[[[") {
         return Err("deeply nested JSON: rejection must not echo the payload".to_string());
     }
-    let status = session.wait_exit(EXIT_TIMEOUT)?;
-    if status.success() {
-        return Ok(());
-    }
-    Err(format!(
-        "deeply nested JSON: expected exit code 0 after rejection, got: {status}"
-    ))
+    // The frame boundary is intact, so the session keeps serving (#14219).
+    shutdown_exit_and_wait(&mut session)
 }
 
 #[test]
@@ -3000,11 +3074,39 @@ fn build_one_file_python_worktree_diff(root: &Path) -> Result<PathBuf, String> {
     Ok(file)
 }
 
-fn is_terminal_analysis_state(state: Option<&str>) -> bool {
-    matches!(
-        state,
-        Some("succeeded" | "failed" | "cancelled" | "stopped")
-    )
+fn is_terminal_analysis_attempt(message: &serde_json::Value) -> bool {
+    message.get("method").and_then(serde_json::Value::as_str) == Some("ripr/analysisStatus")
+        && message
+            .pointer("/params/attempt_id")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|id| !id.is_empty())
+        && matches!(
+            message
+                .pointer("/params/state")
+                .and_then(serde_json::Value::as_str),
+            Some("succeeded" | "failed" | "cancelled" | "stopped")
+        )
+}
+
+#[test]
+fn startup_status_is_not_a_terminal_analysis_attempt() -> Result<(), String> {
+    let status = |state: &str, attempt_id: Option<&str>| {
+        serde_json::json!({
+            "method": "ripr/analysisStatus",
+            "params": { "state": state, "attempt_id": attempt_id }
+        })
+    };
+    if is_terminal_analysis_attempt(&status("stopped", None))
+        || is_terminal_analysis_attempt(&status("stopped", Some("")))
+        || is_terminal_analysis_attempt(&status("running", Some("2")))
+        || !is_terminal_analysis_attempt(&status("succeeded", Some("2")))
+    {
+        return Err(
+            "only a terminal status for an actual analysis attempt should finish the wait"
+                .to_string(),
+        );
+    }
+    Ok(())
 }
 
 /// Open and save the changed Python file, then return the last terminal
@@ -3049,6 +3151,7 @@ fn open_save_and_read_terminal_status(
         })),
     )?;
 
+    // Initialization can publish stopped/no_snapshot before the save's attempt starts.
     let deadline = Instant::now() + ANALYSIS_TIMEOUT;
     let mut published = Vec::new();
     let mut terminal: Option<serde_json::Value> = None;
@@ -3060,13 +3163,7 @@ fn open_save_and_read_terminal_status(
             published.push(message);
             continue;
         }
-        if message.get("method").and_then(serde_json::Value::as_str) == Some("ripr/analysisStatus")
-            && is_terminal_analysis_state(
-                message
-                    .pointer("/params/state")
-                    .and_then(serde_json::Value::as_str),
-            )
-        {
+        if is_terminal_analysis_attempt(&message) {
             terminal = Some(message);
         }
     }
@@ -3080,13 +3177,7 @@ fn open_save_and_read_terminal_status(
             published.push(message);
             continue;
         }
-        if message.get("method").and_then(serde_json::Value::as_str) == Some("ripr/analysisStatus")
-            && is_terminal_analysis_state(
-                message
-                    .pointer("/params/state")
-                    .and_then(serde_json::Value::as_str),
-            )
-        {
+        if is_terminal_analysis_attempt(&message) {
             terminal = Some(message);
         }
     }

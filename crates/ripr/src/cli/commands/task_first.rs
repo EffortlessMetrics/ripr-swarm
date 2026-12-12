@@ -18,7 +18,7 @@ use crate::cli::CommandError;
 use crate::cli::agent::{
     AgentCardOptions, AgentRepairOptions, AgentRepairPhase, AgentStatusOptions,
 };
-use crate::cli::commands_context::ensure_command_root;
+use crate::cli::commands_context::ensure_command_root_noted;
 use crate::cli::help;
 use crate::cli::parse::{expect_value, reconcile_root};
 use crate::cli::suggest::unknown_argument;
@@ -465,7 +465,7 @@ fn run_facade_repair(mut options: RepairFacadeOptions) -> Result<(), CommandErro
         options.root_explicit,
     )
     .map_err(|message| typed_decision(RepairRefusalCode::UnanchoredRoot, message))?;
-    ensure_command_root(&options.root, "repair")?;
+    ensure_command_root_noted(&options.root, "repair")?;
     // #15488: a repair attempt starts only at the exact Git top-level, so a
     // start decided under a subdirectory root would refuse at the before
     // phase. Refuse here, before the selector reads or writes anything,
@@ -797,7 +797,7 @@ fn run_facade_continue(mut options: ContinueFacadeOptions) -> Result<(), Command
     // the attempt lookup or the repair-start explanation can read the tree.
     super::check::resolve_implicit_command_root_refusing(&mut options.root, options.root_explicit)
         .map_err(|message| typed_decision(RepairRefusalCode::UnanchoredRoot, message))?;
-    ensure_command_root(&options.root, "continue")?;
+    ensure_command_root_noted(&options.root, "continue")?;
     match select_continue_attempt(&options.root, options.attempt_id.as_deref()).map_err(
         |error| {
             CommandError::from(super::agent::repair_attempt_input_error(
@@ -976,12 +976,18 @@ fn run_facade_continue(mut options: ContinueFacadeOptions) -> Result<(), Command
                 items: candidates
                     .iter()
                     .take(MAX_LISTED)
-                    .map(|id| {
+                    .map(|candidate| {
                         crate::output::refusal::RefusalChoice::new(
-                            format!("repair attempt {id}"),
+                            format!(
+                                "repair attempt {} ({})",
+                                candidate.attempt_id,
+                                continue_candidate_subject(candidate)
+                            ),
                             format!(
                                 "ripr continue --attempt {} --root {root}",
-                                crate::agent::loop_commands::shell_arg(id.as_str())
+                                crate::agent::loop_commands::shell_arg(
+                                    candidate.attempt_id.as_str()
+                                )
                             ),
                         )
                     })
@@ -991,8 +997,12 @@ fn run_facade_continue(mut options: ContinueFacadeOptions) -> Result<(), Command
                 "ripr: {} current attempts under {root}; select one explicitly:\n",
                 candidates.len()
             );
-            for id in candidates.iter().take(MAX_LISTED) {
-                rendered.push_str(&format!("  {id}\n"));
+            for candidate in candidates.iter().take(MAX_LISTED) {
+                rendered.push_str(&format!(
+                    "  {}  {}\n",
+                    candidate.attempt_id,
+                    continue_candidate_subject(candidate)
+                ));
             }
             if candidates.len() > MAX_LISTED {
                 rendered.push_str(&format!("  (and {} more)\n", candidates.len() - MAX_LISTED));
@@ -1007,6 +1017,21 @@ fn run_facade_continue(mut options: ContinueFacadeOptions) -> Result<(), Command
                 choices,
             ))
         }
+    }
+}
+
+/// What an attempt offered for selection repairs (#15266): the changed
+/// `file:line` from its retained packet, else its seam id with the missing
+/// location said plainly.
+fn continue_candidate_subject(candidate: &crate::app::task_first::ContinueCandidate) -> String {
+    match &candidate.location {
+        // Repository-derived text: escape control and bidi characters once so
+        // the stderr line and the JSON label agree.
+        Some(location) => format!("repairs {}", crate::terminal_text::single_line(location)),
+        None => format!(
+            "seam {}; changed location not retained",
+            crate::terminal_text::single_line(&candidate.seam_id)
+        ),
     }
 }
 
@@ -1267,6 +1292,9 @@ fn run_facade_status(mut options: StatusFacadeOptions) -> Result<(), CommandErro
     // of reporting "no repair state" about a tree that is not a project.
     super::check::resolve_implicit_command_root_refusing(&mut options.root, options.root_explicit)
         .map_err(|message| typed_decision(RepairRefusalCode::UnanchoredRoot, message))?;
+    // Checked here so the refusal names `status`, the command typed, not
+    // the shared `agent status` body.
+    ensure_command_root_noted(&options.root, "status")?;
     super::agent::run_agent_status(AgentStatusOptions {
         out_dir: None,
         root: options.root,

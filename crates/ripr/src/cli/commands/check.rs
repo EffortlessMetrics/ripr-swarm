@@ -978,6 +978,8 @@ fn check_inner(
     let mut candidate_base: Option<String> = None;
     let mut quiet = false;
     let mut scope_include: Vec<String> = Vec::new();
+    // #17936: positional PATHs as typed; bound once the root is known.
+    let mut scope_positional: Vec<String> = Vec::new();
     let mut scope_exclude: Vec<String> = Vec::new();
     if let Some(all) = help_request(args) {
         help::print_check_help(all);
@@ -1159,10 +1161,22 @@ fn check_inner(
             // `help_request` already consumed `--all` alongside `--help`; here
             // it has no `--help` to widen, so it is still an unknown argument.
             "--all" => return Err(unknown_argument("check", "--all")),
+            // #17342: `ripr check help` is a help request in the wrong order,
+            // not a path; as a scope it only failed later with
+            // scope_filter_matched_nothing. `--path help` still scopes to a
+            // path of that name.
+            "help" => {
+                return Err(
+                    "`help` after `ripr check` is not a path. For check's help, run \
+                            `ripr help check`; to limit the run to a path named `help`, pass \
+                            `--path help`."
+                        .into(),
+                );
+            }
             // #14307: a bare argument is a `--path` scope, like `git diff
             // PATH`; it shares --path's matching and fail-closed refusal.
             path if !path.is_empty() && !path.starts_with('-') => {
-                scope_include.push(path.to_string());
+                scope_positional.push(path.to_string());
             }
             other => return Err(unknown_argument("check", other)),
         }
@@ -1356,6 +1370,28 @@ fn check_inner(
     // before any analysis starts.
     // #16956: the outside-root hint names a bare `ripr check --root <top>`,
     // so it only fits a run that chose no diff source, base or file scope.
+    // #17936: a positional PATH may be absolute or relative to the current
+    // directory; bind it to the repository-relative pattern --path takes.
+    for typed in scope_positional {
+        match super::check_positional_scope::bind_positional_scope_path(
+            &typed,
+            &input.root,
+            Path::new("."),
+        ) {
+            Ok(pattern) => scope_include.push(pattern),
+            Err(message) => {
+                return Err(super::check_fanout::refuse(
+                    super::check_fanout::refusal_destination(
+                        fanout_custody.as_ref(),
+                        output_dir.as_deref(),
+                    ),
+                    &envelope_input,
+                    effective_format,
+                    message,
+                ));
+            }
+        }
+    }
     let file_scope_provided = !scope_include.is_empty() || !scope_exclude.is_empty();
     if !scope_include.is_empty() || !scope_exclude.is_empty() {
         let refusal = if input.format.is_repo_scope() {
@@ -1697,7 +1733,7 @@ fn check_inner(
         // Post-subject-config snapshot: the candidate tree's config won.
         envelope_input = input.clone();
     }
-    for warning in &config.deprecation_warnings {
+    for warning in &config.load_warnings {
         eprintln!("ripr: warning: {warning}");
     }
     if let Some(custody) = fanout_custody.as_mut() {
