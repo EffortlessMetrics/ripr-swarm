@@ -1275,13 +1275,13 @@ rejected alternative. Any can be reversed later without touching the rest.
   reach filter disabled each still read a gap (other execution admissions
   already refused the assertion), so these cases guard the verdict and the
   unit tests above pin the oracle change itself.
-- Existing: `crates/ripr/tests/test_case_arrow_expected_value.rs` (rule 9,
+- Existing: `crates/ripr/tests/rust_test_attribute_contracts/test_case_arrow_expected_value.rs` (rule 9,
   examples 38 to 40, with the corpus case
   `lib-test-case-arrow-expected-value`).
-- `crates/ripr/tests/test_case_row_boundary_inputs.rs` (rule 9 row inputs,
+- `crates/ripr/tests/rust_test_attribute_contracts/test_case_row_boundary_inputs.rs` (rule 9 row inputs,
   examples 45 to 47) and the `test_case_*` unit tests in
   `crates/ripr/src/analysis/value_resolution/tests.rs`.
-- `crates/ripr/tests/rstest_named_case_rows.rs` (rule 9 named rstest rows,
+- `crates/ripr/tests/rust_test_attribute_contracts/rstest_named_case_rows.rs` (rule 9 named rstest rows,
   #15341) and `extract_rstest_cases_reads_named_case_rows`.
 
 ## Implementation Mapping
