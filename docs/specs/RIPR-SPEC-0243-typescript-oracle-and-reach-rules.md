@@ -458,6 +458,14 @@ imports, look-alike specifiers and same-named local helpers stay unbound.
 - An assertion inside a nested callback (`forEach`, `waitFor`, `act`, a
   subtest) or inside a declaration initializer is not collected, except
   the three forms RIPR-SPEC-0246 rule 2 names.
+  When the only statement of a parameterless test arrow is
+  `await waitFor(() => expect(owner(...)).toBe(...))`, the finding names
+  `typescript_test_extraction_partial` at the inner assertion (#6594).
+  This also covers other recognized direct matcher calls and a callback
+  block with that single statement. Both callback arrows must be
+  parameterless. The names must be ambient globals or named value imports
+  of `waitFor` from Testing Library DOM or React and `expect` from Jest,
+  Vitest or Bun. This disclosure grants no callback execution credit.
 
 **Rule 11. An inline literal table reads one concrete case per row.**
 Added after the TypeScript verdict corpus (#6686, #6654) showed
@@ -835,7 +843,12 @@ the `rejects` exact-error override, so neither re-raises it. Owner:
   it observes emptiness of the receiver, leaving its element values and order
   open (#15342). The property terminals `true`, `false`, `ok`,
   `null`, `undefined` and `exist` are `smoke_only` / smoke. Any other
-  chain word or terminal yields no assertion.
+  chain word or terminal yields no assertion. A test whose only
+  statement is `expect(owner(...)).to.be.a("number")` or the same chain
+  with `an` and a string literal names
+  `typescript_custom_matcher_unresolved` at that call. The test must use
+  a parameterless arrow and the named `expect` import from Chai. The
+  unresolved part is the terminal type check (#6594).
 
 **Rule 10. A literal message check in chai or `node:assert` pins the
 error.** Added 2026-10-05 after the TypeScript verdict corpus (#6686)
@@ -918,8 +931,11 @@ passes on the old code reaches it and fails on the edit. Both cases need the cha
   not the class decision.
 - `oracle_confidence` is high for a strong oracle with a literal expected
   value, medium for any other strong or medium oracle, low for weak or
-  smoke, and unknown otherwise. A non-literal matcher argument (including
-  a regex) adds `typescript_dynamic_assertion_unresolved` and does not
+  smoke, and unknown otherwise. A single string message stored as an error
+  payload counts as a literal for `toThrow`, `toThrowError`, their
+  `rejects` forms and Chai `throw` (#6594). Class references, compound
+  payloads and regular expressions keep their existing grades. A
+  non-literal matcher argument (including a regex) adds `typescript_dynamic_assertion_unresolved` and does not
   change the class.
   (Amended 2026-10-30, #10682: the limitation is added only for an assertion
   in the changed seam's oracle family (RIPR-SPEC-0104
