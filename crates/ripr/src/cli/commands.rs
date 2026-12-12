@@ -275,7 +275,22 @@ pub(super) fn evidence_health(args: &[String]) -> Result<(), String> {
         return Ok(());
     }
 
-    let options = parse_evidence_health_options(args)?;
+    let mut options = parse_evidence_health_options(args)?;
+    // #17768: resolve the workspace root the way `ripr check` does (a typed
+    // `--root` is kept) and anchor the default and relative report paths to it.
+    resolve_implicit_command_root(&mut options.root, options.root_explicit)?;
+    options.out = output::path::anchor_under_root(&options.root, &options.out);
+    options.out_md = output::path::anchor_under_root(&options.root, &options.out_md);
+    // Compare the destinations as anchored: the typed spellings are not the
+    // files the command opens and writes.
+    refuse_output_naming_input(
+        "evidence-health",
+        &[("--out", &options.out), ("--out-md", &options.out_md)],
+        &[(
+            "--mutation-calibration",
+            options.mutation_calibration.as_deref(),
+        )],
+    )?;
     // #15249: the shared root refusal (with its imperative next step); it also
     // checks the output containment the analysis below needs, because it
     // writes the seam cache under `target/ripr/cache`.
@@ -1271,13 +1286,9 @@ fn parse_evidence_health_options(args: &[String]) -> Result<EvidenceHealthOption
         i += 1;
     }
 
-    refuse_output_naming_input(
-        "evidence-health",
-        &[("--out", &out), ("--out-md", &out_md)],
-        &[("--mutation-calibration", mutation_calibration.as_deref())],
-    )?;
     Ok(EvidenceHealthOptions {
         root,
+        root_explicit,
         out,
         out_md,
         mutation_calibration,

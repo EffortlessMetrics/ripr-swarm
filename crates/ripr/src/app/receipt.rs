@@ -122,6 +122,10 @@ pub(crate) struct ReceiptCheckOptions {
     /// Emit the machine-readable JSON verdict envelope instead of the human
     /// sentence.  Opt-in only; the prose output remains the default.
     pub(crate) json: bool,
+    /// Resolved repository root (#17768). The default receipt location
+    /// (`--gap` without `--path`) is read under it; `None` reads under the
+    /// current directory. `--path` and `--ledger` stay as typed.
+    pub(crate) root: Option<PathBuf>,
 }
 
 /// Write a receipt JSON according to RIPR-SPEC-0079 and return the rendered
@@ -129,8 +133,11 @@ pub(crate) struct ReceiptCheckOptions {
 pub(crate) fn write_receipt(opts: &ReceiptWriteOptions) -> Result<String, String> {
     validate_write_options(opts)?;
 
-    let repository_root = std::env::current_dir()
-        .map_err(|err| format!("resolve receipt repository root failed: {err}; run ripr from an existing directory inside the repository"))?;
+    let repository_root = match opts.root.as_deref() {
+        Some(root) => root.to_path_buf(),
+        None => std::env::current_dir()
+            .map_err(|err| format!("resolve receipt repository root failed: {err}; run ripr from an existing directory inside the repository"))?,
+    };
     let actual_head =
         crate::agent::artifact::current_git_head(&repository_root).map_err(|err| {
             // Git resolved HEAD, but to an id receipts cannot bind (for
@@ -260,7 +267,15 @@ impl ReceiptCheckReport {
 pub(crate) fn check_receipt_report(
     opts: &ReceiptCheckOptions,
 ) -> Result<ReceiptCheckReport, String> {
-    let path = resolve_check_path(opts)?;
+    let base = opts.root.as_deref().unwrap_or(Path::new(""));
+    let resolved = resolve_check_path_from(opts, base)?;
+    // Only the canonical default location is root-relative; `--path` is a
+    // path the caller typed and is read as typed.
+    let path = if opts.path.is_none() {
+        crate::output::path::anchor_under_root(base, &resolved)
+    } else {
+        resolved
+    };
     // The path as ripr opens it. `display_path` is a stable identity encoding
     // that escapes `%` again, and a default receipt file name already contains
     // `%XX`; it printed a name no file has (#15899).
@@ -273,9 +288,19 @@ pub(crate) fn check_receipt_report(
             } else {
                 "or pass the correct path"
             };
+            // #17768: name the root the default location was read under, so
+            // the next step writes where this check looked.
+            let root_flag = if base.as_os_str().is_empty() || base == Path::new(".") {
+                String::new()
+            } else {
+                format!(
+                    " --root {}",
+                    crate::agent::loop_commands::shell_arg(&crate::output::path::human_path(base))
+                )
+            };
             format!(
                 "receipt at {displayed} not found or unreadable. Write one first with \
-                 `ripr receipt write` (see `ripr receipt write --help` for the required flags), \
+                 `ripr receipt write{root_flag}` (see `ripr receipt write --help` for the required flags), \
                  {pass_path}"
             )
         } else {
@@ -780,6 +805,7 @@ fn legacy_receipt_is_confined(base: &Path, legacy: &Path) -> bool {
     }
 }
 
+#[cfg(test)]
 fn resolve_check_path(opts: &ReceiptCheckOptions) -> Result<PathBuf, String> {
     resolve_check_path_from(opts, Path::new(""))
 }

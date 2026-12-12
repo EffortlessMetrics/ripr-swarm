@@ -38,7 +38,10 @@ fn run_record(args: &[String]) -> Result<(), String> {
         print!("{}", help::render_command_help(FEEDBACK_RECORD_HELP, &[]));
         return Ok(());
     }
-    let (options, json) = parse_record_options(args)?;
+    let (mut options, json, root_explicit) = parse_record_options(args)?;
+    // #17768: resolve the workspace root the way `ripr check` does (a typed
+    // `--root` is kept), so the receipt lands under `<root>/target/ripr/feedback`.
+    super::check::resolve_implicit_command_root(&mut options.root, root_explicit)?;
     // #14222: a mistyped `--root` is refused by the shared validator instead of
     // being created as a new directory tree.
     ensure_command_root_noted(&options.root, "feedback record")?;
@@ -67,7 +70,11 @@ fn run_export(args: &[String]) -> Result<(), String> {
         print!("{}", help::render_command_help(FEEDBACK_EXPORT_HELP, &[]));
         return Ok(());
     }
-    let (options, json, out) = parse_export_options(args)?;
+    let (mut options, json, out, root_explicit) = parse_export_options(args)?;
+    // #17768: same root resolution as `feedback record`; a relative `--out`
+    // resolves against the resolved root.
+    super::check::resolve_implicit_command_root(&mut options.root, root_explicit)?;
+    let out = out.map(|out| crate::output::path::anchor_under_root(&options.root, &out));
     // #14222: a mistyped `--root` is refused by the shared validator instead of
     // being created as a new directory tree.
     ensure_command_root_noted(&options.root, "feedback export")?;
@@ -93,7 +100,7 @@ fn run_export(args: &[String]) -> Result<(), String> {
 
 pub(in crate::cli) fn parse_record_options(
     args: &[String],
-) -> Result<(RecordFeedbackOptions, bool), String> {
+) -> Result<(RecordFeedbackOptions, bool, bool), String> {
     let mut snapshot_id: Option<String> = None;
     let mut canonical_item: Option<String> = None;
     let mut route_digest: Option<String> = None;
@@ -226,12 +233,13 @@ pub(in crate::cli) fn parse_record_options(
             live_identity: None,
         },
         json,
+        root_explicit,
     ))
 }
 
 pub(in crate::cli) fn parse_export_options(
     args: &[String],
-) -> Result<(ExportFeedbackOptions, bool, Option<PathBuf>), String> {
+) -> Result<(ExportFeedbackOptions, bool, Option<PathBuf>, bool), String> {
     let mut root = PathBuf::from(".");
     let mut root_explicit = false;
     let mut route_quality = None;
@@ -272,6 +280,7 @@ pub(in crate::cli) fn parse_export_options(
         },
         json,
         out,
+        root_explicit,
     ))
 }
 
@@ -352,8 +361,10 @@ Options:
                         secret patterns. Best-effort, not a secret detector.
   --idempotency-key KEY Repeat of the same key and payload reuses one record.
                         A different payload with the same key is a conflict.
-  --root PATH           Repository root. Default `.`. Writes
-                        target/ripr/feedback/<key>.json.
+  --root PATH           Repository root. Defaults to the current
+                        directory, then walks up to the enclosing workspace or
+                        package, or the git top level; `--root .` pins this
+                        directory. Writes <root>/target/ripr/feedback/<key>.json.
   --json                Print the receipt JSON, including policy_effects unchanged.
   --file PATH           Rejected. Identity is --snapshot plus optional --item,
                         not a current file/line.
@@ -370,13 +381,16 @@ pub(in crate::cli) const FEEDBACK_EXPORT_HELP: &str = r#"Join local usefulness-f
 Usage: ripr feedback export [--root PATH] [--route-quality PATH] [--out PATH] [--json]
 
 Options:
-  --root PATH             Repository root. Default `.`. Reads
-                          target/ripr/feedback/*.json.
+  --root PATH             Repository root. Defaults to the current
+                          directory, then walks up to the enclosing workspace or
+                          package, or the git top level; `--root .` pins this
+                          directory. Reads <root>/target/ripr/feedback/*.json.
   --route-quality PATH    Existing route-quality.json. Default
-                          target/ripr/reports/route-quality.json. Missing input
+                          <root>/target/ripr/reports/route-quality.json. Missing input
                           still reports unmatched receipts; it does not invent
                           objective movement.
-  --out PATH              Write the join JSON. Export is explicit and
+  --out PATH              Write the join JSON; a relative path resolves against
+                          the resolved root. Export is explicit and
                           previewable: omitting --out prints the document.
   --json                  Print JSON even when --out is set.
 

@@ -203,6 +203,8 @@ const CASES: &[Case] = &[
         args: &[
             "policy",
             "readiness",
+            "--root",
+            ".",
             "--gate-decision",
             "art/in.json",
             "--out",
@@ -296,6 +298,8 @@ const CASES: &[Case] = &[
         args: &[
             "policy",
             "readiness",
+            "--root",
+            ".",
             "--previous-readiness",
             "art/in.json",
             "--out",
@@ -540,10 +544,19 @@ fn non_destructive_same_path_flows_are_not_refused() -> Result<(), String> {
         }
         // Seed a real readiness report, then roll it forward in place.
         for args in [
-            &["policy", "readiness", "--out", "art/readiness.json"][..],
             &[
                 "policy",
                 "readiness",
+                "--root",
+                ".",
+                "--out",
+                "art/readiness.json",
+            ][..],
+            &[
+                "policy",
+                "readiness",
+                "--root",
+                ".",
                 "--previous-readiness",
                 "art/readiness.json",
                 "--out",

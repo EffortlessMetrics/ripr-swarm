@@ -40,28 +40,22 @@ fn run_receipt_write(args: &[String]) -> Result<(), String> {
         return Ok(());
     }
 
-    let opts = parse_receipt_write_options(args)?;
-    // #15249: an explicit `--root` that is not a directory is the shared root
-    // refusal, before the git HEAD lookup or any receipt write.
-    if let Some(root) = opts.root.as_deref() {
-        crate::cli::commands_context::ensure_command_root_dir(root, "receipt write")?;
-    }
+    let mut opts = parse_receipt_write_options(args)?;
+    // #17768: resolve the workspace root the way `ripr check` does (a typed
+    // `--root` is kept), so the HEAD binding, the default receipts directory
+    // and a relative `--out` all use that root, not the current directory.
+    let mut root = opts.root.clone().unwrap_or_else(|| PathBuf::from("."));
+    super::check::resolve_implicit_command_root(&mut root, opts.root.is_some())?;
+    // #15249: a root that is not a directory is the shared root refusal,
+    // before the git HEAD lookup or any receipt write.
+    crate::cli::commands_context::ensure_command_root_dir(&root, "receipt write")?;
     // Receipts land under `target/ripr/receipts`, never the cache, so an
-    // explicit `RIPR_CACHE_DIR` must not waive the link check, and the default
-    // path is cwd-relative when `--root` is omitted (#11477).
-    crate::atomic_file::ensure_report_output_contained(
-        opts.root
-            .as_deref()
-            .unwrap_or_else(|| std::path::Path::new(".")),
-    )?;
-    // --root does not relocate the cwd-relative default receipt path. Check
-    // its actual output tree too; explicit --out keeps its existing semantics.
-    if opts.out.is_none() {
-        crate::atomic_file::ensure_relative_output_contained(&receipt_out_path(&opts))?;
-    }
+    // explicit `RIPR_CACHE_DIR` must not waive the link check (#11477).
+    crate::atomic_file::ensure_report_output_contained(&root)?;
+    opts.root = Some(root.clone());
     let rendered = write_receipt(&opts)?;
 
-    let path = receipt_out_path(&opts);
+    let path = output::path::anchor_under_root(&root, &receipt_out_path(&opts));
 
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent)
@@ -87,17 +81,37 @@ fn run_receipt_write(args: &[String]) -> Result<(), String> {
 
 // ── receipt check ─────────────────────────────────────────────────────────────
 
+fn resolve_check_root(root: &mut PathBuf, explicit: bool) -> Result<(), String> {
+    super::check::resolve_implicit_command_root(root, explicit)?;
+    if explicit {
+        crate::cli::commands_context::ensure_command_root_dir(root, "receipt check")?;
+    }
+    Ok(())
+}
+
 fn run_receipt_check(args: &[String]) -> Result<(), String> {
     if args.iter().any(|a| a == "--help" || a == "-h") {
         print_receipt_check_help();
         return Ok(());
     }
 
-    let opts = parse_receipt_check_options(args)?;
-    // #15260: under `--json` a receipt or ledger that cannot be used is the
-    // shared refusal document on stdout, not an empty stdout plus prose.
-    // The missing-selector refusal is a required-flag error, not an unusable
-    // input, and stays with the required-flag owner.
+    let mut opts = parse_receipt_check_options(args)?;
+    // #17768: the default `--gap` receipt location is read under the resolved
+    // root, the one `receipt write` wrote to; `--path` and `--ledger` are read
+    // as typed.
+    // Resolve only when that default location is used: with `--path`, a
+    // positional path or `--ledger` alone the root has nothing to decide.
+    if opts.path.is_none() && opts.gap.is_some() {
+        let explicit = opts.root.is_some();
+        let mut root = opts.root.take().unwrap_or_else(|| PathBuf::from("."));
+        // #15260: a root that cannot be used under `--json` is the shared
+        // refusal document, like an unusable receipt below.
+        resolve_check_root(&mut root, explicit)
+            .map_err(|message| crate::cli::usage_refusal::input_unusable(None, &message))?;
+        opts.root = Some(root);
+    } else {
+        opts.root = None;
+    }
     let names_a_receipt = opts.path.is_some() || opts.gap.is_some();
     let report = check_receipt_report(&opts).map_err(|message| {
         if names_a_receipt {
@@ -264,6 +278,7 @@ pub(in crate::cli) fn parse_receipt_check_options(
     let mut gap: Option<String> = None;
     let mut path: Option<PathBuf> = None;
     let mut ledger: Option<PathBuf> = None;
+    let mut root: Option<PathBuf> = None;
     let mut json = false;
 
     let mut i = 0usize;
@@ -302,6 +317,16 @@ pub(in crate::cli) fn parse_receipt_check_options(
                 }
                 ledger = Some(PathBuf::from(value));
             }
+            "--root" => {
+                i += 1;
+                let value = expect_value(args, i, "--root")?;
+                root = Some(reconcile_root(
+                    root.as_deref().unwrap_or(Path::new(".")),
+                    root.is_some(),
+                    value,
+                    "receipt check",
+                )?);
+            }
             // Also allow a bare positional path argument (spec: `ripr receipt check [<path-or-dir>]`).
             other if !other.starts_with('-') => {
                 if path.is_some() {
@@ -323,6 +348,7 @@ pub(in crate::cli) fn parse_receipt_check_options(
         path,
         ledger,
         json,
+        root,
     })
 }
 
@@ -364,7 +390,7 @@ pub(in crate::cli) const RECEIPT_WRITE_HELP: &str = r#"Author a canonical repair
 
 Usage: ripr receipt write --gap <canonical_gap_id> [--packet <packet_id>]
                           --verify-command "<cmd>" --status <verify_status>
-                          [--out <path>] [--json]
+                          [--root <path>] [--out <path>] [--json]
 
 Options:
   --gap ID              The canonical_gap_id this receipt closes. Required.
@@ -377,14 +403,16 @@ Options:
                         HEAD at write time. When --root is also provided, the
                         receipt writer validates this sha against the actual git
                         HEAD at that root and rejects mismatches.
-  --root PATH           Repository root for git HEAD validation. When provided
-                        alongside --current-head, the writer resolves the actual
-                        git rev-parse HEAD and rejects if the caller-provided
-                        sha does not match. Without --root, --current-head is
-                        compared against the HEAD of the repository in the
-                        current directory.
-  --out PATH            Write receipt JSON to this path. When omitted, writes to
-                        target/ripr/receipts/<canonical_gap_id>.json with
+  --root PATH           Repository root. Defaults to the current directory, then
+                        walks up to the enclosing workspace or package, or the git
+                        top level; `--root .` pins this directory. The receipt
+                        binds to the git HEAD at this root; --current-head is
+                        compared against the HEAD at this root and a mismatch is
+                        rejected. The default receipt path and a relative --out
+                        resolve against this root.
+  --out PATH            Write receipt JSON to this path; a relative path resolves
+                        against the resolved root. When omitted, writes to
+                        <root>/target/ripr/receipts/<canonical_gap_id>.json with
                         filename-unsafe characters (`:`, etc.) percent-encoded
                         so the default path is portable across platforms. The
                         complete relative default path is capped at 260 bytes;
@@ -403,14 +431,19 @@ The legacy alias `ripr agent receipt` continues to work during the transition.
 pub(in crate::cli) const RECEIPT_CHECK_HELP: &str = r#"Validate a receipt JSON file against structure and optionally the live gap set.
 
 Usage: ripr receipt check [--path <receipt_path>] [--gap <canonical_gap_id>]
-                          [--ledger <gap-decision-ledger.json>] [--json]
+                          [--ledger <gap-decision-ledger.json>] [--root <path>] [--json]
        ripr receipt check <receipt_path>
 
 Options:
   --path PATH       Path to the receipt JSON file to validate. Give --path or --gap
                     (or a positional path); with neither, check exits 2.
+  --root PATH       Repository root. Defaults to the current directory, then
+                    walks up to the enclosing workspace or package, or the git
+                    top level; `--root .` pins this directory. Only the --gap
+                    default location resolves against it; --path and --ledger
+                    are read as typed from the current directory.
   --gap ID          Resolve path from canonical location
-                    target/ripr/receipts/<canonical_gap_id>.json with
+                    <root>/target/ripr/receipts/<canonical_gap_id>.json with
                     filename-unsafe characters (`:`, etc.) percent-encoded. The
                     complete relative default path is capped at 260 bytes;
                     long IDs use the same bounded prefix and digest.

@@ -77,6 +77,12 @@ This spec writes that contract.
 
 ## Behavior
 
+`receipt write` and `receipt check` resolve the workspace root the way `ripr
+check` does when `--root` is omitted (#17768): the HEAD binding, the default
+receipts directory and a relative `--out` use that root, and `receipt check
+--gap` reads the same default location. `--path` and `--ledger` are read as
+typed.
+
 ### Canonical receipt command
 
 The canonical receipt command is:
@@ -378,6 +384,10 @@ non-zero on any error, printing a human-readable message to stderr.
 8. A long punctuation-containing `canonical_gap_id` writes to the bounded default path and is found again by `ripr receipt check --gap <canonical_gap_id>`.
 
 ## Test Mapping
+
+Root anchoring — `crates/ripr/tests/cli_smoke/root_anchored_outputs.rs`:
+
+- `receipt_write_and_check_share_the_resolved_root`
 
 Unit tests (app layer) — `crates/ripr/src/app/receipt.rs`:
 

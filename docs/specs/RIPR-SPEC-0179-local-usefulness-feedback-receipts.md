@@ -55,6 +55,10 @@ opinion with analyzer state.
 
 ## Behavior
 
+Both commands resolve the workspace root the way `ripr check` does when `--root`
+is omitted, so the receipts directory and a relative export `--out` sit under
+that root (#17768).
+
 `ripr feedback record` writes one versioned receipt under
 `target/ripr/feedback/` bound to an immutable snapshot and optional canonical
 item. `ripr feedback export` joins stored receipts onto existing route-quality
@@ -209,6 +213,7 @@ join does not authenticate a reviewer or independently analyze a repository.
 
 ## Test Mapping
 
+- `crates/ripr/tests/cli_smoke/root_anchored_outputs.rs::feedback_record_anchors_receipts_to_the_resolved_root`
 - `crates/ripr-contract/src/domain/feedback.rs::tests::every_reason_maps_onto_one_of_the_five_judgments`
 - `crates/ripr-contract/src/domain/feedback.rs::tests::snapshot_is_required_and_file_line_is_not_identity`
 - `crates/ripr-contract/src/domain/feedback.rs::tests::useful_limitation_may_omit_canonical_item`

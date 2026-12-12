@@ -3,10 +3,16 @@ pub(super) const EVIDENCE_HEALTH_HELP: &str = r#"Summarize how strong the curren
 Usage: ripr evidence-health [--root PATH] [--out PATH] [--out-md PATH] [--mutation-calibration PATH] [--quiet]
 
 Options:
-  --root PATH                    Workspace root to summarize. Defaults to current directory.
-  --out PATH                     JSON output path. Defaults to target/ripr/reports/evidence-health.json.
-  --out-md PATH                  Markdown output path. Defaults to target/ripr/reports/evidence-health.md.
-  --mutation-calibration PATH    Optional imported mutation-calibration JSON for calibration availability counts.
+  --root PATH                    Workspace root to summarize. Defaults to the current
+                                 directory, then walks up to the enclosing workspace or
+                                 package, or the git top level; `--root .` pins this
+                                 directory.
+  --out PATH                     JSON output path. Defaults to target/ripr/reports/evidence-health.json;
+                                 a relative path resolves against the resolved root.
+  --out-md PATH                  Markdown output path. Defaults to target/ripr/reports/evidence-health.md;
+                                 a relative path resolves against the resolved root.
+  --mutation-calibration PATH    Optional imported mutation-calibration JSON for calibration availability counts
+                                 (read as typed from the current directory).
   --quiet                        Silence the stderr progress lines (also RIPR_QUIET).
 
 The command analyzes the workspace under --root afresh (reusing the seam cache
@@ -268,7 +274,11 @@ Usage: ripr policy readiness [--root PATH] [--gate-decision PATH] [--baseline-de
        ripr policy suppression-health [--root PATH] [--manifest PATH] [--out PATH] [--out-md PATH]
 
 Readiness options:
-  --root PATH                           Display root for the report. Defaults to current directory.
+  --root PATH                           Workspace root: shown in the report and the base of the
+                                        default and relative --out / --out-md paths. Defaults to the
+                                        current directory, then walks up to the enclosing workspace or
+                                        package, or the git top level; `--root .` pins this directory.
+                                        Other input paths are read as typed from the current directory.
   --gate-decision PATH                  Optional gate-decision JSON from `ripr gate evaluate`.
   --baseline-delta PATH                 Optional baseline-debt-delta JSON from `ripr baseline diff`.
   --recommendation-calibration PATH     Optional recommendation calibration JSON.
@@ -276,9 +286,12 @@ Readiness options:
   --waiver-aging PATH                   Optional waiver-aging JSON.
   --suppression-health PATH             Optional suppression-health JSON.
   --repo-config PATH                    Optional repo config summary JSON.
-  --previous-readiness PATH             Optional prior policy-readiness JSON.
-  --out PATH                            JSON output path. Defaults to target/ripr/reports/policy-readiness.json.
-  --out-md PATH                         Markdown output path. Defaults to target/ripr/reports/policy-readiness.md.
+  --previous-readiness PATH             Optional prior policy-readiness JSON; a relative path resolves
+                                        against the root, like --out, so a rolling update reads the file it writes.
+  --out PATH                            JSON output path. Defaults to target/ripr/reports/policy-readiness.json
+                                        under the root; a relative path resolves against the root.
+  --out-md PATH                         Markdown output path. Defaults to target/ripr/reports/policy-readiness.md
+                                        under the root; a relative path resolves against the root.
 
 Operations options:
   --root PATH                           Display root for the report. Defaults to current directory.

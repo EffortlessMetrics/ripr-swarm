@@ -2219,10 +2219,16 @@ Summarize how strong the current static evidence looks across the workspace.
 Usage: ripr evidence-health [--root PATH] [--out PATH] [--out-md PATH] [--mutation-calibration PATH] [--quiet]
 
 Options:
-  --root PATH                    Workspace root to summarize. Defaults to current directory.
-  --out PATH                     JSON output path. Defaults to target/ripr/reports/evidence-health.json.
-  --out-md PATH                  Markdown output path. Defaults to target/ripr/reports/evidence-health.md.
-  --mutation-calibration PATH    Optional imported mutation-calibration JSON for calibration availability counts.
+  --root PATH                    Workspace root to summarize. Defaults to the current
+                                 directory, then walks up to the enclosing workspace or
+                                 package, or the git top level; `--root .` pins this
+                                 directory.
+  --out PATH                     JSON output path. Defaults to target/ripr/reports/evidence-health.json;
+                                 a relative path resolves against the resolved root.
+  --out-md PATH                  Markdown output path. Defaults to target/ripr/reports/evidence-health.md;
+                                 a relative path resolves against the resolved root.
+  --mutation-calibration PATH    Optional imported mutation-calibration JSON for calibration availability counts
+                                 (read as typed from the current directory).
   --quiet                        Silence the stderr progress lines (also RIPR_QUIET).
 
 The command analyzes the workspace under --root afresh (reusing the seam cache
@@ -2379,13 +2385,16 @@ Join local usefulness-feedback receipts onto existing route-quality rows.
 Usage: ripr feedback export [--root PATH] [--route-quality PATH] [--out PATH] [--json]
 
 Options:
-  --root PATH             Repository root. Default `.`. Reads
-                          target/ripr/feedback/*.json.
+  --root PATH             Repository root. Defaults to the current
+                          directory, then walks up to the enclosing workspace or
+                          package, or the git top level; `--root .` pins this
+                          directory. Reads <root>/target/ripr/feedback/*.json.
   --route-quality PATH    Existing route-quality.json. Default
-                          target/ripr/reports/route-quality.json. Missing input
+                          <root>/target/ripr/reports/route-quality.json. Missing input
                           still reports unmatched receipts; it does not invent
                           objective movement.
-  --out PATH              Write the join JSON. Export is explicit and
+  --out PATH              Write the join JSON; a relative path resolves against
+                          the resolved root. Export is explicit and
                           previewable: omitting --out prints the document.
   --json                  Print JSON even when --out is set.
 
@@ -2444,8 +2453,10 @@ Options:
                         secret patterns. Best-effort, not a secret detector.
   --idempotency-key KEY Repeat of the same key and payload reuses one record.
                         A different payload with the same key is a conflict.
-  --root PATH           Repository root. Default `.`. Writes
-                        target/ripr/feedback/<key>.json.
+  --root PATH           Repository root. Defaults to the current
+                        directory, then walks up to the enclosing workspace or
+                        package, or the git top level; `--root .` pins this
+                        directory. Writes <root>/target/ripr/feedback/<key>.json.
   --json                Print the receipt JSON, including policy_effects unchanged.
   --file PATH           Rejected. Identity is --snapshot plus optional --item,
                         not a current file/line.
@@ -3116,7 +3127,11 @@ Usage: ripr policy readiness [--root PATH] [--gate-decision PATH] [--baseline-de
        ripr policy suppression-health [--root PATH] [--manifest PATH] [--out PATH] [--out-md PATH]
 
 Readiness options:
-  --root PATH                           Display root for the report. Defaults to current directory.
+  --root PATH                           Workspace root: shown in the report and the base of the
+                                        default and relative --out / --out-md paths. Defaults to the
+                                        current directory, then walks up to the enclosing workspace or
+                                        package, or the git top level; `--root .` pins this directory.
+                                        Other input paths are read as typed from the current directory.
   --gate-decision PATH                  Optional gate-decision JSON from `ripr gate evaluate`.
   --baseline-delta PATH                 Optional baseline-debt-delta JSON from `ripr baseline diff`.
   --recommendation-calibration PATH     Optional recommendation calibration JSON.
@@ -3124,9 +3139,12 @@ Readiness options:
   --waiver-aging PATH                   Optional waiver-aging JSON.
   --suppression-health PATH             Optional suppression-health JSON.
   --repo-config PATH                    Optional repo config summary JSON.
-  --previous-readiness PATH             Optional prior policy-readiness JSON.
-  --out PATH                            JSON output path. Defaults to target/ripr/reports/policy-readiness.json.
-  --out-md PATH                         Markdown output path. Defaults to target/ripr/reports/policy-readiness.md.
+  --previous-readiness PATH             Optional prior policy-readiness JSON; a relative path resolves
+                                        against the root, like --out, so a rolling update reads the file it writes.
+  --out PATH                            JSON output path. Defaults to target/ripr/reports/policy-readiness.json
+                                        under the root; a relative path resolves against the root.
+  --out-md PATH                         Markdown output path. Defaults to target/ripr/reports/policy-readiness.md
+                                        under the root; a relative path resolves against the root.
 
 Operations options:
   --root PATH                           Display root for the report. Defaults to current directory.
@@ -3367,7 +3385,11 @@ Usage:
   ripr policy readiness [--root PATH] [--gate-decision PATH] [--baseline-delta PATH] [--recommendation-calibration PATH] [--mutation-calibration PATH] [--waiver-aging PATH] [--suppression-health PATH] [--repo-config PATH] [--previous-readiness PATH] [--out PATH] [--out-md PATH]
 
 Readiness options:
-  --root PATH                           Display root for the report. Defaults to current directory.
+  --root PATH                           Workspace root: shown in the report and the base of the
+                                        default and relative --out / --out-md paths. Defaults to the
+                                        current directory, then walks up to the enclosing workspace or
+                                        package, or the git top level; `--root .` pins this directory.
+                                        Other input paths are read as typed from the current directory.
   --gate-decision PATH                  Optional gate-decision JSON from `ripr gate evaluate`.
   --baseline-delta PATH                 Optional baseline-debt-delta JSON from `ripr baseline diff`.
   --recommendation-calibration PATH     Optional recommendation calibration JSON.
@@ -3375,9 +3397,12 @@ Readiness options:
   --waiver-aging PATH                   Optional waiver-aging JSON.
   --suppression-health PATH             Optional suppression-health JSON.
   --repo-config PATH                    Optional repo config summary JSON.
-  --previous-readiness PATH             Optional prior policy-readiness JSON.
-  --out PATH                            JSON output path. Defaults to target/ripr/reports/policy-readiness.json.
-  --out-md PATH                         Markdown output path. Defaults to target/ripr/reports/policy-readiness.md.
+  --previous-readiness PATH             Optional prior policy-readiness JSON; a relative path resolves
+                                        against the root, like --out, so a rolling update reads the file it writes.
+  --out PATH                            JSON output path. Defaults to target/ripr/reports/policy-readiness.json
+                                        under the root; a relative path resolves against the root.
+  --out-md PATH                         Markdown output path. Defaults to target/ripr/reports/policy-readiness.md
+                                        under the root; a relative path resolves against the root.
 
 The policy readiness report is read-only advisory governance over explicit
 existing artifacts. It recommends advisory-only, visible-only, acknowledgeable,
@@ -3842,14 +3867,19 @@ Examples:
 Validate a receipt JSON file against structure and optionally the live gap set.
 
 Usage: ripr receipt check [--path <receipt_path>] [--gap <canonical_gap_id>]
-                          [--ledger <gap-decision-ledger.json>] [--json]
+                          [--ledger <gap-decision-ledger.json>] [--root <path>] [--json]
        ripr receipt check <receipt_path>
 
 Options:
   --path PATH       Path to the receipt JSON file to validate. Give --path or --gap
                     (or a positional path); with neither, check exits 2.
+  --root PATH       Repository root. Defaults to the current directory, then
+                    walks up to the enclosing workspace or package, or the git
+                    top level; `--root .` pins this directory. Only the --gap
+                    default location resolves against it; --path and --ledger
+                    are read as typed from the current directory.
   --gap ID          Resolve path from canonical location
-                    target/ripr/receipts/<canonical_gap_id>.json with
+                    <root>/target/ripr/receipts/<canonical_gap_id>.json with
                     filename-unsafe characters (`:`, etc.) percent-encoded. The
                     complete relative default path is capped at 260 bytes;
                     long IDs use the same bounded prefix and digest.
@@ -3900,7 +3930,7 @@ Author a canonical repair receipt for a completed gap repair attempt.
 
 Usage: ripr receipt write --gap <canonical_gap_id> [--packet <packet_id>]
                           --verify-command "<cmd>" --status <verify_status>
-                          [--out <path>] [--json]
+                          [--root <path>] [--out <path>] [--json]
 
 Options:
   --gap ID              The canonical_gap_id this receipt closes. Required.
@@ -3913,14 +3943,16 @@ Options:
                         HEAD at write time. When --root is also provided, the
                         receipt writer validates this sha against the actual git
                         HEAD at that root and rejects mismatches.
-  --root PATH           Repository root for git HEAD validation. When provided
-                        alongside --current-head, the writer resolves the actual
-                        git rev-parse HEAD and rejects if the caller-provided
-                        sha does not match. Without --root, --current-head is
-                        compared against the HEAD of the repository in the
-                        current directory.
-  --out PATH            Write receipt JSON to this path. When omitted, writes to
-                        target/ripr/receipts/<canonical_gap_id>.json with
+  --root PATH           Repository root. Defaults to the current directory, then
+                        walks up to the enclosing workspace or package, or the git
+                        top level; `--root .` pins this directory. The receipt
+                        binds to the git HEAD at this root; --current-head is
+                        compared against the HEAD at this root and a mismatch is
+                        rejected. The default receipt path and a relative --out
+                        resolve against this root.
+  --out PATH            Write receipt JSON to this path; a relative path resolves
+                        against the resolved root. When omitted, writes to
+                        <root>/target/ripr/receipts/<canonical_gap_id>.json with
                         filename-unsafe characters (`:`, etc.) percent-encoded
                         so the default path is portable across platforms. The
                         complete relative default path is capped at 260 bytes;

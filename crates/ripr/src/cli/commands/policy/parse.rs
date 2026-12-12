@@ -122,34 +122,9 @@ pub(crate) fn parse_policy_readiness_options(
         i += 1;
     }
 
-    // `--previous-readiness` naming `--out` is the rolling trend update: the
-    // previous report is read whole before the new one replaces it, like
-    // `baseline update` in place, so it is deliberately not guarded.
-    super::super::refuse_output_naming_input(
-        "policy readiness",
-        &[("--out", &out), ("--out-md", &out_md)],
-        &[
-            ("--gate-decision", gate_decision.as_deref()),
-            ("--baseline-delta", baseline_delta.as_deref()),
-            (
-                "--recommendation-calibration",
-                recommendation_calibration.as_deref(),
-            ),
-            ("--mutation-calibration", mutation_calibration.as_deref()),
-            ("--waiver-aging", waiver_aging.as_deref()),
-            ("--suppression-health", suppression_health.as_deref()),
-            ("--repo-config", repo_config.as_deref()),
-        ],
-    )?;
-    // The exemption covers only the JSON rolling update: the Markdown
-    // companion must never replace the previous JSON report.
-    super::super::refuse_output_naming_input(
-        "policy readiness",
-        &[("--out-md", &out_md)],
-        &[("--previous-readiness", previous_readiness.as_deref())],
-    )?;
     Ok(PolicyReadinessOptions {
         root,
+        root_explicit,
         gate_decision,
         baseline_delta,
         recommendation_calibration,
@@ -161,6 +136,50 @@ pub(crate) fn parse_policy_readiness_options(
         out,
         out_md,
     })
+}
+
+/// Refuse a report destination that would replace a supplied input (#17768).
+/// Runs after the outputs and `--previous-readiness` are anchored to the
+/// resolved root, so it compares the paths the command will actually open and
+/// write; a parse-time check would compare the typed, cwd-relative spellings.
+pub(crate) fn refuse_policy_readiness_output_naming_input(
+    options: &PolicyReadinessOptions,
+) -> Result<(), String> {
+    // `--previous-readiness` naming `--out` is the rolling trend update: the
+    // previous report is read whole before the new one replaces it, like
+    // `baseline update` in place, so it is deliberately not guarded.
+    super::super::refuse_output_naming_input(
+        "policy readiness",
+        &[("--out", &options.out), ("--out-md", &options.out_md)],
+        &[
+            ("--gate-decision", options.gate_decision.as_deref()),
+            ("--baseline-delta", options.baseline_delta.as_deref()),
+            (
+                "--recommendation-calibration",
+                options.recommendation_calibration.as_deref(),
+            ),
+            (
+                "--mutation-calibration",
+                options.mutation_calibration.as_deref(),
+            ),
+            ("--waiver-aging", options.waiver_aging.as_deref()),
+            (
+                "--suppression-health",
+                options.suppression_health.as_deref(),
+            ),
+            ("--repo-config", options.repo_config.as_deref()),
+        ],
+    )?;
+    // The exemption covers only the JSON rolling update: the Markdown
+    // companion must never replace the previous JSON report.
+    super::super::refuse_output_naming_input(
+        "policy readiness",
+        &[("--out-md", &options.out_md)],
+        &[(
+            "--previous-readiness",
+            options.previous_readiness.as_deref(),
+        )],
+    )
 }
 
 pub(crate) fn parse_policy_operations_options(
