@@ -4408,6 +4408,19 @@ id = "RIPR-SPEC-0028"
 name = "Python preview static facts"
 spec = "docs/specs/RIPR-SPEC-0028-python-preview-static-facts.md"
 tests = [
+  "crates/ripr/src/analysis/language/python/dunder_class_method_relation_tests.rs::given_an_instance_built_by_a_class_method_when_getitem_changes_then_the_finding_abstains",
+  "crates/ripr/src/analysis/language/python/dunder_class_method_relation_tests.rs::given_a_raises_block_over_a_class_method_built_local_then_the_finding_abstains",
+  "crates/ripr/src/analysis/language/python/dunder_class_method_relation_tests.rs::given_an_alias_or_module_spelling_of_the_class_then_the_class_method_call_relates",
+  "crates/ripr/src/analysis/language/python/dunder_class_method_relation_tests.rs::given_a_direct_construction_then_the_relation_is_unchanged",
+  "crates/ripr/src/analysis/language/python/dunder_class_method_relation_tests.rs::given_no_call_of_a_method_the_class_defines_then_the_name_heuristic_is_kept",
+  "crates/ripr/src/analysis/language/python/dunder_class_method_relation_tests.rs::given_a_class_name_that_is_not_the_owner_class_then_the_test_does_not_relate",
+  "crates/ripr/src/analysis/language/python/dunder_class_method_relation_tests.rs::given_the_class_is_named_but_the_called_method_is_on_another_class_then_the_heuristic_is_kept",
+  "crates/ripr/src/analysis/language/python/dunder_class_method_relation_tests.rs::given_a_class_method_call_without_the_dunder_syntax_then_the_heuristic_gap_is_kept",
+  "crates/ripr/src/analysis/language/python/dunder_class_method_relation_tests.rs::given_the_dunder_syntax_only_in_a_string_or_comment_then_the_heuristic_gap_is_kept",
+  "crates/ripr/src/analysis/language/python/dunder_class_method_relation_tests.rs::given_a_dunder_whose_syntax_is_not_modelled_then_the_class_method_call_alone_relates",
+  "crates/ripr/src/analysis/language/python/dunder_class_method_relation_tests.rs::given_a_nested_owner_class_then_its_class_method_call_relates",
+  "crates/ripr/src/analysis/language/python/dunder_class_method_relation_tests.rs::given_a_constructor_dunder_then_a_class_method_call_does_not_change_its_relation",
+  "crates/ripr/src/analysis/language/python/dunder_class_method_relation_tests.rs::given_an_explicit_dunder_call_on_the_class_then_it_stays_a_syntactic_call",
   "crates/ripr/tests/python_django_unittest.rs::django_test_case_bases_are_collected_like_test_case",
   "crates/ripr/src/lsp/backend/flat_python_watch_tests.rs::flat_python_root_watchers_cover_only_direct_root_paths",
   "crates/ripr/src/lsp/backend/flat_python_watch_tests.rs::flat_python_registered_events_reload_defaults_and_keep_explicit_config",
