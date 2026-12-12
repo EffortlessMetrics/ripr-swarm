@@ -150,6 +150,7 @@ mod literal_arm_return_guard;
 mod literal_eval;
 mod literal_mask;
 mod literal_matcher_guard;
+mod loaded_module_prototype_writes;
 mod local_constant;
 #[cfg(test)]
 mod local_constant_tests;
@@ -1206,6 +1207,15 @@ impl TypeScriptAdapter {
         setup_file_mocks::apply_setup_file_mocks(
             &options.root,
             &workspace_files,
+            &source_cache,
+            &mut all_tests,
+        );
+
+        // A prototype member a loaded module replaces on a class it imports
+        // is replaced for every test of the loading file, exactly like a
+        // replacement in the test's own file (#18873).
+        loaded_module_prototype_writes::apply_loaded_module_prototype_writes(
+            &options.root,
             &source_cache,
             &mut all_tests,
         );

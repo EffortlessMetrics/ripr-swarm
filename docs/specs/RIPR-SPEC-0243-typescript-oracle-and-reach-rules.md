@@ -43,6 +43,7 @@ Linked issues:
 - #16353 (getter read straight off `new Class(...)`)
 - #16306 (class method shadowed by a same-key field; rule 28)
 - #16314 (class method replaced by an assignment; rule 29)
+- #18873 (prototype method replaced by a module the test loads; rule 29)
 - #16349 (methods of an anonymous default-exported class; rule 19)
 - #16365 (TypeScript `export = Name;` and `import x = require()`; rule 19)
 - #16366 (a function beside a one-identifier CommonJS whole export; rule 19)
@@ -1646,6 +1647,23 @@ relation; a spy on `other` leaves `first` credited. A read-only
 `Object.prototype` method borrowed through `.call` or `.apply`
 (`Object.prototype.hasOwnProperty.call(X.prototype, 'm')`) reads its argument
 and withholds nothing (#18840).
+
+A prototype write in another module the test file loads withholds the
+relation for that file's tests only (#18873). A module that imports a class
+and writes a member on its prototype (`Cart.prototype.first = ...`, a
+compound assignment, a string-literal bracket key, a literal key of
+`Object.assign(Cart.prototype, { ... })` or of
+`Object.defineProperty(Cart.prototype, 'first', ...)`, at any depth, on a
+receiver chain that starts at a name the module imports) replaces the method
+for every test file that loads it. The loads followed are relative static
+imports, re-exports and literal `require(...)` / `import(...)` calls at any
+depth, four hops and 256 files from the test file. The member name joins the
+test file's replacement names, so the method-replacement guard refuses the
+relation as it does for a write in the test file itself; the method keeps
+its relations to tests of files that do not load the writer. A patch that
+still calls the original withholds too. Not read: a static write
+(`Cart.total = ...`) from another module, a computed key, a bare, aliased or
+computed specifier, and a writer only a runner setup file loads.
 
 ### Observation guard
 
@@ -3515,6 +3533,13 @@ keys); do not take the next number.
   same-named package symbol keeps the field guidance. Each test body asserts
   the runtime value (the field's for a shadowed case, the method's for a
   control).
+- #18873 (rule 29, prototype write in a loaded module):
+  `crates/ripr/tests/typescript_loaded_module_prototype_write.rs` runs
+  `ripr check` on a class whose method a plugin module patches, loaded by a
+  side-effect import, a `require` or `import()` in the test body, a helper and
+  an index re-export, in each literal write form, with controls that stay
+  `exposed` (another member, a plugin the test file does not load, a class
+  the module declares itself).
 - #16314 (rule 29, replaced class method):
   `crates/ripr/src/analysis/language/typescript/tests/replaced_method_tests.rs`
   runs `analyze_diff` on a method replaced by a constructor `this.total = ...`

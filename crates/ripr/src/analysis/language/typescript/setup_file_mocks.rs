@@ -537,7 +537,7 @@ fn json_strings(value: &serde_json::Value, out: &mut Vec<String>) {
 /// The workspace file a module path names: itself, with a module extension,
 /// or its `index` module. A source the run already read wins; otherwise the
 /// file must exist on disk.
-fn resolve_module_file(
+pub(super) fn resolve_module_file(
     root: &Path,
     sources: &HashMap<String, &String>,
     path: &str,
