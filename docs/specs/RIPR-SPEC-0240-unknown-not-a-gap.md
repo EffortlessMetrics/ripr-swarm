@@ -139,6 +139,18 @@ home sets `[build] target` or fails to read or parse
 (`cargo_configuration_may_select_a_target`, the inputs the seam cache key
 already binds). A `--target` on a CI command line is not visible and is not
 modelled; ripr reads the plain host `cargo test`.
+Under the same native-host condition the positive form is read too
+(#17829): an item under a plain outer `#[cfg(P)]`, with `P` false on every
+native host as above, is not compiled, so it is treated as absent in two
+places. A `use .. as test` under such a gate, on the import or on a module
+around it, does not rebind `#[test]`
+(`#[cfg(all(target_family = "wasm", not(target_os = "wasi")))] use
+wasm_bindgen_test::wasm_bindgen_test as test;`). A macro call or macro
+definition under such a gate splices nothing into an integration test's crate
+root, so `krate::Ty::new()` there still names the library's type
+(`wasm_bindgen_test_configure!(run_in_browser);`). An inner `#![cfg(..)]`, a
+`cfg_attr`, `extern crate .. as test`, `include!` and every other gate keep
+their refusals, and no other reader of the file treats the item as absent.
 `cfg(false)` is read through the same shared evaluator, which does not yet
 evaluate the literal, so a test gated only by it is withheld rather than kept.
 Likewise `#[cfg_attr(test, ignore)]` and `#[cfg_attr(test, should_panic)]`
@@ -1415,6 +1427,11 @@ test is not read as an oracle.
   positive wasm gate, `not(unix)`, `not(target_os = "linux")`, a mixed
   `not(any(wasm32, unix))`, and a Cargo configuration that sets or may set
   `[build] target` do not.
+- `native_host_compiled_out_items.rs` pins the positive form (#17829): a
+  wasm-only `use .. as test` and a wasm-only item macro read `exposed` like
+  the file without them, while the same lines ungated, under `cfg(unix)`, a
+  feature, `target_os = "wasi"`, a negated wasm gate, a mixed `any(..)` or a
+  configured build target do not.
 - `default_feature_test_gate.rs` pins the default-feature rule (#8780): a
   file, function or `all(test, ..)` gate on a feature in the default closure
   reads `exposed` like the ungated control, while a non-default feature, a
