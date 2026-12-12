@@ -610,6 +610,7 @@ case fixtures/evidence-promotion-honesty-corpus/corpus.json#rust_module_reach_su
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#rust_module_reach_super_import_path_remap
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#rust_module_reach_super_import_wrong_module
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#rust_multi_line_dropped_conjunct_not_promoted
+case fixtures/evidence-promotion-honesty-corpus/corpus.json#rust_multi_line_err_payload_sibling_pin
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#rust_nested_use_cfg
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#rust_nested_use_dependency_alias
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#rust_nested_use_dependency_glob
@@ -2042,6 +2043,7 @@ golden fixtures/rust_map_overwrite_count/expected human-full.txt human.txt
 golden fixtures/rust_missing_discriminator_evidence/expected human.txt
 golden fixtures/rust_mixed_direct_macro_reach/expected human-full.txt human.txt
 golden fixtures/rust_multi_line_dropped_conjunct/expected human-full.txt human.txt
+golden fixtures/rust_multi_line_err_payload_sibling_pin/expected human-full.txt human.txt
 golden fixtures/rust_multi_site_helper_reach/expected human.txt
 golden fixtures/rust_nested_use_cfg/expected human-full.txt human.txt
 golden fixtures/rust_nested_use_dependency_alias/expected human-full.txt human.txt
