@@ -1,6 +1,6 @@
 # Fixture: python_unittest_patched_class_receivers_weak
 
-Spec: RIPR-SPEC-0238
+Spec: RIPR-SPEC-0028
 
 Governing issue: #17880 (part B).
 

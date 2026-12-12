@@ -438,6 +438,12 @@ mock expectations, and custom `assert_*` helpers.
   file does not patch or rebind `f`, and, for the unittest forms, the file
   defines none of `assertTrue`/`assertFalse`/`assertIs`/`assertEqual` and every
   class base is `unittest.TestCase` or `TestCase` imported from `unittest`.
+  The file must also not hand the class, or a same-file base, on as a value
+  (#17880): `helpers.soften(AgeChecks)` or `patched = [AgeChecks]` gives code
+  this scan cannot see the class object, which may install its own
+  `assertTrue`. Any mention outside comments and strings other than the
+  `class` statement, a class base, a call of the class, a plain (non-dunder)
+  attribute read or the first argument of `super(` counts as handing it on.
   `is not`, `is None`, `isinstance`, `assertIsNot`, `assertIsNotNone`, bare
   truthiness on a non-bool owner and non-literal arguments stay uncredited
   (the pytest `is True` / `is False` forms take the #15310 parametrize-argname

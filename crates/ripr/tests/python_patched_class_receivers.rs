@@ -1,5 +1,5 @@
 //! `self.assertTrue` on a class whose name is handed on as a value is not
-//! unittest's stock method for certain (#17880 part B, RIPR-SPEC-0238). A
+//! unittest's stock method for certain (#17880 part B, RIPR-SPEC-0028). A
 //! helper that receives the class object (`helpers.soften(T)`, or the same
 //! for a same-file mixin) can install its own lenient `assertTrue` on it, so
 //! the changed boundary read `exposed` on a test that passes before and
