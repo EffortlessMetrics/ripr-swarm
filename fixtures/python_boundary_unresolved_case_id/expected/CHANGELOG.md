@@ -81,3 +81,14 @@ Command:
 Updated:
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — python_boundary_unresolved_case_id (8)
+
+Reason:
+RIPR-SPEC-0028: explain related test matches when ripr cannot name a test that would notice the change (#17440 item 6)
+
+Command:
+`cargo xtask goldens bless python_boundary_unresolved_case_id --reason "..."`
+
+Updated:
+- `expected/human.txt`

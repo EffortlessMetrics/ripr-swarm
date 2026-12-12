@@ -319,3 +319,14 @@ Command:
 Updated:
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — python_protocol_entry_bracketed_rebind_no_exposed_credit (26)
+
+Reason:
+RIPR-SPEC-0028: explain related test matches when ripr cannot name a test that would notice the change (#17440 item 6)
+
+Command:
+`cargo xtask goldens bless python_protocol_entry_bracketed_rebind_no_exposed_credit --reason "..."`
+
+Updated:
+- `expected/human.txt`

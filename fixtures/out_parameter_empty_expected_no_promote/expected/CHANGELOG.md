@@ -281,3 +281,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — out_parameter_empty_expected_no_promote (24)
+
+Reason:
+RIPR-SPEC-0351: explain related test matches when ripr cannot name a test that would notice the change (#17440 item 6)
+
+Command:
+`cargo xtask goldens bless out_parameter_empty_expected_no_promote --reason "..."`
+
+Updated:
+- `expected/human.txt`

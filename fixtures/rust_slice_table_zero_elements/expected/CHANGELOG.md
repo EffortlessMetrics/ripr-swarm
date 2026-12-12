@@ -405,3 +405,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_slice_table_zero_elements (33)
+
+Reason:
+RIPR-SPEC-0001: explain related test matches when ripr cannot name a test that would notice the change (#17440 item 6)
+
+Command:
+`cargo xtask goldens bless rust_slice_table_zero_elements --reason "..."`
+
+Updated:
+- `expected/human.txt`

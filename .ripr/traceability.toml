@@ -609,6 +609,7 @@ id = "RIPR-SPEC-0003"
 name = "agent context packet"
 spec = "docs/specs/RIPR-SPEC-0003-agent-context.md"
 tests = [
+  "crates/ripr-contract/src/domain/probe/decision_helper_tests.rs::missing_test_headline_names_the_match_count_and_only_discloses_real_truncation",
   "crates/ripr/tests/context_packet_totals.rs::context_packet_related_test_totals_distinguish_identical_bounded_rows",
   "crates/ripr/tests/context_packet_totals.rs::context_packet_related_test_totals_preserve_floors_and_display_windows",
   "crates/ripr/tests/context_packet_totals.rs::context_packet_related_test_totals_accept_legacy_omitted_and_null_metadata",

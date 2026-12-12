@@ -646,3 +646,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_reexport_single_hop (40)
+
+Reason:
+RIPR-SPEC-0095: explain related test matches when ripr cannot name a test that would notice the change (#17440 item 6)
+
+Command:
+`cargo xtask goldens bless typescript_reexport_single_hop --reason "..."`
+
+Updated:
+- `expected/human.txt`

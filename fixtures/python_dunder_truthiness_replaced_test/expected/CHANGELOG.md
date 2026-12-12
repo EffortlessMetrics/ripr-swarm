@@ -236,3 +236,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_dunder_truthiness_replaced_test (19)
+
+Reason:
+RIPR-SPEC-0238: explain related test matches when ripr cannot name a test that would notice the change (#17440 item 6)
+
+Command:
+`cargo xtask goldens bless python_dunder_truthiness_replaced_test --reason "..."`
+
+Updated:
+- `expected/human.txt`

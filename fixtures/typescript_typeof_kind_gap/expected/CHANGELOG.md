@@ -187,3 +187,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_typeof_kind_gap (17)
+
+Reason:
+RIPR-SPEC-0027: explain related test matches when ripr cannot name a test that would notice the change (#17440 item 6)
+
+Command:
+`cargo xtask goldens bless typescript_typeof_kind_gap --reason "..."`
+
+Updated:
+- `expected/human.txt`

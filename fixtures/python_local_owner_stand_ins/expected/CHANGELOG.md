@@ -351,3 +351,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_local_owner_stand_ins (29)
+
+Reason:
+RIPR-SPEC-0028: explain related test matches when ripr cannot name a test that would notice the change (#17440 item 6)
+
+Command:
+`cargo xtask goldens bless python_local_owner_stand_ins --reason "..."`
+
+Updated:
+- `expected/human.txt`

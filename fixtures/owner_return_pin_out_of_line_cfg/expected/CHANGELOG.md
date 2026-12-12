@@ -471,3 +471,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — owner_return_pin_out_of_line_cfg (38)
+
+Reason:
+RIPR-SPEC-0197: explain related test matches when ripr cannot name a test that would notice the change (#17440 item 6)
+
+Command:
+`cargo xtask goldens bless owner_return_pin_out_of_line_cfg --reason "..."`
+
+Updated:
+- `expected/human.txt`

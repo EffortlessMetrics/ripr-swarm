@@ -115,3 +115,14 @@ Command:
 
 Updated:
 - `expected/check.json`
+
+## Pending — javascript_tap_context_escape (11)
+
+Reason:
+RIPR-SPEC-0085: explain related test matches when ripr cannot name a test that would notice the change (#17440 item 6)
+
+Command:
+`cargo xtask goldens bless javascript_tap_context_escape --reason "..."`
+
+Updated:
+- `expected/human.txt`
