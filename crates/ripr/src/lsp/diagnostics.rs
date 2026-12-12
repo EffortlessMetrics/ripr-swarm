@@ -4685,9 +4685,13 @@ fn diagnostic_for_finding_with_causal(
     }
     Diagnostic {
         range: diagnostic_range_for_finding(root, finding, position_encoding, origins),
-        severity: lsp_severity(
+        // The editor shows the same effective level as the human report,
+        // GitHub and SARIF: an unconfirmed-reach or base-side `warning` is
+        // Information, not a Warning-level test gap (#17756).
+        severity: lsp_severity(crate::output::finding_severity::lower_unsupported_warning(
             config.for_exposure_in(&finding.class, &finding.probe.location.file),
-        ),
+            finding,
+        )),
         code: Some(NumberOrString::String(
             super::diagnostic_catalog::finding_code(&finding.class),
         )),

@@ -85,11 +85,12 @@ const CASES: &[(&str, &str, &str)] = &[
 ];
 
 /// Fixtures whose finding is configured `warning` (JSON `severity`) but whose
-/// reach is unconfirmed, so SARIF and GitHub render the effective `note` /
-/// `notice` like the human report (#17756). Stated per fixture, not derived
-/// from the production severity helper. Every other visible case renders its
-/// configured JSON severity, including confirmed-reach `reachable_unrevealed`
-/// warnings such as `typescript_infection_shapes`.
+/// reach is unconfirmed, so SARIF, GitHub and the LSP diagnostic render the
+/// effective `note` / `notice` / Information like the human report (#17756).
+/// Stated per fixture, not derived from the production severity helper. Every
+/// other visible case renders its configured JSON severity, including
+/// confirmed-reach `reachable_unrevealed` warnings such as
+/// `typescript_infection_shapes`.
 const RENDERED_NOTE_WHILE_CONFIGURED_WARNING: &[&str] = &[
     "compile_time_marker_test_no_observation",
     "python_patched_callee_reachable_unrevealed",
@@ -188,6 +189,7 @@ fn existing_fixture_surface_conformance() -> Result<(), String> {
                 .find(|row| row["id"] == finding.id)
                 .ok_or_else(|| format!("{name}: JSON lost {}", finding.id))?;
             let diagnostic = super::diagnostics::diagnostic_for_finding(&root, finding);
+            let lsp_severity = diagnostic.severity;
             let lsp = diagnostic.data.ok_or("LSP data missing")?;
             let packet = parse(&crate::output::json::render_context_packet(
                 finding,
@@ -492,6 +494,15 @@ fn existing_fixture_surface_conformance() -> Result<(), String> {
                 let rendered_warning = severity == "warning" && !lowered;
                 let level = if rendered_warning { "warning" } else { "note" };
                 assert_eq!(result["level"], level, "{name}: JSON/SARIF severity");
+                // The editor diagnostic shows the same effective level, so an
+                // unconfirmed-reach finding is not a Warning in the editor
+                // while CI calls it a notice.
+                let lsp_level = if rendered_warning {
+                    tower_lsp_server::ls_types::DiagnosticSeverity::WARNING
+                } else {
+                    tower_lsp_server::ls_types::DiagnosticSeverity::INFORMATION
+                };
+                assert_eq!(lsp_severity, Some(lsp_level), "{name}: JSON/LSP severity");
                 let annotation_level = if rendered_warning {
                     "warning"
                 } else {

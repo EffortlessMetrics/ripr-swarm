@@ -1452,10 +1452,10 @@ result and an LSP Information diagnostic. The configured word itself is still
 printed in human output and JSON `severity`. A configured `warning` is shown
 at note level for base-side evidence or an unconfirmed test link (a
 `weakly_exposed` or `reachable_unrevealed` finding whose reach is not
-established): `note` in human output, a GitHub `notice` annotation and a SARIF
-`note` result, so CI does not report an analyzer limit as a test gap
-(#17756). JSON `severity` keeps the configured word. In `ripr agent brief`
-seam ordering, `info` sorts ahead of `note`.
+established): `note` in human output, a GitHub `notice` annotation, a SARIF
+`note` result and an LSP Information diagnostic, so neither CI nor the editor
+reports an analyzer limit as a test gap (#17756). JSON `severity` keeps the
+configured word. In `ripr agent brief` seam ordering, `info` sorts ahead of `note`.
 
 | Key | Default |
 | --- | --- |
