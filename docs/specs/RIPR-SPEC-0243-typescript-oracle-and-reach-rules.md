@@ -4109,6 +4109,11 @@ keys); do not take the next number.
   infection `no`. The adapter test `isolated_throw_message_after_a_nonzero_return`
   pairs this case with a zero input checking the message and a zero input
   checking only that an error is thrown.
+  A first statement such as `if (b === 0) throw new Error("zero");`
+  can also exclude a changed literal message (#11034). Every related call
+  must supply numeric literals at all parameter positions and a nonzero
+  value at the position for `b`. The condition still runs. Changing the
+  condition itself withdraws this inference.
   The `guard_entry_guard.rs` unit tests (`reads_then_else_if_and_else_arms`,
   `comments_before_if_do_not_shift_the_condition_text`,
   `mock_module_loaders_and_call_result_chains_are_unreadable`,
