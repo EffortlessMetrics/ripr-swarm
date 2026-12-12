@@ -841,6 +841,12 @@ fn statement_can_replace_completion<'s>(
     }
 }
 
+/// A loop-local break or continue still reaches the code after the loop.
+/// A return, throw or jump to an enclosing label can bypass that code.
+pub(super) fn loop_body_can_skip_following_code(body: &Statement<'_>) -> bool {
+    in_loop(&mut FinalizerJumpScope::default(), body)
+}
+
 fn in_loop<'s>(scope: &mut FinalizerJumpScope<'s>, body: &'s Statement<'_>) -> bool {
     scope.loops += 1;
     scope.breakables += 1;
