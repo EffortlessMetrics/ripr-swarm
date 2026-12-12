@@ -3757,6 +3757,19 @@ keys); do not take the next number.
   and `a_switch_clause_no_test_input_selects_withdraws_exposed` and
   `a_switch_clause_some_test_input_can_select_keeps_exposed` are the
   production-path positive and negative.
+- #15261: the same rule reads `Array.isArray(p)` and a strict
+  `typeof p === 'lit'` / `!==` (either operand order) on a stable parameter
+  `p` against the literal argument of every related test call: primitives,
+  an omitted argument (`undefined`), and whole array, object and
+  arrow-function literals. Loose `==` / `!=` against `typeof`, a computed,
+  indexed, cast or member-read argument, a defaulted or rebound parameter,
+  and an owner that may shadow or replace `Array` (a parameter or local
+  binding, a member write or `delete`) read no condition.
+  `typeof_and_array_is_array_read_literal_argument_shapes` pins the reader,
+  `array_is_array_and_typeof_guards_withdraw_exposed_for_other_inputs` is the
+  production-path positive and negative, and the honesty-corpus fixtures
+  `typescript_array_is_array_guard_skipped_input` and
+  `typescript_typeof_guard_skipped_input` refuse promotion independently.
 - #18263: the same rule reads a changed arm of a JSX ternary. When a
   single-line replacement edits one arm of one top-level `{p ? a : b}` (or
   `{!p ? a : b}`) in a `.tsx` / `.jsx` component whose only parameter is a
@@ -3781,19 +3794,6 @@ keys); do not take the next number.
   `typescript_jsx_untaken_ternary_arm` (`reachable_unrevealed`) and
   `typescript_jsx_selected_ternary_arm_exposed` (`exposed`,
   `must_stay_exposed`) pin the CLI reading with honesty-corpus cases.
-- #15261: the same rule reads `Array.isArray(p)` and a strict
-  `typeof p === 'lit'` / `!==` (either operand order) on a stable parameter
-  `p` against the literal argument of every related test call: primitives,
-  an omitted argument (`undefined`), and whole array, object and
-  arrow-function literals. Loose `==` / `!=` against `typeof`, a computed,
-  indexed, cast or member-read argument, a defaulted or rebound parameter,
-  and an owner that may shadow or replace `Array` (a parameter or local
-  binding, a member write or `delete`) read no condition.
-  `typeof_and_array_is_array_read_literal_argument_shapes` pins the reader,
-  `array_is_array_and_typeof_guards_withdraw_exposed_for_other_inputs` is the
-  production-path positive and negative, and the honesty-corpus fixtures
-  `typescript_array_is_array_guard_skipped_input` and
-  `typescript_typeof_guard_skipped_input` refuse promotion independently.
 - #15261: a braced entry guard of the form `if (typeof p.key === 'kind')`
   or `!==` can read a single own data property from a call such as
   `size({ kind: 7 })`. The owner has one stable, non-defaulted parameter.
