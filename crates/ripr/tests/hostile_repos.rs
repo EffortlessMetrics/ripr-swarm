@@ -872,6 +872,32 @@ fn fifo_metadata_files_are_refused_instead_of_blocking() -> Result<(), String> {
     assert_no_panic(&ran, "fifo Cargo.toml")
 }
 
+/// #19025: `ripr first-pr` read the checkout's `xtask/src/command.rs` and
+/// `target/ripr/reports/repo-exposure-latency.json`, and `ripr doctor` read
+/// `target/ripr/reports/start-here.json`, with plain opens, so a FIFO at any
+/// of them blocked the run forever. Each run must now finish.
+#[cfg(unix)]
+#[test]
+fn fifo_first_pr_and_start_here_inputs_do_not_block() -> Result<(), String> {
+    let scratch = Scratch::new("fifo-first-pr")?;
+    let root = scratch.path.join("r");
+    repo(&root, change_lib)?;
+    let reports = root.join("target/ripr/reports");
+    fs::create_dir_all(root.join("xtask/src")).map_err(|e| format!("mkdir failed: {e}"))?;
+    fs::create_dir_all(&reports).map_err(|e| format!("mkdir failed: {e}"))?;
+    plant_fifo(&root.join("xtask/src/command.rs"))?;
+    plant_fifo(&reports.join("repo-exposure-latency.json"))?;
+    let ran = ripr(&root, &["first-pr", "--root", "."], &[])?;
+    assert_no_panic(&ran, "first-pr with FIFO checkout inputs")?;
+
+    let _ = fs::remove_file(reports.join("start-here.json"));
+    fs::write(reports.join("start-here.md"), "# Start here\n")
+        .map_err(|e| format!("write start-here.md failed: {e}"))?;
+    plant_fifo(&reports.join("start-here.json"))?;
+    let ran = ripr(&root, &["doctor"], &[])?;
+    assert_no_panic(&ran, "doctor with a FIFO start-here.json")
+}
+
 #[test]
 fn oversized_file_is_left_out_of_a_partial_scope_with_a_repair_route() -> Result<(), String> {
     let scratch = Scratch::new("huge")?;
