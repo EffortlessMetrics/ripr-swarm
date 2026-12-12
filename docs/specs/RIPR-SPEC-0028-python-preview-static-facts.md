@@ -2377,7 +2377,17 @@ Anything else keeps the existing verdict: two differing operands, an unknown
 constructor keyword, a missing required constructor argument, a receiver built
 elsewhere, a later write to the attribute, a falsy constructor argument that
 separates the two tests (`Addr("h", 0)`), and every other shape the #9186 rule
-already refused. `setattr` and `__dict__` writes are not read (a known limit).
+already refused.
+
+The class-wide check also refuses the mapping when a `setattr` or `delattr`
+call, including its dunder form, could replace or remove the attribute. It
+checks stores and mutations through `__dict__` and `vars(obj)`, including
+unknown keys and direct aliases of those dictionaries. Calls to
+`operator.setitem`, `operator.delitem` and `operator.ior`, including their
+dunder forms, use the same key checks when the first argument is the
+instance dictionary. A lookup or a write to a different literal key leaves
+the mapping intact. Arbitrary call aliases and writes outside the class
+remain outside this check.
 
 ## Deleted Guarded Line Amendment (2026-10-31, #11889)
 

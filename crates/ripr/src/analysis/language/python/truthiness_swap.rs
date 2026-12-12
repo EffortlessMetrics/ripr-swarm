@@ -49,6 +49,8 @@ use super::related_tests::PythonRelatedCandidate;
 use crate::domain::OwnerKind;
 use crate::{domain::ValueContext, value_origins::LocatedValueFact as ValueFact};
 
+mod attribute_writes;
+
 /// One single-operand test of a bare name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Test {
@@ -400,7 +402,7 @@ fn once_init_attr_mapping(source: &str, owner: &PythonOwner, attr: &str) -> Opti
         .copied()
         .filter(|line| line_writes_self_attr(line, attr))
         .collect();
-    if writes.len() != 1 {
+    if writes.len() != 1 || attribute_writes::may_replace(source, owner, attr) {
         return None;
     }
     let write = writes[0];
