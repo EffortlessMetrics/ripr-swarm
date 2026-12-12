@@ -1,0 +1,32 @@
+# Fixture: rust_base_cfg_reexport_twin
+
+Spec: RIPR-SPEC-0197
+
+Owner: analysis-fixtures
+
+Issue: #16158
+
+## Given
+
+The base version exposes `real::ready` through `api` in ordinary builds.
+In test builds a second `api` module supplies a different `ready` that
+always returns `false`. The test pins `api::ready()` to `false`.
+
+## When
+
+The edit removes both the enclosing `#[cfg(not(test))]` and the test-only
+module. The re-export declaration stays the same, and `real::ready`
+changes from `true` to `false`. The test passes on both versions.
+
+## Then
+
+The return-value finding on line 2 of `src/real.rs` reads
+`propagation_unknown`. The base test observed the stand-in, so its
+assertion cannot establish propagation from the changed owner.
+
+## Must Not
+
+Promote the finding based on the post-edit re-export alone. The ungated
+companion in `crates/ripr/tests/base_owner_cfg_gates.rs` removes only
+`#[doc(hidden)]`: its assertion observes the owner on both versions,
+fails before the edit and passes afterward.
