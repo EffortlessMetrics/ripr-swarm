@@ -67,8 +67,9 @@ Options:
   --root PATH  Starting root for ancestor config discovery. Defaults to `.`.
 
 The command uses the same ancestor-aware loader as analysis and fails with the
-path-qualified parser or policy error. Every unknown key and wrong-typed
-value is reported in one run, in file order; errors found after parsing (an
+path-qualified parser or policy error. Unknown keys and wrong-typed values
+are reported together in one run, in file order (up to 64; the count line
+then says "at least"); errors found after parsing (an
 unknown severity value, a path rule) appear one at a time once those are
 fixed. A missing ripr.toml follows the normal
 built-in-defaults path; use `ripr init` when you want to materialize those
