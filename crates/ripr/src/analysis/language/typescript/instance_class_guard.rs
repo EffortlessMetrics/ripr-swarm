@@ -876,7 +876,7 @@ pub(crate) fn ts_instance_class_facts(
                 .ok()
                 .flatten()
         })
-        .and_then(|bytes| String::from_utf8(bytes).ok())
+        .and_then(super::decode_source_bytes)
         .map(super::bounded_read::normalize_crlf)
     else {
         return facts;

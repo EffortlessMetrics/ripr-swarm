@@ -1,0 +1,1 @@
+crates/ripr/tests/typescript_bom_source.rs|Command::new|1|18315-typescript-bom-source|Spawns only the built ripr binary (CARGO_BIN_EXE_ripr) against an isolated temp fixture repo (check --format json); git runs through the shared fixture_git helper; fixed argv, no shell or network.
