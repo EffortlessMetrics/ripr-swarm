@@ -886,9 +886,12 @@ under `rust_indirect_owner_call_unresolved`:
   macro expansion (#10162).
 - **generated owner**: the changed line lies in no function of its file and the
   changed expression is an item-position macro invocation
-  (`def_add!(add_five, 2 + 3);`). The definition the macro emits is not source
-  ripr reads, so a related test's assertion cannot be paired with the changed
-  value.
+  (`def_add!(add_five, 2 + 3);`). No function fact covers the invocation, so a
+  related test's assertion cannot be paired with the changed value. When both
+  the new invocation and the old one (the probe's `before` text read against
+  the same definition) fit the bounded expansion below, ripr reads the
+  function the macro defines and the advice says so; the finding stays
+  withheld under the same limit (#9478).
 - **executor-wrapped call**: the owner is an `async fn`, and a related
   `direct_owner_call` test passes the owner call as the only argument of
   `block_on(..)`, written as a path (`futures::executor::block_on`) or as a
@@ -900,6 +903,37 @@ under `rust_indirect_owner_call_unresolved`:
   assertion reads the helper's result, and only a helper RIPR-SPEC-0197
   verifies as a poll-to-completion loop is followed to the future's output
   (#9478); every other helper leaves the finding limited rather than credited.
+
+#### Bounded expansion of a same-file owner macro (#9478)
+
+`syntax::generated_owner_macros` expands exactly one shape and refuses every
+other, so an unread definition never becomes a function fact:
+
+- the invocation is at item position, on one line, has no attribute and names
+  the macro by a plain identifier; an invocation inside another macro's tokens
+  is not an item and is never read;
+- the definition is the only `macro_rules!` (or `macro`) of that name in the
+  file, no `use` in the file imports the name, and it sits directly in the
+  file or an inline module, before the invocation and in a scope that encloses
+  it. Neither it nor an enclosing item carries an attribute that could drop or
+  rewrite it; `#[macro_export]` refuses too, since an exported macro can be
+  invoked elsewhere with other arguments;
+- the definition has exactly one arm, a matcher of comma-separated
+  `$name:fragment` metavariables, and a transcriber with no repetition
+  `$( .. )`, no `$crate`, no comment and no macro call;
+- every argument fits its fragment as ripr reads it (`ident`, `literal`,
+  `expr`, single-token `tt`, `block`), with no trailing comma and no macro call
+  or comment in the arguments;
+- the substituted text parses cleanly as exactly one `fn` item with no
+  attribute, a body and a declared return type.
+
+The expansion is rendered on one line, so `facts::macro_generated_owners` can
+pin the resulting function fact (its calls, returns and literals included) to
+the invocation line. The fact is never registered in the index: probe
+ownership, call identity, item nesting and rival-definition readers keep
+seeing no function at the invocation, which is the fail-closed reading. Only a
+caller that asks for the generated owner of one changed line gets it, with its
+macro name.
 
 These forms are limited, not credited: crediting an unresolved iterator path,
 an executor's return evaluated without a verified poll loop, or a macro-generated
@@ -1697,8 +1731,11 @@ precedence over a competing field-snapshot witness. The existing genuine
 selection remain unchanged, including its all-concrete-stage case.
 
 `crates/ripr/tests/indirect_owner_limit.rs` (function value, pointer binding,
-local and known executors, item macro, inert-macro, `cfg_attr` and
-trailing-comment controls) and `cfg_predicates::tests::cfg_attr_introduces_test_only_under_a_predicate_known_true`.
+local and known executors, item macro, expandable item macro and its second-arm,
+repetition and `#[macro_export]` controls, inert-macro, `cfg_attr` and
+trailing-comment controls), `syntax::generated_owner_macros::tests` (every
+refusal of the bounded expansion) and `facts::macro_generated_owners::tests`
+(line pinning and the old side) and `cfg_predicates::tests::cfg_attr_introduces_test_only_under_a_predicate_known_true`.
 
 Fixtures: `gap_withheld_feature_gated_test`, `gap_kept_ignored_test`.
 
@@ -1750,6 +1787,9 @@ and `crates/ripr-contract/src/domain/probe.rs::tests::stop_reason_glosses_are_cl
   rule (#9441).
 - `crates/ripr/src/analysis/classify/indirect_owner.rs` owns the
   indirect-owner decision.
+- `crates/ripr/src/analysis/syntax/generated_owner_macros.rs` owns the bounded
+  owner-macro expansion and `crates/ripr/src/analysis/facts/macro_generated_owners.rs`
+  the synthetic owner fact pinned to the invocation (#9478).
 - `crates/ripr/src/analysis/classify/unpolled_future.rs` owns the
   never-polled future decision (#13702).
 - `crates/ripr/src/analysis/classify/unowned_literal.rs` owns the
