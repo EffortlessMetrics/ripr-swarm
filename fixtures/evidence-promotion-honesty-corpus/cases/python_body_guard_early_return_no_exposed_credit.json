@@ -1,0 +1,24 @@
+{
+  "id": "python_body_guard_early_return_no_exposed_credit",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_body_guard_early_return_no_exposed_credit",
+  "vector": "assertions_after_an_early_return_under_an_unset_environment_guard_cannot_credit_the_edit",
+  "probe_family": "predicate",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "static_unknown"
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "must_not_report_clean"
+    }
+  ]
+}

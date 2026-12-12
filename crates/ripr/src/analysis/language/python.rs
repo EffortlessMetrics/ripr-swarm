@@ -296,6 +296,7 @@ const FACT_EXTRACTION_BATCH_FILES: usize = 256;
 
 mod approx_band;
 mod arm_activation;
+mod body_guard;
 mod bool_oracle;
 mod boundary;
 mod call_chain;
@@ -2874,6 +2875,8 @@ mod dunder_helper_reach_tests;
 #[cfg(test)]
 mod helper_owner_call_tests;
 
+#[cfg(test)]
+mod body_guard_tests;
 #[cfg(test)]
 mod imported_literal_tests;
 #[cfg(test)]

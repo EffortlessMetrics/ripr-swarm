@@ -30,6 +30,8 @@ pub(super) fn activation_control(test: &PythonTest) -> Option<&str> {
     effective_controls(test)
         .next()
         .map(|control| control.name.as_str())
+        // The body form of a conditional skip (#17881).
+        .or_else(|| super::body_guard::body_guard_control(test))
 }
 
 /// Whether the test carries any control its runner honours.
