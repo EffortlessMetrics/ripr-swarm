@@ -1,15 +1,12 @@
 //! Where a test-body local's initializer ends, and which call arguments carry
 //! only redundant parentheses.
 //!
-//! The local-binding readers (`const r = owner(2); expect(r).toBe(0)`) cut the
-//! initializer at the first `;` or newline. That cut is exact for the common
-//! one-line statement, but it drops a continuation on the next line
-//! (`const r = owner(2)\n  * 0;` is `owner(2) * 0`, which no edit of `owner`
-//! can change) and it truncates an argument list Prettier wraps over several
-//! lines. [`initializer_end`] keeps the cheap cut for a visibly complete
-//! `const` and otherwise asks the TypeScript parser for the declarator's
-//! exact initializer span. When the parser cannot confirm the span, the
-//! initializer is unreadable and the caller credits nothing from it.
+//! A local initializer witnesses an assertion only when the binding
+//! survives unchanged. Parse the whole test once to find the exact end
+//! of each initializer, other bindings of the same name and writes that
+//! can replace the result (#19354). This treats a wrapped call like its
+//! single-line spelling, while preserving a continuation such as
+//! `const r = pick(2)\n  * 0` as part of the observed expression.
 //!
 //! [`without_redundant_parentheses`] reads `owner((2))` the way the runtime
 //! does, as `owner(2)`. A parenthesized comma expression (`owner((9, 2))`)
@@ -23,171 +20,109 @@ use oxc_ast_visit::{Visit, walk};
 use oxc_parser::Parser;
 use oxc_span::{GetSpan, SourceType};
 
-/// Where the initializer that starts at `value_start` ends, for the local
-/// whose name token starts at `name_start`. `Some(end)` is an offset into
-/// the test body. A missing declaration or a possible replacement of a
-/// mutable result makes the initializer unreadable.
-pub(super) fn initializer_end(
-    test: &TypeScriptTest,
-    name_start: usize,
-    value_start: usize,
-    mutable: bool,
-) -> Option<usize> {
-    // A line cut can establish the extent of a call, but only the syntax
-    // tree can exclude destructuring and loop writes to a mutable result.
-    if mutable {
-        return parsed_initializer_end(test, name_start);
-    }
-    let body = test.body_text.as_str();
-    let line_end = body
-        .get(value_start..)?
-        .find([';', '\n'])
-        .map_or(body.len(), |offset| value_start + offset);
-    if line_cut_is_complete(body, value_start, line_end) {
-        return Some(line_end);
-    }
-    parsed_initializer_end(test, name_start)
-}
+use std::collections::{HashMap, HashSet};
 
-/// `true` when the one-line cut provably holds the whole initializer: its
-/// brackets and quotes balance, it does not open a comment, it does not end on
-/// an operator that needs a right operand, and the next code after a newline
-/// cannot continue the expression. Counting ignores strings, so a bracket
-/// inside a string only sends the statement to the parser, which is exact.
-fn line_cut_is_complete(body: &str, value_start: usize, line_end: usize) -> bool {
-    let Some(text) = body.get(value_start..line_end) else {
-        return false;
-    };
-    let count = |ch: char| text.chars().filter(|c| *c == ch).count();
-    let balanced = count('(') == count(')')
-        && count('[') == count(']')
-        && count('{') == count('}')
-        && ['"', '\'', '`'].iter().all(|quote| count(*quote) % 2 == 0)
-        && !text.contains("/*")
-        && !text.contains("//");
-    if !balanced {
-        return false;
-    }
-    let ends_on_operator = text
-        .trim_end()
-        .chars()
-        .next_back()
-        .is_some_and(|ch| "+-*/%&|^<>=!?:,.~".contains(ch));
-    if ends_on_operator {
-        return false;
-    }
-    if body.as_bytes().get(line_end) != Some(&b'\n') {
-        return true;
-    }
-    !next_code_may_continue(&body[line_end..])
-}
+type InitializerEnds = HashMap<usize, usize>;
 
-/// `true` when the first non-blank text of `rest` may continue the previous
-/// line's expression. JavaScript inserts no semicolon before a line that
-/// starts with a binary or member operator, a call or index bracket, or a
-/// template, and a TypeScript `as`/`satisfies` also binds to the line above.
-/// A leading `/` may be a comment or a division, so the parser decides.
-fn next_code_may_continue(rest: &str) -> bool {
-    let next = rest.trim_start();
-    let Some(first) = next.chars().next() else {
-        return false;
-    };
-    if "+-*/%&|^<>=!?:,.([`".contains(first) {
-        return true;
-    }
-    ["as", "satisfies", "instanceof", "in"].iter().any(|word| {
-        next.strip_prefix(word).is_some_and(|after| {
-            after
-                .chars()
-                .next()
-                .is_none_or(|ch| !oxc_syntax::identifier::is_identifier_part(ch))
-        })
-    })
+struct CachedBody {
+    file: std::path::PathBuf,
+    source: String,
+    ends: InitializerEnds,
 }
-
-/// Parsed ends kept per thread, keyed by the body's hash and the name offset:
-/// the relation and oracle passes ask about the same local once per owner and
-/// assertion, and a test that wraps `render(\n  <App />\n)` would otherwise be
-/// reparsed on every ask.
-const PARSED_END_MEMO_LIMIT: usize = 4096;
 
 thread_local! {
-    static PARSED_END_MEMO: std::cell::RefCell<std::collections::HashMap<(u64, usize), Option<usize>>> =
-        std::cell::RefCell::new(std::collections::HashMap::new());
+    static PARSED_BODIES: std::cell::RefCell<HashMap<u64, CachedBody>> =
+        std::cell::RefCell::new(HashMap::new());
 }
 
-fn parsed_initializer_end(test: &TypeScriptTest, name_start: usize) -> Option<usize> {
+/// The name offset binds the caller's declaration to the initializer
+/// in the parsed test. No match means the caller must withhold credit.
+pub(super) fn initializer_end(test: &TypeScriptTest, name_start: usize) -> Option<usize> {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     (&test.file, &test.body_text).hash(&mut hasher);
-    let key = (hasher.finish(), name_start);
-    if let Some(end) = PARSED_END_MEMO.with(|memo| memo.borrow().get(&key).copied()) {
+    let key = hasher.finish();
+    let cached = PARSED_BODIES.with(|memo| {
+        let memo = memo.borrow();
+        let body = memo.get(&key)?;
+        (body.file == test.file && body.source == test.body_text)
+            .then(|| body.ends.get(&name_start).copied())
+    });
+    if let Some(end) = cached {
         return end;
     }
-    let end = parse_initializer_end(test, name_start);
-    PARSED_END_MEMO.with(|memo| {
-        let mut memo = memo.borrow_mut();
-        if memo.len() >= PARSED_END_MEMO_LIMIT {
-            memo.clear();
-        }
-        memo.insert(key, end);
-    });
-    end
-}
-
-/// The end of the initializer of the declarator whose binding name starts at
-/// `name_start`, read from a clean parse of the whole body.
-fn parse_initializer_end(test: &TypeScriptTest, name_start: usize) -> Option<usize> {
-    let name_start = u32::try_from(name_start).ok()?;
-    parse_on_worker(&test.file, &test.body_text, move |file, body, allocator| {
+    let ends = parse_on_worker(&test.file, &test.body_text, |file, body, allocator| {
         let parsed = Parser::new(allocator, body, source_type_for(file)).parse();
         if parsed.panicked || !parsed.errors.is_empty() {
             return None;
         }
-        let mut finder = DeclaratorEnd {
-            name_start,
-            value: None,
-            direct_eval: false,
-            other_bindings: std::collections::HashSet::new(),
-        };
+        let mut finder = Initializers::default();
         finder.visit_program(&parsed.program);
-        let (name, end, mutable) = finder.value?;
-        if mutable
-            && (finder.direct_eval
-                || finder.other_bindings.contains(name)
-                || super::module_entries::reassigned_names(&parsed.program.body).contains(name))
-        {
-            return None;
+        let writes = super::module_entries::reassigned_names(&parsed.program.body);
+        let mut ends = InitializerEnds::new();
+        for (name, start, end, mutable) in finder.values {
+            if finder.duplicates.contains(name)
+                || writes.contains(name)
+                || (mutable && finder.direct_eval)
+            {
+                continue;
+            }
+            ends.insert(start, end);
         }
-        usize::try_from(end).ok()
+        Some(ends)
     })
-    .ok()?
+    .ok()??;
+    let result = ends.get(&name_start).copied();
+    // Cap retained source to 4 MiB per thread. Large tests still use
+    // the same proof without retaining their text.
+    if test.body_text.len() <= 16 * 1024 {
+        PARSED_BODIES.with(|memo| {
+            let mut memo = memo.borrow_mut();
+            if memo.len() >= 256 {
+                memo.clear();
+            }
+            memo.insert(
+                key,
+                CachedBody {
+                    file: test.file.clone(),
+                    source: test.body_text.clone(),
+                    ends,
+                },
+            );
+        });
+    }
+    result
 }
 
-struct DeclaratorEnd<'a> {
-    name_start: u32,
-    value: Option<(&'a str, u32, bool)>,
+#[derive(Default)]
+struct Initializers<'a> {
+    values: Vec<(&'a str, usize, usize, bool)>,
+    bindings: HashSet<&'a str>,
+    duplicates: HashSet<&'a str>,
     direct_eval: bool,
-    other_bindings: std::collections::HashSet<&'a str>,
 }
 
-impl<'a> Visit<'a> for DeclaratorEnd<'a> {
+impl<'a> Visit<'a> for Initializers<'a> {
     fn visit_variable_declarator(&mut self, declarator: &VariableDeclarator<'a>) {
         if let BindingPattern::BindingIdentifier(id) = &declarator.id
-            && id.span.start == self.name_start
+            && let Some(init) = &declarator.init
         {
             let mutable = declarator.kind != oxc_ast::ast::VariableDeclarationKind::Const;
-            self.value = declarator
-                .init
-                .as_ref()
-                .map(|init| (id.name.as_str(), init.span().end, mutable));
+            self.values.push((
+                id.name.as_str(),
+                id.span.start as usize,
+                init.span().end as usize,
+                mutable,
+            ));
         }
         walk::walk_variable_declarator(self, declarator);
     }
 
     fn visit_binding_identifier(&mut self, id: &oxc_ast::ast::BindingIdentifier<'a>) {
-        if id.span.start != self.name_start {
-            self.other_bindings.insert(id.name.as_str());
+        // Includes parameters, catch bindings, destructuring and escaped
+        // identifiers, even where the source never spells `const name`.
+        if !self.bindings.insert(id.name.as_str()) {
+            self.duplicates.insert(id.name.as_str());
         }
     }
 

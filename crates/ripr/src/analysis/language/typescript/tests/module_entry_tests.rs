@@ -935,3 +935,24 @@ fn a_property_write_does_not_replace_the_asserted_local() -> Result<(), String> 
     }
     Ok(())
 }
+
+#[test]
+fn an_inner_binding_cannot_borrow_an_outer_result() -> Result<(), String> {
+    for (label, inner) in [
+        ("object", "{ const {r} = {r: 0}; expect(r).toBe(0); }"),
+        ("alias", "{ const {x: r} = {x: 0}; expect(r).toBe(0); }"),
+        ("catch", "try { throw 0; } catch (r) { expect(r).toBe(0); }"),
+        ("callback", "[0].forEach((r) => { expect(r).toBe(0); });"),
+        ("loop", "for (const [r] of [[0]]) { expect(r).toBe(0); }"),
+        ("escaped", r"{ const \u0072 = 0; expect(r).toBe(0); }"),
+    ] {
+        for call in ["pick(2)", "pick(\n  2,\n)"] {
+            let body = format!("const r = {call};\n  {inner}");
+            let finding = pick_finding(label, &body)?;
+            assert_ne!(finding.class, ExposureClass::Exposed, "{label}: {call}");
+        }
+    }
+    let body = "const r = pick(2); { const {k} = {k: 0}; expect(r).toBe(0); }";
+    assert_eq!(pick_finding("other", body)?.class, ExposureClass::Exposed);
+    Ok(())
+}

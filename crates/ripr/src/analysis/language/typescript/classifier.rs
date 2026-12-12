@@ -6991,11 +6991,7 @@ fn single_local_initializer(test: &TypeScriptTest, ident: &str) -> Option<Single
             continue;
         }
         let rhs_start = cursor + 1;
-        // A statement whose one-line cut is incomplete (a wrapped argument
-        // list, `\n  * 0` continuing the value) is read from the parser; an
-        // unplaceable or replaced value cannot witness an owner call.
-        let rhs_end =
-            super::local_initializer::initializer_end(test, abs, rhs_start, is_mutable_decl)?;
+        let rhs_end = super::local_initializer::initializer_end(test, abs)?;
         let initializer = body.get(rhs_start..rhs_end)?.to_string();
         declarations.push(SingleLocalInitializer {
             initializer,
