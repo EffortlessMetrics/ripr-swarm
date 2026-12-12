@@ -14,3 +14,7 @@ tests = [
   "crates/ripr/src/analysis/language/python/class_identity_tests.rs::a_fixture_read_off_a_parent_package_keeps_the_limit",
   "crates/ripr/src/analysis/language/python/class_identity_tests.rs::only_standard_library_names_are_standard_library_modules",
 ]
+fixtures = [
+  "fixtures/python_method_owner_same_named_class_other_module_weak",
+  "fixtures/python_method_owner_reexported_class_exposed",
+]
