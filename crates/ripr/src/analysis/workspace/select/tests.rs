@@ -45,6 +45,55 @@ fn host_walk_membership_keeps_nfc_and_nfd_distinct_off_macos() {
     );
 }
 
+/// #8419: Draft/Fast keeps one entry per file when the git path and the
+/// walked name differ only by NFC/NFD. The changed file keeps git's
+/// spelling; with the fold off both stay, and unrelated package files stay.
+#[test]
+fn draft_union_keeps_one_spelling_per_normalized_file() {
+    let nfc = PathBuf::from("src/caf\u{e9}.rs");
+    let nfd = PathBuf::from("src/cafe\u{301}.rs");
+    let package = files(&["src/lib.rs"])
+        .into_iter()
+        .chain([nfd.clone()])
+        .collect::<Vec<_>>();
+    let fold =
+        |path: &Path| crate::analysis::diff::diff_path_identity_key_with(path, false, true, true);
+    let exact =
+        |path: &Path| crate::analysis::diff::diff_path_identity_key_with(path, false, true, false);
+    assert_eq!(
+        union_with_changed_spelling(package.clone(), vec![nfc.clone()], fold),
+        vec![nfc.clone(), PathBuf::from("src/lib.rs")],
+        "the NFD walked name collapses into the NFC changed path"
+    );
+    let mut both = vec![nfc.clone(), nfd.clone(), PathBuf::from("src/lib.rs")];
+    both.sort();
+    assert_eq!(
+        union_with_changed_spelling(package, vec![nfc], exact),
+        both,
+        "byte-distinct names stay distinct without the fold"
+    );
+}
+
+/// #8419 host rule through the real Draft/Fast selection: macOS folds the
+/// NFC git path and the NFD walked name into one entry with git's spelling;
+/// other hosts never match them, so the walked name stays alone.
+#[test]
+fn draft_and_fast_select_one_spelling_for_a_normalized_changed_file() {
+    let nfc = PathBuf::from("crates/pricing/src/caf\u{e9}.rs");
+    let nfd = PathBuf::from("crates/pricing/src/cafe\u{301}.rs");
+    let lib = PathBuf::from("crates/pricing/src/lib.rs");
+    let all = vec![lib.clone(), nfd.clone()];
+    for mode in [AnalysisMode::Draft, AnalysisMode::Fast] {
+        let selected = select_rust_files_for_mode(&all, std::slice::from_ref(&nfc), mode, true);
+        let expected = if cfg!(target_os = "macos") {
+            vec![nfc.clone(), lib.clone()]
+        } else {
+            vec![nfd.clone(), lib.clone()]
+        };
+        assert_eq!(selected, expected, "{mode:?}");
+    }
+}
+
 fn temp_dir(name: &str) -> Result<PathBuf, String> {
     let stamp = crate::testing::unique_temp_suffix();
     let dir = std::env::temp_dir().join(format!("ripr-workspace-{name}-{stamp}"));
