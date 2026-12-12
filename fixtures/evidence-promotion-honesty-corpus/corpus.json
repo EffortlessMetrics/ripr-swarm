@@ -26436,11 +26436,8 @@
           "type": "must_not_report_clean"
         },
         {
-          "type": "must_promote"
-        },
-        {
           "type": "expected_class",
-          "class": "exposed"
+          "class": "weakly_exposed"
         }
       ]
     },

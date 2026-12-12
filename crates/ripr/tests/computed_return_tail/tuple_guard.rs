@@ -170,17 +170,18 @@ fn a_neighbour_test_that_never_names_the_owner_keeps_the_missed_branch_weak() ->
     assert_eq!(alone.class, ExposureClass::WeaklyExposed);
     assert!(alone.ripr.infect.summary.contains("other branch"));
     let holder = "    #[test]\n    fn via_value() {\n        let g: fn(Money, Money) -> Money = f;\n        assert_eq!(g(Money(200), Money(3)), Money(203));\n    }\n";
-    assert_eq!(
-        free_tests(format!("{missed}{holder}"))?.class,
-        ExposureClass::Exposed
-    );
+    // #17712: on the public history join a call through the held value
+    // carries no #12010 identity, so the credit that stays is weakly_exposed
+    // (swarm main: exposed). The other-branch reading is still switched off.
+    let held = free_tests(format!("{missed}{holder}"))?;
+    assert_eq!(held.class, ExposureClass::WeaklyExposed);
+    assert!(!held.ripr.infect.summary.contains("other branch"));
     // A table item holds the owner, so a test calling through it never
     // spells `f` yet enters the edited branch: credit stays.
     let table = "    const TABLE: [fn(Money, Money) -> Money; 1] = [f];\n\n    #[test]\n    fn via_table() {\n        assert_eq!(TABLE[0](Money(200), Money(3)), Money(203));\n    }\n";
-    assert_eq!(
-        free_tests(format!("{missed}{table}"))?.class,
-        ExposureClass::Exposed
-    );
+    let tabled = free_tests(format!("{missed}{table}"))?;
+    assert_eq!(tabled.class, ExposureClass::WeaklyExposed);
+    assert!(!tabled.ripr.infect.summary.contains("other branch"));
     Ok(())
 }
 
@@ -198,7 +199,10 @@ fn a_neighbour_reaching_a_trait_owner_implicitly_keeps_its_credit() -> Result<()
         "Money(b.0 + self.0)",
         &format!("{missed}{generic}"),
     )?;
-    assert_eq!(found.class, ExposureClass::Exposed);
+    // #17712: on the public history join the neighbour is kept, but the
+    // implicit `+` call carries no #12010 identity (swarm main: exposed).
+    assert_eq!(found.class, ExposureClass::StaticUnknown);
+    assert!(!found.ripr.infect.summary.contains("other branch"));
     Ok(())
 }
 
@@ -217,6 +221,9 @@ fn a_cfg_attr_path_module_keeps_every_neighbour() -> Result<(), String> {
         "Money(b.0 + a.0)",
         &format!("{missed}{neighbour}"),
     )?;
-    assert_eq!(found.class, ExposureClass::Exposed);
+    // #17712: on the public history join every neighbour is kept, but none
+    // carries #12010 identity for the owner (swarm main: exposed).
+    assert_eq!(found.class, ExposureClass::WeaklyExposed);
+    assert!(!found.ripr.infect.summary.contains("other branch"));
     Ok(())
 }

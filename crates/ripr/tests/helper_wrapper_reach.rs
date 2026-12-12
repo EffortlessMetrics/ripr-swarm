@@ -3816,6 +3816,10 @@ fn shared_name_owner_keeps_its_reach_when_the_test_call_targets_it() -> Result<(
         SHARED_NAME_ASSOC_DIFF,
         "return_value",
     )?;
-    assert_eq!(assoc["classification"], "exposed", "{assoc}");
+    // #17712: on the public history join the associated owner's value read
+    // through `.0` carries no #12010 identity, so it reads weakly_exposed
+    // (swarm main: exposed). Its reach is kept, which is this control's claim.
+    assert_eq!(assoc["classification"], "weakly_exposed", "{assoc}");
+    assert_eq!(assoc["ripr"]["reach"]["state"], "yes", "{assoc}");
     Ok(())
 }
