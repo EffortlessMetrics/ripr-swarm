@@ -251,3 +251,101 @@ fn outer_closure_still_ignores_the_argument_outside_the_shadow() -> Result<(), S
     }
     Ok(())
 }
+
+const INDEXED: &str = "def lookup(flag=None):\n    def permitted(x):\n        return flag is None or x\n    return [permitted('before') for permitted in (str,)][0]\n";
+const PINNED: &str =
+    "from shop.timeline import lookup\n\ndef test_lookup():\n    assert lookup() == 'before'\n";
+
+/// An equality against the scalar at index zero sees the changed literal,
+/// even though the body starts with a list comprehension (#19111).
+#[test]
+fn indexed_singleton_result_is_pinned_by_a_scalar_assertion() -> Result<(), String> {
+    for (label, factory, old, new) in [
+        ("text", "str", "'before'", "'change'"),
+        ("number", "int", "10", "20"),
+        ("flag", "bool", "True", "False"),
+    ] {
+        let source = INDEXED
+            .replace("'before'", old)
+            .replace("(str,)", &format!("({factory},)"));
+        let test = PINNED.replace("'before'", old);
+        assert_eq!(
+            classify(label, &source, &test, old, new)?,
+            "exposed",
+            "{label}"
+        );
+    }
+    let explicit = PINNED.replace("lookup()", "lookup(None)");
+    assert_eq!(
+        classify("explicit", INDEXED, &explicit, "'before'", "'change'")?,
+        "exposed"
+    );
+    Ok(())
+}
+
+/// A same-named callable can ignore its argument. Nor does indexing a
+/// collection establish that the edited item was selected.
+#[test]
+fn indexed_return_requires_an_unshadowed_constructor_and_an_observed_result() -> Result<(), String>
+{
+    let stable = "def stable(value):\n    return 'before'\n\n";
+    let prefix = "    return [";
+    for (label, source) in [
+        ("global", format!("{stable}str = stable\n{INDEXED}")),
+        (
+            "local",
+            format!(
+                "{stable}{}",
+                INDEXED.replace(prefix, "    str = stable\n    return [")
+            ),
+        ),
+        (
+            "nested",
+            INDEXED.replace(
+                prefix,
+                "    def str(value):\n        return 'before'\n    return [",
+            ),
+        ),
+        (
+            "parameter",
+            format!(
+                "{stable}{}",
+                INDEXED.replace("flag=None", "flag=None, str=stable")
+            ),
+        ),
+        (
+            "multiple",
+            format!("{stable}{}", INDEXED.replace("(str,)", "(stable, str)")),
+        ),
+        (
+            "custom",
+            format!("{stable}{}", INDEXED.replace("(str,)", "(stable,)")),
+        ),
+        (
+            "unselected",
+            INDEXED.replace(
+                "[permitted('before') for permitted in (str,)][0]",
+                "['before', str('before')][0]",
+            ),
+        ),
+        (
+            "early",
+            INDEXED.replace(
+                prefix,
+                "    if flag is None:\n        return 'before'\n    return [",
+            ),
+        ),
+    ] {
+        assert_ne!(
+            classify(label, &source, PINNED, "('before')", "('change')")?,
+            "exposed",
+            "{label}"
+        );
+    }
+    let unchanged = PINNED.replace("lookup() == 'before'", "len(lookup()) == 6");
+    assert_ne!(
+        classify("length", INDEXED, &unchanged, "'before'", "'change'")?,
+        "exposed"
+    );
+    Ok(())
+}

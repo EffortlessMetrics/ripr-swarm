@@ -17,6 +17,8 @@
 //!   body is one `return` (a leading docstring allowed) with no `yield`,
 //!   `await` or `:=`, bound once and written by no workspace file; or such a
 //!   method of a model class;
+//! - a direct indexed singleton comprehension may reduce to a known scalar
+//!   under the separate binding and argument checks in `indexed_return`;
 //! - a model class is a top-level `class` with no bases, keywords or
 //!   decorators, bound once, whose body holds only a docstring, `pass` and
 //!   `def`s, with no method named `__...` (no `__init__`, attribute hook,
@@ -87,6 +89,8 @@ use rustpython_parser::ast::{self, Expr, Mod, Ranged, Stmt};
 use rustpython_parser::{Mode, Tok, lexer::lex};
 use std::collections::BTreeMap;
 
+mod indexed_return;
+
 /// The deepest call nesting the evaluator follows.
 const MAX_DEPTH: usize = 16;
 
@@ -119,6 +123,9 @@ struct Callable {
     receiver: Option<String>,
     parameters: Vec<String>,
     expression: Expr,
+    /// A projected scalar ignores every parameter. Admit only literal calls
+    /// within its declared positional arity, including constant defaults.
+    projected_arity: Option<std::ops::RangeInclusive<usize>>,
 }
 
 /// The model callables of one side (old or new) of the owner's module.
@@ -155,8 +162,9 @@ pub(super) fn call_chain_credits<'a>(
     owner: &PythonOwner,
     owners: &[PythonOwner],
     all_tests: &'a [PythonTest],
+    module_import_unshadowed: bool,
 ) -> Vec<ModuleValueCredit<'a>> {
-    credits(edit, owner, owners, all_tests).unwrap_or_default()
+    credits(edit, owner, owners, all_tests, module_import_unshadowed).unwrap_or_default()
 }
 
 fn credits<'a>(
@@ -164,6 +172,7 @@ fn credits<'a>(
     owner: &PythonOwner,
     owners: &[PythonOwner],
     all_tests: &'a [PythonTest],
+    module_import_unshadowed: bool,
 ) -> Option<Vec<ModuleValueCredit<'a>>> {
     let ModuleEdit {
         file,
@@ -212,10 +221,19 @@ fn credits<'a>(
         };
         // The owner's own module may install a lookup or construction hook
         // (`Ledger.__getattribute__ = ...`) without naming a method.
-        if ModuleBindingFacts::of(source, &module.body).assigns_dunder() {
+        let facts = ModuleBindingFacts::of(source, &module.body);
+        if facts.assigns_dunder() {
             return None;
         }
-        let program = Program::of(source, &module.body);
+        let mut program = Program::of(source, &module.body, &facts);
+        if module_import_unshadowed
+            && class.is_none()
+            && line_text.trim_start().starts_with("return [")
+            && old_line_text.trim_start().starts_with("return [")
+            && let Some(callable) = indexed_return::read(&module.body, name, &facts, module_owner)
+        {
+            program.functions.insert(name.to_string(), callable);
+        }
         // The owner is a model callable on both sides, so the edit is the
         // change of its one `return`.
         program.callable(class, name)?;
@@ -360,8 +378,7 @@ pub(super) fn has_dynamic_word(source: &str) -> bool {
 }
 
 impl Program {
-    fn of(source: &str, body: &[Stmt]) -> Self {
-        let facts = ModuleBindingFacts::of(source, body);
+    fn of(source: &str, body: &[Stmt], facts: &ModuleBindingFacts) -> Self {
         let mut program = Self::default();
         for statement in body {
             match statement {
@@ -373,7 +390,7 @@ impl Program {
                     }
                 }
                 Stmt::ClassDef(class) if facts.bound_once(class.name.as_str()) => {
-                    if let Some(methods) = model_class(source, class, &facts) {
+                    if let Some(methods) = model_class(source, class, facts) {
                         program.classes.insert(class.name.to_string(), methods);
                     }
                 }
@@ -512,6 +529,7 @@ fn callable_of(source: &str, function: &ast::StmtFunctionDef, method: bool) -> O
         receiver,
         parameters,
         expression: expression.as_ref().clone(),
+        projected_arity: None,
     })
 }
 
@@ -909,7 +927,18 @@ fn run(
     depth: usize,
 ) -> Option<Item> {
     visited.steps += 1;
-    if arguments.len() != callable.parameters.len() || visited.steps > MAX_STEPS {
+    if visited.steps > MAX_STEPS {
+        return None;
+    }
+    if let Some(arity) = &callable.projected_arity {
+        if !arity.contains(&arguments.len())
+            || !arguments.iter().all(|arg| matches!(arg, Expr::Constant(_)))
+        {
+            return None;
+        }
+        return evaluate(&callable.expression, program, frame, visited, depth + 1);
+    }
+    if arguments.len() != callable.parameters.len() {
         return None;
     }
     let mut parameters = Vec::new();

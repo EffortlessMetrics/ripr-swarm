@@ -2142,7 +2142,7 @@ impl PythonAdapter {
             if module_import_unshadowed {
                 unshadowed_modules.insert(changed.path.clone());
             }
-            // Keep the legacy refusal on the shared owner. Only the two
+            // Keep the legacy refusal on the shared owner. Only the
             // bounded readings receive the separate positive import fact.
             if import_shadow_for(&changed.path) {
                 foreign.mark_compiled_shadow();
