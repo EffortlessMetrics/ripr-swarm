@@ -299,19 +299,28 @@ pub(crate) fn read_workspace_sources_capped(
     let mut consumed = 0u64;
     for relative in files {
         let mut remaining = workspace_budget.saturating_sub(consumed);
-        let outcome = match crate::analysis::committed_source::lookup(root, relative) {
+        // The budget bounds bytes read, so a success debits the raw length,
+        // including a BOM that the returned source no longer carries (#18311
+        // review).
+        let (outcome, read) = match crate::analysis::committed_source::lookup(root, relative) {
             crate::analysis::committed_source::CommittedSourceRead::Worktree => {
-                read_source_capped(&root.join(relative), file_limit, Some(&mut remaining))
+                let before = remaining;
+                let outcome =
+                    read_source_capped(&root.join(relative), file_limit, Some(&mut remaining));
+                (outcome, before.saturating_sub(remaining))
             }
             // A committed-history diff reads HEAD content for a dirty tracked
             // file under the same caps; a path absent at HEAD is not source.
             crate::analysis::committed_source::CommittedSourceRead::Committed(bytes) => {
-                committed_source_capped(&root.join(relative), bytes, file_limit, remaining)
+                let read = bytes.len() as u64;
+                let outcome =
+                    committed_source_capped(&root.join(relative), bytes, file_limit, remaining);
+                (outcome, read)
             }
             crate::analysis::committed_source::CommittedSourceRead::AbsentAtHead => continue,
         };
-        if let Ok(source) = &outcome {
-            consumed = consumed.saturating_add(source.len() as u64);
+        if outcome.is_ok() {
+            consumed = consumed.saturating_add(read);
         }
         match outcome {
             Ok(source) => {
@@ -467,11 +476,13 @@ fn read_source_capped(
         let remaining = budget.as_ref().map(|remaining| **remaining).unwrap_or(0);
         return Err(CappedReadError::OverWorkspaceBudget { remaining });
     }
+    // Debit the bytes actually read, before the BOM is dropped (#18311 review).
+    let read = bytes.len() as u64;
     let text = String::from_utf8(bytes)
         .map(without_utf8_bom)
         .map_err(|err| CappedReadError::Io(format!("decode {}: {err}", path.display())))?;
     if let Some(remaining) = budget {
-        *remaining = remaining.saturating_sub(text.len() as u64);
+        *remaining = remaining.saturating_sub(read);
     }
     Ok(text)
 }
