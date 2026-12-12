@@ -14,6 +14,7 @@ fn owner(source: &str) -> TypeScriptOwner {
         start_line: 4,
         end_line: 4 + source.lines().count(),
         source_text: Some(source.to_string()),
+        params: vec!["protocol".to_string()],
         ..test_owner("isScript", "src/script.ts")
     }
 }
@@ -43,6 +44,19 @@ fn a_literal_replacing_a_literal_or_an_unpaired_line_is_refused() {
         returned_literal_pin(&owner, 5, NEW_RETURN, Some("  const ok = check(protocol);")),
         None
     );
+    // A constant gave every call another value: an assertion expecting the
+    // literal failed before the edit.
+    for constant in [
+        "  return NaN;",
+        "  return SCRIPT_RE.global;",
+        "  return 'protocol' in {};",
+    ] {
+        assert_eq!(
+            returned_literal_pin(&owner, 5, NEW_RETURN, Some(constant)),
+            None,
+            "{constant}"
+        );
+    }
     // The recorded owner text holds another line at that offset.
     assert_eq!(
         returned_literal_pin(&owner, 4, NEW_RETURN, Some(OLD_RETURN)),
@@ -347,6 +361,21 @@ fn an_owner_named_again_in_its_module_keeps_exposed() -> Result<(), String> {
     )?;
     assert_eq!(finding.class, ExposureClass::Exposed);
     assert!(!names_the_literal(&finding));
+    Ok(())
+}
+
+/// date-fns `tzOffset`: `return NaN;` fixed to `return 0;` with a test that
+/// expects `0`. The old constant failed that test, so it pins the fix.
+#[test]
+fn a_constant_replaced_by_the_expected_literal_keeps_exposed() -> Result<(), String> {
+    let source = "const SCRIPT_RE = /^x/;\n\n\nexport function isScript(protocol?: string): number {\n  return 0;\n}\n";
+    let finding = finding_for(
+        "pin-constant-old",
+        source,
+        &vitest("    expect(isScript(undefined)).toBe(0);\n"),
+        vec![one_line(5, "  return NaN;", "  return 0;")],
+    )?;
+    assert_eq!(finding.class, ExposureClass::Exposed);
     Ok(())
 }
 

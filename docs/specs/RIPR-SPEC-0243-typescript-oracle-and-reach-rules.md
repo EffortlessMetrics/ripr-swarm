@@ -4100,7 +4100,11 @@ keys); do not take the next number.
   says so; a related test in a file the diff also changes may be new or
   re-expected and keeps the verdict. The rule applies only to a lone
   one-for-one line replacement in the file. A literal that replaced a
-  literal (the #15306 reading), `undefined`, a BigInt, a nested callback's
+  literal (the #15306 reading), an old expression that reads none of the
+  owner's parameters (a constant that differs from the literal gave every
+  call another value, so an assertion expecting the literal failed before
+  the edit and tells the versions apart: `return NaN;` to `return 0;`),
+  `undefined`, a BigInt, a nested callback's
   return, a method, generator or concise-arrow owner, an owner its module
   names a second time in code (recursion, alias, wrapper; comments and
   literals are not code), an owner call on a line of a related test's file
@@ -4118,6 +4122,7 @@ keys); do not take the next number.
   `a_barrel_import_of_the_owner_reads_the_same_way`,
   `a_row_expecting_another_result_keeps_exposed`,
   `an_assertion_the_reader_cannot_equate_keeps_the_verdict`,
+  `a_constant_replaced_by_the_expected_literal_keeps_exposed`,
   `a_related_test_the_diff_changes_keeps_exposed`,
   `an_owner_call_outside_the_related_tests_keeps_exposed`,
   `an_owner_named_again_in_its_module_keeps_exposed` and

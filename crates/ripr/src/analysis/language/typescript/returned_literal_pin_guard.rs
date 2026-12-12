@@ -26,7 +26,10 @@
 //! The reading is conditional on the related tests holding before the edit.
 //! A test that failed on the old expression and passes on the literal does
 //! tell the versions apart; an untouched test file is the static stand-in
-//! for "held before", and the finding wording states the condition.
+//! for "held before", and the finding wording states the condition. Where
+//! the old expression read no parameter the condition is known to fail (a
+//! constant that differs from the literal gave every call another value),
+//! so the rule applies only to an old expression that reads a parameter.
 
 use super::literal_arm_return_guard::{owner_returns, returned_literal_text, scalar_constant};
 use super::*;
@@ -41,8 +44,8 @@ pub(crate) struct ReturnedLiteralPin {
 
 /// `Some` when the changed line `line` is a one-line `return <scalar
 /// literal>` at the function level of a plain function or arrow owner, and
-/// the line it replaced was a one-line `return` of something that is not a
-/// scalar literal.
+/// the line it replaced was a one-line `return` of an expression that is not
+/// a scalar literal and reads one of the owner's parameters.
 pub(crate) fn returned_literal_pin(
     owner: &TypeScriptOwner,
     line: usize,
@@ -65,6 +68,18 @@ pub(crate) fn returned_literal_pin(
     // A literal replaced by a literal is the #15306 arm reading's subject.
     let old_text = returned_literal_text(old_line_text?)?;
     if scalar_constant(old_text).is_some() {
+        return None;
+    }
+    // The replaced expression must read one of the owner's parameters. A
+    // constant (`return NaN;` to `return 0;`) gave every call another value,
+    // so an assertion expecting the new literal failed before the edit and
+    // does tell the versions apart.
+    let masked_old = ts_mask_literals_and_comments(old_text);
+    if !owner
+        .params
+        .iter()
+        .any(|param| super::classifier::word_occurrences(&masked_old, param) > 0)
+    {
         return None;
     }
     let source = owner.source_text.as_deref()?;
