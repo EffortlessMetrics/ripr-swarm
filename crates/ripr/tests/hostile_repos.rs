@@ -3569,6 +3569,170 @@ fn committed_run_keeps_a_declared_bin_despite_a_staged_alternate_layout() -> Res
     Ok(())
 }
 
+/// A wrapper whose `tracing::info!` the audited-macro route trusts only after
+/// the drop-in manifest authority reads the crate's manifests and every
+/// `.cargo/config` between the file and the root (#10357).
+const AUDITED_LOGGING_MANIFEST: &str = "[package]\nname = \"wrapper_reach\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n\n[dependencies]\ntracing = \"0.1\"\n";
+const AUDITED_LOGGING_LOCK: &str = "version = 3\n\n[[package]]\nname = \"wrapper_reach\"\nversion = \"0.1.0\"\n\n[[package]]\nname = \"tracing\"\nversion = \"0.1.44\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\n";
+
+fn audited_logging_lib(predicate: &str) -> String {
+    format!(
+        "fn is_bulk(qty: u32) -> bool {{\n    {predicate}\n}}\n\npub fn order_discount(qty: u32) -> u32 {{\n    tracing::info!(\"order of {{qty}}\");\n    if is_bulk(qty) {{ 5 }} else {{ 0 }}\n}}\n\n#[cfg(test)]\nmod tests {{\n    use super::*;\n\n    #[test]\n    fn ten_items_earn_the_bulk_discount() {{\n        assert_eq!(order_discount(10), 5);\n        assert_eq!(order_discount(9), 0);\n    }}\n}}\n"
+    )
+}
+
+/// `main` holds the audited logging wrapper; `feat` changes its helper's
+/// predicate. `edit` runs after the change is written and before it is
+/// committed.
+fn audited_logging_repo(
+    root: &Path,
+    edit: impl FnOnce(&Path) -> Result<(), String>,
+) -> Result<(), String> {
+    let w = |rel: &str, body: &str| -> Result<(), String> {
+        let path = root.join(rel);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("mkdir failed: {e}"))?;
+        }
+        fs::write(path, body).map_err(|e| format!("write {rel} failed: {e}"))
+    };
+    fs::create_dir_all(root).map_err(|e| format!("mkdir root failed: {e}"))?;
+    git(root, &["init", "-q", "-b", "main"])?;
+    w("Cargo.toml", AUDITED_LOGGING_MANIFEST)?;
+    w("Cargo.lock", AUDITED_LOGGING_LOCK)?;
+    w("src/lib.rs", &audited_logging_lib("qty >= 10"))?;
+    git(root, &["add", "-A"])?;
+    git(root, &["commit", "-q", "-m", "base"])?;
+    git(root, &["checkout", "-q", "-b", "feat"])?;
+    w("src/lib.rs", &audited_logging_lib("10 <= qty"))?;
+    edit(root)?;
+    git(root, &["add", "-A"])?;
+    git(root, &["commit", "-q", "-m", "change"])
+}
+
+/// The classification of every finding in a JSON `check` report.
+fn finding_classifications(ran: &Ran, what: &str) -> Result<Vec<String>, String> {
+    let report: serde_json::Value = serde_json::from_str(&ran.stdout)
+        .map_err(|e| format!("{what}: invalid JSON from check: {e}\n{}", ran.stderr))?;
+    let findings = report["findings"]
+        .as_array()
+        .ok_or_else(|| format!("{what}: no findings array\n{}", ran.stdout))?;
+    Ok(findings
+        .iter()
+        .map(|finding| finding["classification"].as_str().unwrap_or("").to_string())
+        .collect())
+}
+
+/// The run completed, and no finding took the audited-logging credit.
+fn assert_logging_credit_withheld(ran: &Ran, what: &str) -> Result<(), String> {
+    assert_sane(ran, what)?;
+    let classifications = finding_classifications(ran, what)?;
+    if classifications.is_empty() || classifications.iter().any(|c| c == "exposed") {
+        return Err(format!(
+            "{what}: expected findings without the audited-logging credit, got {classifications:?}\n{}",
+            ran.stdout
+        ));
+    }
+    Ok(())
+}
+
+/// #17514: the drop-in manifest authority read each `.cargo/config(.toml)`
+/// between a file and the root with `std::fs::read_to_string`. A FIFO there
+/// blocked the run forever, and a committed link to `/dev/zero` grew one
+/// string until the host terminated the process. The config is now read only as
+/// a bounded regular file, and one that is not stays unverified, so the
+/// audited-logging credit is withheld rather than granted.
+#[cfg(unix)]
+#[test]
+fn drop_in_cargo_config_that_is_not_a_regular_file_fails_closed_unread() -> Result<(), String> {
+    let scratch = Scratch::new("dropin-config")?;
+    let args = ["check", "--format", "json"];
+
+    // Premise: with an ordinary layout the wrapper earns the credit, so the
+    // drop-in authority is what the hostile configs below reach.
+    let control = scratch.path.join("control");
+    audited_logging_repo(&control, |_| Ok(()))?;
+    let ran = ripr(&control, &args, &[])?;
+    assert_sane(&ran, "audited logging control")?;
+    let classifications = finding_classifications(&ran, "audited logging control")?;
+    if !classifications.iter().any(|c| c == "exposed") {
+        return Err(format!(
+            "premise: the audited logging wrapper is exposed, got {classifications:?}\n{}",
+            ran.stdout
+        ));
+    }
+
+    // An untracked FIFO named `.cargo/config.toml`.
+    let fifo = scratch.path.join("fifo");
+    audited_logging_repo(&fifo, |_| Ok(()))?;
+    fs::create_dir_all(fifo.join(".cargo")).map_err(|e| format!("mkdir failed: {e}"))?;
+    plant_fifo(&fifo.join(".cargo/config.toml"))?;
+    assert_logging_credit_withheld(&ripr(&fifo, &args, &[])?, "FIFO .cargo/config.toml")?;
+
+    // A committed link whose target is a FIFO outside the repository.
+    let pipe = scratch.path.join("pipe");
+    plant_fifo(&pipe)?;
+    let linked = scratch.path.join("linked");
+    audited_logging_repo(&linked, |root| {
+        fs::create_dir_all(root.join(".cargo")).map_err(|e| format!("mkdir failed: {e}"))?;
+        std::os::unix::fs::symlink(&pipe, root.join(".cargo/config"))
+            .map_err(|e| format!("symlink failed: {e}"))
+    })?;
+    assert_logging_credit_withheld(&ripr(&linked, &args, &[])?, "linked .cargo/config")
+}
+
+/// #17514: a file past the Rust nesting budget keeps its text in the index,
+/// and the audited-macro root scan parsed it directly, overflowing the
+/// classifier's stack (an abort, exit 134). The scan now refuses such a file
+/// without parsing it, and a refused file grants no credit.
+#[test]
+fn nesting_refused_file_does_not_overflow_the_audited_macro_root_scan() -> Result<(), String> {
+    let scratch = Scratch::new("audited-macro-nesting")?;
+    let args = ["check", "--format", "json"];
+    let deep = |prefix: &str| {
+        let depth = 100_000;
+        format!(
+            "{prefix}pub fn deep() -> u32 {{ {}1{} }}\n",
+            "(".repeat(depth),
+            ")".repeat(depth)
+        )
+    };
+
+    // Another file whose text mentions `extern` and `tracing`, so the
+    // workspace `extern crate .. as tracing;` scan reads it.
+    let sibling = scratch.path.join("sibling");
+    audited_logging_repo(&sibling, |root| {
+        let lib = fs::read_to_string(root.join("src/lib.rs"))
+            .map_err(|e| format!("read lib failed: {e}"))?;
+        fs::write(root.join("src/lib.rs"), format!("mod deep;\n{lib}"))
+            .map_err(|e| format!("write lib failed: {e}"))?;
+        fs::write(root.join("src/deep.rs"), deep("// extern crate tracing\n"))
+            .map_err(|e| format!("write deep failed: {e}"))
+    })?;
+    assert_logging_credit_withheld(
+        &ripr(&sibling, &args, &[])?,
+        "nesting-refused sibling naming extern tracing",
+    )?;
+
+    // The wrapper's own file is past the budget.
+    let own = scratch.path.join("own");
+    audited_logging_repo(&own, |root| {
+        let lib = fs::read_to_string(root.join("src/lib.rs"))
+            .map_err(|e| format!("read lib failed: {e}"))?;
+        fs::write(root.join("src/lib.rs"), format!("{lib}{}", deep("")))
+            .map_err(|e| format!("write lib failed: {e}"))
+    })?;
+    let ran = ripr(&own, &args, &[])?;
+    assert_sane(&ran, "nesting-refused wrapper file")?;
+    let classifications = finding_classifications(&ran, "nesting-refused wrapper file")?;
+    if classifications.iter().any(|c| c == "exposed") {
+        return Err(format!(
+            "a nesting-refused wrapper file must not earn the audited-logging credit, got {classifications:?}\n{}",
+            ran.stdout
+        ));
+    }
+    Ok(())
+}
+
 /// #17494: a workspace member `Cargo.toml` that is a symlink to a file
 /// outside the repository is not read through the link. Before, `ripr rerun`
 /// JSON quoted that file's offending line in its package-graph detail (the
