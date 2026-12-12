@@ -14,8 +14,8 @@ fn schema_version_pins_ast_probe_shape_facts() -> Result<(), String> {
     // module-private class methods (#15928): an envelope written without
     // them would keep withholding that reach. "16" adds CommonJS export
     // writes as module entries and their `commonjs_whole` flag (#16369).
-    // "21" records inline current-module Node loader paths.
-    assert_eq!(TYPESCRIPT_FILE_FACT_SCHEMA_VERSION, "21");
+    // "18" retains the selected assertion argument offset for repair binding.
+    assert_eq!(TYPESCRIPT_FILE_FACT_SCHEMA_VERSION, "18");
     // Use the previous generation's field layout with a valid digest, the
     // current build identity and the current entry path to isolate the version gate.
     let root = super::super::tests::ts_unique_tempdir("ts-fact-schema-stale")?;
