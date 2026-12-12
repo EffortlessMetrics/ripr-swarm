@@ -1,0 +1,7 @@
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+    "crates/ripr/tests/python_nested_project_verify_cwd.rs::exposed_related_pytest_evidence_uses_each_tests_own_project_venv",
+    "crates/ripr/tests/python_nested_project_verify_cwd.rs::related_pytest_in_a_sibling_project_runs_from_the_repair_cwd",
+]
+code = ["crates/ripr/src/analysis/language/python/verify_interpreter/related_routes.rs"]

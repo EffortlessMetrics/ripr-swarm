@@ -3218,6 +3218,13 @@ The evidence-first fields are additive in schema `0.2`:
   that has no venv of its own while the root has one also keeps the
   root-relative route with the root venv, where `uv sync` installs every
   member (#17535).
+- A Python `test_verify_command` evidence line names the command for one
+  related test. Its trailing parenthesized test name is a display label.
+  On POSIX, when a pytest test has its own nested project venv, the command
+  runs that venv from the project directory. It includes an explicit Bash
+  `cd` when the project differs from the finding's `verify_cwd` or, in the
+  absence of `verify_cwd`, the analysis root. Each related test can therefore
+  use its own project, including on an exposed finding (#17535).
 - `python_repair_card` is an additive optional object for direct weak Python
   findings that already have a canonical gap, concrete missing discriminator,
   related-test evidence, placement, and verify command. It is intentionally
