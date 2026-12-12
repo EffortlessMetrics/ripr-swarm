@@ -177,10 +177,10 @@ fn render_body(
                 .as_str()
                 .unwrap_or("see the full report");
             body.push_str(&format!(
-                "| {} | {} | {} |\n",
+                "| {} | {} | `{}` |\n",
                 code(&place),
                 code(&clean(&behavior)),
-                code(discriminator)
+                clean_cell(discriminator, true)
             ));
         }
         let hidden = total.saturating_sub(MAX_ROWS);
@@ -230,11 +230,25 @@ fn text(value: &Value) -> String {
 /// One line, no markup or mention can survive: the text comes from the
 /// analyzed pull request.
 fn clean(raw: &str) -> String {
+    clean_cell(raw, false)
+}
+
+fn clean_cell(raw: &str, preserve_comparisons: bool) -> String {
     let mut out = String::new();
-    for ch in raw.chars().take(MAX_CELL_CHARS) {
+    let mut chars = raw.chars().take(MAX_CELL_CHARS).peekable();
+    while let Some(ch) = chars.next() {
         match ch {
             '`' => out.push('\''),
             '|' => out.push('/'),
+            // A missing check can quote the changed expression. A space,
+            // digit or equals sign after '<' cannot begin an HTML tag.
+            '<' | '>'
+                if preserve_comparisons
+                    && (matches!(chars.peek(), Some('=' | '0'..='9'))
+                        || (out.ends_with(' ') && chars.peek() == Some(&' '))) =>
+            {
+                out.push(ch)
+            }
             '<' => out.push('('),
             '>' => out.push(')'),
             '@' => out.push_str("@\u{200b}"),

@@ -516,6 +516,28 @@ fn a_gap_ledger_card_is_a_changed_behavior_row() -> Result<(), String> {
 }
 
 #[test]
+fn missing_check_preserves_comparisons_inside_a_script_finding() -> Result<(), String> {
+    let mut card = gap_card("src/discount.ts", 2);
+    card["gap_id"] = json!("gap:pr:gap:typescript:src/discount.ts:discount:predicate_boundary");
+    card["language"] = json!("typescript");
+    for op in [" > ", " < ", " >= ", " <= ", ">", "<", ">=", "<="] {
+        let expression = format!("return total{op}100 ? 10 : 0;");
+        card["missing_discriminator"] = json!(format!(
+            "predicate changed at src/discount.ts:2: `{expression}` <img src=x> | @team"
+        ));
+        let body = gap_body(&gap_ledger_guidance(vec![card.clone()], vec![]))
+            .ok_or("missing script finding")?;
+        assert!(
+            body.contains(&format!(
+                "| `predicate changed at src/discount.ts:2: '{expression}' (img src=x) / @\u{200b}team` |"
+            )),
+            "{body}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn a_gap_record_without_a_card_is_never_reported_as_clean() -> Result<(), String> {
     for reason in [
         "not_pr_comment_eligible",
