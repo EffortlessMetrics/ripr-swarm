@@ -3,8 +3,8 @@
 use super::gap_repair::{is_first_run_repairable_gap, top_gap_from_record};
 use super::ledger_commands::{
     available_repo_exposure, regenerate_blocked_gap_ledger_command, regenerate_gap_ledger_command,
-    regenerate_repo_exposure_command, rerun_check_output_gap_ledger_command,
-    uses_check_output_gap_ledger,
+    regenerate_repo_exposure_command, relative_root_recovery,
+    rerun_check_output_gap_ledger_command, uses_check_output_gap_ledger,
 };
 use super::options::FirstPrOptions;
 use super::{
@@ -184,6 +184,15 @@ pub(super) fn select_from_gap_ledger(
                 reason.push(' ');
                 reason.push_str(&note);
             }
+            // #16230: the ledger and cards read the whole-code seam view,
+            // which can judge a changed line covered where `ripr check`'s
+            // changed-line view still lists a weak finding. Say so and name
+            // the command, so "no actionable gap" is not read as "tested".
+            reason.push_str(&format!(
+                " This is not a statement that the change is tested: `ripr check --root {} --base {}` can still list changed-line findings that have no repair start; read them before treating this pull request as covered.",
+                shell_arg(&options.command_root()),
+                shell_arg(&options.base)
+            ));
             // #7374: the printed regeneration chain mixes a repo-scoped
             // repo-exposure/gap-ledger artifact with a diff-scoped
             // review-cards artifact. On a local checkout where the work is
@@ -262,6 +271,44 @@ pub(super) fn unbound_no_action_limit(
     };
     let source_root = string_path(ledger, &["input_root"]);
     let root_identity = check_output_root(ledger, root);
+    // #17618: a check run without `--root` records its root as `.`. That
+    // names no directory first-pr can verify, so the refusal stands, but the
+    // shared human-full inspection cannot be passed back as `--check-output`.
+    // Name the cause and print the JSON route first-pr will bind: a fresh
+    // check with the absolute root, written to the root's own report slot,
+    // then the same first-pr over it.
+    if matches!(root_identity, CheckOutputRoot::Unknown)
+        && let Some(relative) = source_root
+            .as_deref()
+            .filter(|source| !Path::new(source).is_absolute())
+    {
+        let recovery = inspect
+            .is_some()
+            .then(|| relative_root_recovery(root, options));
+        let boundary = match &recovery {
+            Some((_, slot)) => format!(
+                "The next command writes a fresh check JSON with the absolute root to `{slot}` and runs first-pr on it."
+            ),
+            None => inspection_boundary.to_string(),
+        };
+        let recovery = recovery.map(|(command, _)| command);
+        let mut message = format!(
+            "The check output records its root as `{relative}`, a relative path, so first-pr cannot tell which directory that check analyzed. Run `ripr check` with an absolute `--root` and pass its JSON back. {boundary} The supplied input is not overwritten."
+        );
+        if let Some(note) = gap_records(ledger)
+            .iter()
+            .find_map(|record| static_limitation_note(record))
+        {
+            message.push(' ');
+            message.push_str(&note);
+        }
+        return Some(Selection::blocked_with_reason(
+            "blocked_artifact",
+            "check_output_relative_root",
+            message,
+            recovery,
+        ));
+    }
     if let CheckOutputRoot::Foreign(source) = &root_identity {
         return Some(Selection::blocked_with_reason(
             "wrong_root",

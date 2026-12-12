@@ -128,7 +128,10 @@ mod ledger_commands;
 mod ledger_selection;
 mod options;
 mod packet;
+mod pilot_snapshot;
 mod preflight;
+#[cfg(test)]
+pub(crate) use preflight::preflight_project_check_text;
 mod rendering;
 mod review_cards;
 mod run_chain;

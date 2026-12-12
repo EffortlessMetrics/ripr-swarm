@@ -354,7 +354,12 @@ pub(super) fn render_start_here_packet_with_selection(
 impl Selection {
     fn is_unbound_no_action_limit(&self) -> bool {
         matches!(self, Self::Blocked { reason_code: Some(code), .. }
-            if matches!(code.as_str(), "check_output_wrong_root" | "source_currentness_unavailable"))
+        if matches!(
+            code.as_str(),
+            "check_output_wrong_root"
+                | "check_output_relative_root"
+                | "source_currentness_unavailable"
+        ))
     }
 
     fn agent_packet_command(&self) -> Option<String> {
