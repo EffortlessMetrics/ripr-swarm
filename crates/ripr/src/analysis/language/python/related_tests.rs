@@ -15,7 +15,11 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 #[cfg(test)]
+mod bound_receiver_tests;
+#[cfg(test)]
 mod hidden_code_scan_tests;
+#[cfg(test)]
+mod method_result_local_tests;
 #[cfg(test)]
 mod verify_command_tests;
 
@@ -29,6 +33,7 @@ pub(super) use dunder_entries::{
     PythonClassFacts, apply_class_facts, operator_entry_in_text_with_factories, with_entry,
 };
 pub(super) use dunder_protocol::body_exercises_dunder_protocol;
+use project_names::project_name_binds_rival_definition;
 pub(super) use project_names::{
     ProjectNameIndex, apply_project_module_names, apply_project_module_names_with,
     owner_import_modules_for,
@@ -204,6 +209,9 @@ pub(super) struct RelatedCandidateMemo<'a> {
     cross_module_over_cap: HashMap<OwnerKey, bool>,
     alignment_preps: HashMap<OwnerKey, AlignmentPrep<'a>>,
     alignment_lookup: Option<Rc<TestLookup<'a>>>,
+    /// [`test_mention_text`] of every test, built on the first owner scan
+    /// and shared by the rest (#12515).
+    mention_texts: Option<Vec<String>>,
 }
 
 type OwnerKey = (PathBuf, usize, usize, String);
@@ -223,9 +231,17 @@ impl<'a> RelatedCandidateMemo<'a> {
         owner: &PythonOwner,
         all_tests: &'a [PythonTest],
     ) -> Vec<PythonRelatedCandidate<'a>> {
-        self.by_owner
+        let Self {
+            by_owner,
+            mention_texts,
+            ..
+        } = self;
+        by_owner
             .entry(owner_key(owner))
-            .or_insert_with(|| related_test_candidates(owner, all_tests))
+            .or_insert_with(|| {
+                let texts = mention_texts.get_or_insert_with(|| mention_texts_of(all_tests));
+                related_test_candidates_with(owner, all_tests, Some(texts))
+            })
             .clone()
     }
 
@@ -305,16 +321,33 @@ pub(super) fn related_test_candidates<'a>(
     owner: &PythonOwner,
     all_tests: &'a [PythonTest],
 ) -> Vec<PythonRelatedCandidate<'a>> {
+    related_test_candidates_with(owner, all_tests, None)
+}
+
+/// [`related_test_candidates`] with each test's [`test_mention_text`] at the
+/// test's index in `mention_texts`, when the caller built them once for many
+/// owners (#12515).
+fn related_test_candidates_with<'a>(
+    owner: &PythonOwner,
+    all_tests: &'a [PythonTest],
+    mention_texts: Option<&[String]>,
+) -> Vec<PythonRelatedCandidate<'a>> {
     #[cfg(test)]
     RELATED_SCANS.with(|scans| scans.set(scans.get() + 1));
-    let relate = |test: &'a PythonTest| {
-        related_test_relation(test, owner).map(|relation| PythonRelatedCandidate {
-            test,
-            relation: if super::test_activation::activation_control(test).is_some() {
-                PythonRelationKind::ActivationLimited
-            } else {
-                relation
-            },
+    let mention_texts = mention_texts.filter(|texts| texts.len() == all_tests.len());
+    let relate = |(index, test): (usize, &'a PythonTest)| {
+        let mention_text = mention_texts
+            .and_then(|texts| texts.get(index))
+            .map(String::as_str);
+        related_test_relation_with(test, owner, mention_text).map(|relation| {
+            PythonRelatedCandidate {
+                test,
+                relation: if super::test_activation::activation_control(test).is_some() {
+                    PythonRelationKind::ActivationLimited
+                } else {
+                    relation
+                },
+            }
         })
     };
     // Every changed line of a large workspace scans every test (#10750:
@@ -326,12 +359,13 @@ pub(super) fn related_test_candidates<'a>(
         let token = crate::analysis::cancellation::current_token();
         all_tests
             .par_iter()
-            .filter_map(|test| {
-                crate::analysis::cancellation::with_optional_token(token.as_ref(), || relate(test))
+            .enumerate()
+            .filter_map(|entry| {
+                crate::analysis::cancellation::with_optional_token(token.as_ref(), || relate(entry))
             })
             .collect()
     } else {
-        all_tests.iter().filter_map(relate).collect()
+        all_tests.iter().enumerate().filter_map(relate).collect()
     };
     sort_related_candidates(&mut candidates);
     candidates
@@ -473,6 +507,10 @@ pub(super) const MAX_CROSS_MODULE_CALLERS: usize = 32;
 pub(super) struct HelperOwnerCallCandidate<'a> {
     pub(super) candidate: PythonRelatedCandidate<'a>,
     pub(super) caller: String,
+    /// The functions between `caller` and the owner, in call order
+    /// (`_modern` for `slugify` -> `_modern` -> `_truncate`, #17855); empty
+    /// when `caller` calls the owner itself. Explanation only.
+    pub(super) via: Vec<String>,
     /// The path from the test to the owner crosses into the owner's module
     /// from another module that imports it (#12955). Such reach is never
     /// graded: the classifier reads it as `static_unknown`.
@@ -521,6 +559,11 @@ pub(super) fn dunder_owner_index(owners: &[PythonOwner]) -> DunderOwnerIndex {
 /// The same-class dunder owners whose `self.` call path reaches the method
 /// `owner` (`__setitem__` for `Cache.getsizeof`, `__getitem__` for
 /// `LFUCache.__touch`), or `None` for an owner no dunder is known to reach.
+/// One caller of a changed helper: the caller, whether its path crossed a
+/// module boundary (#12955), and the functions between it and the owner in
+/// call order (#17855).
+type HelperCaller<'o> = (&'o PythonOwner, bool, Vec<String>);
+
 fn dunder_entry_callers<'o>(
     owner: &PythonOwner,
     owners: &'o [PythonOwner],
@@ -564,10 +607,13 @@ pub(super) fn helper_owner_call_candidates_indexed<'a>(
     all_tests: &'a [PythonTest],
     by_class: Option<&DunderOwnerIndex>,
 ) -> Vec<HelperOwnerCallCandidate<'a>> {
-    let (callers, dunder_module_helper): (Vec<(&PythonOwner, bool)>, bool) =
+    let (callers, dunder_module_helper): (Vec<HelperCaller<'_>>, bool) =
         if let Some(callers) = dunder_entry_callers(owner, owners, by_class) {
             (
-                callers.into_iter().map(|caller| (caller, false)).collect(),
+                callers
+                    .into_iter()
+                    .map(|caller| (caller, false, Vec::new()))
+                    .collect(),
                 false,
             )
         } else if !helper_owner_is_unique_top_level_function(owner, owners) {
@@ -610,7 +656,7 @@ fn sort_candidates(found: &mut [HelperOwnerCallCandidate<'_>]) {
 fn module_function_callers<'o>(
     owner: &PythonOwner,
     owners: &'o [PythonOwner],
-) -> Vec<(&'o PythonOwner, bool)> {
+) -> Vec<HelperCaller<'o>> {
     let cross_module_entries: Vec<&PythonOwner> = {
         let entries = cross_module_callers(owner, owners);
         if entries.len() > MAX_CROSS_MODULE_CALLERS {
@@ -619,24 +665,28 @@ fn module_function_callers<'o>(
             entries
         }
     };
-    // (file the name is bound in, bare name, path crossed a module boundary)
-    let mut frontier: Vec<(&Path, &str, bool)> = vec![(owner.file.as_path(), &owner.name, false)];
-    let mut callers: Vec<(&'o PythonOwner, bool)> = Vec::new();
+    // (file the name is bound in, bare name, path crossed a module boundary,
+    // the functions between that name and the owner in call order)
+    let mut frontier: Vec<(&Path, &str, bool, Vec<String>)> =
+        vec![(owner.file.as_path(), &owner.name, false, Vec::new())];
+    let mut callers: Vec<HelperCaller<'o>> = Vec::new();
     for _ in 0..MAX_HELPER_CALLER_DEPTH {
-        let mut same_module: Vec<(&'o PythonOwner, bool)> = Vec::new();
-        let mut crossing: Vec<(&'o PythonOwner, bool)> = Vec::new();
+        let mut same_module: Vec<HelperCaller<'o>> = Vec::new();
+        let mut crossing: Vec<HelperCaller<'o>> = Vec::new();
         for caller in owners {
             if caller.is_module_owner()
                 || caller.owner_kind.is_none()
                 || std::ptr::eq(caller, owner)
                 || (caller.file == owner.file && caller.name == owner.name)
-                || callers.iter().any(|(seen, _)| std::ptr::eq(*seen, caller))
+                || callers
+                    .iter()
+                    .any(|(seen, _, _)| std::ptr::eq(*seen, caller))
             {
                 continue;
             }
             let same_file_edge = frontier
                 .iter()
-                .filter(|(file, name, _)| {
+                .filter(|(file, name, _, _)| {
                     caller.file.as_path() == *file
                         && caller.name != *name
                         && caller.module_callees.iter().any(|callee| callee == name)
@@ -652,37 +702,57 @@ fn module_function_callers<'o>(
                             name,
                         )
                 })
-                .map(|(_, _, crossed)| *crossed)
-                .min();
-            if let Some(crossed) = same_file_edge {
+                // The edge that never crossed a module boundary wins; among
+                // equals, the first frontier entry names the path.
+                .min_by_key(|(_, _, crossed, _)| *crossed)
+                .map(|(file, name, crossed, via)| (*crossed, *file, *name, via));
+            if let Some((crossed, callee_file, callee, callee_via)) = same_file_edge {
+                // The functions between this caller and the owner: the
+                // callee it calls, then that callee's own path. Empty when it
+                // calls the owner itself (#17855).
+                let calls_owner = callee_file == owner.file.as_path()
+                    && callee == owner.name.as_str()
+                    && callee_via.is_empty();
+                let via: Vec<String> = if calls_owner {
+                    Vec::new()
+                } else {
+                    std::iter::once(callee.to_string())
+                        .chain(callee_via.iter().cloned())
+                        .collect()
+                };
                 if crossed {
                     // Past a module boundary only a top-level function is a
                     // caller: a test's bare `name(` call is not shown to reach
                     // a method of another module (Devin review of #13890).
                     if top_level_function(caller) {
-                        crossing.push((caller, true));
+                        crossing.push((caller, true, via));
                     }
                 } else {
-                    same_module.push((caller, false));
+                    same_module.push((caller, false, via));
                 }
             } else if frontier
                 .iter()
-                .any(|(file, name, _)| *file == owner.file.as_path() && *name == owner.name)
+                .any(|(file, name, _, _)| *file == owner.file.as_path() && *name == owner.name)
                 && cross_module_entries
                     .iter()
                     .any(|entry| std::ptr::eq(*entry, caller))
                 && calls_the_imported_helper_in_own_scope(caller, owner, owners)
             {
-                crossing.push((caller, true));
+                crossing.push((caller, true, Vec::new()));
             }
         }
         let mut next = Vec::new();
-        for (caller, crossed) in same_module.into_iter().chain(crossing) {
-            callers.push((caller, crossed));
+        for (caller, crossed, via) in same_module.into_iter().chain(crossing) {
             // Only a top-level function is callable by bare name again.
             if top_level_function(caller) {
-                next.push((caller.file.as_path(), caller.name.as_str(), crossed));
+                next.push((
+                    caller.file.as_path(),
+                    caller.name.as_str(),
+                    crossed,
+                    via.clone(),
+                ));
             }
+            callers.push((caller, crossed, via));
         }
         if next.is_empty() {
             break;
@@ -692,7 +762,7 @@ fn module_function_callers<'o>(
     // Every same-module caller, at any hop, is scanned before any caller on a
     // path that crossed a module boundary, so a test both reach keeps the
     // same-module reading (the fold credits the first caller).
-    callers.sort_by_key(|(_, crossed)| *crossed);
+    callers.sort_by_key(|(_, crossed, _)| *crossed);
     callers
 }
 
@@ -749,7 +819,7 @@ fn calls_the_imported_helper_in_own_scope(
 
 fn helper_candidates_from_callers<'a>(
     owner: &PythonOwner,
-    callers: Vec<(&PythonOwner, bool)>,
+    callers: Vec<HelperCaller<'_>>,
     all_tests: &'a [PythonTest],
     dunder_module_helper: bool,
     owners: &[PythonOwner],
@@ -789,14 +859,14 @@ fn route_scope_handler_candidates<'a>(
     all_tests: &'a [PythonTest],
     related: &[HelperOwnerCallCandidate<'a>],
 ) -> Vec<HelperOwnerCallCandidate<'a>> {
-    let callers: Vec<(&PythonOwner, bool)> = owners
+    let callers: Vec<HelperCaller<'_>> = owners
         .iter()
         .filter(|caller| {
             !std::ptr::eq(*caller, owner)
                 && !caller.route_paths.is_empty()
                 && caller_directly_calls_owner(caller, owner, owners)
         })
-        .map(|caller| (caller, false))
+        .map(|caller| (caller, false, Vec::new()))
         .collect();
     if callers.is_empty() {
         return Vec::new();
@@ -821,7 +891,7 @@ fn route_scope_handler_candidates<'a>(
 /// boundary, added to the scan unless it already holds the test.
 fn push_candidates_from_callers<'a>(
     owner: &PythonOwner,
-    callers: Vec<(&PythonOwner, bool)>,
+    callers: Vec<HelperCaller<'_>>,
     all_tests: &'a [PythonTest],
     dunder_module_helper: bool,
     owners: &[PythonOwner],
@@ -830,7 +900,7 @@ fn push_candidates_from_callers<'a>(
     let route_requests_only = scan.route_requests_only;
     let CallerScan { seen, found, .. } = &mut scan;
     let token = crate::analysis::cancellation::current_token();
-    for (caller, cross_module) in callers {
+    for (caller, cross_module, via) in callers {
         // The relation is per-test and pure, so a large workspace scans it
         // on the rayon workers; the first caller to reach a test still wins
         // because the fold below runs in caller and test order (pandas: one
@@ -903,6 +973,9 @@ fn push_candidates_from_callers<'a>(
                     } else {
                         caller.qualified_name.clone()
                     },
+                    // A route request reaches only a handler that calls the
+                    // owner itself (#14150).
+                    via: if via_route { Vec::new() } else { via.clone() },
                     cross_module: cross_module && !via_route,
                 });
             }
@@ -1187,12 +1260,12 @@ pub(super) fn verify_command_for_test(test: &PythonTest) -> Option<String> {
 /// [`verify_command_for_test`] with the host made explicit so both shell
 /// grammars are testable anywhere (#4378 pattern).
 pub(super) fn verify_command_for_test_on(test: &PythonTest, windows: bool) -> Option<String> {
-    let path = normalized_path(&test.file);
-    // A doctest example is synthesized under a path no file has (rule 26);
-    // pytest has no node for it, so no command is advertised.
-    if path.starts_with("tests/__doctest__/") {
+    // The public pointer is the real prompt. The generated function name is
+    // not a pytest node in either a text file or a Python docstring.
+    if test.doctest_example {
         return None;
     }
+    let path = normalized_path(&test.file);
     match test.framework {
         PythonFramework::Pytest => {
             let node = test.qualified_name.replace('.', "::");
@@ -1283,6 +1356,20 @@ pub(super) fn related_test_relation(
     test: &PythonTest,
     owner: &PythonOwner,
 ) -> Option<PythonRelationKind> {
+    related_test_relation_with(test, owner, None)
+}
+
+/// [`related_test_relation`], reading the name pre-check from the test's
+/// prebuilt [`test_mention_text`] when there is one.
+fn related_test_relation_with(
+    test: &PythonTest,
+    owner: &PythonOwner,
+    mention_text: Option<&str>,
+) -> Option<PythonRelationKind> {
+    let mentions = |name: &str| match mention_text {
+        Some(text) => text.contains(name),
+        None => test_text_mentions(test, name),
+    };
     // Most of a large workspace's tests never spell the owner's name; for
     // them the full scan below (route parsing, fixture views, import
     // matching) is pure cost (#10914: pandas scans ~23k tests per changed
@@ -1290,7 +1377,7 @@ pub(super) fn related_test_relation(
     // A click subcommand is reached through its group, so the test spells the
     // group instead (`cli_subcommand.rs`).
     if let Some(name) = name_anchor(owner)
-        && !test_text_mentions(test, name)
+        && !mentions(name)
         && !(owner.owner_kind == Some(OwnerKind::Function)
             && owner.nested_called_by_parent
             && owner
@@ -1298,12 +1385,12 @@ pub(super) fn related_test_relation(
                 .rsplit_once('.')
                 .is_some_and(|(parent, _)| {
                     let parent_name = parent.rsplit('.').next().unwrap_or(parent);
-                    test_text_mentions(test, parent_name) || test_text_mentions(test, parent)
+                    mentions(parent_name) || mentions(parent)
                 }))
         && !owner
             .cli_subcommand
             .as_ref()
-            .is_some_and(|subcommand| test_text_mentions(test, &subcommand.group))
+            .is_some_and(|subcommand| mentions(&subcommand.group))
     {
         debug_assert_eq!(
             related_test_relation_scan(test, owner),
@@ -1331,28 +1418,96 @@ fn name_anchor(owner: &PythonOwner) -> Option<&str> {
 /// Whether `name` occurs anywhere a relation reads source text: the body, the
 /// assertions, the imports, and the bodies and imports of resolved fixtures.
 fn test_text_mentions(test: &PythonTest, name: &str) -> bool {
+    let mentions = |text: &str| text_contains(text, name);
     let import_mentions = |import: &super::PythonImport| {
-        import.imported.contains(name)
-            || import.alias.contains(name)
-            || import.source_module.contains(name)
+        mentions(&import.imported) || mentions(&import.alias) || mentions(&import.source_module)
     };
-    test.body_text.contains(name)
+    mentions(&test.body_text)
         || test.assertions.iter().any(|assertion| {
-            assertion.text.contains(name)
-                || assertion.gate_text.contains(name)
-                || assertion
-                    .callable_call
-                    .as_deref()
-                    .is_some_and(|call| call.contains(name))
+            mentions(&assertion.text)
+                || mentions(&assertion.gate_text)
+                || assertion.callable_call.as_deref().is_some_and(mentions)
         })
         || test.imports.iter().any(import_mentions)
         || test
             .fixture_defs
             .iter()
-            .any(|def| def.body_text.contains(name) || def.imports.iter().any(import_mentions))
-        || test.value_helpers.iter().any(|helper| {
-            helper.body_text.contains(name) || helper.imports.iter().any(import_mentions)
-        })
+            .any(|def| mentions(&def.body_text) || def.imports.iter().any(import_mentions))
+        || test
+            .value_helpers
+            .iter()
+            .any(|helper| mentions(&helper.body_text) || helper.imports.iter().any(import_mentions))
+}
+
+/// `text.contains(needle)` with the same answer, cheaper for the many short
+/// texts (import names, aliases, gate text) the relation pre-check reads per
+/// test. `str::contains` builds a two-way searcher for any text shorter than
+/// its SIMD window, which dominated the pre-check on pandas (#12515); a
+/// first-byte scan over a short text answers the same question directly.
+fn text_contains(text: &str, needle: &str) -> bool {
+    const SHORT_TEXT: usize = 64;
+    if text.len() >= SHORT_TEXT {
+        return text.contains(needle);
+    }
+    let (text, needle) = (text.as_bytes(), needle.as_bytes());
+    let Some(&first) = needle.first() else {
+        return true;
+    };
+    if needle.len() > text.len() {
+        return false;
+    }
+    text.windows(needle.len())
+        .any(|window| window[0] == first && window == needle)
+}
+
+/// Every text [`test_text_mentions`] reads, joined by newlines, so one
+/// search per owner replaces dozens over short import and assertion texts.
+/// A name that occurs in any one text occurs here; a match across a join
+/// would need a newline in the name, and only sends the test on to the full
+/// scan, which decides alone.
+pub(super) fn test_mention_text(test: &PythonTest) -> String {
+    let mut text = String::with_capacity(test.body_text.len() + 128);
+    let mut push = |part: &str| {
+        text.push_str(part);
+        text.push('\n');
+    };
+    let push_import = |push: &mut dyn FnMut(&str), import: &super::PythonImport| {
+        push(&import.imported);
+        push(&import.alias);
+        push(&import.source_module);
+    };
+    push(&test.body_text);
+    for assertion in &test.assertions {
+        push(&assertion.text);
+        push(&assertion.gate_text);
+        if let Some(call) = assertion.callable_call.as_deref() {
+            push(call);
+        }
+    }
+    for import in &test.imports {
+        push_import(&mut push, import);
+    }
+    for def in &test.fixture_defs {
+        push(&def.body_text);
+        for import in &def.imports {
+            push_import(&mut push, import);
+        }
+    }
+    for helper in &test.value_helpers {
+        push(&helper.body_text);
+        for import in &helper.imports {
+            push_import(&mut push, import);
+        }
+    }
+    text
+}
+
+fn mention_texts_of(all_tests: &[PythonTest]) -> Vec<String> {
+    if all_tests.len() >= PARALLEL_RELATION_MIN_TESTS {
+        all_tests.par_iter().map(test_mention_text).collect()
+    } else {
+        all_tests.iter().map(test_mention_text).collect()
+    }
 }
 
 fn related_test_relation_scan(
@@ -1527,10 +1682,11 @@ fn bare_name_bound_to_other_module(test: &PythonTest, owner: &PythonOwner) -> bo
     };
     let imports_name_from_rival = test.imports.iter().any(|import| {
         import.imported == owner.name
-            && owner
+            && ((owner
                 .rival_definition_modules
                 .contains(&import.source_module)
-            && !may_be_owners_module(&import.source_module)
+                && !may_be_owners_module(&import.source_module))
+                || project_name_binds_rival_definition(owner, &import.source_module, &test.file))
     });
     // An import only counts as reaching the owner when it binds the owner's
     // name (or everything) from its module, or the test calls the owner
@@ -2736,6 +2892,78 @@ pub(super) fn owner_result_locals(
     locals
 }
 
+/// Locals a test binds once to the whole result of the owner method called on
+/// a receiver bound to the owner's class (#17650): `response =
+/// View().patch_cache_headers(r)`, `total = cart.total()` with `cart =
+/// Cart(...)` assigned once, a setup-hook receiver, or `Cls.method(...)` on
+/// the class itself. The method-owner counterpart of [`owner_result_locals`]:
+/// an assertion operand naming such a local observes the method's output as
+/// the inline call would.
+pub(super) fn owner_method_result_locals(
+    test: &PythonTest,
+    owner: &PythonOwner,
+    class: &str,
+    method: &str,
+) -> Vec<String> {
+    let body = test.body_text.as_str();
+    let class_locals = owner_class_locals(test, owner, class);
+    let mut receivers = owner_method_bound_locals(test, owner, class, method);
+    receivers.extend(setup_bound_receivers(test, owner, class, method));
+    let needle = format!(".{method}(");
+    let bound_receiver = |receiver: &str| {
+        let receiver = receiver.trim();
+        if receivers.iter().any(|bound| bound == receiver)
+            || class_locals.iter().any(|local| local == receiver)
+        {
+            return true;
+        }
+        // `Cls(...)` exactly: the callee is a class local and its call spans
+        // the whole receiver.
+        receiver.ends_with(')')
+            && inline_construct_callee(receiver).is_some_and(|callee| {
+                class_locals.iter().any(|local| local == callee)
+                    && receiver.starts_with(callee)
+                    && super::no_behavior::matching_call_paren(receiver, callee.len())
+                        .is_some_and(|close| close + 1 == receiver.len())
+            })
+    };
+    let mut locals = Vec::new();
+    let mut line_start = 0usize;
+    for line in body.split_inclusive('\n') {
+        let start = line_start;
+        line_start += line.len();
+        let Some(eq) = line.find('=') else {
+            continue;
+        };
+        let target = line[..eq].trim();
+        let raw_value = &line[eq + 1..];
+        let value_start = start + eq + 1 + (raw_value.len() - raw_value.trim_start().len());
+        let value = raw_value.trim();
+        if value.starts_with('=') || !super::static_limits::is_simple_python_identifier(target) {
+            continue;
+        }
+        // The whole value is one `<receiver>.method(...)` call.
+        let whole_call = value.rmatch_indices(&needle).any(|(dot, _)| {
+            let open = value_start + dot + needle.len() - 1;
+            super::no_behavior::matching_call_paren(body, open)
+                .is_some_and(|close| close + 1 == value_start + value.len())
+                && bound_receiver(&value[..dot])
+        });
+        if whole_call
+            && !python_text_hides_code(body, start + (line.len() - line.trim_start().len()))
+            && bracket_depth_at(body, start) == 0
+            && assignment_count(body, target) == 1
+            && !binds_other_than_assignment(test, target)
+            && !super::method_result_local::result_local_mutated(body, target)
+            && !test.fixtures.iter().any(|fixture| fixture == target)
+            && !locals.iter().any(|local| local == target)
+        {
+            locals.push(target.to_string());
+        }
+    }
+    locals
+}
+
 /// End (exclusive) of the expression at `start` when it is exactly one owner
 /// call, optionally wrapped in sole-argument [`MATERIALIZING_WRAPPERS`].
 fn whole_owner_call_end(body: &str, start: usize, callees: &[String]) -> Option<usize> {
@@ -3212,6 +3440,11 @@ pub(super) struct AmbiguousSrcModule {
     /// name identifies neither and no test location resolves it.
     #[serde(default)]
     shadowed: bool,
+    /// A project-relative name of an installable project that no other
+    /// workspace file produces (#17534): an installed package name such as
+    /// `liba.mathx`, which a test of another project imports the same way.
+    #[serde(default)]
+    installed_package: bool,
 }
 
 /// The src-layout short names of `file`, each with its project root (the
@@ -3309,6 +3542,7 @@ impl SrcModuleIndex {
                         owner_root: owner_root.clone(),
                         rival_roots,
                         shadowed,
+                        installed_package: false,
                     });
                 }
             }
@@ -3334,6 +3568,7 @@ impl SrcModuleIndex {
                         owner_root: PathBuf::new(),
                         rival_roots,
                         shadowed,
+                        installed_package: false,
                     });
                 }
             }
@@ -3375,6 +3610,7 @@ impl SrcModuleIndex {
                         owner_root,
                         rival_roots,
                         shadowed,
+                        installed_package: false,
                     });
                 }
             }
@@ -3449,6 +3685,9 @@ pub(super) fn module_name_identifies_owner_for(
     };
     if ambiguous.shadowed {
         return false;
+    }
+    if ambiguous.installed_package {
+        return true;
     }
     let owner_depth = ambiguous.owner_root.components().count();
     path_is_under(test_file, &ambiguous.owner_root)
@@ -3601,16 +3840,33 @@ fn api_client_route_calls_owner(test: &PythonTest, owner: &PythonOwner) -> Optio
             .get(index)
             .map(Vec::as_slice)
             .unwrap_or_default();
+        let owner_receiver = owner.route_receivers.get(index).map(String::as_str);
         for receiver in &receivers {
-            if !body_calls_api_client_route(&test.body_text, receiver, route, verbs) {
+            let direct = body_calls_api_client_route(&test.body_text, receiver, route, verbs);
+            // An application that includes the route's router under a prefix
+            // serves it at `prefix + route` (#14145); only that application
+            // is identified by a request to the prefixed path.
+            let prefixed: Vec<&super::route_apps::RouteAppAlias> = owner
+                .route_app_aliases
+                .iter()
+                .filter(|alias| Some(alias.receiver.as_str()) == owner_receiver)
+                .filter(|alias| match &alias.kind {
+                    super::route_apps::RouteAppAliasKind::IncludingApplication { prefix } => {
+                        !prefix.is_empty()
+                            && body_calls_api_client_route(
+                                &test.body_text,
+                                receiver,
+                                &format!("{prefix}{route}"),
+                                verbs,
+                            )
+                    }
+                    super::route_apps::RouteAppAliasKind::Factory => false,
+                })
+                .collect();
+            if !direct && prefixed.is_empty() {
                 continue;
             }
-            match client_app_identity(
-                test,
-                owner,
-                receiver,
-                owner.route_receivers.get(index).map(String::as_str),
-            ) {
+            match client_app_identity(test, owner, receiver, owner_receiver, direct, &prefixed) {
                 ClientApp::Own => return Some(ClientRoute::Identified),
                 ClientApp::Unidentified => found = Some(ClientRoute::Unidentified),
                 ClientApp::Rival => {}
@@ -3619,6 +3875,8 @@ fn api_client_route_calls_owner(test: &PythonTest, owner: &PythonOwner) -> Optio
     }
     found
 }
+use super::route_client::ClientApplication;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ClientApp {
     Own,
@@ -3632,10 +3890,13 @@ enum ClientApp {
 fn client_app_source(
     test: &PythonTest,
     receiver: &str,
-) -> Option<(String, Vec<PythonImport>, std::path::PathBuf)> {
+) -> Option<(ClientApplication, Vec<PythonImport>, std::path::PathBuf)> {
     if let Some(app) = super::route_client::client_app_name(&test.body_text, receiver) {
-        // An application name bound in the test body is not the import it spells.
-        if super::route_client::rebinds_name(&test.body_text, &app) || test.fixtures.contains(&app)
+        // An application or factory name bound in the test body is not the
+        // import it spells.
+        let name = app.spelled_name();
+        if super::route_client::rebinds_name(&test.body_text, name)
+            || test.fixtures.iter().any(|fixture| fixture == name)
         {
             return None;
         }
@@ -3652,13 +3913,32 @@ fn client_app_source(
         return None;
     }
     let def = test.fixture_defs.iter().find(|def| def.name == root)?;
-    let app = super::route_client::fixture_client_app_name(&def.body_text)?;
+    let application = super::route_client::fixture_client_app_name(&def.body_text)?;
     // The fixture's own local bindings are not module imports.
-    if super::route_client::rebinds_name(&def.body_text, &app) {
+    if super::route_client::rebinds_name(&def.body_text, application.spelled_name()) {
         return None;
     }
+    let app = match application {
+        // A factory the fixture takes as a parameter is whatever pytest
+        // supplies, not the import its name spells.
+        ClientApplication::FactoryCall(factory) => {
+            if super::route_client::is_unrebound_parameter(&def.body_text, &factory) {
+                return None;
+            }
+            return Some((
+                ClientApplication::FactoryCall(factory),
+                def.imports.clone(),
+                def.file.clone(),
+            ));
+        }
+        ClientApplication::Name(app) => app,
+    };
     if !super::route_client::is_unrebound_parameter(&def.body_text, &app) {
-        return Some((app, def.imports.clone(), def.file.clone()));
+        return Some((
+            ClientApplication::Name(app),
+            def.imports.clone(),
+            def.file.clone(),
+        ));
     }
     // The client fixture takes its application from another fixture
     // (#14141): follow the attached chain, capped when it was built, to
@@ -3680,7 +3960,11 @@ fn client_app_source(
             parameter = returned;
             continue;
         }
-        return Some((returned, next.imports.clone(), next.file.clone()));
+        return Some((
+            ClientApplication::Name(returned),
+            next.imports.clone(),
+            next.file.clone(),
+        ));
     }
     None
 }
@@ -3693,11 +3977,21 @@ fn client_app_source(
 /// cannot read, an app defined in the test, a router the application includes
 /// under another name, a decorator on an unrecognised receiver) is
 /// unidentified and does not earn oracle credit.
+///
+/// Two workspace aliases widen the pair (`route_apps.rs`): a client over a
+/// no-argument call of a factory that returns the receiver's application
+/// (#14144), and a client over an application that includes the receiver's
+/// router (#14145). Each is identified only through an import that names the
+/// alias's own module and symbol. `direct` says the request spells the
+/// route's own path; `prefixed` holds the including applications whose
+/// `prefix + path` the request spells instead.
 fn client_app_identity(
     test: &PythonTest,
     owner: &PythonOwner,
     receiver: &str,
     owner_receiver: Option<&str>,
+    direct: bool,
+    prefixed: &[&super::route_apps::RouteAppAlias],
 ) -> ClientApp {
     let Some(owner_receiver) = owner_receiver.filter(|name| !name.is_empty()) else {
         return ClientApp::Unidentified;
@@ -3705,9 +3999,72 @@ fn client_app_identity(
     // `source_file` is the file the application import lives in (the test
     // file, or the fixture file for a fixture-built client), so ambiguous
     // module names are judged from that file's context (#14141).
-    let Some((app_name, imports, source_file)) = client_app_source(test, receiver) else {
+    let Some((application, imports, source_file)) = client_app_source(test, receiver) else {
         return ClientApp::Unidentified;
     };
+    let aliases = owner
+        .route_app_aliases
+        .iter()
+        .filter(|alias| alias.receiver == owner_receiver);
+    let app_name = match application {
+        ClientApplication::FactoryCall(factory) => {
+            // A factory carries no rival reading of its own: one that returns
+            // another application has no alias here and stays unidentified.
+            let identified = direct
+                && aliases
+                    .filter(|alias| alias.kind == super::route_apps::RouteAppAliasKind::Factory)
+                    .any(|alias| {
+                        imports.iter().any(|import| {
+                            import_bound_name(import) == factory && alias.bound_by(import)
+                        })
+                    });
+            return if identified {
+                ClientApp::Own
+            } else {
+                ClientApp::Unidentified
+            };
+        }
+        ClientApplication::Name(app_name) => app_name,
+    };
+    let included = |alias: &&super::route_apps::RouteAppAlias| {
+        let path_matches = match &alias.kind {
+            super::route_apps::RouteAppAliasKind::IncludingApplication { prefix } => {
+                if prefix.is_empty() {
+                    direct
+                } else {
+                    prefixed.iter().any(|candidate| candidate == alias)
+                }
+            }
+            super::route_apps::RouteAppAliasKind::Factory => false,
+        };
+        path_matches
+            && imports
+                .iter()
+                .any(|import| import_bound_name(import) == app_name && alias.bound_by(import))
+    };
+    let pair = if direct {
+        pair_identity(owner, owner_receiver, &app_name, &imports, &source_file)
+    } else {
+        // Only an included application answers a prefixed path.
+        ClientApp::Unidentified
+    };
+    // An inclusion only settles a client the pair leaves unidentified; it
+    // never overrides a rival reading.
+    if pair == ClientApp::Unidentified && aliases.clone().any(|alias| included(&alias)) {
+        return ClientApp::Own;
+    }
+    pair
+}
+
+/// [`client_app_identity`]'s reading of the pair alone: the client's
+/// application name and its imports against the owner's decorator receiver.
+fn pair_identity(
+    owner: &PythonOwner,
+    owner_receiver: &str,
+    app_name: &str,
+    imports: &[PythonImport],
+    source_file: &std::path::Path,
+) -> ClientApp {
     // Where the owner's file itself got the receiver: a shared application
     // imported from a third module is the same object the test imports from there.
     let owner_origin = owner
@@ -3716,7 +4073,7 @@ fn client_app_identity(
         .find(|import| import_bound_name(import) == owner_receiver)
         .map(|import| (import.source_module.as_str(), import.imported.as_str()));
     let mut identity = ClientApp::Unidentified;
-    for import in &imports {
+    for import in imports {
         if import_bound_name(import) != app_name || import.source_module.is_empty() {
             continue;
         }
@@ -3733,7 +4090,7 @@ fn client_app_identity(
                 } else if import.imported == owner_receiver || import.imported == symbol {
                     // The owner's own module re-exports the app it imported; a
                     // package above it may define another `app`.
-                    if import_source_module_matches_owner(import, owner, &source_file) {
+                    if import_source_module_matches_owner(import, owner, source_file) {
                         ClientApp::Own
                     } else if owner_module_paths(&owner.file)
                         .iter()
@@ -3752,7 +4109,7 @@ fn client_app_identity(
             // `pkg/main.py`'s `app`).
             None => {
                 let names_owner_module =
-                    import_source_module_matches_owner(import, owner, &source_file)
+                    import_source_module_matches_owner(import, owner, source_file)
                         || owner_module_paths(&owner.file)
                             .iter()
                             .any(|path| path.starts_with(&format!("{}.", import.source_module)));
@@ -3956,7 +4313,7 @@ pub(super) fn is_definition_name(body_text: &str, idx: usize) -> bool {
     )
 }
 
-fn contains_attribute_call(body_text: &str, receiver: &str, attr: &str) -> bool {
+pub(super) fn contains_attribute_call(body_text: &str, receiver: &str, attr: &str) -> bool {
     let needle = format!("{receiver}.{attr}(");
     body_text.match_indices(&needle).any(|(idx, _)| {
         python_callee_start_has_boundary(body_text, idx)
@@ -4118,17 +4475,16 @@ pub(super) fn body_calls_method_on_owner_bound_receiver(
     {
         return true;
     }
-    // Pattern 3: `v = Local(...); v.method(` — a single unambiguous local binding
-    // (reuses the LocalBinding guards: one construction, direct assignment, one
-    // assignment of the bound local) then a method call on that local.
-    if constructions.len() == 1
-        && let Some(var) = binding_target_for_construction(body, constructions[0])
-        && assignment_count(body, &var) == 1
-        && contains_attribute_call(body, &var, method)
-    {
-        return true;
-    }
-    false
+    // Pattern 3: `v = Local(...); v.method(` — an unambiguous local binding
+    // (direct assignment, one assignment of the bound local) then a method
+    // call on that local. Other constructions of the class do not make the
+    // binding ambiguous (`expected = Local(...)` or an inline `Local(...)`
+    // operand, #17495): the bound local's single assignment fixes its class.
+    constructions.iter().any(|&idx| {
+        binding_target_for_construction(body, idx).is_some_and(|var| {
+            assignment_count(body, &var) == 1 && contains_attribute_call(body, &var, method)
+        })
+    })
 }
 
 /// Locals `v` the test binds once to a construction of the owner's class
@@ -4153,14 +4509,18 @@ pub(super) fn owner_method_bound_locals(
             })
             .map(|(idx, _)| idx)
             .collect();
-        if constructions.len() == 1
-            && let Some(var) = binding_target_for_construction(body, constructions[0])
-            && assignment_count(body, &var) == 1
-            && !binds_other_than_assignment(test, &var)
-            && contains_attribute_call(body, &var, method)
-            && !locals.contains(&var)
-        {
-            locals.push(var);
+        // Every construction is read, not only a lone one: a second
+        // construction elsewhere (`expected = Cls(...)`, #17495) leaves this
+        // local's single assignment to the class unambiguous.
+        for &construction in &constructions {
+            if let Some(var) = binding_target_for_construction(body, construction)
+                && assignment_count(body, &var) == 1
+                && !binds_other_than_assignment(test, &var)
+                && contains_attribute_call(body, &var, method)
+                && !locals.contains(&var)
+            {
+                locals.push(var);
+            }
         }
     }
     for path in instance_bound_receivers(test, owner, class, method) {
@@ -4501,6 +4861,12 @@ pub(super) fn text_binds_beyond_assignment(text: &str, name: &str) -> bool {
 }
 
 fn keyword_or_operator_binds_text(body: &str, name: &str, import_as_binds: bool) -> bool {
+    // Every form below needs `name` spelled in `body`; most statements a
+    // module scan asks about (`rebound_outside_definition`) never spell it,
+    // and one search answers them before nine keyword scans (#12515).
+    if !text_contains(body, name) {
+        return false;
+    }
     augmented_assignment(body, name)
         || walrus_binds(body, name)
         || [
@@ -5164,6 +5530,11 @@ fn single_line_string_len(rest: &str) -> usize {
 }
 
 pub(super) fn same_stem_related(test: &PythonTest, owner: &PythonOwner) -> bool {
+    // The file is the prompt's location. Its basename is not evidence that
+    // a generated comparison reaches another owner in a same-named module.
+    if test.doctest_example {
+        return false;
+    }
     let Some(owner_stem) = owner.file.file_stem().and_then(|stem| stem.to_str()) else {
         return false;
     };
@@ -5250,3 +5621,6 @@ mod oracle_operand_tests;
 
 #[cfg(test)]
 mod route_template_tests;
+
+#[cfg(test)]
+mod mention_text_tests;

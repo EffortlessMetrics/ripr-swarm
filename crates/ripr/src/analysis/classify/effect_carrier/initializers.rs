@@ -1,11 +1,12 @@
 use super::{Tok, ident, punct};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
 /// Tokens and binding lookups share the carrier's existing per-test cache entry.
 pub(super) struct TestBody {
     pub(super) tokens: Box<[Tok]>,
     declarations: OnceLock<BTreeMap<String, Declarations>>,
+    pub(super) handoff_observers: OnceLock<BTreeMap<usize, BTreeSet<String>>>,
 }
 
 #[derive(Default)]
@@ -25,6 +26,7 @@ impl TestBody {
         Self {
             tokens: tokens.into_boxed_slice(),
             declarations: OnceLock::new(),
+            handoff_observers: OnceLock::new(),
         }
     }
 

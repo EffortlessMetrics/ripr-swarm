@@ -17,6 +17,18 @@ pub(in crate::analysis) fn reach_evidence(
     owner_fn: Option<&FunctionSummary>,
     owner_may_be_reached_unseen: impl FnOnce() -> bool,
 ) -> StageEvidence {
+    reach_evidence_with_diff(related_tests, owner_fn, None, owner_may_be_reached_unseen)
+}
+
+/// [`reach_evidence`] for a diff run: a test the diff adds or changes is
+/// named first in the proximity look-text even when only a name token links
+/// it (#8387). Naming only; the reach state and confidence are unchanged.
+pub(in crate::analysis) fn reach_evidence_with_diff(
+    related_tests: &[(&TestSummary, RelationReason)],
+    owner_fn: Option<&FunctionSummary>,
+    diff_touched: Option<&super::DiffTouchedTests>,
+    owner_may_be_reached_unseen: impl FnOnce() -> bool,
+) -> StageEvidence {
     if related_tests.is_empty() {
         return StageEvidence::new(
             StageState::No,
@@ -59,7 +71,7 @@ pub(in crate::analysis) fn reach_evidence(
             .filter(|(_, reason)| *reason != RelationReason::SeamCalleeCall)
             .all(|(_, reason)| !relation_establishes_reach(*reason, owner_is_function));
     if proximity_only {
-        let summary = proximity_look_summary(target, related_tests);
+        let summary = proximity_look_summary(target, related_tests, diff_touched);
         if owner_anchored
             .iter()
             .any(|test| invokes_opaque_macro(&test.body))
@@ -991,35 +1003,23 @@ impl SourceNamings {
     }
 }
 
-fn tally<'a>(names: impl Iterator<Item = &'a str>) -> HashMap<&'a str, usize> {
-    let mut counts: HashMap<&'a str, usize> = HashMap::new();
-    for name in names {
-        *counts.entry(name).or_insert(0) += 1;
-    }
-    counts
-}
-
 fn scan_source_namings(source: &str) -> SourceNamings {
-    let named = tally(identifiers_outside_fn_definition(source));
-    let free = tally(free_function_namings(source));
-    let mut keys: Vec<&str> = named
-        .keys()
-        .chain(free.keys().filter(|name| !named.contains_key(*name)))
-        .copied()
-        .collect();
-    keys.sort_unstable();
-    let count = |map: &HashMap<&str, usize>, name: &str| {
-        map.get(name)
-            .map_or(0, |n| u32::try_from(*n).unwrap_or(u32::MAX))
-    };
-    let mut names = String::with_capacity(keys.iter().map(|name| name.len()).sum());
-    let mut tallies = Vec::with_capacity(keys.len());
-    for name in keys {
+    let mut counts: HashMap<&str, (u32, u32)> = HashMap::new();
+    for (name, can_name_free_function) in identifier_namings(source) {
+        let (named, free) = counts.entry(name).or_default();
+        *named = named.saturating_add(1);
+        *free = free.saturating_add(u32::from(can_name_free_function));
+    }
+    let mut entries: Vec<_> = counts.into_iter().collect();
+    entries.sort_unstable_by_key(|&(name, _)| name);
+    let mut names = String::with_capacity(entries.iter().map(|(name, _)| name.len()).sum());
+    let mut tallies = Vec::with_capacity(entries.len());
+    for (name, (named, free)) in entries {
         names.push_str(name);
         tallies.push(NameTally {
             end: u32::try_from(names.len()).unwrap_or(u32::MAX),
-            named: count(&named, name),
-            free: count(&free, name),
+            named,
+            free,
         });
     }
     SourceNamings {
@@ -1042,6 +1042,7 @@ fn add_tally(total: &mut HashMap<String, usize>, name: &str, count: usize) {
 
 #[cfg(test)]
 thread_local! {
+    static IDENTIFIER_WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static SOURCE_NAMINGS_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
@@ -1087,16 +1088,18 @@ fn source_namings_many(sources: &[&str]) -> Vec<std::sync::Arc<SourceNamings>> {
 /// than prose (see [`reference_shaped_outside_code`]), and the same qualifier
 /// rule holds, evaluated on the raw text.
 fn free_function_namings(source: &str) -> impl Iterator<Item = &str> {
+    identifier_namings(source).filter_map(|(name, free)| free.then_some(name))
+}
+
+/// Classify each occurrence while its original byte offset is available.
+fn identifier_namings(source: &str) -> impl Iterator<Item = (&str, bool)> {
     let masked = mask_comments_and_strings(source);
-    identifiers_outside_fn_definition(source).filter(move |ident| {
+    identifiers_outside_fn_definition(source).map(move |ident| {
         let at = ident.as_ptr() as usize - source.as_ptr() as usize;
-        if !super::related_tests::name_may_denote_free_function_at(source, at, ident) {
-            return false;
-        }
-        let in_code = masked
-            .get(at..at + ident.len())
-            .is_some_and(|slice| slice == *ident);
-        in_code || reference_shaped_outside_code(source, at, ident)
+        let free = super::related_tests::name_may_denote_free_function_at(source, at, ident)
+            && (masked.get(at..at + ident.len()) == Some(ident)
+                || reference_shaped_outside_code(source, at, ident));
+        (ident, free)
     })
 }
 
@@ -1104,6 +1107,8 @@ fn free_function_namings(source: &str) -> impl Iterator<Item = &str> {
 /// a non-ASCII owner name such as `café` is one identifier, not an ASCII
 /// fragment) that does not sit directly after the `fn` keyword.
 fn identifiers_outside_fn_definition(source: &str) -> impl Iterator<Item = &str> {
+    #[cfg(test)]
+    IDENTIFIER_WALKS.with(|walks| walks.set(walks.get() + 1));
     let is_ident = |c: char| c.is_alphanumeric() || c == '_';
     let mut start = 0;
     std::iter::from_fn(move || {
@@ -1199,16 +1204,25 @@ pub(in crate::analysis) fn invokes_opaque_macro(body: &str) -> bool {
 /// File and module neighbours may still be named. A `weak_token_substring`
 /// match is not a place to look (#8387): naming it sent readers to unrelated
 /// `next`/`fold`/`visit` tests while the author-added test stayed unmentioned.
+/// A test the diff itself adds or changes is the exception: the author wrote
+/// it for this change, so it is named first whatever links it.
 fn proximity_look_summary(
     target: &str,
     related_tests: &[(&TestSummary, RelationReason)],
+    diff_touched: Option<&super::DiffTouchedTests>,
 ) -> String {
-    let names = related_tests
+    let touched = |test: &TestSummary| {
+        diff_touched.is_some_and(|touched| touched.touches(&test.file, test.start_line))
+    };
+    let eligible = related_tests
         .iter()
-        .filter(|(_, reason)| {
-            *reason != RelationReason::SeamCalleeCall
-                && *reason != RelationReason::WeakTokenSubstring
-        })
+        .filter(|(_, reason)| *reason != RelationReason::SeamCalleeCall);
+    let names = eligible
+        .clone()
+        .filter(|(test, _)| touched(test))
+        .chain(eligible.filter(|(test, reason)| {
+            !touched(test) && *reason != RelationReason::WeakTokenSubstring
+        }))
         .take(3)
         .map(|(test, _)| test.name.as_str())
         .collect::<Vec<_>>();

@@ -57,7 +57,19 @@ fn assert_reach_only(finding: &Finding, label: &str) {
     );
     assert_eq!(finding.related_tests.len(), 1, "{label}: {finding:?}");
     assert_eq!(finding.related_tests[0].name, "test_age_route", "{label}");
-    assert_eq!(finding.related_tests[0].oracle, None, "{label}: reach only");
+    // Reach only: the route test's assertion is shown, never graded (#17855).
+    let row = &finding.related_tests[0];
+    assert!(row.oracle.is_some(), "{label}: {row:?}");
+    assert_eq!(
+        row.oracle_strength,
+        crate::domain::OracleStrength::Unknown,
+        "{label}: reach only"
+    );
+    assert_eq!(
+        row.miss,
+        Some(crate::domain::RelatedTestMiss::ObservationUnconfirmed),
+        "{label}"
+    );
     assert!(
         finding
             .evidence
@@ -78,7 +90,7 @@ fn assert_reach_only(finding: &Finding, label: &str) {
         !finding
             .missing
             .iter()
-            .any(|line| line.contains("No Python test references")),
+            .any(|line| line.contains("ripr found no Python test that references")),
         "{label}: {:?}",
         finding.missing
     );

@@ -124,6 +124,11 @@ pub(crate) fn render_context_packet_dto(packet: &ContextPacket) -> String {
         packet.source_currentness,
         true,
     );
+    // #18014: the old-file line of a finding on removed code, as in check
+    // JSON; `probe.line` stays the current-file position.
+    if let Some(base_line) = packet.base_line {
+        number_field(&mut out, 1, "base_line", base_line, true);
+    }
     // #8743: the headline verdict facts, wire-identical to the `ripr check
     // --json` finding fields of the same names. Consumers must not have to
     // reverse-engineer the class from the underdetermined stage states.
