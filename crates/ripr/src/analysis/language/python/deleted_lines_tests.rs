@@ -1311,9 +1311,10 @@ fn deleted_guard_block_fails_open_on_unreadable_or_changed_structure() -> Result
         line(3, 3, "    if validate(total):"),
         line(4, 3, "        result = total - 50"),
     ];
-    // An `or` condition is not read.
+    // An `or` with an operand the reader cannot read is not read. (A
+    // readable one is, since #17965: `total > 1000 or vip`.)
     let or_block = vec![
-        line(3, 3, "    if total > 1000 or vip:"),
+        line(3, 3, "    if total > 1000 or validate(total):"),
         line(4, 3, "        result = total - 50"),
     ];
     // The owner header differs between the old and the new file.

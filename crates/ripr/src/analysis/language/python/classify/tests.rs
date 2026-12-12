@@ -3137,7 +3137,9 @@ fn else_arm_that_does_not_close_an_if_chain_stays_exposed() -> Result<(), String
             "        return 0",
         ),
         (
-            "def f(x, force):\n    if x > 0 or force:\n        return 1\n    else:\n        return 0\n",
+            // `x > 0 or force` is read since #17965 (`guard_or_len_tests`);
+            // an operand that is a call still is not.
+            "def f(x, force):\n    if check(force) or x > 0:\n        return 1\n    else:\n        return 0\n",
             "from src.subject import f\n\ndef test_f():\n    assert f(5, False) == 1\n",
             5,
             "        return 0",

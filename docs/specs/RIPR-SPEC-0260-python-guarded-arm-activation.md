@@ -74,8 +74,8 @@ bind:
   says the line sits in the else arm, which is entered only when none of the
   chain conditions hold, and each strong related test input is kept off it by
   this chain or an enclosing guard. A call that fails every chain condition enters the arm and keeps the
-  existing verdict, as do a chain condition containing `or`/`not` or a conditional expression
-  (`a if b else c`), an
+  existing verdict, as do a chain condition the guard-form reader below cannot read
+  (an operand outside its list, a conditional expression `a if b else c`), an
   unreadable row, and an `else` that closes a `for`/`while`/`try`.
 - Other statements in the arm (#15970): whether a line runs does not depend
   on its shape. A local assignment (`m = 2 * months`), a call statement
@@ -138,12 +138,30 @@ an `and` chain (split outside quotes and brackets) may be:
   `for x in items` / `with ctx() as x` are not rebindings (#12183, #12206,
   #12222, #12592, #12593, #12591);
 - a `for TARGET in NAME:` header, read as `len(NAME) > 0` over a literal
-  display or string, so a loop body never runs for `total([])`.
+  display or string, so a loop body never runs for `total([])`;
+- `len(NAME) <op> N` (#17965) for `==`, `!=`, `<`, `<=`, `>` and `>=` against
+  a non-negative integer literal, while `len` is not rebound. The length is
+  the character count of an escape-free string literal or the element count
+  of a literal display whose elements are distinct strings or distinct
+  integers (a set display drops equal elements, and `1`, `1.0` and `True`
+  are equal), so `if len(x) > 5:` never runs for `size("abc")`;
+- `isinstance(NAME, C)` (#17965) also reads `bytes`, `bytearray`, `complex`,
+  `list`, `tuple`, `dict`, `set` and `frozenset` for a scalar literal, which
+  is an instance of none of them. A bytes literal, a display and a project
+  class stay undecided;
+- a top-level `or` (#17965). `or` binds looser than `and`, so the condition
+  is read as a disjunction of conjunctions of the forms here. It is false
+  when every operand is provably false, and true at the first provably true
+  operand when every operand before it was read. An operand the reader
+  cannot read ends the read with no answer: it may hold, and it may raise
+  before a later operand runs. A condition holding a call other than the
+  two call-shaped forms, a walrus, a conditional expression or an `or`
+  inside brackets is not read.
 
 A row is excluded exactly as for a comparison: the conjunct is provably false.
 Everything else keeps the existing verdict, documented as the known limit: a
 guard outside this list (`callable(x)`, `x.attr`, a call, a computed operand),
-`or`, a name the owner rebinds before the guard, a container the owner may have
+an `or` with an operand outside this list, a name the owner rebinds before the guard, a container the owner may have
 changed before the guard (any earlier mention other than a pure condition
 test), a non-literal or unbound argument, and an `except` arm. Whether a test
 raises is not a literal input, so `except ValueError: return -1` is not
@@ -363,6 +381,15 @@ text is display only and never feeds a decision:
 
 - `analysis::language::python::guard_atoms_tests` covers each understood guard
   form, its positive control, and the fail-open shapes.
+
+- `analysis::language::python::guard_or_len_tests` (#17965) covers a
+  top-level `or` as a guard, an early exit and a chain condition, the
+  `len(NAME) <op> N` comparisons, the wider `isinstance` classes, and the
+  shapes each leaves undecided. Fixtures
+  `python_or_guard_unentered_weakly_exposed`,
+  `python_or_guard_entered_control`,
+  `python_len_guard_unentered_weakly_exposed` and
+  `python_len_guard_entered_control` pin the pairs end to end.
 
 ## Implementation Mapping
 
