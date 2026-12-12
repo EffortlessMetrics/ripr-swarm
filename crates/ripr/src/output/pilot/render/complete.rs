@@ -862,7 +862,7 @@ fn render_pilot_summary_md_with_target(
     }
     if rust_excluded(context).is_some() {
         out.push_str("- Rust scan: not run (Rust is not enabled)\n");
-    } else if no_rust_source(context) {
+    } else if no_rust_source(context) && unreadable_skips(context) == 0 {
         out.push_str("- Rust scan: not run (no Rust code found)\n");
     } else if let Some(limit) = context.seam_limit {
         // #5371: name how the analyzed slice was chosen. The pilot budget
@@ -1487,9 +1487,14 @@ fn render_pilot_terminal_unescaped(
                     "  test to add: one that calls `{name}` and {}; ripr will not write it, because no test reaches this code to build on\n",
                     unreached_check_phrase(entry.seam.expected_sink())
                 )),
-                None => out.push_str(&format!(
-                    "  test to add: {TERMINAL_NO_REPAIR_TARGET_TEST}\n"
-                )),
+                None => match super::render_helpers::missing_route_evidence(entry) {
+                    Some(needed) => out.push_str(&format!(
+                        "  test to add: none that ripr can shape yet: it still needs {needed}; add one by hand\n"
+                    )),
+                    None => out.push_str(&format!(
+                        "  test to add: {TERMINAL_NO_REPAIR_TARGET_TEST}\n"
+                    )),
+                },
             }
         } else {
             out.push_str(&format!(
@@ -2043,9 +2048,14 @@ fn change_check_follow_up(context: PilotSummaryContext<'_>) -> Option<(CheckFoll
 }
 
 fn bound_check_command(context: PilotSummaryContext<'_>, change: &PilotCurrentChange) -> String {
+    let base = context
+        .requested_base
+        .map(|base| format!(" --base {}", crate::agent::loop_commands::shell_arg(base)))
+        .unwrap_or_default();
     format!(
-        "ripr check --root {}{}",
+        "ripr check --root {}{}{}",
         shell_path(&crate::agent::loop_commands::bound_root_path(context.root)),
+        base,
         change.check_selector()
     )
 }
@@ -2287,6 +2297,11 @@ fn push_inventory_evidence_limitations(
                     format!("`{path}`")
                 };
                 format!("Rust path {path} could not be read and was skipped")
+            }
+            None if limitation.kind
+                == crate::analysis_outcome::AnalysisLimitationKind::LanguageScopeUnsupported =>
+            {
+                "an unreadable Rust path was skipped and its name could not be included in this report".to_string()
             }
             None => limitation.kind.plain_label().to_string(),
         };
@@ -2578,6 +2593,9 @@ const NO_ANALYZED_LANGUAGE_COMMAND: &str =
     "No follow-up command applies: review changes in these languages with their own tests.";
 
 fn unanalyzed_only<'a>(context: PilotSummaryContext<'a>) -> Option<&'a [(&'static str, usize)]> {
+    if unreadable_skips(context) > 0 {
+        return None;
+    }
     context
         .language_routes
         .and_then(PilotLanguageRoutes::unanalyzed_only)
@@ -2593,7 +2611,7 @@ fn unanalyzed_label(unanalyzed: &[(&'static str, usize)]) -> String {
 
 /// Routes that replace an empty Rust ranking's next step.
 fn required_routes<'a>(context: PilotSummaryContext<'a>) -> Option<&'a [PilotLanguageRoute]> {
-    if scope_is_incomplete(context) {
+    if scope_is_incomplete(context) || unreadable_skips(context) > 0 {
         return None;
     }
     context
@@ -2736,7 +2754,7 @@ fn ranked_top<'a>(
     top_actionable_seams(classified, max_seams, context.current_change)
 }
 
-const UNREADABLE_NEXT: &str = "Restore read access to the Rust path(s) named above, then rerun `ripr pilot`; no snapshot or outcome comparison applies until a gap is ranked.";
+const UNREADABLE_NEXT: &str = "Restore read access to the skipped workspace paths and rerun `ripr pilot`. A snapshot or outcome comparison needs a ranked gap.";
 
 const UNREADABLE_RANKING_WITHHELD: &str = "a Rust path could not be read and was skipped, so a gap here may be only a test hidden in the skipped path; no gap is ranked and no repair is offered. Restore read access, then rerun `ripr pilot`.";
 
@@ -2890,16 +2908,7 @@ fn terminal_grip_phrase(class: crate::analysis::seams::SeamGripClass) -> &'stati
 }
 
 fn terminal_kind_label(kind: crate::analysis::seams::SeamKind) -> &'static str {
-    use crate::analysis::seams::SeamKind as Kind;
-    match kind {
-        Kind::PredicateBoundary => "comparison",
-        Kind::ErrorVariant => "error value",
-        Kind::ReturnValue => "return value",
-        Kind::FieldConstruction => "struct field",
-        Kind::SideEffect => "side effect",
-        Kind::MatchArm => "match branch",
-        Kind::CallPresence => "call",
-    }
+    super::render_helpers::seam_kind_label(kind)
 }
 
 /// The owning function without its `file::` prefix, which the line already
@@ -2930,16 +2939,7 @@ fn terminal_pick_note(class: crate::analysis::seams::SeamGripClass, in_change: b
 /// The function no test is seen calling, for a gap whose reach stage is
 /// `no` (#15278). `None` for every other class, or when no name is known.
 fn unreached_owner_name(entry: &ClassifiedSeam) -> Option<&str> {
-    if entry.class != crate::analysis::seams::SeamGripClass::Ungripped {
-        return None;
-    }
-    entry
-        .seam
-        .owner()
-        .rsplit("::")
-        .next()
-        .map(str::trim)
-        .filter(|name| !name.is_empty())
+    super::render_helpers::unreached_owner_name(entry)
 }
 
 /// What a test that calls an unreached owner must check, by the seam's
@@ -2960,16 +2960,19 @@ fn unreached_check_phrase(sink: crate::analysis::seams::ExpectedSink) -> &'stati
 fn terminal_why_line(entry: &ClassifiedSeam) -> String {
     // #15278: with no test reaching the code, the strongest-oracle summary
     // describes tests that never run it; say what is missing instead.
-    if let Some(name) = unreached_owner_name(entry) {
-        return format!(
-            "no test is seen calling `{name}`, so no assertion can notice a change here"
-        );
+    if let Some(reason) = super::render_helpers::unreached_why(entry) {
+        return reason;
     }
     if let Some(missing) = entry.evidence.missing_discriminators.first() {
         return format!(
             "the tests we looked at do not check {} ({})",
             missing.value, missing.reason
         );
+    }
+    // #17340: never the raw `Strongest oracle for seam kind ... (kind-match
+    // true)` record; say what the related tests do and do not check.
+    if let Some(reading) = super::render_helpers::plain_discriminator_reading(entry) {
+        return format!("ripr's reading of the code: {reading}");
     }
     let summary = entry.evidence.discriminate.summary.trim();
     if !summary.is_empty() {

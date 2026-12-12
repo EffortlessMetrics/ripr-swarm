@@ -927,14 +927,17 @@ pub(super) fn snapshot_serves_empty_scope_marker(snapshot: &AnalysisSnapshot) ->
 /// or the incomplete-analysis marker (#13562, `data.kind` `incomplete_analysis`).
 /// It is never line-local evidence and never part of the committed baseline.
 pub(super) fn is_empty_scope_marker(diagnostic: &Diagnostic) -> bool {
-    diagnostic
-        .data
-        .as_ref()
-        .is_some_and(|data| data["kind"] == "empty_scope" || data["kind"] == "incomplete_analysis")
-        && diagnostic.code
-            == Some(NumberOrString::String(
-                super::diagnostic_catalog::DIAGNOSTIC_LANGUAGE_NOT_ANALYZED_CODE.to_string(),
-            ))
+    let Some(kind) = diagnostic.data.as_ref().map(|data| &data["kind"]) else {
+        return false;
+    };
+    let expected_code = if kind == "empty_scope" {
+        super::diagnostic_catalog::DIAGNOSTIC_EMPTY_SCOPE_CODE
+    } else if kind == "incomplete_analysis" {
+        super::diagnostic_catalog::DIAGNOSTIC_LANGUAGE_NOT_ANALYZED_CODE
+    } else {
+        return false;
+    };
+    diagnostic.code == Some(NumberOrString::String(expected_code.to_string()))
 }
 
 /// The marker payload a snapshot would serve, or `None`. Comparing payloads
@@ -982,9 +985,10 @@ pub(super) fn empty_scope_marker_payload(snapshot: &AnalysisSnapshot) -> Option<
     })
 }
 
-/// The marker for an empty analysis scope. Shares the governed
-/// `ripr-diagnostic-language-not-analyzed` code (nothing was analyzed, so an
-/// empty list is not a clean result) with `data.kind` `empty_scope`.
+/// The marker for an empty analysis scope, under its own governed
+/// `ripr-diagnostic-empty-scope` code (#17338) with `data.kind` `empty_scope`:
+/// the language was analyzed, but the diff held no behavior change, so an
+/// empty list is not a clean result.
 pub(super) fn empty_scope_diagnostic(snapshot: &AnalysisSnapshot) -> Diagnostic {
     // The not-all-clear fact and recovery route come from the shared wording
     // owner (#12416), so the marker cannot drift from hover and status.
@@ -1015,7 +1019,7 @@ pub(super) fn empty_scope_diagnostic(snapshot: &AnalysisSnapshot) -> Diagnostic 
         range: Range::default(),
         severity: Some(DiagnosticSeverity::INFORMATION),
         code: Some(NumberOrString::String(
-            super::diagnostic_catalog::DIAGNOSTIC_LANGUAGE_NOT_ANALYZED_CODE.to_string(),
+            super::diagnostic_catalog::DIAGNOSTIC_EMPTY_SCOPE_CODE.to_string(),
         )),
         source: Some("ripr".to_string()),
         message: format!("ripr: {disclosure} This is a static advisory, not runtime evidence."),
@@ -1637,15 +1641,10 @@ fn seam_inventory_enabled(config: &LspAnalysisConfig) -> bool {
 /// setting / initialization option) outranks `ripr.toml`, so a repository
 /// edit could not lift it (#6853 review).
 fn seam_inventory_not_enabled_outcome(config: &LspAnalysisConfig) -> ComponentOutcome {
-    let session_controlled = |key: &str| {
-        matches!(
-            config
-                .session_value_sources()
-                .get(key)
-                .and_then(|source| source.as_str()),
-            Some("pulled") | Some("initialization")
-        )
-    };
+    let sources = config.session_value_sources();
+    let source_of = |key: &str| sources.get(key).and_then(|source| source.as_str());
+    let session_controlled =
+        |key: &str| matches!(source_of(key), Some("pulled") | Some("initialization"));
     if config.diagnostic_profile != LspDiagnosticProfile::Full {
         let (message, recovery) = if session_controlled("diagnostic_profile") {
             (
@@ -1663,7 +1662,16 @@ fn seam_inventory_not_enabled_outcome(config: &LspAnalysisConfig) -> ComponentOu
                     "repo-wide spot diagnostics require the full diagnostic profile (current: {})",
                     config.diagnostic_profile.as_str()
                 ),
-                "set [lsp] diagnostic_profile = \"full\" in ripr.toml, then run ripr.refresh",
+                // #17338: the built-in default is not tied to either layer,
+                // so name the editor setting a VS Code user reaches for as
+                // well as ripr.toml; an explicit ripr.toml value names only
+                // ripr.toml.
+                if source_of("diagnostic_profile") == Some("repo") {
+                    "set [lsp] diagnostic_profile = \"full\" in ripr.toml, then run ripr.refresh"
+                } else {
+                    "set the diagnostic profile to full (VS Code setting ripr.diagnosticProfile, \
+                     or [lsp] diagnostic_profile = \"full\" in ripr.toml), then run ripr.refresh"
+                },
             )
         };
         ComponentOutcome::unavailable_recoverable(
@@ -1807,7 +1815,8 @@ pub(super) fn workspace_diagnostics_with_config_and_open_rust_paths_and_progress
 
     // Validate gap artifacts first so we can determine run status before
     // assembling diagnostics. Run status governs severity downgrade/suppression
-    // policy: finding WARNINGs become INFORMATION. Gap-record diagnostics are
+    // policy: finding WARNINGs become INFORMATION (unless the seam inventory is
+    // the only limitation, #17338). Gap-record diagnostics are
     // normally suppressed outside a full run, with one narrow exception for a
     // usable, preview-only ledger: preview languages are intentionally limited,
     // but their producer-backed advisory evidence still belongs in the editor.
@@ -1936,6 +1945,14 @@ pub(super) fn workspace_diagnostics_with_config_and_open_rust_paths_and_progress
         analysis_outcome.as_ref(),
     );
     let is_full_run = run_status == "full";
+    let finding_severity_full = finding_severity_run_is_full(
+        &status_findings,
+        &gap_artifact_report.rejections,
+        &gap_artifact_report.artifacts,
+        partial_scope.is_some(),
+        &component_outcomes,
+        analysis_outcome.as_ref(),
+    );
 
     // The session analyzed the saved worktree (#3183), so the witness
     // command replays that diff source against the workspace root, the same
@@ -1946,7 +1963,7 @@ pub(super) fn workspace_diagnostics_with_config_and_open_rust_paths_and_progress
         &root,
         &findings,
         config.repo_config().severity(),
-        is_full_run,
+        finding_severity_full,
         FindingDiagnosticProjection::new(
             config.diagnostic_profile,
             &config.position_encoding,
@@ -3083,8 +3100,9 @@ pub(super) fn oversized_diff_limited_diagnostics(
 /// `"limited_partial_scope"`, `"limited_incomplete_input"`, or
 /// `"seams_deferred"`. `"seams_deferred"` is
 /// returned when `defer_seam_inventory` is `true` and no other limitation
-/// applies; it is a member of the `limited` family for severity-downgrade
-/// policy purposes. `"limited_partial_scope"` (RIPR-PROP-0019) is returned
+/// applies; it is a member of the `limited` family for seam-downgrade and
+/// gap-suppression policy purposes (finding severity: see
+/// `finding_severity_run_is_full`). `"limited_partial_scope"` (RIPR-PROP-0019) is returned
 /// when the run analyzed a bounded partition of an over-budget diff; the
 /// run-level scope limitation dominates per-finding static limitations.
 #[cfg(test)]
@@ -3105,6 +3123,41 @@ pub(super) fn derive_run_status(
         component_outcomes,
         None,
     )
+}
+
+/// #17338: whether finding diagnostics keep their configured severity, or
+/// downgrade WARNING to INFORMATION under the limited-run policy
+/// (RIPR-SPEC-0076).
+///
+/// Finding diagnostics come from the diff-scoped pass, which is complete
+/// whether or not the repo-wide seam inventory ran (RIPR-SPEC-0105), and every
+/// seam-inventory outcome records `findings_trustworthy`. So this is the one
+/// run-status derivation with the seam-inventory component and its interactive
+/// deferral left out: the same finding keeps one severity on open/save and after
+/// an explicit refresh. Seam diagnostics, gap-record suppression and the
+/// disclosed run status still use the full derivation.
+pub(super) fn finding_severity_run_is_full(
+    findings: &[Finding],
+    rejections: &[GapArtifactRejection],
+    gap_artifacts: &[super::gap_artifacts::ValidatedGapArtifact],
+    has_partial_scope: bool,
+    component_outcomes: &[ComponentOutcome],
+    analysis_outcome: Option<&AnalysisOutcome>,
+) -> bool {
+    let without_seam_inventory = component_outcomes
+        .iter()
+        .filter(|outcome| outcome.component != AnalysisComponent::SeamInventory)
+        .cloned()
+        .collect::<Vec<_>>();
+    derive_run_status_with_outcome(
+        findings,
+        rejections,
+        gap_artifacts,
+        false,
+        has_partial_scope,
+        &without_seam_inventory,
+        analysis_outcome,
+    ) == "full"
 }
 
 pub(super) fn derive_run_status_with_outcome(
