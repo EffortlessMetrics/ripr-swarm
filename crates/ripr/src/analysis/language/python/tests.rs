@@ -6579,6 +6579,57 @@ fn classify_change_uses_same_stem_test_as_weak_proximity() -> Result<(), String>
 }
 
 #[test]
+fn patched_heuristic_relation_stays_a_direct_call_gap() -> Result<(), String> {
+    let file = Path::new("shop.py");
+    let owner = "def fee(n):\n    return n * 2\n\ndef other():\n    return 30\n";
+    let owners = extract_owners(file, owner);
+    for (assertion, class, relation) in [
+        (
+            "reference = fee\n    assert target() == 30",
+            ExposureClass::WeaklyExposed,
+            "same_stem",
+        ),
+        (
+            "assert fee(10) == 30",
+            ExposureClass::StaticUnknown,
+            "syntactic_call",
+        ),
+    ] {
+        let tests = extract_tests(
+            Path::new("tests/test_shop.py"),
+            &format!(
+                "from unittest.mock import patch\nfrom shop import fee\n\n@patch('shop.other', return_value=30)\ndef test_fee(target):\n    {assertion}\n"
+            ),
+        );
+        let finding = super::classify::classify_change_with_source(
+            file,
+            2,
+            "    return n * 2",
+            Some("    return n * 3"),
+            &owners,
+            &tests,
+            Some(owner),
+        )
+        .ok_or("expected a finding for fee")?;
+        assert_eq!(finding.class, class, "{finding:?}");
+        assert!(
+            finding
+                .evidence
+                .iter()
+                .any(|s| s == &format!("related_test_relation: {relation} (test_fee)"))
+        );
+        assert_eq!(
+            finding
+                .evidence
+                .iter()
+                .any(|s| s.starts_with("static_limit mocked_module")),
+            relation == "syntactic_call"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn same_stem_relation_accepts_suffix_and_orders_after_direct_calls() {
     let owners = extract_owners(
         Path::new("src/pricing.py"),
