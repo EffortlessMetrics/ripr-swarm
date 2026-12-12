@@ -415,6 +415,9 @@ pub(crate) enum RepairRouteRefusal {
     PreviewPacketNotComplete {
         language: String,
         reason: String,
+        /// The blocker is a static limit raised from the changed production
+        /// code, which no test change clears (#17693).
+        production_side_limit: bool,
     },
     /// The finding's file belongs to a language adapter whose findings the
     /// seam inventory behind `ripr repair` cannot bind (#9102). The
@@ -566,14 +569,24 @@ impl RepairRouteRefusal {
                  no gap to start a repair from; follow the Next step above"
                     .to_string()
             }
-            Self::PreviewPacketNotComplete { language, reason } if language == "Python" => {
+            Self::PreviewPacketNotComplete {
+                language,
+                reason,
+                production_side_limit: true,
+            } => format!(
+                "no repair start offered: ripr has no complete repair packet for this {language} \
+                 finding ({reason}); a test change cannot clear that limit, so check the changed \
+                 code by hand instead of adding a test (`ripr check --format human-full` prints \
+                 the Static limitation guidance)"
+            ),
+            Self::PreviewPacketNotComplete { language, reason, .. } if language == "Python" => {
                 format!(
                     "no repair start offered: ripr has no complete repair packet for this \
                      {language} finding ({reason}); follow the Safe next action above, then rerun \
                      `ripr check`"
                 )
             }
-            Self::PreviewPacketNotComplete { language, reason } => format!(
+            Self::PreviewPacketNotComplete { language, reason, .. } => format!(
                 "no repair start offered: ripr has no complete repair packet for this {language} \
                  finding ({reason}); add or strengthen the test by hand as the Next step above \
                  says, then rerun `ripr check`"
