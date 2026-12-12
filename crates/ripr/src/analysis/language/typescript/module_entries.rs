@@ -1074,7 +1074,9 @@ fn push_unbound<'a>(
 /// Names the module assigns or updates anywhere (`x = ...`, `x++`, a
 /// destructuring or `for (x of ...)` target), so a closure edge never
 /// follows a binding that may hold some other value.
-fn reassigned_names<'a>(statements: &'a [Statement<'a>]) -> std::collections::HashSet<&'a str> {
+pub(super) fn reassigned_names<'a>(
+    statements: &'a [Statement<'a>],
+) -> std::collections::HashSet<&'a str> {
     #[derive(Default)]
     struct Reassigned<'a> {
         names: std::collections::HashSet<&'a str>,
@@ -1083,7 +1085,13 @@ fn reassigned_names<'a>(statements: &'a [Statement<'a>]) -> std::collections::Ha
     // `obj[key]++` mutate `obj` and read `key`, they rebind neither.
     impl<'a> Visit<'a> for Reassigned<'a> {
         fn visit_simple_assignment_target(&mut self, it: &SimpleAssignmentTarget<'a>) {
+            // Type wrappers disappear at runtime. Only the bare binding
+            // beneath them counts, never a property with the same name.
             if let SimpleAssignmentTarget::AssignmentTargetIdentifier(id) = it {
+                self.names.insert(id.name.as_str());
+            } else if let Some(Expression::Identifier(id)) =
+                it.get_expression().map(Expression::get_inner_expression)
+            {
                 self.names.insert(id.name.as_str());
             }
             walk::walk_simple_assignment_target(self, it);
