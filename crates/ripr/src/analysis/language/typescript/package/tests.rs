@@ -1303,6 +1303,20 @@ fn test_script_that_chains_or_dispatches_cannot_forward_a_file() {
 }
 
 #[test]
+fn an_inline_shell_program_is_not_a_framework_signal() {
+    for script in [
+        "NODE_ENV=test sh -c 'node --test'",
+        "env CI=1 bash -ec 'jest'",
+        "env -S 'sh -c vitest'",
+    ] {
+        let pkg = format!(r#"{{"scripts":{{"test":"{script}"}}}}"#);
+        assert_eq!(detect_framework(&pkg), None, "{script}");
+    }
+    let direct = r#"{"scripts":{"test":"env CI=1 node --test"}}"#;
+    assert_eq!(detect_framework(direct), Some(TsFramework::NodeTest));
+}
+
+#[test]
 fn node_test_registration_reads_only_calls_bound_to_node_test() {
     // #15624: the related test's own call must be a `node:test` binding.
     let file = "import { test, mock } from 'node:test';\nimport { it as spec } from \"node:test\";\nimport * as nt from 'node:test';\nconst { describe: group } = require('node:test');\nconst run = require('node:test');\n// import { suite } from 'node:test';\n";

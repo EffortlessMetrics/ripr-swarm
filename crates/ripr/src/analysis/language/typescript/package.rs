@@ -397,13 +397,31 @@ fn test_script_cannot_forward_file(script: &str) -> bool {
     else {
         return true;
     };
+    let Some((first, second)) = script_executable(&words) else {
+        return true;
+    };
+    match first {
+        "npm-run-all" | "npm-run-all2" | "run-s" | "run-p" | "concurrently" | "ng" | "nx"
+        | "turbo" | "lerna" => true,
+        "npm" | "pnpm" | "yarn" => {
+            matches!(second, "run" | "run-script" | "-r" | "--recursive")
+                || second.starts_with("--filter")
+                || second.starts_with("--workspace")
+        }
+        _ => false,
+    }
+}
+
+/// Find a command whose arguments we can interpret directly. The program in
+/// `sh -c '...'` is opaque to both framework discovery and file forwarding.
+fn script_executable(words: &[(String, bool)]) -> Option<(&str, &str)> {
     let mut tokens = words.iter().map(|(word, _)| word.as_str());
     // Shell assignments and env wrappers precede the executable. In
     // particular, appending a file to VAR=x sh -c 'runner' sets $0.
     let mut wrapped = false;
     let first = loop {
         let Some(word) = tokens.next() else {
-            return wrapped;
+            return (!wrapped).then_some(("", ""));
         };
         if word.split_once('=').is_some_and(|(name, _)| {
             !name.is_empty()
@@ -421,27 +439,20 @@ fn test_script_cannot_forward_file(script: &str) -> bool {
         }
         if wrapped && word.starts_with('-') {
             // env options can consume or reinterpret subsequent arguments.
-            return true;
+            return None;
         }
         break command;
     };
     let second = tokens.next().unwrap_or("");
-    match first {
-        // A file appended after an inline shell program is its positional
-        // parameter, not an argument to the last runner inside that program.
-        "sh" | "bash" | "dash" | "zsh" | "ksh" => std::iter::once(second)
+    if matches!(first, "sh" | "bash" | "dash" | "zsh" | "ksh")
+        && std::iter::once(second)
             .chain(tokens)
             .take_while(|arg| arg.starts_with('-'))
-            .any(|arg| arg == "--command" || !arg.starts_with("--") && arg.contains('c')),
-        "npm-run-all" | "npm-run-all2" | "run-s" | "run-p" | "concurrently" | "ng" | "nx"
-        | "turbo" | "lerna" => true,
-        "npm" | "pnpm" | "yarn" => {
-            matches!(second, "run" | "run-script" | "-r" | "--recursive")
-                || second.starts_with("--filter")
-                || second.starts_with("--workspace")
-        }
-        _ => false,
+            .any(|arg| arg == "--command" || !arg.starts_with("--") && arg.contains('c'))
+    {
+        return None;
     }
+    Some((first, second))
 }
 
 /// JavaScript test declarations registered through a real `node:test` import.
@@ -813,6 +824,15 @@ fn detect_framework_signals(pkg_json: &str) -> Vec<TsFramework> {
     let Some(test_script) = facts.test_script else {
         return signals;
     };
+    // Preserve composite scripts such as "xo && ava", but do not infer a
+    // framework from text inside an opaque inline shell program.
+    if crate::agent::loop_commands::tokenize_command_words(&test_script, |_, _| false)
+        .as_deref()
+        .and_then(script_executable)
+        .is_none()
+    {
+        return signals;
+    }
     let script_has_word = |word: &str| -> bool {
         let mut haystack: &str = test_script.as_str();
         while let Some(pos) = haystack.find(word) {

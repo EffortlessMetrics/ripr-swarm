@@ -176,7 +176,7 @@ fn readiness_counts_registered_node_suites_under_a_dispatcher() -> Result<(), St
 }
 
 #[test]
-fn quoted_runner_pattern_accepts_the_file_but_a_trailing_pipeline_does_not() -> Result<(), String> {
+fn only_a_direct_runner_with_a_quoted_pattern_accepts_the_file() -> Result<(), String> {
     for (script, count) in [
         ("node scripts/runner.cjs -t 'a|b'", 1),
         ("node scripts/runner.cjs -t 'a|b'|cat", 0),
@@ -191,7 +191,18 @@ fn quoted_runner_pattern_accepts_the_file_but_a_trailing_pipeline_does_not() -> 
                 .contains("pnpm test -- test/size.test.js"),
             count == 1
         );
-        assert_eq!(subject.readiness()?["verify_command_count"], count);
+        assert_eq!(
+            subject.readiness()?["verify_command_count"],
+            count,
+            "{script}"
+        );
     }
+    let registered = Subject::create("env CI=1 sh -c 'node --test'", NODE_TEST_JS)?;
+    assert!(
+        registered
+            .check_json()?
+            .contains("node --test test/size.test.js")
+    );
+    assert_eq!(registered.readiness()?["verify_command_count"], 1);
     Ok(())
 }
