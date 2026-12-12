@@ -19240,6 +19240,7 @@ tests = [
   "crates/ripr/src/analysis/syntax/owner_pin/skipping_table_tests.rs::a_key_cell_that_is_not_a_plain_string_cannot_be_compared",
   "crates/ripr/src/analysis/syntax/owner_pin/skipping_table_tests.rs::a_column_is_never_read_for_a_loop_that_skips_for_another_reason",
   "crates/ripr/src/analysis/classify/arm_selection/tests.rs::char_literal_arms_compare_by_value",
+  "crates/ripr/src/analysis/classify/arm_selection/tests.rs::byte_literal_arms_compare_as_their_integer_values",
   "crates/ripr/src/analysis/classify/arm_selection/tests.rs::escaped_char_literals_decode_for_literal_value",
   "crates/ripr/src/analysis/classify/arm_selection/tests.rs::escaped_char_literal_arms_match_decoded_inputs",
   "crates/ripr/src/analysis/classify/arm_selection/tests.rs::invalid_escaped_char_literals_stay_unknown",
