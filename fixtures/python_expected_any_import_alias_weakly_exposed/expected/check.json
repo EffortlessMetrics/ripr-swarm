@@ -1,0 +1,164 @@
+{
+  "schema_version": "0.2",
+  "tool": "ripr",
+  "mode": "fast",
+  "root": "fixtures/python_expected_any_import_alias_weakly_exposed/input",
+  "config_path": "<cwd>/fixtures/python_expected_any_import_alias_weakly_exposed/input/ripr.toml",
+  "summary": {"changed_rust_files":0,"probes":1,"findings":1,"exposed":0,"weakly_exposed":1,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":0,"changed_files_by_language":[{"language":"python","files":1}]},
+  "analysis_outcome": {
+    "analysis_complete": true,
+    "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":"fnv1a64:22d926b58d6300e8","base_revision":null,"input_identity":"sha256:f7d12c354098b9cac52ec9fd3be4d9813ada89c88b6c8b6efe2ed10dbed62ceb","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":2,"candidate_line_count":1,"probe_count":1,"finding_count":1},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
+  },
+  "findings": [
+    {
+      "id": "probe:src_lib.py:python_preview:211c0d51",
+      "canonical_gap_id": "gap:python:src/lib.py:cfg:field_value:field_construction:return_size_n*4_unit_px",
+      "canonical_gap_group_size": 1,
+      "canonical_gap": {
+        "id": "gap:python:src/lib.py:cfg:field_value:field_construction:return_size_n*4_unit_px",
+        "language": "python",
+        "file": "src/lib.py",
+        "owner": "cfg",
+        "behavior_kind": "field_value",
+        "probe_kind": "field_construction",
+        "normalized_discriminator": "return_size_n*4_unit_px"
+
+      },
+      "classification": "weakly_exposed",
+      "severity": "warning",
+      "confidence": 0.40,
+      "confidence_basis": [
+        {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (Python)"},
+        {"code": "syntax_first_no_type_resolution", "summary": "syntax-first, no type or import resolution"},
+        {"code": "oracle_below_strong", "summary": "related tests hold no exact-value oracle (weak or smoke assertion)"}
+      ],
+      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; related tests hold no exact-value oracle (weak or smoke assertion). Preview score, not on the same scale as Rust confidence.",
+      "probe": {
+        "id": "probe:src_lib.py:python_preview:211c0d51",
+        "family": "field_construction",
+        "delta": "value",
+        "file": "src/lib.py",
+        "line": 2,
+        "expression": "    return {\"size\": n * 4, \"unit\": \"px\"}",
+        "owner": "python:src/lib.py::cfg"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"low","summary":"1 related Python test(s) found for owner `cfg`"},
+        "infect": {"state":"yes","confidence":"low","summary":"Changed Python field or attribute construction can alter object state: `return {\"size\": n * 4, \"unit\": \"px\"}`"},
+        "propagate": {"state":"weak","confidence":"low","summary":"Changed Python field construction can propagate through returned or retained object state; exact runtime object flow is not resolved."},
+        "observe": {"state":"weak","confidence":"low","summary":"Strongest extracted Python oracle kind: `relational_check` (rank 3)"},
+        "discriminate": {"state":"weak","confidence":"low","summary":"Python preview adapter found no strong discriminator; missing proof: `size == <expected value>`."}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"low"},
+        {"stage":"infect","state":"yes","confidence":"low"},
+        {"stage":"propagate","state":"weak","confidence":"low"},
+        {"stage":"observe","state":"weak","confidence":"low"},
+        {"stage":"discriminate","state":"weak","confidence":"low"}
+      ],
+      "evidence_path": ["reach yes: 1 related Python test(s) found for owner `cfg`", "infection yes: Changed Python field or attribute construction can alter object state: `return {\"size\": n * 4, \"unit\": \"px\"}`", "propagation weak: Changed Python field construction can propagate through returned or retained object state; exact runtime object flow is not resolved.", "observation weak: Strongest extracted Python oracle kind: `relational_check` (rank 3)", "discriminator weak: Python preview adapter found no strong discriminator; missing proof: `size == <expected value>`.", "local flow reaches constructed field: return {\"size\": n * 4, \"unit\": \"px\"} (line 2)", "related test tests/test_lib.py:6 test_cfg uses weak relational check oracle: assert cfg(2) == {\"size\": A, \"unit\": A}", "missing discriminator size == <expected value>: changed Python field/object value at line 2 lacks a concrete repair discriminator"],
+      "flow_sinks": [
+        {"kind":"struct_field","text":"return {\"size\": n * 4, \"unit\": \"px\"}","line":2}
+      ],
+      "evidence": ["owner: cfg", "owner_kind: function", "missing_discriminator: size == <expected value>", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_lib.py", "suggested_test_name: test_cfg", "suggested_test_node_id: tests/test_lib.py::test_cfg", "suggested_verify_command: python -m pytest tests/test_lib.py::test_cfg", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak pytest relation", "test_framework: pytest (test_cfg)", "test_verify_command: python -m pytest tests/test_lib.py::test_cfg (test_cfg)", "related_test_relation: syntactic_call (test_cfg)", "test_oracle: relational_check weak (test_cfg)"],
+      "missing": ["Related Python test reaches `cfg` but the strongest extracted oracle is `relational_check`; add or strengthen a focused assertion for the changed field or object value."],
+      "assertion_texts": {
+      },
+      "activation": {
+        "observed_values": [
+        ],
+        "missing_discriminators": [
+          {
+            "value": "size == <expected value>",
+            "reason": "changed Python field/object value at line 2 lacks a concrete repair discriminator",
+            "flow_sink": {"kind":"struct_field","text":"return {\"size\": n * 4, \"unit\": \"px\"}","line":2}
+          }
+        ]
+      },
+      "observed_values": [
+      ],
+      "missing_discriminators": [
+        {
+          "value": "size == <expected value>",
+          "reason": "changed Python field/object value at line 2 lacks a concrete repair discriminator",
+          "flow_sink": {"kind":"struct_field","text":"return {\"size\": n * 4, \"unit\": \"px\"}","line":2}
+        }
+      ],
+      "related_tests_total": 1,
+      "related_tests": [
+        {
+          "name": "test_cfg",
+          "file": "tests/test_lib.py",
+          "line": 6,
+          "oracle_strength": "weak",
+          "oracle_kind": "relational_check",
+          "oracle": "assert cfg(2) == {\"size\": A, \"unit\": A}",
+          "miss": "weak_assertion",
+          "why": "assertion too weak to tell the old behavior from the new"
+        }
+      ],
+      "repair_placement": {
+        "suggested_test_file": "tests/test_lib.py",
+        "suggested_test_name": "test_cfg",
+        "suggested_test_node_id": "tests/test_lib.py::test_cfg",
+        "verify_command": "python -m pytest tests/test_lib.py::test_cfg",
+        "verify_command_confidence": "high"
+       },
+      "python_repair_card": {
+        "card_version": "python_repair_card.v1",
+        "source": "check_python_preview",
+        "canonical_gap_id": "gap:python:src/lib.py:cfg:field_value:field_construction:return_size_n*4_unit_px",
+        "language": "python",
+        "language_status": "preview",
+        "authority_boundary": "preview_advisory_only",
+        "repair_action": "strengthen_existing_test",
+        "changed_owner": "cfg",
+        "changed_behavior": "field_value changed at src/lib.py:2: `return {\"size\": n * 4, \"unit\": \"px\"}`",
+        "current_test_evidence": "tests/test_lib.py:6 test_cfg currently has oracle_strength=weak, oracle_kind=relational_check: assert cfg(2) == {\"size\": A, \"unit\": A}",
+        "missing_discriminator": "size == <expected value>",
+        "recommended_test_shape": "Strengthen the existing pytest returned mapping field assertion for `size == <expected value>`.",
+        "suggested_assertion": "Assert the returned mapping field directly, e.g. `assert result[\"size\"] == <expected value>`.",
+        "suggested_location": {
+          "test_file": "tests/test_lib.py",
+          "test_name": "test_cfg",
+          "pytest_node_id": "tests/test_lib.py::test_cfg"
+         },
+        "verify": {
+          "command": "python -m pytest tests/test_lib.py::test_cfg",
+          "confidence": "high"
+         },
+        "receipt": {
+          "command": null,
+          "status": "unavailable_until_python_gap_ledger",
+          "guidance": "Save this `ripr check --format json` report, then run `ripr first-pr --check-output <check.json>` or `ripr reports gap-ledger --check-output <check.json>` to materialize a gap ledger with a concrete receipt command."
+         },
+        "stop_conditions": ["Stop if imports, fixtures, or test setup cannot call the changed owner.", "Stop if the expected value for the missing discriminator is ambiguous.", "Stop if adding the test appears to require a production-code edit."],
+        "limits": ["Syntax-first Python preview evidence only.", "No source edits, generated tests, mutation execution, provider calls, or gate authority.", "Verify success alone is not a gap-closure receipt."]
+       },
+      "stop_reasons": [],
+      "oracle_kind": "relational_check",
+      "oracle_strength": "weak",
+      "recommended_next_step": "Python preview: strengthen the existing related test with a field/object assertion for the missing check `size == <expected value>`.",
+      "suggested_next_action": "Python preview: strengthen the existing related test with a field/object assertion for the missing check `size == <expected value>`.",
+      "language": "python",
+      "language_status": "preview",
+      "owner_kind": "function",
+      "changed_sink": "size, unit, px",
+      "oracle_alignment": "unknown",
+      "alignment_reason": "no_strong_oracle",
+      "source_currentness": "candidate_current"
+    }
+  ],
+  "preview_languages": [
+    {
+      "language": "python",
+      "file_count": 1,
+      "sample_paths": ["src/lib.py"],
+      "enabled": true,
+      "analyzed": true,
+      "category": "preview_language_advisory",
+      "why": "preview adapter; advisory; may be incomplete; empty result is not Rust-grade clean"
+    }
+  ],
+  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"src/lib.py","digest":"sha256:07e746865d2a79ae051833c25574a906ac1286ddb8656d524f2e21a2104a7ce5"},{"path":"tests/test_lib.py","digest":"sha256:dbfe5fc7b7e64a67aea7333df68d88aceb1ed166fae776f90c9b887c3fb0b332"}]}
+}
