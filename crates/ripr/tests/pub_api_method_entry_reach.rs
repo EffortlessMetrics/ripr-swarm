@@ -404,6 +404,92 @@ fn a_factory_named_new_does_not_establish_the_returned_receiver() -> Result<(), 
 }
 
 #[test]
+fn a_qualified_constructor_return_must_name_the_impl_type() -> Result<(), String> {
+    let lib =
+        include_str!("../../../fixtures/rust_constructor_returns_sibling_type/input/src/lib.rs");
+    let tests =
+        include_str!("../../../fixtures/rust_constructor_returns_sibling_type/input/tests/api.rs");
+    for (signature, call, fallible) in [
+        ("create()", "create()", false),
+        ("default()", "default()", false),
+        ("from(_: u8)", "from(0)", false),
+        ("try_from(_: u8)", "try_from(0).unwrap()", true),
+    ] {
+        let tests = tests.replace("String::create()", &format!("String::{call}"));
+        for (ty, value, reaches) in [
+            (
+                "crate::sibling::String",
+                "std::string::String::from(\"match\")",
+                false,
+            ),
+            (
+                "crate::String",
+                "Self { comparators: vec![Comparator { major: 1 }] }",
+                true,
+            ),
+        ] {
+            let (ty, value) = if fallible {
+                (format!("Result<{ty}, u8>"), format!("Ok({value})"))
+            } else {
+                (ty.to_owned(), value.to_owned())
+            };
+            let lib = lib
+                .replace(
+                    "create() -> crate::sibling::String",
+                    &format!("{signature} -> {ty}"),
+                )
+                .replace("std::string::String::from(\"match\")", &value);
+            let findings = TempRepo::create(&lib, &tests)?.findings()?;
+            if reaches {
+                assert_eq!(
+                    tests_by(&findings, RelationReason::HelperOwnerCall),
+                    ["from_factory"],
+                    "{call}: {findings:?}"
+                );
+            } else {
+                assert!(call_related(&findings).is_empty(), "{call}: {findings:?}");
+            }
+            assert_no_exposed(&findings);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn trait_constructor_fallback_requires_distinct_competing_impls() -> Result<(), String> {
+    let fixture =
+        include_str!("../../../fixtures/rust_constructor_returns_sibling_type/input/src/lib.rs");
+    let tests =
+        include_str!("../../../fixtures/rust_constructor_returns_sibling_type/input/tests/api.rs")
+            .replace("String::create()", "String::default()");
+    let (types, _) = fixture
+        .split_once("impl String {\n    pub fn create()")
+        .unwrap();
+    let factory =
+        "pub fn default() -> crate::sibling::String { std::string::String::from(\"match\") }";
+    for header in [
+        "impl r#String",
+        "type Alias = String;\nimpl Alias",
+        "use self::String as Alias;\nimpl Alias",
+    ] {
+        let lib = format!("{types}{header} {{ {factory} }}\n");
+        assert_unrelated(&TempRepo::create(&lib, &tests)?)?;
+    }
+
+    let lib = format!(
+        "{types}pub struct Other;\nimpl Other {{ {factory} }}\n\
+         impl Default for String {{\n    fn default() -> Self {{ Self {{ comparators: vec![Comparator {{ major: 1 }}] }} }}\n}}\n"
+    );
+    let findings = TempRepo::create(&lib, &tests)?.findings()?;
+    assert_eq!(
+        tests_by(&findings, RelationReason::HelperOwnerCall),
+        ["from_factory"]
+    );
+    assert_no_exposed(&findings);
+    Ok(())
+}
+
+#[test]
 fn a_block_local_crate_alias_does_not_borrow_the_library_module() -> Result<(), String> {
     let lib = LIB.replace(
         "        eval::matches_req",

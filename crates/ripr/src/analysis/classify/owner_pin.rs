@@ -19039,39 +19039,59 @@ fn strip_unwrap(initializer: &str) -> (&str, bool) {
 }
 
 /// Whether `type_name::constructor(..)` (unwrapped when `unwrapped`)
-/// evaluates to a `type_name`. `default` and `from` return `Self` by their
-/// traits' signatures and `try_from` returns `Result<Self, _>`; any other
-/// associated function must be the type's one inherent definition of that
-/// name, returning `Self` (or the type) directly, or inside
-/// `Result`/`Option` when unwrapped.
+/// evaluates to a `type_name`. An inherent constructor must uniquely declare
+/// that return type, directly or inside an unwrapped `Result`/`Option`.
+/// With no such declaration, `default`, `from` and `try_from` use the
+/// standard traits' return shapes.
 fn constructor_returns_self(
     type_name: &str,
     constructor: &str,
     unwrapped: bool,
     index: &RustIndex,
 ) -> bool {
-    match constructor {
-        "default" | "from" => return !unwrapped,
-        "try_from" => return unwrapped,
-        _ => {}
-    }
-    let mut definitions = index.functions().iter().filter(|function| {
-        function.name == constructor
-            && !function.item.has_self_param
-            && matches!(
+    let functions = index.functions();
+    let named = index
+        .call_identity_memos
+        .function_positions_named(index, constructor);
+    let mut definitions = named
+        .iter()
+        .map(|&position| &functions[position])
+        .filter(|function| {
+            matches!(
                 &function.item.container,
                 FunctionContainer::Inherent { self_ty } if path_base_name(self_ty) == Some(type_name)
             )
-    });
-    let (Some(definition), None) = (definitions.next(), definitions.next()) else {
-        return false;
+        });
+    let Some(definition) = definitions.next() else {
+        // An inherent member takes priority over the standard trait, even
+        // when its impl names this type through an alias. Exclude a different
+        // spelling only when it binds a different nominal declaration.
+        let standard_return = match constructor {
+            "default" | "from" => !unwrapped,
+            "try_from" => unwrapped,
+            _ => false,
+        };
+        return standard_return
+            && named.iter().all(|&position| {
+                let function = &functions[position];
+                match &function.item.container {
+                    FunctionContainer::Inherent { .. } => {
+                        super::call_identity::inherent_type_declaration(index, function, None)
+                            .is_some_and(|(declared, _)| declared != type_name)
+                    }
+                    FunctionContainer::Unknown => false,
+                    _ => true,
+                }
+            });
     };
+    if definition.item.has_self_param || definitions.next().is_some() {
+        return false;
+    }
     let Some(returned) = declared_return_type(&definition.body) else {
         return false;
     };
-    // #16976: a return type spelled through another path (`other_crate::Req`)
-    // is a different type that happens to share the base name, so only `Self`,
-    // the bare name or a `crate::`/`self::`/`super::` path names this type.
+    // A qualified return must resolve to this impl type, even within the
+    // same crate: a sibling can re-export a namesake (#17150).
     let names_type = |text: &str| {
         let text = text.trim();
         let unqualified = text
@@ -19080,7 +19100,7 @@ fn constructor_returns_self(
         let own_path = ["crate::", "self::", "super::"]
             .iter()
             .any(|prefix| text.starts_with(prefix))
-            && path_base_name(text) == Some(type_name);
+            && super::call_identity::constructor_return_path_names_impl(index, definition, text);
         text == "Self" || unqualified || own_path
     };
     if unwrapped {

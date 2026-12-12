@@ -1,0 +1,18 @@
+{
+  "id": "rust_constructor_returns_sibling_type",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/rust_constructor_returns_sibling_type",
+  "vector": "constructor_returning_a_reexported_namesake_cannot_supply_helper_reach",
+  "probe_family": "predicate",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "no_static_path"
+    }
+  ]
+}

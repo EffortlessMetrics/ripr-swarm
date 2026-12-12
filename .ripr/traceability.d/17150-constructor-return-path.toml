@@ -1,0 +1,4 @@
+[[extend]]
+id = "RIPR-SPEC-0197"
+fixtures = ["fixtures/rust_constructor_returns_sibling_type"]
+tests = ["crates/ripr/tests/pub_api_method_entry_reach.rs::a_qualified_constructor_return_must_name_the_impl_type"]

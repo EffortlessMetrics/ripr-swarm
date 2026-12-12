@@ -2312,6 +2312,48 @@ pub(super) fn inherent_entry_type_identity(
     index: &RustIndex,
     owner: &FunctionSummary,
 ) -> Option<OwnerCallIdentity> {
+    if super::owner_pin::method_may_dispatch_through_prelude(&owner.name) {
+        return None;
+    }
+    let (self_ty, module) = inherent_type_declaration(
+        index,
+        owner,
+        Some(crate::analysis::syntax::fn_signature::OwnerReceiver::Ref),
+    )?;
+    Some(OwnerCallIdentity {
+        name: self_ty.to_owned(),
+        owner_crate: Some("lib".to_string()),
+        layout: CrateLayout::new(index, None),
+        owner_file: owner.file.clone(),
+        owner_package: None,
+        definitions: vec![Some(module)],
+        memo: Mutex::new(BTreeMap::new()),
+    })
+}
+
+/// Whether a constructor's qualified return path names the declaration of
+/// its impl type. A re-exported sibling may have the same final segment.
+pub(super) fn constructor_return_path_names_impl(
+    index: &RustIndex,
+    constructor: &FunctionSummary,
+    path: &str,
+) -> bool {
+    let Some((qualifier, name)) = path.rsplit_once("::") else {
+        return false;
+    };
+    let Some((self_ty, module)) = inherent_type_declaration(index, constructor, None) else {
+        return false;
+    };
+    let segments: Vec<_> = qualifier.split("::").map(str::to_owned).collect();
+    name == self_ty && keyword_module(&segments, &module).as_ref() == Some(&module)
+}
+
+/// Establish the impl type's declaration in the module containing this member.
+pub(super) fn inherent_type_declaration<'a>(
+    index: &RustIndex,
+    owner: &'a FunctionSummary,
+    receiver: Option<crate::analysis::syntax::fn_signature::OwnerReceiver>,
+) -> Option<(&'a str, Vec<String>)> {
     use ra_ap_syntax::{AstNode, ast, ast::HasName};
     let FunctionContainer::Inherent { self_ty } = &owner.item.container else {
         return None;
@@ -2323,14 +2365,14 @@ pub(super) fn inherent_entry_type_identity(
     {
         return None;
     }
-    let signature =
-        crate::analysis::syntax::fn_signature::owner_signature_at_line(source, owner.start_line)?;
-    if signature.name != owner.name
-        || signature.receiver != Some(crate::analysis::syntax::fn_signature::OwnerReceiver::Ref)
+    // This member can share its opening line with the impl header. Read the
+    // indexed function's declaration, including its true byte range.
+    let declaration = owner_snapshot.declaration(owner)?;
+    let signature = crate::analysis::syntax::fn_signature::signature_of(&declaration);
+    if signature.receiver != receiver
         || !matches!(&signature.container,
             crate::analysis::syntax::fn_signature::OwnerContainer::Inherent { self_type }
                 if self_type == self_ty)
-        || super::owner_pin::method_may_dispatch_through_prelude(&owner.name)
     {
         return None;
     }
@@ -2392,15 +2434,7 @@ pub(super) fn inherent_entry_type_identity(
     if declarations != 1 {
         return None;
     }
-    Some(OwnerCallIdentity {
-        name: self_ty.clone(),
-        owner_crate: Some("lib".to_string()),
-        layout: CrateLayout::new(index, None),
-        owner_file: owner.file.clone(),
-        owner_package: None,
-        definitions: vec![Some(module)],
-        memo: Mutex::new(BTreeMap::new()),
-    })
+    Some((self_ty, module))
 }
 
 fn entry_attributes_preserve_items(source: &ra_ap_syntax::SyntaxNode) -> bool {
