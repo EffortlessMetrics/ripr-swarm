@@ -293,6 +293,10 @@ rejected alternative. Any can be reversed later without touching the rest.
    a `const` or `static`, a `macro_rules!` body or a same-named variant of
    another enum built. A production match
    arm or `if let` spelling the head also counts and refuses (fail-closed);
+   so does each rename of the variant name in the indexed source
+   (`use E::Name as Other;`, #17873), because `Other { .. }` then builds
+   the variant with no `Name {` head and a test that never reaches the
+   owner's literal can still match the pattern;
    code the index never reads (`include!`, derive or build-script output)
    and a macro that takes the variant name as a fragment (`$v { .. }`) are
    outside this rule's evidence. A literal pattern compares by value
