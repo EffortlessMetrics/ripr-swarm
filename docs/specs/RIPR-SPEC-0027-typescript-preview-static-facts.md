@@ -588,7 +588,9 @@ boundary without changing the guards (#4104 E):
   through a type assertion. Direct `eval` can also replace a mutable
   result. A write to a different object's same-named property leaves
   the binding intact. Comments inside a call do not change the input
-  that the assertion observes (#19354).
+  that the assertion observes (#19354). For a sole direct `expect`
+  reading the local, the parsed argument offset can place the read
+  on a later line. The same binding and mutation checks still apply.
 - **Operand shapes the comparison parser previously rejected**: `?.`
   normalizes to member access and `??` reads as the nullish boundary
   comparison (quote-aware, so literal contents never normalize â€” and a
