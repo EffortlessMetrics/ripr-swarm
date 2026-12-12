@@ -11921,6 +11921,21 @@ fn classify_resolved_owner_once(
         &mut related,
     );
 
+    // #6594. Rule 4 grades the payload for this edit. The row retains the
+    // extracted assertion (#5525). A changed cause can also set message_only
+    // even when both messages read the same, so require a distinct pair.
+    let message_payload_unconfirmed = error_facts.message_only
+        && matches!(
+            (&error_facts.old_message, &error_facts.new_message),
+            (Some(old), Some(new)) if old != new
+        )
+        && probe_shape.family == ProbeFamily::ErrorPath
+        && strongest_kind == OracleKind::BroadError
+        && !missing_discriminators.is_empty()
+        && related.iter().any(|row| {
+            row.oracle_kind == OracleKind::ExactErrorVariant
+                && row.oracle_strength == OracleStrength::Strong
+        });
     let related_count = related.len();
     let reach_summary = format!(
         "{} related test(s) found for owner `{}`",
@@ -11946,6 +11961,10 @@ fn classify_resolved_owner_once(
     {
         "An exact assertion was extracted, but this evidence does not establish discrimination of the changed appended value."
             .to_string()
+    } else if message_payload_unconfirmed {
+        format!(
+            "The extracted `exact_error_variant` assertion does not establish a difference between the two messages. Effective oracle kind: `broad_error` (rank {strongest_strength})."
+        )
     } else {
         format!(
             "Strongest extracted oracle kind: `{}` (rank {})",
@@ -12121,6 +12140,9 @@ fn classify_resolved_owner_once(
             Some(gap) => gap.no_static_path_recommendation(),
             None => no_static_path_recommendation(owner),
         },
+        _ if message_payload_unconfirmed => {
+            "Check the thrown or rejected message with an assertion that matches only one of the old and new messages.".to_string()
+        }
         _ if push_raw_eligible && strongest_strength < OracleStrength::Strong.rank() => {
             "TypeScript preview advisory: use an input changed by the edit and assert the appended element; no actionable repair packet is emitted.".to_string()
         }
@@ -12190,11 +12212,11 @@ fn classify_resolved_owner_once(
             has_related_test: has_oracle_eligible_relation,
             has_heuristic_related_test: !has_oracle_eligible_relation
                 && !related_candidates.is_empty(),
-            // The push witness starts from a raw exact assertion. Its
-            // change-specific credit is weak because observation is not
-            // established, not because the test has no exact assertion.
-            strong_oracle_present: strongest_strength >= OracleStrength::Strong.rank()
-                || push_raw_eligible,
+            // Both guards can withhold observation from a raw exact
+            // assertion. Keep that distinction in the confidence reasons.
+            strong_oracle_present: strong_oracle_present
+                || push_raw_eligible
+                || message_payload_unconfirmed,
             boundary_input_matched: boundary_witnessed || loop_count_credit.is_some(),
         },
     );
