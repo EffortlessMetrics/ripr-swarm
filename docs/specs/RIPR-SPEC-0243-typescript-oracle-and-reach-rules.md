@@ -2353,8 +2353,9 @@ call credit. Writes to the picked name, shadowing, opaque
 code, computed keys, defaults, rest and renamed bindings withhold this
 reading. A tagged loop also refuses a reassigned selector, a body that
 can skip iterations, or a test callback that reads the selector or uses
-one selected member to guard another, including a loop condition that
-can return before the call. A guarded sibling registration
+one selected member to guard another. A loop test on a selected member
+can skip a later call when its body exits the callback. A counted loop
+over a selected value's length alone does not do so. A guarded sibling registration
 supplies no member credit. A bare use of a selected
 module value, including one forwarded through a bounded re-export chain,
 relates as `ModuleValueUse` without oracle credit.

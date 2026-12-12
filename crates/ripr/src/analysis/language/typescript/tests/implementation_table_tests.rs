@@ -449,6 +449,13 @@ fn namespace_picks_check_loop_conditions_before_crediting_calls() -> Result<(), 
     for (label, guard, reaches) in [
         ("for-false", "for (; false;) { return; }", true),
         ("for-member", "for (; !enabled;) { return; }", false),
+        ("for-unbraced", "for (; !enabled;) return;", false),
+        ("for-break", "for (; !enabled;) { break; }", true),
+        (
+            "for-counted",
+            "for (let i = 0; i < String(enabled).length; i++) {}",
+            true,
+        ),
         ("for-no-test", "for (;;) { break; }", true),
         ("while-false", "while (false) { return; }", true),
         ("while-member", "while (!enabled) { return; }", false),

@@ -556,18 +556,18 @@ fn picked_member_guards_registration(
     impl<'a> oxc_ast_visit::Visit<'a> for Guards<'_> {
         fn enter_node(&mut self, kind: oxc_ast::ast_kind::AstKind<'a>) {
             use oxc_ast::ast_kind::AstKind;
-            let condition = match kind {
-                AstKind::IfStatement(node) => &node.test,
-                AstKind::ConditionalExpression(node) => &node.test,
-                AstKind::LogicalExpression(node) => &node.left,
-                AstKind::SwitchStatement(node) => &node.discriminant,
-                AstKind::WhileStatement(node) => &node.test,
-                AstKind::DoWhileStatement(node) => &node.test,
+            let (condition, loop_body) = match kind {
+                AstKind::IfStatement(node) => (&node.test, None),
+                AstKind::ConditionalExpression(node) => (&node.test, None),
+                AstKind::LogicalExpression(node) => (&node.left, None),
+                AstKind::SwitchStatement(node) => (&node.discriminant, None),
+                AstKind::WhileStatement(node) => (&node.test, Some(&node.body)),
+                AstKind::DoWhileStatement(node) => (&node.test, Some(&node.body)),
                 AstKind::ForStatement(node) => {
                     let Some(test) = &node.test else {
                         return;
                     };
-                    test
+                    (test, Some(&node.body))
                 }
                 _ => return,
             };
@@ -576,10 +576,14 @@ fn picked_member_guards_registration(
                 .source
                 .get(span.start as usize..span.end as usize)
                 .unwrap_or("");
+            // A loop bound such as nanoid's urlAlphabet.length need not
+            // skip later calls. Assertions inside a loop keep their own
+            // conditional-credit rules.
             self.found |= self
                 .picks
                 .iter()
-                .any(|name| mentions_identifier(text, name));
+                .any(|name| mentions_identifier(text, name))
+                && loop_body.is_none_or(super::oracle::loop_body_can_skip_following_code);
         }
     }
     let mut guards = Guards {
