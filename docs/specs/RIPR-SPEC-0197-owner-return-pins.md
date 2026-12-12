@@ -782,7 +782,11 @@ wrong credits.
      a type with an `impl .. Trait for <type>` in the workspace. A trait
      method also needs its trait in scope: the test's file imports it by
      name from a workspace path (`crate`, `self`, `super`, a workspace
-     package, or its `::`-rooted form), or declares it. A byte-slice
+     package, or its `::`-rooted form), declares it, or globs the owner
+     crate's root (`use krate::*;`) while that trait is declared plain `pub`
+     at the top level of the root file and nowhere else in the workspace
+     (#17762); a private or `pub(crate)` root trait is not delivered. A
+     byte-slice
      receiver never credits a name `&[u8]` itself resolves (slice methods,
      prelude and `std::io` trait methods). A named receiver never credits
      a by-value prelude trait method name (`count`, `map`, `into`,
@@ -2402,6 +2406,17 @@ admitting a nested `vec!` is an execution fact shared by every
 `trap-stack-container-length` (`assert_eq!(vec![stack(2)].len(), 1)`) now
 reaches the ordinary token rule and reads `weakly_exposed`, still a gap.
 
+Input separation (#18860). Each derived pin above (`vec![call][0]`, the
+`format!` rendering of the call, and the exact integer
+projection) holds the call's own value, so it separates the two versions
+exactly where the bare call does. It is read through the same bare-call fold:
+a literal call at which the old and new owner fold to the same value
+(`vec![weight(0)][0] == 0` under `input * 2` and `input * 3`) passes on both
+versions and refuses, as `assert_eq!(weight(0), 0)` does; a separating input
+(`vec![weight(4)][0] == 12`) keeps the pin. A call whose arguments are not
+literals the fold reads, or an owner it cannot fold, keeps the pin: the check
+only withholds credit.
+
 ### Early error-variant pins (#7063)
 
 Rule 3 pins a changed early `return Err(..);` only when it is the body's one
@@ -3076,6 +3091,35 @@ function-item alias outside the macro whose statement discards the result
 (#16258). A call that a statement keeps in any other way, a block tail
 (`{ pick(0) }`), a named binding (`let v = pick(0);`), a `?` or a further
 method, stays free and keeps the parsed reading.
+
+### Owner-body standard macros the owner's crate rebinds (#6900)
+
+The owner-side return-path gate trusts a fixed set of non-returning standard
+macros in the owner body (`vec!`, `format!`, `write!`, `assert!` and the
+rest of the trusted list) by spelling, because those macros cannot return a
+value from the enclosing function. A crate may rebind one of those names:
+`macro_rules! vec { ($($t:tt)*) => { return 6 } }` makes `let _ = vec![0u8];`
+a second exit that returns the pinned value on every call, so
+`assert_eq!(owner(2), 6)` passes on both versions of a changed tail.
+
+The pin is refused when the owner body invokes a trusted macro name that has
+a binding site where the owner is compiled. The sites are the ones the
+assertion-side scan already reports for those names: a `macro_rules!` or
+`macro` definition, an import, a non-crate glob, a `#[macro_use]` that does
+not resolve to an indexed module, `#![no_implicit_prelude]`, an opaque macro
+argument and an unparsed file. Unlike the assertion side, a drop-in import
+is never verified here, so it always counts. A site counts for the owner when:
+
+- it is scoped to an inline module, function or block of the owner's file
+  whose lines overlap the owner's; or
+- it is unscoped and its file shares a crate root with the owner's file, or
+  either file has no established module context (fails closed).
+
+A rebinding confined to another function, or one in another crate of the
+workspace, leaves the gate as before: another crate's export reaches the
+owner only through an import or `#[macro_use]` in the owner's own crate,
+which is itself a site. The workspace scan is memoized per index and skips
+files whose stored binding candidates rule out every trusted name.
 
 ## Required Evidence
 
@@ -4326,13 +4370,17 @@ unmet condition keeps today's reading:
    which the two bodies fold to different values. An equivalent rewrite
    (`x * 3` to `3 * x`) has no such call and keeps today's reading: asking for
    a test that tells the versions apart would name one that cannot exist.
-5. The workspace does not rebind `assert`, `debug_assert`, `assert_eq` or
-   `assert_ne` (the #10386 parser-backed binding scan): both reasons read
-   assertion macros and comparison tokens by name, and a rebound `assert!`
-   may expand to an exact-value check its written relational tokens never
+5. The workspace does not rebind `assert`, `debug_assert`, `assert_eq`,
+   `assert_ne` or `matches` (the #10386 parser-backed binding scan). Both
+   reasons read assertion macros and comparison tokens by name, and a
+   rebound `assert!` may expand to an exact-value check its written relational tokens never
    show (`assert!(owner(3) > owner(1))` expanding to
    `assert_eq!(owner(3), 9)` distinguishes `2 * n` from `3 * n`), so a
-   workspace that may rebind any of them keeps today's reading.
+   workspace that may rebind any of them keeps today's reading. A
+   `#[macro_use] mod` that resolves to an indexed module imports the macro
+   definitions already checked there. An unrelated definition permits the
+   same-value reading. A replacement assertion, an unresolved module or an
+   opaque include still prevents it (#17911).
 
 The summary names the reason instead of one blanket wording (#10916): an
 equality-only reading says every related test calls the owner with literal
@@ -4432,8 +4480,8 @@ Two readings close them. Both only downgrade.
   type, unqualified, each field the owner reads spelled with an integer
   expression the fold evaluates. A binding, a constructor call, a field
   shorthand, another type's literal, `&mut self`, `mut self`, a typed receiver
-  (`self: Box<Self>`), `self.0`, `self.method()` or a `self` among a macro's
-  tokens keeps today's reading. A tail that is a tuple of two or more
+  (`self: Box<Self>`), `self.method()` or a `self` among a macro's
+  tokens keeps today's reading (`self.0` did too until #19009, below). A tail that is a tuple of two or more
   components under a declared tuple return type of the same arity is folded
   one component at a time, each at its declared type. Condition 1's fold reads
   both this way; a receiver field counts as a parameter of condition 4's grid.
@@ -4457,6 +4505,24 @@ own first line, so the second reading has no established base side for it;
 the first still reads a `return_value` probe there. An equivalent rewrite
 (`if x > 50 { 50 } else { x }` to `x >= 50`) keeps today's reading, as in
 condition 4.
+
+#### Tuple fields on a tuple-struct literal receiver (#19009)
+
+`self.0 * 2` changed to `self.0 + 2` under
+`assert_eq!(Unicode(2).doubled(), 4)` read `exposed`, although `2 * 2` and
+`2 + 2` are both `4`. The #15272 receiver reading left `self.0` and a
+`Type(2)` receiver unread.
+
+A tuple field read (`self.0`) is now an input keyed by its position, and the
+test may spell the receiver as `Type(literal, ..).name(args)`: the owner's
+self type by its unqualified name, without generic arguments, each argument
+an integer expression the fold evaluates. A binding, a constructor function,
+a named value (`Unicode(n)`), a qualified path or another type's literal
+keeps today's reading. The callee is matched by name: an owner that reads
+`self.0` has a tuple-struct self type whose constructor is that name, and a
+test scope that rebinds the name calls something other than the owner. Like
+the record-literal reading, this one only downgrades: a receiver at which the
+versions differ is left unread and grants nothing.
 
 ### A partly changed struct literal confirms only through its changed fields (#10916)
 

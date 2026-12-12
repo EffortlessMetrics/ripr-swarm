@@ -1456,6 +1456,13 @@ fn writes_namespace_dynamically(source: &str) -> bool {
             // alias (`import patch as p`) hides later calls, so it counts.
             Tok::Name { .. }
                 if in_import && !matches!(tokens.get(index + 1), Some((Tok::As, _))) => {}
+            // `def patch(self, path)` names a function or method; it calls
+            // no writer. A later call of that name is still read (#7567).
+            Tok::Name { .. }
+                if index
+                    .checked_sub(1)
+                    .and_then(|previous| tokens.get(previous))
+                    .is_some_and(|(previous, _)| matches!(previous, Tok::Def | Tok::Class)) => {}
             Tok::Name { name } => {
                 if DYNAMIC_NAMESPACE_WRITERS.contains(&name.as_str())
                     || (after_sys == 2 && name == "modules")

@@ -27,6 +27,16 @@ fn findings_at(lib: &str, line: usize, old: &str, test: &str) -> Result<Vec<Find
     findings_in_file("src/lib.rs", lib, line, old, test, &[])
 }
 
+fn findings_with_modules(
+    lib: &str,
+    line: usize,
+    old: &str,
+    test: &str,
+    modules: &[(&str, &str)],
+) -> Result<Vec<Finding>, String> {
+    findings_in_file("src/lib.rs", lib, line, old, test, modules)
+}
+
 fn findings_in_file(
     path: &str,
     lib: &str,
@@ -119,6 +129,104 @@ const POW_OLD: &str = "    base * 2u64.pow(attempt)";
 const MIN: &str =
     "pub fn capped(attempt: u32) -> u32 {\n    attempt.min(6)\n}\n\npub fn tail() {}\n";
 const MIN_OLD: &str = "    attempt.min(5)";
+
+#[test]
+fn macro_use_modules_preserve_the_same_value_reading_unless_they_may_rebind() -> Result<(), String>
+{
+    const LIB: &str = "pub fn scale(x: u32) -> u32 {
+    x * 3
+}
+#[macro_use]
+mod macros;
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn zero() {
+        assert_eq!(scale(0), 0);
+    }
+}
+";
+    let unrelated = [("src/macros.rs", "macro_rules! noop { () => {} }")];
+    // The written call feeds zero, but this macro checks one: the edit fails its test.
+    let rebound = [(
+        "src/macros.rs",
+        "macro_rules! assert_eq { ($f:ident($n:literal), $want:expr) => { assert!($f(1) == 2) }; }",
+    )];
+    let nested = [
+        (
+            "src/macros.rs",
+            "#[path = \"shadow.rs\"]\n#[macro_use]\nmod child;",
+        ),
+        ("src/shadow.rs", rebound[0].1),
+    ];
+    // rustc reports an ambiguous macro (E0659) when include! expands this binding.
+    let included = [
+        ("src/macros.rs", "include!(\"shadow.rs\");"),
+        ("src/shadow.rs", rebound[0].1),
+    ];
+    let opaque = [("src/macros.rs", "include!(env!(\"HIDDEN_MACROS\"));")];
+    for (shape, modules, class) in [
+        ("unrelated", &unrelated[..], ExposureClass::WeaklyExposed),
+        ("rebound", &rebound[..], ExposureClass::ReachableUnrevealed),
+        (
+            "nested rebinding",
+            &nested[..],
+            ExposureClass::ReachableUnrevealed,
+        ),
+        (
+            "included rebinding",
+            &included[..],
+            ExposureClass::ReachableUnrevealed,
+        ),
+        ("opaque include", &opaque[..], ExposureClass::StaticUnknown),
+        ("unresolved", &[][..], ExposureClass::StaticUnknown),
+    ] {
+        let findings = findings_with_modules(LIB, 2, "    x * 2", "", modules)?;
+        let finding = return_value(&findings)?;
+        assert_eq!(finding.class, class, "{shape}: {finding:?}");
+        assert_eq!(
+            reads_same_value(finding),
+            shape == "unrelated",
+            "{shape}: {finding:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn resolving_macro_use_for_invisibility_does_not_grant_truth_table_credit() -> Result<(), String> {
+    let lib = "pub fn can_ship(paid: bool, in_stock: bool) -> bool {
+    in_stock && paid
+}
+#[macro_use]
+mod macros;
+";
+    let test = "use invisible::can_ship;
+#[test]
+fn rows() {
+    assert_eq!(can_ship(true, true), true);
+    assert_eq!(can_ship(true, false), false);
+    assert_eq!(can_ship(false, true), false);
+}
+";
+    let findings = findings_with_modules(
+        lib,
+        2,
+        "    paid && in_stock",
+        test,
+        &[("src/macros.rs", "macro_rules! noop { () => {} }")],
+    )?;
+    assert_eq!(
+        of_family(&findings, "predicate")?.ripr.infect.state,
+        ripr::domain::StageState::Unknown
+    );
+    assert_eq!(
+        return_value(&findings)?.class,
+        ExposureClass::PropagationUnknown
+    );
+    Ok(())
+}
 
 #[test]
 fn an_input_where_pow_bases_agree_does_not_expose_the_change() -> Result<(), String> {
@@ -515,6 +623,72 @@ fn a_record_literal_of_another_type_is_not_read_as_the_receiver() -> Result<(), 
     )?;
     for finding in &findings {
         assert!(!reads_same_value(finding), "{finding:?}");
+    }
+    Ok(())
+}
+
+// #19009: a tuple field read (`self.0`) on a tuple-struct literal receiver.
+
+const TUPLE_DOUBLE: &str = "pub struct Unicode(pub u32);\n\nimpl Unicode {\n    pub fn doubled(&self) -> u32 {\n        self.0 + 2\n    }\n}\n";
+const TUPLE_DOUBLE_LINE: usize = 5;
+const TUPLE_DOUBLE_OLD: &str = "        self.0 * 2";
+
+fn tuple_double_test(body: &str) -> String {
+    format!("use invisible::Unicode;\n\n#[test]\nfn pinned() {{\n{body}\n}}\n")
+}
+
+#[test]
+fn a_tuple_receiver_at_which_both_operators_agree_does_not_expose_the_swap() -> Result<(), String> {
+    // `2 * 2 == 2 + 2`: the one asserted receiver cannot tell `*` from `+`.
+    for body in [
+        "    assert_eq!(Unicode(2).doubled(), 4);",
+        "    assert_eq!((Unicode(1 + 1)).doubled(), 4);",
+    ] {
+        let findings = findings_at(
+            TUPLE_DOUBLE,
+            TUPLE_DOUBLE_LINE,
+            TUPLE_DOUBLE_OLD,
+            &tuple_double_test(body),
+        )?;
+        let finding = return_value(&findings)?;
+        assert_ne!(finding.class, ExposureClass::Exposed, "{body}: {finding:?}");
+        assert!(reads_same_value(finding), "{body}: {finding:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_tuple_receiver_at_which_the_operators_differ_keeps_the_credit() -> Result<(), String> {
+    // Control: `5 * 2` is 10 before and `5 + 2` is 7 changed.
+    let findings = findings_at(
+        TUPLE_DOUBLE,
+        TUPLE_DOUBLE_LINE,
+        TUPLE_DOUBLE_OLD,
+        &tuple_double_test("    assert_eq!(Unicode(5).doubled(), 7);"),
+    )?;
+    let finding = return_value(&findings)?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    assert!(!reads_same_value(finding), "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn a_tuple_receiver_the_assertion_does_not_spell_keeps_its_reading() -> Result<(), String> {
+    // Controls: a binding, a constructor fn and a named field value each
+    // hold a receiver value the assertion does not show.
+    for body in [
+        "    let u = Unicode(2);\n    assert_eq!(u.doubled(), 4);",
+        "    assert_eq!(two().doubled(), 4);\n}\n\nfn two() -> Unicode {\n    Unicode(2)",
+        "    let n = 2;\n    assert_eq!(Unicode(n).doubled(), 4);",
+    ] {
+        let findings = findings_at(
+            TUPLE_DOUBLE,
+            TUPLE_DOUBLE_LINE,
+            TUPLE_DOUBLE_OLD,
+            &tuple_double_test(body),
+        )?;
+        let finding = return_value(&findings)?;
+        assert!(!reads_same_value(finding), "{body}: {finding:?}");
     }
     Ok(())
 }
