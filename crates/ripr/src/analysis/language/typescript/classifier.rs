@@ -1801,8 +1801,7 @@ fn ts_observed_local_aliases_owner_with_mutation(
         return false;
     }
     // A local initialized with a cast can mention the owner only in an
-    // erased method signature. Read the same calls as direct observations,
-    // while keeping the original test for the mutation check below.
+    // erased method signature. Read the same calls as direct observations.
     let test_body = test.reach_body_text.as_deref().unwrap_or(&test.body_text);
     let body = test_body.as_bytes();
     let mut search_from = 0;
@@ -7287,7 +7286,11 @@ fn ts_test_local_is_mutated(test: &TypeScriptTest, ident: &str) -> bool {
     if ident.is_empty() {
         return false;
     }
-    let masked = ts_mask_literals_and_comments(test.body_text.as_str());
+    // A parameter in an erased signature like `f(n: number): number`
+    // cannot pass a same-named local to a function. Check for writes and
+    // escapes in the same execution view used to resolve the initializer.
+    let body = test.reach_body_text.as_deref().unwrap_or(&test.body_text);
+    let masked = ts_mask_literals_and_comments(body);
     // Whole-word offsets of `ident` in the masked body.
     let mut occurrences = Vec::new();
     let mut from = 0usize;

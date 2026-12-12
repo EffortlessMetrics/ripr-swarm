@@ -108,6 +108,8 @@ fn executable_calls_survive_neighboring_signatures() -> Result<(), Box<dyn Error
     for body in [
         "interface I { f(n: number): number } expect(f(1)).toBe(3);",
         "type A = { f(n: number): number }; const v = f(1); expect(v).toBe(3);",
+        "interface I { f(n: number): number } const n = f(1); expect(n).toBe(3);",
+        "const n = f(1); type A = { g(n: number): number }; expect(n).toBe(3);",
         "expect(f(1) as unknown as { f(n: number): number }).toBe(3);",
         "const v = f(1) as unknown as { f(n: number): number }; expect(v).toBe(3);",
         "interface Café { f(\r\n  π: number\r\n): number } expect(f(1)).toBe(3);",
@@ -117,6 +119,11 @@ fn executable_calls_survive_neighboring_signatures() -> Result<(), Box<dyn Error
         assert_eq!(finding.related_tests.len(), 1);
         assert_eq!(finding.related_tests[0].oracle_kind, OracleKind::ExactValue);
     }
+    let rewritten = check(
+        "f",
+        "it('x', () => { interface I { f(n: number): number } let n = f(1); n = 3; expect(n).toBe(3); });",
+    )?;
+    assert_eq!(rewritten.class, ExposureClass::WeaklyExposed);
     Ok(())
 }
 
