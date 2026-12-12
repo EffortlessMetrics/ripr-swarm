@@ -878,6 +878,11 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
             ),
         &mut snapshot.tests,
     );
+    super::test_activation::apply_local_stub_decorators(
+        &module.body,
+        &module_values,
+        &mut snapshot.tests,
+    );
     super::test_activation::withhold_shadowed_skips(&module.body, &mut snapshot.tests);
     let implicit_reach = super::admission::module_implicit_reach(source, &module.body, &imports);
     let header_reach = super::admission::module_header_effects(source, &module.body, &imports);

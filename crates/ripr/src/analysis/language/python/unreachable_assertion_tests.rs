@@ -333,6 +333,53 @@ fn controlled(source: &str) -> Vec<bool> {
 }
 
 #[test]
+fn a_local_decorator_returning_a_stub_controls_only_the_replaced_test() {
+    for body in ["pass", "return", "return None"] {
+        let source = format!(
+            "def disabled(fn):\n    def inner():\n        {body}\n    return inner\n\n\n@disabled\ndef test_price():\n    assert price(2) == 6\n"
+        );
+        let test = first(&source);
+        assert_eq!(
+            activation_control(&test),
+            Some("local decorator returning a no-op function"),
+            "{body}"
+        );
+        // The replacement is collected. It is not an unconditional skip.
+        assert_eq!(super::test_activation::never_runs(&test), None);
+        let sibling = "\n\ndef test_active():\n    assert price(2) == 6\n";
+        assert_eq!(controlled(&(source + sibling)), vec![true, false]);
+    }
+}
+
+#[test]
+fn forwarding_identity_and_ambiguous_decorators_keep_the_existing_reading() {
+    let stub = "def wrap(fn):\n    def inner():\n        pass\n    return inner\n";
+    let test = "\n@wrap\ndef test_price():\n    assert price(2) == 6\n";
+    for prefix in [
+        stub.replace("pass", "return fn()"),
+        stub.replace("return inner", "return fn"),
+        stub.replace("inner()", "inner(value=fn())"),
+        stub.replace("inner()", "inner() -> fn()"),
+        stub.replace("def inner", "@register(fn)\n    def inner"),
+        format!("@register\n{stub}"),
+        format!("{stub}\nif enabled:\n    wrap = lambda fn: fn\n"),
+        format!("{stub}\nfrom other import wrap\n"),
+        "from helpers import wrap\n".to_string(),
+        "def wrap(fn):\n    return fn\n".to_string(),
+    ] {
+        assert_eq!(
+            controlled(&format!("{prefix}{test}")),
+            vec![false],
+            "{prefix}"
+        );
+    }
+    for decorator in ["@wrap()", "@module.wrap", "@other\n@wrap", "@other"] {
+        let source = format!("{stub}{}", test.replace("@wrap", decorator));
+        assert_eq!(controlled(&source), vec![false], "{decorator}");
+    }
+}
+
+#[test]
 fn a_skip_mark_behind_a_module_name_controls_the_tests_it_decorates() {
     for (alias, decorator) in [
         ("needs = pytest.mark.skipif(not HAS, reason='no')", "@needs"),
