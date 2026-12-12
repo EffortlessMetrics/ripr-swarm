@@ -211,8 +211,7 @@ pub(super) fn term_facts(
                     return None;
                 }
                 if code_mentions(text, &parameter.name) {
-                    let start = usize::from(statement.range().start());
-                    let line = source.get(..start)?.matches('\n').count() + 1;
+                    let line = line_for_range_start(source, statement.range());
                     first = Some((parameter.name.clone(), line));
                     break;
                 }
@@ -494,6 +493,8 @@ pub(super) struct PythonTermEvidence {
     pub(super) discriminator: String,
     pub(super) observed_values: Vec<ValueFact>,
     pub(super) reason: String,
+    /// The infection-stage summary the downgrade reports.
+    pub(super) infection: String,
 }
 
 /// Inactive-term evidence for a changed line, or None when the change is not
@@ -604,6 +605,7 @@ pub(super) fn python_inactive_term_evidence(
         .collect::<Vec<_>>()
         .join(" and ");
     Some(PythonTermEvidence {
+        infection: "Related tests reach the changed term, but every strong related test call gives it the value 0.".to_string(),
         discriminator: format!("{} != 0", term.text),
         reason: format!(
             "static evidence gives the changed term `{}` the value 0 in every strong related test call a strong assertion observes ({}; `{}` {branch}), so those calls read the same asserted result with or without it",

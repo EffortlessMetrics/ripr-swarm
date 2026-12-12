@@ -1,0 +1,14 @@
+# Golden Output Changes
+
+## Pending — rust_base_cfg_reexport_twin (1)
+
+Reason:
+RIPR-SPEC-0197: pin propagation on a re-export with a base-only cfg twin (#16158)
+
+Command:
+`cargo xtask goldens bless rust_base_cfg_reexport_twin --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

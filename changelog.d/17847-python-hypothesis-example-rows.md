@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Python: a `@given` test's `@example` rows are no longer read as every input it passes. When no example enters the changed guard or sits on the changed boundary, the finding now reports the `property_based_test` limit instead of a weak finding whose repair route asks for an input the strategy may already generate. An example that does reach the change is still credited (#17847).

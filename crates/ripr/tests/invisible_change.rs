@@ -24,6 +24,16 @@ fn findings(lib: &str, old: &str, test: &str) -> Result<Vec<Finding>, String> {
 
 /// [`findings`] for a change on 1-based `line` of `lib`.
 fn findings_at(lib: &str, line: usize, old: &str, test: &str) -> Result<Vec<Finding>, String> {
+    findings_with_modules(lib, line, old, test, &[])
+}
+
+fn findings_with_modules(
+    lib: &str,
+    line: usize,
+    old: &str,
+    test: &str,
+    modules: &[(&str, &str)],
+) -> Result<Vec<Finding>, String> {
     static SEQUENCE: AtomicU64 = AtomicU64::new(0);
     let sequence = SEQUENCE.fetch_add(1, Ordering::Relaxed);
     let repo = TempRepo {
@@ -43,6 +53,9 @@ fn findings_at(lib: &str, line: usize, old: &str, test: &str) -> Result<Vec<Find
         "[package]\nname = \"invisible\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[workspace]\n",
     )?;
     write("src/lib.rs", lib)?;
+    for (path, source) in modules {
+        write(path, source)?;
+    }
     write("tests/it.rs", test)?;
     let lines = lib.lines().collect::<Vec<_>>();
     let new = line
@@ -105,6 +118,104 @@ const POW_OLD: &str = "    base * 2u64.pow(attempt)";
 const MIN: &str =
     "pub fn capped(attempt: u32) -> u32 {\n    attempt.min(6)\n}\n\npub fn tail() {}\n";
 const MIN_OLD: &str = "    attempt.min(5)";
+
+#[test]
+fn macro_use_modules_preserve_the_same_value_reading_unless_they_may_rebind() -> Result<(), String>
+{
+    const LIB: &str = "pub fn scale(x: u32) -> u32 {
+    x * 3
+}
+#[macro_use]
+mod macros;
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn zero() {
+        assert_eq!(scale(0), 0);
+    }
+}
+";
+    let unrelated = [("src/macros.rs", "macro_rules! noop { () => {} }")];
+    // The written call feeds zero, but this macro checks one: the edit fails its test.
+    let rebound = [(
+        "src/macros.rs",
+        "macro_rules! assert_eq { ($f:ident($n:literal), $want:expr) => { assert!($f(1) == 2) }; }",
+    )];
+    let nested = [
+        (
+            "src/macros.rs",
+            "#[path = \"shadow.rs\"]\n#[macro_use]\nmod child;",
+        ),
+        ("src/shadow.rs", rebound[0].1),
+    ];
+    // rustc reports an ambiguous macro (E0659) when include! expands this binding.
+    let included = [
+        ("src/macros.rs", "include!(\"shadow.rs\");"),
+        ("src/shadow.rs", rebound[0].1),
+    ];
+    let opaque = [("src/macros.rs", "include!(env!(\"HIDDEN_MACROS\"));")];
+    for (shape, modules, class) in [
+        ("unrelated", &unrelated[..], ExposureClass::WeaklyExposed),
+        ("rebound", &rebound[..], ExposureClass::ReachableUnrevealed),
+        (
+            "nested rebinding",
+            &nested[..],
+            ExposureClass::ReachableUnrevealed,
+        ),
+        (
+            "included rebinding",
+            &included[..],
+            ExposureClass::ReachableUnrevealed,
+        ),
+        ("opaque include", &opaque[..], ExposureClass::StaticUnknown),
+        ("unresolved", &[][..], ExposureClass::StaticUnknown),
+    ] {
+        let findings = findings_with_modules(LIB, 2, "    x * 2", "", modules)?;
+        let finding = return_value(&findings)?;
+        assert_eq!(finding.class, class, "{shape}: {finding:?}");
+        assert_eq!(
+            reads_same_value(finding),
+            shape == "unrelated",
+            "{shape}: {finding:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn resolving_macro_use_for_invisibility_does_not_grant_truth_table_credit() -> Result<(), String> {
+    let lib = "pub fn can_ship(paid: bool, in_stock: bool) -> bool {
+    in_stock && paid
+}
+#[macro_use]
+mod macros;
+";
+    let test = "use invisible::can_ship;
+#[test]
+fn rows() {
+    assert_eq!(can_ship(true, true), true);
+    assert_eq!(can_ship(true, false), false);
+    assert_eq!(can_ship(false, true), false);
+}
+";
+    let findings = findings_with_modules(
+        lib,
+        2,
+        "    paid && in_stock",
+        test,
+        &[("src/macros.rs", "macro_rules! noop { () => {} }")],
+    )?;
+    assert_eq!(
+        of_family(&findings, "predicate")?.ripr.infect.state,
+        ripr::domain::StageState::Unknown
+    );
+    assert_eq!(
+        return_value(&findings)?.class,
+        ExposureClass::PropagationUnknown
+    );
+    Ok(())
+}
 
 #[test]
 fn an_input_where_pow_bases_agree_does_not_expose_the_change() -> Result<(), String> {
@@ -1425,6 +1536,74 @@ fn wrapped_bool_arithmetic_requires_an_unshadowed_width() -> Result<(), String> 
             assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
         }
         assert_eq!(same_value(finding), agrees, "{finding:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn range_tails_refuse_wrapped_literals_and_keep_in_range_agreement() -> Result<(), String> {
+    for (signature, before, after, call, expected, same) in [
+        (
+            "fn f(x: i8) -> Option<bool>",
+            "Some((0..100).contains(&x))",
+            "Some((0..300).contains(&x))",
+            "60",
+            "Some(true)",
+            false,
+        ),
+        (
+            "fn f(x: i8) -> Option<bool>",
+            "Some((0..3).contains(&x))",
+            "Some((0..4).contains(&x))",
+            "1",
+            "Some(true)",
+            true,
+        ),
+        (
+            "fn f(x: i8) -> Option<i16>",
+            "Some(match x { 0 => 1, _ => 0 })",
+            "Some(match x { 128 => 1, _ => 0 })",
+            "-128",
+            "Some(0)",
+            false,
+        ),
+        (
+            "fn f(x: i8) -> Option<i16>",
+            "Some(match x { 0 => 1, _ => 0 })",
+            "Some(match x { 1 => 1, _ => 0 })",
+            "-128",
+            "Some(0)",
+            true,
+        ),
+        (
+            "fn f(x: u8) -> Option<u8>",
+            "Some((0..x).sum())",
+            "Some((260..8).sum())",
+            "0",
+            "Some(0)",
+            false,
+        ),
+        (
+            "fn f(x: u8) -> Option<u8>",
+            "Some((0..x).sum())",
+            "Some((5..3).sum())",
+            "0",
+            "Some(0)",
+            true,
+        ),
+    ] {
+        let lib = format!("#![allow(overflowing_literals)]\npub {signature} {{\n    {after}\n}}\n");
+        let test = format!(
+            "use invisible::f;\n#[test]\nfn witness() {{\n    assert_eq!(f({call}), {expected});\n}}\n"
+        );
+        let findings = findings_at(&lib, 3, &format!("    {before}"), &test)?;
+        let finding = return_value(&findings)?;
+        assert_eq!(
+            reads_same_value(finding),
+            same,
+            "{after}: {:?}",
+            finding.ripr.infect
+        );
     }
     Ok(())
 }
