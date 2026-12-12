@@ -1551,14 +1551,10 @@ fn gap_line(root: &Path, finding: &Finding, test_ref: Option<usize>, with_missin
 
 /// The agent `stop=` line for a static limit whose producer named the
 /// unresolved edge: the shared human-surface action from
-/// [`crate::output::next_step::unresolved_edge_guidance`], collapsed to one
-/// field (#17221). `None` keeps the generic co-located-test route. A
-/// base-side finding never takes it; it is not a current edit target.
+/// [`crate::output::next_step::analyzer_limitation_guidance`], collapsed to
+/// one field (#17221). `None` keeps the generic co-located-test route.
 fn unresolved_edge_stop(finding: &Finding) -> Option<String> {
-    if finding.source_currentness.is_base_side() {
-        return None;
-    }
-    let guidance = crate::output::next_step::unresolved_edge_guidance(finding)?;
+    let guidance = crate::output::next_step::analyzer_limitation_guidance(finding)?;
     Some(format!(
         "stop={}; static advisory, not runtime proof",
         field(guidance.trim_end_matches('.'))

@@ -3165,6 +3165,129 @@ fn unreferenced_owner_rows_fold_on_the_printed_owner_hint() {
     assert!(text.contains(" gaps=1 folded_gaps=1 "), "{text}");
 }
 
+// ---- #17336: one static-limit route across the agent and human surfaces ----
+
+/// A `no_static_path` finding whose only limit is ripr's own: an integration
+/// test reaches a public entry, and ripr cannot trace the named edge from it to
+/// the changed owner (the semver `matches_caret` shape).
+fn analyzer_limited_no_path(id: &str, line: usize) -> Finding {
+    let mut limited = finding(id, ExposureClass::NoStaticPath, line);
+    // A real `no_static_path` finding has no reaching test; with reach `yes`
+    // the human renderer's honesty guard withholds the all-no-path Note.
+    limited.ripr.reach = StageEvidence::new(StageState::No, Confidence::High, "reach");
+    limited.static_limit_kind = Some(StaticLimitKind::RustIntegrationPublicApiPathUnresolved);
+    limited.evidence = vec![format!(
+        "{}entry `assert_match_all` -> owner `matches_caret` through a transitive Rust helper path",
+        crate::domain::LIMITATION_FIRST_UNRESOLVED_EDGE_PREFIX
+    )];
+    limited.recommended_next_step = Some("raw producer next step".to_string());
+    limited
+}
+
+/// A `no_static_path` finding no test reaches: a test may close it.
+fn unreached_no_path(id: &str, line: usize) -> Finding {
+    let mut unreached = finding(id, ExposureClass::NoStaticPath, line);
+    unreached.ripr.reach = StageEvidence::new(StageState::No, Confidence::High, "reach");
+    unreached.recommended_next_step =
+        Some("Add a test that calls the changed owner and asserts its result.".to_string());
+    unreached
+}
+
+fn human_note(output: &CheckOutput) -> String {
+    let human = crate::output::human::render_with_config(output, &RiprConfig::default());
+    let flat = human.split_whitespace().collect::<Vec<_>>().join(" ");
+    flat.split("Note: ")
+        .nth(1)
+        .map(str::to_string)
+        .unwrap_or_default()
+}
+
+#[test]
+fn analyzer_limitation_agent_and_human_surfaces_name_one_route() {
+    let limited = analyzer_limited_no_path("probe:np", 7);
+    // The finding's own next step (the semantic owner's text) says tests
+    // cannot close the limitation.
+    let step = crate::output::next_step::reconcile_next_step(&limited);
+    assert!(
+        step.starts_with("Tests cannot close this static-analysis limitation"),
+        "{step}"
+    );
+    let output = output(vec![limited.clone()]);
+
+    // #17221 owns the agent half: both `stop=` lines carry that same text.
+    let check = rendered(&output);
+    let explain = explained(&limited);
+    for text in [&check, &explain] {
+        let stop = text
+            .lines()
+            .find(|line| line.starts_with("stop="))
+            .unwrap_or_default();
+        assert!(
+            stop.starts_with("stop=Tests cannot close this static-analysis limitation"),
+            "{text}"
+        );
+        assert!(!stop.contains("co-located test"), "{stop}");
+    }
+
+    let note = human_note(&output);
+    assert!(
+        note.contains("tests cannot close ripr's tracing limitation"),
+        "{note}"
+    );
+    assert!(
+        note.contains("add a test only if an independent check"),
+        "{note}"
+    );
+    assert!(!note.contains("add co-located tests"), "{note}");
+}
+
+#[test]
+fn unreached_no_path_agent_and_human_surfaces_keep_the_co_located_test_route() {
+    let unreached = unreached_no_path("probe:np", 7);
+    assert_eq!(
+        crate::output::next_step::analyzer_limitation_guidance(&unreached),
+        None
+    );
+    let output = output(vec![unreached.clone()]);
+
+    let check = rendered(&output);
+    let stop = check
+        .lines()
+        .find(|line| line.starts_with("stop="))
+        .unwrap_or_default();
+    assert!(
+        stop.contains("the documented route is a co-located test"),
+        "{check}"
+    );
+    assert!(!stop.contains("analyzer limitation"), "{stop}");
+
+    let explain = explained(&unreached);
+    assert!(
+        explain.contains("\nstop=no test-side gap is offered for this finding from static evidence; the documented route is a co-located test"),
+        "{explain}"
+    );
+
+    let note = human_note(&output);
+    assert!(
+        note.contains("if none does, add co-located tests that observe the changed behavior."),
+        "{note}"
+    );
+    assert!(!note.contains("tracing limitation"), "{note}");
+}
+
+#[test]
+fn mixed_no_path_note_keeps_the_test_route_and_names_the_analyzer_limit() {
+    let output = output(vec![
+        analyzer_limited_no_path("probe:limited", 7),
+        unreached_no_path("probe:unreached", 9),
+    ]);
+    let note = human_note(&output);
+    assert!(
+        note.contains("if none does, add co-located tests that observe the changed behavior; where a finding's next step says tests cannot close its limitation, add a test only for an independently confirmed gap."),
+        "{note}"
+    );
+}
+
 /// An incomplete run still names the explain drill-in for the finding the
 /// human `Next:` and the JSON `canonical_next_action` select, so `--format
 /// agent` is not the one surface without a route on a partial run.

@@ -429,3 +429,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_transitive_reach_same_name_other_type (34)
+
+Reason:
+RIPR-SPEC-0122: the no-path Note gives the analyzer-limitation route the findings' next step names instead of adding co-located tests (#17336); human text only
+
+Command:
+`cargo xtask goldens bless rust_transitive_reach_same_name_other_type --reason "..."`
+
+Updated:
+- `expected/human.txt`
+- `expected/human-full.txt`
