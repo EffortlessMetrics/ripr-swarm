@@ -671,7 +671,7 @@ case $RIPR_LIFECYCLE_MODE in
         printf '%s\n' "$RIPR_LIFECYCLE_PACKET" > "$out"
         printf '%s' "$RIPR_LIFECYCLE_SIDECAR" > "${out%/*}/exporter-sidecar"
         ;;
-    partial|nonzero|exit130|selfsigint|ignore)
+    partial|nonzero|exit130|selfsigint|ignore|descendant)
         printf '%s' '{"interrupted_export":' > "$out"
         printf '%s' '{"interrupted_export":' > "${RIPR_LIFECYCLE_MARKER}.partial"
         ;;
@@ -679,6 +679,12 @@ case $RIPR_LIFECYCLE_MODE in
     *) exit 65 ;;
 esac
 [[ $RIPR_LIFECYCLE_MODE != ignore ]] || trap '' INT
+if [[ $RIPR_LIFECYCLE_MODE == descendant ]]; then
+    # A wrapper-style exporter: a child process that would outlive a
+    # timeout that kills only this primary (#19412).
+    sleep 30 &
+    printf '%s\n' "$!" > "${RIPR_LIFECYCLE_MARKER}.descendant"
+fi
 printf '%s\n' "$BASHPID" > "${RIPR_LIFECYCLE_MARKER}.pid"
 printf 'ready\n' > "${RIPR_LIFECYCLE_MARKER}.ready"
 case $RIPR_LIFECYCLE_MODE in
@@ -687,7 +693,8 @@ case $RIPR_LIFECYCLE_MODE in
     exit130) exit 130 ;;
     selfsigint) kill -s INT "$BASHPID"; exit 99 ;;
 esac
-# Builtins only: there is no descendant process to outlive this producer.
+# Builtins only: apart from the descendant mode's `sleep`, there is no
+# descendant process to outlive this producer.
 # The independent safety exit bounds a broken termination control.
 SECONDS=0
 while (( SECONDS < 8 )); do
@@ -935,7 +942,7 @@ exit 66
             self.settled = true;
             if matches!(
                 self.mode.as_str(),
-                "partial" | "absent" | "directory" | "held"
+                "partial" | "absent" | "directory" | "held" | "descendant"
             ) && !self.observed_live
             {
                 return Err(
@@ -1149,6 +1156,56 @@ exit 66
         if fs::read(fixture.root.join("src/lib.rs")).map_err(|error| error.to_string())? != source {
             return Err("timeout/restart changed the analyzed source".to_string());
         }
+        fixture.preserve_on_drop = false;
+        Ok(())
+    }
+
+    /// Whether `pid` is still running: gone and zombie both read `false`.
+    fn process_running(pid: u32) -> Result<bool, String> {
+        match fs::read_to_string(format!("/proc/{pid}/stat")) {
+            Ok(stat) => {
+                let state = stat
+                    .rsplit_once(')')
+                    .and_then(|(_, tail)| tail.split_whitespace().next())
+                    .ok_or_else(|| format!("malformed /proc/{pid}/stat"))?;
+                Ok(state != "Z" && state != "X")
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(format!("observe exporter descendant {pid}: {error}")),
+        }
+    }
+
+    #[test]
+    fn managed_exporter_timeout_terminates_the_exporters_descendants() -> Result<(), String> {
+        // #19412: a wrapper exporter's child must not outlive the timeout.
+        // Killing only the primary re-parents this `sleep`, which then keeps
+        // running for its full 30 s.
+        let mut fixture = setup("managed-timeout-descendant")?;
+        let failed = attempt(&fixture, "timeout", "descendant")?;
+        let descendant = fs::read_to_string(failed.marker.with_extension("descendant"))
+            .map_err(|error| format!("read exporter descendant marker: {error}"))?
+            .trim()
+            .parse::<u32>()
+            .map_err(|error| format!("invalid exporter descendant PID: {error}"))?;
+        // A terminated descendant may stay a zombie until init reaps it; it must
+        // not still be running.
+        let observed = Instant::now();
+        while process_running(descendant)? {
+            if observed.elapsed() >= Duration::from_secs(2) {
+                let _ = nix::sys::signal::kill(
+                    nix::unistd::Pid::from_raw(
+                        i32::try_from(descendant).map_err(|error| error.to_string())?,
+                    ),
+                    nix::sys::signal::Signal::SIGKILL,
+                );
+                return Err(format!(
+                    "exporter descendant {descendant} kept running after the exporter timed out"
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        degraded(&failed, "timed out")?;
+        staging_removed(&fixture, &failed.tmp)?;
         fixture.preserve_on_drop = false;
         Ok(())
     }
