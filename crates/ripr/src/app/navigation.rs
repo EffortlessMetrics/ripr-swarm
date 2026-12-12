@@ -400,6 +400,13 @@ pub(crate) enum RepairRouteRefusal {
     /// `ripr check --diff` refuses the same way, so the recovery names the
     /// Git-selected check that can print the start.
     PatchHasNoRevisions,
+    /// A TypeScript or Python finding whose gap-bound start is otherwise
+    /// ready, read from a patch (`--diff`) with no `--base` (#17363). The
+    /// start binds to the analyzed base, so the recovery is the Git-selected
+    /// check that prints it; the language is not the reason.
+    PatchNeedsBase {
+        language: String,
+    },
     /// The finding has no canonical gap to bind a seam from.
     NoCanonicalGap,
     /// A TypeScript/JavaScript preview finding whose repair packet is not
@@ -553,6 +560,12 @@ impl RepairRouteRefusal {
                  needs committed; commit them, then run `ripr check` without `--diff` and use \
                  the start it prints"
                 .to_string(),
+            Self::PatchNeedsBase { language } => format!(
+                "no repair start offered: this check read a patch (`--diff`) without a base, \
+                 and the `ripr agent repair --gap-id` start for this {language} finding binds \
+                 to the Git base the change was analyzed against; rerun `ripr check --base <base>` \
+                 without `--diff` and use the start it prints"
+            ),
             Self::NoCanonicalGap => {
                 "no repair start offered: this finding has no gap ID, so there is \
                  no gap to start a repair from; follow the Next step above"

@@ -69,3 +69,14 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — typescript_boundary_operand_unicode_unrelated_pair (7)
+
+Reason:
+RIPR-SPEC-0122: a patch-only (--diff, no --base) check names the missing base as the reason no gap-bound repair start is offered, instead of the Rust-only seam inventory or an incomplete packet (#17363)
+
+Command:
+`cargo xtask goldens bless typescript_boundary_operand_unicode_unrelated_pair --reason "..."`
+
+Updated:
+- `expected/human.txt`

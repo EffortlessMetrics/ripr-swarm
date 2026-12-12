@@ -126,3 +126,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_exception_framework_shadow_no_credit (10)
+
+Reason:
+RIPR-SPEC-0122: a patch-only (--diff, no --base) check names the missing base as the reason no gap-bound repair start is offered, instead of the Rust-only seam inventory or an incomplete packet (#17363)
+
+Command:
+`cargo xtask goldens bless python_exception_framework_shadow_no_credit --reason "..."`
+
+Updated:
+- `expected/human.txt`
