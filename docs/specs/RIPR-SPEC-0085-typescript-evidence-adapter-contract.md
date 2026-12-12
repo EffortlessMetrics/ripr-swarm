@@ -466,6 +466,9 @@ PR 13 reports          TypeScript limitation leaderboard + route-quality slice
 - `typescript_limitation_leaderboard_reports` — `ripr reports ts-limitations`
   can aggregate existing check-output limitation evidence by kind without
   rerunning analysis or promoting TypeScript/JavaScript preview authority.
+  For each limitation, JSON lists up to three samples in ascending order by
+  finding ID, language, file and numeric line. Missing locations sort first
+  within their key. Markdown shows the first sample in that order (#9040).
   A findings-bounded input must disclose incomplete counts and rankings in
   both report formats, retain the supplied findings as its denominator, and
   name `RIPR_CHECK_FINDINGS_BYTES=0` as the full-document recovery route.

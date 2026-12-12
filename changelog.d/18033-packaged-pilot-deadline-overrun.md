@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Release readiness: the packaged-CLI pilot step keeps its 30 s limit (overridable with `RIPR_PACKAGED_PILOT_TIMEOUT_MS`; an invalid value now fails the step). A pilot that reaches the limit still fails readiness but is reported as a deadline overrun with the measured duration and a measurement route, distinct from a product failure ([#18033](https://github.com/EffortlessMetrics/ripr-swarm/issues/18033)).
