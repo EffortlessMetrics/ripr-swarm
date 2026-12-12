@@ -324,5 +324,6 @@ fn machine_view(file: &Path, machine: &PythonGeneratedMachine) -> PythonTest {
         assertion_admission: super::admission::PythonAssertionAdmission::NoAssertionLike,
         bare_sibling_modules: Vec::new(),
         constant_rebinding: Default::default(),
+        doctest_example: false,
     }
 }
