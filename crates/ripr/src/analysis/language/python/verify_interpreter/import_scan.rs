@@ -342,7 +342,8 @@ impl ImportRegions {
     }
 }
 
-/// `__name__ == "__main__":` in either operand order, right after `if`.
+/// `__name__ == "__main__":` in either operand order, right after `if`,
+/// bare or in one pair of parentheses.
 fn is_main_guard(after_if: &[Tok]) -> bool {
     let is_name = |token: &Tok| matches!(token, Tok::Name { name } if name == "__name__");
     let is_main = |token: &Tok| {
@@ -355,12 +356,23 @@ fn is_main_guard(after_if: &[Tok]) -> bool {
             } if value == "__main__"
         )
     };
-    match after_if {
-        [left, Tok::EqEqual, right, Tok::Colon, ..] => {
-            (is_name(left) && is_main(right)) || (is_main(left) && is_name(right))
-        }
-        _ => false,
-    }
+    // `if (__name__ == "__main__"):` wraps the same test in parentheses.
+    let test = match after_if {
+        [
+            Tok::Lpar,
+            left,
+            Tok::EqEqual,
+            right,
+            Tok::Rpar,
+            Tok::Colon,
+            ..,
+        ] => Some((left, right)),
+        [left, Tok::EqEqual, right, Tok::Colon, ..] => Some((left, right)),
+        _ => None,
+    };
+    test.is_some_and(|(left, right)| {
+        (is_name(left) && is_main(right)) || (is_main(left) && is_name(right))
+    })
 }
 
 /// Recognize literal writes to the current module's plugin attribute. Aliased

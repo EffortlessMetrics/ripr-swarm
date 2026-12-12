@@ -426,7 +426,7 @@ fn django_route_needs_static_settings_for_its_runner() -> std::io::Result<()> {
     const PYTEST: &str = "suggested_verify_command: python -m pytest tests/test_w.py::T::test_x";
     const UNITTEST: &str = "suggested_verify_command: python -m unittest tests.test_w.T.test_x";
     type Case<'a> = (&'a str, &'a str, &'a [(&'a str, &'a str)], bool);
-    let cases: [Case; 23] = [
+    let cases: [Case; 24] = [
         (
             "unittest-bare",
             UNITTEST,
@@ -690,6 +690,18 @@ fn django_route_needs_static_settings_for_its_runner() -> std::io::Result<()> {
                 (
                     "tests/conftest.py",
                     "from django.conf import settings\n\nclass Plugin:\n    def pytest_configure(self):\n        settings.configure(SECRET_KEY=\"x\")\n",
+                ),
+            ],
+            true,
+        ),
+        (
+            "init-parenthesized-main-guard",
+            UNITTEST,
+            &[
+                ("tests/test_w.py", DJANGO),
+                (
+                    "tests/__init__.py",
+                    "import os\nif (__name__ == \"__main__\"):\n    os.environ.setdefault(\"DJANGO_SETTINGS_MODULE\", \"tests.settings\")\n",
                 ),
             ],
             true,
