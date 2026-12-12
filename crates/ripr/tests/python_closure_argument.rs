@@ -176,3 +176,78 @@ fn rebound_guard_variable_is_not_read_from_the_default() -> Result<(), String> {
     assert_ne!(class, "weakly_exposed");
     Ok(())
 }
+
+/// A comprehension target or lambda parameter can supply the callable even
+/// when an outer closure of that name would ignore its argument (#19111).
+#[test]
+fn expression_local_callee_keeps_the_observed_argument() -> Result<(), String> {
+    // Compare the full result so the independent list-element alignment
+    // gate does not decide the verdict for a subscripted comprehension.
+    let tests = "from shop.timeline import lookup\n\ndef test_lookup():\n    assert [lookup()] == ['before']\n";
+    for (label, expression) in [
+        ("list", "[permitted('before') for permitted in (str,)][0]"),
+        ("set", "{permitted('before') for permitted in (str,)}.pop()"),
+        (
+            "dict",
+            "{0: permitted('before') for permitted in (str,)}[0]",
+        ),
+        (
+            "generator",
+            "next(permitted('before') for permitted in (str,))",
+        ),
+        (
+            "destructured",
+            "[permitted('before') for permitted, _ in [(str, 0)]][0]",
+        ),
+        (
+            "outer",
+            "[[permitted('before') for _ in (0,)] for permitted in (str,)][0][0]",
+        ),
+        (
+            "multiline",
+            "[\n        permitted('before')\n        for permitted in (str,)\n    ][0]",
+        ),
+        (
+            "lambda",
+            "(lambda permitted:\n        permitted('before')\n    )(str)",
+        ),
+    ] {
+        let source = format!(
+            "def lookup(flag=None):\n    def permitted(x):\n        return flag is None or x\n    return {expression}\n"
+        );
+        assert_eq!(
+            classify(label, &source, tests, "'before'", "'changed'")?,
+            "exposed",
+            "{label}"
+        );
+    }
+    Ok(())
+}
+
+/// The first iterable runs outside the comprehension scope. A separate
+/// expression on the same physical line also keeps the real closure.
+#[test]
+fn outer_closure_still_ignores_the_argument_outside_the_shadow() -> Result<(), String> {
+    let tests =
+        "from shop.timeline import lookup\n\ndef test_lookup():\n    assert [lookup()] == [True]\n";
+    for (label, expression) in [
+        (
+            "iterable",
+            "[permitted for permitted in (permitted('before'),)][0]",
+        ),
+        (
+            "sibling",
+            "([permitted for permitted in (str,)], permitted('before'))[1]",
+        ),
+    ] {
+        let source = format!(
+            "def lookup(flag=None):\n    def permitted(x):\n        return flag is None or x\n    return {expression}\n"
+        );
+        assert_eq!(
+            classify(label, &source, tests, "'before'", "'changed'")?,
+            "weakly_exposed",
+            "{label}"
+        );
+    }
+    Ok(())
+}

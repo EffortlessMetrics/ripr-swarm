@@ -2244,6 +2244,10 @@ mutant calibrates the rule; ripr reports only the static shape.
     over the closure's own argument, a longer closure body, a module-level
     callee, or an owner that rebinds `Z` keeps the existing verdict, so a test
     whose `user` object tells the two arguments apart still reads `exposed`.
+    The call must resolve to that closure at the edited position (#19111).
+    A comprehension target or lambda parameter that binds the same name
+    inside its scope prevents this downgrade. A comprehension's first
+    iterable and a lambda's defaults run in the surrounding scope.
 
 ### Verdict ladder
 

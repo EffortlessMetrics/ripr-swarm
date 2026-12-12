@@ -22,19 +22,25 @@ use super::PythonOwner;
 use super::assertion_selection::PythonAssertionFocus;
 use super::boundary::{literal_value, strong_owner_call_values};
 use super::discriminators::python_string_literal_value;
-use super::module_constants::closure_owner_scope_names;
+use super::module_constants::{
+    closure_owner_scope_names, visit_exprs_in_statements, walk_arguments,
+};
 use super::related_tests::PythonRelatedCandidate;
-use super::term_activation::PythonTermEvidence;
+use super::sink_alignment::target_binds_name;
+use super::term_activation::{PythonTermEvidence, offset_of_line_code};
+use super::test_local_literal::arguments_name;
 use crate::domain::{OwnerKind, ValueContext};
 use crate::value_origins::LocatedValueFact as ValueFact;
-use rustpython_parser::ast::{self, Expr, Mod, Stmt};
+use rustpython_parser::ast::{self, Expr, Mod, Ranged, Stmt};
+use rustpython_parser::text_size::TextSize;
 use rustpython_parser::{Mode, Tok, lexer::lex};
 
-type Token = (Tok, String);
+type Token = (Tok, String, usize);
 
 /// The closure called by the changed line, and the argument edit.
 struct ChangedClosureCall {
     callee: String,
+    column: usize,
     old: String,
     new: String,
 }
@@ -59,6 +65,7 @@ struct ClosureGuard {
 /// Inactive-argument evidence for a changed line, or None when the change is
 /// not the supported shape or any strong related call leaves the guard open.
 pub(super) fn python_inactive_closure_argument_evidence(
+    line: usize,
     old_line: &str,
     new_line: &str,
     owner: &PythonOwner,
@@ -73,7 +80,7 @@ pub(super) fn python_inactive_closure_argument_evidence(
         return None;
     }
     let call = changed_closure_call(old_line, new_line)?;
-    let guard = closure_guard(owner, owner_source, &call.callee)?;
+    let guard = closure_guard(owner, owner_source, line, &call)?;
     let rows = strong_owner_call_values(owner, related_candidates, focus)?;
     if rows.is_empty() {
         return None;
@@ -141,12 +148,12 @@ fn changed_closure_call(old_line: &str, new_line: &str) -> Option<ChangedClosure
         ) || matches!(tok, Tok::String { kind, .. } if !kind.is_any_fstring())
     };
     let at = |offset: isize| new.get(i.checked_add_signed(offset)?);
-    let attribute = matches!(at(-3), Some((Tok::Dot, _)));
-    let callee = match (at(-2), at(-1), at(1)) {
-        (Some((Tok::Name { .. }, name)), Some((Tok::Lpar, _)), Some((Tok::Rpar, _)))
+    let attribute = matches!(at(-3), Some((Tok::Dot, ..)));
+    let (callee, column) = match (at(-2), at(-1), at(1)) {
+        (Some((Tok::Name { .. }, name, column)), Some((Tok::Lpar, ..)), Some((Tok::Rpar, ..)))
             if !attribute && scalar(&old[i].0) && scalar(&new[i].0) =>
         {
-            name.clone()
+            (name.clone(), *column)
         }
         _ => return None,
     };
@@ -157,6 +164,7 @@ fn changed_closure_call(old_line: &str, new_line: &str) -> Option<ChangedClosure
     }
     Some(ChangedClosureCall {
         callee,
+        column,
         old: old[i].1.clone(),
         new: new[i].1.clone(),
     })
@@ -173,7 +181,7 @@ fn spellings(line: &str) -> Option<Vec<Token>> {
         }
         let (start, end) = (usize::from(range.start()), usize::from(range.end()));
         code_end = code_end.max(end);
-        tokens.push((tok, text.get(start..end)?.to_string()));
+        tokens.push((tok, text.get(start..end)?.to_string(), start));
     }
     text.get(code_end..)
         .is_some_and(|rest| rest.trim().is_empty())
@@ -182,7 +190,13 @@ fn spellings(line: &str) -> Option<Vec<Token>> {
 
 /// The closure `callee` as the owner's one top-level `def` of that name, when
 /// its body is one `return <guard> or|and ...` over an owner parameter.
-fn closure_guard(owner: &PythonOwner, owner_source: &str, callee: &str) -> Option<ClosureGuard> {
+fn closure_guard(
+    owner: &PythonOwner,
+    owner_source: &str,
+    line: usize,
+    call: &ChangedClosureCall,
+) -> Option<ClosureGuard> {
+    let callee = call.callee.as_str();
     let lines: Vec<&str> = owner_source
         .lines()
         .skip(owner.start_line.checked_sub(1)?)
@@ -252,12 +266,56 @@ fn closure_guard(owner: &PythonOwner, owner_source: &str, callee: &str) -> Optio
     {
         return None;
     }
+    // The owner may bind the closure exactly once yet a nearer expression
+    // scope may supply this particular call's callee (#19111).
+    let start = offset_of_line_code(&text, line.checked_sub(owner.start_line)? + 1)?;
+    let offset = start.checked_add(TextSize::try_from(call.column).ok()?)?;
+    let mut shadowed = false;
+    visit_exprs_in_statements(&function.body, &mut |expr| {
+        shadowed |= shadows_callee(expr, callee, offset);
+    });
+    if shadowed {
+        return None;
+    }
     Some(ClosureGuard {
         free,
         shape,
         settles_when,
         operand,
     })
+}
+
+/// Only enclosing scopes count. Lambda defaults and the first iterable of a
+/// comprehension run in the surrounding scope, before its names are bound.
+fn shadows_callee(expr: &Expr, name: &str, offset: TextSize) -> bool {
+    if !expr.range().contains(offset) {
+        return false;
+    }
+    let generators = match expr {
+        Expr::ListComp(comp) => &comp.generators,
+        Expr::SetComp(comp) => &comp.generators,
+        Expr::DictComp(comp) => &comp.generators,
+        Expr::GeneratorExp(comp) => &comp.generators,
+        Expr::Lambda(lambda) => {
+            if lambda.body.range().contains(offset) {
+                return arguments_name(&lambda.args, name);
+            }
+            // The shared expression walk visits only a lambda's body. A
+            // default may itself contain a comprehension or another lambda.
+            let mut shadowed = false;
+            walk_arguments(&lambda.args, &mut |arg| {
+                shadowed |= shadows_callee(arg, name, offset);
+            });
+            return shadowed;
+        }
+        _ => return false,
+    };
+    !generators
+        .first()
+        .is_some_and(|first| first.iter.range().contains(offset))
+        && generators
+            .iter()
+            .any(|generator| target_binds_name(&generator.target, name))
 }
 
 fn guard_operand(expression: &Expr) -> Option<(String, GuardShape, String)> {
