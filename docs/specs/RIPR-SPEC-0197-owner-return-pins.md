@@ -2616,17 +2616,21 @@ arguments, in the test's own scope, when:
    different types may carry a `PartialEq` that ignores its operands. `&str`
    is refused: a `&W` whose `Deref` targets `str` coerces into it at the
    call, and `==` then compares only that view.
-3. The test's call is an eager statement `helper(..);` with nothing else
-   on its line and one argument per parameter. When the test calls the
-   helper more than once, the first call that satisfies rule 4 and the
-   owner identity and scope gates is the pin (an unrelated earlier
-   `check(0, 0);`, or a call of a different function that shares the
-   owner's name, does not hide a later one; the identity gate itself is
-   not relaxed). Each
-   argument is read as
-   written, or, when it is a plain name, through its one `let` under
+3. The test's call is an eager statement `helper(..);`, or the propagated
+   whole-statement form `helper(..)?;`, with nothing else on its line and one
+   argument per parameter. The propagated form is only one `?` applied
+   directly to the helper call as the whole expression statement; rule 7's
+   execution admission still decides whether that error propagation can reach
+   the test. When the test calls the helper more than once, the first call
+   that satisfies rule 4 and the owner identity and scope gates is the pin
+   (an unrelated earlier `check(0, 0);`, or a call of a different function
+   that shares the owner's name, does not hide a later one; the identity gate
+   itself is not relaxed). Each argument is read as written, or, when it is a
+   plain name, through its one `let` under
    RIPR-SPEC-0225 rule 1: bound once, never `mut`, in the test's own block,
-   and used nowhere but this call. Anything else refuses.
+   and used nowhere but this call. An assigned or discarded call, a qualified
+   helper path, a nested or chained call, multiple statements, or any other
+   shape refuses.
 4. One argument is the owner call shape of rule 1, or, for a primitive
    scalar owner, a rendered template under "Rendered scalar pins" rules 2
    and 3. The other is a literal (`4`, `-1.5`, `'x'`, `true`, `"text"`) or
