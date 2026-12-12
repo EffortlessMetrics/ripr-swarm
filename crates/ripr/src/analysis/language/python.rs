@@ -321,6 +321,7 @@ mod import_adds_binding;
 mod import_identity;
 mod imported_call_operator;
 mod known_equality_helpers;
+mod later_raise;
 mod loop_walk;
 mod match_alternatives;
 mod math_infinity;
@@ -345,6 +346,7 @@ use classify::{
     classify_change_with_source,
 };
 mod call_variant;
+mod closure_argument;
 mod connective_swap;
 mod constant_arithmetic;
 mod default_equal_keyword;
@@ -1405,6 +1407,7 @@ fn identity_context_limitation(relative: &Path) -> Result<AnalysisLimitation, St
 /// `inspect_failure`, `crates/ripr/src/analysis/language/rust/mod.rs`).
 fn source_fact_parse_error_limitation(
     relative: &Path,
+    source: Option<&str>,
     facts: &source_facts::PythonSourceFacts,
 ) -> Result<Option<AnalysisLimitation>, String> {
     let Some(parse_error) = source_facts::source_facts_syntax_parse_error(facts) else {
@@ -1415,8 +1418,19 @@ fn source_fact_parse_error_limitation(
         .evidence
         .strip_prefix("source_fact_parse_error: ")
         .unwrap_or(parse_error.evidence.as_str());
+    // #17648: valid Python 3.14 that the parser does not read is not a
+    // syntax error the user should fix.
+    let pep758 = source.is_some_and(|source| pep758_except_at_error(source, reason));
+    let cause = if pep758 {
+        format!(
+            "the Python parser does not read Python 3.14 `except A, B:` without parentheses \
+             (PEP 758) and stopped there ({reason})"
+        )
+    } else {
+        format!("the Python parser reported a syntax error ({reason})")
+    };
     let detail = format!(
-        "{portable}: the Python parser reported a syntax error ({reason}), so no source facts \
+        "{portable}: {cause}, so no source facts \
          were extracted; this file's changed lines seed no probe shapes and can lose its \
          related tests, so its findings are incomplete."
     )
@@ -1428,7 +1442,11 @@ fn source_fact_parse_error_limitation(
         AnalysisStage::LanguageAdapter,
         AnalysisRecovery::new(
             AnalysisRecoveryKind::InspectFailure,
-            crate::analysis_outcome::PYTHON_PARSE_FAILURE_RECOVERY,
+            if pep758 {
+                crate::analysis_outcome::PYTHON_PEP758_EXCEPT_RECOVERY
+            } else {
+                crate::analysis_outcome::PYTHON_PARSE_FAILURE_RECOVERY
+            },
         )?,
     )
     .with_affected_items(1)?
@@ -1441,6 +1459,51 @@ fn source_fact_parse_error_limitation(
         Err(_) => limitation,
     };
     Ok(Some(limitation))
+}
+
+/// Whether the parse error `reason` points (by its `byte offset N`) into a
+/// line that is an `except` or `except*` clause naming several types with a
+/// top-level comma and no enclosing parentheses: Python 3.14's PEP 758 form,
+/// which rustpython-parser rejects (#17648).
+fn pep758_except_at_error(source: &str, reason: &str) -> bool {
+    let Some(offset) = reason.rsplit_once("byte offset ").and_then(|(_, rest)| {
+        rest.split(|ch: char| !ch.is_ascii_digit())
+            .next()
+            .and_then(|digits| digits.parse::<usize>().ok())
+    }) else {
+        return false;
+    };
+    let Some(before) = source.get(..offset.min(source.len())) else {
+        return false;
+    };
+    let line_start = before.rfind('\n').map_or(0, |index| index + 1);
+    let line = source[line_start..].lines().next().unwrap_or_default();
+    pep758_except_clause(line)
+}
+
+fn pep758_except_clause(line: &str) -> bool {
+    let Some(rest) = line.trim_start().strip_prefix("except") else {
+        return false;
+    };
+    let rest = rest.strip_prefix('*').unwrap_or(rest);
+    if !rest.starts_with(char::is_whitespace) {
+        return false;
+    }
+    let Some((types, _)) = rest.split_once(':') else {
+        return false;
+    };
+    let types = types.trim();
+    let mut depth = 0usize;
+    let mut top_level_comma = false;
+    for ch in types.chars() {
+        match ch {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => top_level_comma = true,
+            _ => {}
+        }
+    }
+    top_level_comma && !types.split_whitespace().any(|word| word == "as")
 }
 
 impl LanguageAdapter for PythonAdapter {
@@ -1660,7 +1723,11 @@ impl PythonAdapter {
                 if changed_paths
                     .iter()
                     .any(|changed| changed == &normalized_path(relative))
-                    && let Some(limitation) = source_fact_parse_error_limitation(relative, &facts)?
+                    && let Some(limitation) = source_fact_parse_error_limitation(
+                        relative,
+                        workspace_read.sources.get(relative).map(String::as_str),
+                        &facts,
+                    )?
                 {
                     parse_failure_paths.insert(normalized_path(relative));
                     limitations.push(limitation);
@@ -2674,6 +2741,8 @@ mod source_facts_tests;
 
 #[cfg(test)]
 mod call_variant_tests;
+#[cfg(test)]
+mod closure_argument_tests;
 #[cfg(test)]
 mod connective_swap_tests;
 #[cfg(test)]
