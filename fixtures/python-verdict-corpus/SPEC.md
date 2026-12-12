@@ -119,6 +119,11 @@ this repository's license, one per test library or library feature:
   and bound exception assertions; `and`/`or`/`not` chains). Cases are
   one-line edits or rewrites labeled by real pytest runs (Python 3.13.16,
   pytest 9.1.1, pytest-mock 3.17.0).
+  The same unittest subject records three rule 12 receiver cases. The ordinary
+  instance method with a first argument named `cls` and the instance call
+  through `super()` each fail when their owner returns 31 instead of 30. A
+  classmethod that catches the unbound assertion's `TypeError` passes on both
+  values. See `evidence/7567-unittest.txt` for the native runs.
 - `authored-py-pytest-offsets`: RIPR-SPEC-0238 rule 16's constant offset
   operand (`LIMIT - 1`, `LIMIT + 1`, `threshold - 1` from a parametrize row).
   Where a test calls the owner at the offset boundary value and pins the

@@ -1109,7 +1109,8 @@ fn substituted_assertion(
         return None;
     };
     let snippet_source = SourceText::new(&snippet);
-    let mut assertions = collect_assertions_from_statements(&parsed.body, &snippet_source, false);
+    let mut assertions =
+        collect_assertions_from_statements(&parsed.body, &snippet_source, false, None);
     if assertions.len() != 1 {
         return None;
     }

@@ -1103,17 +1103,35 @@ fn assert_almost_equal_at_its_default_tolerance_pins_the_value() -> Result<(), S
         "self.assertAlmostEqual(fee(10), 30.0)",
         "self.assertAlmostEqual(fee(10), 30.0, places=None)",
         "self.assertAlmostEqual(fee(10), 30.0, None, \"msg\", None)",
-        "cls.assertAlmostEqual(fee(10), 30.0)",
         "super().assertAlmostEqual(fee(10), 30.0)",
     ] {
         assert_eq!(unittest_fee_class(body)?, ExposureClass::Exposed, "{body}");
+    }
+    let instance_named_cls = "import unittest\n\nclass FeeTest(unittest.TestCase):\n    def test_fee(cls):\n        cls.assertAlmostEqual(fee(10), 30.0)\n";
+    assert_eq!(fee_class(instance_named_cls)?, ExposureClass::Exposed);
+    for method in [
+        "def test_fee(self):\n        cls.assertAlmostEqual(fee(10), 30.0)",
+        "@classmethod\n    def test_fee(cls):\n        cls.assertAlmostEqual(fee(10), 30.0)",
+        "@classmethod\n    def test_fee(cls):\n        super().assertAlmostEqual(fee(10), 30.0)",
+        "@staticmethod\n    def test_fee():\n        super().assertAlmostEqual(fee(10), 30.0)",
+        "def test_fee(cls):\n        cls = object()\n        cls.assertAlmostEqual(fee(10), 30.0)",
+        "def test_fee(cls):\n        cls.assertAlmostEqual(fee(10), 30.0, delta=2)",
+        "def assertAlmostEqual(self, *args):\n        pass\n    def test_fee(self):\n        self.assertAlmostEqual(fee(10), 30.0)",
+        "@classmethod\n    def test_fee(cls):\n        try:\n            cls.assertAlmostEqual(fee(10), 30.0)\n        except TypeError:\n            pass",
+    ] {
+        assert_ne!(
+            fee_class(&format!(
+                "import unittest\n\nclass FeeTest(unittest.TestCase):\n    {method}\n"
+            ))?,
+            ExposureClass::Exposed,
+            "{method}"
+        );
     }
     for body in [
         "self.assertAlmostEqual(fee(10), 30.0, places=0)",
         "self.assertAlmostEqual(fee(10), 30.0, delta=100)",
         "self.assertAlmostEqual(fee(10), 30.0, 0)",
         "self.assertAlmostEqual(fee(10), 30.0, None, \"msg\", 100)",
-        "cls.assertAlmostEqual(fee(10), 30.0, places=0)",
         "super().assertAlmostEqual(fee(10), 30.0, delta=100)",
         "checks.assertAlmostEqual(fee(10), 30.0)",
         "self.checks.assertAlmostEqual(fee(10), 30.0)",
@@ -1123,6 +1141,111 @@ fn assert_almost_equal_at_its_default_tolerance_pins_the_value() -> Result<(), S
     ] {
         assert_ne!(unittest_fee_class(body)?, ExposureClass::Exposed, "{body}");
     }
+    Ok(())
+}
+
+#[test]
+fn almost_equal_requires_the_used_testcase_root_and_an_unrebound_instance() -> Result<(), String> {
+    let imports = "import unittest\nfrom unittest import TestCase\n";
+    let standins = "class Soft(TestCase):\n    def assertAlmostEqual(self, *values):\n        pass\n\nclass Other:\n    TestCase = Soft\n";
+    let method = "    def test_fee(cls):\n        cls.assertAlmostEqual(fee(10), 30)";
+    for (base, rebound, observes) in [
+        ("unittest.TestCase", "unittest = Other", false),
+        ("TestCase", "unittest = Other", true),
+        ("TestCase", "TestCase = Soft", false),
+        ("unittest.TestCase", "TestCase = Soft", true),
+    ] {
+        let module =
+            format!("{imports}\n{standins}\n{rebound}\nclass FeeTest({base}):\n{method}\n");
+        assert_eq!(
+            fee_class(&module)? == ExposureClass::Exposed,
+            observes,
+            "{module}"
+        );
+    }
+    for (assignment, observes) in [
+        ("assert (cls := Soft())", false),
+        ("assert (cls  # receiver\n                := Soft())", false),
+        ("assert (other := Soft())", true),
+    ] {
+        let module = format!(
+            "{imports}\n{standins}\nclass FeeTest(unittest.TestCase):\n    def test_fee(cls):\n        {assignment}\n        cls.assertAlmostEqual(fee(10), 30)\n"
+        );
+        assert_eq!(
+            fee_class(&module)? == ExposureClass::Exposed,
+            observes,
+            "{module}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn almost_equal_keeps_credit_beside_hooks_helpers_and_class_attributes() -> Result<(), String> {
+    // Rule 12 (#7567): setup hooks, helpers and plain class attributes leave
+    // the bound assertion unchanged; assertListEqual's stricter class filter
+    // does not apply to it.
+    let test = "    def test_fee(self):\n        self.assertAlmostEqual(fee(10), 30.0)\n";
+    let module = |members: &str| {
+        format!("import unittest\n\nclass FeeTest(unittest.TestCase):\n{members}{test}")
+    };
+    for members in [
+        "    def setUp(self):\n        self.rate = 3\n",
+        "    maxDiff = None\n    def tearDown(self):\n        pass\n",
+        "    \"Fee checks.\"\n    @classmethod\n    def setUpClass(cls):\n        cls.shared = 1\n",
+        "    def _make(self):\n        return 1\n    async def helper(self):\n        return 2\n",
+        "    @unittest.skipIf(False, \"never\")\n",
+        "    @unittest.skipUnless(True, \"always\")\n",
+    ] {
+        assert_eq!(
+            fee_class(&module(members))?,
+            ExposureClass::Exposed,
+            "{members}"
+        );
+    }
+    for members in [
+        "    def setUp(self):\n        self.assertAlmostEqual = lambda *values: None\n",
+        "    def setUp(self):\n        setattr(self, \"assertAlmostEqual\", print)\n",
+        "    assertAlmostEqual = print\n",
+        "    failureException = unittest.SkipTest\n",
+        "    def run(self, result=None):\n        return None\n",
+        "    def __getattribute__(self, name):\n        return object.__getattribute__(self, name)\n",
+        "    if True:\n        pass\n",
+        "    @unittest.skip(\"off\")\n",
+        "    @unittest.skipIf(True, \"off\")\n",
+        "    @unittest.expectedFailure\n",
+        "    @wrap\n",
+        "    @unittest.skipIf(False, \"never\")\n    @wrap\n",
+    ] {
+        assert_ne!(
+            fee_class(&module(members))?,
+            ExposureClass::Exposed,
+            "{members}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_method_named_like_a_namespace_writer_keeps_the_unittest_root() -> Result<(), String> {
+    // `def patch` defines a method; it writes no namespace, so the module's
+    // `unittest` import still holds and rule 12 credits (#7567). A module
+    // scope `patch(...)` call can rebind it and still withholds.
+    let module = |helper: &str| {
+        format!(
+            "import unittest\n\n{helper}\n\nclass FeeTest(unittest.TestCase):\n    def test_fee(self):\n        self.assertAlmostEqual(fee(10), 30.0)\n"
+        )
+    };
+    assert_eq!(
+        fee_class(&module(
+            "class Client:\n    def patch(self, path):\n        return path"
+        ))?,
+        ExposureClass::Exposed
+    );
+    assert_ne!(
+        fee_class(&module("patch(\"tests.test_fee.unittest\", None)"))?,
+        ExposureClass::Exposed
+    );
     Ok(())
 }
 
