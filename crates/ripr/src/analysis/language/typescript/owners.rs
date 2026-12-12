@@ -116,9 +116,9 @@ pub(crate) fn owners_from_program(
             let (_, calls, _) =
                 module_entries_and_outbound(&namespace.block.body, source, &entry_imports);
             for mut call in calls {
+                call.receiver = Some(TypeScriptImportReceiver::Namespace);
                 for entry in &mut call.entries {
                     entry.name = format!("{}.{}", namespace.name, entry.name);
-                    entry.namespace_member = true;
                 }
                 outbound.push(call);
             }

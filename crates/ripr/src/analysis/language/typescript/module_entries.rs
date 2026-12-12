@@ -71,10 +71,6 @@ pub(crate) struct TypeScriptModuleEntry {
     /// (`class_entries`), not an exported top-level name. `name` is then the
     /// method name (`constructor` for a constructor).
     pub(crate) class_member: Option<TypeScriptMethodKind>,
-    /// The qualified name of a member of a runtime namespace, distinct from
-    /// a single (possibly string-literal) module export with the same spelling.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub(crate) namespace_member: bool,
     /// `Some` when the entry is an instance method that a bare `@owner`
     /// decorator wraps (`decorated_entries`, RIPR-SPEC-0243 rule 21). `name`
     /// is the method name.
@@ -148,6 +144,15 @@ pub(crate) enum TypeScriptInstanceKind {
     Subclass,
 }
 
+/// Receiver required to reach the calling export. An ordinary export
+/// with the same spelling does not imply the same binding.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+pub(crate) enum TypeScriptImportReceiver {
+    StaticClass(String),
+    /// The entry already holds the full `Namespace.member` name.
+    Namespace,
+}
+
 /// Where a cross-module entry lives and which modules and bindings its reach
 /// to the owner passes through, so a test that mocks or fabricates any of them
 /// is refused per test.
@@ -155,9 +160,8 @@ pub(crate) enum TypeScriptInstanceKind {
 pub(crate) struct TypeScriptCrossModuleLink {
     /// The file that exports the entry name.
     pub(crate) file: PathBuf,
-    /// Declaring class when the entry is its static method.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) static_class: Option<String>,
+    pub(crate) receiver: Option<TypeScriptImportReceiver>,
     /// Canonical modules the chain imports through: every imported module and
     /// every re-export barrel resolved on the way (sorted, deduplicated).
     pub(crate) via_modules: Vec<String>,
@@ -171,9 +175,8 @@ pub(crate) struct TypeScriptCrossModuleLink {
 /// workspace-level resolution never re-parses the importer.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct OutboundImportCall {
-    /// Class that owns these static methods, if this is a class entry.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) static_class: Option<String>,
+    pub(crate) receiver: Option<TypeScriptImportReceiver>,
     pub(crate) import: TypeScriptImport,
     /// Exports of the importing module whose code reaches the call, each with
     /// the call edges from the export to the calling function.
@@ -584,7 +587,7 @@ pub(crate) fn module_entries_and_outbound<'a>(
         .into_iter()
         .filter_map(|(binding, by_name)| {
             Some(OutboundImportCall {
-                static_class: None,
+                receiver: None,
                 import: (*bindings.get(binding)?).clone(),
                 entries: by_name.into_values().collect(),
             })
@@ -783,7 +786,6 @@ pub(super) fn export_entry(exported: &str) -> TypeScriptModuleEntry {
         name: exported.to_string(),
         exported_as_default: exported == "default",
         class_member: None,
-        namespace_member: false,
         decorated: None,
         instance_factory: false,
         instance_kind: TypeScriptInstanceKind::default(),

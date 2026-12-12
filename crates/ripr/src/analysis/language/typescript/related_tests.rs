@@ -616,7 +616,7 @@ impl ReExportIndex {
                     // A receiver-qualified call must not displace a plain export
                     // with the same name. Within that identity prefer a call
                     // chain over a closure chain, then the shorter chain.
-                    let key = (key, call.static_class.clone(), exported.namespace_member);
+                    let key = (key, call.receiver.clone());
                     if best.get(&key).is_some_and(|seen| {
                         (seen.closure, usize::from(seen.hops)) <= (frame.closure, total)
                     }) {
@@ -637,14 +637,13 @@ impl ReExportIndex {
                         name: exported.name.clone(),
                         exported_as_default: exported.exported_as_default,
                         class_member: None,
-                        namespace_member: exported.namespace_member,
                         decorated: None,
                         instance_factory: false,
                         instance_kind: TypeScriptInstanceKind::default(),
                         hops: u8::try_from(total).unwrap_or(u8::MAX),
                         cross_module: Some(TypeScriptCrossModuleLink {
                             file: file.clone(),
-                            static_class: call.static_class.clone(),
+                            receiver: call.receiver.clone(),
                             via_modules: via.iter().cloned().collect(),
                             chain_names: names.iter().cloned().collect(),
                         }),
@@ -660,9 +659,9 @@ impl ReExportIndex {
                     }
                     frontier.push_back(Frame {
                         // Only a plain export can be imported by the next module.
-                        stand_in: match (&call.static_class, entry.namespace_member) {
-                            (None, false) => module_entry_owner(&skeleton, &entry),
-                            _ => continue,
+                        stand_in: match &call.receiver {
+                            None => module_entry_owner(&skeleton, &entry),
+                            Some(_) => continue,
                         },
                         hops: total,
                         via,
@@ -801,14 +800,13 @@ impl ReExportIndex {
                         name: fact.name.clone(),
                         exported_as_default: fact.default_export,
                         class_member: None,
-                        namespace_member: false,
                         decorated: None,
                         instance_factory: true,
                         instance_kind: TypeScriptInstanceKind::Subclass,
                         hops: 0,
                         cross_module: Some(TypeScriptCrossModuleLink {
                             file: file.clone(),
-                            static_class: None,
+                            receiver: None,
                             via_modules: chain.iter().cloned().collect(),
                             chain_names: Vec::new(),
                         }),
@@ -3897,11 +3895,11 @@ fn reaching_module_entry_positions(
             {
                 return None;
             }
-            if entry
+            let receiver = entry
                 .cross_module
                 .as_ref()
-                .is_some_and(|link| link.static_class.is_some())
-            {
+                .and_then(|link| link.receiver.as_ref());
+            if let Some(TypeScriptImportReceiver::StaticClass(_)) = receiver {
                 let view = test.reach_view();
                 let test = view.as_ref().unwrap_or(test);
                 let receiver_names =
@@ -3925,7 +3923,7 @@ fn reaching_module_entry_positions(
                     return None;
                 }
             }
-            if entry.namespace_member {
+            if let Some(TypeScriptImportReceiver::Namespace) = receiver {
                 let (namespace, member) = entry.name.split_once('.')?;
                 return namespace_function_relation(
                     test,
@@ -3987,10 +3985,14 @@ pub(crate) fn module_entry_owner(
             ..owner.clone()
         };
     }
-    let static_class = entry
+    let static_class = match entry
         .cross_module
         .as_ref()
-        .and_then(|link| link.static_class.clone());
+        .and_then(|link| link.receiver.as_ref())
+    {
+        Some(TypeScriptImportReceiver::StaticClass(name)) => Some(name.clone()),
+        _ => None,
+    };
     TypeScriptOwner {
         name: entry.name.clone(),
         // A cross-module entry is an export of the importing module.

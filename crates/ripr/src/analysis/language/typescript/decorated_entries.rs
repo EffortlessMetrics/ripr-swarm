@@ -112,7 +112,6 @@ pub(crate) fn assign_decorated_entries(
                     name: method.clone(),
                     exported_as_default: false,
                     class_member: None,
-                    namespace_member: false,
                     instance_factory: false,
                     instance_kind: TypeScriptInstanceKind::default(),
                     hops: 0,

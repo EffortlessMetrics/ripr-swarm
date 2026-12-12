@@ -143,7 +143,9 @@ pub(super) fn outbound(
                 if module_entries::every_mention_is_a_bare_call(scope, local) {
                     calls.push(OutboundImportCall {
                         import: (*binding).clone(),
-                        static_class: Some(class_name.to_owned()),
+                        receiver: Some(TypeScriptImportReceiver::StaticClass(
+                            class_name.to_owned(),
+                        )),
                         entries: vec![module_entries::export_entry(name)],
                     });
                 }

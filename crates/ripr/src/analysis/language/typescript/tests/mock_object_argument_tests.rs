@@ -356,7 +356,6 @@ fn mock_payload_through_a_module_entry_is_not_credited() -> Result<(), String> {
         name: "announce".to_string(),
         exported_as_default: false,
         class_member: None,
-        namespace_member: false,
         decorated: None,
         instance_factory: false,
         instance_kind: TypeScriptInstanceKind::default(),
