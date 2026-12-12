@@ -49,3 +49,14 @@ Command:
 Updated:
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — typescript_inline_require_member_weak_oracle (5)
+
+Reason:
+RIPR-SPEC-0002: #17731 item 5, the withheld repair-start reason names JavaScript for a JavaScript finding (human text only)
+
+Command:
+`cargo xtask goldens bless typescript_inline_require_member_weak_oracle --reason "..."`
+
+Updated:
+- `expected/human.txt`

@@ -48,3 +48,14 @@ Command:
 Updated:
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — javascript_prototype_method_typeof_control (5)
+
+Reason:
+RIPR-SPEC-0002: #17731 item 5, the withheld repair-start reason names JavaScript for a JavaScript finding (human text only)
+
+Command:
+`cargo xtask goldens bless javascript_prototype_method_typeof_control --reason "..."`
+
+Updated:
+- `expected/human.txt`
