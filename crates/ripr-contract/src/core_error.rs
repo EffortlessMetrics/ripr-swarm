@@ -181,6 +181,7 @@ impl CheckFailureKind {
 /// Envelope projection for a `check --json` refusal (#6834): the identity,
 /// repair route, and redaction duty the renderer needs, decided here so no
 /// renderer matches error text or invents taxonomy.
+#[derive(Debug)]
 pub struct CheckRefusal {
     /// The refusal identity, such as a [`CheckFailureKind`] wire word or
     /// [`ANALYSIS_FAILED_IDENTITY`].
@@ -201,6 +202,7 @@ pub struct CheckRefusal {
 /// JSON envelope, SARIF notifications, GitHub annotations, and the badge /
 /// repo-exposure / agent-seam-packets JSON documents — so each format's
 /// refusal document carries the same branchable identity.
+#[derive(Debug)]
 pub struct RefusalNotice {
     /// The refusal identity, as in [`CheckRefusal::identity`].
     pub identity: &'static str,

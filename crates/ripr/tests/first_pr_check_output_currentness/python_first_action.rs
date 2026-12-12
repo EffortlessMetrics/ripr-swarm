@@ -108,6 +108,11 @@ fn python_ledger_reaches_first_action_and_ci_panel() -> Result<(), Box<dyn std::
         Some(&other),
     )?;
     assert_eq!(read(&root, FIRST)?["status"], "stale");
+    ripr(&root, &["reports", "index", "--root", "."])?;
+    let index = fs::read_to_string(root.join("target/ripr/reports/index.md"))?;
+    if !index.contains("First useful action: stale (") {
+        return Err("the index lost the producer's stale first-action status".into());
+    }
     let event = root.join("event.json");
     fs::write(&event, br#"{"repository":{"default_branch":"main"}}"#)?;
     for valid_base in [false, true] {
