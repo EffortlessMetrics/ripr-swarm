@@ -61,6 +61,9 @@ fn verified_parent(child: &Path, deadline: Option<Duration>) -> Option<(PathBuf,
     )
     .ok()?;
     let location = std::str::from_utf8(&location).ok()?.strip_suffix('\n')?;
+    // On Unix a trailing carriage return can be part of the directory name.
+    #[cfg(windows)]
+    let location = location.strip_suffix('\r').unwrap_or(location);
     let parent = Path::new(location).canonicalize().ok()?;
     let relative = child.strip_prefix(&parent).ok()?;
     let key = normalized_key(relative)?;
