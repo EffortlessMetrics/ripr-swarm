@@ -1858,6 +1858,13 @@ impl ClassifiedProbeEvidence {
                                 && reach.only_other_tests_use_owner(test))
                     })
                 },
+                proximity_calls_owner_reaching: &|test| {
+                    context.owner_fn.is_none_or(|owner| {
+                        owner_reach
+                            .get_or_init(|| proximity_reach.owner_reach(&owner.name))
+                            .test_calls_owner_reaching(test)
+                    })
+                },
                 assertion_pins_other_function: &|test, assertion| {
                     context.owner_fn.is_some_and(|owner| {
                         // #12056: a local the assertion reads is the function
@@ -3423,7 +3430,7 @@ fn owner_local_binding_names(owner: &FunctionSummary) -> Vec<String> {
 }
 
 /// Names the owner's signature binds as parameters, without `mut` or `ref`.
-fn owner_parameter_names(owner: &FunctionSummary) -> Vec<String> {
+pub(in crate::analysis) fn owner_parameter_names(owner: &FunctionSummary) -> Vec<String> {
     let mut names = signature_parameters(owner)
         .into_iter()
         .map(|name| {

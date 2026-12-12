@@ -1,0 +1,12 @@
+# Registers the #19151 repo-exposure agreement tests under RIPR-SPEC-0094.
+[[extend]]
+id = "RIPR-SPEC-0094"
+tests = [
+  "crates/ripr/tests/return_value_proximity_constant_token.rs::a_proximity_test_naming_a_constant_does_not_grip_the_repo_seam",
+  "crates/ripr/tests/return_value_proximity_constant_token.rs::an_owner_calling_test_asserting_the_result_still_grips_the_boolean_return_seam",
+  "crates/ripr/tests/return_value_proximity_constant_token.rs::an_owner_calling_test_comparing_with_the_constant_still_grips_the_constructor_seam",
+  "crates/ripr/tests/return_value_proximity_constant_token.rs::a_same_file_test_reaching_the_owner_through_a_helper_keeps_the_repo_grip",
+  "crates/ripr/tests/return_value_proximity_constant_token.rs::a_same_file_helper_that_does_not_reach_the_owner_does_not_grip_the_repo_seam",
+  "crates/ripr/tests/return_value_proximity_constant_token.rs::a_wrapped_signature_exempts_the_owner_parameters_too",
+  "crates/ripr/tests/return_value_proximity_constant_token.rs::a_conversion_owner_observed_through_into_keeps_the_repo_grip",
+]

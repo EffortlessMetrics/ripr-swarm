@@ -300,7 +300,8 @@ pub(in crate::analysis) use reveal::{
     predicate_initialized_field,
 };
 pub(in crate::analysis) use reveal::{
-    only_proximity_oracles, reveal_outcome, test_body_shadows_owner,
+    assertion_shares_only_constant_names, only_proximity_oracles, reveal_outcome,
+    test_body_shadows_owner,
 };
 pub(in crate::analysis) use slice_boundary::refine_slice_boundary;
 pub(in crate::analysis) use slice_counter_boundary::refine_slice_counter_boundary;

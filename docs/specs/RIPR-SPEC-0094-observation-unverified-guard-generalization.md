@@ -1429,3 +1429,133 @@ indexed files conservatively withhold the bounded exception, including when
 they occur outside the receiver file. This is a workspace-wide unknown, not
 general expansion or alias support. Token confirmation retains its independent
 identity gates even when this kind-only exception refuses an assertion.
+
+## A shared constant in a proximity-only test (#18943)
+
+A `return_value` probe is confirmed by a token match (Part A). A crate constant
+the changed expression uses (`MIB` in `self.0 >= MIB`) is not scoped to the
+owner, so any related assertion naming it matched. That included a test related
+only by `same_test_file` or `same_module` with miss `no_call_path`: its
+assertion never calls or reaches the owner. The related-test relation keeps such
+a test crediting strength when it calls any unindexed lowercase function
+(`units.len()`), because that call may reach the owner through dispatch the
+index cannot see. This example read `exposed`:
+
+```rust
+pub const MIB: u64 = 1_048_576;
+pub fn is_at_least_mib(&self) -> bool { self.0 >= MIB }   // changed
+
+#[test] fn mib_constant() {            // same file, calls nothing indexed
+    let units = [1u64, 2];
+    assert_eq!(units.len() as u64 * MIB, 2_097_152);
+}
+#[test] fn is_at_least_mib_smoke() { let _ = Size::mib(2).is_at_least_mib(); }
+```
+
+Rule, for `ProbeFamily::ReturnValue`: when another related test reaches the
+owner by a call, a test related only by file or module cannot confirm
+observation through a shared constant-like token (upper-case name such as
+`MIB`, `MAX_ORDER`). Other shared names keep the same-file credit
+(#4486, #9167): a lower-case token may be the owner's own name or a value a
+same-file entry point carries to it. Its assertion keeps its strength but no
+longer clears `observation_unverified`, so the finding reads `weakly_exposed`
+unless another assertion confirms it. The summary then says the only assertion
+naming the changed expression's items sits in a test that reaches nothing.
+Convention identifies the constant (an upper-case token), not name resolution;
+a constant spelled in lower case keeps today's reading (fail-open limit). The
+rule uses the same opaque-macro allowances as the proximity strength rule
+(#7763, #9167) and leaves shared-variant probes to their own gate (#6297,
+#7063). Owner-call pins are untouched: they need a call of the owner, which a
+proximity-only test does not make. A proximity-only test that names a call
+path to the owner keeps its confirmation: it calls an indexed function with a
+name path to the owner (a same-file helper or wrapper, as in
+`assert_eq!(capped(30), LIMIT)` where `capped` calls the owner). Only that
+positive evidence counts. An unindexed lower-case call (`units.len()`) is not
+such a path, nor is an indexed helper with no name path to the owner, nor a
+name walk that is blind to the path (implicit trait dispatch for an owner such
+as `Default::default` or `Clone::clone`, a `macro_rules!` body naming the
+owner, a chain past the transitive depth): a blind walk would admit every test.
+
+Documented limits. When no related test reaches the owner by a call, the
+established reading is unchanged. The helper allowance is keyed by name and
+by call, not by what the assertion reads: a proximity test that calls a
+reaching helper but asserts only on the constant, or calls a different function
+sharing a reaching helper's name or the owner's own name (`String::new()` for
+an owner `Size::new`), keeps the reading it had before this rule (fail-open,
+unchanged). A test-only helper (declared inside the test module or under
+`#[cfg(test)]`), a helper called through an import alias (`use super::check as
+c`) or a local binding (`let c = check;`), and a helper that reaches the owner
+only through a macro or a chain past the transitive depth are not named paths,
+so such a test loses the constant-token confirmation (conservative:
+`weakly_exposed` even where it asserts on the helper's result). A qualified
+spelling (`Self::MIB`, `Size::MIB`) is the same constant name and is withheld;
+a type name (`Size`) is not constant-like and is not covered.
+
+The `predicate` family shares the confirmation path but is not extended:
+its infection stage needs a test input matching the changed boundary, and a
+constant boundary is never matched, so `self.0 >= MIB` stays `weakly_exposed`
+(weak infection) with boundary inputs, assertions or neither. That is pinned by
+the public-API tests; a future infection change that matches constant
+boundaries must revisit the predicate gate.
+
+Control: the same crate whose smoke test asserts
+`assert!(Size::mib(2).is_at_least_mib()); assert!(!Size(1).is_at_least_mib());`
+still reads `exposed`, as does a changed `mib` whose own test asserts
+`Size::mib(2).0 == 2 * MIB` beside the same proximity-only `mib_constant`.
+
+Static evidence only: a withheld confirmation says the syntax does not tie the
+assertion to the owner, not that the test would pass for a wrong value.
+
+### Repo exposure agrees (#19151)
+
+`ripr check --mode ready --format repo-exposure-json` grades a seam through its
+own grip path, so the withholding above did not reach it: the `is_at_least_mib`
+and `Size::mib` `return_value` seams stayed `strongly_gripped` on the
+proximity-only `mib_constant`. Acceptance: for a `return_value` seam, when
+another related test reaches the owner by a call, an oracle of a test related
+only by proximity (or by assertion affinity, a name match for a function owner)
+whose operands share only upper-case constant names with the seam's expression
+is not credited to the seam's stages. It applies the same constant-like rule as
+the check path (`argument_fold::is_const_like`, the same assertion operand
+text), the same opaque-macro allowances and the same named-call-path
+allowance (a proximity-only test that calls the owner or an indexed function
+with a name path to it, as in `assert_eq!(capped(30), LIMIT)` where `capped`
+calls the owner, keeps its oracle); the owner's own parameters and
+digit literals do not count as a confirming name (they confirm only an
+assertion bound to the owner, which a proximity-only test is not). `mib_constant`
+calls neither `is_at_least_mib` nor `Size::mib` and compares a value built from
+`units.len()` with `MIB`, so after the change it supplies no oracle for either
+seam and, with the only owner-calling test asserting nothing, both read
+`reachable_unrevealed` rather than `strongly_gripped` (the check finding reads
+`weakly_exposed`: it keeps the withheld assertion as a weak oracle). The
+controls hold: a test that calls the owner and asserts its result keeps
+`is_at_least_mib` `strongly_gripped`, and `assert_eq!(Size::mib(2).0, 2 * MIB)`
+keeps `Size::mib` `strongly_gripped`. The honesty corpus pins both readings
+on committed repo-exposure reports: `rust_repo_proximity_constant_token_withheld`
+(`Size::mib` reads `reachable_unrevealed`, with `mib_constant` supplying no
+oracle) and `rust_repo_proximity_constant_token_helper_path_grips` (the
+named-call-path allowance keeps `clamp` `strongly_gripped`).
+
+Documented limits of the repo reading. The named-call-path allowance is the
+check path's, with its limits: a test-only helper (declared in the test module
+or under `#[cfg(test)]`), a helper called through an import alias or a local
+binding, and a function passed by path (`values.map(wrap)`) are not named
+paths. `ripr check` keeps such a test's assertion as a weak oracle
+(`weakly_exposed`); the repo seam drops the oracle, so with no other oracle it
+reads `reachable_unrevealed` (conservative). The rule refuses only a
+constant-name tie: a same-file assertion that shares no name with the seam
+expression, or shares a method, field, type or owner-local name, keeps the
+repo credit it had, where `ripr check` may withhold it (fail-open to the
+earlier repo reading). An owner the name walk cannot follow is left to the
+earlier repo reading: a test with no named call may still run it, and dropping
+its oracle would publish a seam with no oracle where `ripr check` only weakens
+the assertion (fail-open; `ripr check` withholds for these owners). The walk
+is blind when the owner, or any function with a name path to it, is a trait
+method the language calls without naming it (`From::from` run by `.into()`,
+`Default::default`, `Display::fmt`; so a constructor that a `Display` impl
+calls is included), when a `macro_rules!` body mentions the name of the owner
+or of such a function as an identifier (a macro parameter spelled like the
+owner counts, whether or not the macro calls it), or when the chain passes the
+transitive depth. An inherent method that merely shares such a name (`Size::from`,
+`Size::clone`) is not blind. The `predicate_boundary` seam on the same
+expression is not covered.
