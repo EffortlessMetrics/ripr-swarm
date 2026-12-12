@@ -520,8 +520,27 @@ fn missing_check_preserves_comparisons_inside_a_script_finding() -> Result<(), S
     let mut card = gap_card("src/discount.ts", 2);
     card["gap_id"] = json!("gap:pr:gap:typescript:src/discount.ts:discount:predicate_boundary");
     card["language"] = json!("typescript");
-    for op in [" > ", " < ", " >= ", " <= ", ">", "<", ">=", "<="] {
-        let expression = format!("return total{op}100 ? 10 : 0;");
+    for comparison in [
+        "total > 100",
+        "total < 100",
+        "total >= 100",
+        "total <= 100",
+        "total>100",
+        "total<100",
+        "total>=100",
+        "total<=100",
+        "total> 100",
+        "total< 100",
+        "total >-1",
+        "total>-1",
+        "total<-1",
+        "total>.5",
+        "total<.5",
+        "total<-.5",
+        "total> - .5",
+        "total<+1",
+    ] {
+        let expression = format!("return {comparison} ? 10 : 0;");
         card["missing_discriminator"] = json!(format!(
             "predicate changed at src/discount.ts:2: `{expression}` <img src=x> | @team"
         ));
@@ -534,6 +553,11 @@ fn missing_check_preserves_comparisons_inside_a_script_finding() -> Result<(), S
             "{body}"
         );
     }
+    assert_eq!(
+        clean_cell("<-tag> <.tag> <+tag> <b>text</b>", true),
+        "(-tag) (.tag) (+tag) (b)text(/b)"
+    );
+    assert_eq!(code("total>-1"), "`total)-1`");
     Ok(())
 }
 

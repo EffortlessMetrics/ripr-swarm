@@ -240,12 +240,13 @@ fn clean_cell(raw: &str, preserve_comparisons: bool) -> String {
         match ch {
             '`' => out.push('\''),
             '|' => out.push('/'),
-            // A missing check can quote the changed expression. A space,
-            // digit or equals sign after '<' cannot begin an HTML tag.
+            // A missing check can quote the changed expression. Keep
+            // comparisons without accepting '<' before an HTML tag name.
             '<' | '>'
                 if preserve_comparisons
-                    && (matches!(chars.peek(), Some('=' | '0'..='9'))
-                        || (out.ends_with(' ') && chars.peek() == Some(&' '))) =>
+                    && (chars.peek() == Some(&'=')
+                        || (out.ends_with(' ') && chars.peek() == Some(&' '))
+                        || starts_numeric_operand(chars.clone())) =>
             {
                 out.push(ch)
             }
@@ -261,6 +262,19 @@ fn clean_cell(raw: &str, preserve_comparisons: bool) -> String {
         }
     }
     out
+}
+
+// Look only within the cell's length limit. A sign or decimal point
+// alone is insufficient, so text such as `<-tag>` still gets cleaned.
+fn starts_numeric_operand(mut chars: impl Iterator<Item = char>) -> bool {
+    let mut first = chars.find(|ch| !ch.is_ascii_whitespace());
+    if matches!(first, Some('+' | '-')) {
+        first = chars.find(|ch| !ch.is_ascii_whitespace());
+    }
+    if first == Some('.') {
+        first = chars.next();
+    }
+    matches!(first, Some('0'..='9'))
 }
 
 fn code(raw: &str) -> String {
