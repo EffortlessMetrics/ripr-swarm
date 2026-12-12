@@ -107,6 +107,7 @@ fn pilot_context(artifacts: &PilotArtifacts) -> PilotSummaryContext<'_> {
         seam_limit: None,
         repo_exposure_byte_bound: None,
         inventory_evidence_limitations: &[],
+        requested_base: None,
     }
 }
 
@@ -190,6 +191,7 @@ fn pilot_context_with_python<'a>(
         seam_limit: None,
         repo_exposure_byte_bound: None,
         inventory_evidence_limitations: &[],
+        requested_base: None,
     }
 }
 
@@ -1236,6 +1238,7 @@ fn pilot_summary_json_contains_config_state_artifacts_and_next_commands() {
         seam_limit: None,
         repo_exposure_byte_bound: None,
         inventory_evidence_limitations: &[],
+        requested_base: None,
     };
 
     let json = crate::testing::cwd_placeholder::project_cwd_text(&render_pilot_summary_json(
@@ -1821,6 +1824,7 @@ fn timeout_summary_json_is_partial_and_points_to_retry() {
         seam_limit: None,
         repo_exposure_byte_bound: None,
         inventory_evidence_limitations: &[],
+        requested_base: None,
     };
 
     let json = render_pilot_timeout_summary_json(context);
@@ -1884,6 +1888,7 @@ fn pilot_context_without_config<'a>(artifacts: &'a PilotArtifacts) -> PilotSumma
         seam_limit: None,
         repo_exposure_byte_bound: None,
         inventory_evidence_limitations: &[],
+        requested_base: None,
     }
 }
 
@@ -6392,6 +6397,28 @@ fn pilot_renderers_say_whether_the_top_recommendation_is_in_the_current_change()
             "For the change itself, run `ripr check --root {bound} --worktree`."
         )),
         "{worktree_md}"
+    );
+
+    // #17423: with `pilot --base`, the follow-up check reads the same range,
+    // not the default branch check would pick on its own.
+    let based_context = PilotSummaryContext {
+        current_change: Some(&uncommitted),
+        requested_base: Some("origin/release-1"),
+        ..pilot_context(&artifacts)
+    };
+    let based_terminal = render_pilot_terminal(&entries, based_context);
+    assert!(
+        based_terminal.contains(&format!(
+            "For the change itself, run: ripr check --root {bound} --base origin/release-1 --worktree\n"
+        )),
+        "{based_terminal}"
+    );
+    let based_md = render_pilot_summary_md(&entries, based_context);
+    assert!(
+        based_md.contains(&format!(
+            "For the change itself, run `ripr check --root {bound} --base origin/release-1 --worktree`."
+        )),
+        "{based_md}"
     );
 
     // The Inspected block names the change-first scope when there is a change.
