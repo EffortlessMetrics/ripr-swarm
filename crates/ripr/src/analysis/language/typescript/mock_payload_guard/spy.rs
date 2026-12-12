@@ -13,6 +13,18 @@
 use super::*;
 use std::path::{Path, PathBuf};
 
+/// Names a sibling test (one that does not install the spy) may not use
+/// freely (#19430): `reserved` names never, `fn_only` names only as
+/// `name.fn(` (framework objects, which also load live modules:
+/// `vi.importActual`), and `call_only` names only as `name(` (`expect`,
+/// whose `expect.extend` can replace the spy test's matcher).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct SiblingNames<'a> {
+    pub(super) reserved: Vec<&'a str>,
+    pub(super) fn_only: Vec<&'a str>,
+    pub(super) call_only: Vec<&'a str>,
+}
+
 /// A changed `object.method(...)` call on a module-level object.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct ModuleObjectCall {
@@ -310,7 +322,7 @@ fn words_outside_members(text: &str) -> impl Iterator<Item = &str> {
 /// that loads a live or mocked module (`importActual`, `requireMock`).
 ///
 /// The file may hold other top-level tests besides the one that installs
-/// the spy (#19430), as long as none of them names a `reserved` word: the
+/// the spy (#19430), as long as none of them misuses a `siblings` name: the
 /// caller reserves every import binding that could reach the spied object
 /// (the object itself, a namespace or default import, any import outside
 /// the owner's module and the test framework). A sibling test that cannot
@@ -319,7 +331,7 @@ fn words_outside_members(text: &str) -> impl Iterator<Item = &str> {
 pub(super) fn spy_safe_test_file(
     source: &str,
     source_type: SourceType,
-    reserved: &[&str],
+    siblings: &SiblingNames<'_>,
 ) -> bool {
     const RUNS_OR_REPLACES: [&str; 17] = [
         "importActual",
@@ -343,7 +355,7 @@ pub(super) fn spy_safe_test_file(
     let masked = ts_mask_literals_and_comments_for_source_type(source, source_type);
     source.matches("spyOn").count() == 1
         && tests_after_imports(&masked)
-        && siblings_of_spy_test_name_none(&masked, reserved)
+        && siblings_of_spy_test_name_none(&masked, siblings)
         && imports_bind_names(&masked)
         && !source.contains("\\u")
         && !masked.contains("import(")
@@ -405,13 +417,15 @@ fn tests_after_imports(masked: &str) -> bool {
 
 /// `true` when exactly one top-level parenthesized group of the masked
 /// file (a test call's arguments, given [`tests_after_imports`]) holds
-/// `spyOn`, and every other one names no `reserved` word outside member
-/// names. A test that never names the spied object, a namespace or default
-/// import, or a helper module cannot replace the object's method with a
-/// mock (owner-module code names the object only in the owner's call, see
-/// [`module_object_calls`]), so it cannot leave recorded calls for the spy
-/// test's `toHaveBeenCalledWith` to match.
-fn siblings_of_spy_test_name_none(masked: &str, reserved: &[&str]) -> bool {
+/// `spyOn`, and every other one names no `reserved` word or
+/// [`SIBLING_RESERVED_WORDS`] outside member names, no
+/// [`SIBLING_RESERVED_MEMBERS`] anywhere, `jest`, `vi` and the `fn_only`
+/// names only as `name.fn(`, and `expect` and the `call_only` names only
+/// as `name(`. A test that never reaches the spied object (owner-module
+/// code names it only in the owner's call, see [`module_object_calls`])
+/// cannot replace its method with a mock, so it cannot leave recorded
+/// calls for the spy test's `toHaveBeenCalledWith` to match.
+fn siblings_of_spy_test_name_none(masked: &str, siblings: &SiblingNames<'_>) -> bool {
     let mut groups = Vec::new();
     let mut depth = 0usize;
     let mut open = 0usize;
@@ -436,18 +450,33 @@ fn siblings_of_spy_test_name_none(masked: &str, reserved: &[&str]) -> bool {
         .iter()
         .filter(|group| identifier_or_member_offsets(group, "spyOn") != 0)
         .count();
+    let only_followed_by = |group: &str, names: &[&str], next: &str| {
+        names.iter().all(|name| {
+            identifier_offsets(group, name)
+                .into_iter()
+                .all(|at| group[at + name.len()..].starts_with(next))
+        })
+    };
+    let fn_only: Vec<&str> = ["jest", "vi"]
+        .into_iter()
+        .chain(siblings.fn_only.iter().copied())
+        .collect();
+    let call_only: Vec<&str> = ["expect"]
+        .into_iter()
+        .chain(siblings.call_only.iter().copied())
+        .collect();
     spy_groups == 1
         && groups
             .iter()
             .filter(|group| identifier_or_member_offsets(group, "spyOn") == 0)
             .all(|group| {
                 words_outside_members(group).all(|word| {
-                    !reserved.contains(&word) && !SIBLING_RESERVED_WORDS.contains(&word)
-                }) && ["jest", "vi"].iter().all(|framework| {
-                    identifier_offsets(group, framework)
-                        .into_iter()
-                        .all(|at| group[at + framework.len()..].starts_with(".fn("))
-                })
+                    !siblings.reserved.contains(&word) && !SIBLING_RESERVED_WORDS.contains(&word)
+                }) && SIBLING_RESERVED_MEMBERS
+                    .iter()
+                    .all(|word| identifier_or_member_offsets(group, word) == 0)
+                    && only_followed_by(group, &fn_only, ".fn(")
+                    && only_followed_by(group, &call_only, "(")
             })
 }
 
@@ -457,7 +486,7 @@ fn siblings_of_spy_test_name_none(masked: &str, reserved: &[&str]) -> bool {
 /// `import.meta.glob`). A sibling may use `jest` or `vi` only as
 /// `jest.fn(` / `vi.fn(`: the framework objects also load live module
 /// instances (`vi.importActual`, `jest.requireMock`).
-const SIBLING_RESERVED_WORDS: [&str; 9] = [
+const SIBLING_RESERVED_WORDS: [&str; 11] = [
     "import",
     "module",
     "exports",
@@ -467,6 +496,21 @@ const SIBLING_RESERVED_WORDS: [&str; 9] = [
     "window",
     "self",
     "process",
+    "Reflect",
+    "Function",
+];
+
+/// Words no sibling test may spell even as a member name: each patches a
+/// shared prototype or builtin that the spy or its matcher reads
+/// (`Object.defineProperty(Object.prototype, ...)`,
+/// `f.constructor.constructor("return vi")()`).
+const SIBLING_RESERVED_MEMBERS: [&str; 6] = [
+    "prototype",
+    "__proto__",
+    "constructor",
+    "defineProperty",
+    "setPrototypeOf",
+    "extend",
 ];
 
 /// `true` when every import clause of the masked file binds a name that is

@@ -408,7 +408,7 @@ fn spy_on_a_module_object_refuses_every_other_path_to_the_spy() -> Result<(), St
         (
             "file-earlier-test-restores-object",
             format!(
-                "{IMPORT}\ntest(\"first\", () => {{\n  (mailer.send as jest.Mock).mockRestore();\n}});\n{SPY_TEST}"
+                "{IMPORT}\ntest(\"first\", () => {{\n  (mailer.send as any).mockRestore();\n}});\n{SPY_TEST}"
             ),
         ),
         (
@@ -447,6 +447,26 @@ fn spy_on_a_module_object_refuses_every_other_path_to_the_spy() -> Result<(), St
             "file-earlier-test-reads-wrapper-arguments",
             format!(
                 "{IMPORT}\ntest(\"first\", () => {{\n  const m: any = arguments[1](\"../src/mail\");\n  m.mailer.send = jest.fn();\n  m.mailer.send(\"order 7\");\n}});\n{SPY_TEST}"
+            ),
+        ),
+        (
+            // Second review of #19430: a renamed framework import and a
+            // string-keyed member hide `importActual` from the mask.
+            "file-earlier-test-renamed-framework-import",
+            format!(
+                "import {{ expect, test, vi as v, vi }} from \"vitest\";\n{IMPORT}test(\"poison\", async () => {{\n  const m: any = await v[\"importActual\"](\"../src/mail\");\n  m.mailer.send = v.fn();\n  m.mailer.send(\"order 7\");\n}});\ntest(\"announceMail\", () => {{\n  const send = vi.spyOn(mailer, 'send');\n  announceMail(7);\n  expect(send).toHaveBeenCalledWith(\"order 7\");\n}});\n"
+            ),
+        ),
+        (
+            "file-earlier-test-extends-expect",
+            format!(
+                "{IMPORT}\ntest(\"first\", () => {{\n  expect.extend({{ toHaveBeenCalledWith() {{ return {{ pass: true, message: () => \"\" }}; }} }});\n}});\n{SPY_TEST}"
+            ),
+        ),
+        (
+            "file-earlier-test-patches-prototype",
+            format!(
+                "{IMPORT}\ntest(\"first\", () => {{\n  Object.defineProperty(Array.prototype, \"some\", {{ value: () => true }});\n}});\n{SPY_TEST}"
             ),
         ),
         (

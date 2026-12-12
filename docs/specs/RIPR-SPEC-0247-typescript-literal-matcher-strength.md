@@ -265,11 +265,17 @@ payload reads `mock_expectation` / strong when all of these hold:
   only the test holding `spyOn` may name `o`, any namespace or default
   import, or any binding imported from outside the owner's module and
   the test framework; every other test may name the owner's other
-  exports and framework words, but not `import`, `module`, `exports`,
-  `arguments`, `globalThis`, `global`, `window`, `self` or `process`,
-  and `jest` or `vi` only as `jest.fn(` / `vi.fn(` (each other route
-  loads a live module instance without naming `o`: `vi.importActual`,
-  `module.children`, the CommonJS wrapper's `arguments[1]`); the file
+  exports, but not `import`, `module`, `exports`, `arguments`,
+  `globalThis`, `global`, `window`, `self`, `process`, `Reflect` or
+  `Function`, nor spell `prototype`, `__proto__`, `constructor`,
+  `defineProperty`, `setPrototypeOf` or `extend` even as a member; it
+  uses `jest`, `vi` and every other framework import (renamed or
+  namespace ones included) only as `x.fn(`, and `expect`, `test` and
+  `it` only as calls (each other route loads a live module instance
+  without naming `o`, or replaces what the spy or its matcher reads:
+  `vi.importActual`, `v["importActual"]` through `vi as v`,
+  `module.children`, the CommonJS wrapper's `arguments[1]`,
+  `expect.extend`, a builtin prototype patch); the file
   also has no `importActual`, `importMock`, `requireMock`, `setMock` or
   `createMockFromModule`. Owner-module code names `o` only in the
   owner's call, so a test that cannot name `o` cannot make `o.m` a mock
@@ -295,7 +301,10 @@ left calls on the spy. Known limit: code ripr does not read, a Jest `automock` o
 `restoreMocks` setting, a Jest
 `setupFiles` / `setupFilesAfterEnv` module or a Vitest run with
 `isolate: false` whose earlier file left `o.m` a mock with calls, can
-still satisfy the assertion.
+still satisfy the assertion. The sibling-test words above close the
+in-file routes ripr can read; deliberately obscured global patching in
+a sibling test (a builtin reached through a computed name) is out of
+scope, as it is for every static rule.
 No module mock, reset or isolation means the test's `o` and the owner's
 `o` are one object. A spy that keeps the method's implementation records
 the call either way. A different spied method, a spy on an object
@@ -654,7 +663,9 @@ gap.
     `mockRestore()`, a later `mailer.send("x")`, inside a template
     included), a namespace or default import of the module, or a
     framework or wrapper route to the module (`vi.importActual(...)`,
-    `module.children`, `arguments[1]`, `const m = jest`), a
+    `v["importActual"]` through `vi as v`, `module.children`,
+    `arguments[1]`, `const m = jest`), an `expect.extend(...)` or a
+    builtin prototype patch, a
     `describe` wrapper, a top-level statement, a side-effect, empty or
     `type` import, or an import from any other module.
 

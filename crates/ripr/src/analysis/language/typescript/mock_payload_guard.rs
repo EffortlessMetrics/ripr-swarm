@@ -148,25 +148,29 @@ impl MockCallFacts {
                 continue;
             }
             seen.push(&test.file);
-            // A sibling test may name only owner-module exports other than
-            // the spied objects, and framework imports (#19430).
-            let reserved: Vec<&str> = test
-                .imports_in_file
-                .iter()
-                .filter(|import| {
-                    let sibling_safe = TEST_FRAMEWORK_MODULES.contains(&import.source.as_str())
-                        || (!import.namespace
-                            && import.imported.as_deref().is_some_and(|imported| {
-                                imported != "default"
-                                    && !self.module_calls.iter().any(|call| call.object == imported)
-                            })
-                            && imports_owner_module(import, &test.file));
-                    !sibling_safe
-                })
-                .map(|import| import.local.as_str())
-                .collect();
+            // A sibling test may name owner-module exports other than the
+            // spied objects freely, `expect`, `test` and `it` only as calls,
+            // and other framework imports only as `x.fn(` (#19430).
+            let mut siblings = spy::SiblingNames::default();
+            for import in &test.imports_in_file {
+                let local = import.local.as_str();
+                let imported = import.imported.as_deref().filter(|_| !import.namespace);
+                if TEST_FRAMEWORK_MODULES.contains(&import.source.as_str()) {
+                    if matches!(imported, Some("expect" | "test" | "it")) {
+                        siblings.call_only.push(local);
+                    } else {
+                        siblings.fn_only.push(local);
+                    }
+                } else if !imported.is_some_and(|imported| {
+                    imported != "default"
+                        && !self.module_calls.iter().any(|call| call.object == imported)
+                }) || !imports_owner_module(import, &test.file)
+                {
+                    siblings.reserved.push(local);
+                }
+            }
             if !read_file(&test.file).is_some_and(|source| {
-                spy::spy_safe_test_file(&source, source_type_for(&test.file), &reserved)
+                spy::spy_safe_test_file(&source, source_type_for(&test.file), &siblings)
             }) {
                 continue;
             }
