@@ -1078,6 +1078,7 @@ fn routed_result_with_vscode(
         ("GITHUB_TESTS_RESULT", heavy),
         // The H-only policy preflight (#17438) never runs in a qualification phase.
         ("ADMISSION_POLICY_RESULT", "skipped"),
+        ("ADMISSION_FOCUSED_RESULT", "skipped"),
         // This fixture isolates aggregate selection. The actual late shell and
         // its changing API inputs run in routed_dispatch_result.rs.
         (

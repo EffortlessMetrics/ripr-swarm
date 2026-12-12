@@ -58,7 +58,7 @@ The two phases use the same required context and native Actions job lifetime:
 
 | Subject | Phase | Required work |
 | --- | --- | --- |
-| Ordinary labelled H, with protected-base `native-h-admission-v1` | `admission` | Exact-head candidate/cut/scope admission, current source review, live PR/review/thread checks and same-run/attempt/succession checks, then the gates' repository policy preflight (`xtask ci-policy`) on the admitted PR preview. No product build, test, docs-gate or extension jobs. |
+| Ordinary labelled H, with protected-base `native-h-admission-v1` | `admission` | Exact-head candidate/cut/scope admission, current source review, live PR/review/thread checks and same-run/attempt/succession checks, then the gates' repository policy preflight (`xtask ci-policy`) on the admitted PR preview and, unless docs-only, a check for a green `Focused Tests` run with filter `all()` on the admitted head. No product build, test, docs-gate or extension jobs. |
 | H based on a trusted bundle without the capability | `qualification` | Existing full selected PR qualification. This includes the enabling PR itself. |
 | Actual native G | `qualification` | Existing selected hosted gates and both test shards, or the docs gate, plus applicable extension proof and final constituent currentness checks. |
 | History-sync H or allowed manual main request | `qualification` | Existing full qualification and all route-specific authorization/composition checks. |
@@ -76,6 +76,38 @@ in the separate `Repository policy preflight for the admitted head` job. It
 costs one hosted job of about 11 minutes per request. The Result requires it to
 succeed on H and to be skipped on every qualification. G still runs the full
 gates, so this job proves nothing about G and authorizes nothing.
+
+**H Focused Tests evidence (#17709).** From 2026-12-10 22:00Z to 2026-12-12
+06:00Z, 258 of 525 merge-group runs that did not go green had a failed test
+shard. A 60-run sample showed about 12 distinct failing tests, and each one held
+the queue for 1 to 4 hours
+([measurement](https://github.com/EffortlessMetrics/ripr-swarm/issues/17709#issuecomment-7646947750)).
+Those tests were never run before enqueue, because the `ripr` lib test does not
+build in a session container. The H request therefore runs the `Focused Tests
+evidence for the admitted head` job unless the request is docs-only. It reads
+the change set of the admitted preview (`github.sha` against its first parent)
+and maps paths to packages: `crates/ripr-contract` needs `ripr-contract` and
+`ripr`, `crates/ripr` needs `ripr`, `xtask` needs `xtask`, `tools/repo-policy`
+needs `repo-policy`, workspace manifests and toolchain files need all four,
+workflows, `policy` and `tools/ci` need `xtask` and `repo-policy`, other docs
+need `xtask`, changelog fragments need nothing, and any other path needs `ripr`,
+`xtask` and `repo-policy`. A workflow, policy, CI-tool or docs path also needs
+`ripr` or `ripr-contract` when that crate's sources name the file, as with
+`.github/actions/ripr-check/action.yml` and `docs/CI.md`. It then requires a
+successful `workflow_dispatch` run of `focused-tests.yml` on the PR's own branch
+in this repository, whose title shows filter exactly `all()` and packages that
+include every required one. The run must be on the admitted head, or on an
+earlier head of the branch whose own change set is the same: GitHub's comparison
+of that head with the preview's base lists the same paths, statuses and
+resulting blobs as the preview's own diff (renames, copies, more than 300 files
+or an unreadable comparison never count; at most five earlier heads are
+checked). So updating the branch from main does not force a new run while main
+keeps moving. Otherwise it fails and prints the dispatch command. The job only reads the Actions API, so it costs seconds; the
+author's focused run is the real cost, paid once per head instead of once per
+queue ejection. The Result requires the job to succeed on a non-docs H, and to
+be skipped on a docs-only H and on every qualification. A fork head cannot
+supply this evidence. The focused run is a precondition for admission only;
+the queue's G still runs every shard and stays the proof of record.
 
 The capability is an output of the existing hash-verified admission action,
 checked out from P's immutable first parent for PRs and G's base for queue runs.
@@ -231,9 +263,9 @@ readback. No resident polling worker is needed while native CI owns the wait.
 The `ripr` lib test does not build in a 15 GB cloud session container, so a
 change that touches it can otherwise reach the merge queue with its unit tests
 never run. A failing test there ejects the entry and rebuilds every entry behind
-it. Before the final review and enqueue, run the tests the change touches on a
-GitHub-hosted runner with the manual `Focused Tests` workflow
-(`focused-tests.yml`) on the pushed branch:
+it. Run the tests the change touches on a GitHub-hosted runner with the manual
+`Focused Tests` workflow (`focused-tests.yml`) on the pushed branch. While
+iterating, a narrow filter is fine:
 
 ```bash
 gh api -X POST repos/EffortlessMetrics/ripr-swarm/actions/workflows/focused-tests.yml/dispatches \
@@ -245,10 +277,16 @@ gh api -X POST repos/EffortlessMetrics/ripr-swarm/actions/workflows/focused-test
 fails rather than passing. Read the run with
 `actions/workflows/focused-tests.yml/runs?branch=<branch>` and check that its
 `head_sha` is the head you will enqueue. The branch must contain the workflow
-file, so a branch cut before it landed merges main first. This run is
-development evidence only: it is not qualification, not a required check and not
-merge authority, and the queue's `Ripr Rust Small Result` stays the proof of
-record.
+file, so a branch cut before it landed merges main first.
+
+Before applying `merge-ready` to a change that is not docs-only, dispatch it
+once more on the final head with filter `all()` and the packages H requires
+(see [H Focused Tests evidence](#native-h-admission-and-g-qualification)), wait
+for green, then apply the label. A failed H prints the exact command. A commit
+that changes the PR's own files needs a new run; merging main into the branch
+does not. This run is admission evidence only: it is not
+qualification and not merge authority, and the queue's `Ripr Rust Small Result`
+stays the proof of record.
 
 Keep H (reviewed head), P (historical PR synthetic merge), G (native queue
 composition) and M (actual landed commit/tree) distinct. A green P does not prove

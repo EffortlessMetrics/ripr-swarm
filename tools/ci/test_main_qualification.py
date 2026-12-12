@@ -31,7 +31,8 @@ RUN_PATH = f"actions/runs/{RUN}"
 MAIN = "git/ref/heads/main"
 
 
-def fixture(docs=False, extension=False, legacy=False, failure_stops=False, admission_policy=None):
+def fixture(docs=False, extension=False, legacy=False, failure_stops=False, admission_policy=None,
+            admission_focused=None):
     branch = f"gh-readonly-queue/main/pr-7-{OTHER}"
     run = dict(id=RUN, run_attempt=ATTEMPT, run_number=99, check_suite_id=456,
                workflow_id=279777287, path=".github/workflows/routed-rust.yml",
@@ -52,6 +53,8 @@ def fixture(docs=False, extension=False, legacy=False, failure_stops=False, admi
                          "Stop the merge group after a hosted test failure": "skipped"})
     if admission_policy:
         outcomes["Repository policy preflight for the admitted head"] = admission_policy
+    if admission_focused:
+        outcomes["Focused Tests evidence for the admitted head"] = admission_focused
     if legacy:
         outcomes.update({"Route Ripr Rust Small": "success", "Ripr Rust Small on CX43": "skipped",
                          "Ripr Rust Small on CPX42": "skipped", "Ripr Rust Small on CX53": "skipped"})
@@ -202,6 +205,16 @@ class MainQualificationTests(unittest.TestCase):
             with self.subTest(conclusion=conclusion):
                 self.unknown(fixture(failure_stops=True, admission_policy=conclusion))
         self.unknown(fixture(legacy=True, admission_policy="skipped"))
+
+    def test_admission_focused_row_is_skipped_housekeeping_never_proof(self):
+        for docs in (False, True):
+            with self.subTest(docs=docs):
+                self.assertEqual(self.observe(fixture(docs=docs, failure_stops=True, admission_policy="skipped",
+                                                      admission_focused="skipped"))["verdict"], "green")
+        for conclusion in ("success", "failure", "cancelled"):
+            with self.subTest(conclusion=conclusion):
+                self.unknown(fixture(failure_stops=True, admission_policy="skipped", admission_focused=conclusion))
+        self.unknown(fixture(legacy=True, admission_focused="skipped"))
 
     def test_skipped_stops_do_not_admit_other_roster_changes(self):
         for replacement in ("Unexpected skipped job", "Stop the merge group after a hosted test failure"):
