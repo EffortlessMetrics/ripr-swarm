@@ -5,6 +5,7 @@
 
 use super::owners_tests::{extract_owners, extract_tests};
 use super::*;
+use crate::domain::RelatedTestMiss;
 use std::path::Path;
 
 const VERSION_PY: &str = "def _validate_epoch(epoch):\n    if epoch >= 0:\n        return epoch\n    raise ValueError('bad')\n\n\nclass Version:\n    def __init__(self, text):\n        self.epoch = _validate_epoch(int(text))\n";
@@ -54,11 +55,14 @@ fn given_a_test_that_constructs_the_caller_class_when_the_private_helper_changes
     assert_eq!(finding.related_tests.len(), 1);
     let row = &finding.related_tests[0];
     assert_eq!(row.name, "test_epoch_zero");
+    // #17855: the caller-side assertion is shown, never graded.
     assert_eq!(
-        row.oracle, None,
-        "a helper_owner_call row carries no oracle"
+        row.oracle.as_deref(),
+        Some("assert Version('0').epoch == 0"),
+        "a helper_owner_call row shows the assertion on the caller's result"
     );
     assert_eq!(row.oracle_strength, OracleStrength::Unknown);
+    assert_eq!(row.miss, Some(RelatedTestMiss::ObservationUnconfirmed));
     for expected in [
         "related_test_relation: helper_owner_call (test_epoch_zero)",
         "related_test_uncertain: helper_owner_call (test_epoch_zero)",
@@ -976,5 +980,80 @@ fn given_a_large_test_set_then_the_parallel_scan_keeps_the_first_caller_per_test
     assert_eq!(callers.get("test_000"), Some(&"mid"));
     assert_eq!(callers.get("test_001"), Some(&"top"));
     assert_eq!(callers.get("test_002"), None);
+    Ok(())
+}
+
+const SLUG_PY: &str = "def _truncate(text, max_length):\n    if len(text) <= max_length:\n        return text\n    return text[:max_length - 1]\n\n\ndef _modern(text, max_length):\n    text = text.strip().lower().replace(' ', '-')\n    return _truncate(text, max_length)\n\n\ndef slugify(text, max_length=100):\n    return _modern(text, max_length)\n";
+const SLUG_TEST_PY: &str = "import unittest\n\nfrom pkg.slug import slugify\n\n\nclass SlugTest(unittest.TestCase):\n    def test_cut(self):\n        actual = slugify('ab cd', max_length=2)\n        self.assertEqual(actual, 'ab')\n";
+
+fn slug_finding(tests_source: &str) -> Result<Finding, String> {
+    let owners = extract_owners(Path::new("pkg/slug.py"), SLUG_PY);
+    let tests = extract_tests(Path::new("tests/test_slug.py"), tests_source);
+    assert!(
+        owners.iter().any(|owner| owner.name == "_truncate")
+            && owners.iter().any(|owner| owner.name == "_modern")
+            && owners.iter().any(|owner| owner.name == "slugify"),
+        "fixture must parse all three functions"
+    );
+    assert_eq!(tests.len(), 1, "fixture must parse the one test");
+    classify_change(
+        Path::new("pkg/slug.py"),
+        4,
+        "    return text[:max_length - 1]",
+        &owners,
+        &tests,
+    )
+    .ok_or_else(|| "expected a finding for the changed helper line".to_string())
+}
+
+/// #17855: a test reaching the changed helper two hops away shows the exact
+/// assertion it makes on the public call and names the real call chain, but
+/// the assertion is never graded, so the finding stays weak.
+#[test]
+fn given_a_two_hop_caller_test_then_its_assertion_is_shown_ungraded_and_the_chain_is_named()
+-> Result<(), String> {
+    let finding = slug_finding(SLUG_TEST_PY)?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    assert_eq!(finding.related_tests.len(), 1, "{finding:?}");
+    let row = &finding.related_tests[0];
+    assert_eq!(row.name, "test_cut");
+    assert_eq!(
+        row.oracle.as_deref(),
+        Some("self.assertEqual(actual, 'ab')")
+    );
+    assert_eq!(row.oracle_kind, OracleKind::ExactValue);
+    assert_eq!(row.oracle_strength, OracleStrength::Unknown);
+    assert_eq!(row.miss, Some(RelatedTestMiss::ObservationUnconfirmed));
+    let expected = "helper_owner_call: slugify calls _truncate through _modern (test_cut)";
+    assert!(
+        finding.evidence.iter().any(|line| line == expected),
+        "missing `{expected}` in {:?}",
+        finding.evidence
+    );
+    assert!(
+        !finding
+            .evidence
+            .iter()
+            .any(|line| line == "helper_owner_call: slugify calls _truncate (test_cut)"),
+        "the chain must not read as a direct call: {:?}",
+        finding.evidence
+    );
+    Ok(())
+}
+
+/// #17855 control: a caller test with no assertion keeps an empty row; the
+/// shown assertion comes only from the test itself.
+#[test]
+fn given_a_two_hop_caller_test_without_an_assertion_then_the_row_shows_none() -> Result<(), String>
+{
+    let smoke = "import unittest\n\nfrom pkg.slug import slugify\n\n\nclass SlugTest(unittest.TestCase):\n    def test_cut(self):\n        slugify('ab cd', max_length=2)\n";
+    let finding = slug_finding(smoke)?;
+    assert_ne!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    assert!(
+        finding.related_tests.iter().all(|row| row.oracle.is_none()
+            && row.oracle_kind == OracleKind::Unknown
+            && row.miss != Some(RelatedTestMiss::ObservationUnconfirmed)),
+        "{finding:?}"
+    );
     Ok(())
 }

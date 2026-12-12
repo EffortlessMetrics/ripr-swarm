@@ -708,6 +708,7 @@ fn owner_from_function(
         route_returns_body,
         route_dispatch_ambiguous: false,
         route_dict_annotation: false,
+        route_app_aliases: Vec::new(),
     }
 }
 
@@ -846,6 +847,7 @@ fn owner_from_class(
         route_returns_body: false,
         route_dispatch_ambiguous: false,
         route_dict_annotation: false,
+        route_app_aliases: Vec::new(),
     }
 }
 
@@ -895,6 +897,7 @@ pub(super) fn module_owner(
         route_returns_body: false,
         route_dispatch_ambiguous: false,
         route_dict_annotation: false,
+        route_app_aliases: Vec::new(),
     }
 }
 
@@ -1078,6 +1081,7 @@ pub(super) fn collect_tests_from_statements(
                 let generated_inputs = super::hypothesis::given_parameter_names(
                     &function.args,
                     &function.decorator_list,
+                    &definition_imports,
                 );
                 let parametrize_scope = ParametrizeScope {
                     imports: &definition_imports,
@@ -1237,6 +1241,7 @@ pub(super) fn collect_tests_from_statements(
                 let generated_inputs = super::hypothesis::given_parameter_names(
                     &function.args,
                     &function.decorator_list,
+                    &definition_imports,
                 );
                 let parametrize_scope = ParametrizeScope {
                     imports: &definition_imports,

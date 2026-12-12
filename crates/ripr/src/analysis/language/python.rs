@@ -322,6 +322,7 @@ mod import_adds_binding;
 mod import_identity;
 mod imported_call_operator;
 mod known_equality_helpers;
+mod later_raise;
 mod loop_walk;
 mod match_alternatives;
 mod math_infinity;
@@ -346,6 +347,7 @@ use classify::{
     classify_change_with_source,
 };
 mod call_variant;
+mod closure_argument;
 mod connective_swap;
 mod constant_arithmetic;
 mod default_equal_keyword;
@@ -378,6 +380,7 @@ mod property_read;
 mod reexports;
 mod related_tests;
 mod repo;
+mod route_apps;
 mod route_client;
 mod row_discriminator_coverage;
 #[cfg(test)]
@@ -453,6 +456,8 @@ use source_facts::{
     extract_source_facts, extract_workspace_source_facts, source_fact_snapshot_observation,
 };
 mod source_utils;
+/// The adapter's test-file authority, for partial-diff ordering (#17396).
+pub(in crate::analysis::language) use source_utils::is_test_file as is_python_test_file;
 use source_utils::{is_test_file, normalized_path};
 mod callee_patch;
 mod collection_config;
@@ -744,6 +749,12 @@ struct PythonOwner {
     /// response model; an unannotated handler keeps its credit.
     #[serde(default)]
     route_dict_annotation: bool,
+    /// Other names a client may build over to reach this owner's route
+    /// application: factories that return it and applications that include
+    /// its router (`route_apps.rs`, #14144/#14145). Empty until the
+    /// workspace pass fills it, which leaves such clients unidentified.
+    #[serde(default)]
+    route_app_aliases: Vec<route_apps::RouteAppAlias>,
 }
 
 /// One declared parameter of a Python function owner.
@@ -1420,6 +1431,7 @@ fn identity_context_limitation(relative: &Path) -> Result<AnalysisLimitation, St
 /// `inspect_failure`, `crates/ripr/src/analysis/language/rust/mod.rs`).
 fn source_fact_parse_error_limitation(
     relative: &Path,
+    source: Option<&str>,
     facts: &source_facts::PythonSourceFacts,
 ) -> Result<Option<AnalysisLimitation>, String> {
     let Some(parse_error) = source_facts::source_facts_syntax_parse_error(facts) else {
@@ -1430,8 +1442,19 @@ fn source_fact_parse_error_limitation(
         .evidence
         .strip_prefix("source_fact_parse_error: ")
         .unwrap_or(parse_error.evidence.as_str());
+    // #17648: valid Python 3.14 that the parser does not read is not a
+    // syntax error the user should fix.
+    let pep758 = source.is_some_and(|source| pep758_except_at_error(source, reason));
+    let cause = if pep758 {
+        format!(
+            "the Python parser does not read Python 3.14 `except A, B:` without parentheses \
+             (PEP 758) and stopped there ({reason})"
+        )
+    } else {
+        format!("the Python parser reported a syntax error ({reason})")
+    };
     let detail = format!(
-        "{portable}: the Python parser reported a syntax error ({reason}), so no source facts \
+        "{portable}: {cause}, so no source facts \
          were extracted; this file's changed lines seed no probe shapes and can lose its \
          related tests, so its findings are incomplete."
     )
@@ -1443,7 +1466,11 @@ fn source_fact_parse_error_limitation(
         AnalysisStage::LanguageAdapter,
         AnalysisRecovery::new(
             AnalysisRecoveryKind::InspectFailure,
-            crate::analysis_outcome::PYTHON_PARSE_FAILURE_RECOVERY,
+            if pep758 {
+                crate::analysis_outcome::PYTHON_PEP758_EXCEPT_RECOVERY
+            } else {
+                crate::analysis_outcome::PYTHON_PARSE_FAILURE_RECOVERY
+            },
         )?,
     )
     .with_affected_items(1)?
@@ -1456,6 +1483,51 @@ fn source_fact_parse_error_limitation(
         Err(_) => limitation,
     };
     Ok(Some(limitation))
+}
+
+/// Whether the parse error `reason` points (by its `byte offset N`) into a
+/// line that is an `except` or `except*` clause naming several types with a
+/// top-level comma and no enclosing parentheses: Python 3.14's PEP 758 form,
+/// which rustpython-parser rejects (#17648).
+fn pep758_except_at_error(source: &str, reason: &str) -> bool {
+    let Some(offset) = reason.rsplit_once("byte offset ").and_then(|(_, rest)| {
+        rest.split(|ch: char| !ch.is_ascii_digit())
+            .next()
+            .and_then(|digits| digits.parse::<usize>().ok())
+    }) else {
+        return false;
+    };
+    let Some(before) = source.get(..offset.min(source.len())) else {
+        return false;
+    };
+    let line_start = before.rfind('\n').map_or(0, |index| index + 1);
+    let line = source[line_start..].lines().next().unwrap_or_default();
+    pep758_except_clause(line)
+}
+
+fn pep758_except_clause(line: &str) -> bool {
+    let Some(rest) = line.trim_start().strip_prefix("except") else {
+        return false;
+    };
+    let rest = rest.strip_prefix('*').unwrap_or(rest);
+    if !rest.starts_with(char::is_whitespace) {
+        return false;
+    }
+    let Some((types, _)) = rest.split_once(':') else {
+        return false;
+    };
+    let types = types.trim();
+    let mut depth = 0usize;
+    let mut top_level_comma = false;
+    for ch in types.chars() {
+        match ch {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => top_level_comma = true,
+            _ => {}
+        }
+    }
+    top_level_comma && !types.split_whitespace().any(|word| word == "as")
 }
 
 impl LanguageAdapter for PythonAdapter {
@@ -1611,6 +1683,7 @@ impl PythonAdapter {
         let mut docstring_ranges_by_file: BTreeMap<PathBuf, Vec<RangeInclusive<usize>>> =
             BTreeMap::new();
         let mut star_facts_by_file: BTreeMap<PathBuf, reexports::PrimedStarFacts> = BTreeMap::new();
+        let mut route_apps_by_file: BTreeMap<PathBuf, route_apps::RouteAppFacts> = BTreeMap::new();
         let mut derived_bindings_by_file: BTreeMap<PathBuf, derived_expectation::FileBindings> =
             BTreeMap::new();
         let mut foreign_prior_by_file: BTreeMap<PathBuf, module_value::PriorFileFacts> =
@@ -1675,10 +1748,18 @@ impl PythonAdapter {
                 if changed_paths
                     .iter()
                     .any(|changed| changed == &normalized_path(relative))
-                    && let Some(limitation) = source_fact_parse_error_limitation(relative, &facts)?
+                    && let Some(limitation) = source_fact_parse_error_limitation(
+                        relative,
+                        workspace_read.sources.get(relative).map(String::as_str),
+                        &facts,
+                    )?
                 {
                     parse_failure_paths.insert(normalized_path(relative));
                     limitations.push(limitation);
+                }
+                if facts.route_apps != route_apps::RouteAppFacts::default() {
+                    route_apps_by_file
+                        .insert(relative.clone(), std::mem::take(&mut facts.route_apps));
                 }
                 if let Some(star) = &facts.star_facts {
                     star_facts_by_file.insert(relative.clone(), star.clone());
@@ -1827,6 +1908,10 @@ impl PythonAdapter {
         );
         related_tests::apply_rival_definition_modules(&mut all_owners);
         related_tests::apply_class_facts(&mut all_owners);
+        // A client over a factory that returns a route's application, or over
+        // an application that includes its router, is identified through
+        // these aliases (#14144, #14145).
+        route_apps::apply_route_app_aliases(&mut all_owners, &route_apps_by_file);
         // A rival route in an unread file cannot be ruled out, so a partial
         // walk or read refuses the route-response credit, as does any source
         // that reshapes responses or registers unrecorded routes (#13869).
@@ -2710,6 +2795,8 @@ mod source_facts_tests;
 
 #[cfg(test)]
 mod call_variant_tests;
+#[cfg(test)]
+mod closure_argument_tests;
 #[cfg(test)]
 mod connective_swap_tests;
 #[cfg(test)]

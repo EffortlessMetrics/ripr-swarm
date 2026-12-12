@@ -113,12 +113,9 @@ pub(in crate::cli) fn pilot(args: &[String]) -> Result<(), String> {
     if !options.root_explicit && !options.out_explicit {
         options.out_dir = default_pilot_out_dir(&options.root);
     }
-    if !options.root.is_dir() {
-        return Err(format!(
-            "pilot root {} is not a directory; pass the directory that contains the workspace (for a Cargo.toml path, its parent directory)",
-            options.root.display()
-        ));
-    }
+    // Under `--format json` a bad root is also the shared `cli_refusal`
+    // document on stdout, as on the other `--root` commands.
+    crate::cli::commands_context::ensure_command_root_dir_noted(&options.root, "pilot")?;
 
     // #9922: refuse a root with nothing to inspect before any output dir or
     // cache is created under it.
@@ -294,6 +291,7 @@ pub(in crate::cli) fn pilot(args: &[String]) -> Result<(), String> {
                 seam_limit: None,
                 repo_exposure_byte_bound: None,
                 inventory_evidence_limitations: &[],
+                requested_base: options.base.as_deref(),
             },
         )?;
         return Ok(());
@@ -545,6 +543,7 @@ pub(in crate::cli) fn pilot(args: &[String]) -> Result<(), String> {
         seam_limit: summary_limit.as_ref(),
         repo_exposure_byte_bound: repo_exposure_byte_bound.as_ref(),
         inventory_evidence_limitations: &inventory_evidence_limitations,
+        requested_base: options.base.as_deref(),
     };
 
     let ts_guidance = output::render::detect_ts_full_repo_guidance_pub(&input.root, &classified);
