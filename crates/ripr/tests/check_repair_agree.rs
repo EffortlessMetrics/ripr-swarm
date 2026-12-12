@@ -1039,14 +1039,16 @@ fn repair_never_says_check_reports_the_same_while_check_reports_a_weak_gap() -> 
             && !repair.contains("already check it"),
         "repair must not call a change check reads as weak already checked:\n{repair}"
     );
-    // Since #15359 no test input is read as selecting the changed arm, so the
-    // arm is no longer read as gripped and repair names the missing evidence
-    // instead of contradicting check.
+    // Since #18957 the byte-literal arm is read like an integer arm: the
+    // inputs `b'a'` and `b'-'` select it or not the same way under both
+    // patterns, so the seam keeps its grip elsewhere. Repair then repeats
+    // check's weak reading, says that grip does not close it, and names the
+    // by-hand next step, instead of contradicting check.
     assert!(
-        repair.contains("repair route not ready")
-            && repair.contains("a test input that reaches the changed code")
-            && repair.contains("Check by hand"),
-        "repair must name the missing evidence and the by-hand next step:\n{repair}"
+        repair.contains("`ripr check` reads this changed code as weak")
+            && repair.contains("do not close that")
+            && repair.contains("write or strengthen the test by hand"),
+        "repair must name check's reading and the by-hand next step:\n{repair}"
     );
     Ok(())
 }
