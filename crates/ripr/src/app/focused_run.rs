@@ -1,6 +1,8 @@
 //! Caller-supplied focused test result for a repair attempt (#13203 slice B).
 //!
-//! ripr does not run `cargo test` (ADR 0022 keeps execution outside ripr).
+//! ripr does not run tests (ADR 0022 keeps execution outside ripr).
+//! The Go preview requires a separately prepared test occurrence and validates
+//! its structured Go events through the same record and recovery path.
 //! The caller runs the focused test and hands the libtest events to the after
 //! phase inside a small envelope. This module only validates and normalizes
 //! that claim: it must be well formed, bound to the attempt id and the
@@ -18,12 +20,15 @@
 //! this module: only an attempt that follows a new-test proposal needs one.
 
 pub(crate) mod edit_coverage;
+#[cfg(feature = "lang-go")]
+pub(crate) mod go;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) const FOCUSED_RUN_SCHEMA_VERSION: &str = "0.1";
+const GO_RUN_SCHEMA_VERSION: &str = "0.2";
 pub(crate) const FOCUSED_RUN_INPUT_KIND: &str = "focused_test_result";
 pub(crate) const FOCUSED_RUN_RECORD_KIND: &str = "focused_test_run_record";
 pub(crate) const FOCUSED_RUN_ARTIFACT_FILE: &str = "focused-test-result.json";
@@ -155,6 +160,8 @@ pub(crate) struct FocusedRunScope<'a> {
     /// That file's text when the attempt began, when it is recoverable
     /// exactly (#16311); `None` reads the edited-test coverage as unknown.
     pub(crate) baseline_source: Option<&'a str>,
+    #[cfg(feature = "lang-go")]
+    pub(crate) go: Option<go::Attempt<'a>>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -175,6 +182,9 @@ pub(crate) struct FocusedRunRecord {
     /// Whether a ran test is one the attempt's edit added or changed
     /// (#16311): `covered`, `not_covered` or `unknown`.
     edited_test: &'static str,
+    #[cfg(feature = "lang-go")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    go: Option<go::Evidence>,
     claim: &'static str,
 }
 
@@ -234,7 +244,17 @@ pub(crate) fn read_retained_focused_run(
             .and_then(Value::as_u64)
             .and_then(|count| usize::try_from(count).ok())
     };
-    if text("schema_version") != Some(FOCUSED_RUN_SCHEMA_VERSION)
+    let go_record = text("schema_version") == Some(GO_RUN_SCHEMA_VERSION)
+        && text("file")?.ends_with("_test.go")
+        && value.pointer("/go/language")?.as_str()? == "go"
+        && value.pointer("/go/runner")?.as_str()? == "go_test_json"
+        && count("passed")? == 1
+        && count("failed")? == 0
+        && value.get("ran_tests")?.as_array()?.len() == 1
+        && text("edited_test") == Some("covered");
+    if !(go_record
+        || (text("schema_version") == Some(FOCUSED_RUN_SCHEMA_VERSION)
+            && value.get("go").is_none()))
         || text("kind") != Some(FOCUSED_RUN_RECORD_KIND)
         || text("attempt_id") != Some(attempt_id)
     {
@@ -267,7 +287,7 @@ pub(crate) fn same_focused_claim(supplied: &str, pending: &str) -> bool {
     ) else {
         return false;
     };
-    if pending.get("edited_test").is_some() {
+    if pending.get("edited_test").is_some() || supplied.get("go").is_some() {
         return false;
     }
     match supplied.as_object_mut() {
@@ -285,6 +305,10 @@ pub(crate) fn validate_focused_run(
     raw: &[u8],
     scope: &FocusedRunScope<'_>,
 ) -> Result<FocusedRunRecord, String> {
+    #[cfg(feature = "lang-go")]
+    if scope.file.ends_with("_test.go") {
+        return go::validate(raw, scope);
+    }
     if !scope.file.ends_with(".rs") {
         return Err(format!(
             "the focused test result is accepted for Rust test files only, but this attempt's selected test file is `{}`; rerun `ripr agent repair --phase after` without `--test-result` and run its tests yourself",
@@ -444,6 +468,8 @@ pub(crate) fn validate_focused_run(
         failed,
         uncounted_ran: uncounted.len(),
         edited_test,
+        #[cfg(feature = "lang-go")]
+        go: None,
         ran_tests,
         claim: "caller-supplied; ripr checked shape, attempt and HEAD binding, file membership, per-test outcomes and reported completion; ripr did not run or observe the tests",
     })

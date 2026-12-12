@@ -17,7 +17,7 @@ fn facts(body: &str) -> Result<(String, Tree), String> {
 }
 
 fn registrations(body: &str) -> Result<(String, Vec<Registration>), String> {
-    let (source, Tree::Registered(rows)) = facts(body)? else {
+    let (source, Tree::Registered { rows, .. }) = facts(body)? else {
         return Err("limited tree".into());
     };
     Ok((source, rows))

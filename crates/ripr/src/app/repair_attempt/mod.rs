@@ -1970,6 +1970,8 @@ fn complete_repair_attempt(
             // baseline that IS staged cannot silently dodge the read: these
             // bytes were just bound by digest, so a failure here is
             // publication trouble.
+            #[cfg(feature = "lang-go")]
+            let mut go_baseline = None;
             let baseline_state = artifacts
                 .iter()
                 .find(|artifact| artifact.role == "edit_cage_baseline")
@@ -1995,7 +1997,12 @@ fn complete_repair_attempt(
                     let followed = baseline
                         .followed_new_test_proposal()
                         .map(|proposal| (proposal.kind, proposal.file.clone()));
-                    Ok((baseline.is_ambiguous(), followed))
+                    let ambiguous = baseline.is_ambiguous();
+                    #[cfg(feature = "lang-go")]
+                    if baseline.policy().selected_target.path().ends_with("_test.go") {
+                        go_baseline = Some(baseline);
+                    }
+                    Ok((ambiguous, followed))
                 })
                 .transpose()?
                 .unwrap_or((false, None));
@@ -2058,6 +2065,16 @@ fn complete_repair_attempt(
                 terminal_artifacts: Vec::new(),
                 store: store.manifest_identity(),
             };
+            #[cfg(feature = "lang-go")]
+            let manifest = if let Some(baseline) = go_baseline {
+                let manifest = retain_go_focus(canonical_root, attempt_directory, manifest, &baseline)?;
+                if crate::agent::artifact::current_git_head_identity(canonical_root)? != final_identity {
+                    return Err("HEAD moved while preparing the Go test selection; restart the before phase".into());
+                }
+                manifest
+            } else {
+                manifest
+            };
             let manifest_path = write_repair_attempt_manifest(store, &manifest)?;
             Ok(BeginRepairAttemptResult {
                 manifest,
@@ -2069,6 +2086,38 @@ fn complete_repair_attempt(
         let _ = std::fs::remove_dir_all(attempt_directory);
     }
     result
+}
+
+/// The before transaction owns this file. Failure to publish either the
+/// binding or the manifest rolls back the same reserved attempt directory.
+#[cfg(feature = "lang-go")]
+fn retain_go_focus(
+    root: &Path,
+    directory: &Path,
+    mut manifest: RepairAttemptManifest,
+    baseline: &AttemptBaseline,
+) -> Result<RepairAttemptManifest, String> {
+    use crate::app::focused_run::go;
+    if find_manifest_artifact_by_role(&manifest, go::FOCUS_ROLE).is_some() {
+        return Err("Go focus must be derived during attempt publication".into());
+    }
+    if let Some(bytes) = go::prepare(root, &manifest, baseline)? {
+        let path = directory
+            .join(REPAIR_ATTEMPT_ARTIFACTS_DIRECTORY)
+            .join("go-test-focus.json");
+        let relative = path
+            .strip_prefix(root)
+            .map_err(|_| "Go focus path outside selected root")?;
+        write_bytes_atomic(&path, &bytes)?;
+        manifest.artifacts.push(RepairAttemptArtifact {
+            role: go::FOCUS_ROLE.to_owned(),
+            path: display_path(relative),
+            sha256: sha256_bytes(&bytes),
+            bytes: bytes.len() as u64,
+        });
+        manifest.artifacts.sort_by(|a, b| a.role.cmp(&b.role));
+    }
+    Ok(manifest)
 }
 
 #[cfg_attr(
@@ -2367,7 +2416,7 @@ pub(crate) fn read_terminal_artifact_bytes(
     )
 }
 
-fn read_attempt_artifact_bytes_with_limit(
+pub(super) fn read_attempt_artifact_bytes_with_limit(
     root: &Path,
     manifest: &RepairAttemptManifest,
     artifact: &RepairAttemptArtifact,
@@ -3193,51 +3242,8 @@ pub(crate) fn edit_cage_policy_from_packet_with(
     let value: serde_json::Value = serde_json::from_str(packet).map_err(|error| {
         format!("decode repair packet for the allowed-files check failed: {error}")
     })?;
-    if value.get("packets").is_none()
-        && value.get("seam_id").and_then(serde_json::Value::as_str) != Some(seam_id)
-    {
-        return Err(format!(
-            "repair packet seam does not match requested seam `{seam_id}`"
-        ));
-    }
     let ledger_envelope = is_gap_ledger_packet(&value);
-    // `agent packet` emits a repo packet containing a `packets` list, while
-    // language adapters may emit a single packet. Select the only actionable
-    // packet without treating the report envelope as edit-cage authority.
-    let value = value
-        .get("packets")
-        .and_then(serde_json::Value::as_array)
-        .map(|packets| {
-            packets
-                .iter()
-                .filter(|packet| {
-                    packet.get("seam_id").and_then(serde_json::Value::as_str) == Some(seam_id)
-                })
-                .collect::<Vec<_>>()
-        })
-        .map(|matches| {
-            if matches.len() != 1 {
-                return Err(format!(
-                    "repair packet must contain exactly one packet for gap `{seam_id}`, found {}",
-                    matches.len()
-                ));
-            }
-            Ok(matches[0])
-        })
-        .transpose()?
-        .unwrap_or(&value);
-    let value =
-        if value.get("allowed_edit_surface").is_none() && value.get("recommended_test").is_none() {
-            let packets = value
-                .get("packets")
-                .and_then(serde_json::Value::as_array)
-                .ok_or_else(|| "repair packet is missing allowed_edit_surface".to_string())?;
-            packets
-                .first()
-                .ok_or_else(|| "repair packet contains no actionable packet".to_string())?
-        } else {
-            value
-        };
+    let value = selected_packet(&value, seam_id)?;
     // Positive test-surface gate on the selected edit target, checked on the
     // raw packet text before any cage rule is constructed: path-shaped
     // allowed values can name production files (`src/...`), and the
@@ -3471,6 +3477,58 @@ fn forbidden_packet_path_text(text: &str, stable_path_text: bool) -> Result<Stri
                 "repair packet path `{text}` does not name a UTF-8 path; rename the file to a UTF-8 name, then regenerate the packet"
             )
         })
+}
+
+/// Select the same packet for the edit cage and the focused test binding.
+pub(super) fn selected_packet<'a>(
+    value: &'a serde_json::Value,
+    seam_id: &str,
+) -> Result<&'a serde_json::Value, String> {
+    if value.get("packets").is_none()
+        && value.get("seam_id").and_then(serde_json::Value::as_str) != Some(seam_id)
+    {
+        return Err(format!(
+            "repair packet seam does not match requested seam `{seam_id}`"
+        ));
+    }
+    // `agent packet` emits a repo packet containing a `packets` list, while
+    // language adapters may emit a single packet. Select the only actionable
+    // packet without treating the report envelope as edit-cage authority.
+    let value = value
+        .get("packets")
+        .and_then(serde_json::Value::as_array)
+        .map(|packets| {
+            packets
+                .iter()
+                .filter(|packet| {
+                    packet.get("seam_id").and_then(serde_json::Value::as_str) == Some(seam_id)
+                })
+                .collect::<Vec<_>>()
+        })
+        .map(|matches| {
+            if matches.len() != 1 {
+                return Err(format!(
+                    "repair packet must contain exactly one packet for gap `{seam_id}`, found {}",
+                    matches.len()
+                ));
+            }
+            Ok(matches[0])
+        })
+        .transpose()?
+        .unwrap_or(value);
+    let value =
+        if value.get("allowed_edit_surface").is_none() && value.get("recommended_test").is_none() {
+            let packets = value
+                .get("packets")
+                .and_then(serde_json::Value::as_array)
+                .ok_or_else(|| "repair packet is missing allowed_edit_surface".to_string())?;
+            packets
+                .first()
+                .ok_or_else(|| "repair packet contains no actionable packet".to_string())?
+        } else {
+            value
+        };
+    Ok(value)
 }
 
 /// A packet the gap decision ledger rendered. Its paths come from the

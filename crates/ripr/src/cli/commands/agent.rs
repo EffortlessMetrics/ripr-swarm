@@ -6124,14 +6124,22 @@ fn validate_focused_run_input(
             crate::output::path::human_path(result_path)
         ));
     }
-    let raw = crate::bounded_input::read(result_path).map_err(|error| {
+    let file = policy.selected_target.path();
+    #[cfg(feature = "lang-go")]
+    let limit = if file.ends_with("_test.go") {
+        crate::app::focused_run::go::MAX_INPUT
+    } else {
+        crate::bounded_input::MAX_CLI_INPUT_BYTES
+    };
+    #[cfg(not(feature = "lang-go"))]
+    let limit = crate::bounded_input::MAX_CLI_INPUT_BYTES;
+    let raw = crate::bounded_input::read_with_limit(result_path, limit).map_err(|error| {
         format!(
             "read the focused test result {} failed: {error}",
             crate::output::path::human_path(result_path)
         )
     })?;
     let head = crate::agent::artifact::current_git_head(root)?;
-    let file = policy.selected_target.path();
     let source = crate::bounded_input::read_to_string(root.join(file))
         .map_err(|error| format!("read the selected test file `{file}` failed: {error}"))?;
     let baseline =
@@ -6153,6 +6161,14 @@ fn validate_focused_run_input(
             file,
             file_source: &source,
             inline_module,
+            #[cfg(feature = "lang-go")]
+            go: if file.ends_with("_test.go") {
+                Some(crate::app::focused_run::go::Attempt::load(
+                    root, store, attempt_id,
+                )?)
+            } else {
+                None
+            },
             baseline_source: crate::app::focused_run::edit_coverage::baseline_source(
                 root, &baseline, file,
             )

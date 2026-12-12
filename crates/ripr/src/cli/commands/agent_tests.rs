@@ -1,4 +1,11 @@
 use super::gap_bound_rejected_attempt_message as rejected;
+#[cfg(all(
+    feature = "lang-go",
+    any(target_os = "linux", target_os = "macos"),
+    any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "x86")
+))]
+#[path = "agent_go_focused_tests.rs"]
+mod go_focused;
 use crate::edit_cage::EditCageVerdictStatus as Status;
 
 /// #14271 review: the `ripr repair` facade has no `--store`, so the
