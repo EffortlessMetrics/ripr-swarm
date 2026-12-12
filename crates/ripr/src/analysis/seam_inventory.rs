@@ -564,6 +564,14 @@ fn inventory_classified_seams_report_collect(
     // Refuse an invalid seam-limit override (#4529) before the cache lookup
     // and the index build, not after the work it was meant to bound.
     let limit_and_source = repo_exposure_seam_limit()?;
+    // Only pilot supplies changed paths here. Other inventory clients have no
+    // cold-file admission limit, including the independent diff-scoped check.
+    let cold_file_limit = if changed_paths.is_some() {
+        const CONTROL: &str = "RIPR_PILOT_MAX_COLD_FILES";
+        super::language::positive_limit_from_env(CONTROL, usize::MAX, std::env::var(CONTROL))?
+    } else {
+        usize::MAX
+    };
     let repair_ceiling = repair_ceiling.filter(|ceiling| {
         matches!(&limit_and_source, Some((limit, SeamLimitSource::Default)) if limit < ceiling)
     });
@@ -709,7 +717,12 @@ fn inventory_classified_seams_report_collect(
     // classified-cache hit would otherwise pay a full index build
     // instead of only the hashing read, so keep the legacy order
     // there: hash collect -> cache load below -> build only on miss.
-    let fingerprint_miss_gated = fingerprint_miss_key.is_some();
+    // Above the cold-build budget, hash the selected inputs and try their
+    // exact classified result before refusing. Never enter the fused index
+    // build just to discover that the current bytes fit an existing key.
+    let selected_files = rust_files.len();
+    let fingerprint_miss_gated =
+        fingerprint_miss_key.is_some() && selected_files <= cold_file_limit;
     let (state, prebuilt_index) = if fingerprint_miss_gated {
         let mut state = workspace_state_from_paths(root, inputs, rust_files);
         let build_started = Instant::now();
@@ -810,6 +823,11 @@ fn inventory_classified_seams_report_collect(
                 }
             }
         }
+    }
+    if selected_files > cold_file_limit {
+        return Err(format!(
+            "pilot_cold_inventory_refused: {selected_files} selected Rust files exceed the cold inventory limit of {cold_file_limit}; no usable classified cache entry. Unset RIPR_PILOT_MAX_COLD_FILES to attempt the full inventory."
+        ));
     }
     // Legacy (non-gated) path: the cache load above missed, so only
     // now pay the index build; `build_index` refuses a corpus that

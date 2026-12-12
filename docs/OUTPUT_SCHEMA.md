@@ -22319,7 +22319,12 @@ before adopting any proposal.
 `cargo xtask ripr-pr` writes `target/ripr/pr/canonical-delta.json` after it
 materializes one canonical repo-exposure snapshot for each requested revision.
 The artifact is producer-owned and versioned independently from the check and
-repo-exposure schemas.
+repo-exposure schemas. Native PR evidence qualification gives each revision its own
+120-second capture window. For an advisory experiment, set
+`RIPR_PILOT_MAX_COLD_FILES` to limit cold inventory builds. An exact classified
+cache hit remains eligible at any size. An oversized miss records the revision
+as unavailable and reports the selected file count and limit. The other
+revision is evaluated independently.
 
 The top-level contract is:
 

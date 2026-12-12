@@ -72,3 +72,58 @@ fn many_function_pilot_hard_timeout_exits_within_cancel_grace() -> TestResult {
     );
     Ok(())
 }
+
+#[test]
+fn cold_file_budget_preserves_complete_cache_hits() -> TestResult {
+    let root = unique_external_workspace("pilot-cold-files")?;
+    let _cleanup = DeclaredHunkScratch(root.clone());
+    fs::create_dir_all(&root)?;
+    super::init_producer_fixture_repo(&root)?;
+    let cache = root.join("target/isolated-cache");
+    let cache = cache.to_str().ok_or("cache path must be utf-8")?;
+    let run = |limit| {
+        super::run_command_with_env(
+            env!("CARGO_BIN_EXE_ripr"),
+            &root,
+            &["pilot", "--root", ".", "--timeout-ms", "30000"],
+            &[
+                ("RIPR_PILOT_MAX_COLD_FILES", limit),
+                ("RIPR_CACHE_DIR", cache),
+                ("RIPR_GENERATED_AT", "unix_ms:1796083200000"),
+            ],
+        )
+    };
+    let refused = run("1")?;
+    super::assert_failure(&refused);
+    let reason = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        reason.contains("2 selected Rust files exceed the cold inventory limit of 1"),
+        "{reason}"
+    );
+    let snapshot = root.join("target/ripr/pilot/repo-exposure.json");
+    assert!(!snapshot.exists());
+
+    super::assert_success(&run("2")?);
+    let at_limit = fs::read(&snapshot)?;
+    let report: serde_json::Value = serde_json::from_slice(&at_limit)?;
+    assert!(
+        !report["seams"]
+            .as_array()
+            .ok_or("missing seams")?
+            .is_empty()
+    );
+    fs::remove_file(&snapshot)?;
+    super::assert_success(&run("1")?);
+    assert_eq!(fs::read(&snapshot)?, at_limit);
+
+    // A cache for the same number of files cannot serve changed source bytes.
+    let source = root.join("src/lib.rs");
+    let before = fs::read_to_string(&source)?;
+    let after = before.replace(">=", "<=");
+    assert_ne!(before, after);
+    fs::write(source, after)?;
+    let changed = run("1")?;
+    super::assert_failure(&changed);
+    assert!(String::from_utf8_lossy(&changed.stderr).contains("no usable classified cache entry"));
+    Ok(())
+}

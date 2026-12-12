@@ -2984,6 +2984,8 @@ Progress:
   stream. `--quiet` turns this stream off.
 
 Environment variables:
+  RIPR_PILOT_MAX_COLD_FILES     Maximum selected Rust files on a classified cache miss.
+                                 Unset by default. An exact cache hit can serve any size.
   RIPR_PILOT_SEAM_BUDGET        Maximum gaps written to pilot artifacts (repo-exposure.json,
                                  agent-seam-packets.json). Default: 2000. Set to 0 to disable
                                  the budget and write all gaps (may produce very large files).

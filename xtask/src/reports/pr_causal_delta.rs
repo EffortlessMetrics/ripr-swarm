@@ -164,6 +164,16 @@ fn materialize_snapshot(
                 return Err(format!("{label} snapshot timed out"));
             }
             if output.status.is_none_or(|status| !status.success()) {
+                // Latency tracing may precede the producer's final refusal by
+                // hundreds of lines. Keep its count and bound in the phase log.
+                if let Some(reason) = output
+                    .stderr
+                    .lines()
+                    .last()
+                    .and_then(|line| line.strip_prefix("ripr: pilot_cold_inventory_refused: "))
+                {
+                    return Err(format!("{label} snapshot refused: {reason}"));
+                }
                 return Err(format!(
                     "{label} snapshot failed\nstdout:\n{}\nstderr:\n{}",
                     output.stdout.trim(),

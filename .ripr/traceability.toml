@@ -7842,6 +7842,7 @@ id = "RIPR-SPEC-0067"
 name = "PR gate use case"
 spec = "docs/specs/RIPR-SPEC-0067-pr-gate-use-case.md"
 tests = [
+  "crates/ripr/tests/cli_smoke/pilot_wall_budget.rs::cold_file_budget_preserves_complete_cache_hits",
   "crates/ripr/src/output/gate/repair_route/tests.rs::complete_route_projects_existing_identity_and_exact_inspection_command",
   "crates/ripr/src/output/gate/repair_route/tests.rs::incomplete_route_names_missing_fields_without_fabricating_fallbacks",
   "crates/ripr/src/output/gate/repair_route/tests.rs::current_review_fixture_projects_complete_route_without_renderer_inference",
