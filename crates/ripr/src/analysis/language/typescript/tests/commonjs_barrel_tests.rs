@@ -572,3 +572,71 @@ fn a_replaced_or_spied_namespace_member_stays_unlinked() -> Result<(), String> {
         "var qs = require('../lib/index.js');\n\ntest('parses', () => {\n  jest.spyOn(qs, 'parse').mockReturnValue(['x']);\n  expect(qs.parse('a=1')).toEqual(['x']);\n});\n",
     )
 }
+
+/// #6940 item 3: the same destructure inside the test body. The import layer
+/// records only top-level statements, so the body-local `require` of the
+/// barrel resolves through the re-export index on its own.
+#[test]
+fn body_local_destructured_require_of_the_barrel_links() -> Result<(), String> {
+    linked(
+        "cjs-b-body-destructure",
+        FN_OWNER,
+        "module.exports = { parse: require('./parse') };\n",
+        "test('parses', () => {\n  const { parse } = require('../lib/index.js');\n  expect(parse('a=1')).toEqual(['a=1']);\n});\n",
+    )?;
+    linked(
+        "cjs-b-body-destructure-member",
+        NAMED_OWNER,
+        "exports.parse = require('./parse').parse;\n",
+        "test('parses', () => {\n  const { parse } = require('../lib/index.js');\n  expect(parse('a=1')).toEqual(['a=1']);\n});\n",
+    )
+}
+
+/// #6940 item 3 with an ES barrel and a directory specifier:
+/// `require('../lib')` loads `lib/index.js`, whose `export { parse } from`
+/// forwards the owner.
+#[test]
+fn body_local_destructured_require_of_an_es_barrel_directory_links() -> Result<(), String> {
+    linked(
+        "es-b-body-destructure-dir",
+        "export function parse(str) {\n  // parse\n  return str.split('&');\n}\n",
+        "export { parse } from './parse';\n",
+        "test('parses', () => {\n  const { parse } = require('../lib');\n  expect(parse('a=1')).toEqual(['a=1']);\n});\n",
+    )
+}
+
+/// Controls for the body-local barrel destructure: a barrel that forwards
+/// another module's function, a renamed binding, a wrapped `require` and a
+/// mocked barrel never reach the owner through the chain.
+#[test]
+fn body_local_destructured_require_controls_stay_unchained() -> Result<(), String> {
+    let not_chained = |label: &str, barrel: &str, test_source: &str| -> Result<(), String> {
+        let (class, chained) = class_in(label, FN_OWNER, Some(barrel), test_source, &[])?;
+        if chained {
+            return Err(format!(
+                "{label}: linked through the re-export chain ({class:?})"
+            ));
+        }
+        Ok(())
+    };
+    not_chained(
+        "cjs-c-body-other",
+        "module.exports = { parse: require('./other') };\n",
+        "test('parses', () => {\n  const { parse } = require('../lib/index.js');\n  expect(parse('a=1')).toEqual(['a=1']);\n});\n",
+    )?;
+    not_chained(
+        "cjs-c-body-rename",
+        "module.exports = { parse: require('./parse') };\n",
+        "test('parses', () => {\n  const { parse: p } = require('../lib/index.js');\n  expect(p('a=1')).toEqual(['a=1']);\n  expect(parse('a=1')).toEqual(['a=1']);\n});\n",
+    )?;
+    not_chained(
+        "cjs-c-body-wrapped",
+        "module.exports = { parse: require('./parse') };\n",
+        "test('parses', () => {\n  const { parse } = interop(require('../lib/index.js'));\n  expect(parse('a=1')).toEqual(['a=1']);\n});\n",
+    )?;
+    not_chained(
+        "cjs-c-body-mocked",
+        "module.exports = { parse: require('./parse') };\n",
+        "jest.mock('../lib/index.js');\ntest('parses', () => {\n  const { parse } = require('../lib/index.js');\n  expect(parse('a=1')).toEqual(['a=1']);\n});\n",
+    )
+}

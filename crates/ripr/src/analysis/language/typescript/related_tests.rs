@@ -3227,8 +3227,18 @@ pub(crate) fn related_test_candidates<'a>(
         .iter()
         .copied()
         .filter_map(|test| {
-            owner_call_relation(test, owner, reexport_index, alias_map, workspace_root)
-                .map(|relation| related_candidate(test, relation, owner, alias_map, workspace_root))
+            owner_call_relation(test, owner, reexport_index, alias_map, workspace_root).map(
+                |relation| {
+                    related_candidate(
+                        test,
+                        relation,
+                        owner,
+                        reexport_index,
+                        alias_map,
+                        workspace_root,
+                    )
+                },
+            )
         })
         .collect();
     let heuristic_candidates = || -> Vec<TypeScriptRelatedCandidate<'a>> {
@@ -3237,7 +3247,14 @@ pub(crate) fn related_test_candidates<'a>(
             .filter(in_owner_package)
             .filter_map(|test| {
                 heuristic_relation(test, owner, alias_map, workspace_root).map(|relation| {
-                    related_candidate(test, relation, owner, alias_map, workspace_root)
+                    related_candidate(
+                        test,
+                        relation,
+                        owner,
+                        reexport_index,
+                        alias_map,
+                        workspace_root,
+                    )
                 })
             })
             .collect()
@@ -3282,8 +3299,15 @@ pub(crate) fn related_test_candidates<'a>(
                 );
                 let relation = module_entry_relation_kind(owner, &reached)?;
                 Some(
-                    related_candidate(test, relation, owner, alias_map, workspace_root)
-                        .with_reached_entries(entry_position_mask(&reached)),
+                    related_candidate(
+                        test,
+                        relation,
+                        owner,
+                        reexport_index,
+                        alias_map,
+                        workspace_root,
+                    )
+                    .with_reached_entries(entry_position_mask(&reached)),
                 )
             })
             .collect();
@@ -3298,7 +3322,16 @@ pub(crate) fn related_test_candidates<'a>(
             .into_iter()
             .filter_map(|test| {
                 build_entry_call(test, owner, reexport_index, map, scope.workspace_root).map(
-                    |relation| related_candidate(test, relation, owner, alias_map, workspace_root),
+                    |relation| {
+                        related_candidate(
+                            test,
+                            relation,
+                            owner,
+                            reexport_index,
+                            alias_map,
+                            workspace_root,
+                        )
+                    },
                 )
             })
             .collect();
@@ -3601,6 +3634,12 @@ pub(crate) fn owner_call_relation(
             workspace_root,
         )
     }) {
+        return Some(TypeScriptRelationKind::ReExportChainFollowed);
+    }
+    // CommonJS `const { owner } = require('<barrel>')` in the test body
+    // (#6940): the body-local twin of a named import of the barrel.
+    if owner_name_required_through_reexport(test, owner, reexport_index, alias_map, workspace_root)
+    {
         return Some(TypeScriptRelationKind::ReExportChainFollowed);
     }
     None
@@ -6095,6 +6134,25 @@ fn spy_call_targets_name(after_open: &str, owner_name: &str) -> bool {
 /// name (`const { ownerName } = <init>`), one entry per matching declaration
 /// line; comment lines are skipped.
 fn owner_name_destructure_inits(test: &TypeScriptTest, owner_name: &str) -> Vec<String> {
+    owner_name_destructure_bindings(test, owner_name)
+        .into_iter()
+        .map(|binding| binding.init)
+        .collect()
+}
+
+/// One body-local destructure that names the owner as a key: its
+/// initializer, and whether the key binds a local of the same name
+/// (`{ owner }` or `{ owner: owner }`) rather than a rename
+/// (`{ owner: local }`).
+struct OwnerNameDestructure {
+    init: String,
+    binds_owner_name: bool,
+}
+
+fn owner_name_destructure_bindings(
+    test: &TypeScriptTest,
+    owner_name: &str,
+) -> Vec<OwnerNameDestructure> {
     let body = &test.body_text;
     if !body.contains('{') {
         return Vec::new();
@@ -6110,24 +6168,118 @@ fn owner_name_destructure_inits(test: &TypeScriptTest, owner_name: &str) -> Vec<
                 .find_map(|keyword| trimmed.strip_prefix(keyword))?;
             let open = after_keyword.find('{')?;
             let close_rel = after_keyword[open..].find('}')? + open;
-            let binds_owner = after_keyword[open + 1..close_rel].split(',').any(|part| {
-                part.split(':')
-                    .next()
-                    .map(str::trim)
-                    .is_some_and(|name| name == owner_name)
-            });
-            if !binds_owner {
+            let owner_parts: Vec<&str> = after_keyword[open + 1..close_rel]
+                .split(',')
+                .filter(|part| {
+                    part.split(':')
+                        .next()
+                        .map(str::trim)
+                        .is_some_and(|name| name == owner_name)
+                })
+                .collect();
+            if owner_parts.is_empty() {
                 return None;
             }
-            Some(
-                after_keyword[close_rel + 1..]
+            let binds_owner_name = owner_parts
+                .iter()
+                .any(|part| part.split(':').all(|name| name.trim() == owner_name));
+            Some(OwnerNameDestructure {
+                init: after_keyword[close_rel + 1..]
                     .split_once('=')
                     .map(|(_, rhs)| rhs.trim().trim_end_matches(';').trim())
                     .unwrap_or("")
                     .to_string(),
-            )
+                binds_owner_name,
+            })
         })
         .collect()
+}
+
+/// #6940: `const { owner } = require("<barrel>")` in the test body, where
+/// `<barrel>` is another module that re-exports the owner under its own name
+/// (an ES `export ... from` chain or a CommonJS barrel, bounded like a named
+/// import of the barrel). The destructure must bind the owner's own name,
+/// and the initializer must be exactly one literal `require(...)`: a rename,
+/// a member pick or any wrapper leaves the binding unread. Mocks on the chain
+/// break it, as they do for a named import.
+fn destructure_requires_owner_through_reexport(
+    test: &TypeScriptTest,
+    binding: &OwnerNameDestructure,
+    owner: &TypeScriptOwner,
+    reexport_index: &ReExportIndex,
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+) -> bool {
+    binding.binds_owner_name
+        && owner.class_name.is_none()
+        && exact_require_source(&binding.init).is_some_and(|source| {
+            reexport_index.resolve_to_owner(
+                test,
+                &source,
+                &owner.name,
+                owner,
+                alias_map,
+                workspace_root,
+            )
+        })
+}
+
+/// The specifier of an initializer that is exactly `require("<path>")` (or
+/// single quotes), with nothing before or after the call.
+fn exact_require_source(init: &str) -> Option<String> {
+    let rest = init.strip_prefix("require(")?.trim_start();
+    let quote = rest.chars().next()?;
+    if !matches!(quote, '"' | '\'') {
+        return None;
+    }
+    let body = rest.strip_prefix(quote)?;
+    let end = body.find(quote)?;
+    (body[end + quote.len_utf8()..].trim() == ")").then(|| body[..end].to_string())
+}
+
+/// #6940: the owner-call relation of a test whose only binding of the owner
+/// name is a body-local `const { owner } = require("<barrel>")` that reaches
+/// the owner through the re-export index. Every destructure of the owner name
+/// in the body must reach it (one from the owner's own module included), and
+/// the call must survive the same shadow guards a direct call does.
+fn owner_name_required_through_reexport(
+    test: &TypeScriptTest,
+    owner: &TypeScriptOwner,
+    reexport_index: &ReExportIndex,
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+) -> bool {
+    if !contains_test_call_name(test, &owner.name)
+        || local_identifier_declared_in_test_body(&test.body_text, &owner.name)
+        || enclosing_scope_shadows(test, &owner.name)
+        || owner_name_shadowed_by_unrelated_import(test, owner, alias_map, workspace_root)
+    {
+        return false;
+    }
+    let bindings = owner_name_destructure_bindings(test, &owner.name);
+    let mut through_reexport = false;
+    for binding in &bindings {
+        if destructure_requires_owner_through_reexport(
+            test,
+            binding,
+            owner,
+            reexport_index,
+            alias_map,
+            workspace_root,
+        ) {
+            through_reexport = true;
+            continue;
+        }
+        let from_owner_module = binding.binds_owner_name
+            && exact_require_source(&binding.init).is_some_and(|source| {
+                import_source_resolution(&test.file, &source, owner, alias_map, workspace_root)
+                    == ImportSourceResolution::OwnerModule
+            });
+        if !from_owner_module {
+            return false;
+        }
+    }
+    through_reexport
 }
 
 /// #4103 shape 1: whether a body-local destructuring
@@ -6145,7 +6297,7 @@ fn owner_name_destructured_from_unrelated_source(
     alias_map: Option<&TsAliasMap>,
     workspace_root: Option<&Path>,
 ) -> bool {
-    owner_name_destructure_binding_mismatch(test, owner, alias_map, workspace_root).is_some()
+    owner_name_destructure_binding_mismatch(test, owner, None, alias_map, workspace_root).is_some()
 }
 
 /// The strongest mismatch among the body-local destructures that bind the
@@ -6153,10 +6305,14 @@ fn owner_name_destructured_from_unrelated_source(
 /// the owner's module; any other initializer mismatches unless it names a
 /// namespace import of the owner's module. A specifier the resolver cannot
 /// place, or a namespace import whose source it cannot place, is
-/// `Unresolved` (#5523); every other mismatch is `Unrelated`.
+/// `Unresolved` (#5523); every other mismatch is `Unrelated`. With a
+/// re-export index, a `require` of another module that re-exports the owner
+/// under its own name is not a mismatch (#6940); the relation guards pass
+/// `None` and leave that shape to its own `ReExportChainFollowed` arm.
 fn owner_name_destructure_binding_mismatch(
     test: &TypeScriptTest,
     owner: &TypeScriptOwner,
+    reexport_index: Option<&ReExportIndex>,
     alias_map: Option<&TsAliasMap>,
     workspace_root: Option<&Path>,
 ) -> Option<OwnerBindingMismatch> {
@@ -6165,9 +6321,22 @@ fn owner_name_destructure_binding_mismatch(
         ImportSourceResolution::OtherModule => Some(OwnerBindingMismatch::Unrelated),
         ImportSourceResolution::Unresolved => Some(OwnerBindingMismatch::Unresolved),
     };
-    owner_name_destructure_inits(test, &owner.name)
+    owner_name_destructure_bindings(test, &owner.name)
         .iter()
-        .map(|init| {
+        .map(|binding| {
+            let init = &binding.init;
+            if reexport_index.is_some_and(|index| {
+                destructure_requires_owner_through_reexport(
+                    test,
+                    binding,
+                    owner,
+                    index,
+                    alias_map,
+                    workspace_root,
+                )
+            }) {
+                return None;
+            }
             // `require("<path>")`: a shadow only when the path is NOT the
             // owner's own module.
             if let Some(source) = require_source_from_text(init) {
@@ -6864,10 +7033,18 @@ fn related_candidate<'a>(
     test: &'a TypeScriptTest,
     relation: TypeScriptRelationKind,
     owner: &TypeScriptOwner,
+    reexport_index: &ReExportIndex,
     alias_map: Option<&TsAliasMap>,
     workspace_root: Option<&Path>,
 ) -> TypeScriptRelatedCandidate<'a> {
-    let owner_path = owner_path_disposition(test, relation, owner, alias_map, workspace_root);
+    let owner_path = owner_path_disposition(
+        test,
+        relation,
+        owner,
+        reexport_index,
+        alias_map,
+        workspace_root,
+    );
     TypeScriptRelatedCandidate::with_owner_path(test, relation, owner_path)
 }
 
@@ -6892,11 +7069,19 @@ pub(crate) fn owner_path_disposition(
     test: &TypeScriptTest,
     relation: TypeScriptRelationKind,
     owner: &TypeScriptOwner,
+    reexport_index: &ReExportIndex,
     alias_map: Option<&TsAliasMap>,
     workspace_root: Option<&Path>,
 ) -> TypeScriptOwnerPathDisposition {
     if let Some(view) = test.reach_view() {
-        return owner_path_disposition(&view, relation, owner, alias_map, workspace_root);
+        return owner_path_disposition(
+            &view,
+            relation,
+            owner,
+            reexport_index,
+            alias_map,
+            workspace_root,
+        );
     }
     if relation == TypeScriptRelationKind::PackageBuildSource {
         return TypeScriptOwnerPathDisposition::UnresolvedAliasOrReexport;
@@ -6918,8 +7103,13 @@ pub(crate) fn owner_path_disposition(
         return TypeScriptOwnerPathDisposition::RejectedLocalShadow;
     }
     let import_binding = owner_name_import_binding_mismatch(test, owner, alias_map, workspace_root);
-    let destructure_binding =
-        owner_name_destructure_binding_mismatch(test, owner, alias_map, workspace_root);
+    let destructure_binding = owner_name_destructure_binding_mismatch(
+        test,
+        owner,
+        Some(reexport_index),
+        alias_map,
+        workspace_root,
+    );
     if import_binding == Some(OwnerBindingMismatch::Unrelated)
         || destructure_binding == Some(OwnerBindingMismatch::Unrelated)
     {

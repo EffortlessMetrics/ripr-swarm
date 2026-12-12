@@ -108,7 +108,14 @@ fn check(case: &Case) -> Result<(), String> {
     // The disposition is the gates' own answer: recomputing it from the
     // candidate's relation reproduces the retained value.
     assert_eq!(
-        owner_path_disposition(candidate.test, candidate.relation, &owner, None, None),
+        owner_path_disposition(
+            candidate.test,
+            candidate.relation,
+            &owner,
+            &index,
+            None,
+            None
+        ),
         case.disposition,
         "{}: recomputed disposition",
         case.name
@@ -274,6 +281,7 @@ fn owner_path_unrelated_import_is_rejected_at_the_gate() -> Result<(), String> {
             test,
             TypeScriptRelationKind::SameFileProximity,
             &owner,
+            &ReExportIndex::empty(),
             None,
             None
         ),
@@ -417,6 +425,7 @@ fn owner_path_unresolved_alias_import_is_unknown_at_the_gate() -> Result<(), Str
             test,
             TypeScriptRelationKind::SameFileProximity,
             &owner,
+            &ReExportIndex::empty(),
             None,
             None
         ),
@@ -599,6 +608,7 @@ fn owner_path_binding_gate_truth_table() -> Result<(), String> {
             test,
             TypeScriptRelationKind::SameFileProximity,
             &owner,
+            &ReExportIndex::empty(),
             None,
             None,
         );
@@ -606,5 +616,122 @@ fn owner_path_binding_gate_truth_table() -> Result<(), String> {
             return Err(format!("{name}: got {got:?}, expected {expected:?}"));
         }
     }
+    Ok(())
+}
+
+/// #6940 item 3: `const { applyDiscount } = require('<barrel>')` in the test
+/// body, where the barrel re-exports the owner, binds the owner. It is the
+/// body-local twin of a named import of the barrel, so it relates the same
+/// way (`ReExportChainFollowed`) and its assertion is read.
+#[test]
+fn owner_path_require_destructure_through_barrel_is_trusted() -> Result<(), String> {
+    check(&Case {
+        name: "require destructure of a star barrel",
+        test_source: "test('discounts', () => {\n  const { applyDiscount } = require('../src/index');\n  expect(applyDiscount(100)).toBe(90);\n});\n",
+        reexport_index: star_barrel,
+        relation: TypeScriptRelationKind::ReExportChainFollowed,
+        ..DIRECT
+    })?;
+    check(&Case {
+        name: "require destructure of a barrel and of the owner module",
+        test_source: "test('discounts', () => {\n  const { applyDiscount } = require('../src/index');\n  expect(applyDiscount(100)).toBe(90);\n  {\n    const { applyDiscount } = require('../src/pricing');\n    expect(applyDiscount(10)).toBe(9);\n  }\n});\n",
+        reexport_index: star_barrel,
+        relation: TypeScriptRelationKind::ReExportChainFollowed,
+        ..DIRECT
+    })
+}
+
+/// A barrel whose star source is another module does not export the owner:
+/// the destructure binds that module's function and stays a rejection.
+fn barrel_of_other_module() -> ReExportIndex {
+    ReExportIndex::from_parts(
+        Vec::new(),
+        vec![("src/index".to_string(), "src/factory".to_string())],
+        vec![("src/factory".to_string(), "applyDiscount".to_string())],
+    )
+}
+
+/// Controls for #6940 item 3: each shape keeps the pre-fix reading, so the
+/// assertion stays unread. A rename binds another local, a wrapper call or a
+/// mocked barrel means the binding is not the owner's export, a barrel of
+/// another module binds that module's function, and a second destructure
+/// from an unrelated source leaves the call's binding in doubt.
+#[test]
+fn owner_path_require_destructure_through_barrel_controls() -> Result<(), String> {
+    let rejected = Case {
+        relation: TypeScriptRelationKind::SameFileProximity,
+        disposition: TypeScriptOwnerPathDisposition::RejectedUnrelatedImportOrDestructure,
+        observes: false,
+        reexport_index: star_barrel,
+        ..DIRECT
+    };
+    check(&Case {
+        name: "renamed destructure of the barrel",
+        test_source: "test('discounts', () => {\n  const { applyDiscount: ad } = require('../src/index');\n  expect(ad(100)).toBe(90);\n  expect(applyDiscount(100)).toBe(90);\n});\n",
+        ..rejected
+    })?;
+    check(&Case {
+        name: "wrapped require of the barrel",
+        test_source: "test('discounts', () => {\n  const { applyDiscount } = interop(require('../src/index'));\n  expect(applyDiscount(100)).toBe(90);\n});\n",
+        ..rejected
+    })?;
+    check(&Case {
+        name: "mocked barrel",
+        test_source: "vi.mock('../src/index');\ntest('discounts', () => {\n  const { applyDiscount } = require('../src/index');\n  expect(applyDiscount(100)).toBe(90);\n});\n",
+        ..rejected
+    })?;
+    check(&Case {
+        name: "barrel of another module",
+        test_source: "test('discounts', () => {\n  const { applyDiscount } = require('../src/index');\n  expect(applyDiscount(100)).toBe(90);\n});\n",
+        reexport_index: barrel_of_other_module,
+        ..rejected
+    })?;
+    check(&Case {
+        name: "barrel plus an unrelated destructure",
+        test_source: "test('discounts', () => {\n  const { applyDiscount } = require('../src/index');\n  expect(applyDiscount(100)).toBe(90);\n  {\n    const { applyDiscount } = require('../src/factory');\n    expect(applyDiscount(10)).toBe(9);\n  }\n});\n",
+        ..rejected
+    })?;
+    // Without the index (re-export tracing off) the barrel is just another
+    // module, exactly as before #6940.
+    check(&Case {
+        name: "barrel without a re-export index",
+        test_source: "test('discounts', () => {\n  const { applyDiscount } = require('../src/index');\n  expect(applyDiscount(100)).toBe(90);\n});\n",
+        reexport_index: no_reexports,
+        ..rejected
+    })
+}
+
+/// The disposition gate on its own: under a heuristic relation, a barrel
+/// `require` destructure that reaches the owner is no longer an unrelated
+/// binding (#6940), while the same destructure of a barrel of another
+/// module still is.
+#[test]
+fn owner_path_require_destructure_through_barrel_at_the_gate() -> Result<(), String> {
+    use TypeScriptOwnerPathDisposition as D;
+    let owner = pick_owner(OwnerPick::Named(OWNER_FILE, "applyDiscount"))?;
+    let tests = parse_single_test(
+        "tests/pricing.test.ts",
+        "test('t', () => {\n  const { applyDiscount } = require('../src/index');\n  expect(applyDiscount(100)).toBe(90);\n});\n",
+    )?;
+    let test = tests.first().ok_or("parsed test missing")?;
+    let disposition = |index: &ReExportIndex| {
+        owner_path_disposition(
+            test,
+            TypeScriptRelationKind::SameFileProximity,
+            &owner,
+            index,
+            None,
+            None,
+        )
+    };
+    assert_eq!(disposition(&star_barrel()), D::OwnerNameCallUnanchored);
+    assert_eq!(
+        disposition(&barrel_of_other_module()),
+        D::RejectedUnrelatedImportOrDestructure
+    );
+    assert_eq!(
+        disposition(&ReExportIndex::empty()),
+        D::RejectedUnrelatedImportOrDestructure
+    );
     Ok(())
 }

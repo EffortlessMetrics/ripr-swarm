@@ -1031,7 +1031,12 @@ Candidates come from the first non-empty tier:
      `ImportedOwnerCall` (a named or namespace import, a default import
      only when the owner is the default export, or
      `const m = await import("<owner module>")` with `m.owner(`); and
-     `ReExportChainFollowed` (RIPR-SPEC-0095, at most 4 hops).
+     `ReExportChainFollowed` (RIPR-SPEC-0095, at most 4 hops; since #6940
+     a body-local `const { owner } = require("<barrel>")` follows the chain
+     like a named import of the barrel when the destructure binds the
+     owner's own name and the initializer is exactly one literal
+     `require(...)`, and the owner-path disposition then no longer calls it
+     an unrelated destructure).
 2. **Module-entry relations** when tier 1 is empty, package-filtered. For
    an instance method this tier also holds the sibling methods of the same
    class that reach it through at most 3 `this.method(...)` calls (#8567):
