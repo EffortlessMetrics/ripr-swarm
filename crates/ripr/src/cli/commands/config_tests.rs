@@ -543,6 +543,52 @@ path = "custom/suppressions.toml"
 }
 
 #[test]
+fn show_reports_loader_warnings_in_human_and_json() -> Result<(), String> {
+    // `[languages.python]` under an enabled list without python loads but has
+    // no effect; `config show` must carry the loader's warning, not drop it.
+    let root = temp_workspace("show-load-warning")?;
+    fs::write(
+        root.join("ripr.toml"),
+        "[languages]\nenabled = [\"rust\"]\n\n[languages.python]\nhandwritten_files = [\"gen/own.py\"]\n",
+    )
+    .map_err(|err| format!("write ripr.toml: {err}"))?;
+    let expected =
+        "[languages.python] has no effect because languages.enabled does not list `python`";
+
+    let human = show_config(&ConfigShowOptions {
+        root: root.clone(),
+        root_explicit: true,
+        json: false,
+    })?;
+    assert!(
+        human
+            .lines()
+            .any(|line| line.starts_with("Warning: ") && line.contains(expected)),
+        "expected the loader warning line in human output: {human}"
+    );
+
+    let json_text = show_config(&ConfigShowOptions {
+        root: root.clone(),
+        root_explicit: true,
+        json: true,
+    })?;
+    let doc: serde_json::Value =
+        serde_json::from_str(&json_text).map_err(|err| format!("parse show JSON: {err}"))?;
+    let warnings = doc["warnings"]
+        .as_array()
+        .ok_or_else(|| format!("expected a warnings array: {doc}"))?;
+    assert_eq!(warnings.len(), 1, "expected one loader warning: {doc}");
+    assert!(
+        warnings
+            .first()
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|w| w.contains(expected)),
+        "expected the loader warning in JSON: {doc}"
+    );
+    Ok(())
+}
+
+#[test]
 fn show_parser_rejects_unknown_arguments_and_missing_root() -> Result<(), String> {
     let cases = [
         (

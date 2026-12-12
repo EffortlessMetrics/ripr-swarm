@@ -232,7 +232,7 @@ fn render_config_show_human(root: &Path, config: &RiprConfig, detected: &[&'stat
     ));
     lines.push("Suppressions:".to_string());
     lines.push(format!("  path: {suppressions_path}{suppressions_suffix}"));
-    for warning in &config.deprecation_warnings {
+    for warning in &config.load_warnings {
         lines.push(format!("Warning: {warning}"));
     }
     crate::terminal_text::terminal_safe(lines.join("\n"))
@@ -326,7 +326,7 @@ fn render_config_show_json(
             "path": config.suppressions().display_path(),
             "is_default": config.suppressions().is_default(),
         },
-        "deprecation_warnings": &config.deprecation_warnings,
+        "warnings": &config.load_warnings,
     });
     serde_json::to_string_pretty(&document)
         .map(crate::terminal_text::json_terminal_safe)
