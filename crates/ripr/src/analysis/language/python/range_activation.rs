@@ -79,8 +79,14 @@ pub(super) fn changed_range_limit(
                         }
                         read(new, row).zip(read(old, row))
                     };
-                    closed_test_body(owner, test, row, &rows, |row| modeled(row).is_some())
-                        && matches!(modeled(row), Some((new, old))
+                    closed_test_body(
+                        owner,
+                        test,
+                        row,
+                        &rows,
+                        |row| modeled(row).is_some(),
+                        |_| false,
+                    ) && matches!(modeled(row), Some((new, old))
                             if new != old && (expected == new || expected == old))
                 })
         });
@@ -277,12 +283,13 @@ pub(super) fn plain_argument(value: &rustpython_parser::ast::Expr) -> bool {
 
 /// No unrelated assertion, branch, exceptional expression or opaque call may
 /// prevent the selected assertion, or force the test to fail on both versions.
-fn closed_test_body(
+pub(super) fn closed_test_body(
     owner: &PythonOwner,
     test: &PythonTest,
     row: &CallRow,
     rows: &[CallRow],
     modeled: impl Fn(&CallRow) -> bool,
+    other_assertion_passes: impl Fn(usize) -> bool,
 ) -> bool {
     use rustpython_parser::ast::{Expr, Mod, Ranged, Stmt};
     let source = dedent(&test.body_text);
@@ -318,6 +325,7 @@ fn closed_test_body(
             continue;
         }
         match statement {
+            Stmt::Assert(_) if other_assertion_passes(line) => {}
             Stmt::Assign(assign) => {
                 let [Expr::Name(name)] = assign.targets.as_slice() else {
                     return false;

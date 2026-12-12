@@ -1634,6 +1634,15 @@ inputs that give the predicates different results. A distinguishing call, an
 unresolved call path or a rebinding that could execute leaves the existing
 verdict in place (#18203).
 
+For a plain two-return function whose only edit widens `a == b` to
+`a <= b` or `a >= b`, equality takes the same path on both versions.
+The distinguishing side is respectively `a < b` or `a > b`. A strong
+direct pytest equality on that side witnesses the edit when exactly one
+return matches the asserted scalar and the other direct assertions in that
+test can pass on the same version. The reader supports bounded integers,
+booleans, printable ASCII strings and simple f-strings over those values. A row
+with an unreadable return or assertion cannot establish a witness (#18448).
+
 Static-limit findings must fail closed. They keep any observed reachability and
 oracle facts, but their infection and propagation stages remain `unknown`, the
 finding class is `static_unknown`, a typed stop reason is emitted, and no
