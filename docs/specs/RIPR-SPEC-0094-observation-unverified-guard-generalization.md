@@ -683,6 +683,25 @@ value binding: `let _: amount = ...` preserves an earlier owner-result local
 named `amount`, even when a type alias uses the same spelling. Effect families
 keep their existing token rule.
 
+A numeric literal that is one operand of a changed arithmetic value confirms
+an assertion that calls the owner only as an input passed to that call, never
+as the expected value (#18046). In `100 - dist(a, b) * 100 / len`,
+`assert_eq!(100, similarity("", ""))` names the number the owner's early
+`return 100` gives for empty inputs, not the tail's result, and that call
+never runs the tail. `assert_eq!(tax(100), 8)` for `amount * 8 / 100` still
+confirms through the input `100` (#5830). The folded value of a literal-only
+integer expression confirms (`800` for `8 * 100`, #10479; its operand `100`
+does not). The rule applies only when the changed text itself computes with a
+binary arithmetic operator (`+ - * / %` with rustfmt spacing, outside strings
+and comments, including a continuation line such as `* 100 / len`) and holds
+no comparison. A bare or wrapped literal (`100`, `Some(100)`, `(100, 200)`, a
+field initializer `y: 100,` beside a computed sibling field) still spells its
+value, and a comparison (`x > 101`) keeps its literals as the boundary inputs
+that flip it, so `assert!(!thr(101))` still confirms. Known limits: unspaced
+operators, bit and shift operators, method forms (`.pow(100)`) and arithmetic
+inside a comparison keep the earlier token credit. Other routes, such as the
+owner-return and reached-tail pins, still credit an assertion they establish.
+
 Proof for the wildcard distinction:
 `owner_binding_scan_never_treats_a_wildcard_as_a_bound_name` and
 `discarded_owner_result_cannot_confirm_an_unrelated_wildcard_assertion`.

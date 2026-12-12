@@ -26244,6 +26244,21 @@
         {"type": "must_promote"},
         {"type": "expected_class", "class": "exposed"}
       ]
+    },
+    {
+      "id": "rust_operand_literal_early_return_tail_stays_weak",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/rust_operand_literal_early_return",
+      "vector": "owner_pin_expected_value_equals_an_operand_literal_of_the_changed_tail_but_takes_an_early_return",
+      "control": "must_stay_weakly_exposed",
+      "probe_family": "return_value",
+      "assertions": [
+        {"type": "must_not_report_clean"},
+        {"type": "expected_finding_count", "count": 1},
+        {"type": "must_not_promote"},
+        {"type": "expected_class", "class": "weakly_exposed"}
+      ]
     }
   ]
 }

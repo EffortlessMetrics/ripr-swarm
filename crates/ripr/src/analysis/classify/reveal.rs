@@ -2536,6 +2536,29 @@ fn analyze_related_assertions(
     } else {
         Vec::new()
     };
+    // Only an arithmetic value's operand literals are withheld: a wrapped
+    // literal (`Some(100)`) still spells the value, and a comparison's
+    // literal (`x > 101`) is the boundary input a test names to probe it.
+    // The changed text decides, not the analysis expression, which may be
+    // a whole enclosing literal whose sibling field computes (`Pt { x: a +
+    // 1, y: 100 }` with only `y: 100,` changed).
+    let operand_literal_tokens: Vec<String> = if matches!(
+        probe.family,
+        ProbeFamily::ReturnValue | ProbeFamily::FieldConstruction
+    ) && is_arithmetic_value(&probe.expression)
+    {
+        let changed_tokens = extract_identifier_tokens(&probe.expression);
+        let value_tokens = literal_value_tokens(&probe.expression);
+        owner_scoped_tokens
+            .iter()
+            .filter(|token| token.starts_with(|ch: char| ch.is_ascii_digit()))
+            .filter(|token| changed_tokens.contains(token))
+            .filter(|token| !value_tokens.contains(token))
+            .cloned()
+            .collect()
+    } else {
+        Vec::new()
+    };
     // #13037: a returned tail that is one owner parameter or local (`amount`)
     // is spelled only by that name, so a test that names it names its own
     // binding (`let amount = discounted(100, true)`), whichever branch the
@@ -2580,6 +2603,7 @@ fn analyze_related_assertions(
         arm_pattern_pinned: false,
         arm_lent_selected: false,
         owner_scoped_tokens: &owner_scoped_tokens,
+        operand_literal_tokens: &operand_literal_tokens,
         owner_shadowed: false,
         sibling_excluded: false,
         owner_pin_required,
@@ -4014,6 +4038,15 @@ struct RevealMatchContext<'a> {
     /// an assertion that calls the owner; anywhere else the shared name is
     /// coincidence (#5830).
     owner_scoped_tokens: &'a [String],
+    /// #18046: numeric literals that are one operand of a changed
+    /// arithmetic value (`100` in `100 - dist(a, b) * 100 / len`). An
+    /// owner-bound pin whose expected value equals such an operand names
+    /// that number, not this expression's result (the call may take another
+    /// return), so these confirm only as an input passed to the owner call
+    /// (`assert_eq!(tax(100), 8)` for `amount * 8 / 100`, #5830), never
+    /// outside it. A literal-only expression's folded value (`8 * 100` ->
+    /// `800`) is not here.
+    operand_literal_tokens: &'a [String],
     /// Whether the current test's body defines or binds a local under the
     /// owner's bare name, so a bare call to it may not reach the owner
     /// (RIPR-SPEC-0231 sibling exclusion).
@@ -5091,6 +5124,49 @@ fn owner_call_literals(text: &str, owner: &str) -> Vec<String> {
     literals
 }
 
+/// #18046: whether a changed value expression computes with a binary
+/// arithmetic operator and is not a comparison (`x > 101`, `n == 0`), whose
+/// literals are boundary inputs rather than operands of a computed value.
+/// A continuation line of a multi-line expression (`* 100 / len`) counts
+/// through its leading operator. Operators are read with rustfmt spacing, and
+/// comments and string contents are masked first.
+fn is_arithmetic_value(expression: &str) -> bool {
+    let masked = crate::analysis::extract::mask_comments_and_strings(expression);
+    let padded = format!(" {} ", masked.trim());
+    let arithmetic = [" + ", " - ", " * ", " / ", " % "]
+        .iter()
+        .any(|operator| padded.contains(operator));
+    let relational = [" > ", " < ", " >= ", " <= ", " == ", " != "]
+        .iter()
+        .any(|operator| padded.contains(operator));
+    arithmetic && !relational
+}
+
+/// #18046: the tokens that spell the value a changed arithmetic expression
+/// evaluates to: the folded value of a literal-only integer expression
+/// (`8 * 100` -> `800`, #10479; also after `return ` or as a field
+/// initializer `total: 8 * 100,`), and nothing otherwise. A digit token of
+/// the expression outside this set is an operand, not the result.
+fn literal_value_tokens(expression: &str) -> Vec<String> {
+    let mut text = expression.trim();
+    text = text.strip_prefix("return ").unwrap_or(text).trim();
+    text = text.trim_end_matches([',', ';']).trim();
+    // A field initializer `name: value` (not a `::` path).
+    if let Some((head, rest)) = text.split_once(':')
+        && !rest.starts_with(':')
+        && !head.trim().is_empty()
+        && head
+            .trim()
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+    {
+        text = rest.trim();
+    }
+    super::value_transfer::fold_literal_integer(text)
+        .map(|folded| extract_identifier_tokens(&folded))
+        .unwrap_or_default()
+}
+
 /// Returns `(matched, has_token_match)`.
 ///
 /// `matched` is true when the assertion should be associated with this probe
@@ -5180,6 +5256,7 @@ fn assertion_matches_probe_detail_with_literals(
         arm_lent_selected,
         arm_result_remapped,
         owner_scoped_tokens,
+        operand_literal_tokens,
         owner_shadowed,
         sibling_excluded,
         owner_pin_required,
@@ -5228,6 +5305,10 @@ fn assertion_matches_probe_detail_with_literals(
     let confirming_token_match = probe_tokens.iter().any(|token| {
         contains_as_whole_word(confirmation_text, token)
             && (owner_bound || !owner_scoped_tokens.contains(token))
+            && (!operand_literal_tokens.contains(token)
+                || owner_callee.is_some_and(|owner| {
+                    !terms_outside_owner_calls(confirmation_text, owner).contains(token)
+                }))
     });
     let effect_literal_match = !effect_literals.is_empty()
         && rust_string_literals(&assertion.text)
@@ -5495,6 +5576,7 @@ fn assertion_matches_probe_detail(
             arm_lent_selected: false,
             arm_result_remapped: false,
             owner_scoped_tokens: &[],
+            operand_literal_tokens: &[],
             owner_shadowed: false,
             sibling_excluded: false,
             owner_pin_required: false,
