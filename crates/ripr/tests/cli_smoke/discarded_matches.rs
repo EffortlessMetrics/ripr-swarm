@@ -1,6 +1,6 @@
 use super::{
-    Digest, Sha256, isolated_fixture_workspace, run_matcher_calibration_in, unique_temp_workspace,
-    workspace_root,
+    Digest, Sha256, commit_clean_fixture, isolated_fixture_workspace, run_matcher_calibration_in,
+    unique_temp_workspace, workspace_root,
 };
 
 /// Classification reports pin findings, not the check-JSON canonical
@@ -692,16 +692,20 @@ fn discarded_matcher_cli_controls_reject_false_credit_and_retain_consumers() -> 
     let result = (|| {
         let deadline = std::time::Instant::now() + std::time::Duration::from_mins(2);
         let run = |args: &[&str]| {
-            let budget = deadline
-                .saturating_duration_since(std::time::Instant::now())
-                .min(std::time::Duration::from_secs(10));
+            let start = std::time::Instant::now();
+            let remaining = deadline.saturating_duration_since(start);
+            let budget = remaining.min(std::time::Duration::from_secs(10));
             if budget.is_zero() {
-                return Err(
-                    "current CLI control batch exceeded its 120s instrument budget".to_string(),
-                );
+                return Err(format!(
+                    "120s matcher batch budget exhausted before {args:?}"
+                ));
             }
-            run_matcher_calibration_in(isolated.path(), args, budget)
-                .map_err(|error| error.to_string())
+            run_matcher_calibration_in(isolated.path(), args, budget).map_err(|error| {
+                format!(
+                    "{args:?} failed after {:?} (child budget {budget:?}, batch remaining at launch {remaining:?}): {error}",
+                    start.elapsed()
+                )
+            })
         };
         let mut binary =
             std::fs::File::open(env!("CARGO_BIN_EXE_ripr")).map_err(|error| error.to_string())?;
@@ -742,6 +746,10 @@ fn discarded_matcher_cli_controls_reject_false_credit_and_retain_consumers() -> 
                     "fixtures/evidence-promotion-honesty-corpus/discarded-matcher-subjects",
                 )
                 .join(&id);
+                // Repair-route checks query Git at the CLI root. Give each subject
+                // its own HEAD so Git never diffs the enclosing RIPR checkout.
+                commit_clean_fixture(&isolated.path().join(&fixture))
+                    .map_err(|error| format!("{id}: commit matcher repository: {error}"))?;
                 let fixture_path = workspace_root().join(&fixture);
                 let source = format!(
                     "pub fn score(value: i32) -> i32 {{\n    value + {offset}\n}}\n\n#[cfg(test)]\nmod tests {{\n    #[test]\n    fn observes_score() {{\n        let value = super::score(1);\n        {oracle}\n    }}\n}}\n"
