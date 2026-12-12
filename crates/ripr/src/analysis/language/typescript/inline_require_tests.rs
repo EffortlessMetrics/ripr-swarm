@@ -148,3 +148,25 @@ fn a_file_that_binds_require_or_is_opaque_is_left_alone() {
     );
     assert_eq!(hoisted(&shebang), None);
 }
+
+/// #17719: a `require(` call spread over several lines is left as written,
+/// so no later line moves; a one-line call in the same file is still read.
+#[test]
+fn a_multi_line_require_call_is_left_as_written() -> Result<(), String> {
+    let multi = jest_file("expect(require(\n    '../utils'\n  ).hasLocalConfig(null)).toBe(false)");
+    assert_eq!(hoisted(&multi), None);
+    let mixed = format!(
+        "{}test('later', () => {{\n  expect(require('../utils').hasLocalConfig(1)).toBe(true)\n}})\n",
+        multi
+    );
+    let rewritten = hoisted(&mixed).ok_or("the one-line call was not hoisted")?;
+    assert!(rewritten.contains("require(\n    '../utils'\n  ).hasLocalConfig(null)"));
+    assert!(rewritten.contains("expect(required_utils.hasLocalConfig(1))"));
+    let tests = extract_tests(Path::new(FILE), &mixed);
+    let later = tests
+        .iter()
+        .find(|test| test.local_name == "later")
+        .ok_or("later test not extracted")?;
+    assert_eq!(later.line, 10, "the later test keeps its line");
+    Ok(())
+}
