@@ -299,7 +299,7 @@ impl Fold<TextRange> for FieldStores<'_> {
         let offset = usize::from(node.range.start());
         if offset >= self.start
             && offset < self.end
-            && node.attr.as_str() == self.attr
+            && (node.attr.as_str() == self.attr || node.attr.as_str() == "__dict__")
             && matches!(node.ctx, ExprContext::Store | ExprContext::Del)
         {
             return Err(());
@@ -341,7 +341,9 @@ impl Fold<TextRange> for FieldStores<'_> {
                     .iter()
                     .rev()
                     .nth(value_arguments)
-                    .is_none_or(|key| can_name_field(key, self.attr))
+                    .is_none_or(|key| {
+                        can_name_field(key, self.attr) || can_name_field(key, "__dict__")
+                    })
             {
                 return Err(());
             }
@@ -349,12 +351,28 @@ impl Fold<TextRange> for FieldStores<'_> {
         if self.start < completed
             && completed <= self.end
             && let ast::Expr::Attribute(method) = node.func.as_ref()
-            && instance_namespace(&method.value)
-            && namespace_call_can_write_field(method.attr.as_str(), &node, self.attr)
+            && namespace_call_can_write_field(method, &node, self.attr)
         {
             return Err(());
         }
         ast::fold::fold_expr_call(self, node)
+    }
+
+    fn fold_stmt_aug_assign(
+        &mut self,
+        mut node: ast::StmtAugAssign,
+    ) -> Result<ast::StmtAugAssign, ()> {
+        if matches!(node.op, ast::Operator::BitOr)
+            && let ast::Expr::Attribute(target) = node.target.as_mut()
+            && target.attr.as_str() == "__dict__"
+            && self.attr != "__dict__"
+            && !mapping_can_write_field(&node.value, self.attr)
+        {
+            // In-place union keeps the same namespace. Visit both operands
+            // for nested writes even when every incoming key is unrelated.
+            target.ctx = ExprContext::Load;
+        }
+        ast::fold::fold_stmt_aug_assign(self, node)
     }
 
     fn fold_stmt_ann_assign(
@@ -374,15 +392,29 @@ impl Fold<TextRange> for FieldStores<'_> {
     }
 }
 
+fn builtin_reference(value: &ast::Expr, builtin: &str) -> bool {
+    matches!(value, ast::Expr::Name(name) if name.id.as_str() == builtin)
+        || matches!(value, ast::Expr::Attribute(attr) if attr.attr.as_str() == builtin
+            && matches!(attr.value.as_ref(), ast::Expr::Name(name) if name.id.as_str() == "builtins"))
+}
+
 fn instance_namespace(value: &ast::Expr) -> bool {
     match value {
         ast::Expr::Attribute(attr) => attr.attr.as_str() == "__dict__",
         ast::Expr::Call(call) if !call.args.is_empty() || !call.keywords.is_empty() => {
-            matches!(call.func.as_ref(), ast::Expr::Name(name) if name.id.as_str() == "vars")
-                || matches!(call.func.as_ref(), ast::Expr::Attribute(attr) if attr.attr.as_str() == "vars"
-                    && matches!(attr.value.as_ref(), ast::Expr::Name(name) if name.id.as_str() == "builtins"))
+            builtin_reference(&call.func, "vars")
         }
         _ => false,
+    }
+}
+
+fn mapping_can_write_field(value: &ast::Expr, field: &str) -> bool {
+    match value {
+        ast::Expr::Dict(dict) => dict
+            .keys
+            .iter()
+            .any(|key| key.as_ref().is_none_or(|key| can_name_field(key, field))),
+        _ => true,
     }
 }
 
@@ -390,29 +422,37 @@ fn instance_namespace(value: &ast::Expr) -> bool {
 /// `field`. Mapping methods that take no key (`clear`, `popitem`) or a mapping
 /// we cannot read always can; `update` can unless every key it receives is a
 /// literal naming another field. Read-only mapping methods cannot.
-fn namespace_call_can_write_field(method: &str, call: &ast::ExprCall, field: &str) -> bool {
-    match method {
-        "get" | "keys" | "values" | "items" | "copy" | "__contains__" | "__getitem__"
-        | "__len__" | "__iter__" => false,
-        "__setitem__" | "__delitem__" | "pop" | "setdefault" => call
-            .args
+fn namespace_call_can_write_field(
+    method: &ast::ExprAttribute,
+    call: &ast::ExprCall,
+    field: &str,
+) -> bool {
+    let args = if instance_namespace(&method.value) {
+        call.args.as_slice()
+    } else if builtin_reference(&method.value, "dict")
+        && let Some((receiver, args)) = call.args.split_first()
+        && instance_namespace(receiver)
+    {
+        // Unbound methods take the mapping as their first argument.
+        args
+    } else {
+        return false;
+    };
+    match method.attr.as_str() {
+        "get" | "keys" | "values" | "items" | "copy" | "fromkeys" | "__contains__"
+        | "__getitem__" | "__len__" | "__iter__" => false,
+        "__setitem__" | "__delitem__" | "pop" | "setdefault" => args
             .first()
             .is_none_or(|key| matches!(key, ast::Expr::Starred(_)) || can_name_field(key, field)),
-        "update" => {
+        "update" | "__ior__" => {
             call.keywords.iter().any(|keyword| {
                 keyword
                     .arg
                     .as_ref()
                     .is_none_or(|name| name.as_str() == field)
-            }) || call.args.iter().any(|arg| match arg {
-                ast::Expr::Dict(dict) => dict
-                    .keys
-                    .iter()
-                    .any(|key| key.as_ref().is_none_or(|key| can_name_field(key, field))),
-                _ => true,
-            })
+            }) || args.iter().any(|arg| mapping_can_write_field(arg, field))
         }
-        // `clear`, `popitem`, `__ior__` and anything unrecognised.
+        // `clear`, `popitem` and anything unrecognised.
         _ => true,
     }
 }

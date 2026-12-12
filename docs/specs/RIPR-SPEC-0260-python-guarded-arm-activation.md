@@ -238,16 +238,18 @@ line and explicit test writes between the owner call and selected assertion.
 Same-named field assignments, augmented assignments, loop/comprehension
 targets or deletions, including writes through possible aliases, withhold
 credit. Native AST store contexts distinguish these writes from read-only
-truthiness conditions, dictionary keys, slices and call arguments. A write or deletion through the instance's `__dict__`, `vars(instance)`,
-`__setattr__` or `__delattr__` also withholds credit when the field name
-matches or cannot be determined. A different literal key or a read of the
-namespace preserves the observation. An annotation without a value does not
-store to the field. An assignment
-containing the owner call stores after that call, including when its target
-is spelled first; an earlier semicolon-separated setup remains outside the
-observation interval. Different-field writes and read-only uses preserve
-credit. A later write on an unresolved receiver can conservatively withhold
-credit even when that receiver is a fresh object.
+truthiness conditions, dictionary keys, slices and call arguments. Replacing
+or deleting the instance's `__dict__` withholds credit. Writes and deletions
+through `__dict__`, `vars(instance)`, `__setattr__` or `__delattr__` also
+withhold credit when the field name matches or cannot be determined. This
+includes mapping methods such as `dict.update(vars(instance), last=value)`
+and in-place unions. Updating only other literal keys or reading the
+namespace preserves the observation. An annotation without a value does
+not store to the field. An assignment containing the owner call stores
+after that call, including when its target is spelled first. An earlier
+semicolon-separated setup remains outside the observation interval.
+A later write on an unresolved receiver can conservatively withhold credit
+even when that receiver is a fresh object.
 Arbitrary helper effects and general object-flow inference remain outside
 this bounded reader. Direct-write retention and exclusion-side decisions are
 unchanged.

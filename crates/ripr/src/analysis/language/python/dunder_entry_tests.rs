@@ -1037,6 +1037,23 @@ fn guarded_self_field_credit_checks_instance_namespace_mutations() -> Check {
         ("recv.__dict__.update({'other': 'error'})", true),
         ("vars(recv).pop('other')", true),
         ("observed = vars(recv).get('last')", true),
+        ("recv.__dict__ = {'last': 'error'}", false),
+        ("recv.__setattr__('__dict__', {'last': 'error'})", false),
+        ("del recv.__dict__", false),
+        ("recv.__dict__ |= {'last': 'error'}", false),
+        ("recv.__dict__ |= {'other': 'error'}", true),
+        ("recv.__dict__ |= {'other': vars(recv).pop('last')}", false),
+        ("recv.__dict__ |= values", false),
+        ("dict.update(vars(recv), last='error')", false),
+        ("dict.update(vars(recv), other='error')", true),
+        ("dict.update({}, vars(recv))", true),
+        (
+            "builtins.dict.update(builtins.vars(recv), last='error')",
+            false,
+        ),
+        ("dict.__setitem__(recv.__dict__, 'last', 'error')", false),
+        ("dict.__setitem__(recv.__dict__, 'other', 'error')", true),
+        ("observed = dict.get(vars(recv), 'last')", true),
     ] {
         let owner_tail = statement.replace("recv", "self");
         let test_tail = statement.replace("recv", "rec");
