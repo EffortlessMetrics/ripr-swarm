@@ -1620,10 +1620,13 @@ impl OutsideGates {
                     .insert(MacroScope::of(file, definition.visibility().is_some()));
             }
         }
-        gates.shadows_sysroot = renames_to_sysroot(root, &select);
-        // Both token checks read the same non-trivia tokens: collected at
-        // most once, and only when an item-level check did not decide.
-        let tokens = std::cell::OnceCell::new();
+        // All three checks read the same ordered tokens from this invocation.
+        let tokens: Vec<_> = root
+            .descendants_with_tokens()
+            .filter_map(|element| element.into_token())
+            .filter(|token| !token.kind().is_trivia())
+            .collect();
+        gates.shadows_sysroot = renames_to_sysroot(&tokens, &select);
         gates.defines_concat = defines_concat_macro(root, &select, &tokens);
         gates.binds_sysroot = binds_sysroot_name(root, &select, &tokens);
         gates
@@ -1827,7 +1830,7 @@ fn trailing_literal_path(arguments: &[ra_ap_syntax::SyntaxElement]) -> Option<(S
 fn defines_concat_macro(
     root: &SyntaxNode,
     select: &impl Fn(&SyntaxNode) -> bool,
-    tokens: &std::cell::OnceCell<Vec<SyntaxToken>>,
+    tokens: &[SyntaxToken],
 ) -> bool {
     let imported = root.descendants().any(|node| {
         if ast::Use::can_cast(node.kind()) {
@@ -1844,7 +1847,7 @@ fn defines_concat_macro(
             false
         }
     });
-    imported || defines_concat_by_tokens(root, select, tokens)
+    imported || defines_concat_by_tokens(tokens, select)
 }
 
 /// Whether a leaf of the `use` item `node` binds one of `names`, by its
@@ -1876,7 +1879,7 @@ fn use_leaf_binds(node: &SyntaxNode, names: &[&str]) -> bool {
 fn binds_sysroot_name(
     root: &SyntaxNode,
     select: &impl Fn(&SyntaxNode) -> bool,
-    tokens: &std::cell::OnceCell<Vec<SyntaxToken>>,
+    tokens: &[SyntaxToken],
 ) -> bool {
     const NAMES: [&str; 2] = ["core", "std"];
     let items = root.descendants().any(|node| {
@@ -1887,7 +1890,7 @@ fn binds_sysroot_name(
                     .is_some_and(|name| NAMES.contains(&unraw(name.text()))))
     });
     items
-        || non_trivia_tokens(root, tokens).windows(2).any(|pair| {
+        || tokens.windows(2).any(|pair| {
             matches!(pair, [keyword, name] if macro_token_as(keyword)
                 && NAMES.contains(&unraw(name.text()))
                 && name.parent().is_none_or(|parent| select(&parent)))
@@ -1896,12 +1899,7 @@ fn binds_sysroot_name(
 
 /// The token half of [`defines_concat_macro`]: a `concat` after `macro`,
 /// `macro_rules !` or (inside macro tokens) `as`.
-fn defines_concat_by_tokens(
-    root: &SyntaxNode,
-    select: &impl Fn(&SyntaxNode) -> bool,
-    tokens: &std::cell::OnceCell<Vec<SyntaxToken>>,
-) -> bool {
-    let tokens = non_trivia_tokens(root, tokens);
+fn defines_concat_by_tokens(tokens: &[SyntaxToken], select: &impl Fn(&SyntaxNode) -> bool) -> bool {
     tokens.iter().enumerate().any(|(index, token)| {
         if unraw(token.text()) != "concat" {
             return false;
@@ -1918,19 +1916,6 @@ fn defines_concat_by_tokens(
                 .is_some_and(|at| macro_token_as(&tokens[at]))
             || (before(1) == Some("!") && before(2) == Some("macro_rules"));
         defined && token.parent().is_none_or(|parent| select(&parent))
-    })
-}
-
-/// Every non-trivia token of `root`, collected on first use.
-fn non_trivia_tokens<'a>(
-    root: &SyntaxNode,
-    tokens: &'a std::cell::OnceCell<Vec<SyntaxToken>>,
-) -> &'a [SyntaxToken] {
-    tokens.get_or_init(|| {
-        root.descendants_with_tokens()
-            .filter_map(|element| element.into_token())
-            .filter(|token| !token.kind().is_trivia())
-            .collect()
     })
 }
 
@@ -1961,12 +1946,7 @@ fn string_literal_value(text: &str) -> Option<&str> {
 /// Whether some `extern crate` (an item, or tokens of a macro body or call
 /// spelling one) that `select` keeps renames a crate to a sysroot crate's
 /// name, or to a macro fragment (`as $name`) that may be one.
-fn renames_to_sysroot(root: &SyntaxNode, select: &impl Fn(&SyntaxNode) -> bool) -> bool {
-    let tokens: Vec<_> = root
-        .descendants_with_tokens()
-        .filter_map(|element| element.into_token())
-        .filter(|token| !token.kind().is_trivia())
-        .collect();
+fn renames_to_sysroot(tokens: &[SyntaxToken], select: &impl Fn(&SyntaxNode) -> bool) -> bool {
     tokens.iter().enumerate().any(|(index, token)| {
         if token.text() != "extern"
             || tokens
