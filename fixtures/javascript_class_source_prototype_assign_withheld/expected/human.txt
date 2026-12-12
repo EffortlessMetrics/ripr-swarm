@@ -23,7 +23,6 @@ Start here:
   Missing check: This file writes to a prototype in a form ripr does not follow to one member
     (`Object.assign(Class.prototype, ...)`, a computed key, `Object.getPrototypeOf(...)`, or an
     alias of a prototype), so a call of `first` may run a written value, not the changed code
-    (RIPR-SPEC-0243 rule 29)
   Next step — JavaScript preview advisory: this file writes to a prototype in a form ripr does not
     follow to one member, so it cannot tell whether a test calling `first` runs the changed body.
     Keep the member's one definition in the class body, or make the change in the value the file
