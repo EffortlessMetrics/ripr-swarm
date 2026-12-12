@@ -46,7 +46,16 @@ checkout can carry one. Every `ripr` git call therefore:
   pointer but never examines that submodule's working tree. No git process
   runs inside a submodule, so programs that the submodule's own configuration
   names (such as its filter drivers) do not run. Uncommitted edits inside a
-  submodule are therefore not reported; a moved submodule commit still is.
+  submodule are therefore not reported; a moved submodule commit still is;
+- limits the transports a partial clone's on-demand fetch of a missing
+  object may use to `https`, `http` and `ssh` (`GIT_ALLOW_PROTOCOL`, unless
+  you exported your own), so a repository-configured `file://` remote's
+  `uploadpack` program, an `ext::` command or a `git://` proxy never runs.
+  The repository's own `core.sshCommand`, `core.askPass` and credential
+  helpers are reset like filter drivers: your system or global values keep
+  working, so a partial clone over `https` or `ssh` still fetches. Calls that
+  never need a missing object (such as `rev-parse` and `merge-base`) do not
+  fetch at all.
 
 `ripr` also asks Cargo for resolved workspace metadata when it checks the
 identity of a few audited dependencies (such as `serde_json` or `anyhow`).
