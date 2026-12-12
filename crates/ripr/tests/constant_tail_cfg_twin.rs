@@ -212,10 +212,22 @@ fn a_cfg_module_twin_is_not_credited() -> Result<(), String> {
     )
 }
 
-/// A `cfg_attr` on the owner may change it too.
+/// A `cfg_attr` on the owner may change it too. `track_caller` is not on
+/// the lint, doc and code-generation-hint list that #15274 stopped reading
+/// as a gate.
 #[test]
 fn a_cfg_attr_on_the_owner_is_not_credited() -> Result<(), String> {
     assert_not_credited(
+        "#[cfg_attr(test, track_caller)]\npub fn ready() -> i32 {\n    2\n}",
+        3,
+    )
+}
+
+/// A `cfg_attr` that applies only an inlining hint leaves the same body
+/// compiled either way, so the owner keeps its credit (#15274).
+#[test]
+fn a_cfg_attr_of_only_an_inline_hint_keeps_the_credit() -> Result<(), String> {
+    assert_credited(
         "#[cfg_attr(test, inline(never))]\npub fn ready() -> i32 {\n    2\n}",
         3,
     )

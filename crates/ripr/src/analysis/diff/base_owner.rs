@@ -2360,7 +2360,59 @@ fn has_cfg(node: &SyntaxNode) -> bool {
 }
 
 fn is_cfg_attr(attr: &ast::Attr) -> bool {
-    matches!(attr_name(attr).as_deref(), Some("cfg" | "cfg_attr"))
+    match attr_name(attr).as_deref() {
+        Some("cfg") => true,
+        Some("cfg_attr") => !cfg_attr_only_lints_or_docs(attr),
+        _ => false,
+    }
+}
+
+/// Conditional attributes that cannot remove, rename or redefine an item, a
+/// path or a value: lint levels, docs, `no_std` and code-generation hints.
+/// `derive`, `path`, `cfg`, macros and anything unlisted still gate
+/// (`track_caller` too: it changes the `Location::caller()` a test reads).
+///
+/// This is an allowlist over the parsed payload. owner_pin's
+/// `has_cfg_that_may_drop` reads the same attribute as a text denylist
+/// (`cfg`, `cfg_attr`, `path`) because it asks only whether the owner may be
+/// dropped; base-owner identity also refuses a redefined item (`derive`), so
+/// it stays the stricter reader.
+const NON_GATING_CFG_ATTR_ATTRIBUTES: [&str; 11] = [
+    "no_std",
+    "doc",
+    "allow",
+    "warn",
+    "deny",
+    "forbid",
+    "expect",
+    "deprecated",
+    "must_use",
+    "inline",
+    "cold",
+];
+
+/// #15274: whether a `cfg_attr(predicate, attr, ..)` applies only
+/// [`NON_GATING_CFG_ATTR_ATTRIBUTES`], so no configuration changes which
+/// code a test runs (`#![cfg_attr(not(feature = "std"), no_std)]` in
+/// `rust-lang/log`). Anything unreadable gates (fail closed).
+fn cfg_attr_only_lints_or_docs(attr: &ast::Attr) -> bool {
+    let Some(ast::Meta::CfgAttrMeta(meta)) = attr.meta() else {
+        return false;
+    };
+    let mut attributes = meta.metas().peekable();
+    attributes.peek().is_some()
+        && attributes.all(|attribute| {
+            let name = match &attribute {
+                ast::Meta::PathMeta(inner) => inner.path(),
+                ast::Meta::KeyValueMeta(inner) => inner.path(),
+                ast::Meta::TokenTreeMeta(inner) => inner.path(),
+                _ => None,
+            };
+            name.filter(|path| path.qualifier().is_none())
+                .and_then(|path| path.segment())
+                .and_then(|segment| segment.name_ref())
+                .is_some_and(|name| NON_GATING_CFG_ATTR_ATTRIBUTES.contains(&unraw(name.text())))
+        })
 }
 
 #[cfg(test)]
