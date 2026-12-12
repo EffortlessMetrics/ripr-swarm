@@ -16,20 +16,12 @@ fn create(label: &str) -> Result<PathBuf, String> {
 }
 
 /// Run `git` in `dir`. A Git that does not answer is a fixture failure,
-/// not a finding about the route.
+/// not a finding about the route. Setup pushes to local bare repositories,
+/// so it runs through the trusted fixture runner, which allows the `file`
+/// transport ripr's own git calls refuse (#17489).
 fn git_in(dir: &Path, args: &[&str]) -> Result<(), String> {
-    let output = run_git_output_with_deadline(dir, args, Some(ROUTE_TOOL_TIMEOUT))
-        .map_err(|error| format!("git {args:?} in {}: {error}", dir.display()))?;
-    if output.status.success() {
-        Ok(())
-    } else {
-        Err(format!(
-            "git {args:?} in {} exited {}: {}",
-            dir.display(),
-            output.status,
-            String::from_utf8_lossy(&output.stderr).trim()
-        ))
-    }
+    crate::testing::fixture_git::fixture_git_ok(dir, args)
+        .map_err(|error| format!("git {args:?} in {}: {error}", dir.display()))
 }
 
 /// #15297 review: the work-tree route names the bare repository's own

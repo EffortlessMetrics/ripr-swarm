@@ -1130,7 +1130,9 @@ fn full_and_shallow_clone(label: &str) -> Result<(PathBuf, PathBuf, PathBuf), St
     // branch (`main`) never exists as `origin/main` in the clone.
     git(&full, &["checkout", "--quiet", "-b", "feature"])?;
     let url = format!("file://{}", full.display());
-    git(
+    // Fixture setup: the trusted fixture runner allows the `file` transport
+    // that ripr's own git calls refuse (#17489).
+    crate::testing::fixture_git::fixture_git_ok(
         &scratch,
         &[
             "clone", "--quiet", "--depth", "1", "--branch", "feature", &url, "shallow",

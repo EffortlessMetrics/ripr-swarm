@@ -1071,7 +1071,12 @@ fn bare_repository_reports_its_work_tree_next_action() -> Result<(), String> {
 
     let bare = RepoGuard(repo.0.with_extension("bare.git"));
     let bare_arg = bare.0.to_string_lossy().to_string();
-    git(&repo.0, &["clone", "-q", "--bare", ".", &bare_arg])?;
+    // Fixture setup: the trusted fixture runner allows the local `file`
+    // transport that ripr's own git calls refuse (#17489).
+    crate::testing::fixture_git::fixture_git_ok(
+        &repo.0,
+        &["clone", "-q", "--bare", ".", &bare_arg],
+    )?;
     // Fixture check: bare, and the committed base resolves there.
     assert_eq!(
         git(&bare.0, &["rev-parse", "--is-bare-repository"])?,
