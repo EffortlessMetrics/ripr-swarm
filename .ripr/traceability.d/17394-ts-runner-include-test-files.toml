@@ -1,0 +1,24 @@
+# Registers the runner-config include pattern tests and fixtures (#17394) under RIPR-SPEC-0095 and the honesty corpus (RIPR-SPEC-0108).
+[[extend]]
+id = "RIPR-SPEC-0095"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/runner_test_include_tests.rs::patterns_expand_to_plain_globs",
+  "crates/ripr/src/analysis/language/typescript/tests/runner_test_include_tests.rs::a_vitest_include_adds_matching_test_files_only",
+  "crates/ripr/src/analysis/language/typescript/tests/runner_test_include_tests.rs::a_project_dir_narrows_its_patterns_and_jest_test_match_is_read",
+  "crates/ripr/src/analysis/language/typescript/tests/runner_test_include_tests.rs::configs_whose_matching_cannot_be_bounded_add_nothing",
+  "crates/ripr/src/analysis/language/typescript/tests/runner_test_include_tests.rs::a_composed_config_adds_nothing",
+  "crates/ripr/src/analysis/language/typescript/tests/runner_test_include_tests.rs::a_vite_config_beside_a_vitest_config_is_not_read",
+]
+fixtures = [
+  "fixtures/typescript_runner_include_test_file",
+  "fixtures/typescript_runner_coverage_include_not_tests",
+  "fixtures/typescript_runner_include_composed_config",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/typescript_runner_include_test_file",
+  "fixtures/typescript_runner_coverage_include_not_tests",
+  "fixtures/typescript_runner_include_composed_config",
+]

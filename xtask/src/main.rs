@@ -45,8 +45,10 @@ mod evidence_quality;
 mod first_run;
 mod fixture_contracts;
 mod fixture_expected_classes;
+mod fixture_traceability;
 mod generation_pins;
 mod kani_lane;
+mod parallel_build_dir;
 mod public_proof;
 mod publish_rehearsal;
 mod publish_stage;
@@ -725,9 +727,31 @@ fn precommit_policy(
     // slow enumeration) must not hide the later checks, but it is never a pass:
     // the remaining checks run and the instrument failure is returned before
     // any passing report is published.
+    //
+    // #17438: hosted `ci-policy` runs the remaining gates before file policy.
+    // File policy's test-valued `covered_by` enumeration builds the `ripr` and
+    // xtask test binaries (about 11 minutes on a hosted runner), and every
+    // remaining gate is cheap. A merge-queue entry that breaks, say,
+    // check-architecture is then ejected before that build instead of after
+    // it, which also stops every composition queued behind it sooner. The same
+    // gates run on the same tree; only their order changes. A remaining-gate
+    // failure is returned at once, before file policy runs, so on this path a
+    // file-policy instrument failure is not also reported; both are failures.
+    let mut preflight_receipt = preflight_receipt;
+    let checked_first = if collect_all {
+        Some(precommit_policy_remaining(
+            collect_all,
+            preflight_receipt.take(),
+        )?)
+    } else {
+        None
+    };
     let mut deferred = None;
     check_file_policy_deferring(&mut deferred, coverage)?;
-    let remaining = precommit_policy_remaining(collect_all, preflight_receipt);
+    let remaining = match checked_first {
+        Some(()) => Ok(()),
+        None => precommit_policy_remaining(collect_all, preflight_receipt),
+    };
     finish_precommit_policy(deferred, remaining, collect_all)
 }
 
@@ -4255,10 +4279,8 @@ fn parse_gh_pr_status_pull_request(text: &str) -> Result<GhPrStatusPullRequest, 
     let checks = item
         .get("statusCheckRollup")
         .and_then(Value::as_array)
-        .ok_or("PR statusCheckRollup is missing or malformed; check evidence is unknown")?
-        .iter()
-        .map(parse_pr_triage_check)
-        .collect::<Vec<_>>();
+        .ok_or("PR statusCheckRollup is missing or malformed; check evidence is unknown")?;
+    let checks = resolve_current_pr_checks(checks);
     let reviews = item
         .get("latestReviews")
         .and_then(Value::as_array)
@@ -4755,13 +4777,11 @@ fn parse_pr_triage_pull_requests(text: &str) -> Result<Vec<PrTriagePullRequest>,
             .collect::<Vec<_>>();
         labels.sort();
         labels.dedup();
-        let checks = item
-            .get("statusCheckRollup")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .map(parse_pr_triage_check)
-            .collect::<Vec<_>>();
+        let checks = resolve_current_pr_checks(
+            item.get("statusCheckRollup")
+                .and_then(Value::as_array)
+                .map_or(&[][..], Vec::as_slice),
+        );
         prs.push(PrTriagePullRequest {
             number,
             title,
@@ -4787,6 +4807,68 @@ fn parse_pr_triage_pull_requests(text: &str) -> Result<Vec<PrTriagePullRequest>,
     }
     prs.sort_by_key(|pr| pr.number);
     Ok(prs)
+}
+
+/// Resolves a `statusCheckRollup` to each check's current run (#16612).
+///
+/// `gh pr view` returns every run recorded for the head, so a superseded
+/// attempt of the same check stays in the rollup. GitHub evaluates the latest
+/// run per check, so only that run may feed failed/pending/unknown sets.
+///
+/// Entries are keyed by kind (`CheckRun` or `StatusContext`), workflow name
+/// and name/context. Within a key the run with the newest `startedAt` wins,
+/// ties broken by the newest `completedAt`; entries that tie exactly all stay.
+/// Conservative rule for missing data: an entry without a usable `startedAt`
+/// is never collapsed, so it neither supersedes a dated run nor is hidden by
+/// one; it stays visible and can still read as failed, pending or unknown.
+/// Input order is preserved.
+fn resolve_current_pr_checks(rollup: &[Value]) -> Vec<PrTriageCheck> {
+    fn stamp<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
+        value
+            .get(key)
+            .and_then(Value::as_str)
+            .filter(|text| !text.is_empty() && !text.starts_with("0001-01-01"))
+    }
+    let key_of = |value: &Value| -> Option<(bool, String, String)> {
+        let is_context = value.get("name").is_none() && value.get("context").is_some();
+        let name = value
+            .get("name")
+            .or_else(|| value.get("context"))
+            .and_then(Value::as_str)?;
+        if name.trim().is_empty() || stamp(value, "startedAt").is_none() {
+            return None;
+        }
+        let workflow = value
+            .get("workflowName")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        Some((is_context, workflow.to_string(), name.to_string()))
+    };
+    let rank = |value: &Value| {
+        (
+            stamp(value, "startedAt").unwrap_or_default().to_string(),
+            stamp(value, "completedAt").unwrap_or_default().to_string(),
+        )
+    };
+    let mut newest: std::collections::BTreeMap<(bool, String, String), (String, String)> =
+        std::collections::BTreeMap::new();
+    for value in rollup {
+        let Some(key) = key_of(value) else { continue };
+        let candidate = rank(value);
+        if newest.get(&key).is_none_or(|held| candidate > *held) {
+            newest.insert(key, candidate);
+        }
+    }
+    // Every entry that ties the newest rank stays: an exact tie cannot tell
+    // which run is current, so neither may hide the other's failure.
+    rollup
+        .iter()
+        .filter(|value| match key_of(value) {
+            Some(key) => newest.get(&key) == Some(&rank(value)),
+            None => true,
+        })
+        .map(parse_pr_triage_check)
+        .collect()
 }
 
 fn parse_pr_triage_check(value: &Value) -> PrTriageCheck {
@@ -6813,12 +6895,19 @@ fn check_spec_format() -> Result<(), String> {
     )
 }
 
-const SPECS_USAGE: &str = "usage: cargo xtask specs next | maintenance --as-of YYYY-MM-DD [--json] [--receipts <dir>] | digest --as-of YYYY-MM-DD [--json] [--receipts <dir>] | close --spec RIPR-SPEC-NNNN --disposition <label> --as-of YYYY-MM-DD --reviewed-by <identity> [--waived-until YYYY-MM-DD] [--detail <text>]";
+const SPECS_USAGE: &str = "usage: cargo xtask specs next | fixture-links RIPR-SPEC-NNNN | maintenance --as-of YYYY-MM-DD [--json] [--receipts <dir>] | digest --as-of YYYY-MM-DD [--json] [--receipts <dir>] | close --spec RIPR-SPEC-NNNN --disposition <label> --as-of YYYY-MM-DD --reviewed-by <identity> [--waived-until YYYY-MM-DD] [--detail <text>]";
 
 fn specs(args: &[String]) -> Result<(), String> {
     match args.first().map(String::as_str) {
         Some("next") => {
             println!("{}", next_spec_id(Path::new("."))?);
+            Ok(())
+        }
+        Some("fixture-links") => {
+            let [_, id] = args else {
+                return Err(SPECS_USAGE.to_string());
+            };
+            print!("{}", fixture_traceability::fragment(id)?);
             Ok(())
         }
         Some("maintenance") => reports::spec_maintenance(&args[1..]),
@@ -7736,11 +7825,7 @@ fn validate_fixture_spec_references(
             continue;
         }
         let text = read_text_lossy(&spec_path)?;
-        for line in text.lines() {
-            let Some(value) = line.strip_prefix("Spec:") else {
-                continue;
-            };
-            let spec_id = value.trim();
+        for spec_id in fixture_traceability::declared_specs(&text) {
             if !is_spec_id(spec_id) {
                 violations.push(format!(
                     "{} references invalid spec id `{spec_id}`",
@@ -15369,7 +15454,7 @@ fn check_rust_source_role_authority() -> Result<(), String> {
     /// authority may be consumed only by this inventoried set; new consumers
     /// extend the inventory here with a reason so role consumers stay
     /// reviewable.
-    const IS_TEST_FILE_CONSUMERS: [&str; 14] = [
+    const IS_TEST_FILE_CONSUMERS: [&str; 15] = [
         "crates/ripr/src/analysis/classify/owner_shape.rs",
         "crates/ripr/src/analysis/test_grip_evidence.rs",
         "crates/ripr/src/analysis/test_grip_evidence/related_tests/context.rs",
@@ -15406,6 +15491,12 @@ fn check_rust_source_role_authority() -> Result<(), String> {
         // of the facade package; the layout authority stays `is_test_file`
         // and the module decides no role of its own.
         "crates/ripr/src/analysis/classify/facade_reach.rs",
+        // #17396: partial-diff selection orders a language tier's production
+        // files before its test files. It dispatches to each adapter's own
+        // test-file authority (Rust `path_may_hold_unindexed_rust_tests`,
+        // the TypeScript and Python `is_test_file`) and decides no role of
+        // its own; it only orders the budget walk.
+        "crates/ripr/src/analysis/language/rust/partial_test_tier.rs",
     ];
 
     let files = tracked_files()?;

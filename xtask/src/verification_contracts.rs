@@ -197,12 +197,33 @@ const VERSION_AUTHORITIES: &[(&str, &[VersionProducer])] = &[
         )],
     ),
     (
+        // `ripr agent receipt --json` and the receipt the after phase of
+        // `ripr agent repair` writes to target/ripr/reports/agent-receipt.json.
+        "agent-receipt",
+        &[producer(
+            "crates/ripr/src/output/agent_receipt.rs",
+            "pub(crate) const AGENT_RECEIPT_SCHEMA_VERSION: &str = \"",
+            1,
+        )],
+    ),
+    (
         // `ripr cache status --json`. This versions the status report, not
         // the on-disk cache layers.
         "cache-status",
         &[producer(
             "crates/ripr/src/cli/commands/cache.rs",
             "const CACHE_STATUS_SCHEMA_VERSION: &str = \"",
+            1,
+        )],
+    ),
+    (
+        // The native badge document of `ripr check --format badge-json`,
+        // `badge-plus-json`, `repo-badge-json` and `repo-badge-plus-json`.
+        // The Shields endpoint formats have their own schema.
+        "badge",
+        &[producer(
+            "crates/ripr/src/output/badge/model.rs",
+            "pub const BADGE_SCHEMA_VERSION: &str = \"",
             1,
         )],
     ),
@@ -798,6 +819,22 @@ const CONTRACTS: &[VerificationContract] = &[
         doc_path: "docs/OUTPUT_SCHEMA.md",
         doc_markers: &["repair_attempts", "missing_commands"],
     },
+    // Agent receipt (#17458). The fixture is a real receipt from a seam
+    // repair attempt with the host's absolute root replaced by
+    // `/workspace/repo`; the producer-byte authority is
+    // `agent_receipt_json_schema.rs`.
+    VerificationContract {
+        schema_path: "schemas/ripr/agent-receipt.schema.json",
+        schema_pointer: None,
+        fixture_path: "tests/fixtures/verification/ripr/agent-receipt.valid.json",
+        subject: ContractSubject::Document,
+        doc_path: "docs/OUTPUT_SCHEMA.md",
+        doc_markers: &[
+            "edit_cage_verdict",
+            "provenance.limits",
+            "verification.non_claims",
+        ],
+    },
     // `ripr cache export` success stdout. The fixture is a capture with the
     // host's absolute export directory replaced by a portable path; the
     // producer-byte authority is `cache_export_json_schema.rs`.
@@ -808,6 +845,17 @@ const CONTRACTS: &[VerificationContract] = &[
         subject: ContractSubject::Document,
         doc_path: "docs/OUTPUT_SCHEMA.md",
         doc_markers: &["classified_entries", "logical_file_bytes"],
+    },
+    // Native badge JSON (#17458). The fixture is a real `repo-badge-json`
+    // capture; its public projection carries the wall-clock `generated_at`.
+    // The producer-byte authority is `badge_json_schema.rs`.
+    VerificationContract {
+        schema_path: "schemas/ripr/badge.schema.json",
+        schema_pointer: None,
+        fixture_path: "tests/fixtures/verification/ripr/badge-repo.valid.json",
+        subject: ContractSubject::Document,
+        doc_path: "docs/OUTPUT_SCHEMA.md",
+        doc_markers: &["public_projection", "preview_skipped", "reason_counts"],
     },
     // `ripr cache status --json`. The fixture is hand-written with a portable
     // path. The real document carries a host-specific cache path.
