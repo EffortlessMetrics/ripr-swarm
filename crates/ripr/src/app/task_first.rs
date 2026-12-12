@@ -3560,6 +3560,11 @@ fn gap_bound_route(
 ) -> Result<Option<crate::app::GapRepairRoute>, super::navigation::RepairRouteRefusal> {
     use super::navigation::RepairRouteRefusal::{AnalysisIncomplete, GapRouteUnavailable};
     let Some((base, record)) = gap_bound_record(output, check_config, finding) else {
+        if let Some(language) = patch_only_gap_bound_language(output, check_config, finding) {
+            return Err(super::navigation::RepairRouteRefusal::PatchNeedsBase {
+                language: language.to_string(),
+            });
+        }
         return Ok(None);
     };
     // #11136: the after phase refuses a before artifact whose analysis is
@@ -3667,16 +3672,45 @@ fn gap_bound_record<'a>(
         return None;
     }
     let base = output.base.as_deref()?;
-    let record = match non_rust_language(&finding.probe.location.file)? {
+    let record = startable_gap_bound_record(output, check_config, finding)?;
+    Some((base, record))
+}
+
+/// The startable gap-bound record for a TypeScript or Python finding,
+/// independent of whether the run analyzed a Git base.
+fn startable_gap_bound_record(
+    output: &super::CheckOutput,
+    check_config: &crate::config::RiprConfig,
+    finding: &crate::domain::Finding,
+) -> Option<crate::output::gap_decision_ledger::GapRecord> {
+    match non_rust_language(&finding.probe.location.file)? {
         "TypeScript" | "JavaScript" => {
-            super::gap_bound_repair::startable_typescript_gap_record(finding)?
+            super::gap_bound_repair::startable_typescript_gap_record(finding)
         }
         "Python" => {
-            super::gap_bound_repair::startable_python_gap_record(output, check_config, finding)?
+            super::gap_bound_repair::startable_python_gap_record(output, check_config, finding)
         }
-        _ => return None,
-    };
-    Some((base, record))
+        _ => None,
+    }
+}
+
+/// #17363: a patch-only run (`--diff` without `--base`) has no base to bind
+/// a gap-bound start to. When the finding would otherwise be startable, name
+/// that cause instead of the Rust-only seam inventory or an incomplete
+/// packet, so the recovery is the Git-selected check that prints the start.
+fn patch_only_gap_bound_language(
+    output: &super::CheckOutput,
+    check_config: &crate::config::RiprConfig,
+    finding: &crate::domain::Finding,
+) -> Option<&'static str> {
+    if output.base.is_some()
+        || output.analyzed_revisions.is_some()
+        || super::gap_bound_repair::finding_is_static_limited(finding)
+    {
+        return None;
+    }
+    startable_gap_bound_record(output, check_config, finding)?;
+    non_rust_language(&finding.probe.location.file)
 }
 
 /// Dirty paths the gap-bound start would refuse to begin from (#10698),

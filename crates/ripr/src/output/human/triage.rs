@@ -1556,6 +1556,7 @@ fn names_no_route(navigation: &crate::app::FindingNavigation) -> bool {
                 | RepairRouteRefusal::NoGitRepository
                 | RepairRouteRefusal::SubdirectoryRoot { .. }
                 | RepairRouteRefusal::PatchHasNoRevisions
+                | RepairRouteRefusal::PatchNeedsBase { .. }
         )
     ) && !matches!(
         navigation.repair_route_refusal(),
