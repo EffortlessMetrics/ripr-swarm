@@ -557,3 +557,15 @@ pub use ripr::output::json::render_context_packet
 pub use ripr::provider_contract::*
 pub use ripr::reject_pr_evidence_error_packet
 pub use ripr::render_check
+
+# Go syntax-first package identity from a selected snapshot (#6378).
+pub enum ripr::analysis::go_package::Input
+pub enum ripr::analysis::go_package::Ownership
+pub enum ripr::analysis::go_package::SnapshotError
+pub fn ripr::analysis::go_package::resolve
+pub mod ripr::analysis::go_package
+pub struct ripr::analysis::go_package::PackageFacts
+pub struct ripr::analysis::go_package::PackageId
+pub struct ripr::analysis::go_package::SourceFact
+pub use ripr::analysis::go_package::ModuleDeclaration
+pub use ripr::analysis::go_package::ModuleLimitation
