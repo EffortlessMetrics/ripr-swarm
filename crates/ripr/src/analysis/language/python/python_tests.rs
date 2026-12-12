@@ -1773,12 +1773,15 @@ fn source_fact_extraction_stays_linear_on_a_large_module() {
                 functions
             );
             let last_name = format!("f{}", functions - 1);
-            let last_start = facts
-                .owners
-                .iter()
-                .find(|owner| owner.name == last_name)
-                .map(|owner| owner.start_line);
-            assert_eq!(last_start, Some(4 * functions - 3));
+            let last_owner = facts.owners.iter().find(|owner| owner.name == last_name);
+            assert_eq!(
+                last_owner.map(|owner| owner.start_line),
+                Some(4 * functions - 3)
+            );
+            assert_eq!(
+                last_owner.and_then(|owner| owner.term_facts.first_mention_line("x")),
+                Some(4 * functions - 2)
+            );
             assert!(
                 facts.facts.len() > functions * 4,
                 "facts: {}",

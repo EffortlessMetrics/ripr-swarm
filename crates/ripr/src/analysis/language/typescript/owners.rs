@@ -1939,7 +1939,12 @@ pub(crate) fn owners_from_class(
     let shadowed = super::overwritten_methods::field_shadowed_method_starts(class);
     let replaced = super::overwritten_methods::constructor_replaced_method_starts(class);
     for element in &class.body.body {
+        // A bodiless overload signature, `abstract` method or `declare class`
+        // member defines nothing at runtime: it is no owner, and as one it
+        // made the real implementation a duplicate name that
+        // instance-factory receivers refuse (#18442).
         if let ClassElement::MethodDefinition(method) = element
+            && method.value.body.is_some()
             && let Some(mut owner) = owner_from_method(
                 method,
                 file,

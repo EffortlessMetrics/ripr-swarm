@@ -218,6 +218,9 @@ Test discovery:
   statically lacks pytest, and `medium` when its layout cannot be read
   statically (system site-packages included, ambiguous `lib/python3.X`); the
   fact rides as `suggested_verify_venv_pytest: present|missing|unknown`.
+  On Windows, a project `.venv/Scripts/python.exe` or `venv/Scripts/python.exe`
+  caps the suggested PATH pytest command at `medium` because PATH may select
+  a different interpreter from the project venv (#17657).
   With no project venv the command keeps PATH `python` at its existing
   confidence: a static producer cannot know whether system Python has pytest,
   and a runtime probe would make reports and goldens host-dependent, so
@@ -281,7 +284,10 @@ Test discovery:
   import list, a `case` pattern, an augmented, tuple, annotated, `for` or
   `with ... as` target, a parameter, `global`, `del`, a keyword argument)
   leaves the name unread, as does the name's spelling inside any string
-  literal. A module that names `globals`, `vars`, `locals`, `setattr`,
+  literal. A local module import between the binding and use of a path name
+  can replace that binding in the conftest module. Such a use does not
+  establish the path, while a completed edit or a later binding can still
+  establish it (#17424). A module that names `globals`, `vars`, `locals`, `setattr`,
   `delattr`, `getattr`, `exec`, `eval`, `__dict__`, `modules`, `_getframe`,
   `f_globals`, `f_locals`, `builtins`, `__builtins__`, `__import__` or
   `import_module`, or star-imports, trusts no name. A list, set, dict or tuple value is not
@@ -1541,6 +1547,20 @@ the other operand is a literal below 2**53, which rounding can never reach),
 the call's literal is the compared value (#15287). An operand the owner
 rebinds in any other way still keeps the limitation, unless the tests also
 pass unread inputs as above, which fail closed.
+
+For a changed `if` or `elif len(sequence) == N` threshold, a single
+`assert owner(*args) == expected` (either operand order) can establish an
+observed boundary (#16974). A direct pytest row must supply exactly one
+list or tuple argument inside the starred list or tuple, and a separate
+literal expected string. The single-parameter function may test the sequence
+directly, copy it with `list(items)`, or build `[str(item) for item in items]`.
+The reader follows empty and exact-length guards to the selected return on
+each side. A literal, index, plain f-string, concatenation or joined slice
+can establish a result. One row whose expectation accepts exactly one side
+is enough, including in a table with unresolved sibling values. Equal results
+or an expectation that rejects both sides provide no witness. When only an
+unresolved starred row or return could distinguish the change, the finding
+records an unsupported-syntax limit.
 
 A changed equality or inequality comparison (`n == 11` -> `n == 10`,
 `n != 11` -> `n != 10`, the operator unchanged) follows the same rule with a

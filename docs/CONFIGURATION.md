@@ -1471,6 +1471,15 @@ card refuse it); `review-comments` output still lists it, labelled `off`.
 | `generated_file_patterns` | array of strings | `[]` | Additional Rust generated-source globs. Built-in generated names and `gen/`, `generated/`, and `out/` directories below a `src` directory (such as `src/gen/` or `crates/api/src/generated/`) remain excluded unless their exact path is in `handwritten_files`. Files whose first five lines carry an `@generated`, rust-bindgen, or `Code generated ... DO NOT EDIT` comment, and `cargo vendor` crates (directories holding `.cargo-checksum.json`) remain excluded. Diff checks name files matching these patterns in a `requested_scope_excluded` scope note on a complete outcome; the built-in skips stay a partial `language_scope_unsupported` limitation. A pattern without `/` matches any filename; a pattern with `/` matches the repository-relative path. `*` matches within one path segment, `?` matches one character, and `**` matches zero or more path segments. Empty, duplicate, absolute, parent-traversing, drive-prefixed, and backslash-containing patterns are rejected. |
 | `handwritten_files` | array of exact paths | `[]` | Repository-relative `.rs` files to analyze despite a built-in generated filename or directory convention. Explicit `generated_file_patterns`, generator headers and vendor markers still exclude them. Leading `./`, internal `.` and repeated `/` are normalized; order is immaterial. Empty, duplicate after normalization, absolute, parent-traversing, drive-prefixed, backslash-containing, control-character, non-Rust and glob paths are rejected. |
 
+Files your `.gitattributes` marks `linguist-generated` or `linguist-vendored`
+(GitHub Linguist's attributes, the ones that collapse a file in a pull-request
+diff) are left out of diff checks in every language, with no ripr.toml setting.
+They are named in a `requested_scope_excluded` scope note on a complete outcome,
+like `generated_file_patterns`. `ripr check --committed` reads the attributes at
+`HEAD`; a worktree check reads the working tree's. To analyze a marked file,
+unset the attribute for it (`path/to/file -linguist-generated`). If Git cannot
+resolve attributes, every file stays analyzed.
+
 For example, a hand-written test of generated workflows can keep its filename:
 
 ```toml

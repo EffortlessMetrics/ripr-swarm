@@ -221,34 +221,45 @@ const EMPTY_RANGE_CAVEAT_NOTE: &str = "\nNote: deleted files, submodule pointer 
 /// exposure probes found.", leaving a reader to guess whether ripr ran at all
 /// (#9033). The explicit-base and default-base notes share this wording (#9222):
 /// `NoScope` with zero changed files also covers ranges that only delete
-/// files, change submodule pointers, or touch ripr's own artifacts, so neither
-/// note claims that no behavior changed.
-fn empty_scope_note(output: &CheckOutput) -> Option<String> {
+/// files, change submodule pointers, or touch ripr's own artifacts. Only
+/// committed revision evidence can establish an empty range (#17440).
+fn empty_scope_note(output: &CheckOutput, bounded: bool) -> Option<String> {
     if output.unanalyzed_working_tree {
         return None;
+    }
+    if !output.no_scope_provided {
+        // A supplied patch can retain a base name, and a preview run can
+        // change files even when the Rust file count is zero (#9033).
+        let nothing_in_scope = output.analysis_outcome.as_ref().is_some_and(|outcome| {
+            outcome.kind == crate::analysis_outcome::AnalysisOutcomeKind::NoScope
+                && outcome.counts.changed_file_count == 0
+        });
+        if !nothing_in_scope
+            || !output.preview_language_advisories.is_empty()
+            || !output.language_runs.is_empty()
+        {
+            return None;
+        }
+        output.analyzed_revisions.as_ref()?;
+    }
+
+    if let Some(base) = output.base.as_deref() {
+        // The bounded default-base report already names the range in its
+        // next action (#9922). An explicit base keeps its range note (#9033).
+        let caveat_only = bounded && output.no_scope_provided;
+        if no_changed_files_in_range(output) || head_already_in_base(output) {
+            // Git establishes that there were no entries to skip (#17440).
+            return (!caveat_only).then(|| format!(
+                "\nNote: `{base}...HEAD` has no analyzable changed files, so there was nothing to analyze.\n"
+            ));
+        }
+        if caveat_only {
+            return Some(EMPTY_RANGE_CAVEAT_NOTE.to_string());
+        }
     }
     if output.no_scope_provided {
         return Some(render_no_scope_note(output));
     }
-    let nothing_in_scope = output.analysis_outcome.as_ref().is_some_and(|outcome| {
-        matches!(
-            outcome.kind,
-            crate::analysis_outcome::AnalysisOutcomeKind::NoScope
-        ) && outcome.counts.changed_file_count == 0
-    });
-    // A preview-language run can leave the Rust file count at zero while the
-    // diff did change files, so the note needs them absent.
-    if !(nothing_in_scope
-        && output.preview_language_advisories.is_empty()
-        && output.language_runs.is_empty())
-    {
-        return None;
-    }
-    // Producer-backed provenance: `analyzed_revisions` is set only when the
-    // loader read a Git range. `--diff <file>` carries no effective base, so a
-    // base retained on the output (`--diff empty.patch --base HEAD`) must not
-    // be reported as the range that was analyzed.
-    output.analyzed_revisions.as_ref()?;
     let base = output.base.as_deref()?;
     let range = if crate::output::analyzed_revisions::is_working_tree_read(output) {
         format!("the working tree has no analyzable changed files against `{base}`")
@@ -432,17 +443,8 @@ pub(crate) fn render_bounded_with_config_and_navigation(
             triage::render_human_triage(&mut out, &triage, output, config, drill_in, provenance);
         }
         let mut tail = String::new();
-        if let Some(note) = empty_scope_note(output) {
-            // #9922: the triage block above already states the empty range
-            // and names the compared base in its `Safe next action`, so the
-            // note keeps only the caveat it adds instead of saying it twice.
-            // #17012: an explicit base keeps the range note (#9033), which
-            // names the exact `base...HEAD` range the triage line does not.
-            if output.no_scope_provided && output.base.is_some() {
-                tail.push_str(EMPTY_RANGE_CAVEAT_NOTE);
-            } else {
-                tail.push_str(&note);
-            }
+        if let Some(note) = empty_scope_note(output, true) {
+            tail.push_str(&note);
         }
         render_working_tree_disclosure(&mut tail, output);
         render_preview_language_advisories(&mut tail, output, config);
@@ -510,7 +512,7 @@ pub(crate) fn render_full_with_config_and_navigation(
         // names the compared base instead of claiming no scope).
         // Suppressed while uncommitted working-tree edits are unanalyzed:
         // the working-tree note owns the guidance there (f752562fb).
-        if let Some(note) = empty_scope_note(output) {
+        if let Some(note) = empty_scope_note(output, false) {
             out.push_str(&note);
         }
         // RIPR-SPEC-0112: disclose when a committed-history diff left uncommitted working-tree

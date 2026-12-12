@@ -44,9 +44,8 @@ pub(crate) use crate::analysis::language::adapter::render_fact_cache_line;
 /// `commonjs_whole` (#16369). `17`: complete CommonJS export keys and
 /// uniquely bound plain require destructures (#16493). `18`: assertions
 /// retain the original byte offset of their observed argument for repair
-/// binding (#16708). `20`: outbound calls retain their declaring static
-/// class and tests retain stable named class receivers (#18519).
-pub(crate) const TYPESCRIPT_FILE_FACT_SCHEMA_VERSION: &str = "20";
+/// binding (#16708).
+pub(crate) const TYPESCRIPT_FILE_FACT_SCHEMA_VERSION: &str = "18";
 
 /// Approximate per-run ceiling on newly persisted fact bytes. Parsing the
 /// file already happened by store time, so exhausting the budget only skips
