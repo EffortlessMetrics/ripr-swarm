@@ -1382,8 +1382,12 @@ When the adapter cannot classify, it emits one of the `static_limit_kind`
 values defined in RIPR-SPEC-0026:
 
 - `dynamic_dispatch` (e.g., `getattr(obj, name)(...)` or mapping lookups such as `dict[key]` followed by invocation)
-- `metaprogramming` (e.g., `class ...(metaclass=...)`, `type(...)`,
-  or `__getattr__` indirection)
+- `metaprogramming` (e.g., `class ...(metaclass=...)`, a class-creating
+  `type(name, bases, namespace)` call, or `__getattr__` indirection). A
+  one-argument `type(x)` only reads the class of `x` (`type(x).__name__`,
+  `type(x) is int`) and is not a limit; a `type(...)` call with any other
+  argument list, a starred argument, a call left open on the line, or a call
+  of its result (`type(x)(...)`) keeps the limit
 - `missing_import_graph` (the symbol is imported from a module the
   adapter cannot resolve syntactically, or the changed line uses dynamic import
   syntax such as `importlib.import_module(...)` / `__import__(...)`)

@@ -899,7 +899,7 @@ pub(super) fn single_line_fstring_is_ambiguous(literal: impl Iterator<Item = cha
 
 pub(super) fn contains_metaprogramming(text: &str) -> bool {
     text.contains("__getattr__")
-        || contains_call_at_name_boundary(text, "type")
+        || contains_class_creating_type_call(text)
         || contains_call_at_name_boundary(text, "setattr")
         || contains_metaclass_declaration(text)
 }
@@ -917,6 +917,70 @@ fn contains_call_at_name_boundary(text: &str, name: &str) -> bool {
             .is_some_and(is_python_identifier_char)
             && text[idx + name.len()..].trim_start().starts_with('(')
     })
+}
+
+/// A `type(...)` call that may create a class (#18824). Only the
+/// one-argument form is ruled out: `type(x)` reads the class of `x`, as in
+/// `f"... not {type(x).__name__}"` or `type(x) is int`, and creates nothing.
+/// The limit stays for every other spelling: two or more arguments
+/// (`type(name, bases, ns)`), a starred argument (`type(*args)`), no
+/// argument, a call left open on the line, and a call of the result
+/// (`type(x)(...)`, which constructs an object of a class the line does not
+/// name).
+fn contains_class_creating_type_call(text: &str) -> bool {
+    text.match_indices("type").any(|(idx, name)| {
+        if text[..idx]
+            .chars()
+            .next_back()
+            .is_some_and(is_python_identifier_char)
+        {
+            return false;
+        }
+        let Some(arguments) = text[idx + name.len()..].trim_start().strip_prefix('(') else {
+            return false;
+        };
+        !is_single_plain_argument_call(arguments)
+    })
+}
+
+/// Whether `arguments` (the text after a call's opening paren) closes on
+/// this line around exactly one positional, unstarred argument, and the call
+/// result is not called again. Quotes and nested brackets are skipped; an
+/// unclosed quote or bracket is not a closed call.
+fn is_single_plain_argument_call(arguments: &str) -> bool {
+    if arguments.trim_start().starts_with('*') {
+        return false;
+    }
+    let mut depth = 0usize;
+    let mut chars = arguments.char_indices();
+    while let Some((idx, ch)) = chars.next() {
+        match ch {
+            '"' | '\'' => {
+                let mut closed = false;
+                while let Some((_, inner)) = chars.next() {
+                    if inner == '\\' {
+                        chars.next();
+                    } else if inner == ch {
+                        closed = true;
+                        break;
+                    }
+                }
+                if !closed {
+                    return false;
+                }
+            }
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' if depth > 0 => depth -= 1,
+            ')' => {
+                return !arguments[..idx].trim().is_empty()
+                    && !arguments[idx + 1..].trim_start().starts_with('(');
+            }
+            ']' | '}' => return false,
+            ',' if depth == 0 => return false,
+            _ => {}
+        }
+    }
+    false
 }
 
 fn contains_metaclass_declaration(text: &str) -> bool {
