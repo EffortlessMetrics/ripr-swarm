@@ -5818,6 +5818,20 @@ pub(in crate::analysis) fn returned_closure_pin_required(
 }
 
 impl OwnerReturnPin {
+    /// #18860: a call a derived pin (a rendered template, an exact integer
+    /// projection, a one-element `vec![call][0]`) reads through is the call's
+    /// own value, so it separates the two versions exactly where the bare
+    /// call does. The bare-call fold refuses a literal call at which the old
+    /// and new owner agree (`weight(0)` under `input * 2` and `input * 3`);
+    /// the same fold refuses the derived pin here. Withhold-only: an unknown
+    /// fold, or no recorded baseline, keeps the pin.
+    fn derived_call_is_visible(&self, call: &str) -> bool {
+        !self
+            .pointer_return_change
+            .as_ref()
+            .is_some_and(|change| change.is_invisible_at_call(call))
+    }
+
     /// #15345: the call text the closed owner subset evaluates. An admitted
     /// associated `T::name(..)` call is read as the bare `name(..)` it
     /// resolves to, so a value neither version computes is refused for an
@@ -7265,6 +7279,7 @@ impl OwnerReturnPin {
                 .then(|| {
                     [(0, 1), (1, 0)].into_iter().find_map(|(at, other)| {
                         helper_arguments::rendered_template_call(operands[at], operands[other])
+                            .filter(|call| self.derived_call_is_visible(call))
                             .and_then(|call| {
                                 let shape =
                                     self.awaited_call_shape(poll_context, call, &self.name)?;
@@ -7284,6 +7299,7 @@ impl OwnerReturnPin {
                             [(0, 1), (1, 0)].into_iter().find_map(|(at, other)| {
                                 exact_integer_projection(operands[at], operands[other])
                                     .filter(|_| !ord_method_rebindable(operands[at], test, index))
+                                    .filter(|call| self.derived_call_is_visible(call))
                                     .and_then(|call| {
                                         let shape = self.awaited_call_shape(
                                             poll_context,
@@ -7305,6 +7321,7 @@ impl OwnerReturnPin {
                         .then(|| {
                             [(0, 1), (1, 0)].into_iter().find_map(|(at, other)| {
                                 single_element_index(operands[at])
+                                    .filter(|call| self.derived_call_is_visible(call))
                                     .and_then(|call| {
                                         let shape = self.awaited_call_shape(
                                             poll_context,
