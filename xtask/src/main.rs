@@ -14883,7 +14883,10 @@ fn check_workspace_shape() -> Result<(), String> {
             ));
         }
     }
-    for file in tracked_files()? {
+    let tracked = tracked_files()?;
+    // #17737: a source file no module tree reaches never compiles.
+    violations.extend(policy::unreached_sources::violations(&tracked)?);
+    for file in tracked {
         if !file.ends_with("Cargo.toml") {
             continue;
         }
@@ -19197,7 +19200,7 @@ fn check_supply_chain() -> Result<(), String> {
         "- advisories, licenses, bans, and source registries are checked by `cargo-deny`.\n",
     );
     body.push_str(
-        "- duplicate dependency findings are warnings in `deny.toml` during baseline setup.\n\n",
+        "- a crate at two versions fails `bans` unless it is in the `deny.toml` skip baseline.\n\n",
     );
     body.push_str("Output:\n\n```text\n");
     if stdout.is_empty() && stderr.is_empty() {
