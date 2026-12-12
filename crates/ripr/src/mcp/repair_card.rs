@@ -288,6 +288,30 @@ pub(super) fn verify_consumed_source_custody(
     verify_consumed_paths(root, snapshot, item, producers, &evidence_paths, surface)
 }
 
+/// A worktree snapshot whose saved source or `HEAD` changed while the refresh
+/// ran describes no single saved state, so the card and repair preparation
+/// refuse with the same typed `stale_snapshot` the request-time drift check
+/// uses, and route to a refresh, which settles it (#17764). A withheld
+/// custody with any other cause keeps its own refusal.
+pub(super) fn refuse_source_moved_during_refresh(
+    snapshot: &Snapshot,
+    item: &GapItem,
+    surface: &str,
+) -> Result<(), AttemptFailure> {
+    let Some(reason) = snapshot.source_moved_during_refresh() else {
+        return Ok(());
+    };
+    Err(AttemptFailure::new(
+        CODE_STALE_SNAPSHOT,
+        format!(
+            "{surface} for canonical item {} is unavailable: the saved source changed while ripr_refresh ran ({reason}), so the snapshot describes no single saved state",
+            item.canonical_id
+        ),
+        "run ripr_refresh again once the edits are saved, then retry",
+    )
+    .with_data(json!({ "current_snapshot_id": snapshot.snapshot_id })))
+}
+
 /// The native repo-relative path a rendered item or fix-site spelling names,
 /// in the spelling the captured digests are keyed by (the inventory records
 /// the native relative path it read). Rendered text is stable path text with
@@ -716,6 +740,7 @@ impl WorkspaceSession {
         let snapshot = self.active_snapshot(requested)?;
         // #14138: a withheld owner opt-out id refuses with `owner_opt_out`.
         let item = snapshot.require_item(canonical_id)?;
+        refuse_source_moved_during_refresh(snapshot, item, "repair card")?;
         // A saved tracked-worktree snapshot serves a card only when its source
         // custody was established at refresh (#7357): the findings and the seam
         // inventory consumed the same Rust bytes. Anything else refuses with
@@ -727,7 +752,7 @@ impl WorkspaceSession {
             )
         {
             let reason = match &snapshot.custody {
-                super::workspace::SourceCustody::NotEstablished { reason } => reason.as_str(),
+                super::workspace::SourceCustody::NotEstablished { reason, .. } => reason.as_str(),
                 _ => "source custody was not recorded for this worktree snapshot",
             };
             return Err(agent_card_failure(AgentCardError::refusal(
