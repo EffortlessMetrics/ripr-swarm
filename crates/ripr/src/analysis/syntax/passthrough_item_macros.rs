@@ -201,8 +201,15 @@ fn is_test_fn(function: &ast::Fn) -> bool {
 /// Non-test `fn` names other than the one file-root item per name (the
 /// probed owner's usual home, reached from a test module through
 /// `use super::*`). Shared by pass-through binding collection and the
-/// generator-path #9967 check.
-fn collect_fn_bindings(node: &SyntaxNode, at_file_root: bool, names: &mut BTreeSet<String>) {
+/// generator-path #9967 check. With `members` (the generator path), `impl`
+/// and `trait` members go there instead of `names`: a bare-name call never
+/// resolves to one, but a path call (`Probe::gate(..)`) may (#18064).
+fn collect_fn_bindings(
+    node: &SyntaxNode,
+    at_file_root: bool,
+    mut members: Option<&mut BTreeSet<String>>,
+    names: &mut BTreeSet<String>,
+) {
     for descendant in node.descendants() {
         // Bindings inside a function body are scoped to it; the expansion's
         // own summary already sees those.
@@ -220,12 +227,19 @@ fn collect_fn_bindings(node: &SyntaxNode, at_file_root: bool, names: &mut BTreeS
             && descendant
                 .parent()
                 .is_some_and(|parent| ast::SourceFile::can_cast(parent.kind()));
-        if !direct_root
-            && !is_test_fn(&function)
-            && let Some(name) = function.name()
-        {
-            names.insert(plain(name.text()));
+        if direct_root || is_test_fn(&function) {
+            continue;
         }
+        let Some(name) = function.name() else {
+            continue;
+        };
+        let member = descendant
+            .parent()
+            .is_some_and(|parent| ast::AssocItemList::can_cast(parent.kind()));
+        match members.as_deref_mut() {
+            Some(members) if member => members.insert(plain(name.text())),
+            _ => names.insert(plain(name.text())),
+        };
     }
 }
 
@@ -234,7 +248,7 @@ fn collect_fn_bindings(node: &SyntaxNode, at_file_root: bool, names: &mut BTreeS
 /// home, reached from a test module through `use super::*`). A glob import
 /// other than `super::*` contributes the sentinel `*`.
 fn collect_bindings(node: &SyntaxNode, at_file_root: bool, names: &mut BTreeSet<String>) {
-    collect_fn_bindings(node, at_file_root, names);
+    collect_fn_bindings(node, at_file_root, None, names);
     for descendant in node.descendants() {
         if descendant
             .ancestors()
@@ -370,21 +384,56 @@ fn collect_emitted_source_bindings(
 
 /// Non-test `fn` names declared by already-substituted generator or identity
 /// tokens. `true` refuses when the tokens do not parse cleanly.
-fn collect_emitted_fn_bindings(source: &str, bound: &mut BTreeSet<String>) -> bool {
+fn collect_emitted_fn_bindings(
+    source: &str,
+    members: &mut BTreeSet<String>,
+    bound: &mut BTreeSet<String>,
+) -> bool {
     let Some(parse) = parse_clean_source_file(source) else {
         return true;
     };
-    collect_fn_bindings(&parse.syntax_node(), false, bound);
+    collect_fn_bindings(&parse.syntax_node(), false, Some(members), bound);
     false
 }
 
-fn expansion_mentions_bound_name(text: &str, bound: &BTreeSet<String>) -> bool {
+/// Whether the generator expansion `text` mentions a name a local `fn`
+/// binds: a free `fn` (`bound`) by any spelling but a member name, or an
+/// `impl`/`trait` member (`members`) as a path segment (`Probe::gate(..)`).
+/// A name right after a single `.` (`$s1.shout()`, a method call or a field)
+/// never reaches a free `fn`, so it is not a mention of one (#18064). The
+/// check reads tokens, because an assertion's arguments stay an unparsed
+/// token tree; `..` is two puncts there, so a range bound (`0..shout(x)`) is
+/// still a mention. The pass-through path passes `skip_member_names` false
+/// and keeps reading every spelling as a mention.
+fn expansion_mentions_bound_name(
+    text: &str,
+    bound: &BTreeSet<String>,
+    members: &BTreeSet<String>,
+    skip_member_names: bool,
+) -> bool {
     parse_clean_source_file(text).is_some_and(|parse| {
-        parse
+        let tokens: Vec<_> = parse
             .syntax_node()
             .descendants_with_tokens()
             .filter_map(|element| element.into_token())
-            .any(|token| token.kind() == SyntaxKind::IDENT && bound.contains(&plain(token.text())))
+            .filter(|token| !token.kind().is_trivia())
+            .collect();
+        tokens.iter().enumerate().any(|(at, token)| {
+            if token.kind() != SyntaxKind::IDENT {
+                return false;
+            }
+            let kind = |back: usize| {
+                at.checked_sub(back)
+                    .and_then(|index| tokens.get(index))
+                    .map(|token| token.kind())
+            };
+            let name = plain(token.text());
+            let member_name = skip_member_names
+                && kind(1) == Some(SyntaxKind::DOT)
+                && kind(2) != Some(SyntaxKind::DOT);
+            let path_segment = matches!(kind(1), Some(SyntaxKind::COLON | SyntaxKind::COLON2));
+            (bound.contains(&name) && !member_name) || (members.contains(&name) && path_segment)
+        })
     })
 }
 
@@ -421,10 +470,11 @@ pub(super) fn shadowed_by_local_fn(
         return true;
     };
     let mut bound = BTreeSet::new();
+    let mut members = BTreeSet::new();
     let mut idents: Vec<String> = Vec::new();
     let mut test_names: Vec<String> = Vec::new();
     if fn_only {
-        collect_fn_bindings(&root, true, &mut bound);
+        collect_fn_bindings(&root, true, Some(&mut members), &mut bound);
     } else {
         collect_bindings(&root, true, &mut bound);
     }
@@ -446,7 +496,7 @@ pub(super) fn shadowed_by_local_fn(
             return true;
         };
         if fn_only {
-            if collect_emitted_fn_bindings(inner_text, &mut bound) {
+            if collect_emitted_fn_bindings(inner_text, &mut members, &mut bound) {
                 return true;
             }
         } else if collect_emitted_source_bindings(
@@ -460,7 +510,7 @@ pub(super) fn shadowed_by_local_fn(
     }
     for extra in extra_expansions {
         if fn_only {
-            if collect_emitted_fn_bindings(extra, &mut bound) {
+            if collect_emitted_fn_bindings(extra, &mut members, &mut bound) {
                 return true;
             }
         } else if collect_emitted_source_bindings(extra, &mut bound, &mut idents, &mut test_names) {
@@ -468,7 +518,7 @@ pub(super) fn shadowed_by_local_fn(
         }
     }
     if fn_only {
-        return expansion_mentions_bound_name(text, &bound);
+        return expansion_mentions_bound_name(text, &bound, &members, true);
     }
     if test_names.iter().any(|name| {
         idents.iter().filter(|ident| *ident == name).count()
@@ -500,7 +550,9 @@ pub(super) fn shadowed_by_local_fn(
     {
         return true;
     }
-    expansion_mentions_bound_name(text, &bound)
+    // The pass-through path keeps its every-spelling reading (#18064 narrows
+    // only the generator path).
+    expansion_mentions_bound_name(text, &bound, &BTreeSet::new(), false)
 }
 
 /// Whether another item-position macro call sits between the definition and
