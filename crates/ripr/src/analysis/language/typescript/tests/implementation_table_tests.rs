@@ -459,6 +459,12 @@ fn namespace_picks_refuse_a_replaced_or_unselected_implementation() -> Result<()
             format!("{pick} it('x', (digest) => {{ {call} }});"),
         ),
         (
+            "nested-parameter",
+            format!(
+                "{pick} it('x', () => {{ expect((digest=>digest('a'))(cryptoNode.digest)).toBe('a='); }});"
+            ),
+        ),
+        (
             "absent",
             format!("{} {test} }}", tagged.replace("'js', ", "")),
         ),

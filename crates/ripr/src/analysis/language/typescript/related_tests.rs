@@ -8435,46 +8435,30 @@ fn body_has_catch_binding(masked: &str, identifier: &str) -> bool {
     false
 }
 
+/// A bare arrow parameter shadows a namespace pick even when a formatter
+/// omits the space before the arrow. Both shadow scans use the same token
+/// boundaries and exclude type positions such as `(): typeof price => x`.
+pub(super) fn bare_arrow_parameters(masked: &str) -> impl Iterator<Item = &str> {
+    masked.match_indices("=>").filter_map(|(at, _)| {
+        let head = masked[..at].trim_end();
+        let before = head.trim_end_matches(is_javascript_identifier_char);
+        let name = &head[before.len()..];
+        if name.is_empty() || before.ends_with('.') {
+            return None;
+        }
+        let prefix = before.trim_end();
+        let word = &prefix[prefix.trim_end_matches(is_javascript_identifier_char).len()..];
+        (!prefix.ends_with(':') && !matches!(word, "typeof" | "keyof")).then_some(name)
+    })
+}
+
 /// Arrow or function parameters that bind the name: `(cost) =>`,
 /// `(a, cost) =>`, `cost =>`, `function f(cost)`, `function (cost)`.
 /// Only a parameter list directly feeding `=>` (or a `function` keyword
 /// parameter list) counts, so a call argument `(cost)` never matches.
 fn body_has_arrow_or_function_param_binding(masked: &str, identifier: &str) -> bool {
-    // Bare single-parameter arrow: `cost => ...`.
-    {
-        let needle = format!("{identifier} =>");
-        let mut from = 0usize;
-        while let Some(rel) = masked[from..].find(needle.as_str()) {
-            let at = from + rel;
-            let head = &masked[..at];
-            let before_ok = head
-                .chars()
-                .next_back()
-                .is_none_or(|ch| !is_javascript_identifier_char(ch) && ch != '.');
-            if before_ok {
-                // `: typeof price => x` spells a type-space use (a `typeof`
-                // type query or a type-annotation colon), not a bare
-                // parameter binding (PR #7651 review).
-                let run: String = head
-                    .chars()
-                    .rev()
-                    .skip_while(|ch: &char| ch.is_whitespace())
-                    .take_while(|ch: &char| is_javascript_identifier_char(*ch))
-                    .collect();
-                let word: String = run.chars().rev().collect();
-                if matches!(word.as_str(), "typeof" | "keyof") {
-                    from = at + needle.len();
-                    continue;
-                }
-                let precedes = head.chars().rev().find(|ch: &char| !ch.is_whitespace());
-                if precedes == Some(':') {
-                    from = at + needle.len();
-                    continue;
-                }
-                return true;
-            }
-            from = at + needle.len();
-        }
+    if bare_arrow_parameters(masked).any(|name| name == identifier) {
+        return true;
     }
     // Parenthesized parameter list directly feeding `=>`.
     {

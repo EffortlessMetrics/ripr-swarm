@@ -134,6 +134,8 @@ const SHAPES: &[&str] = &[
     "/* a\n b */ const @@ = 1;\n@@;",
     "const '@@\nconst @@ = 2;\n@@;",
     "call((@@) => 1);\ncall(@@)(x => x);",
+    "call((@@=>@@)(other));\ncall(@@  => @@);",
+    "call(@@/* gap */=> @@);\nconst f = (): typeof @@=> 0;",
     "if (a) {\n  for (const @@ of xs) { @@; }\n}\n@@;",
 ];
 
