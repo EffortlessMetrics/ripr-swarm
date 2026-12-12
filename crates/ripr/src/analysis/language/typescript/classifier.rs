@@ -10329,6 +10329,9 @@ pub(crate) struct OwnerLineContext<'a> {
     /// `MAX_CROSS_MODULE_ENTRIES`, so none were followed (#13592); a
     /// `no_static_path` finding says so.
     pub(crate) cross_module_fan_in_limited: bool,
+    /// Every path the diff changes (#18936). A related test in one of them
+    /// may be new or re-expected, so nothing says it held before the edit.
+    pub(crate) changed_paths: Vec<PathBuf>,
     pub(super) named_object_sites: Vec<super::named_object_calls::Site>,
 }
 
@@ -10373,6 +10376,7 @@ pub(crate) fn owner_line_context<'a>(
         single_line_replacement: false,
         removed_throw_candidates: Vec::new(),
         cross_module_fan_in_limited: false,
+        changed_paths: Vec::new(),
         named_object_sites: Vec::new(),
     }
 }
@@ -11352,6 +11356,25 @@ fn classify_resolved_owner_once(
                 LiteralArmWitness::Kept => None,
             }
         });
+    // #18936: a return replaced by a literal every related assertion on the
+    // owner already expects; an assertion that held before holds after.
+    let returned_literal_expected = (strong_oracle_present
+        && context.single_line_replacement
+        && !context.cross_module_fan_in_limited
+        && pin_facts.is_empty()
+        && lookup_change.is_none())
+    .then(|| returned_literal_pin(owner, line, line_text, old_line_text))
+    .flatten()
+    .filter(|change| {
+        ts_returned_literal_already_expected(
+            change,
+            owner,
+            related_candidates,
+            &context.changed_paths,
+            alias_map,
+            workspace_root,
+        )
+    });
     let returned_expression_unexercised = strong_oracle_present
         && ts_returned_expression_unexercised(
             line,
@@ -11410,6 +11433,7 @@ fn classify_resolved_owner_once(
         && boundary_witnessed
         && lookup_witnessed
         && literal_arm_unpinned.is_none()
+        && returned_literal_expected.is_none()
         && !returned_expression_unexercised
         && !call_argument_field_unobserved
         && unwitnessed_input_class.is_none()
@@ -11602,6 +11626,11 @@ fn classify_resolved_owner_once(
                 "{} Add a case whose input reaches that arm and expects `{}`.",
                 ts_literal_arm_unpinned_line(&owner.name, change, expected),
                 change.old_text
+            )
+        } else if let Some(change) = &returned_literal_expected {
+            format!(
+                "{} Add a case whose input the replaced expression gives another result, and expect that result.",
+                ts_returned_literal_already_expected_line(&owner.name, change)
             )
         } else if returned_expression_unexercised {
             // RIPR-SPEC-0246 rule 11: when the same-outcome inputs are a
@@ -11986,6 +12015,10 @@ fn classify_resolved_owner_once(
         && has_owner_call_evidence
         && static_limit.is_none()
         && boundary_arm_operand.is_none()
+        // #18936: the changed line's own discriminator (`return value ==
+        // true`) is what every assertion already checks; requesting it again
+        // would be a repair that passes on both versions.
+        && returned_literal_expected.is_none()
     {
         let mut facts = typescript_missing_discriminators(
             &probe_shape,
@@ -12259,6 +12292,8 @@ fn classify_resolved_owner_once(
     } else if strongest_strength >= OracleStrength::Strong.rank() && literal_arm_unpinned.is_some()
     {
         "TypeScript preview adapter: strong oracle found but every exact assertion expects another arm's result; the changed arm's old result is not pinned.".to_string()
+    } else if returned_literal_expected.is_some() {
+        "TypeScript preview adapter: strong oracle found but every exact assertion expects the literal the changed return now yields; no related test expects a result the edit changes.".to_string()
     } else if returned_expression_unexercised {
         "TypeScript preview adapter: strong oracle found but its literal inputs give the old and the changed code the same value; the assertion does not discriminate the change.".to_string()
     } else if call_argument_field_unobserved {

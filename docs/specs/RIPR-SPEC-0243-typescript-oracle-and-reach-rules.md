@@ -4089,6 +4089,51 @@ keys); do not take the next number.
   `a_bigint_return_is_not_a_readable_scalar`,
   `an_unreadable_expected_side_keeps_the_verdict` and
   `a_lookup_that_is_not_all_distinct_literals_keeps_exposed`.
+- #18936: a one-line `return <expression>` replaced by a one-line
+  `return <scalar literal>` at the function level of a plain function or
+  arrow owner is not observed when every assertion of every oracle-eligible
+  related test is an exact check that a whole owner call equals that literal
+  (object-row and `each` rows are read per row; a barrel that re-exports the
+  owner under its own name is the owner's own call). The edited statement yields
+  the literal for any input, so an assertion that held on the replaced
+  expression holds on the literal whichever return its call takes: the
+  finding reads `weakly_exposed` and names the literal. No discriminator is
+  named and no repair packet is ready: the changed line's own discriminator
+  (`return value == true`) is what every assertion already checks. The reading is
+  conditional on the related tests holding before the edit, and the wording
+  says so; a related test in a file the diff also changes may be new or
+  re-expected and keeps the verdict. The rule applies only to a lone
+  one-for-one line replacement in the file. A literal that replaced a
+  literal (the #15306 reading), an old expression that reads none of the
+  owner's parameters (a constant that differs from the literal gave every
+  call another value, so an assertion expecting the literal failed before
+  the edit and tells the versions apart: `return NaN;` to `return 0;`),
+  `undefined`, a BigInt, a nested callback's
+  return, a method, generator or concise-arrow owner, an owner its module
+  names a second time in code (recursion, alias, wrapper; comments and
+  literals are not code), an owner call on a line of a related test's file
+  outside every related test (a hook, a module-level local, a registration
+  not read as a test), a related test whose owner-call lines outnumber or
+  undercount its judged assertions (a check this reader does not parse), a
+  non-direct relation, a truthiness or other
+  non-exact assertion, a negated, dynamic, mock or error expected side, a
+  member or transform of the result, and any assertion expecting another
+  value (`0` and `-0` are different values) keep the verdict.
+  `tests/returned_literal_pin_tests.rs` pins the reader
+  (`a_return_replaced_by_a_literal_is_located` and its refusals) and the
+  production path: `a_literal_every_row_already_expects_is_not_exposed`,
+  `hand_written_assertions_that_all_expect_the_literal_are_not_exposed`,
+  `a_barrel_import_of_the_owner_reads_the_same_way`,
+  `a_row_expecting_another_result_keeps_exposed`,
+  `an_assertion_the_reader_cannot_equate_keeps_the_verdict`,
+  `a_constant_replaced_by_the_expected_literal_keeps_exposed`,
+  `a_related_test_the_diff_changes_keeps_exposed`,
+  `an_owner_call_outside_the_related_tests_keeps_exposed`,
+  `an_owner_named_again_in_its_module_keeps_exposed` and
+  `a_string_literal_every_assertion_expects_is_not_exposed`. Not covered:
+  an edit whose alternate result needs value evaluation (`&&` to `||`, a
+  changed `join` separator no tested input contains twice) keeps its
+  existing reading.
 - #15393: an edit that changes only one default parameter value of the owner
   (on a one-line signature or its own parameter line) is not observed when
   every call of every direct, aliased or barrel-followed related test passes
@@ -4394,6 +4439,10 @@ keys); do not take the next number.
   reads the owner's literal returns and the related assertions' expected
   values; `classify_resolved_owner` in `classifier.rs` withholds
   `observation_confirmed` when the changed arm is unpinned.
+- #18936: `crates/ripr/src/analysis/language/typescript/returned_literal_pin_guard.rs`
+  reads the changed literal return and the related assertions' expected
+  values; `classify_resolved_owner` in `classifier.rs` withholds
+  `observation_confirmed` when every one of them already expects the literal.
 - #17759: `crates/ripr/src/analysis/language/typescript/collapsed_ternary_guard.rs`
   reads the collapsed conditional; `ts_return_change_witnessed` and
   `ts_collapsed_arm_witnessed` in `classifier.rs` evaluate observed literal
