@@ -1049,10 +1049,15 @@ to those tools (they do not accept the seam-side hash); that hash rides additive
 For a card whose `readiness.repair_ready` is not true, the result also carries
 `finding_guidance` (#11213): the item's `missing` and `recommended_next_step`,
 read from the same evidence `ripr_get_gap` serves, plus the `ripr_get_gap`
-route. `ripr_prepare_repair` refusals carry the same `finding_guidance`. When
+route. `ripr_prepare_repair` refusals carry the same `finding_guidance`. A card whose
+`readiness.repair_ready` is exactly `true` instead carries `repair_route`:
+`ripr_prepare_repair` with the item's `canonical_id`, the one MCP step that
+starts the repair (the card's own next action is a CLI command). When
 the card names CLI routes (`ripr agent packet`, `ripr explain`, `ripr check`),
-`mcp_detail_routes` pairs each unchanged CLI string with `ripr_get_gap` and the
-`canonical_id`, which carries finding-level evidence over MCP (not the
+`mcp_detail_routes` holds one entry naming `mcp_tool: ripr_get_gap` and the
+`canonical_id` once, with the unchanged CLI strings in `cli_routes` (#17485;
+before, each route repeated the tool and the id in its own entry). That one
+call carries finding-level evidence over MCP for every listed route (not the
 unbounded CLI packet). None of these fields changes readiness or any verdict.
 When the snapshot was refreshed with an explicit `base`, the `ripr explain`
 and `ripr check` routes carry it (`ripr explain --base <base> <finding>`,
