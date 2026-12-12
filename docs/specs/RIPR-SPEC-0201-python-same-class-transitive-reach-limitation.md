@@ -10,6 +10,9 @@ Linked issues:
 
 - [#4765](https://github.com/EffortlessMetrics/ripr-swarm/issues/4765) —
   method owners reached only through other methods are a silent `no_static_path`.
+- [#18171](https://github.com/EffortlessMetrics/ripr-swarm/issues/18171) —
+  a function used as a value (dispatch dict, `functools.partial`, callback) by a
+  reached function is a silent `no_static_path`.
 
 Linked PRs:
 
@@ -96,6 +99,37 @@ claim that no tests exist.
 The classification **stays `no_static_path`**. The witness is **not** added to
 `related_tests`. This is a named limitation, not a reach or coverage claim.
 
+### Value-reference trigger (#18171)
+
+The same limitation also attaches when the owner is a unique top-level function
+of its file (not rebound at module level) and a function or method of the same
+file lets the owner's name escape as a value, not as a call callee. The
+escaping positions are: a call argument or keyword value (`partial(fn, 1)`,
+`register(fn)`); an element of a dict (value), list, tuple or set literal or
+a comprehension element; a `return`, `yield` or `lambda` body value, also
+through a conditional or `or`/`and`; the subscripted base of a read or the base
+of `.get`/`.items`/`.values` (a module-level table such as
+`CONVERTERS = {"pct": percentage}` that the function loads); and the right-hand
+side of `alias = name` when the scope then calls `alias` or lets it escape (read
+without order, so it over-approximates). A comparison or `is` operand, an
+attribute base (`name.__name__`), an arithmetic operand, an unused assignment
+and a name bound by a `lambda` or comprehension parameter inside it are not
+escapes.
+The referrer must be reached by a test: the test relates to the referrer
+directly, reaches it through the weak caller relation (`helper_owner_call`), or
+the referrer is a method that satisfies the same-class trigger above.
+
+The reference is read from the parse of the referrer's own scope: a comment, a
+string, an attribute (`obj.percentage`), a parameter, a name the referrer binds
+and a nested definition's block are not references. A direct call of the owner
+is not a value reference (it is the weak `helper_owner_call` relation, #4568).
+The evidence uses analyzer route `analysis/python-value-reference-reach`, names
+the referrer as the first unresolved edge, and the missing line says a test may
+reach a function that holds the owner as a value. Classification stays
+`no_static_path`, `related_tests` stays empty and no credit is given: the
+callable that runs the owner is not traced, and nothing shows the test's
+assertion observes the owner's result.
+
 ### When not found
 
 Leave the finding exactly as the direct-call classifier produced it.
@@ -171,6 +205,15 @@ read as written below.
    stage never reads `yes` from this rule.
 
 ## Test Mapping
+
+- `crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::partial_argument_of_a_reached_function_names_limitation`
+- `crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::dispatch_table_read_by_a_reached_function_names_limitation`
+- `crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::value_reference_in_an_unreached_function_stays_silent`
+- `crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::table_no_reached_function_reads_stays_silent`
+- `crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::local_binding_or_parameter_shadowing_the_name_stays_silent`
+- `crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::attribute_comment_and_string_mentions_stay_silent`
+- `crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::a_direct_call_is_not_a_value_reference`
+- `crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::same_named_function_in_another_module_is_not_the_owner`
 
 - `crates/ripr/src/analysis/language/python/transitive_reach.rs`
 - `crates/ripr/src/analysis/language/python/dunder_helper_reach_tests.rs`

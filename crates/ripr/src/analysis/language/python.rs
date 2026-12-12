@@ -720,6 +720,13 @@ struct PythonOwner {
     /// `async def` helper only through an awaited one (#15882 review). Empty
     /// for other owners.
     route_scope_awaited_callees: Vec<String>,
+    /// Names this function/method body loads as values rather than calls (a
+    /// dispatch-dict entry, a `functools.partial` argument, a callback), minus
+    /// parameters and names it binds. A module-level table the body loads adds
+    /// the names that table holds. Used only to name an untraced reach limit on
+    /// a function no test calls (#18171).
+    #[serde(default)]
+    value_refs: Vec<String>,
     /// Dotted path of the enclosing classes of a method owner, outermost
     /// first (`Outer.Inner` for `Outer.Inner.__init__`). Empty for other
     /// owners. `qualified_name` keeps only the innermost class.

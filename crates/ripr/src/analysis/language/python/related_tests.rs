@@ -1025,7 +1025,10 @@ fn top_level_function(candidate: &PythonOwner) -> bool {
 
 /// The owner is a top-level function, the only one of its name in its file,
 /// and still the binding that name resolves to there.
-fn helper_owner_is_unique_top_level_function(owner: &PythonOwner, owners: &[PythonOwner]) -> bool {
+pub(super) fn helper_owner_is_unique_top_level_function(
+    owner: &PythonOwner,
+    owners: &[PythonOwner],
+) -> bool {
     top_level_function(owner)
         // A later module-level binding (`is_adult = lambda ...`) replaces the
         // definition, so a route that calls the name runs the replacement,

@@ -654,6 +654,7 @@ fn owner_from_function(
     } else {
         (Vec::new(), Vec::new())
     };
+    let value_refs = super::module_callees::own_scope_value_refs(body, &parameters);
     PythonOwner {
         name: name.to_string(),
         qualified_name,
@@ -687,6 +688,7 @@ fn owner_from_function(
         module_callees,
         route_scope_callees,
         route_scope_awaited_callees,
+        value_refs,
         class_path: context.class_context.unwrap_or_default().to_string(),
         term_facts,
         class_facts: super::related_tests::PythonClassFacts {
@@ -835,6 +837,7 @@ fn owner_from_class(
         module_callees: Vec::new(),
         route_scope_callees: Vec::new(),
         route_scope_awaited_callees: Vec::new(),
+        value_refs: Vec::new(),
         class_path: String::new(),
         term_facts: Default::default(),
         class_facts: Default::default(),
@@ -885,6 +888,7 @@ pub(super) fn module_owner(
         module_callees: Vec::new(),
         route_scope_callees: Vec::new(),
         route_scope_awaited_callees: Vec::new(),
+        value_refs: Vec::new(),
         class_path: String::new(),
         term_facts: Default::default(),
         class_facts: Default::default(),

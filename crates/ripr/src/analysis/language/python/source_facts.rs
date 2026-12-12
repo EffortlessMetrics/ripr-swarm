@@ -777,6 +777,21 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
         owner.class_facts.module_objects = module_objects.clone();
         owner.class_facts.module_rebound_names = module_rebound_names.clone();
     }
+    let value_tables = super::module_callees::module_value_tables(&module.body);
+    for owner in snapshot
+        .owners
+        .iter_mut()
+        .filter(|owner| !owner.value_refs.is_empty())
+    {
+        let held: Vec<String> = value_tables
+            .iter()
+            .filter(|(table, _)| owner.value_refs.contains(table))
+            .flat_map(|(_, names)| names.iter().cloned())
+            .collect();
+        owner.value_refs.extend(held);
+        owner.value_refs.sort();
+        owner.value_refs.dedup();
+    }
     if !is_test_file(file) {
         let route_receivers: Vec<&str> = snapshot
             .owners

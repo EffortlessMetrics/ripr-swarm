@@ -537,6 +537,245 @@ class Table:
     );
 }
 
+// #18171: a function used as a value by a reached same-module function.
+
+const CONV_SOURCE: &str = r#"from functools import partial
+
+
+def percentage(text):
+    return float(text[:-1]) / 100.0
+
+
+def scaled(text, factor):
+    return int(text) * factor
+
+
+CONVERTERS = {"pct": percentage}
+
+
+def convert(kind, text):
+    if kind == "x10":
+        fn = partial(scaled, factor=10)
+    else:
+        fn = CONVERTERS[kind]
+    return fn(text)
+"#;
+
+const CONV_TESTS: &str = "from pkg.conv import convert\n\n\ndef test_convert_pct():\n    assert convert(\"pct\", \"50%\") == 0.5\n\n\ndef test_convert_scaled():\n    assert convert(\"x10\", \"3\") == 30\n";
+
+fn conv_finding(source: &str, tests: &str, line_text: &str) -> Result<Finding, String> {
+    classify_owner(
+        source,
+        tests,
+        "pkg/conv.py",
+        "tests/test_conv.py",
+        line_text,
+    )
+}
+
+fn assert_value_reference_limitation(finding: &Finding, referrer: &str) {
+    assert_eq!(finding.class, ExposureClass::NoStaticPath);
+    assert!(finding.related_tests.is_empty());
+    assert_eq!(
+        finding.static_limit_kind,
+        Some(StaticLimitKind::PythonTransitiveReachUnresolved)
+    );
+    assert!(
+        finding
+            .evidence
+            .iter()
+            .any(|line| line == PYTHON_VALUE_REFERENCE_MESSAGE)
+    );
+    assert!(
+        finding
+            .evidence
+            .iter()
+            .any(|line| line.contains(&format!("`{referrer}` -> owner"))),
+        "{:?}",
+        finding.evidence
+    );
+    assert!(
+        finding
+            .missing
+            .iter()
+            .all(|line| !line.contains("No Python test references")),
+        "{:?}",
+        finding.missing
+    );
+}
+
+#[test]
+fn partial_argument_of_a_reached_function_names_limitation() -> Result<(), String> {
+    let finding = conv_finding(CONV_SOURCE, CONV_TESTS, "    return int(text) * factor")?;
+    assert_value_reference_limitation(&finding, "convert");
+    Ok(())
+}
+
+#[test]
+fn dispatch_table_read_by_a_reached_function_names_limitation() -> Result<(), String> {
+    let finding = conv_finding(
+        CONV_SOURCE,
+        CONV_TESTS,
+        "    return float(text[:-1]) / 100.0",
+    )?;
+    assert_value_reference_limitation(&finding, "convert");
+    Ok(())
+}
+
+#[test]
+fn value_reference_in_an_unreached_function_stays_silent() -> Result<(), String> {
+    let finding = conv_finding(
+        CONV_SOURCE,
+        "from pkg.conv import scaled\n\n\ndef test_unrelated():\n    assert scaled(\"1\", 2) == 2\n",
+        "    return float(text[:-1]) / 100.0",
+    )?;
+    assert_silent(&finding);
+    Ok(())
+}
+
+#[test]
+fn table_no_reached_function_reads_stays_silent() -> Result<(), String> {
+    let source = CONV_SOURCE.replace("fn = CONVERTERS[kind]", "fn = scaled");
+    let finding = conv_finding(&source, CONV_TESTS, "    return float(text[:-1]) / 100.0")?;
+    assert_silent(&finding);
+    Ok(())
+}
+
+#[test]
+fn local_binding_or_parameter_shadowing_the_name_stays_silent() -> Result<(), String> {
+    let local = CONV_SOURCE.replace(
+        "        fn = CONVERTERS[kind]\n",
+        "        percentage = len\n        fn = CONVERTERS[kind]\n",
+    );
+    let line = "    return float(text[:-1]) / 100.0";
+    let local = conv_finding(
+        &local.replace("{\"pct\": percentage}", "{\"pct\": len}"),
+        CONV_TESTS,
+        line,
+    )?;
+    assert_silent(&local);
+    let parameter = "def percentage(text):\n    return float(text[:-1]) / 100.0\n\n\ndef convert(kind, text, percentage=None):\n    fn = partial(percentage, factor=10)\n    return fn(text)\n";
+    let parameter = conv_finding(
+        &format!("from functools import partial\n\n\n{parameter}"),
+        CONV_TESTS,
+        line,
+    )?;
+    assert_silent(&parameter);
+    Ok(())
+}
+
+#[test]
+fn attribute_comment_and_string_mentions_stay_silent() -> Result<(), String> {
+    let source = "def percentage(text):\n    return float(text[:-1]) / 100.0\n\n\ndef convert(kind, text):\n    # percentage is not used here\n    note = \"percentage\"\n    return text.percentage + len(note)\n";
+    let finding = conv_finding(
+        source,
+        "from pkg.conv import convert\n\n\ndef test_convert():\n    assert convert(\"a\", \"b\") == 1\n",
+        "    return float(text[:-1]) / 100.0",
+    )?;
+    assert_silent(&finding);
+    Ok(())
+}
+
+#[test]
+fn a_direct_call_is_not_a_value_reference() -> Result<(), String> {
+    let source = "def percentage(text):\n    return float(text[:-1]) / 100.0\n\n\ndef convert(text):\n    return 1 + percentage(text)\n";
+    let owners = extract_owners(Path::new("pkg/conv.py"), source);
+    assert_eq!(
+        owners
+            .iter()
+            .find(|owner| owner.name == "convert")
+            .map(|owner| owner.value_refs.clone()),
+        Some(Vec::new())
+    );
+    Ok(())
+}
+
+/// `pkg/m.py` holding `target` and one `holder` a test calls; the edit is to
+/// `target`'s body. Returns the finding for that edit.
+fn holder_finding(holder: &str) -> Result<Finding, String> {
+    let source = format!("def target(x):\n    return x + 2\n\n\n{holder}");
+    classify_owner(
+        &source,
+        "from pkg.m import holder\n\n\ndef test_holder():\n    assert holder([1]) == 5\n",
+        "pkg/m.py",
+        "tests/test_m.py",
+        "    return x + 2",
+    )
+}
+
+#[test]
+fn names_that_cannot_run_the_owner_stay_silent() -> Result<(), String> {
+    for (label, holder) in [
+        (
+            "unused alias",
+            "def holder():\n    fn = target\n    return 5\n",
+        ),
+        (
+            "attribute base",
+            "def holder():\n    return target.__name__\n",
+        ),
+        (
+            "is comparison",
+            "def holder(cb):\n    return cb is target\n",
+        ),
+        (
+            "lambda parameter",
+            "def holder(v):\n    f = lambda target: target * 2\n    return f(v)\n",
+        ),
+        (
+            "comprehension target",
+            "def holder(items):\n    return [target for target in items]\n",
+        ),
+    ] {
+        let finding = holder_finding(holder)?;
+        assert!(
+            finding.static_limit_kind.is_none(),
+            "{label}: {:?}",
+            finding.evidence
+        );
+        assert_silent(&finding);
+    }
+    Ok(())
+}
+
+#[test]
+fn escaping_positions_name_the_limitation() -> Result<(), String> {
+    for holder in [
+        "def holder(v):\n    return {\"k\": target}[\"k\"](v)\n",
+        "def holder(v):\n    return register(target)\n",
+        "def holder(v):\n    return call(cb=target)\n",
+        "def holder(v):\n    return target\n",
+        "def holder(v):\n    return [target, 1]\n",
+        "def holder(v):\n    fn = target\n    return fn(v)\n",
+        "def holder(v):\n    return (lambda: target)()(v)\n",
+    ] {
+        let finding = holder_finding(holder)?;
+        assert_value_reference_limitation(&finding, "holder");
+    }
+    Ok(())
+}
+
+#[test]
+fn same_named_function_in_another_module_is_not_the_owner() -> Result<(), String> {
+    // The reached `convert` lives in `pkg/other.py`; its value reference to its
+    // own `percentage` says nothing about `pkg/conv.py::percentage`.
+    let file = Path::new("pkg/conv.py");
+    let source = "def percentage(text):\n    return float(text[:-1]) / 100.0\n";
+    let other = "def percentage(text):\n    return 1\n\n\ndef convert(text):\n    fn = percentage\n    return fn(text)\n";
+    let mut owners = extract_owners(file, source);
+    owners.extend(extract_owners(Path::new("pkg/other.py"), other));
+    apply_class_facts(&mut owners);
+    let tests = extract_tests(
+        Path::new("tests/test_other.py"),
+        "from pkg.other import convert\n\n\ndef test_convert():\n    assert convert(\"1\") == 1\n",
+    );
+    let line_text = "    return float(text[:-1]) / 100.0";
+    let finding = classify_change(file, 2, line_text, &owners, &tests)
+        .ok_or_else(|| "fixture must produce a finding".to_string())?;
+    assert_silent(&finding);
+    Ok(())
+}
+
 const SETUP_TABLE_TESTS: &str = "import unittest\nfrom src.table import Table\n\n\nclass TestTable(unittest.TestCase):\n    def setUp(self):\n        self.table = Table()\n\n    def test_render(self):\n        self.assertEqual(self.table.__rich_console__(None, None), 1)\n";
 
 /// #18160: a unittest `setUp` that builds the owner's class constructs it for
