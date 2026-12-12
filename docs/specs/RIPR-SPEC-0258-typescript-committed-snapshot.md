@@ -117,9 +117,9 @@ runner's entry for it can be named and is committed:
   above the analysis root, starting from the canonicalized root so a
   symlinked root climbs its real parents, up to the first directory holding
   a repository marker (at most 16 levels; a submodule's `.git` file, whose
-  `gitdir:` target has a `modules` path component, is not one, so the walk
-  continues to the superproject's marker), or to the filesystem root when
-  that is within 16 levels and no marker is found (nothing above is a
+  pointer identifies the superproject's module directory, does not end the
+  walk, so the reader continues to the superproject's marker), or to the
+  filesystem root when that is within 16 levels and no marker is found (nothing above is a
   repository, and any config there is still read). When 16 levels pass with
   neither a marker nor the filesystem root, the repository boundary is
   unknown (an export without `.git` inside a larger tree, or a deep nest) and
@@ -332,8 +332,15 @@ existing rules and limits.
   readable pointer end the walk the same way; only a submodule pointer (a
   `gitdir:` target with a `modules` path component) is skipped. A submodule
   may itself be named `worktrees`, and a worktree of a submodule cannot be told
-  from a nested submodule path, so any `modules` target reads as a submodule:
-  the walk then reads more configs, which can only withhold credit.
+  from a nested submodule path, so an ambiguous `modules` target reads as
+  a submodule. A target ending in `.git/worktrees/<id>` identifies a linked
+  checkout even if a directory above the repository or the ID itself is named
+  `modules`. For a separately stored Git directory, a matching worktree
+  backlink and `commondir` record can also identify a linked checkout. A
+  linked checkout can itself occupy a submodule path. When an enclosing
+  repository may track it, Git checks the checkout’s literal name in the
+  enclosing index. The walk continues for a direct gitlink or an unreadable
+  index. A gitlink beneath the checkout does not establish ownership.
 - The analysis root itself may be a symlink (it is the user's own checkout
   path and is canonicalized), but every directory below it, and the
   `__snapshots__` directory, must not be; the asymmetry is deliberate.
