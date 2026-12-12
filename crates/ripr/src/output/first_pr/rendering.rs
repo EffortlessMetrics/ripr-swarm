@@ -130,6 +130,7 @@ pub(super) fn start_here_cli_summary(
             // runs verify and writes the receipt.
             let labels = proof_path_labels(selected);
             if let Some(command) = string_path(selected, &["repair_command"]) {
+                let command = crate::output::evidence_record::displayed_repair_start(&command);
                 out.push_str(&format!("Start repair: `{command}`\n"));
                 out.push_str(&format!(
                     "{REPAIR_AFTER_PHASE_LABEL}: {REPAIR_AFTER_PHASE_STEP}\n"
@@ -467,6 +468,7 @@ fn render_top_gap_markdown(selected: &Value, out: &mut String) {
     }
     let labels = proof_path_labels(selected);
     if let Some(command) = string_path(selected, &["repair_command"]) {
+        let command = crate::output::evidence_record::displayed_repair_start(&command);
         out.push_str(&format!("- Start repair: `{command}`\n"));
         out.push_str(&format!(
             "- {REPAIR_AFTER_PHASE_LABEL}: {REPAIR_AFTER_PHASE_STEP}\n"
@@ -564,6 +566,7 @@ fn render_top_gap_markdown(selected: &Value, out: &mut String) {
         out.push('\n');
     }
     if let Some(command) = string_path(selected, &["repair_command"]) {
+        let command = crate::output::evidence_record::displayed_repair_start(&command);
         push_shell_command_pair(out, "Start repair", &command, true);
         out.push_str(&format!(
             "{REPAIR_AFTER_PHASE_LABEL}: {REPAIR_AFTER_PHASE_STEP}\n\n"

@@ -42,6 +42,7 @@ fn refusal_envelope_names_kind_seam_message_and_remedy() -> Result<(), String> {
             root: std::path::PathBuf::from("."),
             root_explicit: true,
             seam_id: "seam-a".to_string(),
+            base: None,
             json: true,
         };
         let rendered = render_agent_card_refusal(&options, kind, "the exact human prose.")?;

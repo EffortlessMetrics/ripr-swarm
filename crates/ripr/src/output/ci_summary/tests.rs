@@ -21,6 +21,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 const REPAIR: &str = "ripr agent repair --root . --seam-id s1 --phase before";
+/// How the step summary shows [`REPAIR`]: the public `ripr repair` spelling
+/// `ripr check` prints (#17620).
+const REPAIR_DISPLAY: &str = "ripr repair s1 --root .";
 
 /// Every heading the summary can print, in print order.
 const SECTIONS: &[&str] = &[
@@ -543,7 +546,7 @@ fn a_carried_repair_start_leads_every_block_that_has_one() -> TestResult {
         ("#### Recommended next test at a glance", "Repair start"),
         ("#### PR movement at a glance", "Repair start"),
     ] {
-        let lead = format!("{heading}\n- {label}: `{REPAIR}`\n{after}");
+        let lead = format!("{heading}\n- {label}: `{REPAIR_DISPLAY}`\n{after}");
         assert!(
             summary.contains(&lead),
             "{heading} must lead with the repair start:\n{summary}"
@@ -590,7 +593,7 @@ fn the_agent_review_packet_leads_with_the_repair_before_any_edit() -> TestResult
     let packet = block(&summary, "### Agent review packet");
     assert!(
         packet.starts_with(&format!(
-            "- Receipt: {NO_RECEIPT_BEFORE_REPAIR}\n- Start repair: `{REPAIR}`\n- {REPAIR_AFTER_PHASE_LABEL}: {REPAIR_AFTER_PHASE_STEP}\n- Full packet: `ripr/workflow/agent-review-summary.md` in the `ripr-reports` artifact.\n"
+            "- Receipt: {NO_RECEIPT_BEFORE_REPAIR}\n- Start repair: `{REPAIR_DISPLAY}`\n- {REPAIR_AFTER_PHASE_LABEL}: {REPAIR_AFTER_PHASE_STEP}\n- Full packet: `ripr/workflow/agent-review-summary.md` in the `ripr-reports` artifact.\n"
         )),
         "{packet}"
     );
@@ -1267,7 +1270,10 @@ fn the_pull_requests_own_verdict_comes_before_ripr_orientation() -> TestResult {
         head.contains("- Missing check: `amount == discount_threshold`"),
         "{head}"
     );
-    assert!(head.contains(&format!("- Next step: `{REPAIR}`")), "{head}");
+    assert!(
+        head.contains(&format!("- Next step: `{REPAIR_DISPLAY}`")),
+        "{head}"
+    );
     Ok(())
 }
 
@@ -2362,7 +2368,7 @@ fn a_compact_page_carries_the_packet_repair_start_when_the_headline_has_none() -
     assert!(!compact.contains("- Next step: "), "{compact}");
     assert_eq!(
         compact
-            .matches(&format!("- Start repair: `{REPAIR}`"))
+            .matches(&format!("- Start repair: `{REPAIR_DISPLAY}`"))
             .count(),
         1,
         "{compact}"
@@ -2413,10 +2419,10 @@ fn a_compact_page_prints_one_repair_command_when_the_headline_names_one() -> Tes
     )?;
     let compact = render_event(&fixture, "pull_request")?;
     assert!(
-        compact.contains(&format!("- Next step: `{REPAIR}`")),
+        compact.contains(&format!("- Next step: `{REPAIR_DISPLAY}`")),
         "{compact}"
     );
-    assert_eq!(compact.matches(REPAIR).count(), 1, "{compact}");
+    assert_eq!(compact.matches(REPAIR_DISPLAY).count(), 1, "{compact}");
     assert!(!compact.contains(carried), "{compact}");
     assert!(!compact.contains("- Start repair: "), "{compact}");
     Ok(())
