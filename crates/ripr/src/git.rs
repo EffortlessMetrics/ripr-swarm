@@ -764,7 +764,8 @@ fn git_command(root: &Path, args: &[&str]) -> Command {
 }
 
 /// `git_command` for a caller with a deadline: the filter listing runs inside
-/// that deadline, and the returned budget is what is left for the call. A
+/// that deadline, and the returned budget is what is left for the call (the
+/// whole deadline when the call starts no listing). A
 /// zero budget starts no listing, so the caller's collector reports the
 /// timeout without spawning git. A listing that used the whole budget must
 /// not turn the caller's deadline into a zero one: the call still reports the
@@ -776,7 +777,14 @@ fn git_command_within(
 ) -> (Command, Option<Duration>) {
     let started = std::time::Instant::now();
     let pins = repository_filter_pins(root, args, budget);
+    // A call that starts no listing has spent none of its budget on one, so
+    // it keeps the whole deadline and a timeout names the configured value
+    // (`5000ms`), not what a clock read a moment later left of it (#15251).
+    let listing_free = runs_no_filter_driver(args);
     let remaining = budget.map(|budget| {
+        if listing_free {
+            return budget;
+        }
         let remaining = budget.saturating_sub(started.elapsed());
         if remaining.is_zero() {
             budget
