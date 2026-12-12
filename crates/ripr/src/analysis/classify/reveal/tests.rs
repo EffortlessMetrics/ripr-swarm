@@ -8885,6 +8885,71 @@ fn a_macro_or_receiver_named_with_a_multibyte_mark_fails_closed() {
     ));
 }
 
+#[test]
+fn whole_field_compares_helpers_in_both_operand_orders() {
+    for (setup, other, expected) in [
+        ("", "make_bag(20).items", false),
+        ("", "unresolved(20)", false),
+        ("let d = make_bag(20).items;", "d", false),
+        ("let\n d = make_bag(20).items;", "d", false),
+        ("", "vec![20]", true),
+        ("", "&[20][..]", true),
+        ("let d = vec![20];", "d", true),
+        (
+            "let d = make_bag(20).items; { let d = vec![20]; let _ = d; }",
+            "d",
+            false,
+        ),
+        ("let n = 20;", "&[n][..]", true),
+        ("let n = 20; let d = [n];", "&d[..]", true),
+        ("", "&[make_bag(20).items[0]][..]", false),
+        ("", "expected().items", true),
+        ("", r#"expected_msg("add")"#, true),
+    ] {
+        for (left, right) in [("c.items", other), (other, "c.items")] {
+            let assertion = format!("assert_eq!({left}, {right});");
+            let body =
+                format!("fn t() {{\nlet mut c = Bag::new();\nc.add(20);\n{setup}\n{assertion}\n}}");
+            let test = TestSummary {
+                start_line: 1,
+                ..test_with_body_assertions(
+                    "t",
+                    &body,
+                    vec![OracleFact {
+                        line: 5 + setup.matches('\n').count(),
+                        ..oracle(&assertion, OracleKind::ExactValue, OracleStrength::Strong)
+                    }],
+                )
+            };
+            let bodies = |name: &str| {
+                if name == "expected_msg" {
+                    return vec!["vec![20]".to_owned()];
+                }
+                TWIN_LIB
+                    .iter()
+                    .filter(|(known, _)| *known == name)
+                    .map(|(_, body)| (*body).to_owned())
+                    .collect()
+            };
+            assert_eq!(
+                field_collection_observer_confirms(
+                    "items",
+                    false,
+                    true,
+                    None,
+                    OwnerCall::from_symbol("src/lib.rs::impl Bag::add"),
+                    &test,
+                    &test.assertions[0],
+                    &|_, _, _| false,
+                    &bodies,
+                ),
+                expected,
+                "{setup} {assertion}"
+            );
+        }
+    }
+}
+
 /// #18003: judge whether `binding` is independent of the owner `add` at the
 /// last line of a test body, with `lib` standing for the crate's functions.
 fn twin_independent(lines: &str, binding: &str, lib: &[(&str, &str)], fed: &[&str]) -> bool {
@@ -8958,6 +9023,31 @@ fn a_twin_built_without_the_owner_is_independent() {
     assert!(ok("    let mut d = Bag::new();\n    touch(&mut d);"));
     // A reassignment to an independent value.
     assert!(ok("    let mut d = make_bag(1);\n    d = Bag::new();"));
+}
+
+#[test]
+fn twin_reassignments_and_aliases_use_the_binding_visible_at_the_read() {
+    let ok = |lines: &str| twin_independent(lines, "d", TWIN_LIB, &["c"]);
+    assert!(!ok(
+        "let d = make_bag(20); { let mut d = expected(); d = expected(); let _ = d; }"
+    ));
+    // #18414's twin history fails closed on definitions at mixed block
+    // depths, so a closed-block shadow or a shadowed alias source leaves the
+    // live value unresolved: an over-narrowing that never credits.
+    assert!(!ok(
+        "let d = ((expected())); { let (d,) = (make_bag(20),); let _ = d; }"
+    ));
+    assert!(!ok(
+        "let mut d = expected(); { let d = { d = make_bag(20); expected() }; let _ = d; }"
+    ));
+    assert!(!ok(
+        "let d = expected(); { let mut d = Bag::new(); d.add(20); }"
+    ));
+    assert!(!ok("let mut d = expected(); { d = make_bag(20); }"));
+    assert!(!ok("let mut d = make_bag(20); { d = expected(); }"));
+    assert!(!ok("let mut d = make_bag(20); if flag { d = expected(); }"));
+    assert!(!ok("let e = make_bag(20); let d = e; let e = expected();"));
+    assert!(!ok("let e = expected(); let d = e; let e = make_bag(20);"));
 }
 
 #[test]

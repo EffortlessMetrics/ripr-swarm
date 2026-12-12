@@ -184,13 +184,20 @@ of an argument (`10 + 10` against `20`) read as different and keep the
 credit; chained sides refuse whatever their arguments. The owner call is
 found as a
 `binding.owner(..)` statement by method name only, so a twin cannot be shown
-fed when it is built any other way. Fail closed (#18003): when one compared
+fed when it is built any other way. For whole-field equality, an inline helper result or a local
+initialized from the result’s field must also be independent of the owner.
+Both operand orders use the same rule (#18413). Fail closed (#18003): when one compared
 side is owner-fed and the other side is a binding that is not, the comparison
 refuses and the credit is withheld unless ripr can show that other side
 independent of the owner. The binding is judged by its live `let` and by any
-later plain reassignment (`d = make_bag(20)`). It is independent only when
+later plain reassignment (`d = make_bag(20)`) of that same binding. A write to
+a block-local shadow ends with its block. A new `let` enters scope after its
+initializer, so a write inside it may still change the preceding binding. A
+conditional write can leave either value at the assertion. An alias reads the
+value visible at its initializer. Parentheses preserve the enclosed value.
+It is independent only when
 that right-hand side is a plain numeric literal (`20`, `1_000u64`; not a range
-`0..n`), a struct literal, `vec![..]` or a call whose callee
+`0..n`), a struct or array literal, `vec![..]` or a call whose callee
 is resolvable and owner-free: every same-named same-crate body (a same-file
 fixture helper `expected()`, `Bag::with_items(vec![21])`) contains no call or
 bare path (a function pointer such as `Bag::add`) naming the owner and calls
