@@ -217,6 +217,16 @@ const VERSION_AUTHORITIES: &[(&str, &[VersionProducer])] = &[
         )],
     ),
     (
+        // `ripr check --format repo-exposure-summary-json`, the bounded
+        // repository summary, and its refusal form.
+        "repo-exposure-summary",
+        &[producer(
+            "crates/ripr/src/output/repo_exposure.rs",
+            "pub(crate) const REPO_EXPOSURE_SUMMARY_SCHEMA_VERSION: &str = \"",
+            1,
+        )],
+    ),
+    (
         // The native badge document of `ripr check --format badge-json`,
         // `badge-plus-json`, `repo-badge-json` and `repo-badge-plus-json`.
         // The Shields endpoint formats have their own schema.
@@ -845,6 +855,21 @@ const CONTRACTS: &[VerificationContract] = &[
         subject: ContractSubject::Document,
         doc_path: "docs/OUTPUT_SCHEMA.md",
         doc_markers: &["classified_entries", "logical_file_bytes"],
+    },
+    // `ripr check --format repo-exposure-summary-json` (#17458, #17932). The
+    // fixture is a real capture over a 30-file package: truncated top files
+    // and an owner opt-out disclosure. The producer-byte authority is
+    // `repo_exposure_summary_json_schema.rs`.
+    VerificationContract {
+        schema_path: "schemas/ripr/repo-exposure-summary.schema.json",
+        schema_pointer: None,
+        fixture_path: "tests/fixtures/verification/ripr/repo-exposure-summary.valid.json",
+        subject: ContractSubject::Document,
+        doc_path: "docs/OUTPUT_SCHEMA.md",
+        doc_markers: &[
+            "limits.top_files_truncated",
+            "metrics.raw_actionable_seam_records",
+        ],
     },
     // Native badge JSON (#17458). The fixture is a real `repo-badge-json`
     // capture; its public projection carries the wall-clock `generated_at`.
@@ -2381,6 +2406,57 @@ fn validate_object(
         }
     }
 
+    if let Some(min_properties) = schema.get("minProperties").and_then(ExactValue::as_u64)
+        && (object.len() as u64) < min_properties
+    {
+        if !charge_validation_work(budget, 1 + location.len() / 1024) {
+            return;
+        }
+        violations.push(format!(
+            "{location}: object has fewer than minProperties {min_properties}"
+        ));
+    }
+
+    // `dependentRequired`: a present trigger field requires each listed
+    // field. Published schemas pair fields this way (a refusal's
+    // `run_status` with its `limitations`), so ignoring the keyword let a
+    // capture that dropped one half pass (#17458).
+    if let Some(dependencies) = schema
+        .get("dependentRequired")
+        .and_then(ExactValue::as_object)
+    {
+        for (trigger, needed) in dependencies {
+            if !charge_validation_work(budget, 1 + trigger.len() / 1024) {
+                return;
+            }
+            if !object.contains_key(trigger) {
+                continue;
+            }
+            let Some(needed) = needed.as_array() else {
+                continue;
+            };
+            for entry in needed {
+                let Some(field) = entry.as_str() else {
+                    continue;
+                };
+                if !charge_validation_work(budget, 1 + field.len() / 1024) {
+                    return;
+                }
+                if !object.contains_key(field) {
+                    if !charge_validation_work(
+                        budget,
+                        1 + location.len() / 1024 + trigger.len() / 1024 + field.len() / 1024,
+                    ) {
+                        return;
+                    }
+                    violations.push(format!(
+                        "{location}: field `{trigger}` requires field `{field}`"
+                    ));
+                }
+            }
+        }
+    }
+
     let properties = schema.get("properties").and_then(ExactValue::as_object);
 
     if let Some(additional) = schema.get("additionalProperties")
@@ -2814,6 +2890,93 @@ mod tests {
 
     fn parse_exact_text(text: &str) -> Result<ExactValue, String> {
         crate::exact_schema_json::parse(text.as_bytes())
+    }
+
+    /// The registered repo-exposure summary captures pass the exact
+    /// validator, and lose that once a `minProperties` or
+    /// `dependentRequired` rule is broken (CodeRabbit on #18288).
+    #[test]
+    fn registered_summary_captures_fail_once_a_keyword_rule_breaks() -> Result<(), String> {
+        let root = crate::repo_root()?;
+        let schema = read_exact_json(root.join("schemas/ripr/repo-exposure-summary.schema.json"))?;
+        let violations_of = |document: &Value| -> Result<Vec<String>, String> {
+            let text = serde_json::to_string(document).map_err(|error| error.to_string())?;
+            let value = parse_exact_text(&text)?;
+            let mut violations = Vec::new();
+            validate_exact_value_against_schema(
+                &value,
+                &schema,
+                &schema,
+                "summary".into(),
+                &mut violations,
+            );
+            Ok(violations)
+        };
+        let summary = read_json(
+            root.join("tests/fixtures/verification/ripr/repo-exposure-summary.valid.json"),
+        )?;
+        let refusal = read_json(
+            root.join("tests/fixtures/verification/ripr/repo-exposure-summary-refusal.valid.json"),
+        )?;
+        assert_eq!(violations_of(&summary)?, Vec::<String>::new());
+        assert_eq!(violations_of(&refusal)?, Vec::<String>::new());
+
+        let mut empty_grip = summary.clone();
+        empty_grip["top_files"][0]["reason_breakdown"]["grip_class"] = serde_json::json!({});
+        assert_eq!(
+            violations_of(&empty_grip)?,
+            vec![
+                "summary.top_files[0].reason_breakdown.grip_class: object has fewer than minProperties 1"
+                    .to_string()
+            ]
+        );
+
+        let mut no_limitations = refusal.clone();
+        if let Some(object) = no_limitations.as_object_mut() {
+            object.remove("limitations");
+        }
+        assert_eq!(
+            violations_of(&no_limitations)?,
+            vec!["summary: field `run_status` requires field `limitations`".to_string()]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn exact_validator_enforces_min_properties_and_dependent_required() -> Result<(), String> {
+        let schema = parse_exact_text(
+            r#"{"type":"object","properties":{"run_status":{},"limitations":{},"counts":{"type":"object","minProperties":1}},"dependentRequired":{"run_status":["limitations"],"limitations":["run_status"]}}"#,
+        )?;
+        let check = |text: &str| -> Result<Vec<String>, String> {
+            let value = parse_exact_text(text)?;
+            let mut violations = Vec::new();
+            validate_exact_value_against_schema(
+                &value,
+                &schema,
+                &schema,
+                "value".into(),
+                &mut violations,
+            );
+            Ok(violations)
+        };
+        assert_eq!(check(r#"{"counts":{"a":1}}"#)?, Vec::<String>::new());
+        assert_eq!(
+            check(r#"{"run_status":"refused","limitations":[],"counts":{"a":1}}"#)?,
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            check(r#"{"counts":{}}"#)?,
+            vec!["value.counts: object has fewer than minProperties 1".to_string()]
+        );
+        assert_eq!(
+            check(r#"{"run_status":"refused"}"#)?,
+            vec!["value: field `run_status` requires field `limitations`".to_string()]
+        );
+        assert_eq!(
+            check(r#"{"limitations":[]}"#)?,
+            vec!["value: field `limitations` requires field `run_status`".to_string()]
+        );
+        Ok(())
     }
 
     #[test]

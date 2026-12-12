@@ -211,6 +211,19 @@ pub(crate) const VERIFICATION_CORPUS_BINDINGS: &[Binding] = &[
         excluded: &[],
     },
     Binding {
+        schema_path: "schemas/ripr/repo-exposure-summary.schema.json",
+        pointer: None,
+        corpus: Corpus::Authority(
+            "narrower authority: repo_exposure_summary_json_conforms_to_the_published_schema in crates/ripr/tests/repo_exposure_summary_json_schema.rs validates the real CLI bytes of a summary with truncated top files and an owner opt-out, and of the refusal form, and published_repo_exposure_summary_schema_rejects_documents_it_forbids is the negative experiment; the committed report path target/ripr/reports/repo-exposure-summary.json is gitignored and its xtask wrapper can write a different warning shape, so the committed captures are edge fixtures",
+        ),
+        edge_fixtures: &[
+            "tests/fixtures/verification/ripr/repo-exposure-summary-refusal.valid.json",
+            "tests/fixtures/verification/ripr/repo-exposure-summary-small.valid.json",
+            "tests/fixtures/verification/ripr/repo-exposure-summary.valid.json",
+        ],
+        excluded: &[],
+    },
+    Binding {
         schema_path: "schemas/ripr/badge.schema.json",
         pointer: None,
         corpus: Corpus::Authority(
