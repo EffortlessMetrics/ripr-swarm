@@ -158,7 +158,8 @@ tests = [
   "crates/ripr/tests/removed_field_declaration.rs::removed_item_macro_body_constructor_keeps_runtime_probe",
   "crates/ripr/src/analysis/probes/classify/declarations/tests.rs::removed_field_declarations_need_exact_old_line_and_one_owner",
   "crates/ripr/src/analysis/probes/classify/declarations/tests.rs::removed_field_declarations_reject_expressions_bodies_and_macros",
-  "crates/ripr/src/analysis/probes/where_bound_boundary_tests.rs::new_function_diff_keeps_bounds_unknown_and_body_executable",
+  "crates/ripr/src/analysis/probes/where_bound_boundary_tests.rs::new_function_diff_seeds_no_bound_and_keeps_body_executable",
+  "crates/ripr/src/analysis/probes/where_bound_boundary_tests.rs::bound_added_to_existing_function_stays_unknown",
   "crates/ripr/src/analysis/probes/where_bound_boundary_tests.rs::changed_source_mismatch_cannot_admit_a_removed_bound",
   "crates/ripr/src/analysis/probes/where_bound_boundary_tests.rs::removed_bound_after_earlier_insertion_uses_old_coordinates",
   "crates/ripr/src/analysis/probes/where_bound_boundary_tests.rs::identical_added_bound_cannot_hide_removed_runtime_field",
@@ -3648,6 +3649,8 @@ tests = [
   "crates/ripr/src/cli/commands/ci_packet_tests.rs::ripr_to_and_copy_preserve_file_modes",
   "crates/ripr/src/cli/commands/ci_packet_tests.rs::ci_packet_refuses_target_ripr_review_and_target_ci_links",
   "crates/ripr/src/atomic_file/tests.rs::default_output_guard_refuses_any_target_ripr_child_link",
+  "crates/ripr/src/atomic_file/tests.rs::relative_output_refuses_a_ripr_dir_link_but_keeps_other_relative_links",
+  "crates/ripr/src/analysis/seam_cache/tests.rs::given_a_cache_layer_linked_outside_when_stores_run_then_nothing_is_written_there",
   "crates/ripr/src/atomic_file/tests.rs::default_output_guard_fails_closed_when_target_ripr_cannot_be_enumerated",
   "crates/ripr/src/atomic_file/tests.rs::default_output_guard_refuses_a_target_ci_link",
   "crates/ripr/src/cli/commands/ci_packet.rs::tests::ripr_to_and_copy_preserve_file_modes",
@@ -10016,6 +10019,7 @@ tests = [
   "crates/ripr/src/analysis/classify/reveal/tests.rs::names_only_sibling_variants_requires_a_sibling_path_and_no_changed_path",
   "crates/ripr/src/analysis/classify/flow/tests.rs::question_mark_ok_or_scan_masks_char_literals_but_keeps_lifetimes",
   "crates/ripr/src/analysis/seam_inventory/tests.rs::ok_or_question_mark_discriminator_stores_the_returned_variant_identity",
+  "crates/ripr/src/analysis/seam_inventory/tests.rs::ok_or_question_mark_variant_of_another_error_type_stays_opaque",
   "crates/ripr/src/analysis/test_grip_evidence.rs::tests::ok_or_question_mark_seam_discriminates_only_the_returned_variant",
   "crates/ripr/tests/error_path_sibling_variant.rs::sibling_variant_matches_pin_cannot_expose_the_changed_return_err",
   "crates/ripr/tests/error_path_sibling_variant.rs::sibling_variant_matches_pin_cannot_expose_the_changed_ok_or_else",
@@ -15173,6 +15177,9 @@ name = "Same-test pairing for boundary-class probes"
 spec = "docs/specs/RIPR-SPEC-0186-same-test-boundary-oracle-pairing.md"
 tests = [
   "crates/ripr/src/analysis/classify/activation/tests.rs::a_constant_row_table_feeds_one_input_row_per_table_row",
+  "crates/ripr/src/analysis/classify/activation/tests.rs::rstest_case_by_table_expansion_past_its_budget_contributes_no_rows",
+  "crates/ripr/tests/owner_pin_execution/case_table_budget.rs::case_by_table_past_its_budget_reads_unknown_not_a_missing_boundary",
+  "crates/ripr/tests/owner_pin_execution/case_table_budget.rs::helper_entry_past_its_budget_keeps_infection_unknown",
   "crates/ripr/tests/owner_pin_execution.rs::constant_row_table_pairs_each_row_with_its_boundary_input",
   "crates/ripr/src/analysis/test_grip_evidence/tests/predicate_boundary_pairing.rs::only_an_exact_boundary_result_closes_the_predicate_gap",
   "crates/ripr/src/analysis/classify/boundary_pairing/tests.rs::split_tests_do_not_pair",
@@ -18073,7 +18080,10 @@ tests = [
   "crates/ripr/src/analysis/language/python/row_miss_tests.rs::rebound_builtin_or_foreign_receiver_api_never_gets_missing_input",
   "crates/ripr/src/analysis/language/python/row_miss_tests.rs::callable_passed_by_reference_to_a_trusted_call_never_gets_missing_input",
   "crates/ripr/src/analysis/language/python/row_miss_tests.rs::genuine_framework_and_builtin_calls_keep_the_claim",
-  "crates/ripr/src/analysis/language/python/row_miss_tests.rs::helper_owner_call_row_keeps_no_miss_inside_a_weak_finding",
+  "crates/ripr/src/analysis/language/python/row_miss_tests.rs::helper_owner_call_row_shows_its_assertion_unconfirmed_inside_a_weak_finding",
+  "crates/ripr/src/analysis/language/python/helper_owner_call_tests.rs::given_a_two_hop_caller_test_then_its_assertion_is_shown_ungraded_and_the_chain_is_named",
+  "crates/ripr/src/analysis/language/python/helper_owner_call_tests.rs::given_a_two_hop_caller_test_without_an_assertion_then_the_row_shows_none",
+  "crates/ripr/src/analysis/language/python/cross_module_caller_tests.rs::given_a_same_module_hop_behind_the_importer_then_the_chain_is_followed",
   "crates/ripr/src/analysis/language/python/row_miss_tests.rs::direct::a_static_limit_keeps_every_row_none_even_when_the_class_says_weak",
   "crates/ripr/src/analysis/language/python/row_miss_tests.rs::direct::dunder_protocol_and_fixture_name_rows_get_no_no_call_path",
   "crates/ripr/src/analysis/language/python/row_miss_tests.rs::direct::mismatched_length_or_reordered_rows_annotate_nothing",
@@ -21473,6 +21483,9 @@ tests = [
   "crates/ripr/src/analysis/syntax/owner_pin/default_feature_gate_tests.rs::a_default_enabled_feature_gate_does_not_refuse_the_test",
   "crates/ripr/src/analysis/syntax/owner_pin/default_feature_gate_tests.rs::a_gate_default_features_do_not_settle_still_refuses",
   "crates/ripr/src/analysis/facts/doctests/tests.rs::a_test_gate_resolves_with_test_as_the_build_flag",
+  "crates/ripr/src/analysis/facts/doctests/tests.rs::a_test_gate_negating_a_non_host_target_resolves_on_a_native_host_build",
+  "crates/ripr/tests/native_host_test_gate.rs::a_test_gated_off_only_for_wasm_pins_like_an_ungated_one",
+  "crates/ripr/tests/native_host_test_gate.rs::a_target_gate_a_native_host_does_not_settle_keeps_the_assertion_uncredited",
 ]
 fixtures = [
   "fixtures/rust_async_future_unpolled",
@@ -22160,13 +22173,15 @@ id = "RIPR-SPEC-0300"
 name = "A wrapped function signature seeds one probe, not one per physical line"
 spec = "docs/specs/RIPR-SPEC-0300-wrapped-signature-one-probe.md"
 tests = [
-  "crates/ripr/src/analysis/probes/diff/tests.rs::probes_for_file_skips_wrapped_signature_lines_of_new_function_but_keeps_bound",
+  "crates/ripr/src/analysis/probes/diff/tests.rs::probes_for_file_skips_wrapped_signature_and_bound_lines_of_new_function",
+  "crates/ripr/src/analysis/probes/diff/tests.rs::probes_for_file_keeps_bound_added_to_existing_wrapped_function",
   "crates/ripr/src/analysis/probes/diff/tests.rs::probes_for_file_groups_changed_wrapped_signature_lines_into_one_probe",
   "crates/ripr/src/analysis/probes/diff/tests.rs::probes_for_file_keeps_body_probe_beside_changed_wrapped_signature",
   "crates/ripr/src/analysis/probes/diff/tests.rs::probes_for_file_keeps_parameter_inserted_into_existing_wrapped_signature",
   "crates/ripr/src/analysis/probes/diff/tests.rs::probes_for_file_keeps_probe_when_earlier_signature_line_emitted_none",
   "crates/ripr/src/analysis/probes/diff/tests.rs::signature_open_line_fails_closed_on_ambiguous_headers",
-  "crates/ripr/src/analysis/probes/where_bound_boundary_tests.rs::new_function_diff_keeps_bounds_unknown_and_body_executable",
+  "crates/ripr/src/analysis/probes/where_bound_boundary_tests.rs::new_function_diff_seeds_no_bound_and_keeps_body_executable",
+  "crates/ripr/src/analysis/probes/where_bound_boundary_tests.rs::bound_added_to_existing_function_stays_unknown",
 ]
 fixtures = []
 code = [
