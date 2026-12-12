@@ -6,10 +6,7 @@ tests = [
   "crates/ripr/tests/hostile_repos.rs::fifo_member_manifest_under_a_drop_in_macro_import_does_not_hang",
 ]
 code = [
-  "crates/ripr/src/analysis/committed_source.rs",
   "crates/ripr/src/analysis/workspace/module_graph.rs",
   "crates/ripr/src/analysis/facts/model.rs",
-  "crates/ripr/src/analysis/facts/drop_in.rs",
-  "crates/ripr/src/analysis/classify/const_readers.rs",
   "crates/ripr/src/analysis/facts/role_composition.rs",
 ]
