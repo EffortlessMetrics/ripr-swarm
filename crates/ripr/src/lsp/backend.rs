@@ -128,8 +128,10 @@ use tower_lsp_server::{Client, LanguageServer};
 
 mod command_handler;
 mod refresh_orchestrator;
+mod root_transition;
 use command_handler::*;
 use refresh_orchestrator::RefreshOrchestrator;
+use root_transition::WorkspaceRootTransition;
 
 pub(super) struct Backend {
     client: Client,
@@ -2339,183 +2341,8 @@ impl Backend {
         *current_root = root;
     }
 
-    async fn apply_workspace_root_resolution(&self, resolution: WorkspaceRootResolution) {
-        self.apply_workspace_root_authority(WorkspaceRootAuthority::from_resolution(resolution))
-            .await;
-    }
-
     async fn apply_workspace_root_authority(&self, authority: WorkspaceRootAuthority) {
-        self.apply_workspace_root_authority_inner(authority, None)
-            .await;
-    }
-
-    /// Apply an authority derived from the stored workspace-folder set
-    /// (#2036, RIPR-SPEC-0139). The application is bound to the folder-set
-    /// epoch the authority was derived from: if a newer event advanced the
-    /// set before the transition guard is acquired, the stale application is
-    /// dropped and the newer event's handler owns the authority.
-    async fn apply_workspace_folder_set_authority(
-        &self,
-        authority: WorkspaceRootAuthority,
-        expected_folder_set_epoch: u64,
-    ) {
-        self.apply_workspace_root_authority_inner(authority, Some(expected_folder_set_epoch))
-            .await;
-    }
-
-    async fn apply_workspace_root_authority_inner(
-        &self,
-        authority: WorkspaceRootAuthority,
-        expected_folder_set_epoch: Option<u64>,
-    ) {
-        let (schedule_deferred_pull, lens_view_cleared) = self
-            .apply_workspace_root_authority_locked(authority, expected_folder_set_epoch)
-            .await;
-        // After the transition guard is released, like the requests below:
-        // the client round trip must not hold the guard. It reads the
-        // effective root afresh, so a newer transition is never undone.
-        self.sync_diagnostics_input_watch().await;
-        if lens_view_cleared {
-            // Sent after the transition guard is released, same discipline as
-            // the deferred configuration pull: a cleared analysis state means
-            // every lens is stale (#2032, RIPR-SPEC-0138).
-            self.send_code_lens_refresh().await;
-        }
-        if schedule_deferred_pull {
-            // Scheduled after the transition guard is released: a deferred
-            // configuration pull (#2031) becomes runnable once a single
-            // workspace root is selected, and its apply path can reach the
-            // refresh path, which re-locks `workspace_root_transition`
-            // (`run_refresh_request`). Scheduling inline while holding the
-            // guard would deadlock.
-            // Indirection via Box::pin: root transitions are reachable from
-            // the refresh path that a pull can schedule, so the direct call
-            // would be a recursive async fn.
-            Box::pin(self.schedule_configuration_pull()).await;
-        }
-    }
-
-    async fn apply_workspace_root_authority_locked(
-        &self,
-        authority: WorkspaceRootAuthority,
-        expected_folder_set_epoch: Option<u64>,
-    ) -> (bool, bool) {
-        let _transition = self.workspace_root_transition.lock().await;
-        // Folder-set epoch binding (#2036): an authority derived from the
-        // stored workspace-folder set is applied only when the set has not
-        // advanced since derivation. The set lock is always the inner lock
-        // (transition guard first), matching the handler's ordering.
-        if let Some(expected) = expected_folder_set_epoch {
-            let current = self
-                .workspace_folders
-                .lock()
-                .ok()
-                .map(|set| set.folder_set_epoch());
-            if current != Some(expected) {
-                return (false, false);
-            }
-        }
-        let previous = self.workspace_root_authority();
-        let changed = previous.state != authority.state
-            || previous.effective_root != authority.effective_root
-            || previous.candidate_roots != authority.candidate_roots
-            || previous.detail != authority.detail;
-        if !changed {
-            // A byte-identical authority is no transition (#2036): no epoch
-            // bump, no invalidation, no status publish. An equivalent
-            // workspace-folder set (any order) therefore produces no epoch
-            // bump and no transition.
-            return (false, false);
-        }
-        let authority_epoch = self.workspace_root_epoch.fetch_add(1, Ordering::SeqCst) + 1;
-        // Any change away from a selected root affects root-scoped pulled
-        // settings: bump the pull epoch so an in-flight response scoped to
-        // the old root is dropped. A re-pull is scheduled below whenever the
-        // transition lands on an analysis-capable root — including
-        // A -> unavailable -> B, where the intermediate transition has no
-        // root but the retained layer is still A-scoped; the epoch bump at
-        // the A -> unavailable step already dropped A's in-flight responses
-        // (#2211 review). Initial selection (None -> Some) does not bump:
-        // nothing was ever scoped to a prior root.
-        let root_changed = previous.effective_root != authority.effective_root;
-        if previous.effective_root.is_some()
-            && root_changed
-            && self.configuration_mode() == ConfigurationMode::Pull
-        {
-            self.config_pull.bump_epoch();
-        }
-        if changed {
-            self.refresh.scheduler.invalidate_input();
-            self.progress
-                .end_queued(AnalysisProgressEnd::Superseded)
-                .await;
-            let uris = self.clear_all_diagnostic_uris();
-            if !self.pull_diagnostics_enabled() {
-                for uri in uris {
-                    self.publish_diagnostics(uri, Vec::new(), Self::clear_version())
-                        .await;
-                }
-            }
-            self.reset_health_for_input_change();
-        }
-
-        if self.workspace_root_epoch.load(Ordering::SeqCst) != authority_epoch {
-            return (false, false);
-        }
-
-        let final_authority = if changed
-            && matches!(authority.state, WorkspaceRootState::SelectedSingleRoot)
-            && previous.effective_root != authority.effective_root
-            && previous.effective_root.is_some()
-        {
-            WorkspaceRootAuthority::changed(
-                previous.effective_root.clone(),
-                authority.effective_root.clone(),
-            )
-        } else {
-            authority
-        };
-
-        if let Some(root) = final_authority.effective_root.clone() {
-            self.set_root(root);
-        }
-        self.set_workspace_root_authority(final_authority);
-        self.publish_analysis_status().await;
-        // A deferred configuration pull (#2031) becomes runnable once a
-        // single workspace root is selected, and a root change after the
-        // pull lifecycle has started needs one re-pull scoped to the new
-        // root. Staleness is decided by comparing the retained layer's scope
-        // root against the final effective root — NOT by transition deltas —
-        // so a direct A -> B switch (rewritten to a non-analyzable
-        // `RootChanged` state and re-selected later with no further root
-        // change) is still caught when B is re-selected. Applied/Failed or
-        // an in-flight pull makes the lifecycle restartable; a
-        // pre-`initialized` Pending state must NOT schedule here — the
-        // client rejects server->client requests before `initialized`
-        // (-32002), and `initialized` owns the first pull. The wrapper
-        // schedules after the transition guard is released.
-        let pull_scope_stale = {
-            let restartable = {
-                let in_flight = self.config_pull.in_flight();
-                in_flight
-                    || matches!(
-                        self.config_pull_state(),
-                        ConfigPullState::Applied | ConfigPullState::Failed(_)
-                    )
-            };
-            restartable
-                && self.config_pull.scope_root() != self.workspace_root_authority().effective_root
-        };
-        let schedule_deferred_pull = self.configuration_mode() == ConfigurationMode::Pull
-            && (matches!(self.config_pull_state(), ConfigPullState::Deferred) || pull_scope_stale)
-            && self.workspace_root_authority().allows_analysis();
-        // Clearing analysis state (#2032): the visible lens view just became
-        // empty. Record the cleared identity (coalesced — no-op when already
-        // cleared or unsupported); the wrapper sends the refresh after the
-        // guard is released.
-        let lens_view_cleared =
-            changed && self.note_lens_view_for_refresh(LensViewIdentity::cleared());
-        (schedule_deferred_pull, lens_view_cleared)
+        WorkspaceRootTransition::new(authority).apply(self).await;
     }
 
     fn set_workspace_root_authority(&self, authority: WorkspaceRootAuthority) {
@@ -5883,7 +5710,8 @@ impl LanguageServer for Backend {
         self.set_workspace_root_authority(WorkspaceRootAuthority::unavailable(
             "initial workspace root resolution pending",
         ));
-        self.apply_workspace_root_resolution(resolution).await;
+        self.apply_workspace_root_authority(WorkspaceRootAuthority::from_resolution(resolution))
+            .await;
         if let Some(rejection) = folder_rejection {
             let previous = self.workspace_root_authority();
             self.reject_workspace_folder_update(rejection).await;
@@ -6145,7 +5973,8 @@ impl LanguageServer for Backend {
             Some(resolution) => WorkspaceRootAuthority::from_resolution(resolution),
         };
         let previous = self.workspace_root_authority();
-        self.apply_workspace_folder_set_authority(authority, folder_set_epoch)
+        WorkspaceRootTransition::for_folder_set(authority, folder_set_epoch)
+            .apply(self)
             .await;
         self.disclose_blocked_root_transition(&previous).await;
         // Announce only a root that actually stayed selected: a kept root

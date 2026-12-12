@@ -335,10 +335,12 @@ and no duplicate analysis runs.
 - `crates/ripr/src/lsp/capabilities.rs` —
   `workspace_folder_set_from_initialize_params`.
 - `crates/ripr/src/lsp/backend.rs` — stored set on `Backend`, delta-driven
-  `did_change_workspace_folders`, `reject_workspace_folder_update`,
-  `apply_workspace_folder_set_authority` (folder-set-epoch-bound
-  application), and the byte-identical no-bump guard in
-  `apply_workspace_root_authority_locked`.
+  `did_change_workspace_folders` and `reject_workspace_folder_update`.
+- `crates/ripr/src/lsp/backend/root_transition.rs` —
+  `WorkspaceRootTransition::for_folder_set` binds the proposed authority
+  to its folder-set epoch. `apply_locked` rejects stale proposals and
+  skips byte-identical transitions. `apply` synchronizes input watches
+  and issues any lens refresh and configuration pull after guard release.
 - `crates/ripr/src/lsp/backend.rs` — `kept_root_for_added_folders` and
   `disclose_kept_root` (#4459 generic-client kept root).
 
