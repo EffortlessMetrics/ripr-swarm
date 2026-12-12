@@ -1,7 +1,10 @@
 //! Primitive type authority and owner-site value premises for rule 7.
 //! This does not resolve arbitrary aliases, re-exports or qualified types.
 
+mod comparison_reversal;
 mod value_scope;
+
+pub(in crate::analysis) use comparison_reversal::reversed_integer_guard;
 
 use super::{FunctionSummary, RustIndex, primitive_type_token};
 use crate::analysis::syntax::{

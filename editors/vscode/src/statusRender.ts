@@ -23,6 +23,7 @@ export type RiprStatusKind =
   | 'ready'
   | 'analysisRunning'
   | 'analysisReady'
+  | 'analysisFiltered'
   | 'analysisLimited'
   | 'languageNotEnabled'
   | 'gapActionable'
@@ -98,16 +99,20 @@ export interface StatusBarColors {
  * Whether the main status-bar item should occupy shared status-bar space.
  *
  * Hide `disabled`: `ripr.enabled` already documents that it controls status,
- * and the user has explicitly opted out of editor analysis. Hide
- * `serverUnavailable`: the missing-server warning already names the recovery,
- * so a persistent red item is a second surface for the same failure (#5319).
+ * and the user has explicitly opted out of editor analysis.
+ * Keep `serverUnavailable` visible (`ripr: server missing`). #5319 hid it on
+ * the premise that the missing-server popup replaces it, but that popup is a
+ * transient toast: once it is dismissed or times out, nothing says ripr is not
+ * running (#13638). A missing server is not keystroke noise (that was the
+ * per-edit `stale` colour #5319 removed); it is a persistent, actionable
+ * failure, and clicking the item runs Show Status with the recovery.
  * Keep `noWorkspace` visible. Opening a loose file is not an opt-out; the item
  * remains the persistent next-step cue (`ripr: open workspace`) because the
  * walkthrough is one-shot and this change adds no visibility setting.
  * Other error and warning states stay visible so they can still demand attention.
  */
 export function shouldShowMainStatusBar(kind: RiprStatusKind): boolean {
-  return kind !== 'disabled' && kind !== 'serverUnavailable';
+  return kind !== 'disabled';
 }
 
 /**
@@ -134,6 +139,12 @@ export function shouldInlineFirstUsefulAction(kind: RiprStatusKind): boolean {
     && kind !== 'gapNoAction';
 }
 
+/**
+ * Status-bar text. Every state has its own words: the icon and the theme
+ * background repeat the meaning, they never carry it alone (#17835), so the
+ * state reads the same for a screen reader, a color-blind user and a theme
+ * that draws the icons differently.
+ */
 export function statusText(kind: RiprStatusKind, firstAction?: FirstUsefulActionStatus): string {
   if (firstAction && shouldInlineFirstUsefulAction(kind)) {
     if (
@@ -141,7 +152,7 @@ export function statusText(kind: RiprStatusKind, firstAction?: FirstUsefulAction
       firstAction.status === 'missing_required_artifact' ||
       firstAction.status === 'unchanged_after_attempt'
     ) {
-      return '$(warning) ripr: first action';
+      return '$(warning) ripr: first action needs attention';
     }
     if (
       firstAction.status === 'already_improved' ||
@@ -151,9 +162,9 @@ export function statusText(kind: RiprStatusKind, firstAction?: FirstUsefulAction
       firstAction.status === 'acknowledged' ||
       firstAction.status === 'waived'
     ) {
-      return '$(pass) ripr: first action';
+      return '$(pass) ripr: no repair needed';
     }
-    return '$(lightbulb) ripr: first action';
+    return '$(lightbulb) ripr: first action ready';
   }
   switch (kind) {
     case 'disabled':
@@ -171,7 +182,7 @@ export function statusText(kind: RiprStatusKind, firstAction?: FirstUsefulAction
     case 'serverFailed':
       return '$(warning) ripr: server failed';
     case 'circuitOpen':
-      return '$(error) ripr: circuit open';
+      return '$(error) ripr: server stopped';
     case 'starting':
       return '$(sync~spin) ripr: starting';
     case 'ready':
@@ -182,6 +193,8 @@ export function statusText(kind: RiprStatusKind, firstAction?: FirstUsefulAction
       return '$(sync~spin) ripr: analyzing';
     case 'analysisReady':
       return '$(check) ripr: diagnostics';
+    case 'analysisFiltered':
+      return '$(filter) ripr: findings hidden';
     case 'analysisLimited':
       return '$(warning) ripr: limited';
     case 'languageNotEnabled':
@@ -290,6 +303,7 @@ export function statusBarColors(kind: RiprStatusKind): StatusBarColors | undefin
         background: new vscode.ThemeColor('statusBarItem.errorBackground'),
         foreground: new vscode.ThemeColor('statusBarItem.errorForeground'),
       };
+    case 'analysisFiltered':
     case 'analysisLimited':
     case 'languageNotEnabled':
     case 'workspaceAmbiguous':

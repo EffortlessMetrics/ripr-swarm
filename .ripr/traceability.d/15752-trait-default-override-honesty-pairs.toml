@@ -1,0 +1,26 @@
+# Registers the trait-default override receiver honesty pairs (#15752, #17310,
+# #17315) under RIPR-SPEC-0108: each over-credit shape beside its control.
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/rust_trait_default_override_block_tail",
+  "fixtures/rust_trait_default_kept_block_tail",
+  "fixtures/rust_trait_default_override_closure_parameter",
+  "fixtures/rust_trait_default_kept_closure_parameter",
+  "fixtures/rust_trait_default_override_indexed_element",
+  "fixtures/rust_trait_default_kept_indexed_element",
+  "fixtures/rust_trait_default_override_struct_field",
+  "fixtures/rust_trait_default_kept_struct_field",
+  "fixtures/rust_trait_default_override_move_chain",
+  "fixtures/rust_trait_default_kept_move_chain",
+  "fixtures/rust_trait_default_override_enum_variant",
+  "fixtures/rust_trait_default_kept_enum_variant",
+  "fixtures/rust_trait_default_override_const_receiver",
+  "fixtures/rust_trait_default_kept_const_receiver",
+  "fixtures/rust_trait_default_override_type_alias",
+  "fixtures/rust_trait_default_kept_type_alias",
+  "fixtures/rust_trait_default_override_use_as_alias",
+  "fixtures/rust_trait_default_kept_use_as_alias",
+  "fixtures/rust_trait_default_override_library_alias_path",
+  "fixtures/rust_trait_default_kept_library_alias_path",
+]

@@ -13,6 +13,10 @@
 //! helper, a `From` impl or a rival enum might build the value the test
 //! observes).
 
+mod equality;
+
+pub(super) use equality::{ChangedInitializer, equality_pins_constructed_field};
+
 use crate::analysis::extract::mask_comments_and_strings;
 
 const PATTERN_MACROS: [&str; 3] = [
@@ -103,7 +107,7 @@ fn builds_outside_patterns(test_body: &str, last: &str) -> bool {
 }
 
 /// How many `last {` heads the indexed source spells outside executable
-/// test bodies and enum declarations: production and test-helper `fn`
+/// test bodies and enum or `struct` declarations: production and test-helper `fn`
 /// bodies (a helper might feed the owner), and every `const`, `static` and
 /// `macro_rules!` body, test modules included (a fail-closed overcount).
 pub(super) fn production_literal_heads(
@@ -125,6 +129,8 @@ pub(super) fn production_literal_heads(
             let declarations = enum_bodies(&masked);
             literal_head_offsets(&masked, last)
                 .filter(|at| !declarations.iter().any(|body| body.contains(at)))
+                // #17428: `struct Last {` declares the type; it builds nothing.
+                .filter(|at| !declares_struct(&masked, *at))
                 .filter(|at| {
                     let line = masked[..*at].matches('\n').count() + 1;
                     !tests
@@ -132,8 +138,24 @@ pub(super) fn production_literal_heads(
                         .any(|(start, end)| (*start..=*end).contains(&line))
                 })
                 .count()
+                // #17873: a rename (`use E::Last as Other;`) lets `Other {`
+                // build the value with no `Last {` head to count.
+                + renamed::rename_sites(&masked, last)
         })
         .sum()
+}
+
+/// Whether the `Last {` head at `at` is a `struct Last {` declaration.
+fn declares_struct(masked: &str, at: usize) -> bool {
+    masked[..at]
+        .trim_end()
+        .strip_suffix("struct")
+        .is_some_and(|before| {
+            before
+                .chars()
+                .next_back()
+                .is_none_or(|ch| !(ch.is_ascii_alphanumeric() || ch == '_'))
+        })
 }
 
 /// The field a `name: value` initializer sets; a shorthand `name` reads a
@@ -177,8 +199,10 @@ fn enclosing_literal_path(line: &str, expression: &str) -> Option<Vec<String>> {
 fn path_before(text: &str) -> Option<Vec<String>> {
     let text = text.trim_end();
     let start = text
-        .rfind(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_' || ch == ':'))
-        .map_or(0, |index| index + 1);
+        .char_indices()
+        .rev()
+        .find(|&(_, ch)| !(ch.is_ascii_alphanumeric() || ch == '_' || ch == ':' || !ch.is_ascii()))
+        .map_or(0, |(index, ch)| index + ch.len_utf8());
     let segments: Vec<String> = text[start..].split("::").map(str::to_string).collect();
     let last = segments.last()?;
     (!segments.iter().any(String::is_empty)
@@ -229,6 +253,8 @@ fn enum_bodies(masked: &str) -> Vec<std::ops::Range<usize>> {
     }
     bodies
 }
+
+mod renamed;
 
 /// The byte offsets of the `Last {` heads in `masked`.
 fn literal_head_offsets<'m>(masked: &'m str, last: &'m str) -> impl Iterator<Item = usize> + 'm {
@@ -448,6 +474,11 @@ fn is_value_literal(value: &str) -> bool {
     if matches!(value, "true" | "false") {
         return true;
     }
+    // #17428: a byte string or byte literal (`b"ag"`, `b'a'`) is a literal.
+    let value = value
+        .strip_prefix('b')
+        .filter(|rest| rest.starts_with(['"', '\'']))
+        .unwrap_or(value);
     if value.len() >= 2
         && (value.starts_with('"') && value.ends_with('"')
             || value.starts_with('\'') && value.ends_with('\''))
@@ -462,154 +493,4 @@ fn is_value_literal(value: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    const OWNER: &str = "pub fn parse_num(s: &str) -> Result<u32, ParseError> {
-    if s.is_empty() {
-        return Err(ParseError::Empty);
-    }
-    let mut acc: u32 = 0;
-    for (i, c) in s.chars().enumerate() {
-        let d = c.to_digit(10).ok_or(ParseError::BadDigit { pos: 0 + i })?;
-        acc = acc * 10 + d;
-    }
-    Ok(acc)
-}";
-
-    const CHANGED: ConstructedField<'static> = ConstructedField {
-        owner_body: OWNER,
-        owner_start_line: 10,
-        owner_name: "parse_num",
-        probe_line: 16,
-        probe_expression: "pos: 0 + i",
-    };
-
-    fn pins(assertion: &str) -> bool {
-        pattern_pins_constructed_field(&CHANGED, assertion, assertion, &|_| true, &|last| {
-            literal_heads(&mask_comments_and_strings(OWNER), last)
-        })
-    }
-
-    #[test]
-    fn a_literal_variant_field_pattern_on_the_owner_result_pins_the_field() {
-        for assertion in [
-            "assert_matches!(parse_num(\"x1\"), Err(ParseError::BadDigit { pos: 0 }));",
-            "assert_matches!(parse_num(\"1x\"), Err(BadDigit { pos: 1 }));",
-            "assert_matches!(crate::parse_num(\"1x\"), Err(ParseError::BadDigit { pos: 1, .. }));",
-            "assert!(matches!(parse_num(\"x\"), Err(ParseError::BadDigit { pos: 0 })));",
-            "assert!(matches!(parse_num(\"x\"), Err(ParseError::BadDigit { pos: 0 })), \"pos\");",
-            "debug_assert_matches!(parse_num(\"x\"), Err(ParseError::BadDigit { pos: 0 }), \"pos\");",
-        ] {
-            assert!(pins(assertion), "{assertion}");
-        }
-    }
-
-    #[test]
-    fn a_pattern_that_leaves_the_field_open_or_reads_another_value_does_not_pin() {
-        for assertion in [
-            // The field is left open.
-            "assert_matches!(parse_num(\"x1\"), Err(ParseError::BadDigit { .. }));",
-            "assert_matches!(parse_num(\"x1\"), Err(ParseError::BadDigit { pos: _ }));",
-            "assert_matches!(parse_num(\"x1\"), Err(ParseError::BadDigit { pos: p }));",
-            // A guard or an alternative decides instead of the literal.
-            "assert_matches!(parse_num(\"x1\"), Err(ParseError::BadDigit { pos: p }) if p < 5);",
-            // A range admits more than one value.
-            "assert_matches!(parse_num(\"x1\"), Err(ParseError::BadDigit { pos: 0..5 }));",
-            "assert_matches!(parse_num(\"x1\"), Err(ParseError::BadDigit { pos: 0.. }));",
-            "assert_matches!(parse_num(\"x1\"), Err(ParseError::BadDigit { pos: 0..=1 }));",
-            "assert_matches!(parse_num(\"x1\"), Err(ParseError::BadDigit { pos: 'a'..='z' }));",
-            "assert_matches!(parse_num(\"x1\"), Err(ParseError::BadDigit { pos: 0 | 1 }));",
-            "assert_matches!(parse_num(\"x1\"), Err(ParseError::BadDigit { pos: 0 }) | Err(ParseError::Empty));",
-            // Another variant, or the same name under another enum.
-            "assert_matches!(parse_num(\"x1\"), Err(ParseError::Empty));",
-            "assert_matches!(parse_num(\"x1\"), Err(LexError::BadDigit { pos: 0 }));",
-            // Not the owner's result.
-            "assert_matches!(other(\"x1\"), Err(ParseError::BadDigit { pos: 0 }));",
-            "assert_matches!(parse_num(\"x1\").map(|v| v + 1), Err(ParseError::BadDigit { pos: 0 }));",
-            "assert_matches!(r, Err(ParseError::BadDigit { pos: 0 }));",
-            // The test hands the owner a value it built or holds.
-            "assert_matches!(parse_num(input), Err(ParseError::BadDigit { pos: 0 }));",
-            "assert_matches!(parse_num(&bad(0)), Err(ParseError::BadDigit { pos: 0 }));",
-            "assert_matches!(parse_num(\"x\", Err(ParseError::BadDigit { pos: 0 })), Err(ParseError::BadDigit { pos: 0 }));",
-            // `matches!` is only part of the asserted condition.
-            "assert!(matches!(parse_num(\"x\"), Err(ParseError::BadDigit { pos: 0 })) || matches!(parse_num(\"x\"), Err(ParseError::BadDigit { pos: 1 })));",
-            "assert!(matches!(parse_num(\"x\"), Err(ParseError::BadDigit { pos: 0 })) || cfg!(windows));",
-            "assert!(matches!(parse_num(\"x\"), Err(ParseError::BadDigit { pos: 0 })) == false);",
-            // Not a pattern assertion.
-            "assert_eq!(parse_num(\"x1\"), Err(ParseError::BadDigit { pos: 0 }));",
-        ] {
-            assert!(!pins(assertion), "{assertion}");
-        }
-    }
-
-    #[test]
-    fn a_variant_another_production_site_builds_is_not_pinned_through_one_pattern() {
-        // A helper elsewhere builds the same variant, so the matched value
-        // might come from it.
-        let helper = "fn more() -> ParseError { ParseError::BadDigit { pos: 9 } }";
-        let assertion = "assert_matches!(parse_num(\"x1\"), Err(ParseError::BadDigit { pos: 0 }));";
-        assert!(!pattern_pins_constructed_field(
-            &CHANGED,
-            assertion,
-            assertion,
-            &|_| true,
-            &|last| {
-                literal_heads(&mask_comments_and_strings(OWNER), last)
-                    + literal_heads(&mask_comments_and_strings(helper), last)
-            },
-        ));
-        // A call that settles on a same-named rival lends nothing, and the
-        // spelled qualifier reaches the identity rule.
-        let rival =
-            "assert_matches!(other::parse_num(\"x1\"), Err(ParseError::BadDigit { pos: 0 }));";
-        assert!(!pattern_pins_constructed_field(
-            &CHANGED,
-            rival,
-            rival,
-            &|qualifier| qualifier.is_empty(),
-            &|_| 1,
-        ));
-        // The test builds the variant itself (here into shared state the
-        // owner might read), so the pattern may observe the test's value.
-        let assertion = "assert_matches!(parse_num(\"x1\"), Err(ParseError::BadDigit { pos: 0 }));";
-        let body = format!(
-            "FAULT.with(|f| f.set(Some(ParseError::BadDigit {{ pos: 0 }})));\n{assertion}\ndebug_assert_matches!(parse_num(\"x1\"), Err(ParseError::BadDigit {{ pos: 0 }}));"
-        );
-        assert!(!pattern_pins_constructed_field(
-            &CHANGED,
-            &body,
-            assertion,
-            &|_| true,
-            &|_| 1,
-        ));
-        // A pattern assertion inside a comment or string offsets nothing.
-        for hidden in [
-            "// assert_matches!(parse_num(\"1\"), Err(ParseError::BadDigit { pos: 0 }));",
-            "let note = \"assert_matches!(x, Err(ParseError::BadDigit { pos: 0 }))\";",
-        ] {
-            let body = format!(
-                "{hidden}\nFAULT.with(|f| f.set(Some(ParseError::BadDigit {{ pos: 0 }})));\n{assertion}"
-            );
-            assert!(
-                !pattern_pins_constructed_field(&CHANGED, &body, assertion, &|_| true, &|_| 1),
-                "{hidden}"
-            );
-        }
-        // Two pattern assertions alone build nothing.
-        let body = format!(
-            "{assertion}\ndebug_assert_matches!(parse_num(\"1\"), Err(ParseError::BadDigit {{ pos: 0 }}));\nassert!(matches!(parse_num(\"x\"), Err(ParseError::BadDigit {{ pos: 0 }})));"
-        );
-        assert!(pattern_pins_constructed_field(
-            &CHANGED,
-            &body,
-            assertion,
-            &|_| true,
-            &|_| 1,
-        ));
-        // A shorthand initializer reads a local, never a literal.
-        assert!(initialized_field("pos").is_none());
-        assert!(initialized_field("crate::pos").is_none());
-        assert_eq!(initialized_field("pos: usize::from(i)"), Some("pos"));
-    }
-}
+mod tests;

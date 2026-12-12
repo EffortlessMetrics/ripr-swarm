@@ -45,12 +45,14 @@
 //! `crate::` (`RustIndex::doctest_source`).
 
 mod enclosing;
+mod gated;
 
 use self::enclosing::enclosing_gate_refuses;
+pub(crate) use self::gated::owner_gate_atoms;
 use super::cfg_predicates::rust_ident_name;
 use super::{FunctionSourceRole, RustIndex, SourceRoleProvenanceEdgeKind, TestFact};
 use crate::analysis::syntax::ra::summarize_file_with_parser;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -100,6 +102,9 @@ impl DocExample {
 
 pub(super) fn register_doctests(index: &mut RustIndex) {
     let mut generated: Vec<(TestFact, Arc<str>)> = Vec::new();
+    // Rebuilt whole on every pass, so a reused index never keeps the atoms
+    // of a file whose examples changed or went away (#14935).
+    let mut refused_gate_atoms: BTreeMap<PathBuf, BTreeSet<String>> = BTreeMap::new();
     for (path, file) in &index.files {
         // Most files hold no fenced example; check that before the manifest.
         if !file.data.source.contains("```") {
@@ -110,6 +115,16 @@ pub(super) fn register_doctests(index: &mut RustIndex) {
         };
         let defaults = index.member_crates.default_library_features(&root);
         let defaults = defaults.as_ref();
+        // As for the admission below, only a document on a public production
+        // function counts: rustdoc compiles no example in a `#[cfg(test)]` module.
+        for (item_line, atoms) in gated::refused_example_gate_atoms(&file.data.source, defaults) {
+            if documents_production_function(index, path, item_line) {
+                refused_gate_atoms
+                    .entry(root.clone())
+                    .or_default()
+                    .extend(atoms);
+            }
+        }
         if file_has_inner_cfg_gate(&file.data.source, defaults) {
             continue;
         }
@@ -142,6 +157,7 @@ pub(super) fn register_doctests(index: &mut RustIndex) {
             generated.push((test, Arc::from(source)));
         }
     }
+    index.refused_doctest_gate_atoms = refused_gate_atoms;
     let mut touched = std::collections::BTreeSet::new();
     for (test, source) in generated {
         let key = (test.file.clone(), test.start_line);
@@ -205,6 +221,19 @@ fn doctested_library_root(index: &RustIndex, path: &Path) -> Option<PathBuf> {
     (root.ends_with(Path::new("src").join("lib.rs"))
         && index.member_crates.runs_library_doctests(root))
     .then(|| root.to_path_buf())
+}
+
+impl RustIndex {
+    /// The cfg atoms that gate a doc example ripr refused to read in the
+    /// doctested library `file` composes under (#14935); `None` when the file
+    /// is not in such a library or no example there was refused for a gate.
+    pub(crate) fn refused_doctest_gate_atoms(&self, file: &Path) -> Option<&BTreeSet<String>> {
+        if self.refused_doctest_gate_atoms.is_empty() {
+            return None;
+        }
+        let root = doctested_library_root(self, file)?;
+        self.refused_doctest_gate_atoms.get(&root)
+    }
 }
 
 /// Whether the item on `item_line` is a public production function of
@@ -418,8 +447,91 @@ fn attribute_gate_is_provably_true(trimmed: &str, defaults: Option<&BTreeSet<Str
 /// `--features`, and one inside it off by `--no-default-features`, so no
 /// negation is resolved (#8639 false-clean risk).
 fn gate_is_provably_true(predicate: &str, defaults: &BTreeSet<String>) -> bool {
+    gate_is_provably_true_in(predicate, defaults, "doctest")
+}
+
+/// Whether the `#[cfg(..)]` / `#![cfg(..)]` attribute `attribute` is provably
+/// true when a plain `cargo test` compiles the package's test targets: the
+/// same rule as a doc example's gate (RIPR-SPEC-0279), with `test` in place
+/// of `doctest` as the build's own flag (#8780). `None` defaults (no readable
+/// manifest), a `cfg_attr`, a negation, a target or custom atom and
+/// unparsable text all answer false, except the negation of a WebAssembly
+/// target on a native host build (#17399, [`NATIVE_HOST_TEST_BUILD`]).
+pub(crate) fn test_gate_is_default_enabled(
+    attribute: &str,
+    defaults: Option<&BTreeSet<String>>,
+) -> bool {
+    let Some(defaults) = defaults else {
+        return false;
+    };
+    attribute_path_and_optional_args(attribute.trim())
+        .filter(|(path, _)| *path == "cfg")
+        .and_then(|(_, args)| args)
+        .is_some_and(|args| gate_is_provably_true_in(args, defaults, "test"))
+}
+
+/// Marker in a test target's default set (never a Cargo feature name, which
+/// cannot hold a space or parenthesis): the plain `cargo test` builds for
+/// the host, as no in-checkout Cargo configuration selects another target
+/// (`MemberCrates::default_test_features`, #17399).
+pub(crate) const NATIVE_HOST_TEST_BUILD: &str = "cfg(native host build)";
+
+/// Target atoms false on every host a plain `cargo test` executes on: a
+/// WebAssembly target needs a configured runner and an explicit `--target`
+/// or `[build] target`, so a native host never has these values (#17399).
+const NON_HOST_TARGET_ATOMS: &[(&str, &str)] = &[
+    ("target_family", "wasm"),
+    ("target_arch", "wasm32"),
+    ("target_arch", "wasm64"),
+];
+
+/// Whether `predicate` is false on every native host: one of
+/// [`NON_HOST_TARGET_ATOMS`], an `any(..)` of only such predicates, or an
+/// `all(..)` with at least one. Every other predicate answers false.
+fn gate_is_false_on_native_host(predicate: &str) -> bool {
     let predicate = predicate.trim();
-    if predicate == "doctest" {
+    let paren = predicate.find('(').unwrap_or(predicate.len());
+    if let Some((key, value)) = predicate
+        .split_once('=')
+        .filter(|(key, _)| key.len() < paren)
+    {
+        let (key, value) = (key.trim(), value.trim());
+        return value
+            .strip_prefix('"')
+            .and_then(|value| value.strip_suffix('"'))
+            .is_some_and(|value| NON_HOST_TARGET_ATOMS.contains(&(key, value)));
+    }
+    let Some((function, rest)) = predicate.split_once('(') else {
+        return false;
+    };
+    let Some(operands) = rest
+        .trim_end()
+        .strip_suffix(')')
+        .and_then(split_top_level_operands)
+    else {
+        return false;
+    };
+    match function.trim() {
+        "any" => {
+            !operands.is_empty()
+                && operands
+                    .iter()
+                    .all(|operand| gate_is_false_on_native_host(operand))
+        }
+        "all" => operands
+            .iter()
+            .any(|operand| gate_is_false_on_native_host(operand)),
+        _ => false,
+    }
+}
+
+/// [`gate_is_provably_true`] for a build whose own flag is `ambient`
+/// (`doctest` for a doc example, `test` for a test target). A test target's
+/// `not(..)` of a predicate false on every native host is true when the
+/// defaults carry [`NATIVE_HOST_TEST_BUILD`]; no other negation resolves.
+fn gate_is_provably_true_in(predicate: &str, defaults: &BTreeSet<String>, ambient: &str) -> bool {
+    let predicate = predicate.trim();
+    if predicate == ambient {
         return true;
     }
     let paren = predicate.find('(').unwrap_or(predicate.len());
@@ -433,7 +545,9 @@ fn gate_is_provably_true(predicate: &str, defaults: &BTreeSet<String>) -> bool {
                 .strip_prefix('"')
                 .and_then(|value| value.strip_suffix('"'))
                 .is_some_and(|name| {
-                    !name.is_empty() && !name.contains(['"', '\\']) && defaults.contains(name)
+                    !name.is_empty()
+                        && !name.contains(['"', '\\', ' ', '(', ')'])
+                        && defaults.contains(name)
                 });
     }
     let Some((function, rest)) = predicate.split_once('(') else {
@@ -446,15 +560,20 @@ fn gate_is_provably_true(predicate: &str, defaults: &BTreeSet<String>) -> bool {
         return false;
     };
     match function.trim() {
+        "not" => {
+            ambient == "test"
+                && defaults.contains(NATIVE_HOST_TEST_BUILD)
+                && matches!(operands.as_slice(), [operand] if gate_is_false_on_native_host(operand))
+        }
         "all" => {
             !operands.is_empty()
                 && operands
                     .iter()
-                    .all(|operand| gate_is_provably_true(operand, defaults))
+                    .all(|operand| gate_is_provably_true_in(operand, defaults, ambient))
         }
         "any" => operands
             .iter()
-            .any(|operand| gate_is_provably_true(operand, defaults)),
+            .any(|operand| gate_is_provably_true_in(operand, defaults, ambient)),
         _ => false,
     }
 }

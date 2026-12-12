@@ -5,6 +5,7 @@ use sha2::{Digest, Sha256};
 use std::{
     env, fs,
     io::Write,
+    num::NonZeroUsize,
     path::Path,
     process::{Command, ExitCode},
     time::Instant,
@@ -13,19 +14,16 @@ use std::{
 const OWNER: &str = ".github/workflows/rust-gates.yml";
 const PRODUCT_CONTRACT: &str = ".ci/contabo-product-contract.json";
 const COMMAND_RECEIPT: &str = "target/ripr/contabo/commands.json";
+const CLIPPY_BUILD_JOBS: &str = "${{ inputs.use-scratch && inputs.cargo-build-jobs || '3' }}";
 const PORTFOLIO: &[&str] = &[
     "Formatting preflight",
     "Agent skill contracts",
     "Prepare locked owner-return fixture dependencies",
     "Repository policy preflight",
     "Evidence promotion honesty",
-    "Dependency policy",
-    "Process policy",
-    "Network policy",
-    "All-features ripr target check",
+    "Strict all-features ripr Clippy",
     "Strict workspace Clippy",
-    "Golden output contracts",
-    "Fixture contracts",
+    "Golden and fixture contracts",
     "Verdict corpora",
     "Required Rust tests",
     "Required Rust doctests",
@@ -39,7 +37,21 @@ struct Step {
     environment: Vec<(String, String)>,
 }
 
-fn portfolio(source: &str) -> Result<Vec<Step>, String> {
+fn self_hosted_build_jobs(route: &str, value: &str) -> Result<NonZeroUsize, String> {
+    // The immutable central workflow marks owned execution, and its slot owner
+    // supplies CARGO_BUILD_JOBS from the selected resource profile. This
+    // rehearsal models that self-hosted branch of the Rust Gates owner only.
+    if route != "true" || value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(
+            "consumer requires the owned route and a positive Cargo build-job bound".into(),
+        );
+    }
+    value.parse().map_err(|error| {
+        format!("consumer Cargo build-job bound must be a positive integer: {error}")
+    })
+}
+
+fn portfolio(source: &str, build_jobs: NonZeroUsize) -> Result<Vec<Step>, String> {
     let mut result = Vec::new();
     for name in PORTFOLIO {
         let marker = format!("      - name: {name}\n");
@@ -109,27 +121,123 @@ fn portfolio(source: &str) -> Result<Vec<Step>, String> {
                 .split_once(':')
                 .ok_or("malformed step environment")?;
             let value = value.trim().trim_matches('"');
-            // Event expressions have exactly these projections for this detached
-            // integration rehearsal; every other expression is unsupported.
-            if value.contains("${{") {
-                let supported = match key {
-                    "BASE_SHA" => {
-                        "${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}"
-                    }
-                    "HEAD_SHA" => {
-                        "${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}"
-                    }
-                    "GITHUB_PR_LABELS" => {
-                        "${{ inputs.pr-labels || join(github.event.pull_request.labels.*.name, ',') }}"
-                    }
-                    _ => "",
-                };
-                if value != supported || supported.is_empty() {
+            let formatting_projection = match key {
+                "NATIVE_FORMATTING_RECEIPT" => {
+                    Some(("${{ inputs.native-formatting-receipt }}", ""))
+                }
+                "USE_SCRATCH" => Some(("${{ inputs.use-scratch }}", "true")),
+                "TEST_SHARDS" => Some(("${{ inputs.test-shards }}", "1")),
+                _ => None,
+            };
+            if let Some((expected, projected)) = formatting_projection {
+                if *name != "Formatting preflight"
+                    || value != expected
+                    || environment.iter().any(|(existing, _)| existing == key)
+                {
                     return Err(format!("unsupported event projection: {key}"));
                 }
+                // The detached owned/unpartitioned route has no native receipt.
+                // Explicit values preserve its ordinary formatter and prevent
+                // ambient hosted inputs from supplying qualification authority.
+                environment.push((key.to_owned(), projected.to_owned()));
+                continue;
+            }
+            if key == "FRESH_TREE" {
+                if *name != "Golden and fixture contracts"
+                    || value != "${{ steps.goldens_fresh_merge.outputs.worktree }}"
+                    || environment.iter().any(|(existing, _)| existing == key)
+                {
+                    return Err(format!("unsupported event projection: {key}"));
+                }
+                // The rehearsal already runs on its detached subject.
+                environment.push((key.to_owned(), String::new()));
+                continue;
+            }
+            if key == "HOSTED_RUSTUP" {
+                if *name != "Golden and fixture contracts"
+                    || value != "${{ !inputs.use-scratch }}"
+                    || environment.iter().any(|(existing, _)| existing == key)
+                {
+                    return Err(format!("unsupported event projection: {key}"));
+                }
+                // This rehearsal requires the owned/scratch route. Explicitly
+                // disable hosted isolation instead of inheriting ambient state.
+                environment.push((key.to_owned(), "false".to_owned()));
+                continue;
+            }
+            if key == "CARGO_BUILD_JOBS" {
+                if *name != "Strict workspace Clippy" || value != CLIPPY_BUILD_JOBS {
+                    return Err(format!("unsupported build-job projection: {name}"));
+                }
+                // Preserve the selected slot's capacity. The hosted '3' branch
+                // is not the consumer's route, and unknown expressions refuse.
+                environment.push((key.to_owned(), build_jobs.to_string()));
+                continue;
+            }
+            // The detached rehearsal uses its reviewed subject, not a queue's
+            // admission record. Explicit empty projections prevent ambient
+            // history-sync inputs from suppressing ordinary evidence producers.
+            let projection = match key {
+                "BASE_SHA" => Some((
+                    "${{ steps.admitted.outputs.base || github.event.pull_request.base.sha || github.event.merge_group.base_sha }}",
+                    None,
+                )),
+                "HEAD_SHA" => Some((
+                    "${{ steps.admitted.outputs.head || github.event.pull_request.head.sha || github.event.merge_group.head_sha }}",
+                    None,
+                )),
+                "GITHUB_PR_LABELS" => Some((
+                    "${{ inputs.pr-labels || join(github.event.pull_request.labels.*.name, ',') }}",
+                    None,
+                )),
+                "EVENT_NAME" => Some(("${{ github.event_name }}", Some("workflow_dispatch"))),
+                "ADMISSION_REASON" => Some(("${{ inputs.admission-reason }}", Some(""))),
+                "ADMISSION_HEAD" => Some(("${{ inputs.admission-head }}", Some(""))),
+                "SYNC_SOURCE" => Some(("${{ inputs.history-sync-source }}", Some(""))),
+                "SYNC_BASE" => Some(("${{ inputs.history-sync-base }}", Some(""))),
+                // The honesty digest has no qualification profile or admitted
+                // base in the detached rehearsal; empty inputs select its
+                // local merge-base mode, as before the step took any input.
+                "RIPR_HONESTY_PROFILE" => Some(("${{ inputs.proof-profile }}", Some(""))),
+                "RIPR_HONESTY_ADMITTED_BASE" => {
+                    Some(("${{ steps.admitted.outputs.base }}", Some("")))
+                }
+                _ => None,
+            };
+            if let Some((expected, projected)) = projection {
+                let owner = if key.starts_with("RIPR_HONESTY_") {
+                    "Evidence promotion honesty"
+                } else {
+                    "PR evidence"
+                };
+                if *name != owner || value != expected {
+                    return Err(format!("unsupported event projection: {key}"));
+                }
+                if let Some(projected) = projected {
+                    environment.push((key.to_owned(), projected.to_owned()));
+                }
+            } else if value.contains("${{") {
+                return Err(format!("unsupported event projection: {key}"));
             } else {
                 environment.push((key.to_owned(), value.to_owned()));
             }
+        }
+        if *name == "Formatting preflight" {
+            for key in ["NATIVE_FORMATTING_RECEIPT", "USE_SCRATCH", "TEST_SHARDS"] {
+                if !environment.iter().any(|(existing, _)| existing == key) {
+                    return Err(format!("missing detached formatting projection: {key}"));
+                }
+            }
+        }
+        if *name == "Golden and fixture contracts"
+            && !environment.iter().any(|(key, _)| key == "FRESH_TREE")
+        {
+            return Err("missing detached golden worktree projection".into());
+        }
+        if *name == "Golden and fixture contracts"
+            && !environment.iter().any(|(key, _)| key == "HOSTED_RUSTUP")
+        {
+            return Err("missing owned Rustup projection".into());
         }
         if runs[0].text.contains("${{") {
             return Err(format!("unsupported run expression: {name}"));
@@ -338,6 +446,10 @@ fn run() -> Result<i32, String> {
         &env::var("GITHUB_SHA").unwrap_or_default(),
         &env::var("GITHUB_REPOSITORY").unwrap_or_default(),
     )?;
+    let build_jobs = self_hosted_build_jobs(
+        &env::var("EM_CI_EXECUTION_SELF_HOSTED").unwrap_or_default(),
+        &env::var("CARGO_BUILD_JOBS").unwrap_or_default(),
+    )?;
     if capture("git", &["rev-parse", "HEAD"])? != head {
         return Err("checkout differs from exact rehearsal subject".into());
     }
@@ -373,7 +485,10 @@ fn run() -> Result<i32, String> {
         "{}",
         json!({"phase":"llvm_prerequisite", "toolchain":selected, "version":llvm_version})
     );
-    let steps = portfolio(&fs::read_to_string(OWNER).map_err(|e| e.to_string())?)?;
+    let steps = portfolio(
+        &fs::read_to_string(OWNER).map_err(|e| e.to_string())?,
+        build_jobs,
+    )?;
     let context = json!({"profile":"consumer_qualification", "repository":"EffortlessMetrics/ripr-swarm",
         "subject":head, "base":base,
         "owner_blob":capture("git", &["hash-object", OWNER])?, "tree":capture("git", &["rev-parse", "HEAD^{tree}"])?,
@@ -412,123 +527,47 @@ fn main() -> ExitCode {
     }
 }
 
+// Platform-neutral contract, projection and member-path controls: these read
+// committed files and parse owner text, so they compile and run on every host.
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn terminal_receipt_retains_native_failure_and_refuses_prior_attempt() -> Result<(), String> {
-        let step = Step {
-            name: PORTFOLIO[0].into(),
-            script: "exit 37".into(),
-            environment: vec![],
-        };
-        let code = execute(&step, "base", "head")?;
-        let row = command_row(&step, code, 1);
-        let root = env::temp_dir().join(format!("contabo-terminal-{}", std::process::id()));
-        fs::create_dir(&root).map_err(|error| error.to_string())?;
-        let path = root.join("commands.json");
-        let result = (|| {
-            retain_terminal_commands(
-                &json!({"subject":"fixture"}),
-                std::slice::from_ref(&row),
-                code,
-                &path,
-            )?;
-            let bytes = fs::read(&path).map_err(|error| error.to_string())?;
-            let receipt: Value =
-                serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
-            assert_eq!(receipt["disposition"], "product_failure");
-            assert_eq!(receipt["exit"], 37);
-            assert_eq!(receipt["steps"][0]["exit"], 37);
-            assert_eq!(receipt["steps"][1]["outcome"], "not_executed");
-            assert_eq!(
-                receipt["steps"].as_array().map(Vec::len),
-                Some(PORTFOLIO.len())
-            );
-            assert!(
-                retain_terminal_commands(&json!({}), &[], 0, &root.join("missing.json")).is_err()
-            );
-            assert!(!root.join("missing.json").exists());
-            assert!(
-                retain_terminal_commands(
-                    &json!({"subject":"different-attempt"}),
-                    &[row],
-                    code,
-                    &path
-                )
-                .is_err()
-            );
-            assert_eq!(fs::read(&path).map_err(|error| error.to_string())?, bytes);
-            Ok(())
-        })();
-        fs::remove_dir_all(&root).map_err(|error| error.to_string())?;
-        result
-    }
-    #[test]
-    fn terminal_success_requires_all_sixteen_native_command_rows() -> Result<(), String> {
-        let root = env::temp_dir().join(format!("contabo-complete-{}", std::process::id()));
-        fs::create_dir(&root).map_err(|error| error.to_string())?;
-        let result = (|| {
-            let mut rows = Vec::new();
-            for name in PORTFOLIO {
-                let step = Step {
-                    name: (*name).into(),
-                    script: "test \"$BASE_SHA\" = base && test \"$HEAD_SHA\" = head".into(),
-                    environment: vec![],
-                };
-                let code = execute(&step, "base", "head")?;
-                assert_eq!(code, 0);
-                rows.push(command_row(&step, code, 1));
-            }
-            let incomplete = root.join("incomplete.json");
-            assert!(retain_terminal_commands(&json!({}), &rows[..15], 0, &incomplete).is_err());
-            assert!(!incomplete.exists());
-            let complete = root.join("complete.json");
-            retain_terminal_commands(&json!({"subject":"fixture"}), &rows, 0, &complete)?;
-            let receipt: Value =
-                serde_json::from_slice(&fs::read(&complete).map_err(|error| error.to_string())?)
-                    .map_err(|error| error.to_string())?;
-            assert_eq!(receipt["disposition"], "product_pass");
-            assert_eq!(receipt["steps"].as_array().map(Vec::len), Some(16));
-            assert!(
-                receipt["steps"]
-                    .as_array()
-                    .ok_or("missing rows")?
-                    .iter()
-                    .all(|row| row["outcome"] == "pass" && row["exit"] == 0)
-            );
-            Ok(())
-        })();
-        fs::remove_dir_all(&root).map_err(|error| error.to_string())?;
-        result
-    }
-    #[test]
-    fn product_members_are_bound_to_actual_producer_paths() -> Result<(), String> {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-        let contract: Value = serde_json::from_slice(
-            &fs::read(root.join(PRODUCT_CONTRACT)).map_err(|e| e.to_string())?,
-        )
-        .map_err(|e| e.to_string())?;
-        assert_eq!(contract["schema"], "ripr-swarm-product-members/v1");
-        assert_eq!(contract["command_receipt"], COMMAND_RECEIPT);
+    fn bind_members(
+        root: &Path,
+        contract: &Value,
+    ) -> Result<std::collections::BTreeSet<String>, String> {
         let mut paths = std::collections::BTreeSet::new();
         for group in contract["required_on_complete_success"]
             .as_array()
             .ok_or("missing groups")?
         {
-            let source = fs::read_to_string(
-                root.join(group["producer_source"].as_str().ok_or("missing owner")?),
-            )
-            .map_err(|e| e.to_string())?;
+            let owner = group["producer_source"].as_str().ok_or("missing owner")?;
+            let source = fs::read_to_string(root.join(owner)).map_err(|e| e.to_string())?;
             for member in group["members"].as_array().ok_or("missing members")? {
                 let path = member["path"].as_str().ok_or("missing member path")?;
-                assert!(paths.insert(path.to_owned()), "duplicate member {path}");
-                assert!(
-                    source.contains(path),
-                    "declared output is absent from its real producer: {path}"
-                );
+                if !paths.insert(path.to_owned()) {
+                    return Err(format!("duplicate member {path}"));
+                }
+                if !source.contains(path) {
+                    return Err(format!(
+                        "declared output is absent from its real producer {owner}: {path}"
+                    ));
+                }
             }
         }
+        Ok(paths)
+    }
+    fn product_contract(root: &Path) -> Result<Value, String> {
+        serde_json::from_slice(&fs::read(root.join(PRODUCT_CONTRACT)).map_err(|e| e.to_string())?)
+            .map_err(|e| e.to_string())
+    }
+    #[test]
+    fn product_members_are_bound_to_actual_producer_paths() -> Result<(), String> {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let contract = product_contract(&root)?;
+        assert_eq!(contract["schema"], "ripr-swarm-product-members/v1");
+        assert_eq!(contract["command_receipt"], COMMAND_RECEIPT);
+        let paths = bind_members(&root, &contract)?;
         assert_eq!(paths.len(), 19);
         assert!(paths.contains("target/nextest/ci/junit.xml"));
         assert!(paths.contains("target/ripr/review/annotations.txt"));
@@ -536,48 +575,95 @@ mod tests {
         Ok(())
     }
     #[test]
+    fn wrong_member_path_or_producer_identity_refuses() -> Result<(), String> {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let contract = product_contract(&root)?;
+        let mut wrong_path = contract.clone();
+        wrong_path["required_on_complete_success"][0]["members"][0]["path"] =
+            json!("target/wrong/artifact-path.xml");
+        let error = bind_members(&root, &wrong_path).err().ok_or("accepted")?;
+        assert!(error.contains("absent from its real producer"), "{error}");
+        assert!(error.contains("target/wrong/artifact-path.xml"), "{error}");
+        let mut wrong_owner = contract.clone();
+        wrong_owner["required_on_complete_success"][0]["producer_source"] =
+            json!(".ci/contabo-result.sh");
+        let error = bind_members(&root, &wrong_owner)
+            .err()
+            .ok_or("wrong owner accepted")?;
+        assert!(error.contains("absent from its real producer"), "{error}");
+        assert!(error.contains(".ci/contabo-result.sh"), "{error}");
+        let mut duplicate = contract.clone();
+        let first = duplicate["required_on_complete_success"][0]["members"][0].clone();
+        duplicate["required_on_complete_success"][0]["members"]
+            .as_array_mut()
+            .ok_or("members")?
+            .push(first);
+        assert!(
+            bind_members(&root, &duplicate)
+                .err()
+                .ok_or("accepted")?
+                .starts_with("duplicate member")
+        );
+        Ok(())
+    }
+    #[test]
     fn exact_dispatch_subject_refuses_metadata_and_stale_inputs() {
         let h = "a".repeat(40);
         let b = "b".repeat(40);
         let event = json!({"inputs":{"expected_sha":h,"base_sha":b}});
-        assert!(
+        assert_eq!(
             subject(
                 &event,
                 "workflow_dispatch",
                 &h,
                 "EffortlessMetrics/ripr-swarm"
-            )
-            .is_ok()
+            ),
+            Ok((b.clone(), h.clone()))
         );
         for name in ["pull_request", "ready_for_review", "push", "merge_group"] {
-            assert!(subject(&event, name, &h, "EffortlessMetrics/ripr-swarm").is_err());
+            assert_eq!(
+                subject(&event, name, &h, "EffortlessMetrics/ripr-swarm")
+                    .err()
+                    .as_deref(),
+                Some("only reviewed owned workflow_dispatch rehearsal is supported")
+            );
         }
-        assert!(
+        assert_eq!(
             subject(
                 &event,
                 "workflow_dispatch",
                 &b,
                 "EffortlessMetrics/ripr-swarm"
             )
-            .is_err()
+            .err()
+            .as_deref(),
+            Some("subject/base must be distinct full SHAs and subject must equal event SHA")
         );
-        assert!(subject(&event, "workflow_dispatch", &h, "fork/ripr-swarm").is_err());
-        assert!(
+        assert_eq!(
+            subject(&event, "workflow_dispatch", &h, "fork/ripr-swarm")
+                .err()
+                .as_deref(),
+            Some("only reviewed owned workflow_dispatch rehearsal is supported")
+        );
+        assert_eq!(
             subject(
                 &json!({}),
                 "workflow_dispatch",
                 &h,
                 "EffortlessMetrics/ripr-swarm"
             )
-            .is_err()
+            .err()
+            .as_deref(),
+            Some("missing expected_sha")
         );
     }
     #[test]
     fn actual_command_owner_is_complete_and_missing_proof_refuses() -> Result<(), String> {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
         let source = fs::read_to_string(root.join(OWNER)).map_err(|e| e.to_string())?;
-        let steps = portfolio(&source)?;
-        assert_eq!(steps.len(), 16);
+        let jobs = self_hosted_build_jobs("true", "6")?;
+        let steps = portfolio(&source, jobs)?;
+        assert_eq!(steps.len(), 12);
         assert!(
             steps
                 .iter()
@@ -597,70 +683,307 @@ mod tests {
                 .environment
                 .contains(&("RIPR_PR_EVIDENCE_TIMEOUT_SECS".into(), "3600".into()))
         );
-        assert!(
-            portfolio(&source.replace(
-                "      - name: Required Rust doctests\n",
-                "      - name: Removed proof\n"
-            ))
-            .is_err()
+        assert_eq!(
+            portfolio(
+                &source.replace(
+                    "      - name: Required Rust doctests\n",
+                    "      - name: Removed proof\n"
+                ),
+                jobs
+            )
+            .err()
+            .as_deref(),
+            Some("missing selected owner step: Required Rust doctests")
         );
-        Ok(())
-    }
-    #[test]
-    fn real_shell_preserves_failure_and_prevents_later_command() -> Result<(), String> {
-        let step = Step {
-            name: "negative".into(),
-            script: "bash -c 'exit 37'\nprintf 'wrong success'".into(),
-            environment: vec![],
-        };
-        assert_eq!(execute(&step, "base", "head")?, 37);
-        let positive = Step {
-            name: "positive".into(),
-            script: "test \"$BASE_SHA\" = base && test \"$HEAD_SHA\" = head".into(),
-            environment: vec![],
-        };
-        assert_eq!(execute(&positive, "base", "head")?, 0);
         Ok(())
     }
     #[test]
     fn unsupported_owner_projections_and_metadata_refuse() -> Result<(), String> {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
         let source = fs::read_to_string(root.join(OWNER)).map_err(|e| e.to_string())?;
-        for changed in [
-            source.replace(
-                "BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}",
+        let jobs = self_hosted_build_jobs("true", "6")?;
+        for (changed, expected) in [
+            (source.replace(
+                "BASE_SHA: ${{ steps.admitted.outputs.base || github.event.pull_request.base.sha || github.event.merge_group.base_sha }}",
                 "BASE_SHA: ${{ secrets.UNKNOWN }}",
-            ),
-            source.replace("id: formatting", "id: formatting\n        shell: pwsh"),
-            source.replace(
+            ), "unsupported event projection: BASE_SHA"),
+            (source.replace("id: formatting", "id: formatting\n        shell: pwsh"),
+             "unsupported selected owner metadata: Formatting preflight: shell: pwsh"),
+            (source.replace(
                 "id: formatting",
                 "id: formatting\n        working-directory: other",
-            ),
-            source.replace("id: formatting", "id: formatting\n        if: false"),
-            source.replace(
+            ), "unsupported selected owner metadata: Formatting preflight: working-directory: other"),
+            (source.replace("id: formatting", "id: formatting\n        if: false"),
+             "unsupported selected owner metadata: Formatting preflight: if: false"),
+            (source.replace(
                 "if: inputs.test-shards == 1",
                 "if: inputs.test-shards == 4",
-            ),
-            source.replace(
+            ), "unsupported selected owner metadata: Required Rust tests: if: inputs.test-shards == 4"),
+            (source.replace(
                 "id: formatting",
                 "id: formatting\n        if: inputs.test-shards == 1",
-            ),
-            source.replace(
+            ), "unsupported selected owner metadata: Formatting preflight: if: inputs.test-shards == 1"),
+            (source.replace(
                 "if: github.event_name == 'pull_request' || github.event_name == 'merge_group'",
                 "if: false",
-            ),
+            ), "unsupported selected owner metadata: PR evidence: if: false"),
         ] {
             assert_ne!(source, changed);
-            assert!(portfolio(&changed).is_err());
+            assert_eq!(portfolio(&changed, jobs).err().as_deref(), Some(expected));
         }
         Ok(())
     }
+
+    #[test]
+    fn build_jobs_require_the_owned_route_and_a_positive_profile_bound() -> Result<(), String> {
+        for (value, expected) in [("1", 1), ("6", 6), ("8", 8), ("16", 16)] {
+            assert_eq!(self_hosted_build_jobs("true", value)?.get(), expected);
+        }
+        for route in ["", "false", "True", "unknown"] {
+            assert_eq!(
+                self_hosted_build_jobs(route, "6").err().as_deref(),
+                Some("consumer requires the owned route and a positive Cargo build-job bound")
+            );
+        }
+        for value in ["", "-1", "+1", "6.0", " 6", "six"] {
+            assert_eq!(
+                self_hosted_build_jobs("true", value).err().as_deref(),
+                Some("consumer requires the owned route and a positive Cargo build-job bound")
+            );
+        }
+        for value in ["0", "999999999999999999999999999"] {
+            let error = self_hosted_build_jobs("true", value)
+                .err()
+                .ok_or_else(|| format!("accepted invalid build-job bound {value}"))?;
+            assert!(
+                error.starts_with("consumer Cargo build-job bound must be a positive integer: ")
+            );
+            assert!(
+                error.len() > "consumer Cargo build-job bound must be a positive integer: ".len()
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn changed_or_misplaced_build_job_projections_refuse() -> Result<(), String> {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let source = fs::read_to_string(root.join(OWNER)).map_err(|error| error.to_string())?;
+        let jobs = self_hosted_build_jobs("true", "6")?;
+        for value in [
+            "${{ inputs.cargo-build-jobs }}",
+            "${{ inputs.use-scratch && inputs.cargo-build-jobs || '4' }}",
+            "${{ secrets.UNKNOWN }}",
+            "3",
+        ] {
+            let changed = source.replace(CLIPPY_BUILD_JOBS, value);
+            assert_ne!(changed, source);
+            assert_eq!(
+                portfolio(&changed, jobs).err().as_deref(),
+                Some("unsupported build-job projection: Strict workspace Clippy")
+            );
+        }
+        for (changed, expected) in [
+            (source.replace(
+                "id: formatting",
+                &format!(
+                    "id: formatting\n        env:\n          CARGO_BUILD_JOBS: {CLIPPY_BUILD_JOBS}"
+                ),
+            ), "unsupported build-job projection: Formatting preflight"),
+            (source.replace("CARGO_BUILD_JOBS:", "RUSTFLAGS:"),
+             "unsupported event projection: RUSTFLAGS"),
+        ] {
+            assert_ne!(changed, source);
+            assert_eq!(portfolio(&changed, jobs).err().as_deref(), Some(expected));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn detached_formatting_projections_refuse_changed_ownership() -> Result<(), String> {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let source = fs::read_to_string(root.join(OWNER)).map_err(|error| error.to_string())?;
+        let jobs = self_hosted_build_jobs("true", "6")?;
+        let golden_owner = concat!(
+            "      - name: Golden and fixture contracts\n",
+            "        id: goldens_fixtures\n",
+            "        env:\n",
+        );
+        assert_eq!(source.matches(golden_owner).count(), 1);
+        for (key, expression, projected) in [
+            (
+                "NATIVE_FORMATTING_RECEIPT",
+                "${{ inputs.native-formatting-receipt }}",
+                "",
+            ),
+            ("USE_SCRATCH", "${{ inputs.use-scratch }}", "true"),
+            ("TEST_SHARDS", "${{ inputs.test-shards }}", "1"),
+        ] {
+            let field = format!("          {key}: {expression}");
+            assert_eq!(source.matches(&field).count(), 1);
+            let unsupported = format!("unsupported event projection: {key}");
+            for value in ["${{ inputs.unknown }}", "forged", projected] {
+                let changed = source.replacen(&field, &format!("          {key}: {value}"), 1);
+                assert_ne!(changed, source);
+                assert_eq!(portfolio(&changed, jobs).err(), Some(unsupported.clone()));
+            }
+            for (changed, expected) in [
+                (
+                    source.replacen(&field, "", 1),
+                    format!("missing detached formatting projection: {key}"),
+                ),
+                (
+                    source.replacen(&field, &format!("{field}\n{field}"), 1),
+                    unsupported.clone(),
+                ),
+                (
+                    source.replacen(golden_owner, &format!("{golden_owner}{field}\n"), 1),
+                    unsupported.clone(),
+                ),
+            ] {
+                assert_ne!(changed, source);
+                assert_eq!(portfolio(&changed, jobs).err(), Some(expected));
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn detached_goldens_bind_only_the_reviewed_worktree_projection() -> Result<(), String> {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let source = fs::read_to_string(root.join(OWNER)).map_err(|error| error.to_string())?;
+        let jobs = self_hosted_build_jobs("true", "6")?;
+        let steps = portfolio(&source, jobs)?;
+        let golden = steps
+            .iter()
+            .find(|step| step.name == "Golden and fixture contracts")
+            .ok_or("missing golden step")?;
+        if !golden
+            .environment
+            .contains(&("FRESH_TREE".into(), String::new()))
+        {
+            return Err("detached golden step could inherit an ambient worktree".into());
+        }
+        let field = "          FRESH_TREE: ${{ steps.goldens_fresh_merge.outputs.worktree }}";
+        for (changed, expected) in [
+            (
+                source.replacen(field, "", 1),
+                "missing detached golden worktree projection",
+            ),
+            (
+                source.replacen(field, &format!("{field}\n{field}"), 1),
+                "unsupported event projection: FRESH_TREE",
+            ),
+            (
+                source.replacen(field, "          FRESH_TREE: /other", 1),
+                "unsupported event projection: FRESH_TREE",
+            ),
+            (
+                source.replacen(field, "          FRESH_TREE: ${{ inputs.unknown }}", 1),
+                "unsupported event projection: FRESH_TREE",
+            ),
+            (
+                source.replace(
+                    "id: formatting",
+                    &format!("id: formatting\n        env:\n{field}"),
+                ),
+                "unsupported event projection: FRESH_TREE",
+            ),
+        ] {
+            if portfolio(&changed, jobs).err().as_deref() != Some(expected) {
+                return Err(format!(
+                    "detached golden projection should refuse: {expected}"
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn changed_or_misplaced_hosted_rustup_projections_refuse() -> Result<(), String> {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let source = fs::read_to_string(root.join(OWNER)).map_err(|error| error.to_string())?;
+        let jobs = self_hosted_build_jobs("true", "6")?;
+        let field = "          HOSTED_RUSTUP: ${{ !inputs.use-scratch }}";
+        for value in [
+            "${{ inputs.use-scratch }}",
+            "${{ !inputs.use-scratch || true }}",
+            "${{ secrets.UNKNOWN }}",
+            "true",
+            "false",
+            "",
+        ] {
+            let changed = source.replace(field, &format!("          HOSTED_RUSTUP: {value}"));
+            assert_ne!(changed, source);
+            assert_eq!(
+                portfolio(&changed, jobs).err().as_deref(),
+                Some("unsupported event projection: HOSTED_RUSTUP")
+            );
+        }
+        for (changed, expected) in [
+            (source.replace(field, ""), "missing owned Rustup projection"),
+            (
+                source.replace(field, &format!("{field}\n{field}")),
+                "unsupported event projection: HOSTED_RUSTUP",
+            ),
+            (
+                source.replace(
+                    "id: formatting",
+                    &format!("id: formatting\n        env:\n{field}"),
+                ),
+                "unsupported event projection: HOSTED_RUSTUP",
+            ),
+        ] {
+            assert_ne!(changed, source);
+            assert_eq!(portfolio(&changed, jobs).err().as_deref(), Some(expected));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn detached_evidence_does_not_inherit_admission_or_change_subject_projection()
+    -> Result<(), String> {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let source = fs::read_to_string(root.join(OWNER)).map_err(|error| error.to_string())?;
+        let jobs = self_hosted_build_jobs("true", "6")?;
+        for (expression, key) in [
+            (
+                "${{ steps.admitted.outputs.base || github.event.pull_request.base.sha || github.event.merge_group.base_sha }}",
+                "BASE_SHA",
+            ),
+            (
+                "${{ steps.admitted.outputs.head || github.event.pull_request.head.sha || github.event.merge_group.head_sha }}",
+                "HEAD_SHA",
+            ),
+            ("${{ github.event_name }}", "EVENT_NAME"),
+            ("${{ inputs.admission-reason }}", "ADMISSION_REASON"),
+            ("${{ inputs.admission-head }}", "ADMISSION_HEAD"),
+            ("${{ inputs.history-sync-source }}", "SYNC_SOURCE"),
+            ("${{ inputs.history-sync-base }}", "SYNC_BASE"),
+            ("${{ inputs.proof-profile }}", "RIPR_HONESTY_PROFILE"),
+            (
+                "${{ steps.admitted.outputs.base }}",
+                "RIPR_HONESTY_ADMITTED_BASE",
+            ),
+        ] {
+            for replacement in ["${{ inputs.unknown }}", "history_sync_admitted"] {
+                let changed = source.replace(expression, replacement);
+                assert_ne!(changed, source);
+                assert_eq!(
+                    portfolio(&changed, jobs).err(),
+                    Some(format!("unsupported event projection: {key}"))
+                );
+            }
+        }
+        Ok(())
+    }
+
     #[test]
     fn the_shard_condition_on_the_required_tests_step_still_imports() -> Result<(), String> {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
         let source = fs::read_to_string(root.join(OWNER)).map_err(|e| e.to_string())?;
         assert!(source.contains("if: inputs.test-shards == 1"));
-        let steps = portfolio(&source)?;
+        let steps = portfolio(&source, self_hosted_build_jobs("true", "6")?)?;
         let tests = steps
             .iter()
             .find(|step| step.name == "Required Rust tests")
@@ -672,25 +995,6 @@ mod tests {
         );
         Ok(())
     }
-    #[test]
-    fn actual_shim_prepares_cold_workspace_before_cargo() -> Result<(), String> {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-        let shim =
-            fs::read_to_string(root.join(".ci/contabo-product.sh")).map_err(|e| e.to_string())?;
-        let harness = |body: &str| Step {
-            name: "cold shim".into(),
-            script: format!(
-                "fixture=$(mktemp -d)\ntrap 'rm -rf -- \"$fixture\"' EXIT\ncd \"$fixture\"\ncargo() {{ test -d target || return 29; }}\n{body}"
-            ),
-            environment: vec![],
-        };
-        assert_eq!(execute(&harness(&shim), "base", "head")?, 0);
-        let wrong = shim.replace("mkdir -p target\n", "");
-        assert_ne!(shim, wrong);
-        assert_eq!(execute(&harness(&wrong), "base", "head")?, 29);
-        Ok(())
-    }
-
     #[test]
     fn reusable_condition_refuses_wrong_sha_before_allocation() -> Result<(), String> {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
@@ -745,6 +1049,41 @@ mod tests {
     }
 
     #[test]
+    fn wrong_toolchain_or_missing_component_is_not_a_test_skip() {
+        let mut calls = 0;
+        assert_eq!(
+            prepare_matching_llvm("1.95.0", "1.98.1", |_, _| {
+                calls += 1;
+                Ok(String::new())
+            })
+            .err()
+            .as_deref(),
+            Some("LLVM setup requires the exact repository-selected Rust toolchain")
+        );
+        assert_eq!(calls, 0);
+        assert_eq!(
+            prepare_matching_llvm("1.95.0", "1.95.0", |_, _| {
+                calls += 1;
+                Err("component unavailable".into())
+            })
+            .err()
+            .as_deref(),
+            Some("component unavailable")
+        );
+        assert_eq!(
+            calls, 1,
+            "setup failure must stop before any compiler/test probe"
+        );
+    }
+}
+
+// Controls that run the owned Bash command contract through a real shell and
+// child process are Linux-only (the owned Contabo route is Linux/Bash).
+#[cfg(all(test, target_os = "linux"))]
+mod linux_shell_tests {
+    use super::*;
+    // Uses an absolute POSIX sysroot and a Linux target triple; not host-neutral.
+    #[test]
     fn matching_llvm_is_installed_before_the_native_probe() -> Result<(), String> {
         let mut installed = false;
         let mut commands = Vec::new();
@@ -783,26 +1122,271 @@ mod tests {
     }
 
     #[test]
-    fn wrong_toolchain_or_missing_component_is_not_a_test_skip() {
-        let mut calls = 0;
-        assert!(
-            prepare_matching_llvm("1.95.0", "1.98.1", |_, _| {
-                calls += 1;
-                Ok(String::new())
-            })
-            .is_err()
-        );
-        assert_eq!(calls, 0);
-        assert!(
-            prepare_matching_llvm("1.95.0", "1.95.0", |_, _| {
-                calls += 1;
-                Err("component unavailable".into())
-            })
-            .is_err()
-        );
-        assert_eq!(
-            calls, 1,
-            "setup failure must stop before any compiler/test probe"
-        );
+    fn terminal_receipt_retains_native_failure_and_refuses_prior_attempt() -> Result<(), String> {
+        let step = Step {
+            name: PORTFOLIO[0].into(),
+            script: "exit 37".into(),
+            environment: vec![],
+        };
+        let code = execute(&step, "base", "head")?;
+        let row = command_row(&step, code, 1);
+        let root = env::temp_dir().join(format!("contabo-terminal-{}", std::process::id()));
+        fs::create_dir(&root).map_err(|error| error.to_string())?;
+        let path = root.join("commands.json");
+        let result = (|| {
+            retain_terminal_commands(
+                &json!({"subject":"fixture"}),
+                std::slice::from_ref(&row),
+                code,
+                &path,
+            )?;
+            let bytes = fs::read(&path).map_err(|error| error.to_string())?;
+            let receipt: Value =
+                serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
+            assert_eq!(receipt["disposition"], "product_failure");
+            assert_eq!(receipt["exit"], 37);
+            assert_eq!(receipt["steps"][0]["exit"], 37);
+            assert_eq!(receipt["steps"][1]["outcome"], "not_executed");
+            assert_eq!(
+                receipt["steps"].as_array().map(Vec::len),
+                Some(PORTFOLIO.len())
+            );
+            assert!(
+                retain_terminal_commands(&json!({}), &[], 0, &root.join("missing.json")).is_err()
+            );
+            assert!(!root.join("missing.json").exists());
+            assert!(
+                retain_terminal_commands(
+                    &json!({"subject":"different-attempt"}),
+                    &[row],
+                    code,
+                    &path
+                )
+                .is_err()
+            );
+            assert_eq!(fs::read(&path).map_err(|error| error.to_string())?, bytes);
+            Ok(())
+        })();
+        fs::remove_dir_all(&root).map_err(|error| error.to_string())?;
+        result
+    }
+    #[test]
+    fn terminal_success_requires_every_native_command_row() -> Result<(), String> {
+        let root = env::temp_dir().join(format!("contabo-complete-{}", std::process::id()));
+        fs::create_dir(&root).map_err(|error| error.to_string())?;
+        let result = (|| {
+            let mut rows = Vec::new();
+            for name in PORTFOLIO {
+                let step = Step {
+                    name: (*name).into(),
+                    script: "test \"$BASE_SHA\" = base && test \"$HEAD_SHA\" = head".into(),
+                    environment: vec![],
+                };
+                let code = execute(&step, "base", "head")?;
+                assert_eq!(code, 0);
+                rows.push(command_row(&step, code, 1));
+            }
+            let incomplete = root.join("incomplete.json");
+            assert!(
+                retain_terminal_commands(&json!({}), &rows[..PORTFOLIO.len() - 1], 0, &incomplete)
+                    .is_err()
+            );
+            assert!(!incomplete.exists());
+            let complete = root.join("complete.json");
+            retain_terminal_commands(&json!({"subject":"fixture"}), &rows, 0, &complete)?;
+            let receipt: Value =
+                serde_json::from_slice(&fs::read(&complete).map_err(|error| error.to_string())?)
+                    .map_err(|error| error.to_string())?;
+            assert_eq!(receipt["disposition"], "product_pass");
+            assert_eq!(receipt["steps"].as_array().map(Vec::len), Some(12));
+            assert!(
+                receipt["steps"]
+                    .as_array()
+                    .ok_or("missing rows")?
+                    .iter()
+                    .all(|row| row["outcome"] == "pass" && row["exit"] == 0)
+            );
+            Ok(())
+        })();
+        fs::remove_dir_all(&root).map_err(|error| error.to_string())?;
+        result
+    }
+    #[test]
+    fn real_shell_preserves_failure_and_prevents_later_command() -> Result<(), String> {
+        let step = Step {
+            name: "negative".into(),
+            script: "bash -c 'exit 37'\nprintf 'wrong success'".into(),
+            environment: vec![],
+        };
+        assert_eq!(execute(&step, "base", "head")?, 37);
+        let positive = Step {
+            name: "positive".into(),
+            script: "test \"$BASE_SHA\" = base && test \"$HEAD_SHA\" = head".into(),
+            environment: vec![],
+        };
+        assert_eq!(execute(&positive, "base", "head")?, 0);
+        Ok(())
+    }
+    #[test]
+    fn workspace_clippy_keeps_the_slot_bound_and_native_exit() -> Result<(), String> {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let source = fs::read_to_string(root.join(OWNER)).map_err(|error| error.to_string())?;
+        for (bound, native_exit) in [("6", 0), ("8", 23)] {
+            let jobs = self_hosted_build_jobs("true", bound)?;
+            let mut clippy = portfolio(&source, jobs)?
+                .into_iter()
+                .find(|step| step.name == "Strict workspace Clippy")
+                .ok_or("missing workspace Clippy")?;
+            assert!(
+                clippy
+                    .environment
+                    .contains(&("CARGO_BUILD_JOBS".into(), bound.into()))
+            );
+            // Execute the imported command with Cargo stood in, retaining the
+            // actual step environment and shell/native exit propagation.
+            clippy.script = format!(
+                "cargo() {{ test \"$CARGO_BUILD_JOBS\" = {bound} || return 97; test \"$*\" = 'clippy --workspace --all-targets -- -D warnings' || return 98; return {native_exit}; }}\n{}",
+                clippy.script
+            );
+            assert_eq!(execute(&clippy, "base", "head")?, native_exit);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn detached_formatting_runs_native_check_and_keeps_failure() -> Result<(), String> {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let source = fs::read_to_string(root.join(OWNER)).map_err(|error| error.to_string())?;
+        let jobs = self_hosted_build_jobs("true", "6")?;
+        for (native_exit, command, expected) in [
+            (0, "cargo fmt --check", 0),
+            (37, "cargo fmt --check", 37),
+            (0, "cargo 'fmt --check'", 98),
+        ] {
+            let mut formatting = portfolio(&source, jobs)?
+                .into_iter()
+                .find(|step| step.name == "Formatting preflight")
+                .ok_or("missing formatting step")?;
+            for (key, value) in [
+                ("NATIVE_FORMATTING_RECEIPT", ""),
+                ("USE_SCRATCH", "true"),
+                ("TEST_SHARDS", "1"),
+            ] {
+                assert!(formatting.environment.contains(&(key.into(), value.into())));
+            }
+            assert_eq!(formatting.script.matches("cargo fmt --check").count(), 1);
+            formatting.script = formatting.script.replacen("cargo fmt --check", command, 1);
+            formatting.script = format!(
+                "format_calls=0\ncargo() {{ test \"$#\" = 2 && test \"$1\" = fmt && test \"$2\" = --check || return 98; format_calls=$((format_calls + 1)); return {native_exit}; }}\n{}\ntest \"$format_calls\" = 1",
+                formatting.script
+            );
+            assert_eq!(execute(&formatting, "base", "head")?, expected);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn detached_goldens_keep_owned_rustup_and_native_exit() -> Result<(), String> {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let source = fs::read_to_string(root.join(OWNER)).map_err(|error| error.to_string())?;
+        let jobs = self_hosted_build_jobs("true", "6")?;
+        for native_exit in [0, 37] {
+            let mut golden = portfolio(&source, jobs)?
+                .into_iter()
+                .find(|step| step.name == "Golden and fixture contracts")
+                .ok_or("missing golden step")?;
+            assert!(
+                golden
+                    .environment
+                    .contains(&("HOSTED_RUSTUP".into(), "false".into()))
+            );
+            golden.script = format!(
+                "test \"$HOSTED_RUSTUP\" = false || exit 97\ncargo() {{ test \"$*\" = 'xtask goldens check-with-fixtures' || return 98; return {native_exit}; }}\n{}",
+                golden.script
+            );
+            assert_eq!(execute(&golden, "base", "head")?, native_exit);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn detached_evidence_runs_ordinary_producers_and_keeps_native_failure() -> Result<(), String> {
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let source = fs::read_to_string(repo.join(OWNER)).map_err(|error| error.to_string())?;
+        let root = env::temp_dir().join(format!("contabo-evidence-{}", std::process::id()));
+        fs::create_dir(&root).map_err(|error| error.to_string())?;
+        let result = (|| {
+            for native_exit in [0, 37] {
+                let mut evidence = portfolio(&source, self_hosted_build_jobs("true", "6")?)?
+                    .into_iter()
+                    .find(|step| step.name == "PR evidence")
+                    .ok_or("missing PR evidence")?;
+                for (key, value) in [
+                    ("EVENT_NAME", "workflow_dispatch"),
+                    ("ADMISSION_REASON", ""),
+                    ("ADMISSION_HEAD", ""),
+                    ("SYNC_SOURCE", ""),
+                    ("SYNC_BASE", ""),
+                ] {
+                    assert!(evidence.environment.contains(&(key.into(), value.into())));
+                }
+                let trace = root.join(format!("commands-{native_exit}"));
+                let output = root.join(format!("output-{native_exit}"));
+                evidence.environment.extend([
+                    ("COMMAND_LOG".into(), trace.display().to_string()),
+                    ("GITHUB_OUTPUT".into(), output.display().to_string()),
+                    ("NATIVE_EXIT".into(), native_exit.to_string()),
+                ]);
+                evidence.script = format!(
+                    "cargo() {{ printf '%s\\n' \"$*\" >> \"$COMMAND_LOG\"; return \"$NATIVE_EXIT\"; }}\n{}",
+                    evidence.script
+                );
+                assert_eq!(
+                    execute(&evidence, "reviewed-base", "reviewed-head")?,
+                    native_exit
+                );
+                let commands = fs::read_to_string(trace).map_err(|error| error.to_string())?;
+                assert_eq!(
+                    commands.lines().next(),
+                    Some("xtask ripr-pr --base reviewed-base --head reviewed-head")
+                );
+                if native_exit == 0 {
+                    assert_eq!(commands.lines().count(), 10);
+                    assert_eq!(
+                        commands.lines().last(),
+                        Some("xtask ripr-annotations --check")
+                    );
+                    assert_eq!(
+                        fs::read_to_string(output).map_err(|error| error.to_string())?,
+                        "evidence=produced\n"
+                    );
+                } else {
+                    assert_eq!(commands.lines().count(), 1);
+                    assert!(!output.exists());
+                }
+            }
+            Ok(())
+        })();
+        fs::remove_dir_all(&root).map_err(|error| error.to_string())?;
+        result
+    }
+
+    #[test]
+    fn actual_shim_prepares_cold_workspace_before_cargo() -> Result<(), String> {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let shim =
+            fs::read_to_string(root.join(".ci/contabo-product.sh")).map_err(|e| e.to_string())?;
+        let harness = |body: &str| Step {
+            name: "cold shim".into(),
+            script: format!(
+                "fixture=$(mktemp -d)\ntrap 'rm -rf -- \"$fixture\"' EXIT\ncd \"$fixture\"\ncargo() {{ test -d target || return 29; }}\n{body}"
+            ),
+            environment: vec![],
+        };
+        assert_eq!(execute(&harness(&shim), "base", "head")?, 0);
+        let wrong = shim.replace("mkdir -p target\n", "");
+        assert_ne!(shim, wrong);
+        assert_eq!(execute(&harness(&wrong), "base", "head")?, 29);
+        Ok(())
     }
 }

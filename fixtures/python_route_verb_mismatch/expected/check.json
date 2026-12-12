@@ -49,12 +49,19 @@
         "observe": {"state":"no","confidence":"low","summary":"Strongest extracted Python oracle kind: `unknown` (rank 0)"},
         "discriminate": {"state":"no","confidence":"low","summary":"Python preview adapter found no strong discriminator; typed repair guidance is unavailable for this shape."}
        },
+      "evidence_stages": [
+        {"stage":"reach","state":"no","confidence":"low","basis":[{"code":"no_related_test","summary":"no related test reaches the changed owner"}]},
+        {"stage":"infect","state":"yes","confidence":"low"},
+        {"stage":"propagate","state":"weak","confidence":"low"},
+        {"stage":"observe","state":"no","confidence":"low"},
+        {"stage":"discriminate","state":"no","confidence":"low"}
+      ],
       "evidence_path": ["reach no: 0 related Python test(s) found for owner `checkout`", "infection yes: Changed Python field or attribute construction can alter object state: `return {\"detail\": \"coupon expired\"}`", "propagation weak: Changed Python field construction can propagate through returned or retained object state; exact runtime object flow is not resolved.", "observation no: Strongest extracted Python oracle kind: `unknown` (rank 0)", "discriminator no: Python preview adapter found no strong discriminator; typed repair guidance is unavailable for this shape.", "local flow reaches constructed field: return {\"detail\": \"coupon expired\"} (line 15)"],
       "flow_sinks": [
         {"kind":"struct_field","text":"return {\"detail\": \"coupon expired\"}","line":15}
       ],
       "evidence": ["owner: checkout", "owner_kind: function", "owner_decorators: api.post"],
-      "missing": ["No Python test references `checkout(`; add a pytest or unittest test that calls the changed owner."],
+      "missing": ["ripr found no Python test that references `checkout(`; a test may still run it through a caller, class or fixture ripr does not trace. Check the existing tests before adding a pytest or unittest test that calls the changed owner."],
       "assertion_texts": {
       },
       "activation": {

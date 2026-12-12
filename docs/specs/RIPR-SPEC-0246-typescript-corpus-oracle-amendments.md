@@ -22,6 +22,7 @@ Linked issues:
 
 - #6654 (TypeScript corpus cases scored false after RIPR-SPEC-0243)
 - #5506 (TypeScript custom matchers)
+- #9874 (bounded retry-loop call-count credit)
 
 Linked PRs:
 
@@ -251,7 +252,7 @@ does not tie (#9354).
 
 **Rule 5. An edit to a fallback `??` operand needs an input that reaches it.**
 (Added 2026-10-22, #9437.) When the changed line's removed and added text are
-both `return a ?? b ?? ...;` (operands are `param?.prop`, `param.prop` or a
+both `return a ?? b ?? ...;`, or both `const x = a ?? ...;` / `let x = a ?? ...;` with the same head (#15357) (operands are `param?.prop`, `param.prop` or a
 literal; no `||`, `&&`, ternary, call or bracket; at least two operands) and
 exactly one operand after the first differs, the change decides the result
 only for an input whose earlier operands are all nullish. Every earlier
@@ -269,7 +270,10 @@ through to a later one; for the final operand, whose value is returned,
 they differ. A missing key that names an `Object.prototype` member
 (`constructor`, `toString`, ...) is unreadable, not absent, and a
 parameter with a default value (`function f(person = {...})`) or an
-unreadable parameter list fails open. Only direct owner calls with a strong whole-result assertion count, so a
+unreadable parameter list fails open. An empty-object default
+(`person = {}`) is read: an explicit `undefined` argument then reads as
+`{}` (so an inherited member stays unreadable), and an omitted argument is
+unreadable (#15357). Only direct owner calls with a strong whole-result assertion count, so a
 test routed through a wrapper is ignored (a false gap, never a false
 credit). A `__proto__` entry in an argument literal is unreadable. If one observed input tells them apart, or any observed input cannot be read
 (a spread, a non-literal value, a non-literal argument, a non-optional read
@@ -280,6 +284,10 @@ that reaches the changed operand. With no observed whole-result call the
 ladder result stands. `||` chains are not read (falsy values differ from
 nullish ones) and keep the ladder result. Rule 5 runs after rule 3 and before
 RIPR-SPEC-0248 rule 1, on the same value seams, and removes credit only.
+When a `weakly_exposed` finding has no other missing check and the change
+is a single literal default operand (`a ?? <literal>`) that every observed
+call leaves unreached, the missing check names a call of the owner without
+that property, asserting the result of the new default (#15357).
 
 **Rule 6. A `catch` arm no related test can reach needs a throwing call.**
 (Added 2026-10-22, #9437.) When the changed line is located exactly in the
@@ -309,6 +317,21 @@ absent or not callable, a rejection built without throw-capable text
 clauses are not modeled; each can leave a reachable arm read as
 `weakly_exposed`. Rule 6 only removes credit and runs
 after the #8569 unentered-guard rule.
+
+A second, value-aware reading of the same arm (#17777): when the guarded code
+is exactly one `[return] [const|let|var] [name =] JSON.parse(param)`
+statement for an owner parameter, the throw-capable text list does not apply.
+`JSON.parse` of a string throws only on text that is not JSON, so the arm is
+unreached when every owner call of every related test (read by the same
+caller enumeration as RIPR-SPEC-0248 rule 1) passes, at that parameter's
+position with no spread at or before it, a single- or double-quoted string
+literal with no escape that is valid JSON. The finding then reads
+`weakly_exposed` and asks for a test that passes text that is not JSON. A
+template, a variable, an escape, an empty or invalid text, any other
+reference to `JSON` in the owner, or a call the enumeration cannot read keeps
+the ladder result. A `try` header is recognized when the last line of the
+text before its `{` is `try`, so code without semicolons is read, and a bare
+`catch {` binds no parameter name.
 
 **Rule 7. A mocha setup hook that calls the owner makes the gap unknown.**
 (Added 2026-10-22, #9496.) When all of these hold, a `weakly_exposed` result
@@ -357,8 +380,10 @@ reason `gap_evidence_unresolved`:
   or rebinding summaries.
 
 The recommended next step then says a mocha setup hook calls the changed
-owner outside every test body, that no new assertion is needed on that
-evidence, and that no repair packet is emitted.
+owner outside every test body, that this evidence cannot show whether a new
+assertion is needed (so the reader checks it by hand), and that no repair
+packet is emitted. It does not say an assertion is unneeded: static evidence
+that cannot settle reach cannot establish sufficiency either.
 
 Rule 7 removes an actionable gap and credits nothing. It adds no relation,
 oracle kind, relation reason, class or output field: the hook text is an
@@ -370,14 +395,16 @@ read, and nothing here decides whether the test that reads the hook's state
 discriminates the change; that credit is deferred (Decision 9).
 
 **Rule 8. A counted-loop header change read only through a mock call count is
-unknown.** (Added 2026-10-22, #9496.) When the old and the new changed line are
-both counted `for (init; test; update)` headers that differ (a leading label
+unknown unless the bounded retry-count witness applies.** (Added 2026-10-22,
+#9496; amended by #9874.) When the old and the new changed line are both
+counted `for (init; test; update)` headers that differ (a leading label
 is skipped; whitespace beside brackets, commas and comparison operators is
 ignored; literal contents and `+`/`-` spacing are not, and a header holding a
 `/` is compared as written), and a related test that runs the owner asserts
 the call count of a mock whose flow the rule cannot rule out of the owner, a
 ladder result of `weakly_exposed` with a strong oracle reads `static_unknown`
-with stop reason `gap_evidence_unresolved`.
+with stop reason `gap_evidence_unresolved`, unless the bounded witness below
+applies.
 
 *Counted mock.* Only an assertion counts: a count read in the observed or
 expected expression (`m.mock.callCount()`, `m.mock.calls.length`,
@@ -421,12 +448,27 @@ strong assertion. An owner spelling the adapter does not link as a call
 (`owner<T>(m)`, `owner!(m)`, `(0, owner)(m)`, `owner.call(null, m)`) has only
 a heuristic relation (`ambiguous_related_test`) and never routes a repair
 packet. Multi-line `for (` headers, `while`, and chained labels are not read.
-The predicate-boundary witness does not apply to a loop header, and the
-adapter does not model how many iterations the loop runs, so neither a gap
-nor a credit is established. `for...of`, `for...in`,
-`while` and `if` changes are not read. Rule 8 only moves `weakly_exposed` to
-`static_unknown`; it credits nothing. The credit, which needs an iteration
-count model, is tracked in #9874.
+The predicate-boundary witness does not apply to a loop header. Except for
+the bounded witness below, neither a gap nor credit is established.
+`for...of`, `for...in`, `while` and `if` changes are not read.
+
+**Bounded retry-count witness (#9874).** A single-line replacement may read
+`exposed` when the changed line is the new header in the current source file, which consists
+of one exact async retry function: a zero-based, increment-by-one `<` loop calls its callback once in a `try`,
+records the caught rejection, and throws it after the loop. Both bounds must
+be the literal test input parameter, optionally plus or minus a bounded
+nonnegative integer; the resulting counts must be positive, differ, and stay
+within the evaluator's bound. A direct, unconditional `node:test` test must
+pass a fresh `mock.fn` whose async callback always throws a literal error,
+await the matching `assert.rejects`, and compare that same mock's call count
+to the old count using an unsigned decimal integer literal. The witness
+records the test and count assertion line along with input and both counts. Source and test reads are
+capped at 64 KiB and at most 16 related candidates are considered. Its file
+grammar refuses unknown setup, skipped or exclusive registrations, unrelated
+imports and other sibling test shapes. If any proof is missing, rule 8's earlier
+abstention remains: aliases, dynamic inputs or counts, break, continue,
+conditional execution, and other retry or runner shapes are not credited by
+this witness. This is syntax-first evidence, not a general loop interpreter.
 
 **Rule 9. A callback that must settle a `done` test is read as the test's own.**
 (Added 2026-10-22.) When a test callback takes a first parameter `d` (mocha
@@ -477,6 +519,31 @@ expression arm demotes first, the ladder limitation carries this rule's
 condition and differing value instead of the generic changed-arm note; an
 argument only that arm's evaluator can read keeps the generic note. Rule 11
 runs after RIPR-SPEC-0248 rule 2 and removes credit only.
+
+Amended 2026-12-09 (#17885): the same reading applies when the changed line
+is a return-value or field-construction change and its removed and added
+text differ only in one `param <op> <number>` comparison written as a whole
+operand, including a ternary condition on a field-construction line. Besides
+the starts above, the comparison may follow `&&`, `||` or `[`, but a bare
+operand may not open the line (the line above may continue into it with
+`base +`), and it ends at `)`, `}`, `]`, `,`, `;`, `:`, `?`, `&&`, `||` or
+the end of the line, so nothing that binds tighter than the
+comparison sits on either side of it (`return ok && a >= 1;`,
+`Boolean(a >= 1)`, `[a >= 1]`, `adult: age >= 18,`). Whatever the comparison
+feeds, a call whose argument both comparisons treat alike returns the same
+value before and after. The observed-call reading, the fail-open cases and
+the missing line are those of the ternary form, except that the missing line
+says "comparison" where the ternary form says "condition". An owner with a nested
+function still fails open (the rule 3 stability check), so a comparison
+inside a callback (`xs.filter((x) => x >= a)`) keeps the ladder result.
+
+Amended 2026-12-09 (#17885 review): both forms, and every other rule that
+reads the observed owner calls (the rounding-mode reading), fail open for an
+owner that can run again inside one tested call. That is an owner whose body
+names itself, or whose own file calls it from other code (a helper it may
+call back through). `canReach(4)` also runs `canReach(2)` and `canReach(0)`,
+so the tested arguments are not every value the changed comparison sees. A
+cycle through another file is not read.
 
 ### Decisions
 
@@ -702,6 +769,10 @@ and the rejected alternative.
   pins rule 11 (example 19): the reader's shapes and refusals and the
   classifier verdicts; corpus case `shape-template-plural-boundary` pins the
   row.
+- `crates/ripr/tests/typescript_operand_comparison_far_input.rs` pins the
+  rule 11 operand amendment through the built binary; fixture
+  `typescript_field_comparison_far_input` and its honesty-corpus case pin
+  the field form.
 
 ## Implementation Mapping
 
@@ -726,7 +797,8 @@ and the rejected alternative.
 - `crates/ripr/src/analysis/language/typescript/catch_arm_guard.rs`,
   `classifier.rs`: `ts_catch_arm_unreached` (rule 6).
 - `crates/ripr/src/analysis/language/typescript/loop_count_guard.rs`,
-  `classifier.rs`: `ts_loop_count_unmodeled` (rule 8).
+  `loop_count_credit.rs`, `classifier.rs`: `ts_loop_count_unmodeled` and
+  the bounded count witness (rule 8).
 - `crates/ripr/src/analysis/language/typescript/comparison_edit_guard.rs`,
   `rounding_mode_guard.rs`: `observed_numeric_calls`; `classifier.rs`: the
   rule 11 hook in `ts_apply_post_ladder_rules`.

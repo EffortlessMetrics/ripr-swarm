@@ -520,6 +520,40 @@ fn test_build_availability_preserves_unknown_and_boolean_identity() {
 }
 
 #[test]
+fn every_build_disable_needs_a_predicate_false_without_any_atom() {
+    for (text, expected) in [
+        ("#[cfg(any())]", true),
+        ("#[cfg( any ( ) )]", true),
+        ("#[cfg(not(all()))]", true),
+        ("#[cfg(all(unix, any()))]", true),
+        ("#[cfg(all(test, not(all())))]", true),
+        ("#[cfg(any(any(), not(all())))]", true),
+        // rustc takes one predicate with an optional trailing comma.
+        ("#[cfg(any(),)]", true),
+        ("#[cfg(any(),,)]", false),
+        ("#[cfg(any(), any())]", false),
+        ("#[cfg(,)]", false),
+        // `test` is a build atom here, not a test-build fact.
+        ("#[cfg(not(test))]", false),
+        ("#[cfg(test)]", false),
+        ("#[cfg(any(unix, any()))]", false),
+        ("#[cfg(feature = \"never\")]", false),
+        ("#[cfg(all())]", false),
+        ("#[cfg(not(any()))]", false),
+        // Conditional, inner, malformed and raw spellings never disable.
+        ("#[cfg_attr(all(), cfg(any()))]", false),
+        ("#![cfg(any())]", false),
+        ("#[cfg(any(,))]", false),
+        ("#[cfg(not())]", false),
+        ("#[r#cfg(any())]", false),
+        ("#[cfg(r#any())]", false),
+        ("#[doc = \"cfg(any())\"]", false),
+    ] {
+        assert_eq!(attribute_disables_every_build(text), expected, "{text}");
+    }
+}
+
+#[test]
 fn test_build_availability_refuses_raw_attribute_heads() {
     for text in [
         "#[r#cfg(any())]",
@@ -672,5 +706,38 @@ fn cfg_attr_introduces_a_bare_sibling_only_under_a_predicate_known_true() {
         ("#[ignore]", "ignore", false),
     ] {
         assert_eq!(attribute_introduces_bare(text, word), expected, "{text}");
+    }
+}
+
+/// #17464: only a feature outside the possibly-enabled set settles a gate;
+/// `test`, target atoms, features that may be on and `cfg_attr` stay open.
+#[test]
+fn features_that_cannot_be_on_settle_a_gate() {
+    let enabled: std::collections::BTreeSet<String> = ["default", "fast"]
+        .iter()
+        .map(|name| (*name).to_string())
+        .collect();
+    for (text, expected) in [
+        ("#[cfg(feature = \"extra\")]", Some(false)),
+        ("#[cfg(not(feature = \"extra\"))]", Some(true)),
+        ("#[cfg(not(feature = r\"extra\"))]", Some(true)),
+        ("#![cfg(not(feature = \"extra\"))]", Some(true)),
+        ("#[cfg(all(feature = \"extra\", unix))]", Some(false)),
+        ("#[cfg(not(all(feature = \"extra\", unix)))]", Some(true)),
+        ("#[cfg(any(feature = \"extra\", unix))]", None),
+        ("#[cfg(not(any(feature = \"extra\", unix)))]", None),
+        ("#[cfg(feature = \"fast\")]", None),
+        ("#[cfg(not(feature = \"fast\"))]", None),
+        ("#[cfg(test)]", None),
+        ("#[cfg(not(test))]", None),
+        ("#[cfg_attr(feature = \"extra\", cfg(any()))]", None),
+        ("#[cfg(feature = \"extra\"", None),
+        ("#[inline]", Some(true)),
+    ] {
+        assert_eq!(
+            attribute_availability_with_features_off(text, &enabled),
+            expected,
+            "{text}"
+        );
     }
 }

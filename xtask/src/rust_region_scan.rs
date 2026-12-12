@@ -26,8 +26,8 @@
 //! removes, and the verbatim fallback's over-catch direction is the safe
 //! one for a policy gate.
 
-use ra_ap_syntax::ast::{self, HasAttrs};
-use ra_ap_syntax::{AstNode, Edition, SourceFile};
+use ra_ap_syntax::ast::{self, HasAttrs, HasName};
+use ra_ap_syntax::{AstNode, AstToken, Edition, SourceFile, SyntaxKind};
 
 /// Production-region result for one Rust source file.
 #[derive(Debug, PartialEq, Eq)]
@@ -162,6 +162,372 @@ fn significant_tokens(text: &str) -> Vec<String> {
         i += 1;
     }
     tokens
+}
+
+/// Out-of-line module files one Rust source file declares at top level,
+/// split by whether the declaration is test-gated.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct DeclaredModuleFiles {
+    /// Candidate files of `#[cfg(test)] mod name;` declarations, each with
+    /// the directory its own child modules live in. A `#[path]` target has
+    /// none: Rust resolves its children beside it, among production files.
+    pub(crate) test_gated: Vec<(String, Option<String>)>,
+    /// Candidate files of every other `mod name;` declaration.
+    pub(crate) ordinary: Vec<String>,
+    /// An ungated `include!` whose target is not one plain string literal
+    /// (`concat!`, `env!`, a macro body): its target is unknown, so a
+    /// production file holding one disables every exemption.
+    pub(crate) unresolved_include: bool,
+}
+
+/// Resolves the top-level `mod name;` declarations of `file` (a
+/// repository-relative path) to the files Rust would read for them:
+/// `#[path = ".."]` relative to the declaring file's directory, otherwise
+/// `<base>/name.rs` and `<base>/name/mod.rs`, where `<base>` is the file's
+/// directory for `mod.rs` and the crate roots `src/lib.rs`/`src/main.rs`, and
+/// `<dir>/<stem>` for any other file. Test gating honors the same exact `#[cfg(test)]` spelling as
+/// [`production_text_regions`]. Declarations nested in inline modules are
+/// not resolved (their files then stay fully scanned, the over-report
+/// direction), and an unparsed file declares nothing. Other crate roots
+/// (`src/bin/**`) and `#[path]`-loaded files are resolved as ordinary
+/// non-mod-rs files; the published `src` trees this serves have none.
+pub(crate) fn declared_module_files(file: &str, source: &str) -> DeclaredModuleFiles {
+    let mut declared = DeclaredModuleFiles::default();
+    let parse = SourceFile::parse(source, Edition::CURRENT);
+    if !parse.errors().is_empty() {
+        return declared;
+    }
+    let (dir, stem) = match file.rsplit_once('/') {
+        Some((dir, name)) => (dir, name.strip_suffix(".rs").unwrap_or(name)),
+        None => ("", file.strip_suffix(".rs").unwrap_or(file)),
+    };
+    let join = |left: &str, right: &str| {
+        if left.is_empty() {
+            right.to_string()
+        } else {
+            format!("{left}/{right}")
+        }
+    };
+    // `mod.rs` and the crate roots `src/lib.rs`/`src/main.rs` own their
+    // directory; any other file (a nested `lib.rs` too) owns `<dir>/<stem>`.
+    let crate_root = matches!(stem, "lib" | "main") && (dir == "src" || dir.ends_with("/src"));
+    let base = if stem == "mod" || crate_root {
+        dir.to_string()
+    } else {
+        join(dir, stem)
+    };
+    for module in parse
+        .tree()
+        .syntax()
+        .children()
+        .filter_map(ast::Module::cast)
+    {
+        let Some(name) = module.name().map(|name| name.text().to_string()) else {
+            continue;
+        };
+        let name = name.strip_prefix("r#").unwrap_or(&name).to_string();
+        let explicit_path = module_path_attribute(&module);
+        // A `cfg_attr(.., path = "..")` may retarget the module under some
+        // configuration; its literal target always feeds the veto (the
+        // predicate is not evaluated, the over-report direction).
+        if module.item_list().is_none() {
+            declared.ordinary.extend(
+                cfg_attr_path_targets(&module)
+                    .into_iter()
+                    .map(|path| normalize_relative(&join(dir, &path))),
+            );
+        }
+        if let Some(items) = module.item_list() {
+            // Production declarations inside an ungated inline module still
+            // reach files, so they feed the veto (never an exemption).
+            if !module_is_test_gated(&module) {
+                let mut dirs = vec![join(&base, &name)];
+                dirs.extend(explicit_path.map(|path| normalize_relative(&join(dir, &path))));
+                dirs.extend(
+                    cfg_attr_path_targets(&module)
+                        .into_iter()
+                        .map(|path| normalize_relative(&join(dir, &path))),
+                );
+                nested_ordinary_targets(&items, &dirs, &mut declared.ordinary);
+            }
+            continue;
+        }
+        let candidates: Vec<(String, Option<String>)> = match explicit_path {
+            Some(path) => vec![(normalize_relative(&join(dir, &path)), None)],
+            None => {
+                let children = join(&base, &name);
+                vec![
+                    (format!("{children}.rs"), Some(children.clone())),
+                    (format!("{children}/mod.rs"), Some(children)),
+                ]
+            }
+        };
+        if module_is_test_gated(&module) {
+            declared.test_gated.extend(candidates);
+        } else {
+            declared
+                .ordinary
+                .extend(candidates.into_iter().map(|(target, _)| target));
+        }
+    }
+    // `include!("..")` splices a file into this one, so an ungated literal
+    // target is production-reachable whatever module declares it.
+    let (includes, unresolved) = ungated_include_targets(&parse.tree());
+    declared.ordinary.extend(
+        includes
+            .into_iter()
+            .map(|path| normalize_relative(&join(dir, &path))),
+    );
+    declared.unresolved_include = unresolved;
+    declared
+}
+
+/// Targets of ungated `include!` invocations, and whether any had a target
+/// that is not one plain string literal. Token-level, so an invocation in a
+/// `macro_rules!` body or another macro's arguments counts, and so does a
+/// qualified `std::include!`; string and comment text never matches.
+fn ungated_include_targets(tree: &SourceFile) -> (Vec<String>, bool) {
+    let mut targets = Vec::new();
+    let mut unresolved = false;
+    let tokens: Vec<_> = tree
+        .syntax()
+        .descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+        .filter(|token| !token.kind().is_trivia())
+        .collect();
+    for (index, token) in tokens.iter().enumerate() {
+        if token.text() != "include" || tokens.get(index + 1).map(|t| t.text()) != Some("!") {
+            continue;
+        }
+        let gated = token.parent_ancestors().any(|node| {
+            ast::AnyHasAttrs::cast(node).is_some_and(|item| {
+                item.attrs()
+                    .any(|attr| attribute_text_requires_test(&attr.syntax().text().to_string()))
+            })
+        });
+        if gated {
+            continue;
+        }
+        let opener = tokens.get(index + 2).map(|t| t.text().to_string());
+        let literal = tokens.get(index + 3).cloned().and_then(ast::String::cast);
+        let closer = tokens.get(index + 4).map(|t| t.text().to_string());
+        let plain = matches!(
+            (opener.as_deref(), closer.as_deref()),
+            (Some("("), Some(")")) | (Some("["), Some("]")) | (Some("{"), Some("}"))
+        );
+        match literal.and_then(|text| text.value().ok().map(|v| v.to_string())) {
+            Some(value) if plain => targets.push(value),
+            _ => unresolved = true,
+        }
+    }
+    (targets, unresolved)
+}
+
+/// Literal `path = ".."` targets inside the module's `cfg_attr(..)` attributes.
+fn cfg_attr_path_targets(module: &ast::Module) -> Vec<String> {
+    let mut targets = Vec::new();
+    for attr in module.attrs() {
+        // Token text, not kinds: the parser gives `cfg_attr` (and may give
+        // `path`) contextual-keyword kinds and a dedicated meta node.
+        let tokens: Vec<_> = attr
+            .syntax()
+            .descendants_with_tokens()
+            .filter_map(|element| element.into_token())
+            .filter(|token| !token.kind().is_trivia())
+            .collect();
+        let is_cfg_attr = tokens
+            .iter()
+            .find(|token| !matches!(token.text(), "#" | "!" | "["))
+            .is_some_and(|token| token.text() == "cfg_attr");
+        if !is_cfg_attr {
+            continue;
+        }
+        for window in tokens.windows(3) {
+            if window[0].text() == "path"
+                && window[1].kind() == SyntaxKind::EQ
+                && let Some(value) = ast::String::cast(window[2].clone())
+                    .and_then(|text| text.value().ok().map(|v| v.to_string()))
+            {
+                targets.push(value);
+            }
+        }
+    }
+    targets
+}
+
+fn module_path_attribute(module: &ast::Module) -> Option<String> {
+    module.attrs().find_map(|attr| {
+        let ast::Meta::KeyValueMeta(meta) = attr.meta()? else {
+            return None;
+        };
+        if meta.path()?.syntax().text().to_string().trim() != "path" {
+            return None;
+        }
+        let ast::Expr::Literal(literal) = meta.expr()? else {
+            return None;
+        };
+        let ast::LiteralKind::String(text) = literal.kind() else {
+            return None;
+        };
+        text.value().ok().map(|value| value.to_string())
+    })
+}
+
+fn module_is_test_gated(module: &ast::Module) -> bool {
+    module
+        .attrs()
+        .any(|attr| attribute_text_requires_test(&attr.syntax().text().to_string()))
+}
+
+/// Every file an ungated `mod name;` nested in inline modules may load, from
+/// each candidate directory of the enclosing inline module (over-reporting
+/// only widens the veto). Test-gated nested modules are skipped.
+fn nested_ordinary_targets(items: &ast::ItemList, dirs: &[String], out: &mut Vec<String>) {
+    for module in items.syntax().children().filter_map(ast::Module::cast) {
+        if module_is_test_gated(&module) {
+            continue;
+        }
+        let Some(name) = module.name().map(|name| name.text().to_string()) else {
+            continue;
+        };
+        let name = name.strip_prefix("r#").unwrap_or(&name).to_string();
+        let explicit_path = module_path_attribute(&module);
+        let cfg_attr_paths = cfg_attr_path_targets(&module);
+        let mut inner_dirs = Vec::new();
+        for dir in dirs {
+            if module.item_list().is_none() {
+                out.extend(
+                    cfg_attr_paths
+                        .iter()
+                        .map(|path| normalize_relative(&format!("{dir}/{path}"))),
+                );
+            }
+            let children = normalize_relative(&format!("{dir}/{name}"));
+            match &explicit_path {
+                Some(path) => {
+                    let target = normalize_relative(&format!("{dir}/{path}"));
+                    if module.item_list().is_none() {
+                        out.push(target);
+                    } else {
+                        inner_dirs.push(target);
+                    }
+                }
+                None if module.item_list().is_none() => {
+                    out.push(format!("{children}.rs"));
+                    out.push(format!("{children}/mod.rs"));
+                }
+                None => {}
+            }
+            if module.item_list().is_some() {
+                inner_dirs.extend(
+                    cfg_attr_paths
+                        .iter()
+                        .map(|path| normalize_relative(&format!("{dir}/{path}"))),
+                );
+            }
+            inner_dirs.push(children);
+        }
+        if let Some(inner) = module.item_list() {
+            nested_ordinary_targets(&inner, &inner_dirs, out);
+        }
+    }
+}
+
+/// Resolves `.`, `..` and `\\` separators of a repository-relative path so a
+/// `#[path = "../x.rs"]` target compares equal to the tracked spelling. A
+/// path that climbs above the repository root keeps its `..` and so matches
+/// no tracked file.
+fn normalize_relative(path: &str) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    for part in path.split(['/', '\\']) {
+        match part {
+            "" | "." => {}
+            ".." if parts.last().is_some_and(|last| *last != "..") => {
+                parts.pop();
+            }
+            _ => parts.push(part),
+        }
+    }
+    parts.join("/")
+}
+
+/// Out-of-line test files and directories among `sources` (#15193): the file
+/// of each top-level `#[cfg(test)] mod name;` declaration that is tracked,
+/// and that module's child directory (each prefix ends in `/`). Fail closed:
+/// a candidate that an ordinary declaration from a non-candidate file also
+/// reaches stays scanned, and so does a directory holding such a target.
+pub(crate) fn out_of_line_test_exemptions(
+    tracked: &[String],
+    sources: &[(String, String)],
+) -> (std::collections::BTreeSet<String>, Vec<String>) {
+    let tracked: std::collections::BTreeSet<&str> = tracked.iter().map(String::as_str).collect();
+    let mut gated: Vec<(String, Option<String>)> = Vec::new();
+    let mut ordinary: Vec<(&str, String)> = Vec::new();
+    let mut unresolved: Vec<&str> = Vec::new();
+    for (file, source) in sources {
+        let declared = declared_module_files(file, source);
+        if declared.unresolved_include {
+            unresolved.push(file.as_str());
+        }
+        gated.extend(declared.test_gated);
+        ordinary.extend(
+            declared
+                .ordinary
+                .into_iter()
+                .map(|target| (file.as_str(), target)),
+        );
+    }
+    let mut exempt_files = std::collections::BTreeSet::new();
+    // Each exempt child directory with the candidate file that owns it.
+    let mut owned_dirs: Vec<(String, String)> = Vec::new();
+    for (target, children) in gated {
+        if !tracked.contains(target.as_str()) {
+            continue;
+        }
+        if let Some(children) = children {
+            owned_dirs.push((target.clone(), format!("{children}/")));
+        }
+        exempt_files.insert(target);
+    }
+    // Iterate to a fixpoint: once a file is vetoed, its own declarations are
+    // production declarations and its child directory loses its exemption.
+    loop {
+        let reached: Vec<&String> = ordinary
+            .iter()
+            .filter(|(declarer, _)| {
+                !exempt_files.contains(*declarer)
+                    && !owned_dirs
+                        .iter()
+                        .any(|(_, dir)| declarer.starts_with(dir.as_str()))
+            })
+            .map(|(_, target)| target)
+            .collect();
+        let before = (exempt_files.len(), owned_dirs.len());
+        exempt_files.retain(|file| !reached.contains(&file));
+        owned_dirs.retain(|(owner, dir)| {
+            exempt_files.contains(owner)
+                && !reached
+                    .iter()
+                    .any(|target| target.starts_with(dir.as_str()))
+        });
+        // A production file with an `include!` of unknown target could
+        // reach any file: fail closed and exempt nothing.
+        let unresolved_in_production = unresolved.iter().any(|declarer| {
+            !exempt_files.contains(*declarer)
+                && !owned_dirs
+                    .iter()
+                    .any(|(_, dir)| declarer.starts_with(dir.as_str()))
+        });
+        if unresolved_in_production {
+            return (std::collections::BTreeSet::new(), Vec::new());
+        }
+        if (exempt_files.len(), owned_dirs.len()) == before {
+            break;
+        }
+    }
+    let mut exempt_dirs: Vec<String> = owned_dirs.into_iter().map(|(_, dir)| dir).collect();
+    exempt_dirs.dedup();
+    (exempt_files, exempt_dirs)
 }
 
 #[cfg(test)]
@@ -486,6 +852,268 @@ mod cfg_test_spelling_tests {
                 !attribute_text_requires_test(spelling),
                 "{spelling} must not gate on test"
             );
+        }
+    }
+
+    mod declared_module_files_tests {
+        use super::super::declared_module_files;
+
+        #[test]
+        fn a_cfg_test_declaration_names_its_file_and_child_directory() {
+            let declared = declared_module_files(
+                "crates/ripr/src/output/foo.rs",
+                "pub fn a() {}\n#[cfg(test)]\nmod tests;\nmod real;\n",
+            );
+            assert_eq!(
+                declared.test_gated,
+                vec![
+                    (
+                        "crates/ripr/src/output/foo/tests.rs".to_string(),
+                        Some("crates/ripr/src/output/foo/tests".to_string())
+                    ),
+                    (
+                        "crates/ripr/src/output/foo/tests/mod.rs".to_string(),
+                        Some("crates/ripr/src/output/foo/tests".to_string())
+                    ),
+                ]
+            );
+            assert_eq!(
+                declared.ordinary,
+                vec![
+                    "crates/ripr/src/output/foo/real.rs".to_string(),
+                    "crates/ripr/src/output/foo/real/mod.rs".to_string(),
+                ]
+            );
+        }
+
+        #[test]
+        fn a_mod_rs_owner_resolves_beside_itself() {
+            let declared =
+                declared_module_files("crates/ripr/src/lsp/mod.rs", "#[cfg(test)]\nmod tests;\n");
+            assert_eq!(
+                declared.test_gated.first().map(|(file, _)| file.as_str()),
+                Some("crates/ripr/src/lsp/tests.rs")
+            );
+        }
+
+        #[test]
+        fn a_path_target_resolves_from_the_declaring_directory_without_children() {
+            let declared = declared_module_files(
+                "crates/ripr/src/output/mod.rs",
+                "#[cfg(test)]\n#[path = \"x_tests.rs\"]\nmod tests;\n",
+            );
+            assert_eq!(
+                declared.test_gated,
+                vec![("crates/ripr/src/output/x_tests.rs".to_string(), None)]
+            );
+        }
+
+        #[test]
+        fn ungated_include_and_cfg_attr_path_targets_feed_the_veto() {
+            let declared = declared_module_files(
+                "crates/ripr/src/a.rs",
+                "include!(\"a/tests.rs\");\n#[cfg(test)]\nmod gated {\n    include!(\"a/gated.rs\");\n}\n#[cfg(test)]\nfn gated_fn() { include!(\"a/gated_fn.rs\"); }\n#[cfg_attr(feature = \"x\", path = \"a/alt.rs\")]\nmod other;\nmod inner {\n    #[cfg_attr(unix, path = \"deep.rs\")]\n    mod leaf;\n}\n",
+            );
+            for target in [
+                "crates/ripr/src/a/tests.rs",
+                "crates/ripr/src/a/alt.rs",
+                "crates/ripr/src/a/inner/deep.rs",
+            ] {
+                assert!(
+                    declared.ordinary.iter().any(|t| t == target),
+                    "{target} missing: {declared:?}"
+                );
+            }
+            for target in [
+                "crates/ripr/src/a/gated.rs",
+                "crates/ripr/src/a/gated_fn.rs",
+            ] {
+                assert!(
+                    !declared.ordinary.iter().any(|t| t == target),
+                    "{target} wrongly vetoed: {declared:?}"
+                );
+            }
+        }
+
+        #[test]
+        fn only_the_exact_cfg_test_spelling_gates_and_inline_or_nested_decls_are_ignored() {
+            let declared = declared_module_files(
+                "crates/ripr/src/a.rs",
+                "#[cfg(all(test, unix))]\nmod unix_tests;\n#[cfg(test)]\nmod inline {}\nmod outer {\n    #[cfg(test)]\n    mod tests;\n}\n",
+            );
+            assert!(declared.test_gated.is_empty(), "{declared:?}");
+            assert_eq!(
+                declared.ordinary,
+                vec![
+                    "crates/ripr/src/a/unix_tests.rs".to_string(),
+                    "crates/ripr/src/a/unix_tests/mod.rs".to_string(),
+                ]
+            );
+        }
+
+        #[test]
+        fn crate_roots_own_their_directory_but_a_nested_lib_rs_does_not() {
+            let root =
+                declared_module_files("crates/ripr/src/lib.rs", "#[cfg(test)]\nmod tests;\n");
+            assert_eq!(
+                root.test_gated.first().map(|(file, _)| file.as_str()),
+                Some("crates/ripr/src/tests.rs")
+            );
+            let nested =
+                declared_module_files("crates/ripr/src/a/main.rs", "#[cfg(test)]\nmod r#tests;\n");
+            assert_eq!(
+                nested.test_gated.first().map(|(file, _)| file.as_str()),
+                Some("crates/ripr/src/a/main/tests.rs")
+            );
+        }
+
+        #[test]
+        fn a_production_declaration_vetoes_a_test_exemption() {
+            let tracked: Vec<String> = [
+                "src/a.rs",
+                "src/a/tests.rs",
+                "src/a/tests/helper.rs",
+                "src/b.rs",
+                "src/c.rs",
+                "src/c/tests.rs",
+                "src/c/tests/shared.rs",
+                "src/d.rs",
+                "src/d/tests.rs",
+            ]
+            .iter()
+            .map(|file| file.to_string())
+            .collect();
+            let source = |file: &str, text: &str| (file.to_string(), text.to_string());
+            let sources = vec![
+                source("src/a.rs", "#[cfg(test)]\nmod tests;\n"),
+                // A child the test file itself declares stays exempt.
+                source("src/a/tests.rs", "mod helper;\n"),
+                source("src/c.rs", "#[cfg(test)]\nmod tests;\n"),
+                // Production code reaching into c's test directory vetoes it.
+                source("src/b.rs", "#[path = \"c/tests/shared.rs\"]\nmod shared;\n"),
+            ];
+            let (files, dirs) = super::super::out_of_line_test_exemptions(&tracked, &sources);
+            assert!(files.contains("src/a/tests.rs"), "{files:?}");
+            assert!(files.contains("src/c/tests.rs"), "{files:?}");
+            assert_eq!(dirs, vec!["src/a/tests/".to_string()]);
+
+            // An untracked target is never exempted.
+            let (files, _) = super::super::out_of_line_test_exemptions(
+                &["src/a.rs".to_string()],
+                &[source("src/a.rs", "#[cfg(test)]\nmod tests;\n")],
+            );
+            assert!(files.is_empty(), "{files:?}");
+
+            // A production declaration of the test file itself vetoes it.
+            let (files, _) = super::super::out_of_line_test_exemptions(
+                &tracked,
+                &[
+                    source("src/a.rs", "#[cfg(test)]\nmod tests;\n"),
+                    source("src/b.rs", "#[path = \"a/tests.rs\"]\nmod shared;\n"),
+                ],
+            );
+            assert!(!files.contains("src/a/tests.rs"), "{files:?}");
+
+            // The veto cascades: the vetoed file's own child declarations are
+            // production ones, so its child directory is scanned too.
+            let (files, dirs) = super::super::out_of_line_test_exemptions(
+                &tracked,
+                &[
+                    source("src/a.rs", "#[cfg(test)]\nmod tests;\n"),
+                    source(
+                        "src/a/tests.rs",
+                        "mod helper;\n#[path = \"../d/tests.rs\"]\nmod reused;\n",
+                    ),
+                    source("src/b.rs", "#[path = \"a/tests.rs\"]\nmod shared;\n"),
+                    source("src/d.rs", "#[cfg(test)]\nmod tests;\n"),
+                ],
+            );
+            assert!(!files.contains("src/a/tests.rs"), "{files:?}");
+            // ...and a test file it reaches is production-reachable as well.
+            assert!(!files.contains("src/d/tests.rs"), "{files:?}");
+            assert!(dirs.is_empty(), "{dirs:?}");
+
+            // A production declaration nested in an inline module vetoes too.
+            let (files, _) = super::super::out_of_line_test_exemptions(
+                &tracked,
+                &[
+                    source("src/a.rs", "#[cfg(test)]\nmod tests;\n"),
+                    source(
+                        "src/b.rs",
+                        "mod inner {\n    #[path = \"../../a/tests.rs\"]\n    mod shared;\n}\n",
+                    ),
+                ],
+            );
+            assert!(!files.contains("src/a/tests.rs"), "{files:?}");
+            // ...but one inside a test-gated inline module does not.
+            let (files, _) = super::super::out_of_line_test_exemptions(
+                &tracked,
+                &[
+                    source("src/a.rs", "#[cfg(test)]\nmod tests;\n"),
+                    source(
+                        "src/b.rs",
+                        "#[cfg(test)]\nmod inner {\n    #[path = \"../../a/tests.rs\"]\n    mod shared;\n}\n",
+                    ),
+                ],
+            );
+            assert!(files.contains("src/a/tests.rs"), "{files:?}");
+
+            // A production `include!` or `cfg_attr` path of the test file
+            // vetoes it; a test-gated `include!` keeps the exemption.
+            for (text, exempt) in [
+                ("include!(\"a/tests.rs\");\n", false),
+                (
+                    "#[cfg_attr(unix, path = \"a/tests.rs\")]\nmod shared;\n",
+                    false,
+                ),
+                (
+                    "#[cfg(test)]\nmod t {\n    include!(\"a/tests.rs\");\n}\n",
+                    true,
+                ),
+                ("fn f() { std::include!(\"a/tests.rs\"); }\n", false),
+                (
+                    "macro_rules! m { () => { include!(\"a/tests.rs\"); } }\n",
+                    false,
+                ),
+                // An unknown target fails closed: nothing is exempt.
+                ("include!(concat!(\"a/\", \"tests.rs\"));\n", false),
+                ("const S: &str = \"include!(x)\";\n// include!(y)\n", true),
+                (
+                    "#[cfg_attr(unix, path = \"a\")]\nmod m {\n    mod tests;\n}\n",
+                    false,
+                ),
+            ] {
+                let (files, _) = super::super::out_of_line_test_exemptions(
+                    &tracked,
+                    &[
+                        source("src/a.rs", "#[cfg(test)]\nmod tests;\n"),
+                        source("src/b.rs", text),
+                    ],
+                );
+                assert_eq!(
+                    files.contains("src/a/tests.rs"),
+                    exempt,
+                    "{text}: {files:?}"
+                );
+            }
+
+            // A `..` path is normalized before the veto compares it.
+            let (files, dirs) = super::super::out_of_line_test_exemptions(
+                &tracked,
+                &[
+                    source("src/a.rs", "#[cfg(test)]\nmod tests;\n"),
+                    source("src/c.rs", "#[path = \"./x/../a/tests.rs\"]\nmod shared;\n"),
+                ],
+            );
+            assert!(!files.contains("src/a/tests.rs"), "{files:?}");
+            assert!(dirs.is_empty(), "{dirs:?}");
+        }
+
+        #[test]
+        fn an_unparsed_file_declares_nothing() {
+            let declared =
+                declared_module_files("crates/ripr/src/a.rs", "#[cfg(test)]\nmod tests;\nfn (");
+            assert_eq!(declared, super::super::DeclaredModuleFiles::default());
         }
     }
 }

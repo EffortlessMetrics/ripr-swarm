@@ -1172,7 +1172,14 @@ fn skipped_and_xfail_rows_gain_no_miss() -> Result<(), String> {
             "import pytest\n\n@{decorator}\ndef test_score():\n    assert score(0) == 8\n"
         ))?;
         // #5389: the class is the classifier's, and no row is credited a miss.
-        assert_eq!(finding.class, ExposureClass::StaticUnknown, "{decorator}");
+        // An unconditional skip never runs, so it is a gap; a bare `xfail`
+        // depends on `strict` and `xfail_strict` and stays unestablished.
+        let expected = if decorator.starts_with("pytest.mark.skip") {
+            ExposureClass::WeaklyExposed
+        } else {
+            ExposureClass::StaticUnknown
+        };
+        assert_eq!(finding.class, expected, "{decorator}");
         assert!(
             finding.related_tests.iter().all(|row| row.miss.is_none()),
             "{decorator}: {:?}",
@@ -1659,9 +1666,11 @@ fn credited_strong_row_keeps_no_miss_beside_a_weak_row() -> Result<(), String> {
 }
 
 #[test]
-fn helper_owner_call_row_keeps_no_miss_inside_a_weak_finding() -> Result<(), String> {
+fn helper_owner_call_row_shows_its_assertion_unconfirmed_inside_a_weak_finding()
+-> Result<(), String> {
     // The test reaches the helper through its same-module caller: a path
-    // exists, and the row has no oracle, so no reason is established.
+    // exists, and its assertion on the caller's result is shown but never
+    // graded, so the row reads `observation_unconfirmed` (#17855).
     let finding = classify(
         "def _validate_epoch(epoch):\n    if epoch >= 0:\n        return epoch\n    raise ValueError('bad')\n\n\nclass Version:\n    def __init__(self, text):\n        self.epoch = _validate_epoch(int(text))\n",
         "from src.subject import Version\n\n\ndef test_epoch_zero():\n    assert Version('0').epoch == 0\n",
@@ -1671,7 +1680,13 @@ fn helper_owner_call_row_keeps_no_miss_inside_a_weak_finding() -> Result<(), Str
     )?;
     assert_eq!(finding.class, ExposureClass::WeaklyExposed);
     assert_eq!(finding.related_tests.len(), 1);
-    assert_eq!(finding.related_tests[0].miss, None);
+    let row = &finding.related_tests[0];
+    assert_eq!(row.miss, Some(RelatedTestMiss::ObservationUnconfirmed));
+    assert_eq!(
+        row.oracle.as_deref(),
+        Some("assert Version('0').epoch == 0")
+    );
+    assert_eq!(row.oracle_strength, crate::domain::OracleStrength::Unknown);
     Ok(())
 }
 
@@ -1760,6 +1775,7 @@ mod direct {
                 old_line_text: Some(&case.before),
                 guard_entered: false,
                 literal_pair: None,
+                result_selectors: None,
                 focus: &focus,
                 boundary_fact: None,
                 exact_discriminator_fact: None,
@@ -2507,6 +2523,7 @@ mod direct {
                 focus: &focus,
                 guard_entered: false,
                 literal_pair: None,
+                result_selectors: None,
                 boundary_fact: Some(&fact),
                 exact_discriminator_fact: None,
             },
@@ -2561,6 +2578,7 @@ mod direct {
                     old_line_text: Some(&case.before),
                     guard_entered: false,
                     literal_pair: None,
+                    result_selectors: None,
                     focus: &focus,
                     boundary_fact: None,
                     exact_discriminator_fact: None,
@@ -2615,6 +2633,7 @@ mod direct {
                 old_line_text: Some(&case.before),
                 guard_entered: false,
                 literal_pair: None,
+                result_selectors: None,
                 focus: &focus,
                 boundary_fact: None,
                 exact_discriminator_fact: None,

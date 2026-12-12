@@ -21,7 +21,7 @@ totals, and diff/anchor proofs over the retained inventory, and keeps null
 labels unjudged.
 
 Status note (2026-09-04, #3555 PR B): an offline replay lane now exists —
-`cargo xtask python-judged-panel replay [--check] [--limit <n>] [--network]`
+`cargo xtask python-judged-panel replay --ripr-bin <path> [--out <dir>] [--check] [--limit <n>] [--network]`
 (`xtask/src/python_judged_panel_replay.rs`) consumes the same validated
 loader, materializes diff-proved temp workspaces for rows whose base/head
 content is fully determined by the retained diff, invokes the real `ripr
@@ -71,7 +71,7 @@ behaviour; promotion is a human-reviewed PR, and a promotion case that
 fails the meta-gate means the analyzer genuinely over-promotes, so the
 analyzer fix lands in that same PR.
 Staged shapes (output contract): `index.json` carries `schema_version`
-("0.1"), `kind` `python_judged_panel_feedback_index`, `spec`,
+("0.2"), `kind` `python_judged_panel_feedback_index`, `spec`,
 `generated_at` (the single non-deterministic field),
 `confirmed_over_credits`, `proposal_files`, `authority_boundary`, and the
 never-writes note; each `<case-slug>.proposal.json` carries
@@ -84,7 +84,22 @@ adjudication_record, replay_record, replay_candidate_classification, source_limi
 judgment_limit), and
 `promotion_recipe` (four steps: fixture extraction, corpus case with
 must_not_promote, meta-gate run, golden re-bless, and red-green and
-positive/negative controls). Absent source revisions remain null; they are
+positive/negative controls). The feedback index also records `selected_cases` from the original report
+and `confirmed_by_family` for over-credit, wrong-target, invalid-command and
+limitation-promotion judgments (#3564). Each confirmed family has its own
+proposal; a case can confirm more than one family. The original over-credit
+filename and fields remain available. Additional files are named
+`<case-slug>~<family>.proposal.json`. A wrong target or invalid command
+requires the corresponding independently agreed axis to be true. A
+`should_limit` case confirms a promoted limitation when the adjudicators
+agree on an over-credit or false actionable claim. Imprecise wording alone
+does not establish either. The same completed, current reconstruction and
+adjudicated row is required for all four families. Each new proposal records
+the agreed axes and a repair recipe for the owning identity, verification or
+limitation authority. A proposal records that the report does not establish
+redistribution rights. Private or license-blocked source stays non-public.
+
+Absent source revisions remain null; they are
 not inferred from the analyzer build. Repository and revision pins are inventory
 declarations: replay reconstructs retained diff-derived files, not a verified
 upstream checkout or rerun of its original tests. The current replay binary
@@ -124,11 +139,17 @@ threshold as `pass`/`fail`/`not_evaluable` and echoes the policy's own
 rationale and authority; it never selects a threshold from observed results,
 never promotes support, and never writes a tier claim. The historical `n=7`
 is not inherited; the report states its actual achieved denominator
-(currently: 11 selected, 3 replayed, 0 adjudicated — both error rates
-`not_evaluable`). The spec's remaining acceptance criteria (a current
-replayed panel covering all three directions with recorded adjudication, an
-accepted threshold, and a scaled promotion corpus) remain unmet; the status
-stays **proposed**.
+(as of the 2026-12-06 offline evidence packet: 11 selected, 3 replayed, 3
+adjudicated — false_actionable 0/2 and false_exposed 0/2; the eight external
+rows remain typed `not_run` offline). The current replayed panel now covers
+all three directions with recorded two-role adjudication under
+`metrics/python-judged-pr-panel/`. The synthetic diffs now retain the test
+files their row reasons describe, and the direct-boundary seed again matches
+its declared same-boundary-flip subject. The should-limit roles agree on
+`static_unknown` but dispute limitation quality (`imprecise` versus
+`precise`), which the report discloses rather than averaging. The spec's
+remaining acceptance criteria (an accepted threshold and a scaled promotion
+corpus) remain unmet; the status stays **proposed**.
 
 Status note (2026-09-07, #3555 PR C review round): the adjudication and
 report lane hardened — adjudication records publish atomically (staged temp
@@ -145,6 +166,24 @@ marks them `stale_row` with stored-vs-current digests; report.json and
 report.md publish as one generation with rollback on partial publication;
 independence of the two recorded roles/identities is disclosed as
 self-claimed, not verified. The status stays **proposed**.
+
+Status note (2026-11-29, #3562): replay now binds one explicit analyzer and
+one separated candidate output root. `--ripr-bin <path>` is mandatory and
+must name an existing file; it is resolved to an absolute path before any
+invocation, so PATH cannot silently select an installed binary. `--out <dir>`
+selects the candidate root (default `target/ripr/python-judged-panel`) and
+records still land only in its `replay/` child; canonicalized separation
+rejects output that overlaps accepted state under `fixtures/`, including a
+symlinked output path, and rejects the repository root or an ancestor of it.
+The `replay/` child must be the dedicated directory itself: a `replay` link
+that resolves elsewhere (for example to an adjudications directory) is refused.
+Offline replay passes `--root head --diff input.diff` relative to its private
+working directory. Its input is the same snapshot used to calculate the
+retained diff digest and reconstruct the source. A record's portable
+`command` uses `<ripr-bin>` for the explicit executable identified under
+`binary`. The random checkout location does not change the recorded argv.
+Live network materialization remains deferred and `--network` remains a typed
+refusal.
 
 Owner: language-adapter / swarm
 
@@ -333,7 +372,7 @@ ripr fails closed to static_unknown with no card -> limitation_quality = "precis
 The panel now has a typed loader and semantic validator
 (`xtask/src/python_judged_panel.rs`, `cargo xtask python-judged-panel check`),
 an offline replay lane (`xtask/src/python_judged_panel_replay.rs`,
-`cargo xtask python-judged-panel replay`), and an adjudication + reporting
+`cargo xtask python-judged-panel replay --ripr-bin <path> [--out <dir>]`), and an adjudication + reporting
 lane (`xtask/src/python_judged_panel_report.rs`, `cargo xtask
 python-judged-panel adjudicate` / `report`). The manifest-only fixture helper
 only exempts this schema fixture from an unrelated generic requirement; doc
@@ -451,14 +490,15 @@ Landed with #3555 PR C (adjudication + reports):
 | Typed loader + semantic validator | `xtask/src/python_judged_panel.rs` |
 | Panel check command | `cargo xtask python-judged-panel check [--check]`; precommit alias `cargo xtask check-python-judged-panel` |
 | Offline replay lane (implementation) | `xtask/src/python_judged_panel_replay.rs` |
-| Panel replay command | `cargo xtask python-judged-panel replay [--check] [--limit <n>] [--network]` |
-| Replay record output | one record per case at `target/ripr/python-judged-panel/replay/<stable_case_slug(case_id)>.json` — slug collisions fail the run before any execution (`python_judged_panel_replay_record` 0.1: binary/diff/config identity, head+base workspace digests, reconstruction disclosure, typed outcome, comparison) |
+| Panel replay command | `cargo xtask python-judged-panel replay --ripr-bin <path> [--out <dir>] [--check] [--limit <n>] [--network]` |
+| Replay record output | one record per case at `<out>/replay/<stable_case_slug(case_id)>.json` (default `target/ripr/python-judged-panel/replay/`) — slug collisions fail the run before any execution (`python_judged_panel_replay_record` 0.1: binary/diff/config identity, head+base workspace digests, reconstruction disclosure, typed outcome, comparison) |
 | Replay tests | `xtask/src/python_judged_panel_replay.rs` `mod tests` (end-to-end real-binary run, panel immutability, typed mismatches, `not_run` identity, stale/current notes, limit accounting, network refusal, reconstruction, record clearing, slug collisions, comparison availability, owner binding, parse survival, workspace guard) |
 | Adjudication + report lane (implementation) | `xtask/src/python_judged_panel_report.rs` |
 | Panel adjudicate command | `cargo xtask python-judged-panel adjudicate --case <id> --verdict <classification> --role <role> (--reviewer <identity> \| env RIPR_PANEL_ADJUDICATOR) --evidence <ref> [--adjudications <dir>] [--records <dir>]` |
 | Adjudication record output | `target/ripr/python-judged-panel/adjudications/<stable_case_slug(case_id)>.json` (`python_judged_panel_adjudication_record` 0.1: echoed must_not_claim/envelope/direction, cited replay record as advisory reference only, per-role judgments with own evidence citations) |
 | Panel report command | `cargo xtask python-judged-panel report [--records <dir>] [--adjudications <dir>] [--threshold-policy <path>] [--out <dir>] [--check]` |
 | Report output | `target/ripr/python-judged-panel/report.{json,md}` (`python_judged_panel_report` 0.1: byte-stable across runs on identical inputs; separate two-error lattice, guarded denominators, per-threshold non-authoritative evaluation when a policy is supplied) |
+| Current offline evidence packet | `metrics/python-judged-pr-panel/{replay,adjudications,report.json,report.md,README.md}` — retained advisory replay/adjudication evidence for the current synthetic rows; replay records are historical provenance and the byte-stable report is the portable review surface |
 | Spec registration | `policy/doc-artifacts.toml`, `docs/specs/README.md` |
 | Traceability | `.ripr/traceability.toml` |
 

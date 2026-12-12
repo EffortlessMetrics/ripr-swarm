@@ -14,8 +14,10 @@
 //! Naivety bounds (accepted, line-based like the repo's other static policy
 //! scans): string literals and comments that look like module or test items
 //! can add phantom inventory names (lenient direction), and exotic module
-//! declarations (`#[path]`, several `mod` opens on one line, brace placement
-//! other than `mod <ident> {`) can distort module paths. The attribute set
+//! declarations (a `#[path]` inside an inline module, several `mod` opens on
+//! one line, brace placement other than `mod <ident> {`) can distort module
+//! paths. A file-level `#[path = "x.rs"] mod name;` maps `x.rs` to its
+//! declaring module's path. The attribute set
 //! covers `#[test]`, `#[tokio::test]`, `#[rstest]`, `#[test_case(...)]`, and
 //! `#[test_matrix(...)]` forms seen in this workspace.
 
@@ -341,28 +343,72 @@ fn scan_package_tests(dir: &Path) -> Result<Vec<String>, String> {
         if !target_dir.is_dir() {
             continue;
         }
+        let mut files = Vec::new();
         for file in collect_files(&target_dir)? {
             if file.extension().and_then(|value| value.to_str()) != Some("rs") {
                 continue;
             }
-            let relative = file.strip_prefix(&target_dir).map_err(|error| {
-                format!(
-                    "{} is not under {}: {error}",
-                    file.display(),
-                    target_dir.display()
-                )
-            })?;
-            let Some(prefix) = module_prefix(relative, target) else {
+            let relative = file
+                .strip_prefix(&target_dir)
+                .map_err(|error| {
+                    format!(
+                        "{} is not under {}: {error}",
+                        file.display(),
+                        target_dir.display()
+                    )
+                })?
+                .to_path_buf();
+            let text = read_text_lossy(&file)?;
+            files.push((relative, text));
+        }
+        // A `#[path = "x.rs"] mod name;` file keeps its declaring module's
+        // path (`agent.rs` + `agent_tests.rs` is `agent::tests`), not the one
+        // its file name implies (#15193 owner-local test files).
+        // A declaring file that is itself a `#[path]` target passes on its
+        // declared path, so chains resolve whatever the traversal order.
+        let mut declared_by = BTreeMap::<PathBuf, (PathBuf, String)>::new();
+        for (relative, text) in &files {
+            let dir = relative.parent().unwrap_or(Path::new(""));
+            for (literal, name) in path_module_declarations(text) {
+                declared_by.insert(dir.join(literal), (relative.clone(), name));
+            }
+        }
+        for (relative, text) in &files {
+            let Some(prefix) = declared_module_prefix(relative, target, &declared_by) else {
                 continue;
             };
-            let text = read_text_lossy(&file)?;
-            scan_file(&text, &prefix, &mut names);
+            scan_file(text, &prefix, &mut names);
         }
     }
     names.sort();
     names.dedup();
     Ok(names)
 }
+
+/// The module path of `relative`: its `#[path]` declarer's path plus the
+/// declared name when one exists (followed through chains), else the path its
+/// location implies. A chain longer than the cap or a cycle yields `None`.
+fn declared_module_prefix(
+    relative: &Path,
+    target: &str,
+    declared_by: &BTreeMap<PathBuf, (PathBuf, String)>,
+) -> Option<Vec<String>> {
+    let mut names = Vec::new();
+    let mut current = relative.to_path_buf();
+    for _ in 0..MAX_PATH_CHAIN {
+        let Some((declarer, name)) = declared_by.get(&current) else {
+            let mut prefix = module_prefix(&current, target)?;
+            prefix.extend(names.into_iter().rev());
+            return Some(prefix);
+        };
+        names.push(name.clone());
+        current = declarer.clone();
+    }
+    None
+}
+
+/// Longest `#[path]` declaration chain followed before giving up.
+const MAX_PATH_CHAIN: usize = 16;
 
 /// Map a file path (relative to `src/` or `tests/`) to its Rust module path.
 ///
@@ -393,6 +439,105 @@ fn module_prefix(relative: &Path, target: &str) -> Option<Vec<String>> {
     }
     components.extend(stem_segment);
     Some(components)
+}
+
+/// `#[path = "<literal>"]` attributes followed, within the attribute block, by
+/// a brace-less `mod <name>;` declaration: `(literal, name)` pairs. Only a
+/// plain relative literal is returned; the declaring file must not itself be
+/// inside an inline module (the repository's relocated owners are not).
+fn path_module_declarations(text: &str) -> Vec<(String, String)> {
+    let lines: Vec<&str> = text
+        .lines()
+        .map(|line| strip_line_comment(line).trim())
+        .collect();
+    let mut found = Vec::new();
+    for (index, line) in lines.iter().enumerate() {
+        let Some(rest) = line.strip_prefix("#[path") else {
+            continue;
+        };
+        let Some(literal) = rest
+            .trim_start()
+            .strip_prefix('=')
+            .map(str::trim_start)
+            .and_then(|value| value.strip_prefix('"'))
+            .and_then(|value| value.split_once("\"]"))
+        else {
+            continue;
+        };
+        let (literal, same_line) = (literal.0, literal.1.trim());
+        if literal.is_empty() || literal.starts_with('/') || literal.contains("..") {
+            continue;
+        }
+        // `#[path = "x.rs"] mod x;` on one line binds to that `mod` alone, never
+        // to a later line's declaration.
+        let same_line = strip_leading_attributes(same_line);
+        if !same_line.is_empty() {
+            if let Some(name) = brace_less_module(same_line) {
+                found.push((literal.to_string(), name));
+            }
+            continue;
+        }
+        // Later attribute-only, blank and comment lines stay in the attribute
+        // block; the first line with an item (after its own leading attributes)
+        // decides the binding.
+        for next in lines.iter().skip(index + 1).take(MAX_FN_LOOKAHEAD) {
+            let item = strip_leading_attributes(next);
+            if item.is_empty() {
+                continue;
+            }
+            if let Some(name) = brace_less_module(item) {
+                found.push((literal.to_string(), name));
+            }
+            break;
+        }
+    }
+    found
+}
+
+/// Drop complete leading `#[...]` attributes from one trimmed line. An
+/// attribute that does not close on the line is kept, so the line reads as an
+/// unfinished attribute rather than as an item.
+fn strip_leading_attributes(mut line: &str) -> &str {
+    while let Some(body) = line.strip_prefix("#[") {
+        let mut depth = 1usize;
+        let mut end = None;
+        for (idx, ch) in body.char_indices() {
+            match ch {
+                '[' => depth += 1,
+                ']' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        end = Some(idx);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let Some(end) = end else {
+            return "";
+        };
+        line = body[end + 1..].trim_start();
+    }
+    line
+}
+
+/// `[pub[(..)]] mod <ident>;` -> `<ident>`.
+fn brace_less_module(line: &str) -> Option<String> {
+    let body = line.strip_suffix(';')?;
+    let rest = body
+        .split_once("mod ")
+        .map(|(head, tail)| (head.trim(), tail.trim()))?;
+    let (head, name) = rest;
+    if !(head.is_empty() || head.starts_with("pub")) {
+        return None;
+    }
+    let valid = name
+        .chars()
+        .next()
+        .is_some_and(|ch| ch.is_alphabetic() || ch == '_')
+        && name.chars().all(|ch| ch.is_alphanumeric() || ch == '_');
+    valid.then(|| name.to_string())
 }
 
 /// Largest number of lines an attribute may be ahead of its `fn` item.
@@ -729,6 +874,113 @@ mod tests {
             .resolve(&default_scope)
             .map_err(|error| format!("default-members scope did not resolve: {error}"))?;
         let _ = std::fs::remove_dir_all(&root);
+        Ok(())
+    }
+
+    #[test]
+    fn path_declared_module_file_keeps_its_declaring_module_path() -> Result<(), String> {
+        let root = temp_root("path-module");
+        write(
+            &root.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"crates/gamma\"]\n",
+        )?;
+        write(
+            &root.join("crates/gamma/Cargo.toml"),
+            "[package]\nname = \"gamma\"\n",
+        )?;
+        write(&root.join("crates/gamma/src/lib.rs"), "mod cli;\n")?;
+        write(&root.join("crates/gamma/src/cli/mod.rs"), "mod agent;\n")?;
+        write(
+            &root.join("crates/gamma/src/cli/agent.rs"),
+            "pub fn run() {}\n#[cfg(test)]\n#[path = \"agent_tests.rs\"]\nmod tests;\n",
+        )?;
+        write(
+            &root.join("crates/gamma/src/cli/agent_tests.rs"),
+            "#[test]\nfn moved_case() {}\n",
+        )?;
+        let inventory = TestInventory::scan_workspace(&root)?;
+        let declared = parse_cargo_test_command(
+            "cargo test -p gamma --lib cli::agent::tests::moved_case -- --exact",
+        )?;
+        let resolved = inventory.resolve(&declared);
+        let file_named =
+            parse_cargo_test_command("cargo test -p gamma cli::agent_tests::moved_case")?;
+        let phantom = inventory.resolve(&file_named).is_ok();
+        let _ = std::fs::remove_dir_all(&root);
+        resolved.map_err(|error| format!("#[path] module test did not resolve: {error}"))?;
+        if phantom {
+            return Err(
+                "the file-name module path resolved; the #[path] file was scanned twice"
+                    .to_string(),
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn path_attribute_binds_only_its_own_module_declaration() {
+        let same_line = super::path_module_declarations("#[path = \"a.rs\"] mod a;\nmod b;\n");
+        assert_eq!(same_line, vec![("a.rs".to_string(), "a".to_string())]);
+        let unbound = super::path_module_declarations("#[path = \"a.rs\"] fn f() {}\nmod b;\n");
+        assert!(unbound.is_empty(), "{unbound:?}");
+        let commented = super::path_module_declarations(
+            "#[cfg(test)]\n#[path = \"t.rs\"]\n\n// moved out of line\n/// tests\nmod tests;\n",
+        );
+        assert_eq!(commented, vec![("t.rs".to_string(), "tests".to_string())]);
+        let other_item =
+            super::path_module_declarations("#[path = \"t.rs\"]\nfn f() {}\nmod tests;\n");
+        assert!(other_item.is_empty(), "{other_item:?}");
+        let attributed = super::path_module_declarations(
+            "#[path = \"cases.rs\"]\n#[cfg(test)] mod actual;\nmod later;\n",
+        );
+        assert_eq!(
+            attributed,
+            vec![("cases.rs".to_string(), "actual".to_string())]
+        );
+        let trailing = super::path_module_declarations(
+            "#[path = \"cases.rs\"] // moved tests\nmod tests; // out of line\n",
+        );
+        assert_eq!(
+            trailing,
+            vec![("cases.rs".to_string(), "tests".to_string())]
+        );
+        let quoted = super::path_module_declarations("#[path = \"a//b.rs\"]\nmod tests;\n");
+        assert_eq!(quoted, vec![("a//b.rs".to_string(), "tests".to_string())]);
+    }
+
+    #[test]
+    fn path_declared_module_chain_keeps_the_first_declaring_module_path() -> Result<(), String> {
+        let root = temp_root("path-module-chain");
+        write(
+            &root.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"crates/delta\"]\n",
+        )?;
+        write(
+            &root.join("crates/delta/Cargo.toml"),
+            "[package]\nname = \"delta\"\n",
+        )?;
+        write(
+            &root.join("crates/delta/src/lib.rs"),
+            "#[path = \"renamed.rs\"]\nmod owner;\n",
+        )?;
+        write(
+            &root.join("crates/delta/src/renamed.rs"),
+            "#[cfg(test)]\n#[path = \"cases.rs\"]\nmod tests;\n",
+        )?;
+        write(
+            &root.join("crates/delta/src/cases.rs"),
+            "#[test]\nfn case() {}\n",
+        )?;
+        let inventory = TestInventory::scan_workspace(&root)?;
+        let declared = parse_cargo_test_command("cargo test -p delta --lib owner::tests::case")?;
+        let resolved = inventory.resolve(&declared);
+        let file_named = parse_cargo_test_command("cargo test -p delta renamed::tests::case")?;
+        let phantom = inventory.resolve(&file_named).is_ok();
+        let _ = std::fs::remove_dir_all(&root);
+        resolved.map_err(|error| format!("chained #[path] test did not resolve: {error}"))?;
+        if phantom {
+            return Err("the intermediate file name resolved instead of owner".to_string());
+        }
         Ok(())
     }
 

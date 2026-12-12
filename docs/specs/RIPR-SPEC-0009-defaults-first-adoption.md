@@ -44,6 +44,21 @@ The default contract is:
   write the error and accepted list to stderr, leave stdout empty, and create
   no files. A missing provider retains the missing-value refusal. Valid
   `github` and `gitlab` parsing, preview, and generated file contents remain unchanged.
+- `ripr init` refuses (exit 2, no files written) when `--ci`, `--agents` or
+  `--root` is followed by another flag instead of a value, and when `--ci` is
+  repeated: one run generates one CI provider (#15259). A directory at
+  `ripr.toml` or the CI workflow path is refused without a `--force` hint,
+  because `--force` cannot replace a directory. Under `--json` these usage
+  refusals write the typed `cli_refusal` document.
+- `ripr init --ci github|gitlab` refuses a `--root` below its Git work-tree top
+  level (#15389): GitHub and GitLab read CI files only from the repository root,
+  and the generated commands analyze the checkout root. The refusal exits 2, applies
+  to `--dry-run` too, writes nothing (no `ripr.toml`, no CI file, neither in the
+  subdirectory nor at the top level), and names
+  `ripr init --ci <provider> --root <toplevel>` as the next step, or dropping
+  `--ci` to write only `ripr.toml`. A root outside Git, or one whose Git probe
+  fails, keeps the previous behaviour; without `--ci`, subdirectory roots are
+  unchanged.
 - With a lossless root, successful `ripr init --ci github` names the generated
   workflow and tells the adopter to review and commit it, then open or update
   a pull request and read the advisory job summary. Successful `ripr init --ci gitlab`
@@ -77,7 +92,44 @@ The default contract is:
   directory leaves behind. A bare filesystem or drive root keeps its spelling.
 - A missing `ripr.toml` and a freshly generated `ripr.toml` should produce
   equivalent default policy behavior, except for filesystem artifacts
-  intentionally created by `init` or other commands.
+  intentionally created by `init` or other commands. One deliberate exception
+  is in `[languages] enabled`. When it writes that list, `init` also enables
+  TypeScript for analyzable source directly inside an immediate child
+  directory, such as `web/pricing.ts`. That layout is not a no-config marker
+  (#13788). The rule skips hidden, excluded and `docs` directories, `.d.ts` and
+  generated names, deeper nesting, and `test`/`tests` beside a `Cargo.toml`
+  (compared with the host path case rule). It lives only in the reviewable file
+  `init` writes, so `doctor` does not ask the user to enable a language that
+  `init` could have enabled. No-config detection is unchanged.
+- `ripr init --agents` writes language-appropriate agent instructions. The
+  Rust block stays byte-identical to `docs/AGENT_QUICKSTART.md`; a preview
+  language (Python, TypeScript/JavaScript) gets its own test runner and
+  assertion advice, an advisory label, and the same fail-closed DONE/STOP
+  rules. Every language variant, including mixed roots, uses one compact
+  post-edit `check --format agent` report for VERIFY and DONE; its final
+  producer-owned `verify=` record enforces complete outcome, equal full
+  findings/exposed counts and source/scope currentness. A missing, refused or
+  cut-off record cannot establish completion. JSON drilldown is not required.
+  The DETAIL step (`ripr explain`, then `ripr context`) is skipped only when a
+  gap row's `missing=` is one complete code value; it is followed when
+  `missing=` is `-`, prose, clipped (`…`) or carries the renderer's
+  `(+N more)` count of further distinct missing discriminator values.
+  A language counts
+  only when it is both detected and enabled in the effective
+  `[languages].enabled` (the config this run writes, else the one it keeps,
+  with an unreadable config enabling none); a detected language that is not
+  enabled is named as not analyzed instead of promised. The Cursor rule's
+  front-matter globs follow the same languages, and `--force` refreshes that
+  front matter only when it exactly matches a shape ripr generated;
+  user-authored front matter and content outside the markers stay untouched.
+- `ripr init --mcp` suggests `--agents cursor --mcp` for Cursor only when the
+  run does not already plan `.cursor/mcp.json`.
+- When `ripr init --agents` writes agent instructions, it prints optional MCP
+  setup commands only if the run does not plan `.mcp.json`. When the run plans
+  `.mcp.json`, it prints the project-specific client hints, including when an
+  existing `ripr` entry is left unchanged. The Claude Code and Cursor setup
+  commands retain `--root` when needed and show a PowerShell form when a
+  supported translation is needed.
 - Explicit CLI flags and LSP initialization options override repo config.
 - Repo config overrides built-in defaults.
 - Config discovery stops at a `.git` directory entry, including a dangling or
@@ -101,6 +153,11 @@ The default contract is:
   with conservative severities.
 
 ### CLI value diagnostics and option help
+
+The overview help gives `ripr init --agents all` as the agent setup command.
+`ripr init --help` and `ripr help init` describe the targets and instruction
+files. These routes provide usable setup instructions in projects without
+a copy of RIPR's source documentation.
 
 `ripr diff --format` accepts `human`, `text`, `md`, `markdown`, and `json`.
 The first four retain human output; `json` retains JSON output. Unknown values
@@ -128,6 +185,16 @@ remain accepted by the parser. The rendered `doctor` option line names
 `--profile NAME`, `analysis` as the default, and `source-build` as the
 alternative. Both profiles remain accepted. Help exits 0 with empty stderr;
 invalid or missing option values remain usage errors with exit 2.
+
+Misplacing `pilot` under `ripr agent` still refuses with exit 2. Only the exact
+`pilot` token adds guidance to the usual unknown-subcommand diagnostic:
+`pilot` is a top-level command; try `ripr pilot --root <dir>`. The accepted
+agent subcommand list stays the same and the hint does not dispatch the pilot.
+Plain output keeps stdout empty and writes the `ripr: `-prefixed diagnostic to
+stderr. With `--json`, the exit and stderr stay the same, and stdout carries
+the existing typed refusal (`unknown_value`, token `pilot`, the same message, and
+`next: null`). Other unknown agent subcommands keep their existing diagnostics
+(#16373).
 
 ## Surface Defaults
 
@@ -214,6 +281,19 @@ nearest Cargo package or JavaScript/Python workspace declaration, then a
 verified Git work-tree root. `ripr cache` shares this resolver. Explicit
 `--root` remains authoritative.
 
+`ripr pilot` preserves an explicit narrow root too (#16556). When its current
+Rust change has limited or unavailable package attribution, the shared scope
+producer's typed limitation makes the ranking incomplete across terminal,
+Markdown and JSON output. Any count remains a lower bound, and no snapshot
+comparison is offered as the missing-scope remedy. A verified, lossless Cargo
+ancestor may be offered as a quoted recovery command with its output directory
+bound to that root. Agent Status reconstructs this command from the structured
+root fact only while it remains a strict Cargo ancestor within the selected
+root's current Git work tree; saved command text is not command authority.
+Without a verified ancestor, it preserves the incomplete warning and offers
+no next command. A correct-root gap or genuinely clean result keeps its
+existing behavior.
+
 Structural-marker hardening (#8126) narrows the former field-presence rule:
 `package.json` marks a workspace only when its top-level `workspaces` value is
 an array or object, including Yarn object forms. String, number, Boolean, and
@@ -272,11 +352,31 @@ seams and found none" explanation stays secondary. Disabled preview languages
 still list the route in the languages section. JSON `language_routes` and
 `current_change.top_recommendation_in_change` are unchanged (#3906, #7665).
 When a zero-finding Python route is listed as unscanned, the Markdown summary omits the Python preview section exactly as the terminal does, so the two renderers agree (#11297).
-When Rust seams exist, the human output is unchanged and other languages are
-listed only in `pilot-summary.json` `language_routes`.
+When Rust seams exist, other languages remain supplementary to the Rust repair
+route, but terminal, Markdown and `pilot-summary.json` all disclose them; the
+ranked-gap scope is the Rust seam scan rather than whole-repository coverage.
+Source languages with no adapter, such as Go, also bound that scope; their
+existing `unanalyzed_languages` counts remain visible without inventing an
+analysis route. The terminal points to `pilot-summary.json` for scope and
+counts, and to `agent-seam-packets.json` for the ranked seam handoff.
+When all Rust seams are strongly gripped, supplementary routes still provide
+the next step for unscanned languages. An actual Rust or Python repair keeps
+priority, and Rust read/parse/seam limitations keep their recovery guidance.
+Incomplete package attribution also keeps its existing recovery: mixed-language
+counts remain lower bounds within the Rust scope, and language routes do not
+replace the incomplete-scope close or restore a snapshot comparison. An empty
+Rust seam inventory does not clear that package-attribution limit.
+The language inventory also withholds the check command and guidance that
+repeats it at that incomplete root, while retaining file counts and enablement
+disclosures. Typed JSON route metadata remains available for diagnosis. A
+work-tree blocker retains its separate saved-patch remedy.
+An empty actionable ranking does not justify adding an unnamed focused test
+or a whole-repository clean claim. Markdown says the Rust scan did not run
+when Rust is absent or disabled; a numeric zero requires an actual Rust scan.
 
-Pilot's ranking is repo-wide, but a developer who just ran `ripr check` on a
-branch reads its top recommendation as the next step for that change. Pilot
+Pilot's Rust ranking is repository-wide within its disclosed language scope,
+but a developer who just ran `ripr check` on a branch reads its top
+recommendation as the next step for that change. Pilot
 therefore loads the current change (the default base, resolved as `ripr check`
 resolves it, against the live working tree when it has uncommitted tracked
 changes, otherwise `<base>...HEAD`), ranks actionable seams on its changed
@@ -290,10 +390,10 @@ survives cached facts and classifications. When the change has no ranked seam, p
 gap is not on a line you changed, says why no seam on the change ranks
 (pilot withholds its seams as static limitations, they are already gripped,
 intentional or suppressed, the pilot limit left spots unchecked, the change is
-in a file pilot's repo-wide ranking leaves out by design (a Cargo build script,
-repository automation under `xtask/`, or a crate source declared outside
-`src`, which only diff analysis covers, also named after a reason drawn from
-the change's analyzed seams; #6944), or no seam
+in a file pilot's repo-wide ranking leaves out by design (a Cargo build script
+or repository automation under `xtask/`, which only diff analysis covers, also
+named after a reason drawn from the change's analyzed seams; #6944; a crate
+source declared outside `src` is ranked like `src/`, #16045), or no seam
 pilot analyzed is on a changed line), and names `ripr check` for the change
 itself, with `--worktree` when the change is uncommitted, since plain `ripr
 check` reads committed history only. When the repo-exposure seam limit cuts
@@ -589,6 +689,23 @@ when a user runs ripr init without --force,
 then ripr exits with an actionable message and leaves the file unchanged.
 ```
 
+### Init agent instructions follow the analyzed languages
+
+```text
+Given a Python repository whose ripr.toml enables Python,
+when a user runs ripr init --agents all,
+then CLAUDE.md, AGENTS.md and the Cursor rule carry the Python preview loop
+(pytest advice, `**/*.py` globs) without cargo or Rust-only repair commands.
+VERIFY requests one compact post-edit check; DONE reuses that report and
+requires exit 0 and its final verify=complete record. Preview and mixed
+language loops do not request full JSON or fields absent from compact output.
+If ripr.toml enables only rust, the Python loop is not written and the block
+says Python files are not analyzed.
+After Python is added to a Rust repository, ripr init --agents cursor --force
+rewrites ripr's own Cursor front matter to the new globs and keeps the user's
+notes outside the markers and any user-authored front matter unchanged.
+```
+
 ### Init provider recovery does not initialize a rejected value
 
 ```text
@@ -655,10 +772,37 @@ when a user runs ripr pilot,
 then the Top recommendation stays "none" while the languages section still
 names the check route.
 
-Given a workspace with Rust seams and other-language files,
+Given a workspace with Rust seams and routed preview-language files,
 when a user runs ripr pilot,
-then the terminal and Markdown output are unchanged and pilot-summary.json
-lists the other languages under language_routes with state supplementary.
+then the terminal and Markdown name the other-language files pilot did not
+scan, limit the ranked-gap scope to the Rust seam scan rather than claiming
+whole-repository coverage, and pilot-summary.json lists the other languages
+under language_routes with state supplementary.
+```
+
+### Pilot preserves the scope of an empty mixed-language ranking
+
+```text
+Given a nonempty Rust seam inventory whose seams are all strongly gripped,
+and a discovered TypeScript file,
+when a user runs ripr pilot,
+then language_routes remains supplementary, the actionable ranking is empty,
+and both human next steps use the existing typed language route rather than
+claiming the whole repository is clean or requesting an unnamed test.
+If a Rust limitation prevented a complete scan, its recovery stays visible;
+if a Python repair card exists, its actual repair remains the next step.
+```
+
+### Pilot distinguishes unscanned source from a measured zero
+
+```text
+Given a Python-only root or a root where Rust is disabled,
+when a user runs ripr pilot,
+then Markdown says the Rust scan did not run instead of reporting a measured
+zero.
+Given ranked Rust seams and unsupported Go files,
+then human counts are bounded to Rust and name the existing Go file count,
+while JSON retains that count in unanalyzed_languages without a Go route.
 ```
 
 ### Pilot discloses absent changed-file coverage and recovery
@@ -738,9 +882,11 @@ then the ripr check command pilot names carries --worktree.
 
 Given no current change, or a root where the diff cannot be loaded,
 when a user runs ripr pilot,
-then the ranking is unchanged, the terminal and Markdown name the whole
-repository as pilot's scope, and pilot-summary.json records current_change
-state no_change or unavailable.
+then the ranking is unchanged, the terminal and Markdown name pilot's actual
+repository scope (the whole repository for a Rust-only repository, otherwise
+the Rust seam scan when one ran or no repository-wide ranking when it did
+not), and pilot-summary.json records current_change state
+no_change or unavailable.
 ```
 
 ### Human handoff labels an assertion with placeholders as a shape
@@ -749,7 +895,9 @@ A suggested assertion that carries `/* ... */` placeholders for values only the
 developer knows (for example `assert_eq!(total(/* boundary input where a >= b
 */), /* expected */)`) is printed in human handoff output as
 `assertion shape: ...`, followed by a note to replace each `/* ... */` comment
-with a real value from the developer's test before using it. Any other
+with a real value from the developer's test before using it, where the
+expected value is what the changed code produces now; an input the change
+left alone keeps its value (#15361). Any other
 assertion text keeps its existing label and gets no note. The same fill-in note
 follows other human handoff lines that print the placeholder string under a
 different field name (`Focused proof intent`, Markdown `Assertion shape`,
@@ -867,6 +1015,13 @@ Current tests and reports that support the contract:
 - `crates/ripr/src/cli/mod.rs::tests::run_dispatches_check_parse_errors`
 - `crates/ripr/src/cli/mod.rs::tests::run_treats_a_repeated_global_verbose_as_one_enable`
 - `crates/ripr/src/cli/execute.rs::tests::execute_dispatches_subcommand_args_without_reparsing_argv`
+- `crates/ripr/tests/cli_smoke/cli_value_contracts.rs::misplaced_agent_pilot_preserves_usage_refusal_and_suggests_top_level`
+- `crates/ripr/src/cli/commands/init_agents.rs::tests::detected_but_not_enabled_languages_are_not_promised`
+- `crates/ripr/src/cli/commands/init_agents.rs::tests::force_refreshes_generated_cursor_frontmatter_but_not_user_frontmatter`
+- `crates/ripr/src/cli/commands/init_agents.rs::tests::python_block_names_pytest_and_does_not_promise_guided_repair`
+- `crates/ripr/tests/cli_smoke.rs::init_agents_writes_language_appropriate_instructions`
+- `crates/ripr/tests/cli_smoke/init_ci_guidance.rs::init_ci_refuses_a_root_below_the_git_toplevel_and_writes_nothing`
+- `crates/ripr/tests/cli_smoke/init_ci_guidance.rs::init_ci_keeps_the_toplevel_root_and_subdir_without_ci`
 
 - `crates/ripr/tests/pilot_missing_changed_files.rs::pilot_discloses_sparse_missing_changed_file_and_recovers_same_head`
 - `crates/ripr/tests/pilot_missing_changed_files.rs::pilot_discloses_mixed_missing_changed_file_even_with_changed_recommendation`
@@ -947,9 +1102,14 @@ Current tests and reports that support the contract:
 - `crates/ripr/src/output/pilot/tests.rs::pilot_summary_json_projects_python_first_use_repair_card`
 - `crates/ripr/src/output/pilot/tests.rs::pilot_markdown_and_terminal_use_python_repair_card_when_no_seam_ranked`
 - `crates/ripr/src/output/pilot/tests.rs::pilot_language_routes_state_follows_rust_seams_and_discovered_languages`
-- `crates/ripr/src/output/pilot/tests.rs::pilot_renderers_show_language_routes_only_without_rust_seams`
+- `crates/ripr/src/output/pilot/tests.rs::pilot_strongly_gripped_rust_keeps_supplementary_language_follow_up`
+- `crates/ripr/src/output/pilot/tests.rs::pilot_mixed_scope_keeps_incomplete_counts_and_follow_up`
+- `crates/ripr/src/output/pilot/tests.rs::pilot_supplementary_routes_preserve_rust_and_python_repair_priority`
+- `crates/ripr/src/output/pilot/tests.rs::pilot_names_unanalyzed_languages_instead_of_an_empty_complete_ranking`
+- `crates/ripr/src/output/pilot/tests.rs::pilot_renderers_disclose_language_routes_with_or_without_rust_seams`
 - `crates/ripr/src/output/pilot/tests.rs::pilot_headline_names_supported_language_check_route_when_no_rust_seams`
 - `crates/ripr/src/output/pilot/tests.rs::pilot_markdown_python_preview_matches_terminal_unscanned_gate`
+- `crates/ripr/tests/cli_smoke.rs::pilot_excludes_rust_when_disabled_in_language_config`
 - `crates/ripr/tests/cli_smoke.rs::pilot_writes_default_packet_outputs_for_boundary_gap_fixture`
 - `crates/ripr/src/cli/commands/pilot.rs::tests::timed_out_pilot_removes_prior_run_packet_siblings`
 - `crates/ripr/src/cli/commands/pilot.rs::tests::remove_unwritten_timeout_packet_siblings_is_a_no_op_when_absent`
@@ -961,6 +1121,7 @@ Current tests and reports that support the contract:
 - `crates/ripr/tests/cli_smoke/pilot_timeout_retry.rs::timeout_json_retry_replays_as_json_from_a_foreign_directory`
 - `crates/ripr/src/cli/commands/pilot.rs::tests::pilot_default_extension_wall_clock_stays_within_total_budget`
 - `crates/ripr/src/cli/commands/pilot.rs::tests::pilot_extension_notice_fires_at_first_phase_boundary`
+- `crates/ripr/src/cli/commands/pilot.rs::tests::pilot_extension_notice_fires_when_one_wait_crosses_both_boundaries`
 - `crates/ripr/tests/cli_smoke/pilot_wall_budget.rs::many_function_pilot_hard_timeout_exits_within_cancel_grace`
 - `crates/ripr/src/output/pilot/tests.rs::timeout_summary_md_explains_partial_status_and_retry_command`
 - `crates/ripr/tests/cli_smoke.rs::pilot_accepts_python_project_without_ripr_config`
@@ -970,7 +1131,7 @@ Current tests and reports that support the contract:
 - `crates/ripr/tests/cli_smoke.rs::pilot_names_typescript_diff_first_route_when_repo_has_no_rust_seams`
 - `crates/ripr/tests/cli_smoke.rs::pilot_names_python_check_route_when_repo_has_no_rust_seams`
 - `crates/ripr/tests/cli_smoke.rs::pilot_says_perl_is_unavailable_when_repo_has_no_rust_seams`
-- `crates/ripr/tests/cli_smoke.rs::pilot_keeps_rust_output_byte_identical_when_rust_seams_exist`
+- `crates/ripr/tests/cli_smoke.rs::pilot_discloses_unscanned_languages_when_rust_seams_exist`
 - `crates/ripr/src/output/outcome/mod.rs::tests::targeted_test_outcome_report_buckets_seam_movement`
 - `crates/ripr/src/output/outcome/mod.rs::tests::targeted_test_outcome_json_and_markdown_are_structured`
 - `crates/ripr/src/output/outcome/mod.rs::tests::targeted_test_outcome_from_repo_exposure_json_parses_static_evidence`
@@ -1007,6 +1168,9 @@ Current implementation pieces:
 - `crates/ripr/src/cli/commands.rs` exposes `init`, `pilot`, `outcome`, `check`,
   `explain`, `context`, `doctor`, and `lsp`; `init --ci github` writes the
   advisory GitHub Actions report workflow with optional SARIF rendering/upload.
+- `crates/ripr/src/cli/commands/init_agents.rs` owns the language-sensitive
+  `ripr init --agents` block and Cursor front matter; `crates/ripr/src/cli/commands/init.rs`
+  passes it the effective enabled languages.
 - `crates/ripr/src/app.rs` orchestrates config-aware analysis entry points.
 - `crates/ripr/src/output/agent_seam_packets.rs` renders targeted-test work
   orders.

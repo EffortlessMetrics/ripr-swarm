@@ -117,9 +117,9 @@ fn given_a_handler_that_asserts_or_nests_a_failure_then_the_try_body_is_read() {
 #[test]
 fn given_a_qualified_or_starred_catch_then_swallowing_still_hides_the_try_body() {
     assert_eq!(
-        assertion_count(
-            "    try:\n        assert f(3) == 21\n    except builtins.AssertionError:\n        pass\n"
-        ),
+        first(
+            "import builtins\nfrom m import f\ndef test_x():\n    try:\n        assert f(3) == 21\n    except builtins.AssertionError:\n        pass\n"
+        ).assertions.len(),
         0
     );
     assert_eq!(
@@ -179,6 +179,45 @@ fn given_an_empty_parametrize_table_then_the_test_is_activation_controlled() {
     assert_eq!(activation_control(&first(filled)), None);
 }
 
+/// #17845 follow-up: a table whose every row carries an unconditional
+/// `pytest.mark.skip` runs no case (pytest reports `2 skipped`), so the test is
+/// activation-controlled like a skipped test. A table with any row that runs,
+/// or with an xfail row (its body still runs), is not.
+#[test]
+fn given_a_table_whose_every_row_is_skipped_then_the_test_is_activation_controlled() {
+    let skip = "pytest.param(3, 7, 21, marks=pytest.mark.skip)";
+    let skip_reason = "pytest.param(2, 2, 4, marks=pytest.mark.skip(reason='later'))";
+    for rows in [
+        format!("[{skip}]"),
+        format!("[{skip}, {skip_reason}]"),
+        format!("({skip}, pytest.param(1, 1, 1, marks=[pytest.mark.slow, pytest.mark.skip]))"),
+    ] {
+        let source = format!(
+            "import pytest\n\n@pytest.mark.parametrize('a,b,want', {rows})\ndef test_x(a, b, want):\n    assert a * b == want\n"
+        );
+        assert!(activation_control(&first(&source)).is_some(), "{rows}");
+        let method = format!(
+            "import pytest\n\n\nclass TestX:\n    @pytest.mark.parametrize('a,b,want', {rows})\n    def test_x(self, a, b, want):\n        assert a * b == want\n"
+        );
+        assert!(
+            activation_control(&first(&method)).is_some(),
+            "method {rows}"
+        );
+    }
+    for rows in [
+        format!("[{skip}, (2, 2, 4)]"),
+        format!("[{skip}, pytest.param(2, 2, 4, marks=pytest.mark.xfail)]"),
+        "[pytest.param(2, 2, 4, marks=pytest.mark.xfail)]".to_string(),
+        "[pytest.param(2, 2, 4, marks=pytest.mark.skipif(X, reason='r'))]".to_string(),
+        format!("[{skip}, ROW]"),
+    ] {
+        let source = format!(
+            "import pytest\n\n@pytest.mark.parametrize('a,b,want', {rows})\ndef test_x(a, b, want):\n    assert a * b == want\n"
+        );
+        assert_eq!(activation_control(&first(&source)), None, "{rows}");
+    }
+}
+
 #[test]
 fn given_a_module_level_skip_then_every_test_in_the_file_is_activation_controlled() {
     for header in [
@@ -200,6 +239,106 @@ fn given_a_module_level_skip_then_every_test_in_the_file_is_activation_controlle
             "{header}"
         );
     }
+}
+
+fn controlled(source: &str) -> Vec<bool> {
+    parse(source)
+        .iter()
+        .map(|test| activation_control(test).is_some())
+        .collect()
+}
+
+#[test]
+fn a_skip_mark_behind_a_module_name_controls_the_tests_it_decorates() {
+    for (alias, decorator) in [
+        ("needs = pytest.mark.skipif(not HAS, reason='no')", "@needs"),
+        ("needs = pytest.mark.skip(reason='no')", "@needs"),
+        ("needs = pytest.mark.skip", "@needs"),
+        ("needs = pytest.mark.xfail(reason='no')", "@needs"),
+        ("needs = unittest.skip('slow')", "@needs"),
+        ("needs = unittest.skipUnless(HAS, 'no')", "@needs"),
+    ] {
+        let source = format!(
+            "import pytest\nimport unittest\n{alias}\n\n\n{decorator}\ndef test_a():\n    assert 1 == 1\n\n\ndef test_b():\n    assert 2 == 2\n"
+        );
+        assert_eq!(controlled(&source), vec![true, false], "{alias}");
+    }
+}
+
+#[test]
+fn a_named_skip_mark_on_a_class_method_or_pytestmark_controls_its_tests() {
+    let header = "import pytest\nneeds = pytest.mark.skipif(not HAS, reason='no')\n\n\n";
+    // On the class: both methods. On one method: that method only.
+    assert_eq!(
+        controlled(&format!(
+            "{header}@needs\nclass TestP:\n    def test_a(self):\n        assert 1 == 1\n\n    def test_b(self):\n        assert 2 == 2\n\n\ndef test_c():\n    assert 3 == 3\n"
+        )),
+        vec![true, true, false]
+    );
+    assert_eq!(
+        controlled(&format!(
+            "{header}class TestP:\n    @needs\n    def test_a(self):\n        assert 1 == 1\n\n    def test_b(self):\n        assert 2 == 2\n"
+        )),
+        vec![true, false]
+    );
+    // Module `pytestmark` naming the alias, alone or in a list.
+    for mark in [
+        "pytestmark = needs",
+        "pytestmark = [needs]",
+        "pytestmark = (needs,)",
+    ] {
+        assert_eq!(
+            controlled(&format!(
+                "{header}{mark}\n\n\ndef test_a():\n    assert 1 == 1\n\n\ndef test_b():\n    assert 2 == 2\n"
+            )),
+            vec![true, true],
+            "{mark}"
+        );
+    }
+    // A class-body `pytestmark`, inline or through the alias, controls that class only.
+    for mark in [
+        "pytestmark = pytest.mark.skip(reason='no')",
+        "pytestmark = [pytest.mark.skipif(not HAS, reason='no')]",
+        "pytestmark = needs",
+    ] {
+        assert_eq!(
+            controlled(&format!(
+                "{header}class TestP:\n    {mark}\n\n    def test_a(self):\n        assert 1 == 1\n\n\nclass TestQ:\n    def test_b(self):\n        assert 2 == 2\n"
+            )),
+            vec![true, false],
+            "{mark}"
+        );
+    }
+}
+
+#[test]
+fn a_name_that_is_not_one_skip_mark_controls_nothing() {
+    for alias in [
+        // Not a skip mark.
+        "needs = pytest.mark.slow",
+        "needs = pytest.mark.parametrize('n', [1])",
+        "needs = functools.wraps(helper)",
+        // A literal condition that never triggers.
+        "needs = pytest.mark.skipif(False, reason='no')",
+        // Bound twice: which mark the decorator names is not established.
+        "needs = pytest.mark.skip(reason='no')\nneeds = pytest.mark.slow",
+        "needs = pytest.mark.slow\nif HAS:\n    needs = pytest.mark.skip(reason='no')",
+        // Not a plain single-name binding.
+        "needs, other = pytest.mark.skip, pytest.mark.slow",
+        "marks.needs = pytest.mark.skip(reason='no')",
+    ] {
+        let source = format!(
+            "import functools\nimport pytest\n{alias}\n\n\n@needs\ndef test_a():\n    assert 1 == 1\n"
+        );
+        assert_eq!(controlled(&source), vec![false], "{alias}");
+    }
+    // A class-body `pytestmark` that is not a skip mark.
+    assert_eq!(
+        controlled(
+            "import pytest\n\n\nclass TestP:\n    pytestmark = pytest.mark.slow\n\n    def test_a(self):\n        assert 1 == 1\n"
+        ),
+        vec![false]
+    );
 }
 
 #[test]
@@ -429,4 +568,222 @@ fn given_distinct_or_wrapping_bindings_then_no_test_is_shadowed() {
             "{source}"
         );
     }
+}
+
+#[test]
+fn ordered_handler_reraise_before_broad_swallow_keeps_assertion() {
+    assert_eq!(
+        assertion_count(
+            "    try:\n        assert f(2) == 4\n    except AssertionError:\n        raise\n    except Exception:\n        pass\n"
+        ),
+        1,
+        "the first matching handler re-raises; the later swallower never runs"
+    );
+}
+
+#[test]
+fn ordered_handler_first_match_controls_swallowing() {
+    for (handlers, expected) in [
+        (
+            "except Exception:\n        pass\n    except AssertionError:\n        raise",
+            0,
+        ),
+        (
+            "except ValueError:\n        raise\n    except AssertionError:\n        raise\n    except Exception:\n        pass",
+            1,
+        ),
+        (
+            "except (ValueError, TypeError):\n        raise\n    except Exception:\n        pass",
+            0,
+        ),
+        ("except ValueError:\n        pass", 1),
+        (
+            "except ():\n        pass\n    except AssertionError:\n        raise\n    except:\n        pass",
+            1,
+        ),
+        (
+            "except (ValueError, AssertionError):\n        raise\n    except Exception:\n        pass",
+            1,
+        ),
+        (
+            "except* AssertionError:\n        raise\n    except* Exception:\n        pass",
+            1,
+        ),
+    ] {
+        assert_eq!(
+            assertion_count(&format!(
+                "    try:\n        assert f(2) == 4\n    {handlers}\n"
+            )),
+            expected,
+            "{handlers}"
+        );
+    }
+}
+
+#[test]
+fn ordered_handler_unknown_types_keep_an_unresolved_assertion() {
+    for kind in [
+        "ProjectError",
+        "project.Error",
+        "choose_error()",
+        "(ValueError, ProjectError)",
+        "(AssertionError, ProjectError)",
+        "((AssertionError,),)",
+    ] {
+        let test = first(&format!(
+            "from m import f\ndef test_x():\n    try:\n        assert f(2) == 4\n    except {kind}:\n        raise\n    except Exception:\n        pass\n"
+        ));
+        assert_eq!(test.assertions.len(), 1, "{kind}");
+        assert_eq!(
+            test.assertions[0].oracle_strength,
+            crate::domain::OracleStrength::Unknown,
+            "{kind}"
+        );
+        assert_eq!(
+            test.assertion_admission,
+            super::admission::PythonAssertionAdmission::Unresolved,
+            "{kind}"
+        );
+    }
+    // A later unknown handler cannot affect an earlier definite match.
+    assert_eq!(
+        assertion_count(
+            "    try:\n        assert f(2) == 4\n    except AssertionError:\n        pass\n    except ProjectError:\n        raise\n"
+        ),
+        0
+    );
+}
+
+#[test]
+fn ordered_handler_rebound_names_do_not_establish_a_match_or_nonmatch() {
+    for (header, parameters, prefix, kind) in [
+        ("ValueError = AssertionError\n", "", "", "ValueError"),
+        ("class ValueError(Exception): pass\n", "", "", "ValueError"),
+        ("from project import ValueError\n", "", "", "ValueError"),
+        ("", "ValueError", "", "ValueError"),
+        ("", "", "    ValueError = AssertionError\n", "ValueError"),
+        (
+            "",
+            "",
+            "    try:\n        pass\n    except Exception as ValueError:\n        pass\n",
+            "ValueError",
+        ),
+        (
+            "def replace():\n    global ValueError\n    ValueError = AssertionError\n",
+            "",
+            "",
+            "ValueError",
+        ),
+        ("from project import *\n", "", "", "ValueError"),
+        (
+            "globals()['ValueError'] = AssertionError\n",
+            "",
+            "",
+            "ValueError",
+        ),
+        (
+            "__builtins__['ValueError'] = AssertionError\n",
+            "",
+            "",
+            "ValueError",
+        ),
+        (
+            "helper.__globals__['ValueError'] = AssertionError\n",
+            "",
+            "",
+            "ValueError",
+        ),
+        (
+            "frame.f_builtins['ValueError'] = AssertionError\n",
+            "",
+            "",
+            "ValueError",
+        ),
+        (
+            "if (ValueError := AssertionError): pass\n",
+            "",
+            "",
+            "ValueError",
+        ),
+        (
+            "match obj:\n    case ValueError: pass\n",
+            "",
+            "",
+            "ValueError",
+        ),
+        ("Exception = ValueError\n", "", "", "Exception"),
+        (
+            "import builtins\nbuiltins.AssertionError = ValueError\n",
+            "",
+            "",
+            "builtins.AssertionError",
+        ),
+        (
+            "import builtins\nbuiltins = project\n",
+            "",
+            "",
+            "builtins.AssertionError",
+        ),
+        (
+            "import builtins\nalias = builtins\n",
+            "",
+            "",
+            "AssertionError",
+        ),
+        ("", "", "", "builtins.AssertionError"),
+    ] {
+        let source = format!(
+            "from m import f\n{header}\ndef test_x({parameters}):\n{prefix}    try:\n        assert f(2) == 4\n    except {kind}:\n        raise\n    except Exception:\n        pass\n"
+        );
+        let test = first(&source);
+        assert_eq!(test.assertions.len(), 1, "{source}");
+        assert_eq!(
+            test.assertions[0].oracle_strength,
+            crate::domain::OracleStrength::Unknown,
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn ordered_handler_qualified_builtin_requires_its_unmodified_import() {
+    for (handler, expected) in [("raise", 1), ("pass", 0)] {
+        let source = format!(
+            "import builtins\nfrom m import f\ndef test_x():\n    try:\n        assert f(2) == 4\n    except builtins.AssertionError:\n        {handler}\n    except Exception:\n        pass\n"
+        );
+        assert_eq!(first(&source).assertions.len(), expected, "{source}");
+    }
+}
+
+#[test]
+fn ordered_handler_classification_distinguishes_reraise_swallow_and_unknown() -> Result<(), String>
+{
+    use crate::domain::ExposureClass;
+    let file = Path::new("m.py");
+    let source = "def f(x):\n    return x * 2\n";
+    let owners = super::owners_tests::extract_owners(file, source);
+    assert_eq!(owners.iter().filter(|owner| owner.name == "f").count(), 1);
+    for (kind, body, expected) in [
+        ("AssertionError", "raise", ExposureClass::Exposed),
+        ("AssertionError", "pass", ExposureClass::WeaklyExposed),
+        ("ProjectError", "raise", ExposureClass::StaticUnknown),
+        ("ProjectError", "pass", ExposureClass::StaticUnknown),
+    ] {
+        let tests = parse(&format!(
+            "from m import f\ndef test_x():\n    try:\n        assert f(2) == 4\n    except {kind}:\n        {body}\n    except Exception:\n        pass\n"
+        ));
+        assert_eq!(tests.len(), 1);
+        let finding = super::classify::classify_change_with_source(
+            file,
+            2,
+            "    return x * 2",
+            Some("    return x * 3"),
+            &owners,
+            &tests,
+            Some(source),
+        )
+        .ok_or("fixture must classify its changed return")?;
+        assert_eq!(finding.class, expected, "{kind}: {body}: {finding:?}");
+    }
+    Ok(())
 }

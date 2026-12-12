@@ -315,3 +315,146 @@ fn planned_deprecated_and_invalid_lifecycle_keep_existing_owners() -> Result<(),
         Ok(())
     })
 }
+
+#[test]
+fn planned_semantics_require_each_declared_control_and_refuse_promotion() -> Result<(), String> {
+    with_temp_cwd("spec-only-semantics", |root| {
+        fixture(root, "proposed", PLANNED, "[]", "[]")?;
+        let path = root.join(SPEC);
+        let spec = fs::read_to_string(&path).map_err(|error| error.to_string())?;
+        fs::write(path, spec.replace("Missing proof stays missing.",
+            "<a id=\"intent-non-claim-unknown-reach\"></a>\nScope alone cannot establish reach.\nAn inline sample: `<a id=\"intent-negative-inline\"></a>`.\n    <a id=\"intent-negative-indented\"></a>"))
+            .map_err(|error| error.to_string())?;
+        let path = root.join(".ripr/traceability.toml");
+        let manifest = fs::read_to_string(&path).map_err(|error| error.to_string())?;
+        for (field, diagnostic) in [
+            ("", "missing semantic intent"),
+            (
+                "semantic_intent = [\"intent-non-claim-unknown-reach implemented_fixture\"]",
+                "expected not_proven",
+            ),
+            (
+                "semantic_intent = [\"intent-non-claim-unknown-reach not_proven\"]",
+                "",
+            ),
+        ] {
+            fs::write(&path, format!("{manifest}{field}\n")).map_err(|error| error.to_string())?;
+            let result = check_traceability();
+            if diagnostic.is_empty() {
+                result?;
+            } else {
+                assert!(result.unwrap_err().contains(diagnostic));
+            }
+        }
+        Ok(())
+    })
+}
+
+#[test]
+fn pilot_examples_still_require_registration_when_anchor_and_row_are_both_absent() {
+    for (id, spec, anchor) in [
+        (
+            "RIPR-SPEC-0395",
+            include_str!(
+                "../../../docs/specs/RIPR-SPEC-0395-apple-shared-project-swift-objective-c-evidence-contracts.md"
+            ),
+            "intent-non-claim-target-membership-is-not-reach",
+        ),
+        (
+            "RIPR-SPEC-0397",
+            include_str!(
+                "../../../docs/specs/RIPR-SPEC-0397-beam-shared-application-facts-and-actor-test-contracts.md"
+            ),
+            "intent-non-claim-shared-facts-do-not-strengthen-semantics",
+        ),
+    ] {
+        let marker = format!("<a id=\"{anchor}\"></a>");
+        assert!(spec.contains(&marker));
+        let mut errors = Vec::new();
+        crate::validate_semantic_intent(
+            &Default::default(),
+            id,
+            &spec.replace(&marker, ""),
+            &mut errors,
+            &mut Vec::new(),
+        );
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains("acceptance example is missing its semantic anchor"))
+        );
+    }
+}
+
+#[test]
+fn pilot_list_items_require_an_anchor_and_a_registered_row() {
+    for prefix in ["- ", "* ", "+ ", " - ", "   + ", "9) ", "23.  ", "-\t"] {
+        for (item, diagnostic) in [
+            (
+                "**Unbound receive.** No reach.",
+                "missing its semantic anchor",
+            ),
+            (
+                "<a id=\"intent-negative-unbound-receive\"></a> **Unbound receive.** No reach.",
+                "missing semantic intent intent-negative-unbound-receive",
+            ),
+        ] {
+            let spec = format!("## Acceptance Examples\n{prefix}{item}\n");
+            let mut errors = Vec::new();
+            crate::validate_semantic_intent(
+                &Default::default(),
+                "RIPR-SPEC-0397",
+                &spec,
+                &mut errors,
+                &mut Vec::new(),
+            );
+            assert!(errors.iter().any(|error| error.contains(diagnostic)));
+        }
+    }
+}
+
+#[test]
+fn fixture_link_fragment_round_trips_and_only_adds_declared_missing_links() -> Result<(), String> {
+    with_temp_cwd("trace-fixture-links", |root| {
+        fixture(root, "proposed", PLANNED, "[]", "[\"fixtures/base\"]")?;
+        let fragment_dir = root.join(".ripr/traceability.d");
+        fs::create_dir_all(&fragment_dir).map_err(|err| err.to_string())?;
+        fs::write(
+            fragment_dir.join("manual.toml"),
+            "[[extend]]\nid = \"RIPR-SPEC-9999\"\nfixtures = [\"fixtures/manual\"]\n",
+        )
+        .map_err(|err| err.to_string())?;
+        for (name, body) in [
+            ("z-last", "Spec: RIPR-SPEC-9999\nSpec: RIPR-SPEC-9999\n"),
+            ("other", "Spec: RIPR-SPEC-0002\n"),
+            ("base", "Spec: RIPR-SPEC-9999\n"),
+            ("manual", "Spec: RIPR-SPEC-9999\n"),
+            ("a-first", "Spec: RIPR-SPEC-9999\n"),
+            ("mention", "Related: RIPR-SPEC-9999\n"),
+        ] {
+            let path = root.join("fixtures").join(name);
+            fs::create_dir_all(&path).map_err(|err| err.to_string())?;
+            fs::write(path.join("SPEC.md"), body).map_err(|err| err.to_string())?;
+        }
+        let spec = "RIPR-SPEC-9999";
+        let fragment = crate::fixture_traceability::fragment(spec)?;
+        let expected = "[[extend]]\nid = \"RIPR-SPEC-9999\"\nfixtures = [\n  \"fixtures/a-first\",\n  \"fixtures/z-last\",\n]\n";
+        if fragment != expected || crate::fixture_traceability::fragment(spec)? != fragment {
+            return Err(format!("unexpected or unstable fragment: {fragment}"));
+        }
+        fs::write(fragment_dir.join("derived.toml"), fragment).map_err(|err| err.to_string())?;
+        if crate::fixture_traceability::fragment(spec)?
+            != "# No unregistered fixture declarations for RIPR-SPEC-9999.\n"
+        {
+            return Err(
+                "the generated fragment did not round-trip through the manifest loader".into(),
+            );
+        }
+        for bad in ["RIPR-SPEC-5555", "not-a-spec"] {
+            if crate::fixture_traceability::fragment(bad).is_ok() {
+                return Err(format!("accepted unknown or malformed spec: {bad}"));
+            }
+        }
+        Ok(())
+    })
+}

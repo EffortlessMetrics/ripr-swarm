@@ -867,6 +867,36 @@ fn cli_output_discriminators_cover_echo_streams_and_exit_codes() {
 }
 
 #[test]
+fn appended_value_discriminator_names_contents_not_length() {
+    assert_eq!(
+        python_output_or_call_discriminator("buf.append(msg.upper())").as_deref(),
+        Some("buf contents == [<expected value>]")
+    );
+    assert_eq!(
+        python_output_or_call_discriminator("self.buf.append(msg)").as_deref(),
+        Some("buf contents == [<expected value>]")
+    );
+    assert_eq!(python_output_or_call_discriminator("buf.append()"), None);
+    // A literal argument keeps the literal-based shapes below it.
+    assert_eq!(
+        python_output_or_call_discriminator("print(\"queued\")").as_deref(),
+        Some("output contains \"queued\"")
+    );
+    // A literal append keeps its concrete discriminator; the placeholder
+    // contents shape applies only when no string literal names the value.
+    assert_eq!(
+        python_output_or_call_discriminator("buf.append(\"queued\")").as_deref(),
+        Some("call includes \"queued\"")
+    );
+    assert_eq!(
+        python_output_or_call_discriminator("buf.append('queued')").as_deref(),
+        Some("call includes 'queued'")
+    );
+    // `.push(` is not a Python list append and names no discriminator.
+    assert_eq!(python_output_or_call_discriminator("buf.push(msg)"), None);
+}
+
+#[test]
 fn extract_tests_records_vararg_and_kwarg_pytest_fixtures() -> Result<(), String> {
     let tests = extract_tests(
         Path::new("tests/test_fixtures.py"),
@@ -1021,6 +1051,59 @@ fn verify_command_quotes_shell_metacharacters_and_leaves_plain_paths_raw() -> Re
         unit_placement.verify_command,
         "python -m unittest 'tests.foo$(id)'.T.test_ok"
     );
+    Ok(())
+}
+
+#[test]
+fn excinfo_value_field_read_uses_exception_assertion_shape() -> Result<(), String> {
+    let source = r#"
+import pytest
+
+from src.app import parse
+
+
+def test_parse_error():
+    with pytest.raises(ValueError) as excinfo:
+        parse("")
+    assert excinfo.value.args[0] == "empty"
+"#;
+    let shapes: BTreeSet<_> = assertion_shapes(source).into_iter().collect();
+    if !shapes.contains(&PythonOracleShape::ExceptionAssertion)
+        || shapes.contains(&PythonOracleShape::FieldAssertion)
+    {
+        return Err(format!(
+            "excinfo.value assertion must be exception-shaped, not field-shaped: {:?}",
+            shapes
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn mixed_return_and_excinfo_compare_stays_non_exception_shaped() -> Result<(), String> {
+    let source = r#"
+import pytest
+
+from src.app import scale
+
+
+def test_mixed():
+    with pytest.raises(ValueError) as excinfo:
+        scale(-1)
+    assert scale(2) == excinfo.value.args[0]
+"#;
+    let tests = extract_tests(Path::new("tests/test_inline.py"), source);
+    let mixed = tests
+        .iter()
+        .flat_map(|test| test.assertions.iter())
+        .find(|assertion| assertion.text.contains("scale(2)"))
+        .ok_or_else(|| "missing mixed compare assertion".to_string())?;
+    if mixed.oracle_shape == PythonOracleShape::ExceptionAssertion {
+        return Err(format!(
+            "mixed return/excinfo compare must not be exception-only shaped: {:?}",
+            mixed.oracle_shape
+        ));
+    }
     Ok(())
 }
 
@@ -1278,12 +1361,16 @@ fn body_calls_owner_filters_comments_and_string_mentions() {
         decorator_lines: None,
         parameters: Vec::new(),
         reexport_modules: Vec::new(),
+        class_reexport_modules: Vec::new(),
         star_exported: false,
         ambiguous_src_modules: Vec::new(),
+        test_local_shadows: Vec::new(),
         rival_definition_modules: Vec::new(),
         module_constants: Vec::new(),
         same_class_callees: Vec::new(),
         module_callees: Vec::new(),
+        route_scope_callees: Vec::new(),
+        route_scope_awaited_callees: Vec::new(),
         class_path: String::new(),
         term_facts: Default::default(),
         class_facts: Default::default(),
@@ -1293,6 +1380,10 @@ fn body_calls_owner_filters_comments_and_string_mentions() {
         nested_called_by_parent: false,
         nested_result_discarded: false,
         trusted_stdlib_click_alias: false,
+        route_returns_body: false,
+        route_dispatch_ambiguous: false,
+        route_dict_annotation: false,
+        route_app_aliases: Vec::new(),
     };
 
     let comment_only = "    # apply_discount(100)\n    other()\n";
@@ -1448,6 +1539,82 @@ fn is_unittest_class_accepts_bare_and_dotted_test_case_bases() -> Result<(), Str
     Ok(())
 }
 
+/// #17441: Django's test case classes are `unittest.TestCase` subclasses that
+/// Django's runner and plain unittest collect; a project base whose name only
+/// ends with one is not one of them.
+#[test]
+fn is_unittest_class_accepts_django_test_case_bases() -> Result<(), String> {
+    for (file, source) in [
+        (
+            "tests/test_simple.py",
+            "from django.test import SimpleTestCase\nclass A(SimpleTestCase):\n    def test_a(self):\n        pass\n",
+        ),
+        (
+            "tests/test_dotted.py",
+            "import django.test\nclass B(django.test.TransactionTestCase):\n    def test_b(self):\n        pass\n",
+        ),
+        (
+            "tests/test_live.py",
+            "from django.test import LiveServerTestCase\nclass C(LiveServerTestCase):\n    def test_c(self):\n        pass\n",
+        ),
+        (
+            "tests/test_static.py",
+            "from django.contrib.staticfiles.testing import StaticLiveServerTestCase\nclass D(StaticLiveServerTestCase):\n    def test_d(self):\n        pass\n",
+        ),
+    ] {
+        let tests = extract_tests(Path::new(file), source);
+        if tests.first().map(|t| t.framework) != Some(PythonFramework::Unittest) {
+            return Err(format!(
+                "{file}: a Django test case base should mark unittest"
+            ));
+        }
+    }
+    let lookalike = extract_tests(
+        Path::new("tests/test_lookalike.py"),
+        "from helpers import MySimpleTestCase\nclass E(MySimpleTestCase):\n    def test_e(self):\n        pass\n",
+    );
+    if lookalike
+        .iter()
+        .any(|t| t.framework == PythonFramework::Unittest)
+    {
+        return Err("`MySimpleTestCase` must not read as a unittest base".to_string());
+    }
+    Ok(())
+}
+
+#[test]
+fn is_unittest_class_accepts_isolated_asyncio_test_case_bases_only_by_name() -> Result<(), String> {
+    for (file, source) in [
+        (
+            "tests/test_async_dotted.py",
+            "import unittest\nclass A(unittest.IsolatedAsyncioTestCase):\n    async def test_a(self):\n        pass\n",
+        ),
+        (
+            "tests/test_async_bare.py",
+            "from unittest import IsolatedAsyncioTestCase\nclass B(IsolatedAsyncioTestCase):\n    def test_b(self):\n        pass\n",
+        ),
+    ] {
+        let tests = extract_tests(Path::new(file), source);
+        if tests.first().map(|t| t.framework) != Some(PythonFramework::Unittest) {
+            return Err(format!(
+                "{file}: IsolatedAsyncioTestCase base should mark unittest"
+            ));
+        }
+    }
+    // A project base whose name merely ends with the stdlib name is not it.
+    let lookalike = extract_tests(
+        Path::new("tests/test_lookalike.py"),
+        "from helpers import MyIsolatedAsyncioTestCase\nclass C(MyIsolatedAsyncioTestCase):\n    async def test_c(self):\n        pass\n",
+    );
+    if lookalike
+        .iter()
+        .any(|t| t.framework == PythonFramework::Unittest)
+    {
+        return Err("`MyIsolatedAsyncioTestCase` must not read as a unittest base".to_string());
+    }
+    Ok(())
+}
+
 #[test]
 fn normalized_path_strips_dot_slash_prefix_and_normalizes_separators() {
     assert_eq!(normalized_path(Path::new("./src/foo.py")), "src/foo.py");
@@ -1587,7 +1754,7 @@ fn source_fact_extraction_stays_linear_on_a_large_module() {
     // (quadratic: 15s at 5k lines, 62s at 10k) and the indexed path about
     // 1.3s (#4495). Compare 2,500 with 5,000 functions on the same runner
     // instead of bounding seconds, so runner speed cancels out.
-    crate::testing::scale::assert_growth_within(
+    crate::testing::scale::Retry::Paired.assert_growth_within(
         "python extraction",
         2_500,
         5_000,
@@ -1607,12 +1774,15 @@ fn source_fact_extraction_stays_linear_on_a_large_module() {
                 functions
             );
             let last_name = format!("f{}", functions - 1);
-            let last_start = facts
-                .owners
-                .iter()
-                .find(|owner| owner.name == last_name)
-                .map(|owner| owner.start_line);
-            assert_eq!(last_start, Some(4 * functions - 3));
+            let last_owner = facts.owners.iter().find(|owner| owner.name == last_name);
+            assert_eq!(
+                last_owner.map(|owner| owner.start_line),
+                Some(4 * functions - 3)
+            );
+            assert_eq!(
+                last_owner.and_then(|owner| owner.term_facts.first_mention_line("x")),
+                Some(4 * functions - 2)
+            );
             assert!(
                 facts.facts.len() > functions * 4,
                 "facts: {}",
@@ -1816,6 +1986,43 @@ fn decorator_argument_line_belongs_to_the_decorated_function() -> Result<(), Str
 }
 
 #[test]
+fn changed_line_owner_lookup_matches_divergent_spellings_of_the_same_file_only()
+-> Result<(), String> {
+    let source = "def flaky():\n    return 1\n";
+    let owners = extract_owners(Path::new("./src/svc.py"), source);
+    let mut other = extract_owners(Path::new("lib/svc.py"), source);
+    for owner in &mut other {
+        owner.name = "elsewhere".to_string();
+    }
+    let all: Vec<PythonOwner> = owners.into_iter().chain(other).collect();
+    // The same file under each spelling `normalized_path` folds together.
+    for spelling in [
+        "src/svc.py",
+        "./src/svc.py",
+        "src\\svc.py",
+        "././src/svc.py",
+    ] {
+        let owner = super::workspace::owner_for_changed_line(Path::new(spelling), 2, &all)
+            .ok_or_else(|| format!("no owner for `{spelling}`"))?;
+        if owner.name != "flaky" {
+            return Err(format!("`{spelling}` resolved to `{}`", owner.name));
+        }
+    }
+    // Same last segment, another directory: never folded together.
+    let elsewhere = super::workspace::owner_for_changed_line(Path::new("lib/svc.py"), 2, &all)
+        .ok_or_else(|| "no owner for lib/svc.py".to_string())?;
+    if elsewhere.name != "elsewhere" {
+        return Err(format!("lib/svc.py resolved to `{}`", elsewhere.name));
+    }
+    for unrelated in ["src/svc2.py", "svc.pyc", "src/other.py"] {
+        if super::workspace::owner_for_changed_line(Path::new(unrelated), 2, &all).is_some() {
+            return Err(format!("`{unrelated}` must not resolve to an owner"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn decorator_argument_edit_raises_decorator_indirection() -> Result<(), String> {
     let owners = extract_owners(
         Path::new("src/svc.py"),
@@ -1854,12 +2061,16 @@ fn imported_module_matches_owner_compares_last_segment_to_owner_stem() {
         decorator_lines: None,
         parameters: Vec::new(),
         reexport_modules: Vec::new(),
+        class_reexport_modules: Vec::new(),
         star_exported: false,
         ambiguous_src_modules: Vec::new(),
+        test_local_shadows: Vec::new(),
         rival_definition_modules: Vec::new(),
         module_constants: Vec::new(),
         same_class_callees: Vec::new(),
         module_callees: Vec::new(),
+        route_scope_callees: Vec::new(),
+        route_scope_awaited_callees: Vec::new(),
         class_path: String::new(),
         term_facts: Default::default(),
         class_facts: Default::default(),
@@ -1869,6 +2080,10 @@ fn imported_module_matches_owner_compares_last_segment_to_owner_stem() {
         nested_called_by_parent: false,
         nested_result_discarded: false,
         trusted_stdlib_click_alias: false,
+        route_returns_body: false,
+        route_dispatch_ambiguous: false,
+        route_dict_annotation: false,
+        route_app_aliases: Vec::new(),
     };
     let dotted = PythonImport {
         imported: "src.pricing".to_string(),
@@ -1924,12 +2139,16 @@ fn shared_src_layout_module_name_identifies_owner_only_from_its_project() -> Res
         decorator_lines: None,
         parameters: Vec::new(),
         reexport_modules: Vec::new(),
+        class_reexport_modules: Vec::new(),
         star_exported: false,
         ambiguous_src_modules: Vec::new(),
+        test_local_shadows: Vec::new(),
         rival_definition_modules: Vec::new(),
         module_constants: Vec::new(),
         same_class_callees: Vec::new(),
         module_callees: Vec::new(),
+        route_scope_callees: Vec::new(),
+        route_scope_awaited_callees: Vec::new(),
         class_path: String::new(),
         term_facts: Default::default(),
         class_facts: Default::default(),
@@ -1939,6 +2158,10 @@ fn shared_src_layout_module_name_identifies_owner_only_from_its_project() -> Res
         nested_called_by_parent: false,
         nested_result_discarded: false,
         trusted_stdlib_click_alias: false,
+        route_returns_body: false,
+        route_dispatch_ambiguous: false,
+        route_dict_annotation: false,
+        route_app_aliases: Vec::new(),
     };
     let sources = [
         PathBuf::from("a/src/shared/calc.py"),
@@ -2016,12 +2239,16 @@ fn nested_src_layout_rival_claims_tests_under_its_own_root() {
         decorator_lines: None,
         parameters: Vec::new(),
         reexport_modules: Vec::new(),
+        class_reexport_modules: Vec::new(),
         star_exported: false,
         ambiguous_src_modules: Vec::new(),
+        test_local_shadows: Vec::new(),
         rival_definition_modules: Vec::new(),
         module_constants: Vec::new(),
         same_class_callees: Vec::new(),
         module_callees: Vec::new(),
+        route_scope_callees: Vec::new(),
+        route_scope_awaited_callees: Vec::new(),
         class_path: String::new(),
         term_facts: Default::default(),
         class_facts: Default::default(),
@@ -2031,6 +2258,10 @@ fn nested_src_layout_rival_claims_tests_under_its_own_root() {
         nested_called_by_parent: false,
         nested_result_discarded: false,
         trusted_stdlib_click_alias: false,
+        route_returns_body: false,
+        route_dispatch_ambiguous: false,
+        route_dict_annotation: false,
+        route_app_aliases: Vec::new(),
     };
     let sources = [
         PathBuf::from("src/shared/calc.py"),
@@ -2055,6 +2286,273 @@ fn nested_src_layout_rival_claims_tests_under_its_own_root() {
     ));
 }
 
+/// #13786: a package that re-exports the owner (`core/__init__.py` importing
+/// from `core/impl.py`) is shadowed by a same-project plain `core.py` just as
+/// the owner's own src short name is; without that rival it keeps its credit.
+#[test]
+fn reexport_package_name_with_a_same_project_plain_module_identifies_neither() {
+    let owner = PythonOwner {
+        name: "price".to_string(),
+        qualified_name: "price".to_string(),
+        file: PathBuf::from("svc/a/src/core/impl.py"),
+        start_line: 1,
+        end_line: 4,
+        owner_kind: Some(OwnerKind::Function),
+        decorators: Vec::new(),
+        imports: Vec::new(),
+        cli_receiver_names: Vec::new(),
+        route_paths: Vec::new(),
+        route_methods: Vec::new(),
+        route_receivers: Vec::new(),
+        dynamic_route_decorators: Vec::new(),
+        unplain_decorators: Vec::new(),
+        decorator_lines: None,
+        parameters: Vec::new(),
+        reexport_modules: vec!["core".to_string()],
+        class_reexport_modules: Vec::new(),
+        star_exported: false,
+        ambiguous_src_modules: Vec::new(),
+        test_local_shadows: Vec::new(),
+        rival_definition_modules: Vec::new(),
+        module_constants: Vec::new(),
+        same_class_callees: Vec::new(),
+        module_callees: Vec::new(),
+        route_scope_callees: Vec::new(),
+        route_scope_awaited_callees: Vec::new(),
+        class_path: String::new(),
+        term_facts: Default::default(),
+        class_facts: Default::default(),
+        foreign_writes: Default::default(),
+        version_conditional: false,
+        cli_subcommand: None,
+        nested_called_by_parent: false,
+        nested_result_discarded: false,
+        trusted_stdlib_click_alias: false,
+        route_returns_body: false,
+        route_dispatch_ambiguous: false,
+        route_dict_annotation: false,
+        route_app_aliases: Vec::new(),
+    };
+    let import = PythonImport {
+        imported: "price".to_string(),
+        alias: "price".to_string(),
+        source_module: "core".to_string(),
+    };
+    let identifies = |sources: &[&str]| {
+        let sources = sources.iter().map(PathBuf::from).collect::<Vec<_>>();
+        let mut owners = vec![owner.clone()];
+        super::related_tests::apply_src_module_ambiguity(&mut owners, sources.iter());
+        import_source_module_matches_owner(
+            &import,
+            &owners[0],
+            Path::new("svc/a/tests/test_core.py"),
+        )
+    };
+    let package = ["svc/a/src/core/__init__.py", "svc/a/src/core/impl.py"];
+    // Positive control: no rival, the re-exporting package name identifies the owner.
+    assert!(identifies(&package));
+    // A plain module beside the project's `src/` loads instead on some paths.
+    assert!(!identifies(&[package[0], package[1], "svc/a/core.py"]));
+    // So does one at the repository root.
+    assert!(!identifies(&[package[0], package[1], "core.py"]));
+    // A plain `core.py` of a different project does not shadow this one.
+    assert!(identifies(&[package[0], package[1], "svc/b/core.py"]));
+}
+
+/// #13988: the receiver spelling `core.price(...)` for `import core` is gated
+/// like the `from core import price` form: a same-project plain `core.py`
+/// shadows the re-exporting package, so no owner callee is produced; without
+/// that rival the spelling keeps its credit (discriminating pair).
+#[test]
+fn reexport_package_receiver_spelling_is_withheld_when_the_package_is_shadowed() {
+    let owner = PythonOwner {
+        name: "price".to_string(),
+        qualified_name: "price".to_string(),
+        file: PathBuf::from("svc/a/src/core/impl.py"),
+        start_line: 1,
+        end_line: 4,
+        owner_kind: Some(OwnerKind::Function),
+        decorators: Vec::new(),
+        imports: Vec::new(),
+        cli_receiver_names: Vec::new(),
+        route_paths: Vec::new(),
+        route_methods: Vec::new(),
+        route_receivers: Vec::new(),
+        dynamic_route_decorators: Vec::new(),
+        unplain_decorators: Vec::new(),
+        decorator_lines: None,
+        parameters: Vec::new(),
+        reexport_modules: vec!["core".to_string()],
+        class_reexport_modules: Vec::new(),
+        star_exported: false,
+        ambiguous_src_modules: Vec::new(),
+        test_local_shadows: Vec::new(),
+        rival_definition_modules: Vec::new(),
+        module_constants: Vec::new(),
+        same_class_callees: Vec::new(),
+        module_callees: Vec::new(),
+        route_scope_callees: Vec::new(),
+        route_scope_awaited_callees: Vec::new(),
+        class_path: String::new(),
+        term_facts: Default::default(),
+        class_facts: Default::default(),
+        foreign_writes: Default::default(),
+        version_conditional: false,
+        cli_subcommand: None,
+        nested_called_by_parent: false,
+        nested_result_discarded: false,
+        trusted_stdlib_click_alias: false,
+        route_returns_body: false,
+        route_dispatch_ambiguous: false,
+        route_dict_annotation: false,
+        route_app_aliases: Vec::new(),
+    };
+    let mut test = align_importing_test("core", "");
+    test.file = PathBuf::from("svc/a/tests/test_core.py");
+    let callees = |sources: &[&str]| {
+        let sources = sources.iter().map(PathBuf::from).collect::<Vec<_>>();
+        let mut owners = vec![owner.clone()];
+        super::related_tests::apply_src_module_ambiguity(&mut owners, sources.iter());
+        super::related_tests::owner_module_callees(&test, &owners[0])
+    };
+    let package = ["svc/a/src/core/__init__.py", "svc/a/src/core/impl.py"];
+    let receiver = "core.price".to_string();
+    // Positive control: no rival, `import core` + `core.price(...)` is an owner spelling.
+    assert!(callees(&package).contains(&receiver));
+    // A plain module beside the project's `src/` shadows the package name.
+    assert!(!callees(&[package[0], package[1], "svc/a/core.py"]).contains(&receiver));
+    // A plain `core.py` of a different project does not.
+    assert!(callees(&[package[0], package[1], "svc/b/core.py"]).contains(&receiver));
+}
+
+/// #13745: a src short name that a plain module of the same project also
+/// produces identifies neither; the same short name with no such rival keeps
+/// its credit (discriminating pair).
+#[test]
+fn src_short_name_with_a_same_project_plain_module_identifies_neither() {
+    let owner = |file: &str| PythonOwner {
+        name: "price".to_string(),
+        qualified_name: "price".to_string(),
+        file: PathBuf::from(file),
+        start_line: 1,
+        end_line: 4,
+        owner_kind: Some(OwnerKind::Function),
+        decorators: Vec::new(),
+        imports: Vec::new(),
+        cli_receiver_names: Vec::new(),
+        route_paths: Vec::new(),
+        route_methods: Vec::new(),
+        route_receivers: Vec::new(),
+        dynamic_route_decorators: Vec::new(),
+        unplain_decorators: Vec::new(),
+        decorator_lines: None,
+        parameters: Vec::new(),
+        reexport_modules: Vec::new(),
+        class_reexport_modules: Vec::new(),
+        star_exported: false,
+        ambiguous_src_modules: Vec::new(),
+        test_local_shadows: Vec::new(),
+        rival_definition_modules: Vec::new(),
+        module_constants: Vec::new(),
+        same_class_callees: Vec::new(),
+        module_callees: Vec::new(),
+        route_scope_callees: Vec::new(),
+        route_scope_awaited_callees: Vec::new(),
+        class_path: String::new(),
+        term_facts: Default::default(),
+        class_facts: Default::default(),
+        foreign_writes: Default::default(),
+        version_conditional: false,
+        cli_subcommand: None,
+        nested_called_by_parent: false,
+        nested_result_discarded: false,
+        trusted_stdlib_click_alias: false,
+        route_returns_body: false,
+        route_dispatch_ambiguous: false,
+        route_dict_annotation: false,
+        route_app_aliases: Vec::new(),
+    };
+    let import = |module: &str| PythonImport {
+        imported: "price".to_string(),
+        alias: "price".to_string(),
+        source_module: module.to_string(),
+    };
+    let identifies = |sources: &[&str], owner_file: &str, module: &str, test: &str| {
+        let sources = sources
+            .iter()
+            .map(|file| PathBuf::from(*file))
+            .collect::<Vec<_>>();
+        let mut owners = vec![owner(owner_file)];
+        super::related_tests::apply_src_module_ambiguity(&mut owners, sources.iter());
+        import_source_module_matches_owner(&import(module), &owners[0], Path::new(test))
+    };
+    // Positive control: no rival, the short name identifies the owner.
+    assert!(identifies(
+        &["svc/a/src/core.py"],
+        "svc/a/src/core.py",
+        "core",
+        "svc/a/tests/test_core.py"
+    ));
+    // A repo-root `core.py` (full path `core`) is a rival from every test.
+    let root_rival = ["svc/a/src/core.py", "core.py"];
+    assert!(!identifies(
+        &root_rival,
+        "svc/a/src/core.py",
+        "core",
+        "svc/a/tests/test_core.py"
+    ));
+    // A top-level module beside the project's `src/` is a rival too.
+    let sibling_rival = ["svc/a/src/core.py", "svc/a/core.py"];
+    assert!(!identifies(
+        &sibling_rival,
+        "svc/a/src/core.py",
+        "core",
+        "svc/a/tests/test_core.py"
+    ));
+    // The full repository path stays unambiguous.
+    assert!(identifies(
+        &sibling_rival,
+        "svc/a/src/core.py",
+        "svc.a.src.core",
+        "svc/a/tests/test_core.py"
+    ));
+    // A top-level module of a different project does not shadow this one.
+    assert!(identifies(
+        &["svc/a/src/core.py", "svc/b/core.py"],
+        "svc/a/src/core.py",
+        "core",
+        "svc/a/tests/test_core.py"
+    ));
+    // The repo-root module keeps its credit for tests outside the src
+    // project, and loses it inside (the src project's rival claims them).
+    assert!(identifies(
+        &root_rival,
+        "core.py",
+        "core",
+        "tests/test_core.py"
+    ));
+    assert!(!identifies(
+        &root_rival,
+        "core.py",
+        "core",
+        "svc/a/tests/test_core.py"
+    ));
+    // A root `src/core.py` beside a root `core.py` shadows both.
+    let same_root = ["src/core.py", "core.py"];
+    assert!(!identifies(
+        &same_root,
+        "src/core.py",
+        "core",
+        "tests/test_core.py"
+    ));
+    assert!(!identifies(
+        &same_root,
+        "core.py",
+        "core",
+        "tests/test_core.py"
+    ));
+}
+
 #[test]
 fn same_stem_related_handles_missing_stems() {
     let owner = PythonOwner {
@@ -2075,12 +2573,16 @@ fn same_stem_related_handles_missing_stems() {
         decorator_lines: None,
         parameters: Vec::new(),
         reexport_modules: Vec::new(),
+        class_reexport_modules: Vec::new(),
         star_exported: false,
         ambiguous_src_modules: Vec::new(),
+        test_local_shadows: Vec::new(),
         rival_definition_modules: Vec::new(),
         module_constants: Vec::new(),
         same_class_callees: Vec::new(),
         module_callees: Vec::new(),
+        route_scope_callees: Vec::new(),
+        route_scope_awaited_callees: Vec::new(),
         class_path: String::new(),
         term_facts: Default::default(),
         class_facts: Default::default(),
@@ -2090,10 +2592,15 @@ fn same_stem_related_handles_missing_stems() {
         nested_called_by_parent: false,
         nested_result_discarded: false,
         trusted_stdlib_click_alias: false,
+        route_returns_body: false,
+        route_dispatch_ambiguous: false,
+        route_dict_annotation: false,
+        route_app_aliases: Vec::new(),
     };
     let test = PythonTest {
         setup_receivers: Vec::new(),
         fixture_defs: Vec::new(),
+        value_helpers: Vec::new(),
         direct_parametrized: Vec::new(),
         unsettled_indirect: Vec::new(),
         parametrize_argnames: Vec::new(),
@@ -2112,6 +2619,7 @@ fn same_stem_related_handles_missing_stems() {
         simple_literal_parametrize: false,
         generated_inputs: Vec::new(),
         framework: PythonFramework::Pytest,
+        doctest_example: false,
         assertions: Vec::new(),
         assertion_admission: super::admission::PythonAssertionAdmission::NoAssertionLike,
         bare_sibling_modules: Vec::new(),
@@ -4035,6 +4543,7 @@ fn test_has_mocked_module_recognizes_dotted_patch_decorator() {
     let mocked = PythonTest {
         setup_receivers: Vec::new(),
         fixture_defs: Vec::new(),
+        value_helpers: Vec::new(),
         direct_parametrized: Vec::new(),
         unsettled_indirect: Vec::new(),
         parametrize_argnames: Vec::new(),
@@ -4055,6 +4564,7 @@ fn test_has_mocked_module_recognizes_dotted_patch_decorator() {
         simple_literal_parametrize: false,
         generated_inputs: Vec::new(),
         framework: PythonFramework::Pytest,
+        doctest_example: false,
         assertions: Vec::new(),
         assertion_admission: super::admission::PythonAssertionAdmission::NoAssertionLike,
         bare_sibling_modules: Vec::new(),
@@ -4063,6 +4573,7 @@ fn test_has_mocked_module_recognizes_dotted_patch_decorator() {
     let bare = PythonTest {
         setup_receivers: Vec::new(),
         fixture_defs: Vec::new(),
+        value_helpers: Vec::new(),
         direct_parametrized: Vec::new(),
         unsettled_indirect: Vec::new(),
         parametrize_argnames: Vec::new(),
@@ -4081,6 +4592,7 @@ fn test_has_mocked_module_recognizes_dotted_patch_decorator() {
         simple_literal_parametrize: false,
         generated_inputs: Vec::new(),
         framework: PythonFramework::Pytest,
+        doctest_example: false,
         assertions: Vec::new(),
         assertion_admission: super::admission::PythonAssertionAdmission::NoAssertionLike,
         bare_sibling_modules: Vec::new(),
@@ -4089,6 +4601,7 @@ fn test_has_mocked_module_recognizes_dotted_patch_decorator() {
     let clean = PythonTest {
         setup_receivers: Vec::new(),
         fixture_defs: Vec::new(),
+        value_helpers: Vec::new(),
         direct_parametrized: Vec::new(),
         unsettled_indirect: Vec::new(),
         parametrize_argnames: Vec::new(),
@@ -4107,6 +4620,7 @@ fn test_has_mocked_module_recognizes_dotted_patch_decorator() {
         simple_literal_parametrize: false,
         generated_inputs: Vec::new(),
         framework: PythonFramework::Pytest,
+        doctest_example: false,
         assertions: Vec::new(),
         assertion_admission: super::admission::PythonAssertionAdmission::NoAssertionLike,
         bare_sibling_modules: Vec::new(),
@@ -4139,7 +4653,9 @@ fn contains_dynamic_dispatch_reads_getattr_as_a_bare_call_name() {
 
 #[test]
 fn contains_metaprogramming_reads_type_and_setattr_calls_with_a_space() {
-    assert!(contains_metaprogramming("    return type (x)"));
+    assert!(contains_metaprogramming(
+        "    return type (name, bases, ns)"
+    ));
     assert!(contains_metaprogramming("    setattr (o, 'a', 1)"));
     assert!(!contains_metaprogramming("    return content_type(x)"));
     assert!(!contains_metaprogramming("    return type_name(x)"));
@@ -4481,12 +4997,131 @@ fn print_to_a_standard_stream_is_not_an_unresolved_import() {
 #[test]
 fn classify_probe_shape_assign_with_non_call_rhs_falls_through_to_predicate() {
     // `total = amount + 10` is an assignment whose LHS is a plain
-    // identifier and whose RHS does not look like a call. The
-    // classifier must fall through past the assign branches to the
-    // conservative predicate default.
+    // identifier and whose RHS does not look like a call. Analysis keeps the
+    // conservative predicate default; only the presented shape reads as a
+    // value (#13587).
     let (family, delta) = classify_probe_shape("    total = amount + 10");
     assert_eq!(family, ProbeFamily::Predicate);
     assert_eq!(delta, DeltaKind::Control);
+}
+
+#[test]
+fn plain_local_value_assignment_is_closed() {
+    use super::probe_shape::is_python_plain_local_value_assignment as plain;
+    for line in [
+        "    total = amount + 10",
+        "        text = f\"{text} {label(self.deprecated)}\"",
+        "    total: int = amount + 10",
+        "    items: list[str] = names",
+        "    out = yielded + 1",
+    ] {
+        assert!(plain(line), "{line}");
+    }
+    for line in [
+        "    flag = amount > 10",
+        "    flag = amount == 10",
+        "    flag = amount != 10",
+        "    flag = a and b",
+        "    flag = a or b",
+        "    flag = not a",
+        "    flag = a in items",
+        "    flag = a is None",
+        "    flag = lambda x: x + 1",
+        "    total += amount",
+        "    first, second = pair",
+        "    if self.deprecated:",
+        "    elif amount > 2:",
+        "    received = yield value",
+        "    received = yield",
+        "    data = await fetch_total",
+        "    f: lambda x: x = amount + 1",
+        "    self.total: int = amount + 10",
+        "    a b: int = amount",
+        // One-line compound statements and keyword targets.
+        "    else: x = 3",
+        "    try: x = 3",
+        "    finally: x = 3",
+        "    except ValueError: x = 3",
+        "    except: x = 3",
+        "    class: x = 3",
+        "    def f(): x = 3",
+        "    lambda: x = 3",
+        "    return = 3",
+        // Chained writes, walrus and keyword arguments inside the right side.
+        "    x = y = 1",
+        "    x = obj.status = 1",
+        "    x = (y := 1)",
+        "    x = scale(a) + offset(b=2)",
+        // Bare `ident=value` continuations and boolean-call right sides.
+        "        timeout=30",
+        "    retries=3",
+        "    flag = a and(b)",
+        "    flag = a or(b)",
+        "    flag = x not(y)",
+        // Argument, parameter and dict continuations; joined statements.
+        "        timeout=30,",
+        "        flag=True,",
+        "    total = amount + 1,",
+        "    total = amount + 1; other = 2",
+        "    total = amount + 1;",
+        "    def f(a, timeout=30):",
+        // Multi-line first line: unbalanced brackets.
+        "    total = (amount +",
+        "    items = [a,",
+        "    data = {\"a\": 1,",
+        "    total = amount + \\",
+    ] {
+        assert!(!plain(line), "{line}");
+    }
+}
+
+#[test]
+fn presented_shape_reads_a_guarded_body_value_edit_as_a_value_only_in_a_callable() {
+    use super::probe_shape::presented_python_shape;
+    let owners = super::owners_tests::extract_owners(
+        Path::new("src/label.py"),
+        "def label(deprecated, text):\n    if deprecated:\n        text = text + 1\n    return text\n",
+    );
+    let owner = owners.iter().find(|owner| owner.name == "label");
+    assert!(owner.is_some(), "the function owner must parse");
+    let Some(owner) = owner else { return };
+    let predicate = (ProbeFamily::Predicate, DeltaKind::Control);
+    let value = (ProbeFamily::ReturnValue, DeltaKind::Value);
+    let present = |line: &str| presented_python_shape(owner, &predicate.0, &predicate.1, line);
+    assert_eq!(present("        text = text + 1"), value);
+    // The guard line itself and a comparison assignment stay predicate.
+    assert_eq!(present("    if deprecated:"), predicate);
+    assert_eq!(present("        flag = text > 1"), predicate);
+    // An unindented line is not a body statement.
+    assert_eq!(present("text = text + 1"), predicate);
+    // A class body or module owner (no callable kind) never re-presents.
+    let class_owners = extract_owners(
+        Path::new("src/model.py"),
+        "class Model:\n    size = 1\n\n    def grow(self):\n        self.size = 2\n",
+    );
+    for class_owner in class_owners.iter().filter(|candidate| {
+        !matches!(
+            candidate.owner_kind,
+            Some(OwnerKind::Function | OwnerKind::Method | OwnerKind::ClassMethod)
+        )
+    }) {
+        assert_eq!(
+            presented_python_shape(class_owner, &predicate.0, &predicate.1, "    size = 2"),
+            predicate,
+            "{}",
+            class_owner.qualified_name
+        );
+    }
+    // Only the predicate default is ever re-presented.
+    assert_eq!(
+        presented_python_shape(
+            owner,
+            &ProbeFamily::SideEffect,
+            &DeltaKind::Effect,
+            "        text = text + 1"
+        ),
+        (ProbeFamily::SideEffect, DeltaKind::Effect)
+    );
 }
 
 #[test]
@@ -4599,12 +5234,16 @@ fn strong_oracle_observes_owner_distinguishes_aligned_from_orthogonal() {
         decorator_lines: None,
         parameters: Vec::new(),
         reexport_modules: Vec::new(),
+        class_reexport_modules: Vec::new(),
         star_exported: false,
         ambiguous_src_modules: Vec::new(),
+        test_local_shadows: Vec::new(),
         rival_definition_modules: Vec::new(),
         module_constants: Vec::new(),
         same_class_callees: Vec::new(),
         module_callees: Vec::new(),
+        route_scope_callees: Vec::new(),
+        route_scope_awaited_callees: Vec::new(),
         class_path: String::new(),
         term_facts: Default::default(),
         class_facts: Default::default(),
@@ -4614,6 +5253,10 @@ fn strong_oracle_observes_owner_distinguishes_aligned_from_orthogonal() {
         nested_called_by_parent: false,
         nested_result_discarded: false,
         trusted_stdlib_click_alias: false,
+        route_returns_body: false,
+        route_dispatch_ambiguous: false,
+        route_dict_annotation: false,
+        route_app_aliases: Vec::new(),
     };
     let line = "return retry_state.attempt_number > self.max_attempt_number";
     let strong = |oracle: &str| RelatedTest {
@@ -4686,12 +5329,16 @@ fn strong_oracle_observes_owner_resolves_import_alias() {
         decorator_lines: None,
         parameters: Vec::new(),
         reexport_modules: Vec::new(),
+        class_reexport_modules: Vec::new(),
         star_exported: false,
         ambiguous_src_modules: Vec::new(),
+        test_local_shadows: Vec::new(),
         rival_definition_modules: Vec::new(),
         module_constants: Vec::new(),
         same_class_callees: Vec::new(),
         module_callees: Vec::new(),
+        route_scope_callees: Vec::new(),
+        route_scope_awaited_callees: Vec::new(),
         class_path: String::new(),
         term_facts: Default::default(),
         class_facts: Default::default(),
@@ -4701,6 +5348,10 @@ fn strong_oracle_observes_owner_resolves_import_alias() {
         nested_called_by_parent: false,
         nested_result_discarded: false,
         trusted_stdlib_click_alias: false,
+        route_returns_body: false,
+        route_dispatch_ambiguous: false,
+        route_dict_annotation: false,
+        route_app_aliases: Vec::new(),
     };
     let line = "return amount + 2";
     let related = [RelatedTest {
@@ -4723,6 +5374,7 @@ fn strong_oracle_observes_owner_resolves_import_alias() {
     let alias_test = PythonTest {
         setup_receivers: Vec::new(),
         fixture_defs: Vec::new(),
+        value_helpers: Vec::new(),
         direct_parametrized: Vec::new(),
         unsettled_indirect: Vec::new(),
         parametrize_argnames: Vec::new(),
@@ -4746,6 +5398,7 @@ fn strong_oracle_observes_owner_resolves_import_alias() {
         simple_literal_parametrize: false,
         generated_inputs: Vec::new(),
         framework: PythonFramework::Pytest,
+        doctest_example: false,
         assertions: Vec::new(),
         assertion_admission: super::admission::PythonAssertionAdmission::NoAssertionLike,
         bare_sibling_modules: Vec::new(),
@@ -4777,12 +5430,16 @@ fn align_owner(name: &str, qualified: &str) -> PythonOwner {
         decorator_lines: None,
         parameters: Vec::new(),
         reexport_modules: Vec::new(),
+        class_reexport_modules: Vec::new(),
         star_exported: false,
         ambiguous_src_modules: Vec::new(),
+        test_local_shadows: Vec::new(),
         rival_definition_modules: Vec::new(),
         module_constants: Vec::new(),
         same_class_callees: Vec::new(),
         module_callees: Vec::new(),
+        route_scope_callees: Vec::new(),
+        route_scope_awaited_callees: Vec::new(),
         class_path: String::new(),
         term_facts: Default::default(),
         class_facts: Default::default(),
@@ -4792,6 +5449,10 @@ fn align_owner(name: &str, qualified: &str) -> PythonOwner {
         nested_called_by_parent: false,
         nested_result_discarded: false,
         trusted_stdlib_click_alias: false,
+        route_returns_body: false,
+        route_dispatch_ambiguous: false,
+        route_dict_annotation: false,
+        route_app_aliases: Vec::new(),
     }
 }
 
@@ -4820,6 +5481,7 @@ fn align_importing_test(imported: &str, module: &str) -> PythonTest {
         activation_controls: Vec::new(),
         setup_receivers: Vec::new(),
         fixture_defs: Vec::new(),
+        value_helpers: Vec::new(),
         direct_parametrized: Vec::new(),
         unsettled_indirect: Vec::new(),
         parametrize_argnames: Vec::new(),
@@ -4841,6 +5503,7 @@ fn align_importing_test(imported: &str, module: &str) -> PythonTest {
         simple_literal_parametrize: false,
         generated_inputs: Vec::new(),
         framework: PythonFramework::Pytest,
+        doctest_example: false,
         assertions: Vec::new(),
         assertion_admission: super::admission::PythonAssertionAdmission::NoAssertionLike,
         bare_sibling_modules: Vec::new(),
@@ -4871,6 +5534,7 @@ fn sink_alignment_is_alias_when_oracle_uses_import_alias() {
     let alias_test = PythonTest {
         setup_receivers: Vec::new(),
         fixture_defs: Vec::new(),
+        value_helpers: Vec::new(),
         direct_parametrized: Vec::new(),
         unsettled_indirect: Vec::new(),
         parametrize_argnames: Vec::new(),
@@ -4894,6 +5558,7 @@ fn sink_alignment_is_alias_when_oracle_uses_import_alias() {
         simple_literal_parametrize: false,
         generated_inputs: Vec::new(),
         framework: PythonFramework::Pytest,
+        doctest_example: false,
         assertions: Vec::new(),
         assertion_admission: super::admission::PythonAssertionAdmission::NoAssertionLike,
         bare_sibling_modules: Vec::new(),
@@ -5574,4 +6239,321 @@ fn module_constant_edit_credits_through_the_diff_pipeline_only_when_the_workspac
         ExposureClass::Exposed
     );
     Ok(())
+}
+
+/// #13706: under pytest prepend import mode a test-local module in a directory
+/// ahead on `sys.path` for the test answers a bare import of the same name, so
+/// the project module of that name is not the owner for that test.
+#[test]
+fn test_local_module_shadows_a_bare_owner_import_for_tests_it_precedes() {
+    let owner = |file: &str| PythonOwner {
+        name: "price".to_string(),
+        qualified_name: "price".to_string(),
+        file: PathBuf::from(file),
+        start_line: 1,
+        end_line: 4,
+        owner_kind: Some(OwnerKind::Function),
+        decorators: Vec::new(),
+        imports: Vec::new(),
+        cli_receiver_names: Vec::new(),
+        route_paths: Vec::new(),
+        route_methods: Vec::new(),
+        route_receivers: Vec::new(),
+        dynamic_route_decorators: Vec::new(),
+        unplain_decorators: Vec::new(),
+        decorator_lines: None,
+        parameters: Vec::new(),
+        reexport_modules: Vec::new(),
+        class_reexport_modules: Vec::new(),
+        star_exported: false,
+        ambiguous_src_modules: Vec::new(),
+        test_local_shadows: Vec::new(),
+        rival_definition_modules: Vec::new(),
+        module_constants: Vec::new(),
+        same_class_callees: Vec::new(),
+        module_callees: Vec::new(),
+        route_scope_callees: Vec::new(),
+        route_scope_awaited_callees: Vec::new(),
+        class_path: String::new(),
+        term_facts: Default::default(),
+        class_facts: Default::default(),
+        foreign_writes: Default::default(),
+        version_conditional: false,
+        cli_subcommand: None,
+        nested_called_by_parent: false,
+        nested_result_discarded: false,
+        trusted_stdlib_click_alias: false,
+        route_returns_body: false,
+        route_dispatch_ambiguous: false,
+        route_dict_annotation: false,
+        route_app_aliases: Vec::new(),
+    };
+    let identifies = |files: &[&str], module: &str, test: &str| {
+        let files = files.iter().map(PathBuf::from).collect::<Vec<_>>();
+        let mut owners = vec![owner("svc/a/src/core.py")];
+        super::related_tests::apply_src_module_ambiguity(
+            &mut owners,
+            files.iter().filter(|file| !is_test_file(file)),
+        );
+        super::related_tests::apply_test_local_shadows(&mut owners, files.iter());
+        let import = PythonImport {
+            imported: "price".to_string(),
+            alias: "price".to_string(),
+            source_module: module.to_string(),
+        };
+        import_source_module_matches_owner(&import, &owners[0], Path::new(test))
+    };
+    let test = "svc/a/tests/test_x.py";
+    // Positive control: no helper module, the src short name is the owner's.
+    assert!(identifies(
+        &["svc/a/src/core.py", "svc/a/tests/test_x.py"],
+        "core",
+        test
+    ));
+    // A helper in the test's own directory is first on `sys.path`.
+    let local = [
+        "svc/a/src/core.py",
+        "svc/a/tests/core.py",
+        "svc/a/tests/test_x.py",
+    ];
+    assert!(!identifies(&local, "core", test));
+    // A helper package of the same name shadows the module too.
+    let local_package = [
+        "svc/a/src/core.py",
+        "svc/a/tests/core/__init__.py",
+        "svc/a/tests/test_x.py",
+    ];
+    assert!(!identifies(&local_package, "core", test));
+    // Only the shadowed bare name is lost: the full repository path is not
+    // shadowed and stays the owner's.
+    assert!(identifies(&local, "svc.a.src.core", test));
+    // A helper in another project's test directory is not on this path.
+    let elsewhere = [
+        "svc/a/src/core.py",
+        "svc/b/tests/core.py",
+        "svc/a/tests/test_x.py",
+    ];
+    assert!(identifies(&elsewhere, "core", test));
+    // A helper in a tests directory above a non-package test directory is
+    // not on its path ...
+    let nested = [
+        "svc/a/src/core.py",
+        "svc/a/tests/core.py",
+        "svc/a/tests/unit/test_x.py",
+    ];
+    assert!(identifies(&nested, "core", "svc/a/tests/unit/test_x.py"));
+    // ... and stays off it when the directories between are packages: only
+    // the basedir above the package chain (`svc/a`) is inserted, never the
+    // package directories themselves.
+    let packaged = [
+        "svc/a/src/core.py",
+        "svc/a/tests/__init__.py",
+        "svc/a/tests/core.py",
+        "svc/a/tests/unit/__init__.py",
+        "svc/a/tests/unit/test_x.py",
+    ];
+    assert!(identifies(&packaged, "core", "svc/a/tests/unit/test_x.py"));
+}
+
+/// #13706: the issue's layout (a project with its own `pyproject.toml`, a
+/// project-relative `core` and a helper `tests/core.py`), every import form,
+/// and a `conftest.py` whose basedir pytest also puts on `sys.path`.
+#[test]
+fn test_local_module_shadow_covers_project_names_import_forms_and_conftest_dirs() {
+    let owner = |file: &str, name: &str| PythonOwner {
+        name: name.to_string(),
+        qualified_name: name.to_string(),
+        file: PathBuf::from(file),
+        start_line: 1,
+        end_line: 4,
+        owner_kind: Some(OwnerKind::Function),
+        decorators: Vec::new(),
+        imports: Vec::new(),
+        cli_receiver_names: Vec::new(),
+        route_paths: Vec::new(),
+        route_methods: Vec::new(),
+        route_receivers: Vec::new(),
+        dynamic_route_decorators: Vec::new(),
+        unplain_decorators: Vec::new(),
+        decorator_lines: None,
+        parameters: Vec::new(),
+        reexport_modules: Vec::new(),
+        class_reexport_modules: Vec::new(),
+        star_exported: false,
+        ambiguous_src_modules: Vec::new(),
+        test_local_shadows: Vec::new(),
+        rival_definition_modules: Vec::new(),
+        module_constants: Vec::new(),
+        same_class_callees: Vec::new(),
+        module_callees: Vec::new(),
+        route_scope_callees: Vec::new(),
+        route_scope_awaited_callees: Vec::new(),
+        class_path: String::new(),
+        term_facts: Default::default(),
+        class_facts: Default::default(),
+        foreign_writes: Default::default(),
+        version_conditional: false,
+        cli_subcommand: None,
+        nested_called_by_parent: false,
+        nested_result_discarded: false,
+        trusted_stdlib_click_alias: false,
+        route_returns_body: false,
+        route_dispatch_ambiguous: false,
+        route_dict_annotation: false,
+        route_app_aliases: Vec::new(),
+    };
+    // All forms of `core` imported by `test`; true when the owner at
+    // `owner_file` stays the owner.
+    let identifies = |files: &[&str], owner_file: &str, test: &str| {
+        let files = files.iter().map(PathBuf::from).collect::<Vec<_>>();
+        let mut owners = vec![owner(owner_file, "limit")];
+        super::related_tests::apply_src_module_ambiguity(
+            &mut owners,
+            files.iter().filter(|file| !is_test_file(file)),
+        );
+        super::related_tests::apply_project_module_names(
+            &mut owners,
+            files.iter().filter(|file| !is_test_file(file)),
+            |path| files.iter().any(|file| file == path),
+        );
+        super::related_tests::apply_test_local_shadows(&mut owners, files.iter());
+        let from = |module: &str| PythonImport {
+            imported: "limit".to_string(),
+            alias: "limit".to_string(),
+            source_module: module.to_string(),
+        };
+        let bare = PythonImport {
+            imported: "core".to_string(),
+            alias: "core".to_string(),
+            source_module: String::new(),
+        };
+        let from_form =
+            import_source_module_matches_owner(&from("core"), &owners[0], Path::new(test));
+        let dotted_form =
+            import_source_module_matches_owner(&from("core.sub"), &owners[0], Path::new(test));
+        let plain_form =
+            super::related_tests::imported_module_matches_owner(&bare, &owners[0], Path::new(test));
+        (from_form, dotted_form, plain_form)
+    };
+    let test = "svc/a/tests/test_x.py";
+    // The issue's layout: `core` is the project-relative name of
+    // `svc/a/core.py`. Control without the helper identifies the owner.
+    let project = ["svc/a/pyproject.toml", "svc/a/core.py", test];
+    assert!(identifies(&project, "svc/a/core.py", test).0);
+    assert!(identifies(&project, "svc/a/core.py", test).2);
+    // With `svc/a/tests/core.py` the bare `from core import limit` and
+    // `import core` name the helper.
+    let shadowed = [
+        "svc/a/pyproject.toml",
+        "svc/a/core.py",
+        "svc/a/tests/core.py",
+        test,
+    ];
+    let (from_form, _, plain_form) = identifies(&shadowed, "svc/a/core.py", test);
+    assert!(!from_form);
+    assert!(!plain_form);
+    // A dotted `from core.sub import limit` is shadowed by the same helper;
+    // the control without it identifies the submodule owner.
+    let sub = ["svc/a/pyproject.toml", "svc/a/core/sub.py", test];
+    assert!(identifies(&sub, "svc/a/core/sub.py", test).1);
+    let sub_shadowed = [
+        "svc/a/pyproject.toml",
+        "svc/a/core/sub.py",
+        "svc/a/tests/core.py",
+        test,
+    ];
+    assert!(!identifies(&sub_shadowed, "svc/a/core/sub.py", test).1);
+    // A helper beside a test directory that is not `tests/` still shadows
+    // (`e2e/core.py` is not test-flagged by name).
+    let e2e = [
+        "svc/a/pyproject.toml",
+        "svc/a/core.py",
+        "svc/a/e2e/core.py",
+        "svc/a/e2e/test_x.py",
+    ];
+    assert!(!identifies(&e2e, "svc/a/core.py", "svc/a/e2e/test_x.py").0);
+    // A collected conftest inserts its basedir: the helper is ahead for a
+    // test in a non-package subdirectory only when `tests/conftest.py` exists.
+    let nested = [
+        "svc/a/pyproject.toml",
+        "svc/a/core.py",
+        "svc/a/tests/core.py",
+        "svc/a/tests/unit/test_x.py",
+    ];
+    let unit = "svc/a/tests/unit/test_x.py";
+    assert!(identifies(&nested, "svc/a/core.py", unit).0);
+    // #14083 A5: a module pytest collects in `tests` inserts that basedir too,
+    // ahead of the subdirectory's own import (checked under pytest 9.2: a run
+    // of the whole tree resolves `core` in `unit/test_x.py` to the helper,
+    // while a run of `tests/unit` alone reaches the project module).
+    let with_collected = [
+        "svc/a/pyproject.toml",
+        "svc/a/core.py",
+        "svc/a/tests/core.py",
+        "svc/a/tests/test_a.py",
+        "svc/a/tests/unit/test_x.py",
+    ];
+    assert!(!identifies(&with_collected, "svc/a/core.py", unit).0);
+    // A helper module pytest does not collect (`tests/helpers.py`, under a
+    // `tests` directory) inserts nothing: the layout stays identifying.
+    let uncollected = [
+        "svc/a/pyproject.toml",
+        "svc/a/core.py",
+        "svc/a/tests/core.py",
+        "svc/a/tests/helpers.py",
+        "svc/a/tests/unit/test_x.py",
+    ];
+    assert!(identifies(&uncollected, "svc/a/core.py", unit).0);
+    // A collected test module above the test's own project root belongs to
+    // the outer project's run, not to `svc/a`'s: the nested project's tests
+    // keep their credit (`svc/test_health.py` beside the outer `svc/core.py`).
+    let nested_project = [
+        "svc/pyproject.toml",
+        "svc/core.py",
+        "svc/test_health.py",
+        "svc/a/pyproject.toml",
+        "svc/a/core.py",
+        "svc/a/tests/test_core.py",
+    ];
+    assert!(identifies(&nested_project, "svc/a/core.py", "svc/a/tests/test_core.py").0);
+    // The project root itself is inside the project: a collected module in
+    // `svc/a` puts `svc/a` on the path, where the owner lives anyway.
+    let at_root = [
+        "svc/a/pyproject.toml",
+        "svc/a/core.py",
+        "svc/a/test_root.py",
+        "svc/a/tests/core.py",
+        "svc/a/tests/unit/test_x.py",
+    ];
+    assert!(identifies(&at_root, "svc/a/core.py", unit).0);
+    let with_conftest = [
+        "svc/a/pyproject.toml",
+        "svc/a/core.py",
+        "svc/a/tests/core.py",
+        "svc/a/tests/conftest.py",
+        "svc/a/tests/unit/test_x.py",
+    ];
+    assert!(!identifies(&with_conftest, "svc/a/core.py", unit).0);
+    // Package directories are never inserted, only the basedir above them:
+    // a `tests` package holding `core.py` does not shadow the root `core.py` ...
+    let tests_package = [
+        "pyproject.toml",
+        "core.py",
+        "tests/__init__.py",
+        "tests/core.py",
+        "tests/test_x.py",
+    ];
+    let (from_form, _, plain_form) = identifies(&tests_package, "core.py", "tests/test_x.py");
+    assert!(from_form);
+    assert!(plain_form);
+    // ... while the same helper in a non-package `tests` directory does.
+    let tests_plain = [
+        "pyproject.toml",
+        "core.py",
+        "tests/core.py",
+        "tests/test_x.py",
+    ];
+    let (from_form, _, plain_form) = identifies(&tests_plain, "core.py", "tests/test_x.py");
+    assert!(!from_form);
+    assert!(!plain_form);
 }

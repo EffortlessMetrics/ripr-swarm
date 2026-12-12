@@ -23,6 +23,9 @@ use rustpython_parser::{
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+mod route_body;
+use route_body::{bare_dict_annotation, body_returning_annotation, route_returns_body};
+
 #[cfg(test)]
 pub(super) fn extract_owners(file: &Path, source: &str) -> Vec<PythonOwner> {
     extract_source_facts(file, source).owners
@@ -169,24 +172,36 @@ pub(super) fn collect_owners_from_statements(
 
 fn push_function_owner(stmt: &Stmt, context: PythonOwnerContext<'_>, out: &mut Vec<PythonOwner>) {
     match stmt {
-        Stmt::FunctionDef(function) => out.push(owner_from_function(
-            context,
-            function.name.as_str(),
-            function.range,
-            &function.decorator_list,
-            &function.args,
-            &function.body,
-            false,
-        )),
-        Stmt::AsyncFunctionDef(function) => out.push(owner_from_function(
-            context,
-            function.name.as_str(),
-            function.range,
-            &function.decorator_list,
-            &function.args,
-            &function.body,
-            true,
-        )),
+        Stmt::FunctionDef(function) => {
+            let mut owner = owner_from_function(
+                context,
+                function.name.as_str(),
+                function.range,
+                &function.decorator_list,
+                &function.args,
+                &function.body,
+                false,
+            );
+            owner.route_dict_annotation =
+                owner.route_returns_body && bare_dict_annotation(function.returns.as_deref());
+            owner.route_returns_body &= body_returning_annotation(function.returns.as_deref());
+            out.push(owner);
+        }
+        Stmt::AsyncFunctionDef(function) => {
+            let mut owner = owner_from_function(
+                context,
+                function.name.as_str(),
+                function.range,
+                &function.decorator_list,
+                &function.args,
+                &function.body,
+                true,
+            );
+            owner.route_dict_annotation =
+                owner.route_returns_body && bare_dict_annotation(function.returns.as_deref());
+            owner.route_returns_body &= body_returning_annotation(function.returns.as_deref());
+            out.push(owner);
+        }
         _ => {}
     }
 }
@@ -541,8 +556,7 @@ fn owner_from_function(
                 .all(|decorator| super::cli_runner::is_click_decorator_name(decorator, &alias))
         });
     // A decorator whose name cannot be read still wraps the call.
-    let binding_only = !is_async
-        && decorator_names.len() == decorators.len()
+    let binding_only = decorator_names.len() == decorators.len()
         && decorator_names
             .iter()
             .all(|decorator| matches!(decorator.as_str(), "classmethod" | "staticmethod"));
@@ -561,6 +575,15 @@ fn owner_from_function(
         .map(|class| format!("{}.{name}", innermost_class(class)))
         .unwrap_or_else(|| name.to_string());
     let route_paths = collect_static_route_paths(context.source, decorators);
+    // Counted on the decorator expressions here, before `async_def` joins
+    // the recorded decorator names below.
+    let routed_handler = !route_paths.is_empty() && decorators.len() == route_paths.len();
+    let route_returns_body = !route_paths.is_empty()
+        && route_returns_body(decorators, body)
+        && !super::module_constants::mentions_identifier(
+            &text_for_range(context.source, range),
+            "yield",
+        );
     let route_methods = collect_static_route_methods(context.source, decorators);
     let route_receivers = collect_static_route_receivers(context.source, decorators);
     let dynamic_route_decorators = collect_dynamic_route_decorators(context.source, decorators);
@@ -595,10 +618,41 @@ fn owner_from_function(
         body,
         super::same_class_callees::method_receiver_name(&parameters, &decorators),
     );
-    let module_callees = if transparent_decorators || click_command {
-        super::module_callees::bare_callees(&text_for_range(context.source, range), &parameters)
+    // A handler whose every decorator is a static route decorator is called
+    // by the framework when its route is requested, so a helper it calls is
+    // reached through the handler (#14150), like a click command through its
+    // invocation. Any other decorator may wrap or replace the call.
+    // A routed handler runs its body per request. A call in a parameter
+    // default runs when the module is defined, not per request, so the
+    // route-helper relation reads the body only (#14150).
+    let callee_text = if routed_handler {
+        body.first().zip(body.last()).map_or_else(
+            || text_for_range(context.source, range),
+            |(first, last)| {
+                text_for_range(
+                    context.source,
+                    TextRange::new(first.range().start(), last.range().end()),
+                )
+            },
+        )
+    } else {
+        text_for_range(context.source, range)
+    };
+    let module_callees = if transparent_decorators || click_command || routed_handler {
+        super::module_callees::bare_callees(&callee_text, &parameters)
     } else {
         Vec::new()
+    };
+    // `module_callees` keeps its over-approximation for the relations that
+    // already read it. The route-helper relation claims the handler calls the
+    // helper itself, so it reads the handler's own scope only (#14150 review).
+    // The calls it awaits are kept beside the calls: a coroutine function's
+    // body runs only through an awaited call (#15882 review).
+    let (route_scope_callees, route_scope_awaited_callees) = if routed_handler {
+        let calls = super::module_callees::own_scope_callees(context.source, body, &parameters);
+        (calls.callees, calls.awaited)
+    } else {
+        (Vec::new(), Vec::new())
     };
     PythonOwner {
         name: name.to_string(),
@@ -618,8 +672,10 @@ fn owner_from_function(
         decorator_lines,
         parameters,
         reexport_modules: Vec::new(),
+        class_reexport_modules: Vec::new(),
         star_exported: false,
         ambiguous_src_modules: Vec::new(),
+        test_local_shadows: Vec::new(),
         rival_definition_modules: Vec::new(),
         module_constants: constants_visible_in_function(
             context.module_constants,
@@ -629,10 +685,13 @@ fn owner_from_function(
         ),
         same_class_callees,
         module_callees,
+        route_scope_callees,
+        route_scope_awaited_callees,
         class_path: context.class_context.unwrap_or_default().to_string(),
         term_facts,
         class_facts: super::related_tests::PythonClassFacts {
             direct_statements: direct_expression_statements(context.source, body),
+            direct_class_return: direct_class_return(body),
             bound_names: super::module_constants::function_bound_names(
                 args,
                 body,
@@ -646,6 +705,34 @@ fn owner_from_function(
         nested_called_by_parent: false,
         nested_result_discarded: false,
         trusted_stdlib_click_alias: false,
+        route_returns_body,
+        route_dispatch_ambiguous: false,
+        route_dict_annotation: false,
+        route_app_aliases: Vec::new(),
+    }
+}
+
+/// The bare class constructed by a function with no statements beyond an
+/// optional docstring and `return Class(...)`. Any other body or return shape
+/// is unknown rather than evidence that the function returns that class.
+fn direct_class_return(body: &[Stmt]) -> Option<String> {
+    let body = match body {
+        [Stmt::Expr(docstring), rest @ ..]
+            if matches!(docstring.value.as_ref(), Expr::Constant(_)) && !rest.is_empty() =>
+        {
+            rest
+        }
+        all => all,
+    };
+    let [Stmt::Return(returned)] = body else {
+        return None;
+    };
+    let Some(Expr::Call(call)) = returned.value.as_deref() else {
+        return None;
+    };
+    match call.func.as_ref() {
+        Expr::Name(name) => Some(name.id.to_string()),
+        _ => None,
     }
 }
 
@@ -738,12 +825,16 @@ fn owner_from_class(
         decorator_lines: None,
         parameters: Vec::new(),
         reexport_modules: Vec::new(),
+        class_reexport_modules: Vec::new(),
         star_exported: false,
         ambiguous_src_modules: Vec::new(),
+        test_local_shadows: Vec::new(),
         rival_definition_modules: Vec::new(),
         module_constants: Vec::new(),
         same_class_callees: Vec::new(),
         module_callees: Vec::new(),
+        route_scope_callees: Vec::new(),
+        route_scope_awaited_callees: Vec::new(),
         class_path: String::new(),
         term_facts: Default::default(),
         class_facts: Default::default(),
@@ -753,6 +844,10 @@ fn owner_from_class(
         nested_called_by_parent: false,
         nested_result_discarded: false,
         trusted_stdlib_click_alias: false,
+        route_returns_body: false,
+        route_dispatch_ambiguous: false,
+        route_dict_annotation: false,
+        route_app_aliases: Vec::new(),
     }
 }
 
@@ -780,12 +875,16 @@ pub(super) fn module_owner(
         decorator_lines: None,
         parameters: Vec::new(),
         reexport_modules: Vec::new(),
+        class_reexport_modules: Vec::new(),
         star_exported: false,
         ambiguous_src_modules: Vec::new(),
+        test_local_shadows: Vec::new(),
         rival_definition_modules: Vec::new(),
         module_constants: Vec::new(),
         same_class_callees: Vec::new(),
         module_callees: Vec::new(),
+        route_scope_callees: Vec::new(),
+        route_scope_awaited_callees: Vec::new(),
         class_path: String::new(),
         term_facts: Default::default(),
         class_facts: Default::default(),
@@ -795,6 +894,10 @@ pub(super) fn module_owner(
         nested_called_by_parent: false,
         nested_result_discarded: false,
         trusted_stdlib_click_alias: false,
+        route_returns_body: false,
+        route_dispatch_ambiguous: false,
+        route_dict_annotation: false,
+        route_app_aliases: Vec::new(),
     }
 }
 
@@ -818,6 +921,56 @@ fn class_is_listed_as_base(statements: &[Stmt], class_name: &str) -> bool {
     })
 }
 
+/// Class definitions execute their bodies during import, including ordinary
+/// helpers pytest never collects. Function bodies are deferred until called.
+pub(super) fn module_case_ids_unresolved(
+    file: &Path,
+    statements: &[Stmt],
+    scope: ParametrizeScope<'_>,
+) -> bool {
+    let mut imports = scope.imports.to_vec();
+    // A chosen suite shares its enclosing namespace. Visit it in source
+    // order, including imports used by later decorators in that namespace.
+    let mut pending: Vec<_> = statements.iter().rev().collect();
+    while let Some(stmt) = pending.pop() {
+        if let Stmt::If(branch) = stmt {
+            if let Expr::Constant(constant) = branch.test.as_ref()
+                && let Constant::Bool(taken) = constant.value
+            {
+                let suite = if taken { &branch.body } else { &branch.orelse };
+                pending.extend(suite.iter().rev());
+            }
+            continue;
+        }
+        apply_definition_import(file, stmt, &mut imports);
+        let current = ParametrizeScope {
+            imports: &imports,
+            ..scope
+        };
+        let decorators = match stmt {
+            Stmt::FunctionDef(function) => &function.decorator_list,
+            Stmt::AsyncFunctionDef(function) => &function.decorator_list,
+            Stmt::ClassDef(class) => &class.decorator_list,
+            _ => continue,
+        };
+        if super::parametrize::unresolved_case_id(decorators, current) {
+            return true;
+        }
+        if let Stmt::ClassDef(class) = stmt {
+            let names = super::module_constants::class_scope_names(&class.body);
+            let class_scope = ParametrizeScope {
+                class_names: names.as_deref().unwrap_or_default(),
+                class_opaque: names.is_none(),
+                ..current
+            };
+            if module_case_ids_unresolved(file, &class.body, class_scope) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Python decorators and method bodies use different binding scopes.
 #[derive(Clone, Copy)]
 pub(super) struct TestImportContext<'a> {
@@ -827,10 +980,90 @@ pub(super) struct TestImportContext<'a> {
     /// decorator may name (#10685).
     pub(super) module_values: &'a PythonModuleNames<'a>,
     pub(super) admission: &'a PythonAdmissionContext,
-    pub(super) standard_unittest_list: bool,
+    pub(super) standard_unittest_root: Option<&'static str>,
+    /// The stock TestCase root when no class statement can replace the bound
+    /// `assertAlmostEqual` (RIPR-SPEC-0238 rule 12). Wider than
+    /// `standard_unittest_root`, which also excludes hooks and helpers.
+    pub(super) almost_unittest_root: Option<&'static str>,
     /// Another local class lists this one as a base, so a subclass may replace
     /// its setup hooks.
     pub(super) subclassed: bool,
+    /// The class names `IsolatedAsyncioTestCase` as a direct base, so
+    /// unittest also runs its `asyncSetUp` hook before each test.
+    pub(super) async_case: bool,
+}
+
+/// `@unittest.skip(...)`, `skipIf(...)` and `skipUnless(...)` decide whether
+/// the test runs (test activation reads that), not how its receiver binds,
+/// so they leave rule 12 intact. `expectedFailure` inverts the outcome and
+/// any other decorator may wrap the method, so both still withhold (#7567).
+fn receiver_neutral_skip(context: TestImportContext<'_>, decorator: &Expr) -> bool {
+    let Expr::Call(call) = decorator else {
+        return false;
+    };
+    let Expr::Attribute(attribute) = call.func.as_ref() else {
+        return false;
+    };
+    matches!(attribute.attr.as_str(), "skip" | "skipIf" | "skipUnless")
+        && matches!(attribute.value.as_ref(), Expr::Name(name) if name.id.as_str() == "unittest")
+        && context.module_values.holds("unittest")
+        && context.definition.iter().any(|import| {
+            import.source_module.is_empty()
+                && import.imported == "unittest"
+                && import.alias == "unittest"
+        })
+}
+
+/// The spelling `cls` is a valid instance parameter. A classmethod or
+/// staticmethod cannot obtain TestCase's bound assertion through it or super().
+fn almost_receiver<'a>(
+    context: TestImportContext<'_>,
+    function: &'a ast::StmtFunctionDef,
+    source: &SourceText<'_>,
+) -> Option<&'a str> {
+    let root = context.almost_unittest_root?;
+    let text = source.get(std::ops::Range::<usize>::from(function.range))?;
+    if !context.module_values.holds(root)
+        || context.subclassed
+        || !function
+            .decorator_list
+            .iter()
+            .all(|decorator| receiver_neutral_skip(context, decorator))
+        || !text.contains("assertAlmostEqual")
+        || context.module_values.binds("super")
+    {
+        return None;
+    }
+    let mut positional = function.args.posonlyargs.iter().chain(&function.args.args);
+    let receiver = positional.next()?.def.arg.as_str();
+    if !matches!(receiver, "self" | "cls")
+        || positional.next().is_some()
+        || !function.args.kwonlyargs.is_empty()
+        || function.args.vararg.is_some()
+        || function.args.kwarg.is_some()
+    {
+        return None;
+    }
+    let bindings = super::module_constants::body_bound_names(&function.body)?;
+    if bindings
+        .iter()
+        .any(|name| name == receiver || name == "super")
+        || (text.contains(":=")
+            && [receiver, "super"]
+                .iter()
+                .any(|name| super::module_callees::own_scope_binds(&function.body, name)))
+        || super::module_constants::assigned_attribute_names(&function.body)
+            .iter()
+            .any(|name| {
+                matches!(
+                    name.as_str(),
+                    "assertAlmostEqual" | "fail" | "failureException" | "__class__"
+                )
+            })
+    {
+        return None;
+    }
+    Some(receiver)
 }
 
 /// Preserve each assertion's native byte position inside the exact test slice.
@@ -839,9 +1072,14 @@ fn test_assertions(
     source: &SourceText<'_>,
     test_range: TextRange,
     standard_unittest_list: bool,
+    almost_receiver: Option<&str>,
 ) -> Vec<super::PythonAssertion> {
-    let mut assertions =
-        collect_assertions_from_statements(statements, source, standard_unittest_list);
+    let mut assertions = collect_assertions_from_statements(
+        statements,
+        source,
+        standard_unittest_list,
+        almost_receiver,
+    );
     for assertion in &mut assertions {
         assertion.source_range = assertion.source_range.and_then(|range| {
             (range.start() >= test_range.start() && range.end() <= test_range.end()).then(|| {
@@ -894,6 +1132,7 @@ pub(super) fn collect_tests_from_statements(
     };
     let local_classes = LocalTestClasses::of(
         file,
+        source,
         statements,
         import_context.definition,
         base_parametrize_scope,
@@ -904,6 +1143,7 @@ pub(super) fn collect_tests_from_statements(
             statements,
             import_context.subclassed,
             in_unittest_class,
+            import_context.async_case,
         )
     } else {
         Vec::new()
@@ -923,6 +1163,7 @@ pub(super) fn collect_tests_from_statements(
                 let generated_inputs = super::hypothesis::given_parameter_names(
                     &function.args,
                     &function.decorator_list,
+                    &definition_imports,
                 );
                 let parametrize_scope = ParametrizeScope {
                     imports: &definition_imports,
@@ -953,30 +1194,42 @@ pub(super) fn collect_tests_from_statements(
                     .into_iter()
                     .filter(|name| !generated_inputs.contains(name))
                     .collect();
-                let assertions = test_assertions(
+                let mut assertions = test_assertions(
                     &function.body,
                     source,
                     function.range,
-                    import_context.standard_unittest_list
+                    import_context.standard_unittest_root.is_some()
                         && super::oracles::unittest_list::eligible_method(
                             &function.args,
                             &function.decorator_list,
                         ),
+                    almost_receiver(import_context, function, source),
                 );
                 // pytest does not parametrize unittest methods; Hypothesis
                 // `@example` rows run only when settings still include
                 // `Phase.explicit`.
-                let parametrize = (framework == PythonFramework::Pytest)
+                let pytest_cases = (framework == PythonFramework::Pytest)
                     .then(|| parametrize_cases(source, &function.decorator_list, parametrize_scope))
-                    .flatten()
-                    .or_else(|| {
-                        super::hypothesis::example_cases(
-                            source,
-                            &function.args,
-                            &function.decorator_list,
-                            &definition_imports,
-                        )
-                    });
+                    .flatten();
+                super::bool_oracle::settle_parametrized_names(
+                    &mut assertions,
+                    &function.body,
+                    &text_for_range(source, function.range),
+                    pytest_cases.as_ref(),
+                    |name| {
+                        direct_parametrized.iter().any(|direct| direct == name)
+                            && !unsettled_indirect.iter().any(|unsettled| unsettled == name)
+                            && !generated_inputs.iter().any(|generated| generated == name)
+                    },
+                );
+                let parametrize = pytest_cases.or_else(|| {
+                    super::hypothesis::example_cases(
+                        source,
+                        &function.args,
+                        &function.decorator_list,
+                        &definition_imports,
+                    )
+                });
                 let imports = test_imports(file, imports, &function.body);
                 let assertion_admission = assertion_admission(
                     &PythonTestFunction {
@@ -1009,31 +1262,45 @@ pub(super) fn collect_tests_from_statements(
                     simple_literal_parametrize: simple_literal_parametrize(
                         &function.decorator_list,
                     ),
-                    activation_controls: super::test_activation::activation_controls(
+                    activation_controls: super::test_activation::with_wrapping_decorator_marker(
                         &function.decorator_list,
                         &definition_imports,
-                        super::test_activation::DeclarationSite::Function,
-                    )
-                    .into_iter()
-                    .chain(super::test_activation::empty_parametrize_control(
-                        &function.decorator_list,
-                    ))
-                    .chain(
-                        (framework == PythonFramework::Pytest
-                            && super::parametrize::collection_error(
-                                &function.decorator_list,
-                                parametrize_scope,
-                            ))
-                        .then(|| {
-                            super::test_activation::parametrize_collection_error_control(
-                                super::test_activation::DeclarationSite::Function,
-                            )
-                        }),
-                    )
-                    .collect(),
+                        super::test_activation::activation_controls(
+                            &function.decorator_list,
+                            &definition_imports,
+                            super::test_activation::DeclarationSite::Function,
+                        )
+                        .into_iter()
+                        .chain(super::test_activation::empty_parametrize_control(
+                            &function.decorator_list,
+                        ))
+                        .chain(
+                            (framework == PythonFramework::Pytest
+                                && super::parametrize::every_row_skipped(
+                                    source,
+                                    &function.decorator_list,
+                                    parametrize_scope,
+                                ))
+                            .then(super::test_activation::every_row_skipped_control),
+                        )
+                        .chain(
+                            (framework == PythonFramework::Pytest
+                                && super::parametrize::collection_error(
+                                    &function.decorator_list,
+                                    parametrize_scope,
+                                ))
+                            .then(|| {
+                                super::test_activation::parametrize_collection_error_control(
+                                    super::test_activation::DeclarationSite::Function,
+                                )
+                            }),
+                        )
+                        .collect(),
+                    ),
                     fixtures,
                     setup_receivers: setup_receivers.clone(),
                     fixture_defs: Vec::new(),
+                    value_helpers: Vec::new(),
                     direct_parametrized,
                     unsettled_indirect,
                     parametrize_argnames,
@@ -1045,6 +1312,7 @@ pub(super) fn collect_tests_from_statements(
                     parametrize,
                     generated_inputs,
                     framework,
+                    doctest_example: false,
                     assertions,
                     assertion_admission,
                     bare_sibling_modules: Vec::new(),
@@ -1065,6 +1333,7 @@ pub(super) fn collect_tests_from_statements(
                 let generated_inputs = super::hypothesis::given_parameter_names(
                     &function.args,
                     &function.decorator_list,
+                    &definition_imports,
                 );
                 let parametrize_scope = ParametrizeScope {
                     imports: &definition_imports,
@@ -1095,21 +1364,33 @@ pub(super) fn collect_tests_from_statements(
                     .into_iter()
                     .filter(|name| !generated_inputs.contains(name))
                     .collect();
-                let assertions = test_assertions(&function.body, source, function.range, false);
+                let mut assertions =
+                    test_assertions(&function.body, source, function.range, false, None);
                 // pytest does not parametrize unittest methods; Hypothesis
                 // `@example` rows run only when settings still include
                 // `Phase.explicit`.
-                let parametrize = (framework == PythonFramework::Pytest)
+                let pytest_cases = (framework == PythonFramework::Pytest)
                     .then(|| parametrize_cases(source, &function.decorator_list, parametrize_scope))
-                    .flatten()
-                    .or_else(|| {
-                        super::hypothesis::example_cases(
-                            source,
-                            &function.args,
-                            &function.decorator_list,
-                            &definition_imports,
-                        )
-                    });
+                    .flatten();
+                super::bool_oracle::settle_parametrized_names(
+                    &mut assertions,
+                    &function.body,
+                    &text_for_range(source, function.range),
+                    pytest_cases.as_ref(),
+                    |name| {
+                        direct_parametrized.iter().any(|direct| direct == name)
+                            && !unsettled_indirect.iter().any(|unsettled| unsettled == name)
+                            && !generated_inputs.iter().any(|generated| generated == name)
+                    },
+                );
+                let parametrize = pytest_cases.or_else(|| {
+                    super::hypothesis::example_cases(
+                        source,
+                        &function.args,
+                        &function.decorator_list,
+                        &definition_imports,
+                    )
+                });
                 let imports = test_imports(file, imports, &function.body);
                 let assertion_admission = assertion_admission(
                     &PythonTestFunction {
@@ -1142,31 +1423,45 @@ pub(super) fn collect_tests_from_statements(
                     simple_literal_parametrize: simple_literal_parametrize(
                         &function.decorator_list,
                     ),
-                    activation_controls: super::test_activation::activation_controls(
+                    activation_controls: super::test_activation::with_wrapping_decorator_marker(
                         &function.decorator_list,
                         &definition_imports,
-                        super::test_activation::DeclarationSite::Function,
-                    )
-                    .into_iter()
-                    .chain(super::test_activation::empty_parametrize_control(
-                        &function.decorator_list,
-                    ))
-                    .chain(
-                        (framework == PythonFramework::Pytest
-                            && super::parametrize::collection_error(
-                                &function.decorator_list,
-                                parametrize_scope,
-                            ))
-                        .then(|| {
-                            super::test_activation::parametrize_collection_error_control(
-                                super::test_activation::DeclarationSite::Function,
-                            )
-                        }),
-                    )
-                    .collect(),
+                        super::test_activation::activation_controls(
+                            &function.decorator_list,
+                            &definition_imports,
+                            super::test_activation::DeclarationSite::Function,
+                        )
+                        .into_iter()
+                        .chain(super::test_activation::empty_parametrize_control(
+                            &function.decorator_list,
+                        ))
+                        .chain(
+                            (framework == PythonFramework::Pytest
+                                && super::parametrize::every_row_skipped(
+                                    source,
+                                    &function.decorator_list,
+                                    parametrize_scope,
+                                ))
+                            .then(super::test_activation::every_row_skipped_control),
+                        )
+                        .chain(
+                            (framework == PythonFramework::Pytest
+                                && super::parametrize::collection_error(
+                                    &function.decorator_list,
+                                    parametrize_scope,
+                                ))
+                            .then(|| {
+                                super::test_activation::parametrize_collection_error_control(
+                                    super::test_activation::DeclarationSite::Function,
+                                )
+                            }),
+                        )
+                        .collect(),
+                    ),
                     fixtures,
                     setup_receivers: setup_receivers.clone(),
                     fixture_defs: Vec::new(),
+                    value_helpers: Vec::new(),
                     direct_parametrized,
                     unsettled_indirect,
                     parametrize_argnames,
@@ -1178,6 +1473,7 @@ pub(super) fn collect_tests_from_statements(
                     parametrize,
                     generated_inputs,
                     framework,
+                    doctest_example: false,
                     assertions,
                     assertion_admission,
                     bare_sibling_modules: Vec::new(),
@@ -1208,12 +1504,29 @@ pub(super) fn collect_tests_from_statements(
                             definition: &definition_imports,
                             module_values: import_context.module_values,
                             admission,
-                            standard_unittest_list: class_context.is_none()
-                                && super::oracles::unittest_list::eligible_class(
+                            standard_unittest_root: if class_context.is_none() {
+                                super::oracles::unittest_list::eligible_class_root(
                                     class,
                                     &definition_imports,
-                                ),
+                                )
+                            } else {
+                                None
+                            },
+                            almost_unittest_root: if class_context.is_none() {
+                                source
+                                    .get(std::ops::Range::<usize>::from(class.range))
+                                    .and_then(|class_text| {
+                                        super::oracles::unittest_list::almost_class_root(
+                                            class,
+                                            &definition_imports,
+                                            class_text,
+                                        )
+                                    })
+                            } else {
+                                None
+                            },
                             subclassed: class_is_listed_as_base(statements, class_name),
+                            async_case: names_isolated_async_case(class),
                         },
                         out,
                     );
@@ -1242,9 +1555,11 @@ pub(super) fn collect_tests_from_statements(
                                     .unwrap_or(&definition_imports),
                                 module_values: import_context.module_values,
                                 admission,
-                                standard_unittest_list: false,
+                                standard_unittest_root: None,
+                                almost_unittest_root: None,
                                 // A consumer class runs the mixin's tests under its own hooks.
                                 subclassed: true,
+                                async_case: false,
                             },
                             &mut from_mixin,
                         );
@@ -1258,6 +1573,8 @@ pub(super) fn collect_tests_from_statements(
                                     == qualified_test_name(Some(&nested_class_context), &test.name)
                         }));
                     }
+                    let unresolved_base =
+                        !class_is_unittest && has_unresolved_base(statements, class);
                     for test in &mut out[first_class_test..] {
                         test.activation_controls.extend(
                             local_classes
@@ -1316,6 +1633,11 @@ pub(super) fn collect_tests_from_statements(
                                 }
                             }
                         }
+                        // After every class control, the collection error
+                        // included, so the marker sees the final controls.
+                        if unresolved_base {
+                            super::test_activation::mark_unresolved_class_base(test);
+                        }
                         test.decorators.extend(
                             local_classes
                                 .class_decorators
@@ -1341,10 +1663,33 @@ pub(super) fn collect_tests_from_statements(
         if let Some(defined) = defined
             && later_bindings.rebound_later(statements, index, defined, source)
         {
+            // A loop may bind nothing, and any other mention of the name (an
+            // alias taken before the rebinding) may keep the definition
+            // collected under another name: both leave the control
+            // unestablished.
+            // A decorator other than a pytest or unittest mark may store the
+            // earlier definition (a registry) and run it later.
+            let decorators = match stmt {
+                Stmt::FunctionDef(function) => function.decorator_list.as_slice(),
+                Stmt::AsyncFunctionDef(function) => function.decorator_list.as_slice(),
+                Stmt::ClassDef(class) => class.decorator_list.as_slice(),
+                _ => &[],
+            };
+            let custom_decorator = decorators.iter().any(|decorator| {
+                !expr_full_name(decorator).is_some_and(|name| {
+                    name.starts_with("pytest.mark.")
+                        || name.starts_with("mark.")
+                        || name.starts_with("unittest.")
+                })
+            });
+            let in_loop_only = custom_decorator
+                || !later_bindings.rebound_later_outside_loops(statements, index, defined, source)
+                || !super::test_activation::only_bindings_mention(source, statements, defined);
             for test in &mut out[first_pushed..] {
                 test.activation_controls.push(
                     super::test_activation::shadowed_by_later_binding_control(
                         super::test_activation::DeclarationSite::Function,
+                        in_loop_only,
                     ),
                 );
             }
@@ -1526,7 +1871,7 @@ pub(super) fn collect_imports_from_statements(
     imports
 }
 
-fn import_source_module(file: &Path, import: &ast::StmtImportFrom) -> String {
+pub(super) fn import_source_module(file: &Path, import: &ast::StmtImportFrom) -> String {
     let module = import
         .module
         .as_ref()
@@ -1563,11 +1908,81 @@ fn is_parametrized(decorators: &[Expr]) -> bool {
     })
 }
 
+/// Whether `class` reaches a base that is neither `object` nor a class
+/// defined earlier in `statements` (followed through those definitions).
+fn has_unresolved_base(statements: &[Stmt], class: &ast::StmtClassDef) -> bool {
+    fn walk(statements: &[Stmt], class: &ast::StmtClassDef, depth: usize) -> bool {
+        if depth > 32 {
+            return true;
+        }
+        class.bases.iter().any(|base| {
+            let Expr::Name(name) = base else {
+                return true;
+            };
+            if name.id.as_str() == "object" {
+                return false;
+            }
+            // A name bound more than once (`Base = unittest.TestCase`, an
+            // import) is not resolved to one local class.
+            if super::test_activation::binding_count(statements, name.id.as_str()) != 1 {
+                return true;
+            }
+            let local = statements.iter().rev().find_map(|stmt| match stmt {
+                Stmt::ClassDef(def)
+                    if def.name.as_str() == name.id.as_str()
+                        && def.range.start() < class.range.start() =>
+                {
+                    Some(def)
+                }
+                _ => None,
+            });
+            local.is_none_or(|def| walk(statements, def, depth + 1))
+        })
+    }
+    walk(statements, class, 0)
+}
+
+/// A class that names a unittest case base directly: `TestCase`, the
+/// standard library's `IsolatedAsyncioTestCase` (async `test*` methods run on
+/// an event loop) or one of Django's test case classes, bare or through a
+/// module (`unittest.`, `django.test.`).
 fn is_unittest_class(class: &ast::StmtClassDef) -> bool {
     class.bases.iter().any(|base| {
-        expr_full_name(base).is_some_and(|name| name == "TestCase" || name.ends_with(".TestCase"))
+        expr_full_name(base).is_some_and(|name| {
+            UNITTEST_CASE_BASES.iter().any(|case| {
+                name == *case
+                    || name
+                        .strip_suffix(case)
+                        .is_some_and(|module| module.ends_with('.'))
+            })
+        })
     })
 }
+
+/// The class names the standard library's `IsolatedAsyncioTestCase` as a
+/// direct base (bare or through a module), so unittest awaits its
+/// `asyncSetUp` before each test.
+fn names_isolated_async_case(class: &ast::StmtClassDef) -> bool {
+    class.bases.iter().any(|base| {
+        expr_full_name(base).is_some_and(|name| {
+            name == "IsolatedAsyncioTestCase" || name.ends_with(".IsolatedAsyncioTestCase")
+        })
+    })
+}
+
+/// The unittest case bases a collected class names directly; none defines a
+/// `test*` member of its own. Besides the standard library's two, Django's
+/// test case classes are `unittest.TestCase` subclasses that both Django's
+/// runner and plain unittest collect (#17441); `SimpleTestCase` is the
+/// standard base for Django tests that need no database.
+const UNITTEST_CASE_BASES: [&str; 6] = [
+    "TestCase",
+    "IsolatedAsyncioTestCase",
+    "SimpleTestCase",
+    "TransactionTestCase",
+    "LiveServerTestCase",
+    "StaticLiveServerTestCase",
+];
 
 /// Which same-scope classes pytest or unittest collects (#4562).
 ///
@@ -1606,6 +2021,7 @@ struct LocalTestClasses<'a> {
 impl<'a> LocalTestClasses<'a> {
     fn of(
         file: &Path,
+        source: &str,
         statements: &'a [Stmt],
         initial_imports: &[PythonImport],
         parametrize_scope: ParametrizeScope<'_>,
@@ -1744,8 +2160,9 @@ impl<'a> LocalTestClasses<'a> {
                         super::test_activation::DeclarationSite::Class,
                     )
                 }))
-                .chain(class_switched_off(&scope, name).then(|| {
+                .chain(class_switched_off(&scope, name, source).and_then(|switch| {
                     super::test_activation::test_switch_control(
+                        switch,
                         super::test_activation::DeclarationSite::Class,
                     )
                 }))
@@ -1819,8 +2236,8 @@ impl<'a> ScopeClasses<'a> {
     }
 
     /// The bases of `name` in order, local when the scope defines the base
-    /// exactly once and before `name`. `object` and `TestCase` define no
-    /// `test*` member and are left out.
+    /// exactly once and before `name`. `object` and the
+    /// [`UNITTEST_CASE_BASES`] define no `test*` member and are left out.
     fn bases(&self, name: &str) -> Vec<MroEntry<'a>> {
         let Some((index, class)) = self.defs.get(name) else {
             return Vec::new();
@@ -1829,7 +2246,12 @@ impl<'a> ScopeClasses<'a> {
             .bases
             .iter()
             .filter_map(expr_full_name)
-            .filter(|base| !matches!(base.as_str(), "object" | "TestCase" | "unittest.TestCase"))
+            .filter(|base| {
+                base != "object"
+                    && !UNITTEST_CASE_BASES
+                        .iter()
+                        .any(|case| base == *case || base.strip_prefix("unittest.") == Some(*case))
+            })
             .map(|base| match self.defs.get_key_value(base.as_str()) {
                 Some((&key, (base_index, _)))
                     if base_index < index && !self.redefined.contains(key) =>
@@ -1925,14 +2347,24 @@ impl<'a> ScopeClasses<'a> {
     }
 }
 
-/// Whether `__test__ = False` (or an unevaluable binding) reaches `name`:
-/// pytest reads the attribute through the class hierarchy, so the first class
-/// along the MRO that binds it decides, and an intermediate literal `True`
-/// re-enables collection for its subclasses. When the MRO is unavailable or an
-/// external base precedes any binding, any ancestor that is not provably
-/// `True` counts (fail-closed).
-fn class_switched_off<'a>(scope: &ScopeClasses<'a>, name: &'a str) -> bool {
-    use super::test_activation::{TestSwitch, test_switch};
+/// The `__test__` binding that decides whether pytest collects `name`, when
+/// it may not: pytest reads the attribute through the class hierarchy, so the
+/// first class along the MRO that binds it decides, and an intermediate
+/// literal `True` re-enables collection for its subclasses. When the MRO is
+/// unavailable or an external base precedes any binding, any ancestor that is
+/// not provably `True` counts, as an unresolved binding (fail-closed): only a
+/// fully local MRO whose deciding binding is a literal `False` is `Off`.
+///
+/// A deciding literal `False` is `Off` only when nothing on the hierarchy can
+/// rebind `__test__` at class creation (no class decorator, metaclass keyword,
+/// `__init_subclass__` or external base anywhere on the MRO) and every
+/// `__test__` mention in the module is a direct binding (`settle_switch`).
+fn class_switched_off<'a>(
+    scope: &ScopeClasses<'a>,
+    name: &'a str,
+    source: &str,
+) -> Option<super::test_activation::TestSwitch> {
+    use super::test_activation::{TestSwitch, settle_switch, test_switch};
     let switch_of = |key: &str| {
         scope
             .defs
@@ -1940,13 +2372,26 @@ fn class_switched_off<'a>(scope: &ScopeClasses<'a>, name: &'a str) -> bool {
             .map(|(_, class)| test_switch(&class.body))
     };
     if let Some(mro) = scope.mro(name, &mut Vec::new()) {
+        let hierarchy_is_static = mro.iter().all(|entry| match entry {
+            MroEntry::Local(key) => scope.defs.get(key).is_some_and(|(_, class)| {
+                class.decorator_list.is_empty()
+                    && class.keywords.is_empty()
+                    && !class.body.iter().any(|stmt| {
+                        matches!(stmt, Stmt::FunctionDef(def) if def.name.as_str() == "__init_subclass__")
+                    })
+            }),
+            MroEntry::External(base) => base == "object",
+        });
         for entry in &mro {
             let MroEntry::Local(key) = entry else {
                 break;
             };
             match switch_of(key) {
-                Some(TestSwitch::Enabled) => return false,
-                Some(TestSwitch::Disabled) => return true,
+                Some(TestSwitch::Enabled) => return None,
+                Some(TestSwitch::Off) if hierarchy_is_static => {
+                    return Some(settle_switch(TestSwitch::Off, source));
+                }
+                Some(TestSwitch::Off | TestSwitch::Disabled) => return Some(TestSwitch::Disabled),
                 _ => {}
             }
         }
@@ -1957,8 +2402,11 @@ fn class_switched_off<'a>(scope: &ScopeClasses<'a>, name: &'a str) -> bool {
         .filter_map(|ancestor| switch_of(ancestor))
         .collect();
     match switches.first() {
-        Some(TestSwitch::Enabled) => false,
-        _ => switches.contains(&TestSwitch::Disabled),
+        Some(TestSwitch::Enabled) => None,
+        _ => switches
+            .iter()
+            .any(|switch| matches!(switch, TestSwitch::Off | TestSwitch::Disabled))
+            .then_some(TestSwitch::Disabled),
     }
 }
 
@@ -1983,6 +2431,17 @@ fn blocks_pytest_collection(class: &ast::StmtClassDef) -> bool {
                 || name.ends_with(".dataclass")
                 || matches!(name.as_str(), "attr.s" | "attr.attrs" | "attrs.define" | "attrs.frozen" | "define" | "frozen")
         })
+    })
+}
+
+/// Whether a base spelled `name` names a unittest case base the way class
+/// collection reads it: bare, or through any module.
+pub(super) fn names_unittest_case_base(name: &str) -> bool {
+    UNITTEST_CASE_BASES.iter().any(|case| {
+        name == *case
+            || name
+                .strip_suffix(case)
+                .is_some_and(|module| module.ends_with('.'))
     })
 }
 
@@ -2030,7 +2489,6 @@ fn called_decorator_names(decorators: &[Expr]) -> Vec<String> {
 pub(super) fn decorator_names(decorators: &[Expr]) -> Vec<String> {
     decorators.iter().filter_map(expr_full_name).collect()
 }
-
 fn collect_static_route_paths(source: &str, decorators: &[Expr]) -> Vec<String> {
     decorators
         .iter()

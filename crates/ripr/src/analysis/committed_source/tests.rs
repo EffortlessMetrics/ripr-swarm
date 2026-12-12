@@ -2,6 +2,60 @@ use super::*;
 
 const DEADLINE: Option<Duration> = Some(Duration::from_mins(1));
 
+#[test]
+fn vendored_dependency_paths_are_not_user_sources() {
+    for vendored in [
+        "node_modules/pkg/index.js",
+        "web/node_modules/pkg/index.js",
+        ".venv/lib/site-packages/dep/mod.py",
+        "venv/lib/mod.py",
+        "vendor/dep/lib.rs",
+        "dist/bundle.js",
+        "build/gen.rs",
+    ] {
+        assert!(is_vendored_dependency_path(vendored), "{vendored}");
+    }
+    for owned in [
+        "src/generated.rs",
+        "crates/alpha/src/ignored_gen.rs",
+        "crates/alpha/target/bgen.rs",
+        "pkg/build/gen.rs",
+        "src/distance.rs",
+        "src/my_node_modules_helper.rs",
+        "build.rs",
+        "a/dist/x.rs",
+    ] {
+        assert!(!is_vendored_dependency_path(owned), "{owned}");
+    }
+}
+
+/// #17575: build-tool caches are regenerated bundles, not user sources.
+#[test]
+fn build_tool_cache_paths_are_not_user_sources() {
+    for cache in [
+        "playwright/.cache/assets/Counter-3f2a.js",
+        "web/playwright/.cache/index.html.js",
+        ".next/server/app/page.js",
+        "apps/site/.nuxt/dist/server.mjs",
+        ".svelte-kit/output/client/app.js",
+        ".turbo/cache/x.js",
+        ".parcel-cache/data.js",
+        "node_modules/.vite/deps/react.js",
+        ".angular/cache/main.js",
+    ] {
+        assert!(is_vendored_dependency_path(cache), "{cache}");
+    }
+    for owned in [
+        "playwright/index.ts",
+        "src/cache/store.ts",
+        "src/cache.ts",
+        "src/next/page.ts",
+        "src/.cachedir.ts",
+    ] {
+        assert!(!is_vendored_dependency_path(owned), "{owned}");
+    }
+}
+
 struct RepoGuard(PathBuf);
 
 impl Drop for RepoGuard {
@@ -472,6 +526,13 @@ fn porcelain_parser_pairs_rename_sources_and_rejects_malformed_records() -> Resu
     assert_eq!(parsed.dirty, vec!["src/lib.rs"]);
     assert_eq!(parsed.ignored_files, vec!["tests/local.rs"]);
     assert_eq!(parsed.ignored_directories, vec!["build"]);
+    // #14315: ripr's self-ignoring output tree, at the top or under a nested
+    // root, is not source; a similarly named authored path still counts.
+    let parsed = parse_porcelain_z(
+        b"!! target/ripr/cache/\0!! target/ripr/.gitignore\0!! app/target/ripr/cache/\0!! app/target/ripr/x.rs\0!! target/ripr-notes/\0!! src/target/riprx.rs\0",
+    )?;
+    assert_eq!(parsed.ignored_directories, vec!["target/ripr-notes"]);
+    assert_eq!(parsed.ignored_files, vec!["src/target/riprx.rs"]);
     // #5258: `??` records are untracked. They stay in the dirty set (the
     // overlay reads them absent at HEAD) and are named for the output layer,
     // so the note can distinguish them from the `--worktree`-visible edits.
@@ -755,17 +816,17 @@ fn workspace_authority_confirms_committed_bytes_of_a_dirty_file() -> Result<(), 
 #[test]
 fn ignored_sources_read_absent_unless_tracked() -> Result<(), String> {
     let repo = fixture_root("ignored")?;
-    write(&repo.0, ".gitignore", "tests/local.rs\nscratch/\nbuild/\n")?;
+    write(&repo.0, ".gitignore", "tests/local.rs\nscratch/\nout/\n")?;
     write(&repo.0, "src/lib.rs", "pub fn one() -> u8 { 1 }\n")?;
-    write(&repo.0, "build2/lib.rs", "pub fn two() -> u8 { 2 }\n")?;
+    write(&repo.0, "out2/lib.rs", "pub fn two() -> u8 { 2 }\n")?;
     write(&repo.0, "scratch/kept.rs", "pub fn kept() {}\n")?;
     git(&repo.0, &["add", "-f", "scratch/kept.rs"])?;
     commit_all(&repo.0, "base")?;
     write(&repo.0, "tests/local.rs", "#[test]\nfn local() {}\n")?;
     write(&repo.0, "scratch/probe.rs", "#[test]\nfn probe() {}\n")?;
-    // `build/` holds no tracked file, so status reports it as one `build/`
+    // `out/` holds no tracked file, so status reports it as one `out/`
     // record and the directory-prefix branch decides its files.
-    write(&repo.0, "build/gen/out.rs", "#[test]\nfn generated() {}\n")?;
+    write(&repo.0, "out/gen/out.rs", "#[test]\nfn generated() {}\n")?;
     let overlay = probe(&repo.0, None)?.ok_or("ignored sources need an overlay")?;
     assert_eq!(
         overlay.lookup(&repo.0, Path::new("tests/local.rs")),
@@ -780,12 +841,12 @@ fn ignored_sources_read_absent_unless_tracked() -> Result<(), String> {
         CommittedSourceRead::Worktree
     );
     assert_eq!(
-        overlay.lookup(&repo.0, Path::new("build/gen/out.rs")),
+        overlay.lookup(&repo.0, Path::new("out/gen/out.rs")),
         CommittedSourceRead::AbsentAtHead
     );
     // A sibling that only shares the directory's prefix is not inside it.
     assert_eq!(
-        overlay.lookup(&repo.0, Path::new("build2/lib.rs")),
+        overlay.lookup(&repo.0, Path::new("out2/lib.rs")),
         CommittedSourceRead::Worktree
     );
     assert_eq!(
@@ -805,15 +866,15 @@ fn ignored_sources_read_absent_unless_tracked() -> Result<(), String> {
 fn ignored_source_paths_name_files_and_directories_but_not_tracked_or_untracked()
 -> Result<(), String> {
     let repo = fixture_root("ignored-disclosure")?;
-    write(&repo.0, ".gitignore", "tests/local.rs\nscratch/\nbuild/\n")?;
+    write(&repo.0, ".gitignore", "tests/local.rs\nscratch/\nout/\n")?;
     write(&repo.0, "src/lib.rs", "pub fn one() -> u8 { 1 }\n")?;
-    write(&repo.0, "build2/lib.rs", "pub fn two() -> u8 { 2 }\n")?;
+    write(&repo.0, "out2/lib.rs", "pub fn two() -> u8 { 2 }\n")?;
     write(&repo.0, "scratch/kept.rs", "pub fn kept() {}\n")?;
     git(&repo.0, &["add", "-f", "scratch/kept.rs"])?;
     commit_all(&repo.0, "base")?;
     write(&repo.0, "tests/local.rs", "#[test]\nfn local() {}\n")?;
     write(&repo.0, "scratch/probe.rs", "#[test]\nfn probe() {}\n")?;
-    write(&repo.0, "build/gen/out.rs", "#[test]\nfn generated() {}\n")?;
+    write(&repo.0, "out/gen/out.rs", "#[test]\nfn generated() {}\n")?;
     // A non-ignored untracked file belongs to the untracked half, not the
     // ignored half; an ignored non-source file is not routed at all.
     write(&repo.0, "src/fresh.rs", "pub fn fresh() {}\n")?;
@@ -825,7 +886,7 @@ fn ignored_source_paths_name_files_and_directories_but_not_tracked_or_untracked(
     assert_eq!(
         overlay.ignored_source_paths(),
         vec![
-            "build/gen/out.rs".to_string(),
+            "out/gen/out.rs".to_string(),
             "scratch/probe.rs".to_string(),
             "tests/local.rs".to_string(),
         ],
@@ -842,7 +903,7 @@ fn ignored_source_paths_name_files_and_directories_but_not_tracked_or_untracked(
     assert_eq!(
         ignored,
         vec![
-            "build/gen/out.rs".to_string(),
+            "out/gen/out.rs".to_string(),
             "scratch/probe.rs".to_string(),
             "tests/local.rs".to_string(),
         ],
@@ -996,5 +1057,95 @@ fn probe_records_ignored_and_deleted_snapshot_inputs() -> Result<(), String> {
             Path::new("test/__snapshots__")
         ));
     });
+    Ok(())
+}
+
+/// #14104: a bare repository resolves a base but has no work tree, so the
+/// status read fails with Git's "must be run in a work tree". That carries
+/// the bare-repository message and its next action (check out a work tree),
+/// not the raw probe failure. The work tree it was cloned from is the control.
+#[test]
+fn bare_repository_reports_its_work_tree_next_action() -> Result<(), String> {
+    let repo = fixture_root("bare-source")?;
+    write(&repo.0, "src/lib.rs", "pub fn one() -> u8 { 1 }\n")?;
+    commit_all(&repo.0, "base")?;
+    assert!(probe(&repo.0, DEADLINE)?.is_none(), "control: a work tree");
+
+    let bare = RepoGuard(repo.0.with_extension("bare.git"));
+    let bare_arg = bare.0.to_string_lossy().to_string();
+    // Fixture setup: the trusted fixture runner allows the local `file`
+    // transport that ripr's own git calls refuse (#17489).
+    crate::testing::fixture_git::fixture_git_ok(
+        &repo.0,
+        &["clone", "-q", "--bare", ".", &bare_arg],
+    )?;
+    // Fixture check: bare, and the committed base resolves there.
+    assert_eq!(
+        git(&bare.0, &["rev-parse", "--is-bare-repository"])?,
+        "true"
+    );
+    git(&bare.0, &["rev-parse", "--verify", "main^{commit}"])?;
+
+    let Err(error) = probe(&bare.0, DEADLINE) else {
+        return Err("a bare repository has no work tree to probe".to_string());
+    };
+    assert!(
+        matches!(
+            error.check_failure_kind(),
+            Some(crate::core_error::CheckFailureKind::RepositoryRootUnusable)
+        ),
+        "{error:?}"
+    );
+    let message = error.to_string();
+    assert_eq!(message, crate::analysis::bare_repository_message(&bare.0));
+    // #15297 review: the route names the bare repository itself, so it works
+    // from any directory, instead of a bare `git worktree add` that would
+    // act on whatever repository the caller stands in.
+    assert!(message.contains("git --git-dir="), "{message}");
+    assert!(message.contains(" worktree add <path>"), "{message}");
+    assert!(!message.contains("committed-source probe"), "{message}");
+    Ok(())
+}
+
+/// Removes the scratch root on every exit path, including a failed setup.
+struct ScratchRoot(std::path::PathBuf);
+
+impl Drop for ScratchRoot {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// #17333: when ripr's `target/ripr` cache creates `target/` before cargo
+/// does, cargo writes no `CACHEDIR.TAG`, so the build output under it was
+/// disclosed as gitignored source with a `git add -f` repair. Cargo's
+/// `.rustc_info.json`, or a profile's `.cargo-lock` when the rustc-info cache
+/// is off, marks the directory as build output too.
+#[test]
+fn cargo_markers_without_cachedir_tag_mark_target_as_build_output() -> Result<(), String> {
+    let out = "target/debug/build/serde-x/out/private.rs";
+    for marker in [".rustc_info.json", "debug/.cargo-lock"] {
+        let scratch = ScratchRoot(std::env::temp_dir().join(format!(
+            "ripr-cargo-build-output-{}",
+            crate::testing::unique_temp_suffix()
+        )));
+        let target = scratch.0.join("target");
+        std::fs::create_dir_all(target.join("ripr"))
+            .map_err(|err| format!("create target/ripr: {err}"))?;
+        std::fs::create_dir_all(target.join("debug"))
+            .map_err(|err| format!("create target/debug: {err}"))?;
+        // Negative control: ripr's cache and an empty profile directory alone
+        // do not make `target/` cargo's.
+        assert!(
+            !is_cargo_build_output(&scratch.0, out),
+            "an unmarked target/ stays authored content"
+        );
+        std::fs::write(target.join(marker), "").map_err(|err| format!("write {marker}: {err}"))?;
+        assert!(is_cargo_build_output(&scratch.0, out), "{marker}");
+        assert!(
+            !is_cargo_build_output(&scratch.0, "crates/alpha/target/gen.rs"),
+            "a nested target/ inside a crate stays disclosed"
+        );
+    }
     Ok(())
 }

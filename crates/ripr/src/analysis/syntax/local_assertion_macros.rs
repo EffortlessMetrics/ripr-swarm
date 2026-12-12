@@ -19,7 +19,11 @@
 //!
 //! - the definition is the only macro of that name anywhere in the file,
 //!   sits at item position behind no `cfg` other than `cfg(test)`, precedes the call and encloses
-//!   it, and no `use` imports the name;
+//!   it, and no `use` imports the name. A definition that is a direct
+//!   statement of a function body is read the same way but reaches only the
+//!   calls after it in that body (#17763); a name defined in several
+//!   function bodies resolves per body, and any other definition of the name
+//!   (module level, `macro` item) makes it ambiguous and reads nothing;
 //! - the call is a plain statement of the test function's own body: not in
 //!   a closure, `async` or nested block, branch, loop, nested `fn` or
 //!   another macro's input, and it carries no attribute.
@@ -61,6 +65,18 @@ pub(crate) struct MacroArm {
     pub transcriber: String,
 }
 
+/// [`local_macro_calls`] for many file sources, memoized per run (#12947):
+/// each overlapping index of one diff run credits the same test files, and
+/// this full-file parse was repeated for every one of them. Misses run on
+/// the rayon pool.
+pub(crate) fn local_macro_calls_many(sources: &[&str]) -> Vec<Vec<LocalMacroCall>> {
+    super::run_memo::memoize_many(
+        super::run_memo::Product::LocalMacroCalls,
+        sources,
+        local_macro_calls,
+    )
+}
+
 /// Every attributable statement-level call of a same-file macro.
 pub(crate) fn local_macro_calls(source: &str) -> Vec<LocalMacroCall> {
     if !source.contains("macro_rules") {
@@ -69,24 +85,36 @@ pub(crate) fn local_macro_calls(source: &str) -> Vec<LocalMacroCall> {
     let Some(parse) = parse_clean_source_file(source) else {
         return Vec::new();
     };
-    let root = parse.tree();
+    local_macro_calls_in(&parse.tree(), &LineIndex::new(source))
+}
+
+pub(super) fn local_macro_calls_in(
+    root: &ast::SourceFile,
+    lines: &LineIndex,
+) -> Vec<LocalMacroCall> {
     let (definitions, imported) = definitions(root.syntax());
     if definitions.is_empty() {
         return Vec::new();
     }
-    let lines = LineIndex::new(source);
     let mut calls = Vec::new();
     for call in root.syntax().descendants().filter_map(ast::MacroCall::cast) {
         let Some(name) = call.path().map(|path| path.syntax().text().to_string()) else {
             continue;
         };
-        let Some((definition, arms)) = definitions.get(&name) else {
+        let Some(candidates) = definitions.get(&name) else {
             continue;
         };
-        if imported.contains(&name)
-            || !in_definition_scope(&call, definition)
-            || call.attrs().next().is_some()
-        {
+        // Textual scope: the definitions that precede the call and enclose
+        // it. A function-local definition is visible to its own function
+        // only (#17763); two in scope at once shadow each other, which is
+        // not read.
+        let mut in_scope = candidates
+            .iter()
+            .filter(|(definition, _)| in_definition_scope(&call, definition));
+        let (Some((_, arms)), None) = (in_scope.next(), in_scope.next()) else {
+            continue;
+        };
+        if imported.contains(&name) || call.attrs().next().is_some() {
             continue;
         }
         let Some(function) = call.syntax().ancestors().find_map(ast::Fn::cast) else {
@@ -111,21 +139,60 @@ pub(crate) fn local_macro_calls(source: &str) -> Vec<LocalMacroCall> {
     calls
 }
 
-/// A usable definition and the transcriber text of each of its arms.
-type Definitions = BTreeMap<String, (ast::MacroRules, Vec<MacroArm>)>;
+/// The usable definitions of one name, each with the transcriber text of its
+/// arms. One entry unless every definition is function-local (#17763).
+type Definitions = BTreeMap<String, Vec<(ast::MacroRules, Vec<MacroArm>)>>;
 
-/// Unique, scoped, un-gated definitions and the names a `use` imports.
+/// A `macro_rules!` that is a direct statement of a function body: visible
+/// from its definition to the end of that body only (#17763).
+fn is_function_local(rule: &SyntaxNode) -> bool {
+    let function = rule
+        .parent()
+        .filter(|parent| parent.kind() == SyntaxKind::STMT_LIST)
+        .and_then(|list| list.parent())
+        .filter(|block| ast::BlockExpr::can_cast(block.kind()))
+        .and_then(|block| block.parent())
+        .filter(|function| ast::Fn::can_cast(function.kind()));
+    function
+        .is_some_and(|function| is_item_position(&function) && supported_item_context(&function))
+}
+
+/// Scoped, un-gated definitions and the names a `use` imports. A name is
+/// usable when exactly one definition of it exists in the file, or when every
+/// definition of it is function-local (each then reaches its own body only).
 fn definitions(root: &SyntaxNode) -> (Definitions, BTreeSet<String>) {
     let (counts, imported) = local_macro_names(root);
-    let mut found = BTreeMap::new();
-    for rule in root.descendants().filter_map(ast::MacroRules::cast) {
+    let rules = root
+        .descendants()
+        .filter_map(ast::MacroRules::cast)
+        .collect::<Vec<_>>();
+    // Every definition of the name (a `macro` item counts too) is a
+    // function-local `macro_rules!`.
+    let all_local = |name: &str| {
+        let locals = rules
+            .iter()
+            .filter(|rule| {
+                rule.name()
+                    .is_some_and(|rule_name| rule_name.text() == name)
+            })
+            .filter(|rule| is_function_local(rule.syntax()))
+            .count();
+        counts.get(name) == Some(&locals)
+    };
+    let mut found = Definitions::new();
+    // Names with a function-local definition that is not read (gated, an
+    // unreadable transcriber): it may shadow a read one in the same body, so
+    // the name reads nothing anywhere.
+    let mut refused_local = BTreeSet::new();
+    for rule in rules.iter().cloned() {
         let Some(name) = rule.name().map(|name| name.text().to_string()) else {
             continue;
         };
-        if counts.get(&name) != Some(&1)
+        let local = is_function_local(rule.syntax());
+        if (counts.get(&name) != Some(&1) && !(local && all_local(&name)))
             || name.starts_with("r#")
-            || !is_item_position(rule.syntax())
-            || !supported_item_context(rule.syntax())
+            || !(local
+                || (is_item_position(rule.syntax()) && supported_item_context(rule.syntax())))
             || rule.attrs().any(|attr| {
                 // `#[macro_export]` and `#[macro_use]` do not change the
                 // textual scope read here; any other attribute may gate it.
@@ -134,12 +201,18 @@ fn definitions(root: &SyntaxNode) -> (Definitions, BTreeSet<String>) {
                 }) && !is_cfg_test(&attr)
             })
         {
+            if local {
+                refused_local.insert(name);
+            }
             continue;
         }
         if let Some(arms) = transcribers(&rule) {
-            found.insert(name, (rule, arms));
+            found.entry(name).or_default().push((rule, arms));
+        } else if local {
+            refused_local.insert(name);
         }
     }
+    found.retain(|name, _| !refused_local.contains(name));
     (found, imported)
 }
 
@@ -220,95 +293,4 @@ fn is_plain_statement_of(call: &SyntaxNode, function: &ast::Fn) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_a_cfg_test_definition_gate_is_read_as_in_scope() {
-        let source = |gate: &str| {
-            format!(
-                "{gate}\nmacro_rules! check {{\n    ($v:expr) => {{ assert_eq!($v, 1) }};\n}}\n#[test]\nfn t() {{\n    check!(f());\n}}\n"
-            )
-        };
-        assert_eq!(local_macro_calls(&source("#[cfg(test)]")).len(), 1);
-        assert_eq!(local_macro_calls(&source("#[cfg( test )]")).len(), 1);
-        for gate in [
-            "#[cfg(not(test))]",
-            "#[cfg(feature = \"x\")]",
-            "#[cfg(all(test, unix))]",
-            "#[cfg(any())]",
-        ] {
-            assert!(local_macro_calls(&source(gate)).is_empty(), "{gate}");
-        }
-    }
-
-    #[test]
-    fn statement_call_of_a_unique_macro_is_reported_with_its_arms() -> Result<(), String> {
-        let calls = local_macro_calls(
-            r#"
-macro_rules! check {
-    ($v:expr) => {{ assert_eq!($v, 1); }};
-}
-
-#[test]
-fn a() {
-    check!(compute());
-}
-"#,
-        );
-        let [call] = calls.as_slice() else {
-            return Err(format!("expected one call, got {calls:?}"));
-        };
-        assert_eq!(call.macro_name, "check");
-        assert_eq!(call.function, "a");
-        assert_eq!(call.start_line, 8);
-        assert_eq!(call.arms.len(), 1);
-        assert!(call.arms[0].transcriber.contains("assert_eq!"));
-        assert_eq!(call.arms[0].matcher, "($v:expr)");
-        Ok(())
-    }
-
-    #[test]
-    fn refuses_calls_that_may_not_run_or_resolve_elsewhere() {
-        for body in [
-            "let f = || check!(1); f();",
-            "if flag { check!(1); }",
-            "for _ in 0..1 { check!(1); }",
-            "async { check!(1); };",
-            "{ check!(1); }",
-            "#[cfg(unix)] check!(1);",
-            "fn inner() { check!(1); }",
-            "macro_rules! check { ($v:expr) => {}; }",
-        ] {
-            let source = format!(
-                "macro_rules! check {{ ($v:expr) => {{ assert_eq!($v, 1); }}; }}\n#[test]\nfn a() {{ {body} }}\n"
-            );
-            let calls = local_macro_calls(&source);
-            assert!(
-                calls.iter().all(|call| call.function != "a"),
-                "{body} must not attribute a call: {calls:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn refuses_duplicate_imported_gated_and_unscoped_definitions() {
-        for source in [
-            // Duplicate name.
-            "macro_rules! check { ($v:expr) => { assert_eq!($v, 1); }; }\nmod m { macro_rules! check { ($v:expr) => {}; } }\n#[test]\nfn a() { check!(1); }\n",
-            // Imported name.
-            "use other::check;\nmacro_rules! check { ($v:expr) => { assert_eq!($v, 1); }; }\n#[test]\nfn a() { check!(1); }\n",
-            // Behind a cfg.
-            "#[cfg(unix)]\nmacro_rules! check { ($v:expr) => { assert_eq!($v, 1); }; }\n#[test]\nfn a() { check!(1); }\n",
-            // Defined after the call.
-            "#[test]\nfn a() { check!(1); }\nmacro_rules! check { ($v:expr) => { assert_eq!($v, 1); }; }\n",
-            // Defined in a module that does not enclose the call.
-            "mod m { macro_rules! check { ($v:expr) => { assert_eq!($v, 1); }; } }\n#[test]\nfn a() { check!(1); }\n",
-        ] {
-            assert!(
-                local_macro_calls(source).is_empty(),
-                "must refuse: {source}"
-            );
-        }
-    }
-}
+mod tests;

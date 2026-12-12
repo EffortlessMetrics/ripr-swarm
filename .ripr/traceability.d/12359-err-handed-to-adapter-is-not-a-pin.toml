@@ -2,6 +2,6 @@
 [[extend]]
 id = "RIPR-SPEC-0106"
 tests = [
-  "crates/ripr/src/analysis/extract/oracles/patterns.rs::an_err_constructor_compared_or_matched_still_pins_an_error_variant",
-  "crates/ripr/src/analysis/extract/oracles/patterns.rs::an_err_handed_to_a_value_supplying_adapter_pins_nothing",
+  "crates/ripr/src/analysis/extract/oracles/patterns/issue_12359_tests.rs::an_err_constructor_compared_or_matched_still_pins_an_error_variant",
+  "crates/ripr/src/analysis/extract/oracles/patterns/issue_12359_tests.rs::an_err_handed_to_a_value_supplying_adapter_pins_nothing",
 ]

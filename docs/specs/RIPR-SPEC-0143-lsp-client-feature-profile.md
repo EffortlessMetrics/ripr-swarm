@@ -81,10 +81,65 @@ profile fields.
 - `workspace.codeLens.refreshSupport` (RIPR-SPEC-0138);
 - `workspace/didChangeWatchedFiles` dynamic registration (required for automatic `ripr.toml`/`Cargo.toml` reload; clients without it must use `ripr: Refresh Full Analysis` after config edits — #2629);
 - `workspace/didChangeWatchedFiles` `relativePatternSupport` (#4896): the
-  root gap ledger and root `.git/HEAD` watchers register as a
+  root gap ledger and `.git/HEAD` watchers register as a
   `RelativePattern` anchored at the effective root when supported, otherwise
   as absolute string globs (skipped when the root path contains glob
-  metacharacters), and are re-registered on every root transition;
+  metacharacters), and are re-registered on every root transition. The Git
+  ref stores are located through `git rev-parse --absolute-git-dir
+  --git-common-dir` and registered under their own ID, each anchored at its
+  own directory, because a linked worktree's common directory and the
+  repository of a subdirectory root lie outside the root (#18077): in a
+  reftable repository the common `reftable/tables.list` plus a linked
+  worktree's own stack (#16660); otherwise the worktree's `HEAD` (except the
+  root `.git/HEAD` the ordinary registration already watches), the common
+  `packed-refs`, and every path below the common `refs/`. A commit on the
+  current branch, a checkout in a linked worktree, and a fetch or rebase that
+  moves the base each write one of these. If the Git location probe is
+  inconclusive, each ordinary analysis attempt can retry it. If the client
+  rejects the ref registration, the ordinary watchers stay installed and the
+  next analysis attempts the missing registration again. Root transitions
+  release the registrations the client accepted. A ref-store
+  event refreshes when the active HEAD name or commit or the effective analysis
+  base changes, or when that identity cannot be read; a fetch of an unrelated
+  ref or a `git pack-refs` does not refresh. Other diagnostic inputs
+  in the same notification retain their own refresh rules. The same
+  registration carries a create and change watcher for analyzed source files and a
+  delete watcher for every path under the root (#14099): an event for a file that is not open and no longer holds
+  the bytes the committed snapshot consumed (deleted, renamed away, or
+  rewritten outside the editor) schedules one diagnostics refresh. A source
+  file created outside the editor that the analysis would read schedules one
+  refresh too, because a new test can supply the discriminator a committed gap
+  reports missing (#18047); a creation over a consumed path is compared like a
+  change, and directories, links and files under dependency or build
+  directories schedule none. The pytest configuration files the Python
+  collection pass reads (`pytest.toml`, `.pytest.toml`, `pytest.ini`,
+  `.pytest.ini`, `pyproject.toml`, `tox.ini`, `setup.cfg`) are watched for
+  creation and change in the same registration. When Python is among the
+  session's enabled languages, any event for one outside dependency and
+  environment directories schedules one refresh, open in the editor or not:
+  its `testpaths` or `python_files` decide which tests count (#18067). A
+  Rust-only session, including a binary built without `lang-python`, refreshes
+  on none of them, so a `pyproject.toml` edited for other tooling costs no
+  workspace analysis. For a
+  Rust source the snapshot recorded as consumed, an event for unchanged
+  bytes schedules none. Python, TypeScript, JavaScript and Perl sources
+  have no recorded bytes to compare, so a Changed event for one its
+  language adapter reads always refreshes, whether or not it carries
+  committed diagnostics: a clean file rewritten outside the editor must not
+  keep its clean result. "Reads" is the analysis pipeline's own rule:
+  generated names, `[languages.<lang>] excluded_file_patterns` and the
+  built-in dependency, environment and build directories are left out, and
+  a path declared in `[languages.<lang>] handwritten_files` is admitted
+  past the directory rule. Any other path without
+  recorded bytes is covered only while it carries committed diagnostics. A
+  test file that a committed
+  finding lists as a related test, but whose bytes the snapshot never
+  recorded, has nothing to compare either: a Changed event refreshes, and a
+  deletion refreshes once the file is confirmed gone. The delete watcher
+  covers folders, so a folder removed as one entry refreshes when it held a
+  committed source, a diagnostics file or a related test. Clients without
+  dynamic registration must refresh
+  manually;
 - the session-configuration transport (RIPR-SPEC-0136).
 
 ### Captured RIPR experimental blocks
@@ -131,6 +186,19 @@ fails closed through the blocking-failure channel: the status payload
 discloses a `session_state_inconsistent` failure and analysis stays paused
 rather than running on a torn negotiation where sibling session fields were
 populated from a profile the session no longer holds.
+
+### Pull-diagnostic advertisement
+
+A client that advertises `textDocument.diagnostic` is offered the pull
+provider. Workspace pull (`workspaceDiagnostics: true`) is offered only to a
+client whose `riprEditor` block parsed; every other pull client is offered
+document pull only (`workspaceDiagnostics: false`) (#1630). A generic client
+that sees workspace pull may answer `workspace/diagnostic/refresh` with a
+workspace pull alone and ignore that report for buffers it pulls by document
+(Neovim 0.12), so its open files never refresh; with document pull only it
+re-pulls each open document. The server still answers `workspace/diagnostic`
+from any client, and sends `workspace/diagnostic/refresh` only to a client
+that advertises `workspace.diagnostics.refreshSupport`.
 
 ### Editor advertisement
 
@@ -264,9 +332,81 @@ and never the raw capability document or the client name.
 - `crates/ripr/src/lsp/tests.rs::watched_diagnostics_inputs_register_root_anchored_and_refresh_over_the_wire`
   — the separate diagnostics-input registration is root-anchored and its
   events refresh diagnostics over the wire.
+- `crates/ripr/src/lsp/watched_source_drift.rs::tests`
+  — a rewritten or deleted committed source drifts, while unchanged bytes,
+  open documents and paths outside the root do not; a created source the
+  analysis reads drifts, a created directory or build-output file does not
+  (#18047); a related
+  test with no captured bytes and a deleted folder covering committed files
+  drift too (#14099). A rewritten Python, TypeScript, JavaScript or Perl
+  source drifts without carrying diagnostics, except under dependency and
+  build directories.
+- `crates/ripr/tests/lsp_lifecycle/incremental_differential.rs::external_rewrite_of_a_clean_source_refreshes_in_every_language`
+  — the real server refreshes on the watched-file event alone for a clean
+  Rust, Python and TypeScript source and then serves the findings a fresh
+  server serves.
+- `crates/ripr/src/lsp/watched_source_drift.rs::tests::declared_handwritten_and_excluded_script_paths_follow_configuration`
+  — a declared-handwritten script source in an excluded directory drifts
+  and one matched by a configured exclusion glob does not; undeclared
+  neighbors keep the built-in answer.
+- `crates/ripr/src/lsp/watched_source_drift.rs::tests::pytest_config_files_drift_on_any_event_outside_excluded_directories`
+  — with Python enabled, every pytest configuration file drifts on change,
+  creation and a confirmed deletion, open or not; one under `.venv`,
+  `node_modules` or `target`, and an unread name, do not; in a Rust-only
+  session none of them drifts (#18067).
+- `crates/ripr/src/analysis/language/python/collection_config_tests.rs::editor_watcher_names_every_pytest_config_file_this_pass_reads`
+  — the watcher list and the collection pass name the same files.
+- `crates/ripr/tests/lsp_lifecycle/incremental_differential.rs::external_pytest_config_edit_refreshes`
+  — the real server refreshes on a `pyproject.toml` `testpaths` edit alone
+  and then serves the findings a fresh server serves (#18067).
+- `crates/ripr/tests/lsp_lifecycle/incremental_differential.rs::external_creation_of_a_discriminating_test_refreshes`
+  — the real server refreshes on a creation event alone for a new boundary
+  test and then serves the findings a fresh server serves (#18047).
+- `crates/ripr/tests/lsp_lifecycle/incremental_differential.rs::external_rewrite_of_a_declared_handwritten_source_refreshes`
+  — the real server refreshes a declared-handwritten TypeScript source
+  under `dist/` on the watched-file event alone and then serves the
+  findings a fresh server serves.
+- `crates/ripr/tests/lsp_lifecycle.rs::deleting_an_unopened_file_outside_the_editor_retracts_its_diagnostics`
+  — the real server retracts a deleted file's diagnostics from the
+  watched-file event alone.
+- `crates/ripr/src/lsp/backend.rs::watched_event_for_an_uncaptured_related_test_refreshes_from_the_committed_snapshot`
+  — the related-test set that routes a watched-file event comes from the
+  committed snapshot's findings: a listed test refreshes, an unlisted one does
+  not.
+- `crates/ripr/tests/lsp_lifecycle.rs::deleting_a_folder_outside_the_editor_retracts_the_diagnostics_below_it`
+  — the real server retracts the diagnostics of a file below a folder that
+  was deleted as one entry, from the folder's watched-file event alone, and
+  not before the folder is gone.
 - `crates/ripr/src/lsp/tests.rs::workspace_folder_transitions_root_switch_reanchors_diagnostics_input_watchers`
   — a root switch unregisters the old-root watchers and registers the new
   root.
+- `crates/ripr/src/lsp/backend/git_ref_watch_tests.rs`
+  — the Git ref watch (#18077): a commit with base `HEAD` refreshes through
+  the loose ref and `packed-refs` while `git pack-refs` and the index do not;
+  a linked worktree watches its own `HEAD` and the common refs outside the
+  root; a subdirectory root watches the repository's ref stores; a symlinked
+  root is not read as a linked worktree; a root Git refuses has nothing to
+  watch (an empty answer is kept until the next root transition, so a later
+  `git init` needs a root change or restart); an inconclusive probe is
+  retried by the next analysis; a real reftable linked worktree watches its
+  own and the common stack, and only a switch in the linked worktree
+  refreshes (#18031; required on hosted Linux, skipped where Git cannot
+  create reftable repositories).
+- `crates/ripr/src/lsp/tests/git_ref_registration_tests.rs::a_files_checkout_registers_its_loose_and_packed_refs`
+  — a files-format checkout registers `packed-refs` and `refs/**` anchored at
+  the Git directory, without repeating the root `.git/HEAD`.
+- `crates/ripr/tests/lsp_lifecycle/incremental_differential.rs::a_commit_on_the_current_branch_refreshes_through_the_ref_watch`
+  — the real server, with base `HEAD`, refreshes on the loose-ref event of a
+  commit alone and then serves the findings a fresh server serves.
+- `crates/ripr/src/lsp/capabilities.rs::tests::generic_pull_client_gets_document_pull_without_workspace_pull`
+  — a generic pull client is offered document pull only; the `riprEditor`
+  client keeps workspace pull.
+- `crates/ripr/src/lsp/tests.rs::push_and_pull_delivery_yield_identical_code_action_availability`
+  — the real `initialize` result per profile carries the expected
+  `workspaceDiagnostics` value.
+- `crates/ripr/src/lsp/tests.rs::framed_generic_pull_client_repulls_its_open_document_after_a_save_refresh`
+  — over the wire, a generic pull client receives `workspace/diagnostic/refresh`
+  after a save and its document re-pull carries the new finding.
 - `editors/vscode/test/suite/extension.test.ts::initialize advertises the RIPR experimental capability block`
   — the extension advertises the riprEditor block.
 

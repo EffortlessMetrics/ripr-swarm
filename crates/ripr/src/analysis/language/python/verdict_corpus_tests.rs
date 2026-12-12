@@ -38,6 +38,36 @@ fn classify_finding_with_delta(
     test_source: &str,
     sole_line_replacement: bool,
 ) -> Result<crate::domain::Finding, String> {
+    classify_finding_with_source(
+        owner,
+        line,
+        old_line,
+        test_source,
+        sole_line_replacement,
+        None,
+    )
+}
+
+/// Classifies with the owner module's text available, as the workspace pass
+/// supplies it, for gates that read the owner's source (#17850).
+fn classify_with_owner_source(
+    owner: &str,
+    line: usize,
+    old_line: &str,
+    test_source: &str,
+) -> Result<ExposureClass, String> {
+    classify_finding_with_source(owner, line, old_line, test_source, false, Some(owner))
+        .map(|finding| finding.class)
+}
+
+fn classify_finding_with_source(
+    owner: &str,
+    line: usize,
+    old_line: &str,
+    test_source: &str,
+    sole_line_replacement: bool,
+    owner_source: Option<&str>,
+) -> Result<crate::domain::Finding, String> {
     let mut owners = extract_owners(Path::new(OWNER_FILE), owner);
     // The workspace pass fills the star-export fact from the module source.
     reexports::apply_package_reexports(
@@ -61,13 +91,69 @@ fn classify_finding_with_delta(
             sole_line_replacement,
             ..Default::default()
         },
-        None,
+        owner_source,
     )
     .ok_or_else(|| "changed line should classify".to_string())
 }
 
 fn test_module(imports: &str, body: &str) -> String {
     format!("{imports}\n\n\n{body}")
+}
+
+const GUARDED_VALUE_OWNER: &str = "def label(deprecated, text):\n    if deprecated:\n        text = f\"{text} (deprecated)\"\n    return text\n";
+const GUARDED_VALUE_TEST: &str = "from src.shop import label\n\n\ndef test_label():\n    assert label(True, \"x\") == \"x (deprecated)\"\n";
+
+#[test]
+fn a_value_edit_inside_an_unchanged_guard_is_value_shaped_not_a_predicate() -> Result<(), String> {
+    // #13587: the guard `if deprecated:` is untouched; only the assigned value
+    // changed. The finding must not say a condition changed.
+    let finding = classify_finding(
+        GUARDED_VALUE_OWNER,
+        3,
+        "        text = f\"{_(text)} (deprecated)\"",
+        GUARDED_VALUE_TEST,
+    )?;
+    assert_eq!(
+        finding.probe.family,
+        crate::domain::ProbeFamily::ReturnValue
+    );
+    assert_eq!(finding.probe.delta, crate::domain::DeltaKind::Value);
+    let gap = finding
+        .canonical_gap
+        .ok_or_else(|| "the value edit must carry a canonical gap".to_string())?;
+    assert_eq!(gap.behavior_kind, "return_value");
+    assert!(!gap.id.contains("predicate_boundary"), "{}", gap.id);
+    // The local value is not yet at the owner output boundary, so the shape
+    // alone never establishes propagation.
+    assert_eq!(
+        finding.ripr.propagate.state,
+        crate::domain::StageState::Weak
+    );
+    Ok(())
+}
+
+#[test]
+fn the_guard_line_edit_itself_stays_a_predicate() -> Result<(), String> {
+    // Negative control for #13587: editing the guard keeps the predicate shape.
+    let owner = "def label(deprecated, text):\n    if not deprecated:\n        text = f\"{text} (deprecated)\"\n    return text\n";
+    let finding = classify_finding(owner, 2, "    if deprecated:", GUARDED_VALUE_TEST)?;
+    assert_eq!(finding.probe.family, crate::domain::ProbeFamily::Predicate);
+    assert_eq!(finding.probe.delta, crate::domain::DeltaKind::Control);
+    let gap = finding
+        .canonical_gap
+        .ok_or_else(|| "the guard edit must carry a canonical gap".to_string())?;
+    assert_eq!(gap.behavior_kind, "predicate_boundary");
+    Ok(())
+}
+
+#[test]
+fn a_guarded_assignment_that_compares_stays_a_predicate() -> Result<(), String> {
+    // Fail closed: a right side that carries a comparison is not a plain value.
+    let owner =
+        "def label(deprecated, n):\n    if deprecated:\n        flag = n > 3\n    return flag\n";
+    let finding = classify_finding(owner, 3, "        flag = n > 2", GUARDED_VALUE_TEST)?;
+    assert_eq!(finding.probe.family, crate::domain::ProbeFamily::Predicate);
+    Ok(())
 }
 
 const FEE: &str = "def fee(amount):\n    return amount * 3\n\n\ndef charge(amount):\n    return amount + fee(amount)\n";
@@ -790,6 +876,75 @@ fn an_unreadable_example_row_does_not_lift_the_property_limit() -> Result<(), St
 }
 
 #[test]
+fn example_rows_off_the_boundary_do_not_make_a_gap_the_strategy_may_fill() -> Result<(), String> {
+    // #17847: `@example(49)` is only the explicit case; the strategy also
+    // feeds 0..100, which includes 50. No example sits on the boundary, so
+    // the gap is not established and the finding abstains instead of
+    // prescribing an input the generate phase may already pass.
+    let finding = classify_finding(
+        PASSED,
+        2,
+        PASSED_OLD,
+        &test_module(
+            HYPOTHESIS_IMPORTS,
+            "@given(st.integers(0, 100))\n@example(49)\ndef test_passed(score):\n    assert passed(score) == (score >= 50)\n",
+        ),
+    )?;
+    assert_eq!(finding.class, ExposureClass::StaticUnknown);
+    assert!(finding.canonical_gap.is_none());
+    assert!(finding.recommended_next_step.is_none());
+    assert!(
+        finding
+            .evidence
+            .iter()
+            .any(|entry| entry.starts_with("static_limit property_based_test:"))
+    );
+    // A plain test with the same single row keeps the boundary gap.
+    assert_eq!(
+        classify(
+            PASSED,
+            2,
+            PASSED_OLD,
+            &test_module(
+                "from src.shop import passed",
+                "def test_passed():\n    assert passed(49) is False\n",
+            ),
+        )?,
+        ExposureClass::WeaklyExposed
+    );
+    Ok(())
+}
+
+#[test]
+fn example_rows_outside_a_guard_do_not_make_a_gap_the_strategy_may_fill() -> Result<(), String> {
+    // #17847: only `@example(3)` is read, but the strategy
+    // generates 7, which enters the changed arm, and the real test fails.
+    let owner = "def parity(n):\n    if n == 7:\n        return \"lucky!\"\n    return \"odd\" if n % 2 else \"even\"\n";
+    let old = "        return \"lucky\"";
+    let body = "@given(st.integers(min_value=0, max_value=10))\n@example(3)\ndef test_parity(n):\n    assert parity(n) == (\"lucky\" if n == 7 else (\"odd\" if n % 2 else \"even\"))\n";
+    let imports = "from hypothesis import example, given\nfrom hypothesis import strategies as st\n\nfrom src.shop import parity";
+    // The guarded-arm gate reads the owner's source.
+    let finding = classify_finding_with_source(
+        owner,
+        3,
+        old,
+        &test_module(imports, body),
+        false,
+        Some(owner),
+    )?;
+    assert_eq!(finding.class, ExposureClass::StaticUnknown);
+    assert!(finding.canonical_gap.is_none());
+    assert!(finding.recommended_next_step.is_none());
+    // An example inside the guard is still credited.
+    let entered = body.replace("@example(3)", "@example(7)");
+    assert_eq!(
+        classify_with_owner_source(owner, 3, old, &test_module(imports, &entered))?,
+        ExposureClass::Exposed
+    );
+    Ok(())
+}
+
+#[test]
 fn an_effect_observation_reports_its_own_alignment_reason() -> Result<(), String> {
     // Acceptance example 36: the expected `'4\n'` holds no changed-line
     // token, so only the effect branch credits.
@@ -948,17 +1103,35 @@ fn assert_almost_equal_at_its_default_tolerance_pins_the_value() -> Result<(), S
         "self.assertAlmostEqual(fee(10), 30.0)",
         "self.assertAlmostEqual(fee(10), 30.0, places=None)",
         "self.assertAlmostEqual(fee(10), 30.0, None, \"msg\", None)",
-        "cls.assertAlmostEqual(fee(10), 30.0)",
         "super().assertAlmostEqual(fee(10), 30.0)",
     ] {
         assert_eq!(unittest_fee_class(body)?, ExposureClass::Exposed, "{body}");
+    }
+    let instance_named_cls = "import unittest\n\nclass FeeTest(unittest.TestCase):\n    def test_fee(cls):\n        cls.assertAlmostEqual(fee(10), 30.0)\n";
+    assert_eq!(fee_class(instance_named_cls)?, ExposureClass::Exposed);
+    for method in [
+        "def test_fee(self):\n        cls.assertAlmostEqual(fee(10), 30.0)",
+        "@classmethod\n    def test_fee(cls):\n        cls.assertAlmostEqual(fee(10), 30.0)",
+        "@classmethod\n    def test_fee(cls):\n        super().assertAlmostEqual(fee(10), 30.0)",
+        "@staticmethod\n    def test_fee():\n        super().assertAlmostEqual(fee(10), 30.0)",
+        "def test_fee(cls):\n        cls = object()\n        cls.assertAlmostEqual(fee(10), 30.0)",
+        "def test_fee(cls):\n        cls.assertAlmostEqual(fee(10), 30.0, delta=2)",
+        "def assertAlmostEqual(self, *args):\n        pass\n    def test_fee(self):\n        self.assertAlmostEqual(fee(10), 30.0)",
+        "@classmethod\n    def test_fee(cls):\n        try:\n            cls.assertAlmostEqual(fee(10), 30.0)\n        except TypeError:\n            pass",
+    ] {
+        assert_ne!(
+            fee_class(&format!(
+                "import unittest\n\nclass FeeTest(unittest.TestCase):\n    {method}\n"
+            ))?,
+            ExposureClass::Exposed,
+            "{method}"
+        );
     }
     for body in [
         "self.assertAlmostEqual(fee(10), 30.0, places=0)",
         "self.assertAlmostEqual(fee(10), 30.0, delta=100)",
         "self.assertAlmostEqual(fee(10), 30.0, 0)",
         "self.assertAlmostEqual(fee(10), 30.0, None, \"msg\", 100)",
-        "cls.assertAlmostEqual(fee(10), 30.0, places=0)",
         "super().assertAlmostEqual(fee(10), 30.0, delta=100)",
         "checks.assertAlmostEqual(fee(10), 30.0)",
         "self.checks.assertAlmostEqual(fee(10), 30.0)",
@@ -968,6 +1141,111 @@ fn assert_almost_equal_at_its_default_tolerance_pins_the_value() -> Result<(), S
     ] {
         assert_ne!(unittest_fee_class(body)?, ExposureClass::Exposed, "{body}");
     }
+    Ok(())
+}
+
+#[test]
+fn almost_equal_requires_the_used_testcase_root_and_an_unrebound_instance() -> Result<(), String> {
+    let imports = "import unittest\nfrom unittest import TestCase\n";
+    let standins = "class Soft(TestCase):\n    def assertAlmostEqual(self, *values):\n        pass\n\nclass Other:\n    TestCase = Soft\n";
+    let method = "    def test_fee(cls):\n        cls.assertAlmostEqual(fee(10), 30)";
+    for (base, rebound, observes) in [
+        ("unittest.TestCase", "unittest = Other", false),
+        ("TestCase", "unittest = Other", true),
+        ("TestCase", "TestCase = Soft", false),
+        ("unittest.TestCase", "TestCase = Soft", true),
+    ] {
+        let module =
+            format!("{imports}\n{standins}\n{rebound}\nclass FeeTest({base}):\n{method}\n");
+        assert_eq!(
+            fee_class(&module)? == ExposureClass::Exposed,
+            observes,
+            "{module}"
+        );
+    }
+    for (assignment, observes) in [
+        ("assert (cls := Soft())", false),
+        ("assert (cls  # receiver\n                := Soft())", false),
+        ("assert (other := Soft())", true),
+    ] {
+        let module = format!(
+            "{imports}\n{standins}\nclass FeeTest(unittest.TestCase):\n    def test_fee(cls):\n        {assignment}\n        cls.assertAlmostEqual(fee(10), 30)\n"
+        );
+        assert_eq!(
+            fee_class(&module)? == ExposureClass::Exposed,
+            observes,
+            "{module}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn almost_equal_keeps_credit_beside_hooks_helpers_and_class_attributes() -> Result<(), String> {
+    // Rule 12 (#7567): setup hooks, helpers and plain class attributes leave
+    // the bound assertion unchanged; assertListEqual's stricter class filter
+    // does not apply to it.
+    let test = "    def test_fee(self):\n        self.assertAlmostEqual(fee(10), 30.0)\n";
+    let module = |members: &str| {
+        format!("import unittest\n\nclass FeeTest(unittest.TestCase):\n{members}{test}")
+    };
+    for members in [
+        "    def setUp(self):\n        self.rate = 3\n",
+        "    maxDiff = None\n    def tearDown(self):\n        pass\n",
+        "    \"Fee checks.\"\n    @classmethod\n    def setUpClass(cls):\n        cls.shared = 1\n",
+        "    def _make(self):\n        return 1\n    async def helper(self):\n        return 2\n",
+        "    @unittest.skipIf(False, \"never\")\n",
+        "    @unittest.skipUnless(True, \"always\")\n",
+    ] {
+        assert_eq!(
+            fee_class(&module(members))?,
+            ExposureClass::Exposed,
+            "{members}"
+        );
+    }
+    for members in [
+        "    def setUp(self):\n        self.assertAlmostEqual = lambda *values: None\n",
+        "    def setUp(self):\n        setattr(self, \"assertAlmostEqual\", print)\n",
+        "    assertAlmostEqual = print\n",
+        "    failureException = unittest.SkipTest\n",
+        "    def run(self, result=None):\n        return None\n",
+        "    def __getattribute__(self, name):\n        return object.__getattribute__(self, name)\n",
+        "    if True:\n        pass\n",
+        "    @unittest.skip(\"off\")\n",
+        "    @unittest.skipIf(True, \"off\")\n",
+        "    @unittest.expectedFailure\n",
+        "    @wrap\n",
+        "    @unittest.skipIf(False, \"never\")\n    @wrap\n",
+    ] {
+        assert_ne!(
+            fee_class(&module(members))?,
+            ExposureClass::Exposed,
+            "{members}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_method_named_like_a_namespace_writer_keeps_the_unittest_root() -> Result<(), String> {
+    // `def patch` defines a method; it writes no namespace, so the module's
+    // `unittest` import still holds and rule 12 credits (#7567). A module
+    // scope `patch(...)` call can rebind it and still withholds.
+    let module = |helper: &str| {
+        format!(
+            "import unittest\n\n{helper}\n\nclass FeeTest(unittest.TestCase):\n    def test_fee(self):\n        self.assertAlmostEqual(fee(10), 30.0)\n"
+        )
+    };
+    assert_eq!(
+        fee_class(&module(
+            "class Client:\n    def patch(self, path):\n        return path"
+        ))?,
+        ExposureClass::Exposed
+    );
+    assert_ne!(
+        fee_class(&module("patch(\"tests.test_fee.unittest\", None)"))?,
+        ExposureClass::Exposed
+    );
     Ok(())
 }
 
@@ -1531,6 +1809,32 @@ fn a_mock_passed_for_a_called_parameter_pins_its_arguments() -> Result<(), Strin
         on_parse_class(ON_PARSE, 2, ON_PARSE_OLD, returned)?,
         ExposureClass::Exposed
     );
+    let awaited = "async def test_on_parse():\n    m = await on_parse('1', Mock())\n    m.assert_called_once_with(1)\n";
+    assert_eq!(
+        on_parse_class(&format!("async {ON_PARSE}"), 2, ON_PARSE_OLD, awaited)?,
+        ExposureClass::Exposed
+    );
+    assert_ne!(
+        on_parse_class(ON_PARSE, 2, ON_PARSE_OLD, awaited)?,
+        ExposureClass::Exposed
+    );
+    for owner in [
+        format!("@wrapper\nasync {ON_PARSE}"),
+        format!(
+            "async {}",
+            ON_PARSE.replace("return handler", "handler = Mock()\n    return handler")
+        ),
+    ] {
+        assert_ne!(
+            on_parse_class(
+                &owner,
+                2 + usize::from(owner.starts_with('@')),
+                ON_PARSE_OLD,
+                awaited
+            )?,
+            ExposureClass::Exposed
+        );
+    }
     // The same mock reached through the local the test passed.
     assert_eq!(
         on_parse_class(
@@ -2530,5 +2834,306 @@ fn a_decorator_argument_edit_abstains_through_the_diff_path() -> Result<(), Stri
             "{owner}"
         );
     }
+    Ok(())
+}
+
+const SHADOW_OWNER: &str = "def price(x):\n    return x + 2\n";
+const SHADOW_OLD: &str = "    return x + 1";
+const SHADOW_TEST: &str =
+    "from core import price\n\n\ndef test_price():\n    assert price(1) == 3\n";
+
+/// Classify a change to `svc/a/src/core.py` with the workspace's source files
+/// given to the src-module ambiguity pass, as the workspace analysis does.
+fn shadow_class(workspace_sources: &[&str]) -> Result<ExposureClass, String> {
+    let owner_file = Path::new("svc/a/src/core.py");
+    let mut owners = extract_owners(owner_file, SHADOW_OWNER);
+    let files = workspace_sources
+        .iter()
+        .map(|file| std::path::PathBuf::from(*file))
+        .collect::<Vec<_>>();
+    related_tests::apply_src_module_ambiguity(&mut owners, files.iter());
+    let tests = extract_tests(Path::new("svc/a/tests/test_core.py"), SHADOW_TEST);
+    classify::classify_change_with_context(
+        owner_file,
+        2,
+        "    return x + 2",
+        Some(SHADOW_OLD),
+        &owners,
+        &tests,
+        classify::PythonNoBehaviorContext::default(),
+        None,
+    )
+    .map(|finding| finding.class)
+    .ok_or_else(|| "changed line should classify".to_string())
+}
+
+/// #13745: `from core import price` cannot be told apart from a plain `core`
+/// module of the same project, so the src-layout owner is not credited.
+#[test]
+fn a_src_short_name_shadowed_by_a_plain_module_is_not_exposed() -> Result<(), String> {
+    // Unshadowed control: the strong test pins the change and credits.
+    assert_eq!(
+        shadow_class(&["svc/a/src/core.py"])?,
+        ExposureClass::Exposed
+    );
+    // A different project's `core` does not shadow this one.
+    assert_eq!(
+        shadow_class(&["svc/a/src/core.py", "svc/b/core.py"])?,
+        ExposureClass::Exposed
+    );
+    // A module beside `src/`, or a repo-root one, shadows the short name.
+    assert_ne!(
+        shadow_class(&["svc/a/src/core.py", "svc/a/core.py"])?,
+        ExposureClass::Exposed
+    );
+    assert_ne!(
+        shadow_class(&["svc/a/src/core.py", "core.py"])?,
+        ExposureClass::Exposed
+    );
+    Ok(())
+}
+
+/// Classify a change to `svc/a/src/core.py` for a test in `svc/a/tests/`, with
+/// every workspace file (test files included) given to the module passes.
+fn test_local_shadow_class(workspace_files: &[&str]) -> Result<ExposureClass, String> {
+    let owner_file = Path::new("svc/a/src/core.py");
+    let mut owners = extract_owners(owner_file, SHADOW_OWNER);
+    let files = workspace_files
+        .iter()
+        .map(|file| std::path::PathBuf::from(*file))
+        .collect::<Vec<_>>();
+    related_tests::apply_src_module_ambiguity(
+        &mut owners,
+        files.iter().filter(|file| !is_test_file(file)),
+    );
+    related_tests::apply_test_local_shadows(&mut owners, files.iter());
+    let tests = extract_tests(Path::new("svc/a/tests/test_core.py"), SHADOW_TEST);
+    classify::classify_change_with_context(
+        owner_file,
+        2,
+        "    return x + 2",
+        Some(SHADOW_OLD),
+        &owners,
+        &tests,
+        classify::PythonNoBehaviorContext::default(),
+        None,
+    )
+    .map(|finding| finding.class)
+    .ok_or_else(|| "changed line should classify".to_string())
+}
+
+/// #13706: under pytest prepend import mode a helper `core.py` in the test's
+/// own directory answers `from core import price`, so the project module of
+/// that name is not credited.
+#[test]
+fn a_test_local_module_shadowing_the_owner_name_is_not_exposed() -> Result<(), String> {
+    // Unshadowed control: the strong test pins the change and credits.
+    assert_eq!(
+        test_local_shadow_class(&["svc/a/src/core.py", "svc/a/tests/test_core.py"])?,
+        ExposureClass::Exposed
+    );
+    // A helper module of another project's tests does not shadow this one.
+    assert_eq!(
+        test_local_shadow_class(&[
+            "svc/a/src/core.py",
+            "svc/b/tests/core.py",
+            "svc/a/tests/test_core.py"
+        ])?,
+        ExposureClass::Exposed
+    );
+    // A helper module beside the test shadows the bare name.
+    assert_eq!(
+        test_local_shadow_class(&[
+            "svc/a/src/core.py",
+            "svc/a/tests/core.py",
+            "svc/a/tests/test_core.py"
+        ])?,
+        SHADOWED_CLASS
+    );
+    Ok(())
+}
+
+const SHADOWED_CLASS: ExposureClass = ExposureClass::WeaklyExposed;
+
+const SHADOW_METHOD_OWNER: &str = "class Calc:\n    def add(self, x):\n        return x + 2\n";
+const SHADOW_METHOD_OLD: &str = "        return x + 1";
+const SHADOW_METHOD_TEST: &str =
+    "from core import Calc\n\n\ndef test_add():\n    assert Calc().add(1) == 3\n";
+
+fn method_shadow_class(workspace_files: &[&str]) -> Result<ExposureClass, String> {
+    let owner_file = Path::new("svc/a/src/core.py");
+    let mut owners = extract_owners(owner_file, SHADOW_METHOD_OWNER);
+    let files = workspace_files
+        .iter()
+        .map(|file| std::path::PathBuf::from(*file))
+        .collect::<Vec<_>>();
+    related_tests::apply_src_module_ambiguity(
+        &mut owners,
+        files.iter().filter(|file| !is_test_file(file)),
+    );
+    related_tests::apply_test_local_shadows(&mut owners, files.iter());
+    let tests = extract_tests(Path::new("svc/a/tests/test_core.py"), SHADOW_METHOD_TEST);
+    classify::classify_change_with_context(
+        owner_file,
+        3,
+        "        return x + 2",
+        Some(SHADOW_METHOD_OLD),
+        &owners,
+        &tests,
+        classify::PythonNoBehaviorContext::default(),
+        None,
+    )
+    .map(|finding| finding.class)
+    .ok_or_else(|| "changed line should classify".to_string())
+}
+
+/// #13706: method owners use the rival-module guard as their only module
+/// identity check, so a test-local module defining its own class of the same
+/// name must withhold the credit there too.
+#[test]
+fn a_test_local_module_shadowing_a_method_owner_class_is_not_exposed() -> Result<(), String> {
+    assert_eq!(
+        method_shadow_class(&["svc/a/src/core.py", "svc/a/tests/test_core.py"])?,
+        ExposureClass::Exposed
+    );
+    assert_eq!(
+        method_shadow_class(&[
+            "svc/a/src/core.py",
+            "svc/a/tests/core.py",
+            "svc/a/tests/test_core.py"
+        ])?,
+        SHADOWED_CLASS
+    );
+    Ok(())
+}
+
+/// #13786: a package re-export (`svc/a/src/core/__init__.py` re-exports `price`
+/// from `impl.py`) is shadowed by a same-project plain `core` module the same
+/// way, so `from core import price` credits neither.
+#[test]
+fn a_reexported_package_name_shadowed_by_a_plain_module_is_not_exposed() -> Result<(), String> {
+    let reexport_class = |workspace_sources: &[&str]| -> Result<ExposureClass, String> {
+        let owner_file = Path::new("svc/a/src/core/impl.py");
+        let mut owners = extract_owners(owner_file, SHADOW_OWNER);
+        for owner in &mut owners {
+            owner.reexport_modules = vec!["core".to_string()];
+        }
+        let files = workspace_sources
+            .iter()
+            .map(|file| std::path::PathBuf::from(*file))
+            .collect::<Vec<_>>();
+        related_tests::apply_src_module_ambiguity(&mut owners, files.iter());
+        let tests = extract_tests(Path::new("svc/a/tests/test_core.py"), SHADOW_TEST);
+        classify::classify_change_with_context(
+            owner_file,
+            2,
+            "    return x + 2",
+            Some(SHADOW_OLD),
+            &owners,
+            &tests,
+            classify::PythonNoBehaviorContext::default(),
+            None,
+        )
+        .map(|finding| finding.class)
+        .ok_or_else(|| "changed line should classify".to_string())
+    };
+    let package = ["svc/a/src/core/__init__.py", "svc/a/src/core/impl.py"];
+    // Unshadowed control credits the re-export.
+    assert_eq!(reexport_class(&package)?, ExposureClass::Exposed);
+    let shadowed = [package[0], package[1], "svc/a/core.py"];
+    assert_ne!(reexport_class(&shadowed)?, ExposureClass::Exposed);
+    Ok(())
+}
+
+const MODULE_CONSTANT_OWNER: &str = "DISCOUNT_THRESHOLD = 10_000\n\n\ndef discounted_total(amount):\n    if amount >= DISCOUNT_THRESHOLD:\n        return amount - amount // 10\n    return amount\n";
+const MODULE_CONSTANT_TEST: &str = "import pricing\nfrom svc.a.src.pricing import discounted_total\n\n\ndef test_below():\n    assert discounted_total(5_000) == 5_000\n\n\ndef test_above():\n    assert discounted_total(20_000) == 18_000\n\n\ndef test_at():\n    assert discounted_total(pricing.DISCOUNT_THRESHOLD) == 9_000\n";
+
+/// Classify the boundary change in `svc/a/src/pricing.py` for the module
+/// constant test at `test_file`, with every workspace file given to the
+/// src-ambiguity and test-local shadow passes as the workspace analysis does.
+fn module_constant_boundary_class(
+    workspace_files: &[&str],
+    test_file: &str,
+) -> Result<ExposureClass, String> {
+    let owner_file = Path::new("svc/a/src/pricing.py");
+    let mut owners = extract_owners(owner_file, MODULE_CONSTANT_OWNER);
+    let files = workspace_files
+        .iter()
+        .map(std::path::PathBuf::from)
+        .collect::<Vec<_>>();
+    related_tests::apply_src_module_ambiguity(
+        &mut owners,
+        files.iter().filter(|file| !is_test_file(file)),
+    );
+    related_tests::apply_test_local_shadows(&mut owners, files.iter());
+    let tests = extract_tests(Path::new(test_file), MODULE_CONSTANT_TEST);
+    classify::classify_change_with_context(
+        owner_file,
+        5,
+        "    if amount >= DISCOUNT_THRESHOLD:",
+        Some("    if amount > DISCOUNT_THRESHOLD:"),
+        &owners,
+        &tests,
+        classify::PythonNoBehaviorContext::default(),
+        None,
+    )
+    .map(|finding| finding.class)
+    .ok_or_else(|| "changed line should classify".to_string())
+}
+
+/// #14035: `import pricing; pricing.DISCOUNT_THRESHOLD` binds the boundary
+/// value only while `pricing` identifies the owner's module for the test. A
+/// test-local `pricing.py` ahead on `sys.path` (#13706) or a rival project's
+/// `src/pricing.py` (#4566) answers the attribute instead, so the call at the
+/// boundary is not credited.
+#[test]
+fn a_shadowed_module_constant_boundary_is_not_exposed() -> Result<(), String> {
+    let owner = "svc/a/src/pricing.py";
+    let test = "svc/a/tests/test_pricing.py";
+    // Unshadowed control: the call at the boundary credits.
+    assert_eq!(
+        module_constant_boundary_class(&[owner, test], test)?,
+        ExposureClass::Exposed
+    );
+    // A test-local helper module of the same name shadows `pricing`.
+    assert_ne!(
+        module_constant_boundary_class(&[owner, "svc/a/tests/pricing.py", test], test)?,
+        ExposureClass::Exposed
+    );
+    // A rival project's `pricing` answers the import in that project's tests.
+    let rival_test = "svc/b/tests/test_pricing.py";
+    assert_eq!(
+        module_constant_boundary_class(&[owner, rival_test], rival_test)?,
+        ExposureClass::Exposed
+    );
+    assert_ne!(
+        module_constant_boundary_class(&[owner, "svc/b/src/pricing.py", rival_test], rival_test)?,
+        ExposureClass::Exposed
+    );
+    Ok(())
+}
+
+/// #17853: the related call already places `now == deadline`; the finding is
+/// weak only because the `self.cache(...)` receiver is not tied to the owner
+/// class, so the next step must not ask for that boundary case again.
+#[test]
+fn a_placed_boundary_is_not_prescribed_again() -> Result<(), String> {
+    let owner = "class Cache:\n    def __init__(self, maxsize):\n        self.maxsize = maxsize\n\n    def expire(self, now, deadline):\n        if now <= deadline:\n            return []\n        return [\"expired\"]\n";
+    let test = "class CacheTest(unittest.TestCase):\n    Cache = Cache\n\n    def cache(self, maxsize):\n        return self.Cache(maxsize)\n\n    def test_expire_at_deadline(self):\n        cache = self.cache(maxsize=1)\n        self.assertEqual([\"expired\"], cache.expire(3, 3))\n";
+    let finding = classify_finding(
+        owner,
+        6,
+        "        if now < deadline:",
+        &test_module("import unittest\n\nfrom src.shop import Cache", test),
+    )?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
+    let next = finding
+        .recommended_next_step
+        .ok_or_else(|| "a next step is named".to_string())?;
+    assert!(!next.contains("focused boundary assertion"), "{next}");
+    assert!(
+        next.contains("already calls `expire` with `now == deadline`"),
+        "{next}"
+    );
     Ok(())
 }

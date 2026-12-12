@@ -1,6 +1,6 @@
 # RIPR-SPEC-0395: Apple shared project facts and separate Swift and Objective-C evidence contracts
 
-Status: proposed
+Status: accepted
 
 Owner: language-adapter / apple epic
 
@@ -360,6 +360,8 @@ Follow-on producers (#5685–#5690) must add:
 
 ## Acceptance Examples
 
+<a id="intent-positive-swiftpm-target-and-configuration-facts"></a>
+
 ### Positive — SwiftPM target and configuration facts
 
 Given a `Package.swift` declaring iOS 17 and a library target `Core` with a test target
@@ -367,11 +369,15 @@ Given a `Package.swift` declaring iOS 17 and a library target `Core` with a test
 does not execute the manifest. A changed Swift function in `Sources/Core/Foo.swift`
 under target `Core` carries owner id digest including `Core` and iOS 17 context.
 
+<a id="intent-negative-manifest-execution-refused"></a>
+
 ### Negative — manifest execution refused
 
 Given analysis configured for SwiftPM facts, the producer must not spawn `swift package
 resolve` or write `.build`. Missing static parse of a manifest emits
 `apple_package_manifest_unexecuted` plus `partial` packet status rather than invented targets.
+
+<a id="intent-positive-bridging-header-edge"></a>
 
 ### Positive — bridging header edge (#5559)
 
@@ -380,11 +386,15 @@ registered edge linking `swift:…::AppClient` to `objc:…::AppClient` with sel
 `doWork:`, a cross-language relation may cite the edge. Header co-location without
 registration yields `apple_bridge_edge_missing`.
 
+<a id="intent-non-claim-target-membership-is-not-reach"></a>
+
 ### Negative — target membership is not reach
 
 Given `FooTests` listing `Foo.swift` only because it shares a target, no test oracle
 may credit `Foo.swift` owners unless a registered test method statically references the
 owner with bound sink.
+
+<a id="intent-positive-swift-overload-pin"></a>
 
 ### Positive — Swift overload pin
 
@@ -392,11 +402,15 @@ Given two `func compute(_ x: Int)` and `func compute(_ x: String)` and a change 
 Int overload body, probes attach to the Int signature digest; the String overload remains
 unrelated.
 
+<a id="intent-negative-protocol-witness-unresolved"></a>
+
 ### Negative — protocol witness unresolved
 
 Given a protocol extension default implementation and a conforming type without explicit
 witness provenance, changed behavior in the default issues `swift_witness_unresolved`
 rather than `exposed`.
+
+<a id="intent-positive-objective-c-category-replacement"></a>
 
 ### Positive — Objective-C category replacement
 
@@ -404,10 +418,14 @@ Given a category `- (void)send` on `Client` replacing class behavior, owner id i
 category name and implementation span; static dispatch assumptions fail with
 `objc_category_replacement_unresolved` when replacement cannot be resolved.
 
+<a id="intent-negative-dynamic-selector"></a>
+
 ### Negative — dynamic selector
 
 Given `performSelector:` or `objc_msgSend` without static selector target, emit
 `objc_selector_dispatch_unresolved`; no owner reach through name similarity.
+
+<a id="intent-positive-swift-testing-parameterized-row"></a>
 
 ### Positive — Swift Testing parameterized row
 
@@ -415,25 +433,35 @@ Given `@Test(arguments: [1, 2, 3])` and `#expect(f(x) == g(x))` binding the chan
 registration state is `parameterized_generated` until row binding is static; eligible rows
 with bound sink may reach strong exact.
 
+<a id="intent-negative-known-issue-before-oracle"></a>
+
 ### Negative — known issue before oracle
 
 Given `withKnownIssue { … }` wrapping a failing `#expect` on the changed sink, state is
 `known_issue`; oracle eligibility follows #5542 (not treated as ordinary failure).
+
+<a id="intent-positive-swift-async-expectation"></a>
 
 ### Positive — Swift async expectation
 
 Given an async test awaiting a changed `async` function and `XCTAssertEqual` on the result
 after `await`, credit requires `async_expectation_bound` plus established activation.
 
+<a id="intent-negative-unavailable-platform"></a>
+
 ### Negative — unavailable platform
 
 Given `@available(iOS 18, *)` guarding changed code and analysis context pinned to iOS 17
 SDK facts, emit `apple_sdk_availability_unresolved`; do not universalize the claim.
 
+<a id="intent-non-claim-objective-cpp-unpromoted"></a>
+
 ### Negative — Objective-C++ unpromoted
 
 Given changed logic in a `.mm` file using C++ templates, emit `apple_objcpp_mode_unpromoted`
 unless the Objective-C++ cell is explicitly promoted.
+
+<a id="intent-non-claim-ui-test-boundary"></a>
 
 ### Negative — UI test boundary
 

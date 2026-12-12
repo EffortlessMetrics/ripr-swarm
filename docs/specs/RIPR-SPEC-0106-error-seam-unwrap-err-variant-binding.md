@@ -11,10 +11,12 @@ Linked issues:
 - #1168
 - #6695 (`ok_or(Variant)?` propagation, Part C)
 - #6904 (ReturnExpr enclosure: skip closure / async / nested-fn returns)
+- #18664 (`Err(..)` payload shape independent of the error type's name)
 
 Linked PRs:
 
 - #6786
+- #18690
 
 Support-tier impact:
 
@@ -276,6 +278,37 @@ that needs the owner-return pin stay as before. The removed variant is read
 from the compared operands, not a diagnostic message argument; a test that
 shadows the owner with a local callable never confirms; and a credited pin
 clears the new variant's obsolete missing-discriminator fact.
+
+### Part E — a success-payload assertion on the failure seam (#12757)
+
+The mirror of the error-pin rule above. A seam whose changed expression
+constructs the failure arm of the owner's return (`Err(..)`, or `None`) is
+reached only by a call that takes that exit. An exact assertion that unwraps or
+compares the success payload (`f(1).unwrap()`, `.expect(..)`, `Ok(..)`,
+`Some(..)`, `assert_ok_eq!`, `assert_some_eq!`) passes only when its call took
+the success exit, so it cannot notice the failure arm changing: it is published
+as no oracle on that seam, and it keeps its credit on the success seam
+(`Ok(n)`, `Some(..)`). A pin that names the failure arm (`Err(..)`, `None`,
+`unwrap_err`, `expect_err`) keeps its grade. An assertion that turns the
+failure into a value (`unwrap_or*`, `ok()`, `map_err`) is read as before.
+The rule is text-only over the masked assertion and can only withhold credit,
+which removes repair candidates' false strong grips and never adds one.
+Fixture: `ok-assertion-failure-seam` in the evidence-promotion honesty corpus.
+
+### Part F — the `Err(..)` payload is read whatever its type is named (#18664)
+
+A call that is the only argument of an `Err(..)` construction (`Err(E::Code(8))`,
+`Result::Err(..)`, `Err::<T, E>(..)`) gets its own `error_path` probe shape,
+read from the parsed call rather than its text. Before, only a payload whose
+text contained `Error::` got that shape, so a multi-line
+`return Err(\n    E::Code(8),\n);` payload edit was judged on the raw line
+(`E::Code(8),`, plus an extra `return_value` row) when the enum was named `E`,
+`Oops` or `Failure`, and on the payload call when it was named `PayError`. The
+same source now classifies the same way under every name: an exact pin that
+goes red on the edit reads `exposed`, and `is_err()` or a sibling-variant pin
+stays below it. The argument of an `Ok(..)` payload, of a two-argument call,
+of a callee merely ending in `Err` (`MyErr(..)`) and of another enum's `Err`
+variant (`Outcome::Err(..)`) gets no payload shape of its own.
 
 ## Non-Goals
 

@@ -19,7 +19,7 @@ use crate::analysis::seam_classification::ClassifiedSeam;
 use crate::analysis::seams::{RepoSeam, SeamGripClass, SeamId};
 use crate::analysis::test_grip_evidence::{RelatedTestGrip, TestGripEvidence};
 use crate::{
-    domain::{MissingDiscriminatorFact, StageEvidence, ValueContext},
+    domain::{MissingDiscriminatorFact, StageEvidence, StaticLimitKind, ValueContext},
     value_origins::LocatedValueFact as ValueFact,
 };
 use serde::de::Error as _;
@@ -32,11 +32,50 @@ use std::sync::Arc;
 #[cfg(test)]
 thread_local! {
     static ROW_KEY_SERIALIZATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static TEST_CLASSIFIED_REFERENCE_LIMIT: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    static TEST_REFERENCE_CLONES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(super) fn with_test_classified_reference_limit<T>(limit: usize, f: impl FnOnce() -> T) -> T {
+    struct Reset(Option<usize>);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            TEST_CLASSIFIED_REFERENCE_LIMIT.with(|current| current.set(self.0));
+        }
+    }
+    let previous = TEST_CLASSIFIED_REFERENCE_LIMIT.with(|current| current.replace(Some(limit)));
+    let _reset = Reset(previous);
+    f()
+}
+
+#[cfg(test)]
+pub(super) fn take_test_reference_clones() -> usize {
+    TEST_REFERENCE_CLONES.with(std::cell::Cell::take)
+}
+
+// Owner attribution is private cache metadata. Public evidence rows feed
+// portable repair-card identities and retain their original representation.
+#[derive(Serialize, Deserialize)]
+struct CachedGrip<T> {
+    #[serde(flatten)]
+    row: T,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    assertion_targets_non_function: Option<bool>,
+}
+
+impl<'a> From<&'a RelatedTestGrip> for CachedGrip<&'a RelatedTestGrip> {
+    fn from(row: &'a RelatedTestGrip) -> Self {
+        Self {
+            row,
+            assertion_targets_non_function: row.assertion_targets_non_function,
+        }
+    }
 }
 
 #[derive(Serialize)]
 struct TableRef<'a> {
-    related_tests: Vec<&'a RelatedTestGrip>,
+    related_tests: Vec<CachedGrip<&'a RelatedTestGrip>>,
     seams: Vec<SeamRef<'a>>,
 }
 
@@ -61,12 +100,14 @@ struct EvidenceRef<'a> {
     missing_discriminators: &'a [MissingDiscriminatorFact],
     statically_contradicted_related_tests: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
+    unresolved_reach_limit: Option<&'a StaticLimitKind>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     new_test_target: Option<&'a NewTestTargetAdmission>,
 }
 
 #[derive(Deserialize)]
 struct TableOwned {
-    related_tests: Vec<Arc<RelatedTestGrip>>,
+    related_tests: Vec<CachedGrip<RelatedTestGrip>>,
     seams: Vec<SeamOwned>,
 }
 
@@ -92,6 +133,8 @@ struct EvidenceOwned {
     /// No serde default: an entry written before the cache carried this count
     /// must miss rather than decode as a silent zero (#9110).
     statically_contradicted_related_tests: usize,
+    #[serde(default)]
+    unresolved_reach_limit: Option<StaticLimitKind>,
     #[serde(default)]
     new_test_target: Option<NewTestTargetAdmission>,
 }
@@ -218,7 +261,7 @@ pub(super) fn serialize<S: Serializer>(
     seams: &[ClassifiedSeam],
     serializer: S,
 ) -> Result<S::Ok, S::Error> {
-    let mut related_tests: Vec<&RelatedTestGrip> = Vec::new();
+    let mut related_tests = Vec::new();
     let mut index_of: HashMap<Vec<u8>, u32> = HashMap::new();
     // Decoded table references share an Arc. Reuse their index before
     // serializing a key, so validation work follows distinct rows rather than
@@ -236,10 +279,11 @@ pub(super) fn serialize<S: Serializer>(
             }
             #[cfg(test)]
             ROW_KEY_SERIALIZATIONS.with(|count| count.set(count.get() + 1));
-            let key = serde_json::to_vec(test).map_err(S::Error::custom)?;
+            let cached = CachedGrip::from(test.as_ref());
+            let key = serde_json::to_vec(&cached).map_err(S::Error::custom)?;
             let next = u32::try_from(related_tests.len()).map_err(S::Error::custom)?;
             let index = *index_of.entry(key).or_insert_with(|| {
-                related_tests.push(test);
+                related_tests.push(cached);
                 next
             });
             index_by_row.insert(row, index);
@@ -264,6 +308,7 @@ fn seam_ref(classified: &ClassifiedSeam, related_tests: Vec<u32>) -> SeamRef<'_>
         seam_id,
         related_tests: _,
         reach,
+        unresolved_reach_limit,
         activate,
         propagate,
         observe,
@@ -286,6 +331,7 @@ fn seam_ref(classified: &ClassifiedSeam, related_tests: Vec<u32>) -> SeamRef<'_>
             observed_values,
             missing_discriminators,
             statically_contradicted_related_tests: *statically_contradicted_related_tests,
+            unresolved_reach_limit: unresolved_reach_limit.as_ref(),
             new_test_target: new_test_target.as_ref(),
         },
         class,
@@ -347,7 +393,8 @@ impl PrettyTableSizer {
         let mut new_test_bytes = 0usize;
         let mut indices = Vec::with_capacity(seam_tests.len());
         for test in seam_tests {
-            let key = serde_json::to_vec(test).map_err(|err| err.to_string())?;
+            let cached = CachedGrip::from(test.as_ref());
+            let key = serde_json::to_vec(&cached).map_err(|err| err.to_string())?;
             let index = match self.index_of.get(&key) {
                 Some(index) => *index,
                 None => {
@@ -355,7 +402,7 @@ impl PrettyTableSizer {
                         Some(offset) => *offset,
                         None => {
                             new_test_bytes =
-                                new_test_bytes.saturating_add(pretty_item_bytes(test)?);
+                                new_test_bytes.saturating_add(pretty_item_bytes(&cached)?);
                             let offset = new_tests.len();
                             pending.insert(key.clone(), offset);
                             new_tests.push(key);
@@ -434,10 +481,68 @@ fn pretty_item_bytes<T: Serialize>(value: &T) -> Result<usize, String> {
 pub(super) fn deserialize<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Vec<ClassifiedSeam>, D::Error> {
+    expand_table(TableOwned::deserialize(deserializer)?)
+}
+
+/// Bound reconstructed Arc slots for each classified entry or shard. The
+/// encoded file is read under a byte ceiling; its index vectors are decoded
+/// before this check and are outside the Arc-slot bound.
+pub(super) fn deserialize_classified<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<ClassifiedSeam>, D::Error> {
+    let table = TableOwned::deserialize(deserializer)?;
+    let limit = classified_reference_limit();
+    let mut total = 0usize;
+    for seam in &table.seams {
+        total = total
+            .checked_add(seam.evidence.related_tests.len())
+            .filter(|&count| count <= limit)
+            .ok_or_else(|| {
+                D::Error::custom(format!("related-test reference limit exceeded ({limit})"))
+            })?;
+    }
+    expand_table(table)
+}
+
+fn classified_reference_limit_for_ceiling(byte_ceiling: usize) -> usize {
+    // At least eight encoded bytes are used per index by the pretty-printed
+    // classified-cache writer. This also bounds requested Arc slot bytes by
+    // the configured encoded ceiling on platforms with wider pointers.
+    byte_ceiling / std::mem::size_of::<Arc<RelatedTestGrip>>().max(8)
+}
+
+fn classified_reference_limit() -> usize {
+    #[cfg(test)]
+    if let Some(limit) = TEST_CLASSIFIED_REFERENCE_LIMIT.with(std::cell::Cell::get) {
+        return limit;
+    }
+    let ceiling = super::classified_seam_cache_encoded_shard_ceiling_bytes()
+        .unwrap_or(super::CLASSIFIED_SEAM_CACHE_ENCODED_SHARD_CEILING_BYTES);
+    classified_reference_limit_for_ceiling(ceiling)
+}
+
+fn expand_table<E: serde::de::Error>(table: TableOwned) -> Result<Vec<ClassifiedSeam>, E> {
     let TableOwned {
         related_tests: table,
         seams,
-    } = TableOwned::deserialize(deserializer)?;
+    } = table;
+    // Older affinity rows cannot distinguish function owners from module-level
+    // assertion targets. Recompute only entries whose old rows lack that fact.
+    let table = table
+        .into_iter()
+        .map(|cached| {
+            let mut row = cached.row;
+            if row.relation_reason == crate::domain::RelationReason::AssertionTargetAffinity
+                && cached.assertion_targets_non_function.is_none()
+            {
+                return Err(E::custom(
+                    "cached assertion-target relation lacks owner evidence",
+                ));
+            }
+            row.assertion_targets_non_function = cached.assertion_targets_non_function;
+            Ok(Arc::new(row))
+        })
+        .collect::<Result<Vec<_>, E>>()?;
     let mut classified = Vec::with_capacity(seams.len());
     for SeamOwned {
         seam,
@@ -456,6 +561,7 @@ pub(super) fn deserialize<'de, D: Deserializer<'de>>(
             observed_values,
             missing_discriminators,
             statically_contradicted_related_tests,
+            unresolved_reach_limit,
             new_test_target,
         } = evidence;
         let mut related_tests = Vec::with_capacity(indices.len());
@@ -464,11 +570,13 @@ pub(super) fn deserialize<'de, D: Deserializer<'de>>(
                 .ok()
                 .and_then(|index| table.get(index))
                 .ok_or_else(|| {
-                    D::Error::custom(format!(
+                    E::custom(format!(
                         "related test index {index} outside a table of {}",
                         table.len()
                     ))
                 })?;
+            #[cfg(test)]
+            TEST_REFERENCE_CLONES.with(|count| count.set(count.get().saturating_add(1)));
             related_tests.push(Arc::clone(test));
         }
         classified.push(ClassifiedSeam {
@@ -477,6 +585,7 @@ pub(super) fn deserialize<'de, D: Deserializer<'de>>(
                 seam_id,
                 related_tests,
                 reach,
+                unresolved_reach_limit,
                 activate,
                 propagate,
                 observe,
@@ -493,373 +602,4 @@ pub(super) fn deserialize<'de, D: Deserializer<'de>>(
 }
 
 #[cfg(test)]
-pub(super) mod tests {
-    use super::*;
-    use crate::analysis::seams::{ExpectedSink, RequiredDiscriminator, SeamKind};
-    use crate::analysis::test_grip_evidence::{TestKind, TestTargetEvidence};
-    use crate::domain::{
-        Confidence, OracleKind, OracleStrength, RelationConfidence, RelationReason, StageState,
-        SymbolId,
-    };
-    #[derive(Serialize, Deserialize)]
-    struct Body {
-        #[serde(with = "super")]
-        seams: Vec<ClassifiedSeam>,
-    }
-
-    pub(in crate::analysis::seam_cache) fn related(
-        name: &str,
-        reason: RelationReason,
-    ) -> RelatedTestGrip {
-        RelatedTestGrip {
-            test_name: name.to_owned(),
-            file: PathBuf::from("tests/it.rs"),
-            line: 7,
-            test_target: Some(TestTargetEvidence::from_index(
-                SymbolId(format!("tests/it.rs::{name}")),
-                PathBuf::from("tests/it.rs"),
-                7,
-                TestKind::Integration,
-                reason,
-                "sha256:workspace".to_owned(),
-            )),
-            oracle_kind: OracleKind::ExactValue,
-            oracle_strength: OracleStrength::Strong,
-            evidence_summary: "exact value assertion".to_owned(),
-            relation_reason: reason,
-            relation_confidence: RelationConfidence::Medium,
-        }
-    }
-
-    pub(in crate::analysis::seam_cache) fn seam(
-        line: usize,
-        related_tests: Vec<RelatedTestGrip>,
-    ) -> ClassifiedSeam {
-        let seam = RepoSeam::new(
-            PathBuf::from("src/foo.rs"),
-            "src/foo.rs::foo",
-            SeamKind::PredicateBoundary,
-            line * 10,
-            line,
-            "x > 5".to_owned(),
-            RequiredDiscriminator::BoundaryValue {
-                description: "x > 5".to_owned(),
-            },
-            ExpectedSink::ReturnValue,
-        );
-        let evidence = TestGripEvidence {
-            seam_id: seam.id().clone(),
-            related_tests: related_tests.into_iter().map(Arc::new).collect(),
-            reach: StageEvidence::new(StageState::Yes, Confidence::High, "reach"),
-            activate: StageEvidence::new(StageState::Unknown, Confidence::Medium, "activate"),
-            propagate: StageEvidence::new(StageState::Unknown, Confidence::Medium, "propagate"),
-            observe: StageEvidence::new(StageState::Weak, Confidence::Low, "observe"),
-            discriminate: StageEvidence::new(StageState::No, Confidence::Low, "discriminate"),
-            observed_values: Vec::new(),
-            missing_discriminators: Vec::new(),
-            statically_contradicted_related_tests: 0,
-            new_test_target: None,
-        };
-        ClassifiedSeam {
-            seam,
-            evidence,
-            class: SeamGripClass::Ungripped,
-        }
-    }
-
-    #[test]
-    fn table_round_trip_keeps_every_seam_and_shares_repeated_tests() -> Result<(), String> {
-        let a = related("a", RelationReason::SameModule);
-        let b = related("b", RelationReason::SameModule);
-        // Same test under another relation is a distinct record, not a repeat.
-        let a_direct = related("a", RelationReason::DirectOwnerCall);
-        let seams = vec![
-            seam(1, vec![a.clone(), b.clone()]),
-            seam(2, vec![b.clone(), a.clone(), a_direct]),
-            seam(3, Vec::new()),
-            seam(4, vec![a]),
-        ];
-        let encoded = serde_json::to_value(Body {
-            seams: seams.clone(),
-        })
-        .map_err(|err| err.to_string())?;
-        let table = encoded["seams"]["related_tests"]
-            .as_array()
-            .ok_or("missing related test table")?;
-        assert_eq!(table.len(), 3);
-        assert_eq!(
-            encoded["seams"]["seams"][1]["evidence"]["related_tests"],
-            serde_json::json!([1, 0, 2])
-        );
-        let decoded: Body = serde_json::from_value(encoded).map_err(|err| err.to_string())?;
-        assert_eq!(
-            serde_json::to_value(&decoded.seams).map_err(|err| err.to_string())?,
-            serde_json::to_value(&seams).map_err(|err| err.to_string())?
-        );
-        // A warm load hands every seam the table's one record, so a decoded
-        // cache holds each distinct test once (#5341).
-        let tests = |position: usize| &decoded.seams[position].evidence.related_tests;
-        assert!(Arc::ptr_eq(&tests(0)[0], &tests(1)[1]));
-        assert!(Arc::ptr_eq(&tests(0)[0], &tests(3)[0]));
-        assert!(Arc::ptr_eq(&tests(0)[1], &tests(1)[0]));
-        assert!(!Arc::ptr_eq(&tests(0)[0], &tests(1)[2]));
-        Ok(())
-    }
-
-    #[test]
-    fn shared_rows_are_serialized_once_for_table_keys() -> Result<(), String> {
-        let mut large = related("large", RelationReason::SameModule);
-        large.evidence_summary = "x".repeat(64 * 1024);
-        let row = Arc::new(large);
-        let mut first = seam(1, Vec::new());
-        first.evidence.related_tests = vec![Arc::clone(&row); 1024];
-        let mut second = seam(2, Vec::new());
-        // A separately allocated, equal row must still deduplicate by value.
-        second.evidence.related_tests = vec![Arc::new((*row).clone()), Arc::clone(&row)];
-        ROW_KEY_SERIALIZATIONS.with(|count| count.set(0));
-        let encoded = serde_json::to_value(Body {
-            seams: vec![first, second],
-        })
-        .map_err(|err| err.to_string())?;
-        let count = ROW_KEY_SERIALIZATIONS.with(std::cell::Cell::get);
-        assert_eq!(count, 2, "one key serialization per distinct live row");
-        assert_eq!(
-            encoded["seams"]["related_tests"].as_array().map(Vec::len),
-            Some(1)
-        );
-        let indices = encoded["seams"]["seams"][0]["evidence"]["related_tests"]
-            .as_array()
-            .ok_or("missing indices")?;
-        assert_eq!(indices.len(), 1024);
-        assert!(indices.iter().all(|index| index == 0));
-        assert_eq!(
-            encoded["seams"]["seams"][1]["evidence"]["related_tests"],
-            serde_json::json!([0, 0])
-        );
-        let decoded: Body =
-            serde_json::from_value(encoded.clone()).map_err(|err| err.to_string())?;
-        ROW_KEY_SERIALIZATIONS.with(|count| count.set(0));
-        let reencoded = serde_json::to_value(decoded).map_err(|err| err.to_string())?;
-        assert_eq!(ROW_KEY_SERIALIZATIONS.with(std::cell::Cell::get), 1);
-        assert_eq!(reencoded, encoded);
-        Ok(())
-    }
-
-    /// #8948: a cached seam keeps each observed value's test file, so a warm
-    /// load renders `path:line` and compares equal to a fresh fact. Values
-    /// without a file stay without one, and the stored object omits the key.
-    #[test]
-    fn observed_value_file_survives_the_cache_round_trip() -> Result<(), String> {
-        use crate::domain::ValueContext;
-        let fact = |file: Option<&str>, line: usize| ValueFact {
-            file: file.map(PathBuf::from),
-            line,
-            text: "assert_eq!(f(5), 6)".to_owned(),
-            value: "5".to_owned(),
-            context: ValueContext::FunctionArgument,
-        };
-        let mut with_files = seam(1, Vec::new());
-        with_files.evidence.observed_values = vec![
-            fact(Some("tests/a.rs"), 12),
-            fact(Some("tests/b.rs"), 12),
-            fact(None, 30),
-        ];
-        let seams = vec![with_files];
-        let encoded = serde_json::to_value(Body {
-            seams: seams.clone(),
-        })
-        .map_err(|err| err.to_string())?;
-        let stored = &encoded["seams"]["seams"][0]["evidence"]["observed_values"];
-        assert_eq!(stored[0]["file"], "tests/a.rs");
-        assert!(stored[2].get("file").is_none(), "{stored:#}");
-        let decoded: Body = serde_json::from_value(encoded).map_err(|err| err.to_string())?;
-        assert_eq!(
-            decoded.seams[0].evidence.observed_values, seams[0].evidence.observed_values,
-            "a cached fact must equal the fresh fact, file included"
-        );
-        // Public serde shape stays file-free: JSON consumers are unchanged.
-        let public = serde_json::to_value(&seams[0].evidence.observed_values[0])
-            .map_err(|err| err.to_string())?;
-        assert!(public.get("file").is_none());
-        Ok(())
-    }
-
-    /// A non-UTF-8 test path (Unix) round-trips exactly, not lossily.
-    #[cfg(unix)]
-    #[test]
-    fn non_utf8_observed_value_file_round_trips_exactly() -> Result<(), String> {
-        use crate::domain::ValueContext;
-        use std::os::unix::ffi::OsStringExt;
-        let path = PathBuf::from(std::ffi::OsString::from_vec(b"tests/\xFF/case.rs".to_vec()));
-        let mut classified = seam(1, Vec::new());
-        classified.evidence.observed_values = vec![ValueFact {
-            file: Some(path),
-            line: 4,
-            text: "t".to_owned(),
-            value: "v".to_owned(),
-            context: ValueContext::ReturnValue,
-        }];
-        let encoded = serde_json::to_value(Body {
-            seams: vec![classified.clone()],
-        })
-        .map_err(|err| err.to_string())?;
-        let decoded: Body = serde_json::from_value(encoded).map_err(|err| err.to_string())?;
-        assert_eq!(
-            decoded.seams[0].evidence.observed_values,
-            classified.evidence.observed_values
-        );
-        Ok(())
-    }
-
-    /// An entry written before `file` was cached has no key; it decodes to
-    /// `None` rather than failing (the schema bump retires such entries, this
-    /// pins that the decoder is not the thing that would break).
-    #[test]
-    fn observed_value_without_a_cached_file_decodes_to_none() -> Result<(), String> {
-        let mut encoded = serde_json::to_value(Body {
-            seams: vec![seam(1, Vec::new())],
-        })
-        .map_err(|err| err.to_string())?;
-        encoded["seams"]["seams"][0]["evidence"]["observed_values"] = serde_json::json!([
-            {"line": 3, "text": "t", "value": "v", "context": "return_value"}
-        ]);
-        let decoded: Body = serde_json::from_value(encoded).map_err(|err| err.to_string())?;
-        assert_eq!(decoded.seams[0].evidence.observed_values[0].file, None);
-        Ok(())
-    }
-
-    /// #9198: the contradiction count is the contradiction gate's completeness
-    /// authority and feeds the repair-card id, so a warm load must equal the
-    /// cold evidence, and an entry without the count must not decode as zero.
-    #[test]
-    fn statically_contradicted_count_survives_the_cache_round_trip() -> Result<(), String> {
-        let mut contradicted = seam(1, vec![related("a", RelationReason::SameModule)]);
-        contradicted.evidence.statically_contradicted_related_tests = 2;
-        let encoded = serde_json::to_value(Body {
-            seams: vec![contradicted],
-        })
-        .map_err(|err| err.to_string())?;
-        let stored = &encoded["seams"]["seams"][0]["evidence"];
-        assert_eq!(stored["statically_contradicted_related_tests"], 2);
-        let decoded: Body =
-            serde_json::from_value(encoded.clone()).map_err(|err| err.to_string())?;
-        assert_eq!(
-            decoded.seams[0]
-                .evidence
-                .statically_contradicted_related_tests,
-            2,
-            "a warm seam must carry the cold contradiction count"
-        );
-        // Zero is a real count, stored and decoded as zero.
-        let zero = serde_json::to_value(Body {
-            seams: vec![seam(2, Vec::new())],
-        })
-        .map_err(|err| err.to_string())?;
-        assert_eq!(
-            zero["seams"]["seams"][0]["evidence"]["statically_contradicted_related_tests"],
-            0
-        );
-        let decoded_zero: Body = serde_json::from_value(zero).map_err(|err| err.to_string())?;
-        assert_eq!(
-            decoded_zero.seams[0]
-                .evidence
-                .statically_contradicted_related_tests,
-            0
-        );
-        let mut stale = encoded;
-        let Some(evidence) = stale["seams"]["seams"][0]["evidence"].as_object_mut() else {
-            return Err("missing evidence object".to_owned());
-        };
-        evidence.remove("statically_contradicted_related_tests");
-        assert!(serde_json::from_value::<Body>(stale).is_err());
-        Ok(())
-    }
-
-    #[test]
-    fn duplicate_occurrences_in_one_seam_survive_decode() -> Result<(), String> {
-        // Sharing reuses the backing record but never deduplicates a seam's
-        // occurrence list (#5341).
-        let a = related("a", RelationReason::SameModule);
-        let b = related("b", RelationReason::SameModule);
-        let seams = vec![seam(1, vec![a.clone(), b, a])];
-        let encoded = serde_json::to_value(Body {
-            seams: seams.clone(),
-        })
-        .map_err(|err| err.to_string())?;
-        assert_eq!(
-            encoded["seams"]["seams"][0]["evidence"]["related_tests"],
-            serde_json::json!([0, 1, 0])
-        );
-        let decoded: Body = serde_json::from_value(encoded).map_err(|err| err.to_string())?;
-        assert_eq!(
-            serde_json::to_value(&decoded.seams).map_err(|err| err.to_string())?,
-            serde_json::to_value(&seams).map_err(|err| err.to_string())?
-        );
-        let tests = &decoded.seams[0].evidence.related_tests;
-        assert_eq!(tests.len(), 3);
-        assert!(Arc::ptr_eq(&tests[0], &tests[2]));
-        assert!(!Arc::ptr_eq(&tests[0], &tests[1]));
-        Ok(())
-    }
-
-    #[test]
-    fn high_fan_out_table_decodes_to_one_record_per_row() -> Result<(), String> {
-        // 2,000 seams naming the same three tests decode to three records,
-        // and a forged run of repeated indices costs one pointer per index,
-        // not one record (#5341, #5124).
-        let names = ["a", "b", "c"];
-        let seams: Vec<ClassifiedSeam> = (1..=2_000)
-            .map(|line| {
-                seam(
-                    line,
-                    names
-                        .iter()
-                        .map(|name| related(name, RelationReason::SameModule))
-                        .collect(),
-                )
-            })
-            .collect();
-        let mut encoded = serde_json::to_value(Body { seams }).map_err(|err| err.to_string())?;
-        assert_eq!(
-            encoded["seams"]["related_tests"]
-                .as_array()
-                .ok_or("missing related test table")?
-                .len(),
-            names.len()
-        );
-        encoded["seams"]["seams"][0]["evidence"]["related_tests"] =
-            serde_json::json!(vec![0; 100_000]);
-        let decoded: Body = serde_json::from_value(encoded).map_err(|err| err.to_string())?;
-        let occurrences: usize = decoded
-            .seams
-            .iter()
-            .map(|classified| classified.evidence.related_tests.len())
-            .sum();
-        let records: std::collections::HashSet<*const RelatedTestGrip> = decoded
-            .seams
-            .iter()
-            .flat_map(|classified| classified.evidence.related_tests.iter())
-            .map(Arc::as_ptr)
-            .collect();
-        assert_eq!(occurrences, 100_000 + 1_999 * names.len());
-        assert_eq!(records.len(), names.len());
-        Ok(())
-    }
-
-    #[test]
-    fn index_outside_the_table_is_a_decode_error() -> Result<(), String> {
-        let mut encoded = serde_json::to_value(Body {
-            seams: vec![seam(1, vec![related("a", RelationReason::SameModule)])],
-        })
-        .map_err(|err| err.to_string())?;
-        encoded["seams"]["seams"][0]["evidence"]["related_tests"] = serde_json::json!([1]);
-        let Err(err) = serde_json::from_value::<Body>(encoded) else {
-            return Err("an out-of-range index must not decode".to_owned());
-        };
-        assert!(
-            err.to_string()
-                .contains("related test index 1 outside a table of 1")
-        );
-        Ok(())
-    }
-}
+pub(super) mod tests;

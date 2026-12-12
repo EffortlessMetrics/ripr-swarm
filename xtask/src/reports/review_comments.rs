@@ -1,3 +1,6 @@
+#[path = "../../../crates/ripr/src/output/review_comments_receipt/completion.rs"]
+mod completion;
+
 use super::{ensure_parent_dir, write_parented_file};
 use crate::run::{
     capture_output_with_timeout, run_output_owned, run_output_owned_with_timeout,
@@ -19,7 +22,8 @@ const REVIEW_COMMENTS_JSON: &str = "target/ripr/review/comments.json";
 const REVIEW_COMMENTS_MD: &str = "target/ripr/review/comments.md";
 const REVIEW_COMMENTS_RECEIPT: &str = "target/ripr/review/run-receipt.json";
 const REVIEW_COMMENTS_SCHEMA: &str = "schemas/ripr/review-comments.schema.json";
-const DEFAULT_TOOL_TIMEOUT_SECS: u64 = 120;
+/// Matches `ripr review-comments`' own 600 s default budget (#12940).
+const DEFAULT_TOOL_TIMEOUT_SECS: u64 = 600;
 const STATIC_GAP_CLASSES: [&str; 3] = ["weakly_exposed", "reachable_unrevealed", "no_static_path"];
 
 /// Named prefix of the producer error raised when a review-guidance dispatch
@@ -435,34 +439,7 @@ fn validate_run_receipt(
         }
     }
     match receipt_status {
-        Some("complete") => {
-            if receipt
-                .get("last_completed_phase")
-                .is_none_or(|value| value.as_str() != Some("artifact_io"))
-            {
-                violations.push(
-                    "complete run_receipt.last_completed_phase must be artifact_io".to_string(),
-                );
-            }
-            if !receipt.get("active_phase").is_some_and(Value::is_null) {
-                violations.push("complete run_receipt.active_phase must be null".to_string());
-            }
-            if receipt
-                .get("completed_artifacts")
-                .and_then(Value::as_array)
-                .is_none_or(Vec::is_empty)
-            {
-                violations
-                    .push("complete run_receipt.completed_artifacts must not be empty".to_string());
-            }
-            if receipt
-                .get("missing_artifacts")
-                .and_then(Value::as_array)
-                .is_some_and(|artifacts| !artifacts.is_empty())
-            {
-                violations.push("complete run_receipt.missing_artifacts must be empty".to_string());
-            }
-        }
+        Some("complete") => completion::validate_completion(receipt, violations),
         Some("limited_timeout" | "failed") => {
             if receipt
                 .get("active_phase")
@@ -985,7 +962,7 @@ fn review_comments_receipt(
             "root_identity": root_identity,
             "base_sha": base_sha,
             "head_sha": head_sha,
-            "configured_timeout_ms": review_comments_timeout_ms().unwrap_or(120_000),
+            "configured_timeout_ms": review_comments_timeout_ms().unwrap_or(DEFAULT_TOOL_TIMEOUT_SECS * 1000),
             "last_completed_phase": Value::Null,
             "active_phase": "review_comments_process",
             "completed_artifacts": [],
