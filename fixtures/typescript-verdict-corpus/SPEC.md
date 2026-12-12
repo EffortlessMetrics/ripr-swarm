@@ -6,8 +6,8 @@ TypeScript repositories (re-authored, not copied).
 
 ## Given
 
-Twenty-seven small authored TypeScript packages under `subjects/`, our own code
-under this repository's license, grouped by test runner:
+The authored TypeScript packages under `subjects/` use this repository's
+license. They are grouped by test runner below.
 
 - jest (ts-jest): `authored-ts-jest-checkout` (strict and loose matchers,
   boundaries, `toThrow`, mocks, `.not`, `test.each`), `authored-ts-jest-oracles`
@@ -20,7 +20,8 @@ under this repository's license, grouped by test runner:
   reference, suite factories, copy-versus-identity equality), plus two
   one-test packages for RIPR-SPEC-0258's committed snapshots:
   `authored-ts-jest-snapshot-unwritten` (no committed `.snap` file) and
-  `authored-ts-jest-snapshot-update` (a `jest -u` test script).
+  `authored-ts-jest-snapshot-update` (a `jest -u` test script). The two tests
+  in `authored-ts-jest-snapshot-effect` compare a returned array and its length.
 - vitest: `authored-ts-vitest-orders` (vitest 5) and `authored-ts-vitest-cart`
   (its older cases labeled under vitest 3.2.7; its `package.json` now pins
   4.1.11).
@@ -146,7 +147,7 @@ rule 4 abstains as `static_unknown` rather than claiming a static oracle.
 Generic-call and `this`-member boundaries retain the unit coverage from #9519;
 these corpus rows exercise bare multiline and namespace-import member calls.
 
-The eight `jest-spec0258-*` cases came last and were labeled the same way.
+The original `jest-spec0258-*` cases were labeled the same way.
 Their two own subjects exist because each one's whole-package state is the
 point: a missing snapshot fails every `jest --ci` run of the unedited
 package, so `authored-ts-jest-snapshot-unwritten` runs `jest --ci=false`,
@@ -161,6 +162,12 @@ directory, so `npm test` writes a fresh entry and passes the edited package
 package too); `authored-ts-jest-snapshot-inline-projects` keeps a plain
 inline `projects` object that moves nothing, so the committed entry fails
 the edit.
+
+For RIPR-SPEC-0258 example 9, `authored-ts-jest-snapshot-effect` commits
+two Jest snapshots. Each edit changes one pushed message from `sent 7` to
+`shipped 7`. The snapshot of the array returned by `Outbox.send` fails.
+The snapshot of `enqueue([], 7).length` still reads 1. Both calls run, and
+the difference is which part of the result the snapshot checks.
 
 The 28 `shape-*`, 8 `deco-*`, 12 `pw-*` and 15 `hostile-*` cases are all
 `behavior_change` edits: each edit is its own single mutant, applied by hand
