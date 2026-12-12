@@ -12739,12 +12739,12 @@ fn ts_apply_post_ladder_rules(
         .old_line_text
         .and_then(|old| NullishChainChange::read(old, context.line_text, &context.owner.params))
         && ts_observed_inputs_miss_nullish_change(
+            Some(context.line_text),
             &change,
             context.owner,
             context.candidates,
             context.alias_map,
             context.workspace_root,
-            Some(context.line_text),
         )
     {
         verdict.class = ExposureClass::WeaklyExposed;
@@ -14386,32 +14386,13 @@ pub(crate) fn ts_unexercised_default_discriminator(
 /// RIPR-SPEC-0246 rule 5: `true` when at least one owner call has its whole
 /// result observed by a strong assertion, every such call's argument is
 /// readable, and none reaches the changed `??` operand with a differing value.
-pub(crate) fn ts_nullish_operand_unreached(
-    change: &NullishChainChange,
-    owner: &TypeScriptOwner,
-    candidates: &[TypeScriptRelatedCandidate<'_>],
-    alias_map: Option<&TsAliasMap>,
-    workspace_root: Option<&Path>,
-) -> bool {
-    ts_observed_inputs_miss_nullish_change(
-        change,
-        owner,
-        candidates,
-        alias_map,
-        workspace_root,
-        None,
-    )
-}
-
-/// Only the exposure check can use a verified spread copy (#19250).
-/// Missing-input guidance still requires the stronger direct argument.
 fn ts_observed_inputs_miss_nullish_change(
+    returned_line: Option<&str>,
     change: &NullishChainChange,
     owner: &TypeScriptOwner,
     candidates: &[TypeScriptRelatedCandidate<'_>],
     alias_map: Option<&TsAliasMap>,
     workspace_root: Option<&Path>,
-    returned_line: Option<&str>,
 ) -> bool {
     let Some(index) = owner.params.iter().position(|p| p == &change.subject) else {
         return false;
@@ -14496,6 +14477,25 @@ fn ts_observed_inputs_miss_nullish_change(
         }
     }
     observed
+}
+
+/// Missing-input guidance still requires a direct argument. Only the exposure
+/// check can use a verified copy from a local object literal (#19250).
+pub(crate) fn ts_nullish_operand_unreached(
+    change: &NullishChainChange,
+    owner: &TypeScriptOwner,
+    candidates: &[TypeScriptRelatedCandidate<'_>],
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+) -> bool {
+    ts_observed_inputs_miss_nullish_change(
+        None,
+        change,
+        owner,
+        candidates,
+        alias_map,
+        workspace_root,
+    )
 }
 
 /// What the observed owner calls show about the RIPR-SPEC-0248 rule 1 term.
