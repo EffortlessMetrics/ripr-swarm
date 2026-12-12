@@ -122,6 +122,20 @@ pub(super) fn observe<'a>(
     source: SourceInput<'a>,
     cancelled: impl Fn() -> bool,
 ) -> Result<parser::FileHeader<'a>, FileRoleFact> {
+    let header = observe_header(path, source, cancelled)?;
+    if header.bad_syntax {
+        return Err(FileRoleFact::unknown(RoleLimit::InvalidSyntax));
+    }
+    Ok(header)
+}
+
+/// Owner recovery may inspect intact declarations under a valid header.
+/// All ordinary file-role and binding callers require complete syntax.
+pub(super) fn observe_header<'a>(
+    path: &Path,
+    source: SourceInput<'a>,
+    cancelled: impl Fn() -> bool,
+) -> Result<parser::FileHeader<'a>, FileRoleFact> {
     use GoFileRole as Role;
 
     let mut parts = path.iter();
@@ -181,9 +195,6 @@ pub(super) fn observe<'a>(
             role: GoFileRole::Generated,
             limitation: header.bad_syntax.then_some(RoleLimit::InvalidSyntax),
         });
-    }
-    if header.bad_syntax {
-        return Err(FileRoleFact::unknown(RoleLimit::InvalidSyntax));
     }
     Ok(header)
 }

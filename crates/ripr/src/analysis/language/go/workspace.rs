@@ -238,3 +238,10 @@ pub(super) fn inspect_snapshot(
 #[cfg(test)]
 #[path = "binding_workspace_tests.rs"]
 mod tests;
+
+#[path = "owner_project.rs"]
+pub(super) mod owner_project;
+
+#[cfg(test)]
+#[path = "owner_tests.rs"]
+mod owner_tests;

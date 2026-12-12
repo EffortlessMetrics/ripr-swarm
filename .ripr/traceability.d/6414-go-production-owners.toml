@@ -1,0 +1,11 @@
+[[extend]]
+id = "RIPR-SPEC-0414"
+code = [
+  "crates/ripr/src/analysis/language/go/owner_project.rs",
+  "crates/ripr/src/analysis/language/go/owners.rs",
+  "crates/ripr/src/analysis/language/go/role.rs",
+  "crates/ripr/src/analysis/language/go/workspace.rs",
+]
+tests = [
+  "crates/ripr/src/analysis/language/go/owner_tests.rs",
+]
