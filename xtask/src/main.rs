@@ -14883,7 +14883,10 @@ fn check_workspace_shape() -> Result<(), String> {
             ));
         }
     }
-    for file in tracked_files()? {
+    let tracked = tracked_files()?;
+    // #17737: a source file no module tree reaches never compiles.
+    violations.extend(policy::unreached_sources::violations(&tracked)?);
+    for file in tracked {
         if !file.ends_with("Cargo.toml") {
             continue;
         }
@@ -14945,6 +14948,9 @@ fn check_architecture() -> Result<(), String> {
 
     // #15193: ratchet against new inline test modules in the published crates.
     violations.extend(policy::inline_test_modules::violations(&files)?);
+
+    // #17707: lib test module files carry their RIPR_LIB_TEST_AREAS gate.
+    violations.extend(policy::lib_test_areas::violations(&files)?);
 
     // RIPR-SPEC-0087 §8 (issue #2028): repair-packet authority coupling guard.
     for file in &files {
