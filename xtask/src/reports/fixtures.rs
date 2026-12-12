@@ -959,6 +959,7 @@ pub(crate) fn is_manifest_only_fixture_dir(path: &Path) -> bool {
                     | "evidence-promotion-honesty-corpus"
                     | "executed-control-contract"
                     | "evidence-quality-benchmark"
+                    | "effect-corpus"
                     | "first_successful_pr"
                     | "finding-alignment-dogfood"
                     | "gap-decision-ledger"

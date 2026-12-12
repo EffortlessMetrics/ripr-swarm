@@ -6753,6 +6753,42 @@ fn non_rust_programming_policy_requires_retention_rule() {
 }
 
 #[test]
+fn effect_runtime_instrument_retention_is_exact_and_declared() -> Result<(), String> {
+    let policy = Path::new(env!("CARGO_MANIFEST_DIR")).join("../policy/non-rust-allowlist.toml");
+    let allowlist = super::read_file_policy_allowlist(&normalize_path(&policy))?;
+    for path in [
+        "fixtures/effect-corpus/runtime/replay.mjs",
+        "fixtures/effect-corpus/runtime/harness.test.mjs",
+        "fixtures/effect-corpus/runtime/static-contract.test.mjs",
+        "fixtures/effect-corpus/runtime/test-support.mjs",
+    ] {
+        assert!(is_non_rust_programming_candidate(path), "{path}");
+        assert!(super::matches_any_glob(&allowlist, path), "{path}");
+        let reason = non_rust_programming_retention_reason(path)
+            .ok_or_else(|| format!("Effect runtime instrument needs retention: {path}"))?;
+        assert!(
+            reason.contains("Effect") && reason.contains("Node"),
+            "{path}: {reason}"
+        );
+    }
+    for path in [
+        "fixtures/effect-corpus/runtime/replay-extra.mjs",
+        "fixtures/effect-corpus/runtime/replay.mjs.extra.mjs",
+        "fixtures/effect-corpus/runtime/nested/replay.mjs",
+        "fixtures/effect-corpus/other/replay.mjs",
+        "fixtures/other-corpus/runtime/replay.mjs",
+        "tools/effect-corpus/replay.mjs",
+    ] {
+        assert!(is_non_rust_programming_candidate(path), "{path}");
+        assert!(
+            non_rust_programming_retention_reason(path).is_none(),
+            "{path}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn installed_wheel_identity_retention_is_exact() -> Result<(), String> {
     for (file, retained) in [
         ("verify_installed_wheel.py", true),

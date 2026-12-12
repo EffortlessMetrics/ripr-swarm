@@ -1,0 +1,24 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "strict": true,
+    "skipLibCheck": true,
+    "noEmit": true,
+    "types": [
+      "node"
+    ],
+    "paths": {
+      "@effect-corpus/version": [
+        "./version.ts"
+      ]
+    }
+  },
+  "include": [
+    "cases/**/*.ts",
+    "version.ts",
+    "timeout-observer.ts",
+    "vitest.config.ts"
+  ]
+}
