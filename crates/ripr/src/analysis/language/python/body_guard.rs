@@ -77,6 +77,11 @@ pub(super) fn body_guard(test: &PythonTest) -> Option<BodyGuard> {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     test.body_text.hash(&mut hasher);
+    // The alias rule reads `test.imports`, so an import edit with the same
+    // body must not reuse a stale answer (review on #18189).
+    for import in &test.imports {
+        (&import.imported, &import.alias, &import.source_module).hash(&mut hasher);
+    }
     let key = (test.file.clone(), test.line, hasher.finish());
     if let Some(known) = MEMO.with_borrow(|memo| memo.get(&key).cloned()) {
         return known;
@@ -103,13 +108,10 @@ fn mentions_if_keyword(text: &str) -> bool {
 
 fn read_body_guard(test: &PythonTest) -> Option<BodyGuard> {
     let text = test.body_text.as_str();
-    // A walrus, `global` or `match` can bind a name the scan below would not
-    // see as the test's own.
-    if !mentions_if_keyword(text)
-        || text.contains(":=")
-        || text.contains("global ")
-        || text.contains("nonlocal ")
-    {
+    // A walrus can bind a name the scan below would not see as the test's
+    // own; `global`, `nonlocal` and `match` are refused in the AST
+    // (`bound_names`).
+    if !mentions_if_keyword(text) || text.contains(":=") {
         return None;
     }
     let module = parse_module_result(&test.file, text).ok()?;
@@ -227,8 +229,13 @@ impl Scan<'_> {
                 Stmt::If(branch) if self.presence => self.branches(branch, guarded),
                 Stmt::If(branch) => {
                     let outside = reads_only_outside_names(&branch.test, self.own);
-                    if outside && top && chain_exits_outside(branch, self.own) {
-                        self.note(GUARDED_EXIT, branch);
+                    if outside
+                        && top
+                        && let Some(exit) = exiting_branch(branch, self.own)
+                    {
+                        // The `elif` that exits is the witness, not the
+                        // first `if` of its chain (review on #18189).
+                        self.note(GUARDED_EXIT, exit);
                         self.branches(branch, true);
                         guarded = true;
                     } else if outside && !every_branch_asserts(branch) {
@@ -368,17 +375,21 @@ fn exits_quietly(statement: &Stmt) -> bool {
     }
 }
 
-/// Whether some branch of the `if`/`elif`/`else` chain directly exits and
-/// every condition on the way to that exit reads only outside names: an
-/// exit behind `elif expected is None:` depends on a test input, so it is
-/// not a guard (review on #18189).
-fn chain_exits_outside(branch: &ast::StmtIf, own: &[String]) -> bool {
-    reads_only_outside_names(&branch.test, own)
-        && (exits_without_asserting(&branch.body)
-            || match branch.orelse.as_slice() {
-                [Stmt::If(next)] => chain_exits_outside(next, own),
-                other => exits_without_asserting(other),
-            })
+/// The `if` or `elif` of the chain whose branch directly exits (for a final
+/// `else`, the last `if`), when every condition on the way to that exit
+/// reads only outside names: an exit behind `elif expected is None:`
+/// depends on a test input, so it is not a guard (review on #18189).
+fn exiting_branch<'b>(branch: &'b ast::StmtIf, own: &[String]) -> Option<&'b ast::StmtIf> {
+    if !reads_only_outside_names(&branch.test, own) {
+        return None;
+    }
+    if exits_without_asserting(&branch.body) {
+        return Some(branch);
+    }
+    match branch.orelse.as_slice() {
+        [Stmt::If(next)] => exiting_branch(next, own),
+        other => exits_without_asserting(other).then_some(branch),
+    }
 }
 
 /// A branch that leaves the test is a guard over the code after it only when
@@ -398,33 +409,38 @@ fn exits_without_asserting(statements: &[Stmt]) -> bool {
 /// checks anything, so a branch that calls one and leaves stays a guard and
 /// the reading fails closed (review on #18189).
 fn asserts_directly(statements: &[Stmt]) -> bool {
-    statements.iter().any(|statement| match statement {
-        Stmt::Assert(_) => true,
-        Stmt::Expr(expr) => {
-            matches!(expr.value.as_ref(), Expr::Call(call) if is_known_assert_call(call))
-        }
-        Stmt::With(node) => {
-            node.items
-                .iter()
-                .any(|item| context_asserts(&item.context_expr))
-                || asserts_directly(&node.body)
-        }
-        Stmt::AsyncWith(node) => {
-            node.items
-                .iter()
-                .any(|item| context_asserts(&item.context_expr))
-                || asserts_directly(&node.body)
-        }
-        Stmt::Try(node) => {
-            asserts_directly(&node.finalbody)
-                || (node.handlers.is_empty() && asserts_directly(&node.body))
-        }
-        Stmt::TryStar(node) => {
-            asserts_directly(&node.finalbody)
-                || (node.handlers.is_empty() && asserts_directly(&node.body))
-        }
-        _ => false,
-    })
+    // Only what runs before the branch leaves counts: an `assert` after a
+    // `return` is unreachable (review on #18189).
+    statements
+        .iter()
+        .take_while(|statement| !exits_quietly(statement))
+        .any(|statement| match statement {
+            Stmt::Assert(_) => true,
+            Stmt::Expr(expr) => {
+                matches!(expr.value.as_ref(), Expr::Call(call) if is_known_assert_call(call))
+            }
+            Stmt::With(node) => {
+                node.items
+                    .iter()
+                    .any(|item| context_asserts(&item.context_expr))
+                    || asserts_directly(&node.body)
+            }
+            Stmt::AsyncWith(node) => {
+                node.items
+                    .iter()
+                    .any(|item| context_asserts(&item.context_expr))
+                    || asserts_directly(&node.body)
+            }
+            Stmt::Try(node) => {
+                asserts_directly(&node.finalbody)
+                    || (node.handlers.is_empty() && asserts_directly(&node.body))
+            }
+            Stmt::TryStar(node) => {
+                asserts_directly(&node.finalbody)
+                    || (node.handlers.is_empty() && asserts_directly(&node.body))
+            }
+            _ => false,
+        })
 }
 
 /// `self.assertEqual(..)` or `np.testing.assert_allclose(..)`: a call whose
@@ -593,12 +609,13 @@ fn root_name(expr: &Expr, out: &mut Vec<String>) {
 /// Whether the chain ends in `else` and every branch shows an assertion, so
 /// one of them runs whatever the conditions are.
 fn every_branch_asserts(branch: &ast::StmtIf) -> bool {
-    shows_assertion(&branch.body)
-        && match branch.orelse.as_slice() {
-            [] => false,
-            [Stmt::If(next)] => every_branch_asserts(next),
-            other => shows_assertion(other),
-        }
+    // Reject a chain with no final `else` before scanning any body, so a
+    // nested `if` without `else` costs no presence scan (review on #18189).
+    match branch.orelse.as_slice() {
+        [] => false,
+        [Stmt::If(next)] => every_branch_asserts(next) && shows_assertion(&branch.body),
+        other => shows_assertion(other) && shows_assertion(&branch.body),
+    }
 }
 
 fn shows_assertion(statements: &[Stmt]) -> bool {
@@ -794,7 +811,7 @@ fn bound_names(statements: &[Stmt], out: &mut Vec<String>) -> bool {
                 }
                 bodies
             }
-            Stmt::Match(_) => return false,
+            Stmt::Match(_) | Stmt::Global(_) | Stmt::Nonlocal(_) => return false,
             _ => Vec::new(),
         };
         for body in nested {

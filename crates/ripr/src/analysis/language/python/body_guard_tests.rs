@@ -40,7 +40,7 @@ fn function(body: &str) -> String {
     format!("{HEADER}def test_threshold():\n{body}\n")
 }
 
-const DEAD_BODIES: [(&str, &str, &str); 15] = [
+const DEAD_BODIES: [(&str, &str, &str); 18] = [
     (
         "    if not os.environ.get(\"RUN_SLOW\"):\n        return\n    assert is_adult(18) is True",
         GUARDED_EXIT,
@@ -110,6 +110,24 @@ const DEAD_BODIES: [(&str, &str, &str); 15] = [
         "    if sys.platform == \"plan9\":\n        try:\n            assert is_adult(18) is True\n        except AssertionError:\n            pass\n        return\n    assert is_adult(18) is True",
         GUARDED_EXIT,
         "sys.platform == \"plan9\"",
+    ),
+    // The `elif` that exits is the witness, an assertion after the exit is
+    // unreachable, and `global` in a comment binds nothing (review on
+    // #18189).
+    (
+        "    if sys.platform == \"win32\":\n        pass\n    elif not os.environ.get(\"RUN_SLOW\"):\n        return\n    assert is_adult(18) is True",
+        GUARDED_EXIT,
+        "not os.environ.get(\"RUN_SLOW\")",
+    ),
+    (
+        "    if sys.platform == \"plan9\":\n        return\n        assert is_adult(18) is True\n    assert is_adult(18) is True",
+        GUARDED_EXIT,
+        "sys.platform == \"plan9\"",
+    ),
+    (
+        "    # no global state here\n    if not os.environ.get(\"RUN_SLOW\"):\n        return\n    assert is_adult(18) is True",
+        GUARDED_EXIT,
+        "not os.environ.get(\"RUN_SLOW\")",
     ),
     // A branch that asserts and leaves, with nothing after it, asserts only
     // under the guard.
@@ -236,6 +254,11 @@ fn a_branch_on_what_the_test_supplies_is_not_a_guard() -> Result<(), String> {
             "",
             "    if (mode := os.environ.get(\"MODE\")):\n        assert is_adult(18) is True",
         ),
+        // `global` with any spacing, read from the AST (review on #18189).
+        (
+            "",
+            "    global\tRUN_SLOW\n    if not RUN_SLOW:\n        return\n    assert is_adult(18) is True",
+        ),
         // No assertion at all behind the guard.
         (
             "",
@@ -341,15 +364,22 @@ fn honest_conditional_shapes_keep_their_credit() -> Result<(), String> {
 }
 
 /// A module the test sets through `monkeypatch.setenv` is the test's own
-/// under its import alias too (review on #18189).
+/// under its import alias too, and an alias edit alone refreshes the answer
+/// (review on #18189).
 #[test]
 fn a_set_module_is_the_tests_own_under_its_alias() -> Result<(), String> {
     let source = "import os as operating_system\nfrom src.ages import is_adult\n\n\ndef test_threshold(monkeypatch):\n    monkeypatch.setenv(\"RUN_SLOW\", \"1\")\n    if operating_system.environ.get(\"RUN_SLOW\"):\n        assert is_adult(18) is True\n";
     let tests = extract_tests(Path::new("tests/test_ages.py"), source);
     let test = tests.first().ok_or("expected one test")?;
     assert_eq!(body_guard(test).map(|guard| guard.control), None);
-    // Without the alias import, `operating_system` is a name nothing sets.
-    let unbound = source.replacen("import os as operating_system\n", "", 1);
+    // Same file, line and body, but `operating_system` now names another
+    // module: nothing sets it, and the memo must not return the answer above
+    // (review on #18189).
+    let unbound = source.replacen(
+        "import os as operating_system",
+        "import json as operating_system",
+        1,
+    );
     let tests = extract_tests(Path::new("tests/test_ages.py"), &unbound);
     let test = tests.first().ok_or("expected one test")?;
     assert_eq!(
