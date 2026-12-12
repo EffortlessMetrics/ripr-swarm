@@ -3,6 +3,8 @@ use super::*;
 #[cfg(all(feature = "lang-python", feature = "lang-rust"))]
 use crate::domain::LanguageId;
 #[cfg(all(feature = "lang-python", feature = "lang-rust"))]
+use crate::testing::stage_trace::StageTrace;
+#[cfg(all(feature = "lang-python", feature = "lang-rust"))]
 use tower_lsp_server::ls_types::FileChangeType;
 
 /// Independent coverage oracle for the literal/single-star root patterns.
@@ -110,9 +112,15 @@ async fn deliver(
 #[tokio::test(flavor = "current_thread")]
 async fn flat_python_registered_events_reload_defaults_and_keep_explicit_config()
 -> Result<(), String> {
-    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+    // A stage log names the combination and delivery that used the budget
+    // when the outer deadline expires (#18510).
+    let trace = StageTrace::default();
+    let step = trace.clone();
+    trace.within(std::time::Duration::from_secs(30), "root Python watcher reload timed out", async move {
         for explicit in [false, true] {
             for relative in [false, true] {
+                let case = format!("explicit={explicit} relative={relative}");
+                step.enter(format!("{case}: fixture and initialize"));
                 let scratch = crate::lsp::tests::unique_lsp_test_root("flat-python-watch")?;
                 let root = scratch.path();
                 std::fs::create_dir(root.join("src")).map_err(|e| e.to_string())?;
@@ -138,37 +146,45 @@ async fn flat_python_registered_events_reload_defaults_and_keep_explicit_config(
 
                 std::fs::write(root.join("app.py"), "def f():\n    return 1\n").map_err(|e| e.to_string())?;
                 assert_languages(backend, false)?; // no event yet
+                step.enter(format!("{case}: deliver app.py created"));
                 deliver(backend, &watchers, root, &[("app.py", FileChangeType::CREATED)], true).await?;
                 assert_languages(backend, !explicit)?;
 
                 std::fs::remove_file(root.join("app.py")).map_err(|e| e.to_string())?;
                 assert_languages(backend, !explicit)?; // deletion is not observed until delivery
+                step.enter(format!("{case}: deliver app.py deleted"));
                 deliver(backend, &watchers, root, &[("app.py", FileChangeType::DELETED)], true).await?;
                 assert_languages(backend, false)?;
 
                 std::fs::write(root.join("app.py"), "def f():\n    return 1\n").map_err(|e| e.to_string())?;
+                step.enter(format!("{case}: deliver app.py created again"));
                 deliver(backend, &watchers, root, &[("app.py", FileChangeType::CREATED)], true).await?;
                 assert_languages(backend, !explicit)?;
                 std::fs::rename(root.join("app.py"), root.join("generated_app.py")).map_err(|e| e.to_string())?;
                 assert_languages(backend, !explicit)?;
+                step.enter(format!("{case}: deliver rename to generated_app.py"));
                 deliver(backend, &watchers, root, &[("app.py", FileChangeType::DELETED), ("generated_app.py", FileChangeType::CREATED)], true).await?;
                 assert_languages(backend, false)?;
+                step.enter(format!("{case}: deliver generated_app.py changed"));
                 deliver(backend, &watchers, root, &[("generated_app.py", FileChangeType::CHANGED)], false).await?;
                 assert_languages(backend, false)?;
 
                 std::fs::create_dir(root.join("directory.py")).map_err(|e| e.to_string())?;
+                step.enter(format!("{case}: deliver directory.py created"));
                 deliver(backend, &watchers, root, &[("directory.py", FileChangeType::CREATED)], true).await?;
                 assert_languages(backend, false)?;
                 #[cfg(unix)] {
                     std::fs::write(root.join("README"), "target").map_err(|e| e.to_string())?;
                     std::os::unix::fs::symlink(root.join("README"), root.join("linked.py")).map_err(|e| e.to_string())?;
+                    step.enter(format!("{case}: deliver linked.py created"));
                     deliver(backend, &watchers, root, &[("linked.py", FileChangeType::CREATED)], true).await?;
                     assert_languages(backend, false)?;
                 }
+                step.enter(format!("{case}: teardown"));
                 backend.invalidate_workspace_root_for_test().await;
                 drop(service);
             }
         }
         Ok(())
-    }).await.map_err(|error| format!("root Python watcher reload timed out: {error}"))?
+    }).await
 }
