@@ -103,11 +103,17 @@ fn a_single_error_keeps_its_text() -> Result<(), String> {
     let (code, stderr) = validate("[analysis]\nseam_diagnostics = true\n")?;
     // The parser's list of expected fields grows as keys are added, so the
     // text around it is pinned instead of the list itself.
-    let head = "invalid ripr.toml: TOML parse error at line 2, column 1\n  |\n2 | seam_diagnostics = true\n  | ^^^^^^^^^^^^^^^^\nunknown field `seam_diagnostics`, expected one of `mode`, ";
-    let tail = "`test_harnesses`\n\n`seam_diagnostics` is a valid key, but it belongs under [lsp]\nFix the error above in ripr.toml and rerun;";
-    let ordered = stderr
-        .find(head)
-        .is_some_and(|at| stderr[at + head.len()..].contains(tail));
+    let head = "invalid ripr.toml: TOML parse error at line 2, column 1\n  |\n2 | seam_diagnostics = true\n  | ^^^^^^^^^^^^^^^^\nunknown field `seam_diagnostics`, expected one of ";
+    let tail = "\n\n`seam_diagnostics` is a valid key, but it belongs under [lsp]\nFix the error above in ripr.toml and rerun;";
+    let ordered = stderr.find(head).is_some_and(|at| {
+        let rest = &stderr[at + head.len()..];
+        rest.find(tail).is_some_and(|end| {
+            let fields = &rest[..end];
+            !fields.contains('\n')
+                && fields.contains("`mode`")
+                && fields.contains("`test_harnesses`")
+        })
+    });
     if code != Some(2) || !ordered {
         return Err(format!(
             "single-error text changed (exit {code:?}):\n{stderr}"
