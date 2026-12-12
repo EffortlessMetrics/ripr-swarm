@@ -1,0 +1,24 @@
+# An error payload credits only when its observed call is the owner's (#18869).
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/error_payload_guard/observed_call/tests.rs::another_function_alone_is_another_call",
+  "crates/ripr/src/analysis/language/typescript/error_payload_guard/observed_call/tests.rs::an_owner_call_anywhere_keeps_the_reading",
+  "crates/ripr/src/analysis/language/typescript/error_payload_guard/observed_call/tests.rs::a_test_body_calls_the_owner_only_by_a_call",
+  "crates/ripr/src/analysis/language/typescript/error_payload_guard/observed_call/tests.rs::a_shape_without_a_call_keeps_the_reading",
+]
+fixtures = [
+  "fixtures/javascript_node_assert_payload_other_function",
+  "fixtures/javascript_node_assert_payload_owner_call",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/error_payload_guard.rs",
+  "crates/ripr/src/analysis/language/typescript/error_payload_guard/observed_call.rs",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/javascript_node_assert_payload_other_function",
+  "fixtures/javascript_node_assert_payload_owner_call",
+]

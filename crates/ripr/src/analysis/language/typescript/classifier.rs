@@ -9888,7 +9888,11 @@ pub(crate) fn strongest_family_matching_oracle(
                 }
                 (Some(payload), _)
                     if matches!(assertion.oracle_kind, OracleKind::ExactErrorVariant)
-                        && !error_payload_credits(payload, error_facts) =>
+                        && (!error_payload_credits(payload, error_facts)
+                            || error_facts.payload_observes_another_call(
+                                assertion.observed_expression.as_deref(),
+                                &candidate.test.body_text,
+                            )) =>
                 {
                     (OracleKind::BroadError, OracleStrength::Weak)
                 }
@@ -10942,11 +10946,14 @@ fn classify_resolved_owner_once(
     let changed_field = changed_fields
         .as_ref()
         .and_then(|fields| (fields.len() == 1).then(|| fields[0].clone()));
-    let error_facts = ErrorChangeFacts::read(old_line_text, line_text).with_owner_source(
-        owner.source_text.as_deref(),
-        &owner.params,
-        line_text,
-    );
+    let error_facts = ErrorChangeFacts::read(old_line_text, line_text)
+        .with_owner_source(owner.source_text.as_deref(), &owner.params, line_text)
+        .with_owner_call_names(ts_error_payload_owner_names(
+            owner,
+            related_candidates,
+            alias_map,
+            workspace_root,
+        ));
     // RIPR-SPEC-0247 rule 1 reads the owner body only when an effect seam
     // has a related mock payload to credit.
     let reads_mock_payload = matches!(
@@ -15315,6 +15322,35 @@ fn ts_one_hop_owner_binding<'a>(
         return None;
     }
     ts_whole_owner_call_arguments(init, names, owner, receivers).map(|_| init)
+}
+
+/// Every name the related tests call the owner by, for the #18869 error
+/// payload check.
+fn ts_error_payload_owner_names(
+    owner: &TypeScriptOwner,
+    candidates: &[TypeScriptRelatedCandidate<'_>],
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+) -> Vec<String> {
+    // A getter or setter runs without a call, and a constructor runs
+    // through its class name; neither is read here.
+    if matches!(
+        owner.method_kind,
+        TypeScriptMethodKind::Getter
+            | TypeScriptMethodKind::Setter
+            | TypeScriptMethodKind::Constructor
+    ) {
+        return Vec::new();
+    }
+    let mut names = vec![owner.name.clone()];
+    for candidate in candidates {
+        for name in ts_owner_call_names(candidate, owner, alias_map, workspace_root) {
+            if !names.iter().any(|known| known == name) {
+                names.push(name.to_string());
+            }
+        }
+    }
+    names
 }
 
 /// The names a related test calls the owner by: its own name, plus the

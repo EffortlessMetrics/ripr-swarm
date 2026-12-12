@@ -485,6 +485,9 @@ pub(crate) struct ErrorChangeFacts {
     /// The changed line is the only `throw` / `reject` site of the owner
     /// (set by the caller from the owner source; `false` when unread).
     pub(crate) sole_throw_site: bool,
+    /// The names a related test calls the owner by (#18869); empty when
+    /// the caller did not read them.
+    owner_call_names: Vec<String>,
     /// The built-in error class each side constructs (`new RangeError(..)`),
     /// `None` for any other thrown value or class.
     pub(crate) old_builtin_class: Option<String>,
@@ -614,6 +617,7 @@ impl ErrorChangeFacts {
             new_primitive: new_split.is_some_and(|(_, throw)| rejects_primitive(throw)),
             old_forwarded: old_split.is_some_and(|(_, throw)| throws_forwarded_local(throw)),
             sole_throw_site: false,
+            owner_call_names: Vec::new(),
             old_builtin_class: old_split
                 .filter(|_| !old_ambiguous)
                 .and_then(|(_, throw)| builtin_class(throw)),
@@ -762,6 +766,30 @@ impl ErrorChangeFacts {
         });
         self.sole_throw_site_allowing_pure_math = pure_math_sole;
         self
+    }
+
+    /// Record the names related tests call the owner by (#18869).
+    pub(crate) fn with_owner_call_names(mut self, names: Vec<String>) -> Self {
+        self.owner_call_names = names;
+        self
+    }
+
+    /// Whether an error payload's `observed` call is another function's
+    /// (#18869): it calls something and never the owner, while the test
+    /// calls the owner by name elsewhere, so the relation came from another
+    /// assertion and the payload pins that other function's error, not the
+    /// changed line's. A test that never names the owner (a renamed
+    /// `require`) keeps the existing reading.
+    pub(crate) fn payload_observes_another_call(
+        &self,
+        observed: Option<&str>,
+        test_body: &str,
+    ) -> bool {
+        !self.owner_call_names.is_empty()
+            && observed.is_some_and(|observed| {
+                observed_call::observes_only_other_calls(observed, &self.owner_call_names)
+            })
+            && observed_call::calls_any(test_body, &self.owner_call_names)
     }
 
     /// On a message-only change, whether a payload that `matches` a message
@@ -1392,5 +1420,6 @@ pub(crate) fn plain_anchored_regex_text(text: &str) -> Option<String> {
     Some(literal)
 }
 
+mod observed_call;
 #[cfg(test)]
 mod tests;
