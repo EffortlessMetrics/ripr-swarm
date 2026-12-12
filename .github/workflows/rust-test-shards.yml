@@ -86,6 +86,8 @@ jobs:
         uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
         with:
           tool: nextest@0.9.149
+          # The pinned prebuilt archive only; never fall back to cargo-binstall.
+          fallback: none
 
       # Separate dependency cache from the gates job; the action defaults exclude
       # workspace test binaries. Existing default-branch entries are best-effort
