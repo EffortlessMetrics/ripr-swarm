@@ -12410,6 +12410,8 @@ code = [
   "crates/ripr/src/lsp/diagnostics.rs",
   "crates/ripr/src/lsp/backend.rs",
   "crates/ripr/src/lsp/backend/refresh_orchestrator.rs",
+  "crates/ripr/src/lsp/backend/refresh_orchestrator/execution.rs",
+  "crates/ripr/src/lsp/backend/refresh_orchestrator/transaction.rs",
   "crates/ripr/src/lsp/tests.rs",
 ]
 outputs = [
@@ -12849,6 +12851,8 @@ code = [
   "crates/ripr/src/lsp/state.rs",
   "crates/ripr/src/lsp/backend.rs",
   "crates/ripr/src/lsp/backend/refresh_orchestrator.rs",
+  "crates/ripr/src/lsp/backend/refresh_orchestrator/execution.rs",
+  "crates/ripr/src/lsp/backend/refresh_orchestrator/transaction.rs",
   "crates/ripr/src/git.rs",
   "crates/ripr-contract/src/core_error.rs",
   "crates/ripr/src/analysis/diff/load.rs",
@@ -17264,7 +17268,7 @@ fixtures = []
 code = [
   "crates/ripr/src/lsp/progress_stages.rs",
   "crates/ripr/src/lsp/progress.rs",
-  "crates/ripr/src/lsp/backend.rs",
+  "crates/ripr/src/lsp/backend/refresh_orchestrator/execution.rs",
   "crates/ripr/src/lsp/diagnostics.rs",
   "crates/ripr/src/app/check.rs",
 ]
