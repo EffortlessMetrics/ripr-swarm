@@ -1536,12 +1536,24 @@ mutant calibrates the rule; ripr reports only the static shape.
     `+ 1` to `+ 2` under `approx(1000001)`. This needs every such
     `approx` argument to be one plain decimal literal; a named or
     computed expected value leaves the reading as it was.
+    The expected-value band does not apply when the edit only replaces
+    factors or divisors of a returned pure product (#19429):
+    `return int(text) * 2` to `* 3` under `approx(3000000)` moves the
+    literal by 1 but scales the whole result, so the pin tells the two
+    versions apart. This needs both lines to be `return <expr>` built
+    from `*`, `/` and unary minus down to each changed literal, every
+    other operand unchanged, each changed literal non-zero and moving
+    by more than `1e-3` of itself, and an expected value away from
+    zero. A term beside the product (`x * 2 + 1`), a literal under a
+    sum inside a factor (`(x + 1) * 3`) and a call argument keep the
+    abstention.
     Any other edit keeps rule 12's exact-value reading, so example 7
     (`+ 1` to `+ 2` under `approx(2.0)`) stays `exposed`.
     `python_approx_default_band_absorbs` and
     `python_approx_expected_scale_absorbs` pin the false exposed this
     replaces; `python_approx_expected_scale_rejects` keeps the `+ 9`
-    edit `exposed`.
+    edit `exposed`, and `python_approx_expected_scale_factor_credits`
+    keeps the scaled factor `exposed`.
 22. **A `caplog.text` membership check on a changed log call is
     evaluated where it is decidable, else abstains.** When the changed
     line is a logging call (`<receiver>.debug`, `.info`, `.warning`,

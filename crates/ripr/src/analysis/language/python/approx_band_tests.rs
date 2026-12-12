@@ -667,6 +667,46 @@ fn an_unread_bare_approx_abstains_on_a_literal_move_inside_the_expected_values_b
     Ok(())
 }
 
+/// #19429: the expected-value band of #17881 does not apply to a literal
+/// that scales a returned pure product. `* 2` to `* 3` moves the literal by
+/// 1, inside the band of `approx(3000000)`, but scales the whole result, so
+/// the pin tells the versions apart. A sum beside the product, a literal
+/// under a sum inside a factor, a call argument and a pin around zero keep
+/// the abstention.
+#[test]
+fn an_unread_bare_approx_keeps_credit_for_a_scaled_factor_literal() -> Result<(), String> {
+    let edit = |before: &str, after: &str, assertion: &str| {
+        classify(
+            &format!("def band(text):\n    return {after}\n"),
+            2,
+            &format!("    return {before}"),
+            &test_module("band", "", assertion),
+            true,
+        )
+    };
+    let pin = "band(\"1000000\") == pytest.approx(3000000)";
+    assert_eq!(edit("int(text) * 2", "int(text) * 3", pin)?, CREDIT);
+    assert_eq!(edit("2 * int(text)", "3 * int(text)", pin)?, CREDIT);
+    assert_eq!(edit("-int(text) * 2", "-int(text) * 3", pin)?, CREDIT);
+    assert_eq!(edit("int(text) * 6 / 2", "int(text) * 6 / 3", pin)?, CREDIT);
+    // A term beside the product: the literal's move is the result's move.
+    assert_eq!(edit("int(text) * 3 + 1", "int(text) * 3 + 2", pin)?, UNREAD);
+    assert_eq!(edit("int(text) * 2 + 0", "int(text) * 3 + 0", pin)?, UNREAD);
+    // A literal under a sum inside a factor may move the result by little.
+    assert_eq!(
+        edit("(int(text) + 1) * 3", "(int(text) + 2) * 3", pin)?,
+        UNREAD
+    );
+    // A call argument is not a factor of the result.
+    assert_eq!(
+        edit("scale(int(text), 2) * 3", "scale(int(text), 3) * 3", pin)?,
+        UNREAD
+    );
+    // Another operand changed beside the factor.
+    assert_eq!(edit("int(text) * 2", "float(text) * 3", pin)?, UNREAD);
+    Ok(())
+}
+
 #[test]
 fn numeric_literals_skip_identifiers_and_read_exponents() {
     use super::approx_band::numeric_literals;
