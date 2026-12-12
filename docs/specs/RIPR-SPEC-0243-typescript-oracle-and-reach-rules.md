@@ -1448,7 +1448,8 @@ never an anchor for a bare call.
 A call to a static method uses the class's export binding (#18991).
 For `export default class Cart`, both `import Cart` and `import Basket`
 from that module can reach the method through their respective local
-names. An import of `{ Cart }` reads a separate named export. A shadowed
+names. An import of `{ Cart }` reaches that class only if the module also
+exports the same declaration by name (`export { Cart }`). A shadowed
 local, a replaced method or a property such as `other.Basket` does not
 establish the imported receiver.
 

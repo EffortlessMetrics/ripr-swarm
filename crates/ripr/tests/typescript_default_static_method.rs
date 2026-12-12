@@ -61,6 +61,10 @@ fn static_method_follows_the_export_under_its_local_name() -> Result<(), Box<dyn
         (CLASS.to_owned(), TEST.replace("Local", "ValidationError")),
         (CLASS.to_owned(), TEST.to_owned()),
         (
+            CLASS.to_owned() + "export { ValidationError };\n",
+            TEST.replace("import Local", "import { ValidationError as Local }"),
+        ),
+        (
             CLASS.replace("export default class", "class") + "export default ValidationError;\n",
             TEST.to_owned(),
         ),
@@ -104,6 +108,18 @@ fn a_different_binding_cannot_stand_in_for_the_default_class() -> Result<(), Box
         let finding = check(class, &test)?;
         assert_eq!(finding["related_tests_total"], 0, "{test}");
         assert_eq!(finding["classification"], "no_static_path", "{test}");
+    }
+    Ok(())
+}
+
+#[test]
+fn spread_is_not_a_property_access() -> Result<(), Box<dyn Error>> {
+    for prefix in ["...", "... "] {
+        let spread = TEST
+            .replace("const str = Local", &format!("const str = [{prefix}Local"))
+            .replace("', {});", "', {})].join('');");
+        let finding = check(CLASS, &spread)?;
+        assert_eq!(finding["related_tests_total"], 1, "{spread}");
     }
     Ok(())
 }
