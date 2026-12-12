@@ -58,11 +58,11 @@ impl Form {
             Form::Generated => {
                 "reaches an owner a macro generates, and ripr does not expand the macro"
             }
-            Form::BlanketImpl => {
-                "reaches the owner only through a blanket trait impl method that calls it on `self`, and ripr does not pair the assertion on that method's result with the owner's value"
-            }
             Form::ExecutorWrapped => {
                 "calls the owner inside an executor helper such as `block_on`, and ripr does not pair the assertion on the helper's result with the owner's call"
+            }
+            Form::BlanketImpl => {
+                "reaches the owner only through a blanket trait impl method that calls it on `self`, and ripr does not pair the assertion on that method's result with the owner's value"
             }
         }
     }
