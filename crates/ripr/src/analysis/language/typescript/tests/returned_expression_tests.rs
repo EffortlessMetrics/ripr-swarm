@@ -235,6 +235,9 @@ fn numeric_pin_mismatch_requires_a_complete_result_and_plain_owner() -> Result<(
         (PRICE.to_owned(), "expect(price(150) + 1).toBe(131);"),
         (PRICE.to_owned(), "expect(price(150)).toBe(expected);"),
         (PRICE.to_owned(), "expect(price(n)).toBe(131);"),
+        (PRICE.to_owned(), "expect(price(4294967296)).toBe(131);"),
+        (PRICE.to_owned(), "expect(price(150)).toBe(131.5);"),
+        (PRICE.to_owned(), "expect(price(150)).toBe(131, 140);"),
         (PRICE.to_owned(), "expect(price('150')).toBe(131);"),
         (PRICE.to_owned(), "expect(price(150)).toBeCloseTo(131, 0);"),
         (
@@ -276,7 +279,9 @@ fn a_different_export_or_ambiguous_file_can_change_the_answer() -> Result<(), St
     let check = "expect(price(150)).toBe(131);";
     for (source, test, sibling) in [
         (
-            format!("{PRICE}\nconst original = price;\nprice = n => original(n) + 1;\n"),
+            format!(
+                "{PRICE}\nconst original = price;\nfunction reset() {{ price = n => original(n) + 1; }}\nreset();\n"
+            ),
             price_test(check),
             None,
         ),

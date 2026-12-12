@@ -936,9 +936,11 @@ passes on the old code reaches it and fails on the edit. Both cases need the cha
 - The class reads the strongest assertion, over every oracle-eligible
   related test that observes an owner call, whose kind matches the seam
   family under RIPR-SPEC-0104. Ties keep the first one seen.
-- `related_tests[].oracle_kind` and `oracle_strength` report each test's
-  own strongest assertion, not family-filtered. They describe the test,
-  not the class decision.
+- Under RIPR-SPEC-0224, `related_tests[].oracle_kind` and
+  `oracle_strength` describe the strongest assertion in the relevant
+  family. Ties prefer the later source line. If none matches, the row
+  reports an unknown oracle. A literal expectation can still fail the
+  discrimination check below while the assertion itself remains strong.
 - `oracle_confidence` is high for a strong oracle with a literal expected
   value, medium for any other strong or medium oracle, low for weak or
   smoke, and unknown otherwise. A non-literal matcher argument (including
@@ -1937,6 +1939,21 @@ reassigned in the owner, an operand the evaluator cannot read (a loop variable,
 a field, another call) or a different operator keeps the existing verdict. The
 rule only withdraws credit: a separating input such as `add(5)` pinned to `10`
 stays `exposed`.
+
+A strict numeric expectation can also fail on **both** versions (#6594).
+For `return amount - 10` changed to `return amount - 20`, a call
+`price(150)` returns 140 before and 130 after. A test expecting 131
+fails twice. The finding reads `weakly_exposed` if every strong assertion
+on an oracle-eligible test is a direct `toBe`, `toEqual` or `toStrictEqual`
+check of this kind. A pin of either 140 or 130 keeps its credit.
+
+This check requires one changed line, a module containing only the exported
+synchronous function, and one ordinary parameter. Each return adds or
+subtracts a constant from that parameter. The input, constant and expected
+value must each be an unsigned decimal integer within the 32-bit range.
+A named import must identify the owner file unambiguously. A wrapped
+result, an unknown value, an ambiguous import or another strong observation
+outside this shape keeps the previous verdict.
 
 The converse grants credit in one narrow case (#16325). A changed
 conditional that gains a comparison clause (`years >= 5 ? 20 : 0` to
