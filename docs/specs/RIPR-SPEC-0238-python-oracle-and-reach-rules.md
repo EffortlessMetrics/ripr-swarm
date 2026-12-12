@@ -1161,8 +1161,20 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
    through the bound-receiver branch (`Cls.m(`, `Cls(...).m(`, or
    `v = Cls(...)` then `v.m(`, where `v` is assigned once; another
    construction of the class in the test, such as `expected = Cls(...)`,
-   leaves that binding intact, #17495), through `changed_sink_token` as
-   today, or
+   leaves that binding intact, #17495; an exact-value operand may also name a
+   local the test binds once to the whole `<bound receiver>.m(...)` result,
+   `r = Cls(...).m(x)` then `r["k"] == v`, #17650; the assertion must
+   read `r` whole or through a key, index or attribute the changed line
+   writes, or, for a changed condition, one the owner stores after it;
+   the test must not change `r` in place or pass it, positionally, starred
+   or by keyword, to any call other than a bare read-only builtin such as
+   `len` or a unittest `self.assertX` method; arguments are read from the
+   parsed test body, so `assert normalize((r))`, `normalize(payload=r)`,
+   `assert_valid(r)` and `obj.len(r)` withhold, and a body that does not
+   parse counts every call argument; and the assertion must follow the bind at the same
+   indentation, inside nothing but `with` blocks that cannot skip their
+   body, #17865), through
+   `changed_sink_token` as today, or
    through rule 17 when the test calls the method on a local bound to its
    class. A method owner has no `alias` tokens: a class import alias is
    the class token again, so that branch no longer credits it (credit
