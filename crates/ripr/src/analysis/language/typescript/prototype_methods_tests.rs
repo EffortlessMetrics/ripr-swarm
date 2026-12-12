@@ -148,3 +148,93 @@ fn prototype_method_that_may_not_reach_the_instance_stays_a_disclosed_gap() {
         );
     }
 }
+
+/// #18227: the file replaces the method through a prototype it does not
+/// spell `Negotiator.prototype.KEY`, so the admitted function may never run.
+#[test]
+fn prototype_reached_indirectly_keeps_its_methods_a_disclosed_gap() {
+    for (label, tail) in [
+        (
+            "computed key through the export object",
+            "var k = 'first'; module.exports.prototype[k] = function () { return 'a' }\n",
+        ),
+        (
+            "prototype replaced through its constructor property",
+            "delete Negotiator.prototype.first; Negotiator.prototype.constructor.prototype = { first: function () { return 'a' } }\n",
+        ),
+        (
+            "export object prototype passed out",
+            "Object.assign(module.exports.prototype, { first: function () { return 'a' } })\n",
+        ),
+        (
+            "named export prototype",
+            "var k = 'first'; exports.Negotiator.prototype[k] = null\n",
+        ),
+        (
+            "instance constructor",
+            "Negotiator.prototype.patch = function () { var k = 'first'; this.constructor.prototype[k] = null }\n",
+        ),
+        (
+            "getPrototypeOf",
+            "var k = 'first'; Object.getPrototypeOf(new Negotiator([]))[k] = null\n",
+        ),
+        (
+            "required self",
+            "Object.assign(require('./index').prototype, { first: null })\n",
+        ),
+        (
+            "computed key on any prototype",
+            "var E = module.exports; var k = 'first'; E.prototype[k] = null\n",
+        ),
+        (
+            "prototype member deleted",
+            "delete Negotiator.prototype.first\n",
+        ),
+        (
+            "destructured prototype",
+            "var { prototype } = module.exports; Object.assign(prototype, { first: null })\n",
+        ),
+    ] {
+        let source = format!("{NEGOTIATOR}{tail}");
+        assert!(
+            !method_names(&source).contains(&"first".to_string()),
+            "{label}: `first` must stay unowned"
+        );
+        assert!(
+            !member_function_gap_lines(&source).is_empty(),
+            "{label}: the unowned method must stay disclosed"
+        );
+    }
+}
+
+/// #18227 controls: other prototypes named plainly leave the methods owned.
+#[test]
+fn plain_prototype_reads_of_other_objects_keep_the_methods_owned() {
+    for (label, tail) in [
+        (
+            "intrinsic prototype read",
+            "var slice = Array.prototype.slice\nvar has = Object.prototype.hasOwnProperty\n",
+        ),
+        (
+            "second constructor in the file",
+            "function Other () {}\nOther.prototype.go = function go () { return 2 }\n",
+        ),
+        (
+            "namespaced prototype read",
+            "var base = http.IncomingMessage.prototype.setTimeout\n",
+        ),
+        (
+            "prototype word inside another identifier",
+            "var prototypes = []; var constructorName = 'Negotiator'\n",
+        ),
+    ] {
+        // The fixture ends on a `.first` read without a semicolon; close
+        // that statement so the tail's `=` is not read as its assignment.
+        let source = format!("{NEGOTIATOR};\n{tail}");
+        let names = method_names(&source);
+        assert!(
+            names.starts_with(&["first".to_string(), "last".to_string()]),
+            "{label}: methods stay owned, got {names:?}"
+        );
+    }
+}
