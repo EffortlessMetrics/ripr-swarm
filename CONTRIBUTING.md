@@ -826,6 +826,12 @@ cargo xtask check-process-policy
 cargo xtask check-network-policy
 ```
 
+On a host with about 15 GB of memory, the whole `ripr` lib test target needs an
+8 GB swap file. Without swap, you can build one area at a time with
+`RIPR_LIB_TEST_AREAS=<module path>`. Start each new `#[cfg(test)]` module file
+with its area gate. `cargo xtask check-architecture` prints the exact line. See
+[lib unit tests on a small host](docs/agent-context/validation.md#lib-unit-tests-on-a-small-host).
+
 When the worktree is intentionally dirty during local review, Cargo packaging
 commands may require `--allow-dirty`. A branch is not ready to merge until the
 plain commands pass on a committed tree.

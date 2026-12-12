@@ -34,6 +34,7 @@ fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=src/build_compiler_record.rs");
     println!("cargo:rerun-if-env-changed=RUSTC");
+    select_lib_test_areas();
     // Cargo passes its resolved compiler, including build.rustc selection.
     // The scoreboard consumes this record from Cargo's build-script-executed
     // JSON, which also retains the record for up-to-date build artifacts.
@@ -248,4 +249,131 @@ fn git(dir: &Path, args: &[&str]) -> Option<String> {
     String::from_utf8(output.stdout)
         .ok()
         .map(|text| text.trim().to_string())
+}
+
+/// Environment variable naming the lib-test areas to compile (#17707).
+const LIB_TEST_AREAS_ENV: &str = "RIPR_LIB_TEST_AREAS";
+
+/// Opening of the first line of every area-gated lib test module file; the
+/// area name and `"))]` follow. `xtask check-architecture` keeps the line and
+/// its area in step with the file's path.
+const LIB_TEST_AREA_GATE: &str = "#![cfg(not(ripr_lib_test_skip = \"";
+
+/// Lets a low-memory build of the lib unit tests compile only some areas
+/// (#17707). Unset or empty (every CI, queue and ordinary build), nothing is
+/// emitted and every test module compiles. Set to comma-separated module
+/// paths such as `lsp` or `analysis::language::python`, it emits
+/// `ripr_lib_tests` plus `ripr_lib_test_skip = "<area>"` for every gated area
+/// no value names. A value names an area inside it (`analysis` selects every
+/// `analysis::..` area) or an area containing it (`lsp::diagnostics` selects
+/// `lsp`); `none` selects only the shared test helpers, which are not gated
+/// and compile in every partial build. A value that selects no area is a
+/// build error, never a silent empty selection.
+fn select_lib_test_areas() {
+    println!("cargo::rustc-check-cfg=cfg(ripr_lib_tests)");
+    println!("cargo::rustc-check-cfg=cfg(ripr_lib_test_skip, values(any()))");
+    println!("cargo:rerun-if-env-changed={LIB_TEST_AREAS_ENV}");
+    let requested = std::env::var(LIB_TEST_AREAS_ENV).unwrap_or_default();
+    let requested = requested
+        .split(',')
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .collect::<Vec<_>>();
+    if requested.is_empty() {
+        return;
+    }
+    let src = std::env::var_os("CARGO_MANIFEST_DIR")
+        .map(|dir| Path::new(&dir).join("src"))
+        .unwrap_or_default();
+    println!("cargo:rerun-if-changed={}", src.display());
+    let mut files = Vec::new();
+    let mut known = Vec::new();
+    if collect_files(&src, &mut files).is_some() {
+        for file in files {
+            if file.extension().is_none_or(|extension| extension != "rs") {
+                continue;
+            }
+            let Ok(text) = fs::read_to_string(&file) else {
+                continue;
+            };
+            let area = text
+                .lines()
+                .next()
+                .and_then(|line| line.strip_prefix(LIB_TEST_AREA_GATE))
+                .and_then(|rest| rest.strip_suffix("\"))]"));
+            if let Some(area) = area {
+                known.push(area.to_string());
+            }
+        }
+    }
+    known.sort();
+    known.dedup();
+    let within = |outer: &str, inner: &str| {
+        inner == outer
+            || inner
+                .strip_prefix(outer)
+                .is_some_and(|rest| rest.starts_with("::"))
+    };
+    let mut selected = Vec::new();
+    for value in &requested {
+        if *value == "none" {
+            continue;
+        }
+        let matched = known
+            .iter()
+            .filter(|area| within(value, area) || within(area, value))
+            .collect::<Vec<_>>();
+        if matched.is_empty() {
+            let head = value.split("::").next().unwrap_or_default();
+            let mut hints = known
+                .iter()
+                .filter(|area| area.split("::").next() == Some(head))
+                .map(String::as_str)
+                .collect::<Vec<_>>();
+            if hints.is_empty() {
+                hints = known
+                    .iter()
+                    .filter_map(|area| area.split("::").next())
+                    .collect();
+                hints.dedup();
+            }
+            println!(
+                "cargo::error={LIB_TEST_AREAS_ENV} value `{value}` names no lib test area; \
+                 use a module path such as `lsp` or `analysis::language::python` \
+                 (areas: {}), or `none`",
+                hints.join(", ")
+            );
+            return;
+        }
+        selected.extend(matched);
+    }
+    selected.sort();
+    selected.dedup();
+    println!("cargo:rustc-cfg=ripr_lib_tests");
+    // Skipping, not selecting: an area this scan misses still compiles.
+    for area in known.iter().filter(|area| !selected.contains(area)) {
+        println!("cargo:rustc-cfg=ripr_lib_test_skip=\"{area}\"");
+    }
+    let names = match selected.len() {
+        0 => "no area".to_string(),
+        1..=6 => selected
+            .iter()
+            .map(|area| area.as_str())
+            .collect::<Vec<_>>()
+            .join(", "),
+        count => format!(
+            "{count} of {} areas ({}, ...)",
+            known.len(),
+            selected
+                .iter()
+                .take(3)
+                .map(|area| area.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    };
+    println!(
+        "cargo:warning=partial lib tests: {LIB_TEST_AREAS_ENV} compiles only shared test helpers \
+         and {names}; unset it to build every lib test"
+    );
 }
