@@ -71,6 +71,7 @@ pub(crate) struct ReExportIndex {
     namespace_exports: HashMap<(String, String), String>,
     /// Names each module exports from its own declarations.
     local_exports: HashMap<String, HashSet<String>>,
+    symbol_exports: HashSet<(String, String)>,
     /// Normalized module paths of every workspace file seen by the index.
     modules: HashSet<String>,
     /// Modules whose export facts were actually available. Missing, refused,
@@ -287,6 +288,7 @@ impl ReExportIndex {
         let mut star_edges: HashSet<(String, String)> = HashSet::new();
         let mut namespace_exports: HashMap<(String, String), String> = HashMap::new();
         let mut local_exports: HashMap<String, HashSet<String>> = HashMap::new();
+        let mut symbol_exports = HashSet::new();
         let mut enum_bindings = HashMap::new();
         let mut enum_imports = HashMap::new();
         let mut unstable_enum_roots = HashSet::new();
@@ -396,6 +398,12 @@ impl ReExportIndex {
                     .into_iter()
                     .map(|name| (module.clone(), name)),
             );
+            symbol_exports.extend(
+                file_facts
+                    .symbol_exports
+                    .into_iter()
+                    .map(|name| (module.clone(), name)),
+            );
             if !file_facts.local_exports.is_empty() {
                 local_exports
                     .entry(normalized_module_path(relative))
@@ -409,6 +417,7 @@ impl ReExportIndex {
             star_edges,
             namespace_exports,
             local_exports,
+            symbol_exports,
             modules,
             indexed_modules,
             ambiguous_modules,
@@ -2500,6 +2509,8 @@ pub(crate) struct ModuleExportFacts {
     pub(crate) star_edges: Vec<(String, String)>,
     pub(crate) namespace_exports: Vec<((String, String), String)>,
     pub(crate) local_exports: Vec<String>,
+    /// Direct exports initialized by the unshadowed intrinsic Symbol.for.
+    pub(crate) symbol_exports: Vec<String>,
     pub(crate) enum_bindings: Vec<(String, Vec<String>)>,
     pub(crate) enum_imports: Vec<TypeScriptImport>,
     pub(crate) unstable_enum_roots: Vec<String>,
@@ -2567,6 +2578,7 @@ impl ModuleExportFacts {
             pairs.iter().map(|(a, b)| a.len() + b.len()).sum::<usize>()
         };
         string_pair_bytes(&self.entries)
+            .saturating_add(self.symbol_exports.iter().map(String::len).sum::<usize>())
             .saturating_add(self.plain_require_local.as_ref().map_or(0, String::len))
             .saturating_add(string_pair_bytes(&self.commonjs_entries))
             .saturating_add(string_pair_bytes(&self.import_forwards))
@@ -2655,6 +2667,7 @@ pub(crate) fn module_export_facts(
 ) -> ModuleExportFacts {
     // intermediate module path (normalized, no extension)
     let module = normalized_module_path(relative);
+    let stable_symbol = std::cell::OnceCell::new();
     let uses = super::commonjs_reexports::ModuleUses::of_body(body);
     let (enum_imports, plain_require_local) = super::owners::imports_and_plain_require_local(body);
     let mut facts = ModuleExportFacts {
@@ -2806,6 +2819,20 @@ pub(crate) fn module_export_facts(
                             {
                                 let key = (module.clone(), exported.to_string());
                                 facts.value_aliases.push((key, local.to_string()));
+                            }
+                            if let Some(exported) = declarator.id.get_binding_identifier()
+                                && let Some(Expression::CallExpression(call)) =
+                                    declarator.init.as_ref()
+                                && !call.optional
+                                && matches!(call.arguments.as_slice(), [Argument::StringLiteral(_)])
+                                && matches!(&call.callee, Expression::StaticMemberExpression(member)
+                                    if !member.optional && member.property.name == "for"
+                                        && matches!(&member.object, Expression::Identifier(id) if id.name == "Symbol"))
+                                && *stable_symbol.get_or_init(|| {
+                                    module_entries::intrinsic_only_called(source, "Symbol", "for")
+                                })
+                            {
+                                facts.symbol_exports.push(exported.name.to_string());
                             }
                             if let Some(exported) = declarator.id.get_binding_identifier()
                                 && let Some(Expression::Identifier(local)) = declarator
@@ -3859,9 +3886,37 @@ fn callback_product_passed(
                 || name == &owner.name
                 || name == &entry.name
                 || name == &factory.name
+                || factory
+                    .decorator
+                    .as_ref()
+                    .is_some_and(|decorator| &decorator.name == name)
+                || (factory.decorator.is_some() && matches!(name.as_str(), "Object" | "assign"))
         })
     {
         return false;
+    }
+    if let Some((source, key)) = factory
+        .decorator
+        .as_ref()
+        .and_then(|d| d.symbol_import.as_ref())
+    {
+        let Some(module) =
+            normalized_relative_import_module(&owner.file, source, alias_map, workspace_root)
+        else {
+            return false;
+        };
+        let mocked = |module: &str| test_mocks_module(test, module, alias_map, workspace_root);
+        let ExportResolution::Found(module, name) =
+            reexport_index.resolve_export(&module, key, 0, &mut Vec::new(), &mocked)
+        else {
+            return false;
+        };
+        if test.member_replacements_in_file.iter().any(|replaced| {
+            replaced == key || replaced == &name || matches!(replaced.as_str(), "Symbol" | "for")
+        }) || !reexport_index.symbol_exports.contains(&(module, name))
+        {
+            return false;
+        }
     }
     let body = test.reach_body_text.as_deref().unwrap_or(&test.body_text);
     let masked = super::classifier::ts_mask_literals_and_comments(body);
