@@ -2289,9 +2289,63 @@ pub(crate) fn no_test_route_refusal(
             "a file in `tests/`".to_string(),
         ),
     };
-    format!(
-        "ripr did not start a repair for the change at `{file}:{line}`: {why}. Write the test by hand in {place}, or run `{stub}` to preview a starter test; no repair attempt was started."
-    )
+    // #19156: a crate whose `tests/` file already calls the owner was told
+    // ripr found no test there. When a test calls the owner and the route
+    // readiness names a check ripr still needs, that check is why no edit
+    // target was selected: say it, and start from the calling test.
+    let needed = crate::analysis::repair_route::first_plain_missing_check(
+        &crate::analysis::repair_route::repair_packet_eligibility(entry)
+            .readiness
+            .missing_evidence,
+    );
+    // Only beside a test that calls the owner: with none, the layout reason
+    // above is the true first obstacle and stays.
+    let (why, place) = match needed.zip(calling_test_place(root, entry)) {
+        Some((needed, beside)) => (
+            format!("it cannot shape the test yet: it still needs {needed}"),
+            beside,
+        ),
+        None => (why, format!("in {place}")),
+    };
+    // The stub command is pre-filled unless the stub generator is known to
+    // refuse this seam's shape. Without the source the answer is unknown and
+    // the command stays, as before. So does it for a class the classified
+    // lookup does not call a gap: the printed `--at ... --kind` form reads
+    // the file's shape and does not ask the class.
+    let stub_refuses = source.is_some_and(|text| {
+        crate::analysis::test_stub::rust_test_stub_for_classified_seam(root, entry, text)
+            .is_err_and(|refusal| {
+                refusal.reason() != crate::analysis::test_stub::TestStubRefusal::NotAGap.reason()
+            })
+    });
+    if stub_refuses {
+        format!(
+            "ripr did not start a repair for the change at `{file}:{line}`: {why}. Write the test by hand {place}; no repair attempt was started."
+        )
+    } else {
+        format!(
+            "ripr did not start a repair for the change at `{file}:{line}`: {why}. Write the test by hand {place}, or run `{stub}` to preview a starter test; no repair attempt was started."
+        )
+    }
+}
+
+/// Where to write the test by hand when a related test already calls the
+/// seam's owner: that test, by name and location (#19156). The same pick as
+/// [`reaching_test_guidance`], a direct owner call only, so the place named
+/// is one that runs this code.
+fn calling_test_place(root: &Path, entry: &crate::analysis::ClassifiedSeam) -> Option<String> {
+    let test = entry
+        .evidence
+        .related_tests
+        .iter()
+        .find(|test| test.relation_reason == crate::domain::RelationReason::DirectOwnerCall)?;
+    let file = test.file.strip_prefix(root).unwrap_or(&test.file);
+    Some(format!(
+        "beside `{}` ({}:{}), which already calls this code",
+        test.test_name,
+        crate::analysis::stable_path_text(file),
+        test.line
+    ))
 }
 
 /// Whether an edit-cage policy rejection means the packet names no editable

@@ -2,9 +2,10 @@ mod case_identity;
 
 use super::{
     COLLECTION_CONTENTS_CHECK_EVIDENCE, ClassifiedSeam, RepairPacketIneligibility,
-    RepairTargetSelection, collection_contents_check_suggestion,
-    cross_language_oracle_visibility_unresolved, discriminator_fact_matches, humanize_evidence,
-    is_safe_for_repair_packet, repair_packet_eligibility, repair_packet_queue_visible,
+    RepairTargetSelection, SAFE_TEST_TARGET_EVIDENCE, collection_contents_check_suggestion,
+    cross_language_oracle_visibility_unresolved, discriminator_fact_matches,
+    first_plain_missing_check, humanize_evidence, is_safe_for_repair_packet,
+    repair_packet_eligibility, repair_packet_queue_visible,
 };
 use crate::analysis::new_test_target::{
     NewTestKind, NewTestProposalProvenance, NewTestTargetAdmission, NewTestTargetProposal,
@@ -386,6 +387,43 @@ fn humanize_evidence_maps_each_evidence_stage_to_plain_words() -> Result<(), Str
         }
     }
     Ok(())
+}
+
+/// #19156: the first missing evidence a reader can act on. Placement codes,
+/// the opaque stage and the collection-contents sentence are skipped, in any
+/// position, and a list of only those names nothing.
+#[test]
+fn first_plain_missing_check_skips_codes_that_name_no_check() {
+    let list = |items: &[&str]| {
+        items
+            .iter()
+            .map(|item| item.to_string())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        first_plain_missing_check(&list(&[
+            SAFE_TEST_TARGET_EVIDENCE,
+            "incomplete evidence stage: opaque",
+            COLLECTION_CONTENTS_CHECK_EVIDENCE,
+            "producer-owned missing discriminator fact: field_value",
+            "producer-owned missing discriminator fact: return_value",
+        ])),
+        Some("a test assertion that checks the changed field value".to_string())
+    );
+    assert_eq!(
+        first_plain_missing_check(&list(&["incomplete evidence stage: propagation"])),
+        Some("a test that follows the changed value through to something it can check".to_string())
+    );
+    assert_eq!(
+        first_plain_missing_check(&list(&[
+            SAFE_TEST_TARGET_EVIDENCE,
+            "new test proposal blocked: file collision",
+            "incomplete evidence stage: opaque",
+            COLLECTION_CONTENTS_CHECK_EVIDENCE,
+        ])),
+        None
+    );
+    assert_eq!(first_plain_missing_check(&[]), None);
 }
 
 #[test]
