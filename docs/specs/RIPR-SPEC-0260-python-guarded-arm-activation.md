@@ -97,7 +97,30 @@ bind:
   rebinding, so the guard is not evaluated against the call-time argument;
   and the body of a preceding `if` is read without its string text, so a
   multi-line string whose closing line reads `return ..."""` is not an early
-  exit.
+  exit. The scan before the guard also reads a line with a non-ASCII
+  character in code as a rebinding of every name: Python treats identifiers
+  that are equal under NFKC as one name, so a mathematical-script or
+  fullwidth spelling of `kind` binds `kind` without containing its text.
+  The cost is stated plainly: one non-ASCII identifier between the owner's
+  header and the guard makes every reader of this scan stay silent for
+  every name in that owner (this gate, the `match`-arm and `.get`-default
+  readings, the guard atoms, and the guard-entry reading that awards
+  credit, which then withholds it). When an earlier, less indented `for` or
+  `while` line precedes the guard, the scan runs to the end of the file, as
+  the ASCII scan does, so non-ASCII code anywhere below counts. The
+  bare-parameter condition of a conditional expression refuses the same way
+  on non-ASCII code anywhere in the owner's body. Non-ASCII text in a
+  string, docstring or comment is not code and binds nothing; when the
+  string reader cannot follow an f-string somewhere in the module to the end
+  of the text, such text counts as code (#13769).
+  Still missed: an NFKC rebinding on the line where an earlier multi-line
+  string closes, when the string's last line holds a quote or `#`
+  (`it's"""; <spelling> = "error"`), and one on a one-line `def`.
+  Not covered: the readers that report a gap on a rebinding they do not
+  model (the membership rule, the boundary rule and the range rule) keep the
+  exact binding lines, so a non-ASCII local does not give a new gap there,
+  and an NFKC rebinding stays unread by them and by the lookup-table
+  subscript reading (`binds_name`).
 - Equality follows Python semantics for scalar literals: `True == 1` and
   `False == 0` hold, and `2 == True` does not, so a bool call argument is
   not excluded by a numeric guard (or vice versa).
@@ -106,7 +129,11 @@ bind:
   Python does beyond f64 precision (`9007199254740993 > 9007199254740992`
   holds): both integer-form operands compare as `i128`, refusing on
   overflow, while float literals keep the f64 path because Python rounds
-  them at parse time too (#7874).
+  them at parse time too (#7874). An integer against a float is ordered on
+  the f64 path only while the integer's magnitude is at most 2**53, where it
+  is an exact f64; beyond that the comparison is unreadable
+  (`9007199254740993 > 9007199254740992.0` holds in Python, and both sides
+  round to one f64), which fails open (#13769).
 
 ## Understood guard forms
 

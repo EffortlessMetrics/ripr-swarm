@@ -21832,6 +21832,10 @@ id = "RIPR-SPEC-0260"
 name = "Python guarded-arm activation gate for return-value credit"
 spec = "docs/specs/RIPR-SPEC-0260-python-guarded-arm-activation.md"
 tests = [
+  "crates/ripr/src/analysis/language/python/guard_activation/tests.rs::compare_literal_values_refuses_an_inexact_integer_against_a_float",
+  "crates/ripr/src/analysis/language/python/guard_activation/tests.rs::rebound_scan_reads_a_non_ascii_identifier_as_a_rebinding",
+  "crates/ripr/src/analysis/language/python/guard_activation/tests.rs::exact_binding_lines_do_not_take_a_non_ascii_local_for_a_rebinding",
+  "crates/ripr/src/analysis/language/python/guard_activation/tests.rs::rebound_scan_counts_non_ascii_text_the_string_reader_cannot_follow",
   "crates/ripr/src/analysis/language/python/dunder_entry_tests.rs::guarded_self_field_credit_refuses_native_escapes_and_binding_changes",
   "crates/ripr/src/analysis/language/python/dunder_entry_tests.rs::guarded_self_field_credit_ignores_nonexecuting_keyword_text",
   "crates/ripr/src/analysis/language/python/dunder_entry_tests.rs::guarded_self_field_credit_refuses_mixed_binding_targets_and_non_space_indents",

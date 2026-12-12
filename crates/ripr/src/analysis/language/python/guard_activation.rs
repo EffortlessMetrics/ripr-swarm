@@ -1184,6 +1184,51 @@ pub(super) fn line_rebinds_parameter(line: &str, name: &str) -> bool {
     false
 }
 
+/// Whether any of the zero-based `lines` of `source` holds a non-ASCII
+/// character in code (outside comments and strings; a fullwidth low line
+/// folds to `_`, so letters and digits are not the whole set). Python folds
+/// identifiers by NFKC, so such a spelling may bind a parameter without
+/// containing its text (`\u{1d4f4}\u{1d4f2}\u{1d4f7}\u{1d4ed} = "error"`
+/// binds `kind`). A reader that only refuses on a rebinding takes such a
+/// line as one (#13769); a reader that reports a gap on a rebinding must
+/// not, so this stays out of [`owner_binding_lines`]. A non-ASCII docstring,
+/// string or comment is not code and binds nothing. When the string reader
+/// cannot follow the text to its end (an f-string whose quote pairing it
+/// cannot prove), a non-ASCII character it took for string text counts as
+/// code: a missed rebinding here is a wrong gap.
+fn non_ascii_code_in_lines(source: &str, lines: std::ops::Range<usize>) -> bool {
+    if source.is_ascii() || lines.is_empty() {
+        return false;
+    }
+    // Most non-ASCII text is a docstring or comment elsewhere in the module;
+    // only a range that holds some pays for the string reader.
+    if source
+        .lines()
+        .skip(lines.start)
+        .take(lines.len())
+        .all(str::is_ascii)
+    {
+        return false;
+    }
+    let mut hidden = super::related_tests::PythonHiddenCode::new(source);
+    let mut hidden_in_range = false;
+    let mut line = 0usize;
+    for (idx, ch) in source.char_indices() {
+        if ch == '\n' {
+            line += 1;
+            if line >= lines.end {
+                break;
+            }
+        } else if !ch.is_ascii() && line >= lines.start {
+            if !hidden.hides(idx) {
+                return true;
+            }
+            hidden_in_range = true;
+        }
+    }
+    hidden_in_range && hidden.hides_unproven_rest()
+}
+
 /// Leading-whitespace width of `raw`, so a guard nested inside a loop can be
 /// told apart from the loop header that encloses it.
 fn indent_width(raw: &str) -> usize {
@@ -1230,6 +1275,9 @@ pub(super) fn parameter_rebound_before(
     } else {
         guard_line
     };
+    if non_ascii_code_in_lines(owner_source, owner_start..scan_end) {
+        return true;
+    }
     for raw in lines.get(owner_start..scan_end).unwrap_or(&[]) {
         let trimmed = raw.trim();
         if line_rebinds_parameter(trimmed, name) {
@@ -1309,6 +1357,21 @@ fn def_header_end(owner_source: &str, start_line: usize, end_line: usize) -> Opt
         .take(def_line.checked_sub(start_line)?)
         .any(starts_definition);
     (!earlier_definition && header_end > start_line && header_end < end_line).then_some(header_end)
+}
+
+/// True when the owner body may bind `name`: [`name_rebound_in_owner`], or
+/// a non-ASCII character in the body's code, which may spell `name` by NFKC
+/// (#13769). Only for a reader whose every use of a rebinding is a refusal.
+pub(super) fn name_may_be_rebound_in_owner(
+    owner_source: &str,
+    owner: &PythonOwner,
+    name: &str,
+) -> bool {
+    name_rebound_in_owner(owner_source, owner, name)
+        || non_ascii_code_in_lines(
+            owner_source,
+            owner_body_start(owner_source, owner)..owner.end_line,
+        )
 }
 
 /// Every owner-body line (zero-based index into `owner_source`, trimmed text)
@@ -1511,6 +1574,14 @@ fn is_integer_literal(text: &str) -> bool {
     !digits.is_empty() && digits.chars().all(|ch| ch.is_ascii_digit())
 }
 
+/// Whether the integer literal's magnitude is at most 2**53, the range in
+/// which every integer is an exact f64. An unparsed literal is not.
+fn integer_literal_is_exact_f64(text: &str) -> bool {
+    const EXACT_F64_INTEGER_LIMIT: i128 = 1 << 53;
+    text.parse::<i128>()
+        .is_ok_and(|value| (-EXACT_F64_INTEGER_LIMIT..=EXACT_F64_INTEGER_LIMIT).contains(&value))
+}
+
 /// Compare two resolved literal values with `op`. Equality uses Python
 /// scalar semantics via [`guard_literals_equal`] (`True == 1`, `None != 0`);
 /// ordering parses the canonical decimals and never orders across kinds (a
@@ -1551,6 +1622,18 @@ pub(super) fn compare_literal_values(left: &str, op: &str, right: &str) -> Optio
                     ">" => left > right,
                     _ => left >= right,
                 });
+            }
+            // An int against a float: Python orders them exactly, and an
+            // integer beyond 2**53 has no exact f64, so the rounded
+            // comparison can read the wrong side (`9007199254740993 >
+            // 9007199254740992.0` holds, but both round to the same f64).
+            // Refuse (fail open) there; a smaller integer is exact in f64,
+            // so the parsed comparison matches the runtime (#13769).
+            if [left_text, right_text]
+                .iter()
+                .any(|text| is_integer_literal(text) && !integer_literal_is_exact_f64(text))
+            {
+                return None;
             }
             let left: f64 = left.parse().ok()?;
             let right: f64 = right.parse().ok()?;
