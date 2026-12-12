@@ -7,7 +7,7 @@
   "summary": {"changed_rust_files":0,"probes":1,"findings":1,"exposed":0,"weakly_exposed":1,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":0,"changed_files_by_language":[{"language":"python","files":1}]},
   "analysis_outcome": {
     "analysis_complete": true,
-    "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":"fnv1a64:22d926b58d6300e8","base_revision":null,"input_identity":"sha256:2b263933754576ec61d2319630907389db23d50469d7555c5d8860864360ff2d","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":2,"candidate_line_count":1,"probe_count":1,"finding_count":1},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
+    "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":"fnv1a64:22d926b58d6300e8","base_revision":null,"input_identity":"sha256:57ceae23629da10073caa36deb5b63f7ce08d61624436196b6a8c8f90a09b0a1","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":2,"candidate_line_count":1,"probe_count":1,"finding_count":1},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
   },
   "findings": [
     {
@@ -38,7 +38,7 @@
         "family": "predicate",
         "delta": "control",
         "file": "src/ledger.py",
-        "line": 6,
+        "line": 10,
         "expression": "        self.total += amount * 2",
         "owner": "python:src/ledger.py::Ledger.add"
        },
@@ -56,9 +56,9 @@
         {"stage":"observe","state":"weak","confidence":"low","basis":[{"code":"observation_not_confirmed","summary":"the assertion is not confirmed to observe the changed value"}]},
         {"stage":"discriminate","state":"weak","confidence":"low"}
       ],
-      "evidence_path": ["reach yes: 1 related Python test(s) found for owner `add`", "infection yes: Changed Python expression can alter preview-classified predicate behavior: `self.total += amount * 2`", "propagation weak: Changed Python fallback expression can propagate through selected behavior; preview evidence does not prove the concrete downstream sink.", "observation weak: Strongest extracted Python oracle kind: `exact_value` (rank 5)", "discriminator weak: Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior.", "local flow reaches unknown sink: self.total += amount * 2 (line 6)", "related test tests/test_ledger.py:7 test_add uses strong exact value oracle: self.assertEqual(3, added)"],
+      "evidence_path": ["reach yes: 1 related Python test(s) found for owner `add`", "infection yes: Changed Python expression can alter preview-classified predicate behavior: `self.total += amount * 2`", "propagation weak: Changed Python fallback expression can propagate through selected behavior; preview evidence does not prove the concrete downstream sink.", "observation weak: Strongest extracted Python oracle kind: `exact_value` (rank 5)", "discriminator weak: Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior.", "local flow reaches unknown sink: self.total += amount * 2 (line 10)", "related test tests/test_ledger.py:7 test_add uses strong exact value oracle: self.assertEqual(3, added)"],
       "flow_sinks": [
-        {"kind":"unknown","text":"self.total += amount * 2","line":6}
+        {"kind":"unknown","text":"self.total += amount * 2","line":10}
       ],
       "evidence": ["owner: Ledger.add", "owner_kind: method", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_ledger.py", "suggested_test_name: test_add", "suggested_test_qualified_name: LedgerTest.test_add", "suggested_verify_command: python -m unittest tests.test_ledger.LedgerTest.test_add", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak unittest relation", "test_framework: unittest (test_add)", "test_verify_command: python -m unittest tests.test_ledger.LedgerTest.test_add (test_add)", "related_test_relation: syntactic_call (test_add)", "test_oracle: exact_value strong (test_add)"],
       "missing": ["A strong Python oracle reaches `add`, but its assertion does not observe the changed owner's output; static evidence cannot confirm the changed behavior is discriminated. Add an assertion on the changed owner's output."],
@@ -117,5 +117,5 @@
       "why": "preview adapter; advisory; may be incomplete; empty result is not Rust-grade clean"
     }
   ],
-  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"src/ledger.py","digest":"sha256:f5dfc6f01f4d9b19ec9a2d029059d4a9205462093f8e25820933a9a2edc93b68"}]}
+  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"src/ledger.py","digest":"sha256:18b48f5f2c1ff4574c441d32e2c1230c550f4a65fbd70f6f28aa11c7a6dc593c"}]}
 }

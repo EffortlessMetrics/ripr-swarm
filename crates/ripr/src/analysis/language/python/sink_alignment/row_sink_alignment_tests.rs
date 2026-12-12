@@ -43,6 +43,7 @@ fn row_align_owner(name: &str) -> PythonOwner {
         route_returns_body: false,
         route_dispatch_ambiguous: false,
         route_dict_annotation: false,
+        route_app_aliases: Vec::new(),
     }
 }
 
@@ -89,6 +90,7 @@ fn row_importing_test(name: &str, imported: &str) -> PythonTest {
         simple_literal_parametrize: false,
         generated_inputs: Vec::new(),
         framework: super::super::PythonFramework::Pytest,
+        doctest_example: false,
         assertions: Vec::new(),
         assertion_admission: super::super::admission::PythonAssertionAdmission::NoAssertionLike,
         bare_sibling_modules: Vec::new(),
@@ -114,8 +116,8 @@ fn mixed_rows_do_not_donate_changed_sink_observation() {
         None,
         &related,
         &prep,
-        ChangedLineFacts::default(),
-        None,
+        false,
+        super::AlignmentSite::default(),
     );
     assert_eq!(rows.len(), 2);
     assert_eq!(
@@ -148,8 +150,8 @@ fn row_sink_alignment_permutation_is_invariant() {
         None,
         &[a.clone(), b.clone()],
         &prep,
-        ChangedLineFacts::default(),
-        None,
+        false,
+        super::AlignmentSite::default(),
     );
     let reverse = row_sink_alignments_prepared(
         &owner,
@@ -157,8 +159,8 @@ fn row_sink_alignment_permutation_is_invariant() {
         None,
         &[b.clone(), a.clone()],
         &prep,
-        ChangedLineFacts::default(),
-        None,
+        false,
+        super::AlignmentSite::default(),
     );
     assert_eq!(forward[0].state, reverse[1].state);
     assert_eq!(forward[1].state, reverse[0].state);
@@ -206,8 +208,8 @@ fn unresolved_helper_row_is_not_affirmatively_other() -> Result<(), String> {
         None,
         &related,
         &prep,
-        ChangedLineFacts::default(),
-        None,
+        false,
+        super::AlignmentSite::default(),
     );
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].state, PythonRowSinkAlignmentState::Unresolved);

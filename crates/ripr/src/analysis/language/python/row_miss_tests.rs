@@ -1666,9 +1666,11 @@ fn credited_strong_row_keeps_no_miss_beside_a_weak_row() -> Result<(), String> {
 }
 
 #[test]
-fn helper_owner_call_row_keeps_no_miss_inside_a_weak_finding() -> Result<(), String> {
+fn helper_owner_call_row_shows_its_assertion_unconfirmed_inside_a_weak_finding()
+-> Result<(), String> {
     // The test reaches the helper through its same-module caller: a path
-    // exists, and the row has no oracle, so no reason is established.
+    // exists, and its assertion on the caller's result is shown but never
+    // graded, so the row reads `observation_unconfirmed` (#17855).
     let finding = classify(
         "def _validate_epoch(epoch):\n    if epoch >= 0:\n        return epoch\n    raise ValueError('bad')\n\n\nclass Version:\n    def __init__(self, text):\n        self.epoch = _validate_epoch(int(text))\n",
         "from src.subject import Version\n\n\ndef test_epoch_zero():\n    assert Version('0').epoch == 0\n",
@@ -1678,7 +1680,13 @@ fn helper_owner_call_row_keeps_no_miss_inside_a_weak_finding() -> Result<(), Str
     )?;
     assert_eq!(finding.class, ExposureClass::WeaklyExposed);
     assert_eq!(finding.related_tests.len(), 1);
-    assert_eq!(finding.related_tests[0].miss, None);
+    let row = &finding.related_tests[0];
+    assert_eq!(row.miss, Some(RelatedTestMiss::ObservationUnconfirmed));
+    assert_eq!(
+        row.oracle.as_deref(),
+        Some("assert Version('0').epoch == 0")
+    );
+    assert_eq!(row.oracle_strength, crate::domain::OracleStrength::Unknown);
     Ok(())
 }
 
@@ -1768,6 +1776,7 @@ mod direct {
                 guard_entered: false,
                 feeds_return: false,
                 literal_pair: None,
+                result_selectors: None,
                 focus: &focus,
                 boundary_fact: None,
                 exact_discriminator_fact: None,
@@ -2516,6 +2525,7 @@ mod direct {
                 guard_entered: false,
                 feeds_return: false,
                 literal_pair: None,
+                result_selectors: None,
                 boundary_fact: Some(&fact),
                 exact_discriminator_fact: None,
             },
@@ -2571,6 +2581,7 @@ mod direct {
                     guard_entered: false,
                     feeds_return: false,
                     literal_pair: None,
+                    result_selectors: None,
                     focus: &focus,
                     boundary_fact: None,
                     exact_discriminator_fact: None,
@@ -2626,6 +2637,7 @@ mod direct {
                 guard_entered: false,
                 feeds_return: false,
                 literal_pair: None,
+                result_selectors: None,
                 focus: &focus,
                 boundary_fact: None,
                 exact_discriminator_fact: None,

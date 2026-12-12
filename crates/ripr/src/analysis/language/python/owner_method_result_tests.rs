@@ -113,8 +113,8 @@ fn alternate_constructors_are_recorded_per_class() -> Result<(), String> {
 #[test]
 fn an_exact_assertion_on_a_result_local_is_credited() -> Result<(), String> {
     assert_credited(
-        "constructed receiver",
-        "    v = Version(5)\n    out = v.bump_pre(\"\")\n    assert out == Version(5, \"1\")\n",
+        "alternate-constructor receiver",
+        "    v = Version.parse(\"5\")\n    out = v.bump_pre(\"\")\n    assert out == Version(5, \"1\")\n",
     )?;
     assert_credited(
         "unittest-style equality under a materializer",
@@ -162,7 +162,7 @@ fn an_unidentified_receiver_is_not_credited() -> Result<(), String> {
     )?;
     assert_unread(
         "method replaced on the instance",
-        "    v = Version(5)\n    v.bump_pre = lambda token: Version(5, \"1\")\n    out = v.bump_pre(\"\")\n    assert out == Version(5, \"1\")\n",
+        "    v = Version.parse(\"5\")\n    v.bump_pre = lambda token: Version(5, \"1\")\n    out = v.bump_pre(\"\")\n    assert out == Version(5, \"1\")\n",
     )
 }
 
@@ -199,17 +199,17 @@ fn a_comparison_that_is_not_the_owners_result_is_not_credited() -> Result<(), St
 
 /// #18849: `add` returns its argument; the changed line only writes
 /// `self.total`, so an exact pin on the result passes before and after.
-const LEDGER: &str = "class Ledger:\n    def __init__(self):\n        self.total = 0\n\n    def add(self, amount):\n        self.total += amount * 2\n        return amount\n";
+const LEDGER: &str = "class Ledger:\n    def __init__(self):\n        self.total = 0\n\n    @classmethod\n    def start(cls):\n        return cls()\n\n    def add(self, amount):\n        self.total += amount * 2\n        return amount\n";
 
 #[test]
 fn a_changed_field_write_is_not_credited_through_the_result() -> Result<(), String> {
     let finding = classify_in(
         LEDGER,
         "Ledger",
-        6,
+        10,
         "        self.total += amount * 2",
         "        self.total += amount",
-        "    ledger = Ledger()\n    added = ledger.add(3)\n    assert added == 3\n",
+        "    ledger = Ledger.start()\n    added = ledger.add(3)\n    assert added == 3\n",
     )?;
     if finding.class == ExposureClass::Exposed
         || finding.alignment_reason.as_deref() == Some(REASON)

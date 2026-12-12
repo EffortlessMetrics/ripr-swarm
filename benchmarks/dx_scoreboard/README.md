@@ -546,13 +546,13 @@ The nightly `.github/workflows/dx-scoreboard.yml` runs the full corpus with
 the gate and uploads the report as an artifact.
 
 The `first_run` board is measured by `.github/workflows/first-run-install.yml`,
-which runs nightly and on demand (never on a pull request). It does a cold
-`cargo install ripr --locked` from crates.io, walks the first-run path, and
-ingests the receipt. It gates against
-`metrics/dx-scoreboard/first-run-baseline.json`; until that file exists the
-lane records the report ungated. To start gating, dispatch the workflow on
-`ubuntu-latest`, review the `dx-scoreboard.json` artifact, and commit it as the
-baseline file. Install seconds compare only against a same-runner baseline.
+which runs nightly and on demand (never on a pull request). On Linux x86-64 and
+ARM64, macOS ARM64 and Intel, and Windows it does a cold `cargo install ripr
+--locked` from crates.io, walks the first-run path, and ingests the receipt.
+Each job gates against `metrics/dx-scoreboard/first-run-baseline.json`; install
+seconds and other wall-time rows compare only against a same-runner baseline,
+so non-Linux cells retain their platform rows without comparing them to the
+ubuntu timing baseline.
 
 The same workflow's `first-run-main` job walks the first-run crates with a ripr built from the checked-out commit and gates the verdict rows against `metrics/dx-scoreboard/first-run-main-baseline.json` (all three crates end `static_unknown` on a main build, the honest state recorded under #11519; the earlier 3 of 3 `exposed` was the old human legend read as a verdict). The verdict rows are therefore a recorded floor, not a regression guard: a crate cannot get worse than `static_unknown`. The gate still fails on exit codes, over-budget steps (including the 60-line `check` first view) and friction events; ratchet the verdict rows when #12981 and #11884 land. Wall-time rows in that baseline came from a local run and are skipped on `ubuntu-latest`; refresh the baseline with `cargo xtask first-run --ripr target/debug/ripr --out target/ripr/first-run-main`, then `cargo xtask dx-scoreboard --boards first_run --ingest target/ripr/first-run-main/first-run-rows.jsonl`, and copy `target/ripr/reports/dx-scoreboard.json` over the baseline when a verdict improves.
 

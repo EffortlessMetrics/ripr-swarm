@@ -13,7 +13,7 @@ Analysis outcome: findings below (analysis complete)
 Start here:
   State: preview language, advisory only
   Safe next action: this Python preview finding has no repair card (static evidence names no concrete missing check), so `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; add or strengthen a test by hand, then rerun `ripr check`
-  File: src/ledger.py:6
+  File: src/ledger.py:10
   Language: python
   Language status: preview
   Static exposure: weak (severity: warning, confidence 0.40)

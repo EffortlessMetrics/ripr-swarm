@@ -952,8 +952,8 @@ fn build_behavior_item(
         None,
         related,
         all_tests,
-        super::super::sink_alignment::ChangedLineFacts::default(),
-        None,
+        false,
+        super::super::sink_alignment::AlignmentSite::default(),
     );
     // The same credited test the finding classifier sees, so a live reader
     // beside a rebinding test is not limited here while its finding is
