@@ -655,7 +655,8 @@ boundary without changing the guards (#4104 E):
   empty array passed to the receiver parameter witnesses a length of zero.
   For a stable receiver, a plain quoted string in that position witnesses
   its length in UTF-16 code units (#11137). Escapes, interpolation, and
-  computed strings leave the boundary unconfirmed.
+  computed strings leave the boundary unconfirmed. The string rule also
+  abstains on parameter defaults or Unicode escapes in the owner.
 - **Boundary parameters evidence** (#4759): when both sides of that
   discriminator are distinct plain positional parameters of the owner
   (`amount == threshold`), the adapter instead emits

@@ -8796,8 +8796,14 @@ fn argument_pins_length(
             .and_then(|length| usize::try_from(length).ok())
             == Some(value[1..value.len() - 1].encode_utf16().count())
         && owner.source_text.as_deref().is_some_and(|source| {
-            identifier_offsets(source, "arguments").is_empty()
+            // A later initializer can reassign an earlier parameter before
+            // the body runs. A Unicode escape can hide a write from the
+            // body scanner, which compares the spelling of each name.
+            !source.contains("\\u")
+                && identifier_offsets(source, "arguments").is_empty()
                 && identifier_offsets(source, "eval").is_empty()
+                && super::guard_entry_guard::parameter_defaults(source, &owner.params)
+                    .is_some_and(|defaults| !defaults.contains(&true))
                 && ts_parameter_is_stable(source, base)
         })
 }

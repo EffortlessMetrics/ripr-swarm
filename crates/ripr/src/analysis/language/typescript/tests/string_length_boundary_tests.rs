@@ -6,13 +6,14 @@ fn length_finding(
     label: &str,
     arguments: &str,
     length: usize,
+    pad: &str,
     prefix: &str,
 ) -> Result<Finding, String> {
     let root = ts_unique_tempdir(label)?;
     let added =
         format!("  if (typeof str !== 'string' || str.length === 0 || str.length >= {length}) {{");
     let source = format!(
-        "export function parse(str: string, pad: string): number {{\n{prefix}\n{added}\n    throw new Error('invalid');\n  }}\n  return 1;\n}}\n"
+        "export function parse(str: string, {pad}): number {{\n{prefix}\n{added}\n    throw new Error('invalid');\n  }}\n  return 1;\n}}\n"
     );
     ts_write_file(&root.join("src/parse.ts"), &source)?;
     ts_write_file(
@@ -47,7 +48,7 @@ fn length_finding(
 #[test]
 fn literal_string_matches_only_the_changed_length() -> Result<(), String> {
     let hundred = format!("'{}1', ''", "0".repeat(99));
-    let finding = length_finding("hundred", &hundred, 100, "")?;
+    let finding = length_finding("hundred", &hundred, 100, "pad: string", "")?;
     assert_eq!(
         finding.class,
         ExposureClass::Exposed,
@@ -55,7 +56,7 @@ fn literal_string_matches_only_the_changed_length() -> Result<(), String> {
         finding.missing
     );
     for (label, args) in [("ascii", "'ab', ''"), ("utf16", "\"🦀\", ''")] {
-        let finding = length_finding(label, args, 2, "")?;
+        let finding = length_finding(label, args, 2, "pad: string", "")?;
         assert_eq!(
             finding.class,
             ExposureClass::Exposed,
@@ -68,6 +69,13 @@ fn literal_string_matches_only_the_changed_length() -> Result<(), String> {
 
 #[test]
 fn only_the_stable_receiver_can_supply_a_literal_length() -> Result<(), String> {
+    let rebound = length_finding("default-write", "'ab'", 2, "pad = (str = 'a')", "")?;
+    assert_ne!(
+        rebound.class,
+        ExposureClass::Exposed,
+        "{:?}",
+        rebound.missing
+    );
     for (label, args, prefix) in [
         ("near", "'a', ''", ""),
         ("past", "'abc', ''", ""),
@@ -75,8 +83,11 @@ fn only_the_stable_receiver_can_supply_a_literal_length() -> Result<(), String> 
         ("escaped", "'\\n', ''", ""),
         ("joined", "'a' + 'b', ''", ""),
         ("reassigned", "'ab', ''", "  str = 'a';"),
+        ("escaped-name", "'ab', ''", r"  \u0073tr = 'a';"),
+        ("arguments", "'ab', ''", "  arguments[0] = 'a';"),
+        ("eval", "'ab', ''", "  eval(\"str = 'a'\");"),
     ] {
-        let finding = length_finding(label, args, 2, prefix)?;
+        let finding = length_finding(label, args, 2, "pad: string", prefix)?;
         assert_eq!(
             finding.class,
             ExposureClass::WeaklyExposed,
