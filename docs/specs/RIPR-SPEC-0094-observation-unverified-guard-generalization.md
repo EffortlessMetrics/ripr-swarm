@@ -468,6 +468,23 @@ Proof: `crates/ripr/src/analysis/classify/effect_carrier/tests.rs`
 `ledger-receive-refresh-low-stock`, which moves from `false_exposed` to
 `ideal` (`weakly_exposed`, `observation_unverified`).
 
+### Direct boolean getter after an active refresh (#18531)
+
+A root-package integration test can observe a deleted refresh through the same
+receiver's shared boolean getter. The supported method pair adds its only
+`u32` parameter to a primitive stock field, then sets a boolean to
+`stock < limit` in a separate method. Built-in derived defaults establish
+zero stock and a false flag. A literal input below the threshold changes the
+flag, so a direct `assert!(receiver.getter())` or equality with `true`
+distinguishes deletion. The getter must return the exact written field.
+
+This rule uses a closed Rust workspace and a direct, straight-line test with
+one initialization, one owner call and one assertion. The constructor,
+owner, refresh, getter and assertion must resolve. A different receiver,
+replacement, earlier read, quantity at or above the threshold, custom default or ambiguous
+method cannot supply this proof. The existing closed-workspace check also
+withholds this pin for an explicitly rooted macro path such as `::std::assert_eq!`.
+
 ## Name-only relations cannot supply the oracle (#4486)
 
 A related test whose only tie to the owner is its name has no evidence of

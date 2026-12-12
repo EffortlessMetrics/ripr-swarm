@@ -13,6 +13,9 @@
 //! adds the `!hay.is_empty() &&` guard, and reads the finding through
 //! `check_workspace`.
 
+#[path = "helper_oracle_confirmation/boolean_getter.rs"]
+mod boolean_getter;
+
 use ripr::{CheckInput, Mode, OutputFormat, check_workspace, render_check};
 use serde_json::Value;
 use std::path::PathBuf;

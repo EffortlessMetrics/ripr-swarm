@@ -149,6 +149,7 @@ pub(in crate::analysis) struct ReturnOracleAdmission<'a> {
     /// the changed effect writes (`EffectStateCarrier::admits`). Consulted
     /// only for effect families after `effect_observer_confirms`.
     pub(in crate::analysis) effect_state_carried: &'a dyn Fn(&TestSummary, &OracleFact) -> bool,
+    pub(in crate::analysis) boolean_refresh_observed: &'a dyn Fn(&TestSummary, &OracleFact) -> bool,
     /// RIPR-SPEC-0040 builder override (#6613): whether the owner type's
     /// method `(type, setter, field)` plainly stores its argument in the
     /// field (`builder_override::setter_plainly_writes`). Only a verified
@@ -262,6 +263,7 @@ fn reveal_evidence_closed_constant(
             expected_reaches_owner: &|_, _| false,
             expected_operand_value: &|_, _| None,
             effect_state_carried: &|_, _| true,
+            boolean_refresh_observed: &|_, _| false,
             setter_writes_field: &|_, _, _| true,
             collection_argument_observed: &|_, _| false,
             pushed_literal_observed: &|_, _| false,
@@ -318,6 +320,7 @@ fn reveal_evidence_with_exit(
             expected_reaches_owner: &|_, _| false,
             expected_operand_value: &|_, _| None,
             effect_state_carried: &|_, _| true,
+            boolean_refresh_observed: &|_, _| false,
             setter_writes_field: &|_, _, _| true,
             collection_argument_observed: &|_, _| false,
             pushed_literal_observed: &|_, _| false,
@@ -394,6 +397,7 @@ fn reveal_evidence_proximity_reach_pinning(
             expected_reaches_owner: &|_, _| false,
             expected_operand_value: &|_, _| None,
             effect_state_carried: &|_, _| true,
+            boolean_refresh_observed: &|_, _| false,
             setter_writes_field: &|_, _, _| true,
             collection_argument_observed: &|_, _| false,
             pushed_literal_observed: &|_, _| false,
@@ -3285,7 +3289,19 @@ fn analyze_related_assertions(
                 && !match_context.owner_shadowed
                 && !test_is_should_panic(test)
                 && (return_admission.recording_double_observed)(test, assertion);
+            let boolean_refresh_read = matches!(probe.family, ProbeFamily::CallDeletion)
+                && matches!(
+                    assertion.kind,
+                    OracleKind::ExactValue | OracleKind::RelationalCheck
+                )
+                && credits_oracle
+                && *reason == RelationReason::DirectOwnerCall
+                && !import_defeats_owner
+                && !cross_package_defeats_owner
+                && !match_context.owner_shadowed
+                && (return_admission.boolean_refresh_observed)(test, assertion);
             let matched = matched
+                || boolean_refresh_read
                 || recording_double_read
                 || field_collection_read
                 || collection_argument_read
@@ -3659,6 +3675,7 @@ fn analyze_related_assertions(
                             && (direct_collection_read || field_collection_read
                                 || collection_argument_read
                                 || out_parameter_confirmed
+                                || boolean_refresh_read
                                 || recording_double_read
                                 || (return_admission.captured_log_exact_membership_confirms)(
                                     test, assertion,
@@ -3729,11 +3746,12 @@ fn analyze_related_assertions(
                             bool_field_assertion(test, &assertion.text, owner, field)
                         })
                     });
-                let mut relative_strength = if strength_raising_pin || bool_field_pin {
-                    OracleStrength::Strong
-                } else {
-                    probe_relative_oracle_strength(&probe.family, assertion)
-                };
+                let mut relative_strength =
+                    if strength_raising_pin || bool_field_pin || boolean_refresh_read {
+                        OracleStrength::Strong
+                    } else {
+                        probe_relative_oracle_strength(&probe.family, assertion)
+                    };
                 relative_strength = self_computed_cap(relative_strength, self_computed);
                 // #14206: relative to this probe, an assertion that drops the
                 // owner call's value is no stronger than a smoke check.

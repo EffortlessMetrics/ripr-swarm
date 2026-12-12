@@ -8573,7 +8573,11 @@ fn fn_param_names_type(function: &ast::Fn, name: &str, impl_type: &str) -> bool 
 
 /// Whether `owner` is declared in `file` inside an `impl` that is a direct item
 /// of the file root.
-fn owner_impl_is_root_item_of(index: &RustIndex, owner: &FunctionSummary, file: &Path) -> bool {
+pub(super) fn owner_impl_is_root_item_of(
+    index: &RustIndex,
+    owner: &FunctionSummary,
+    file: &Path,
+) -> bool {
     if owner.file != file {
         return false;
     }
