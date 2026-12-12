@@ -263,7 +263,11 @@ fn unrelated_own_paths_do_not_clear_an_unobservable_extends_chain() -> Result<()
                 r#"{{"extends":{extends},"compilerOptions":{{"paths":{{"unrelated":["./other.ts"]}}}}}}"#
             ),
         )?;
-        assert!(root_map.nested_for(&config_dir).is_err());
+        if root_map.nested_for(&config_dir).is_ok() {
+            return Err(format!(
+                "unobservable base {extends} resolved a nested alias map"
+            ));
+        }
         assert!(
             !super::super::tsconfig::package_config_claims(&fixture.0, &config_dir, "effect"),
             "the disjoint local paths claim is the adversarial control"
