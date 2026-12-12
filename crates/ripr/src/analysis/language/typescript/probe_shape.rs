@@ -1,5 +1,8 @@
 //! Probe-shape classification for the TypeScript preview adapter.
 
+mod return_grouping;
+pub(crate) use return_grouping::ungrouped_return_expression;
+
 use super::*;
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -1078,6 +1081,7 @@ pub(crate) fn typescript_return_value_discriminator(line_text: &str) -> Option<S
     if expression.is_empty() || expression == "{" || expression == "({" {
         None
     } else {
+        let expression = return_grouping::grouped_return_expression(expression);
         Some(format!("return value == {expression}"))
     }
 }

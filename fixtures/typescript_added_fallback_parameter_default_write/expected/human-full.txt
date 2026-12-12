@@ -59,7 +59,7 @@ Evidence
 
 Weakness
   - The change to `label` only differs when `name` is missing or falsy (undefined, null, "", 0, or false), but `label` writes or rebinds `name` before the fallback reads it, so ripr cannot read which call input reaches it, and the related assertion is not established to tell the versions apart
-  - missing discriminator return value == name || 'anon': changed TypeScript returned-value at line 2 lacks a concrete preview discriminator
+  - missing discriminator return value == (name || 'anon'): changed TypeScript returned-value at line 2 lacks a concrete preview discriminator
 
 TypeScript preview card (advisory)
   card version: typescript_preview_card.v1
@@ -69,7 +69,7 @@ TypeScript preview card (advisory)
   changed behavior: return_value changed at src/label.ts:2: `return name || 'anon';`
   related test: tests/label.test.ts:7 labels a null name
   oracle: exact_value (strong)
-  missing discriminator: return value == name || 'anon'
+  missing discriminator: return value == (name || 'anon')
   suggested assertion shape: Exact-value evidence is present; verify it targets the changed discriminator.
   repair packet ready: false
   why not actionable: TypeScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract
@@ -85,7 +85,7 @@ TypeScript repair packet (advisory)
   next capability needed: canonical gap identity, repair kind, target test shape, related observer, verify command, receipt command, raw evidence refs, and edit constraints
 
 Next step
-  TypeScript preview advisory: add or strengthen a focused assertion for the missing check `return value == name || 'anon'`; no actionable repair packet is emitted until verify, receipt, and edit-boundary fields are available
+  TypeScript preview advisory: add or strengthen a focused assertion for the missing check `return value == (name || 'anon')`; no actionable repair packet is emitted until verify, receipt, and edit-boundary fields are available
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/typescript_added_fallback_parameter_default_write/input --diff <cwd>/fixtures/typescript_added_fallback_parameter_default_write/diff.patch --mode fast probe:src_label.ts:typescript_preview:f1a70d02

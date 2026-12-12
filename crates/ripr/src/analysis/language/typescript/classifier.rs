@@ -107,7 +107,12 @@ fn strip_synthesized_prefix(discriminator_value: &str) -> &str {
     //   "log contains "     (SideEffect console.log)
     //   "call "             (SideEffect bare call name)
     //   "throws "           (ErrorPath)
-    for prefix in &["return value == ", "log contains ", "call ", "throws "] {
+    if let Some(rest) = discriminator_value.strip_prefix("return value == ") {
+        // The producer groups a loose top-level operator in parentheses
+        // (#18993); the raw changed expression is the text inside them.
+        return super::probe_shape::ungrouped_return_expression(rest);
+    }
+    for prefix in &["log contains ", "call ", "throws "] {
         if let Some(rest) = discriminator_value.strip_prefix(prefix) {
             return rest;
         }
