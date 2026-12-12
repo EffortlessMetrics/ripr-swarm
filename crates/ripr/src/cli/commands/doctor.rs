@@ -503,8 +503,8 @@ fn ignored_config_source(root: &Path) -> Option<&'static str> {
     }) {
         return Some("pyproject.toml [tool.ripr]");
     }
-    let package =
-        crate::bounded_input::read_repository_artifact(root.join("package.json")).unwrap_or_default();
+    let package = crate::bounded_input::read_repository_artifact(root.join("package.json"))
+        .unwrap_or_default();
     let has_key = serde_json::from_str::<serde_json::Value>(&package)
         .ok()
         .is_some_and(|value| value.get("ripr").is_some_and(|ripr| !ripr.is_null()));
