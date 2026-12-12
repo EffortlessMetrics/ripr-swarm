@@ -3215,6 +3215,25 @@ keys); do not take the next number.
     probe and walker stop at the same point so a dead `if (flag)` after
     `return;` produces no limitation. An undecidable one-sided exit
     (`if (skip) { return; }`) keeps the later assertion credited (#9003).
+    Environment exception (#17987): a condition that reads the process
+    environment (`process.env.*`, `process.platform`, `process.version`,
+    `process.arch`, `os.platform()`, `os.arch()`, `os.type()`) selects
+    whether the assertion runs from outside the test, so
+    `if (process.env.RUN_SLOW) { expect(price(150)).toBe(130); }`,
+    `if (!process.env.API_KEY) return;` followed by the assertion, and a
+    `switch (process.platform)` arm are withheld at collection:
+    `weakly_exposed`, with the `typescript_conditional_assertion_withheld`
+    limitation naming the condition. The credit stays when both arms of
+    the environment `if` hold an assertion, when the `switch` has a
+    `default` and every non-empty arm holds one, when the guard throws
+    instead of returning, and for assertions before the guard. A loop over
+    an empty array literal (`for (const row of []) { ... }`) never runs
+    and is withheld and named the same way. A condition on the test's own
+    data (`if (result.ok) { ... }`) is unchanged: credited and disclosed.
+    The disclosure also covers a data-conditioned early `return` followed
+    by an assertion, and bodies asserting through `node:assert` or chai
+    bindings. An AVA receiver assertion (`t.is`) under an environment
+    condition is withheld without the named site.
     A `try` is an unconditional exit too (#9138) when its finalizer
     exits, or when its block exits and it has no `catch` or its `catch`
     exits as well (`try { return; } finally { cleanup(); }`,
