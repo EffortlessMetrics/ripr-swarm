@@ -429,7 +429,9 @@ pub(super) fn blank_quoted_strings(text: &str) -> String {
 /// A whole-collection comparison (RIPR-SPEC-0238 rule 10): `<owner result> == {…}`
 /// or `== […]` where the display holds only literals (a display that subscripts,
 /// calls or `.get`s other data supplies no whole-output evidence) and the other
-/// operand is not itself a literal wrapper such as `list((10,))`.
+/// operand is not itself a literal wrapper such as `list((10,))`. Equality is
+/// symmetric, so the display may also be written first, `assert {…} == result`
+/// (#18369): the display must then be the whole left operand.
 pub(super) fn oracle_compares_whole_collection(oracle: &str) -> bool {
     let blanked = blank_quoted_strings(oracle);
     blanked.match_indices("==").any(|(at, _)| {
@@ -437,52 +439,182 @@ pub(super) fn oracle_compares_whole_collection(oracle: &str) -> bool {
         if before.is_some_and(|c| matches!(c, '=' | '!' | '<' | '>')) {
             return false;
         }
-        let right = blanked[at + 2..].trim_start();
-        let Some(open) = right.chars().next().filter(|c| matches!(c, '{' | '[')) else {
+        if blanked[at + 2..].starts_with('=') {
             return false;
-        };
-        let close = if open == '{' { '}' } else { ']' };
-        let mut depth = 0usize;
-        let Some(end) = right.char_indices().find_map(|(i, c)| {
-            if c == open || c == '{' || c == '[' {
-                depth += 1;
-            } else if c == close || c == '}' || c == ']' {
-                depth = depth.saturating_sub(1);
-                if depth == 0 {
-                    return Some(i);
-                }
-            }
-            None
-        }) else {
-            return false;
-        };
-        let display = &right[..=end];
-        // A `(` is a call only after a name, `)` or `]`; a tuple display opens one
-        // after `:`, `,` or another bracket.
-        let calls = display.char_indices().any(|(i, c)| {
-            c == '('
-                && display[..i]
-                    .trim_end()
-                    .chars()
-                    .next_back()
-                    .is_some_and(|p| p.is_alphanumeric() || matches!(p, '_' | ')' | ']'))
-        });
-        let reads_other_data = calls
-            || display.contains(".get")
-            || display.char_indices().any(|(i, c)| {
-                c == '['
-                    && display[..i].chars().next_back().is_some_and(|p| {
-                        p.is_alphanumeric() || matches!(p, '_' | ']' | ')' | '"' | '\'')
-                    })
-            });
+        }
         let left = blanked[..at].trim_start();
         let left = left.strip_prefix("assert").unwrap_or(left);
-        let mut residue = left.to_string();
-        for wrapper in ["frozenset", "sorted", "tuple", "list", "dict", "set"] {
-            residue = residue.replace(wrapper, "");
+        let right = blanked[at + 2..].trim_start();
+        // Expected last: `result == {…}`.
+        if let Some(display) = leading_literal_display(right)
+            && !display_reads_other_data(display)
+            && operand_names_data(left)
+        {
+            return true;
         }
-        !reads_other_data && residue.chars().any(char::is_alphabetic)
+        // Expected first: `{…} == result`; the display is the whole left operand
+        // and the right operand ends before a message, comment, boolean
+        // connective or conditional; a chained `==` observes only its middle.
+        let left = left.trim();
+        leading_literal_display(left).is_some_and(|display| {
+            display.len() == left.len()
+                && !display_reads_other_data(display)
+                && leading_operand(right).is_some_and(|operand| {
+                    leading_literal_display(operand).is_none()
+                        && !erases_order(operand)
+                        && operand_names_data(&strip_string_prefixes(operand))
+                })
+        })
     })
+}
+
+/// The comparison operand `text` opens with: up to a depth-0 `,`, `;`,
+/// newline, `#` or `and`. `None` when a depth-0 comparison follows
+/// (`a == b == c` compares only its middle operand) or an `or` / conditional
+/// tail lets the assertion pass without the equality, including one after an
+/// `and` (`== r and c or d` parses as `(== r and c) or d`). A keyword counts at
+/// any identifier boundary (`build()\tor ok`, `build()or ok`), and a backslash
+/// line continuation does not end the operand.
+fn leading_operand(text: &str) -> Option<&str> {
+    let is_ident = |c: char| c.is_alphanumeric() || c == '_';
+    let mut depth = 0usize;
+    // Where the operand ends once an `and` conjunct follows; later conjuncts
+    // may compare, but an `or` or conditional still bypasses the equality.
+    let mut and_at: Option<usize> = None;
+    for (i, c) in text.char_indices() {
+        match c {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = depth.saturating_sub(1),
+            _ if depth > 0 => {}
+            '\n' if text[..i].trim_end().ends_with('\\') => {}
+            ',' | ';' | '\n' | '#' => return Some(text[..and_at.unwrap_or(i)].trim()),
+            '=' | '!' | '<' | '>' if and_at.is_none() => return None,
+            _ if is_ident(c) && !text[..i].chars().next_back().is_some_and(is_ident) => {
+                let word_end = text[i..]
+                    .char_indices()
+                    .find(|&(_, w)| !is_ident(w))
+                    .map_or(text.len(), |(j, _)| i + j);
+                match &text[i..word_end] {
+                    // `== r or x` and `== r if c else d` need not hold.
+                    "or" | "if" => return None,
+                    "in" | "is" | "not" if and_at.is_none() => return None,
+                    "and" => {
+                        and_at.get_or_insert(i);
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+    Some(text[..and_at.unwrap_or(text.len())].trim())
+}
+
+/// Whether `operand` is wrapped in a call that erases order or multiplicity
+/// (`set(build())`), so the comparison cannot observe a reorder or duplicate.
+fn erases_order(operand: &str) -> bool {
+    fn call_of<'a>(text: &'a str, wrapper: &str) -> Option<&'a str> {
+        text.strip_prefix(wrapper)
+            .and_then(|rest| rest.trim_start().strip_prefix('('))
+            .map(str::trim_start)
+    }
+    let mut operand = operand.trim_start();
+    operand = operand
+        .strip_prefix("await ")
+        .unwrap_or(operand)
+        .trim_start();
+    // An order-keeping `list(...)` / `tuple(...)` layer keeps the inner
+    // erasure: `tuple(sorted(build()))`.
+    while let Some(inner) = ["list", "tuple"]
+        .iter()
+        .find_map(|wrapper| call_of(operand, wrapper))
+    {
+        operand = inner;
+    }
+    [
+        "set",
+        "frozenset",
+        "sorted",
+        "Counter",
+        "collections.Counter",
+    ]
+    .iter()
+    .any(|wrapper| call_of(operand, wrapper).is_some())
+}
+
+/// `operand` without the `f`/`b`/`r`/`u` prefix letters of its (blanked)
+/// string literals, so a bare f-string does not read as named data.
+fn strip_string_prefixes(operand: &str) -> String {
+    let mut out = String::with_capacity(operand.len());
+    let mut word = String::new();
+    for c in operand.chars() {
+        if c.is_alphanumeric() || c == '_' {
+            word.push(c);
+            continue;
+        }
+        let is_prefix = (1..=2).contains(&word.len())
+            && word
+                .chars()
+                .all(|w| matches!(w.to_ascii_lowercase(), 'f' | 'b' | 'r' | 'u'));
+        if !(is_prefix && matches!(c, '"' | '\'')) {
+            out.push_str(&word);
+        }
+        word.clear();
+        out.push(c);
+    }
+    out.push_str(&word);
+    out
+}
+
+/// The balanced `{…}` / `[…]` display that `text` opens with, if any.
+fn leading_literal_display(text: &str) -> Option<&str> {
+    let open = text.chars().next().filter(|c| matches!(c, '{' | '['))?;
+    let close = if open == '{' { '}' } else { ']' };
+    let mut depth = 0usize;
+    let end = text.char_indices().find_map(|(i, c)| {
+        if c == open || c == '{' || c == '[' {
+            depth += 1;
+        } else if c == close || c == '}' || c == ']' {
+            depth = depth.saturating_sub(1);
+            if depth == 0 {
+                return Some(i);
+            }
+        }
+        None
+    })?;
+    Some(&text[..=end])
+}
+
+/// Whether a literal display subscripts, calls or `.get`s other data.
+fn display_reads_other_data(display: &str) -> bool {
+    // A `(` is a call only after a name, `)` or `]`; a tuple display opens one
+    // after `:`, `,` or another bracket.
+    let calls = display.char_indices().any(|(i, c)| {
+        c == '('
+            && display[..i]
+                .trim_end()
+                .chars()
+                .next_back()
+                .is_some_and(|p| p.is_alphanumeric() || matches!(p, '_' | ')' | ']'))
+    });
+    calls
+        || display.contains(".get")
+        || display.char_indices().any(|(i, c)| {
+            c == '['
+                && display[..i].chars().next_back().is_some_and(|p| {
+                    p.is_alphanumeric() || matches!(p, '_' | ']' | ')' | '"' | '\'')
+                })
+        })
+}
+
+/// Whether the other operand names data beyond literal wrappers such as
+/// `list((10,))`.
+fn operand_names_data(operand: &str) -> bool {
+    let mut residue = operand.to_string();
+    for wrapper in ["frozenset", "sorted", "tuple", "list", "dict", "set"] {
+        residue = residue.replace(wrapper, "");
+    }
+    residue.chars().any(char::is_alphabetic)
 }
 
 /// Whether byte offset `start` of `text` lies inside a quoted string literal.

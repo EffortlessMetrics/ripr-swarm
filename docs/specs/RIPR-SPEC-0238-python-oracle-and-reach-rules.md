@@ -1191,7 +1191,12 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
     held by an unchanged sibling is not the changed element. A
     whole-collection comparison counts only when a dict or list display is
     the other compared operand of the assertion, not when `== {` or `== [`
-    appears anywhere in its text.
+    appears anywhere in its text. Equality is symmetric: the display may be
+    written first (`assert {...} == whole_config()`), and then it must be
+    the whole left operand (#18369). The other operand must hold on every
+    path (an `or` or conditional tail, even after an `and`, refuses), and an
+    order-erasing wrapper such as `set(...)`, `sorted(...)` or `Counter(...)`
+    around it refuses.
     A changed element on its own line of a multi-line literal bound by
     `return` or an assignment is judged as the joined enclosing literal, so
     the same rules apply as for a one-line literal.
