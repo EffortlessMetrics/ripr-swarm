@@ -11883,17 +11883,21 @@ fn classify_resolved_owner_once(
         if let Some(guard) = untaken {
             verdict.class = ExposureClass::ReachableUnrevealed;
             verdict.discriminate_state = StageState::Unknown;
-            verdict.missing = vec![format!(
-                "The change to `{}` sits inside `{}`, and no related test call enters it: {}. The changed line never runs under the tests, so no assertion can observe it. Add a test input that enters the guard.",
-                owner.name, guard.condition, guard.observed
-            )];
+            verdict.missing = vec![guard.missing(&owner.name)];
             infection = Some(TsInfectionVerdict {
                 state: StageState::No,
                 shape: "branch_not_entered",
-                summary: format!(
-                    "No related test call enters `{}`: {}.",
-                    guard.condition, guard.observed
-                ),
+                summary: if guard.past_early_exit {
+                    format!(
+                        "No related test call gets past the early exit to the changed line, which needs `{}`: {}.",
+                        guard.condition, guard.observed
+                    )
+                } else {
+                    format!(
+                        "No related test call enters `{}`: {}.",
+                        guard.condition, guard.observed
+                    )
+                },
             });
         } else if let Some(unused) = unused_default {
             verdict.class = ExposureClass::ReachableUnrevealed;
@@ -12851,10 +12855,7 @@ fn ts_apply_post_ladder_rules(
     {
         verdict.class = ExposureClass::WeaklyExposed;
         verdict.discriminate_state = StageState::Weak;
-        verdict.missing = vec![format!(
-            "The change to `{}` sits inside `{}`, and no related test call enters it: {}. The changed line never runs under the tests, so no assertion can observe it. Add a test input that enters the guard.",
-            context.owner.name, guard.condition, guard.observed
-        )];
+        verdict.missing = vec![guard.missing(&context.owner.name)];
         return;
     }
     // #15393: a changed default parameter value no related call lets apply.
@@ -13229,6 +13230,25 @@ fn ts_catch_arm_json_parse_unreached(context: &TsPostLadderContext<'_>) -> Optio
 struct TsUnenteredGuard {
     condition: String,
     observed: String,
+    /// Some needed condition is an early exit before the line (#17978).
+    past_early_exit: bool,
+}
+
+impl TsUnenteredGuard {
+    /// The finding line: what keeps the changed line from running.
+    fn missing(&self, owner_name: &str) -> String {
+        if self.past_early_exit {
+            format!(
+                "The change to `{owner_name}` runs only when `{}` holds, and every related test call takes an early `return` or `throw` before it: {}. The changed line never runs under the tests, so no assertion can observe it. Add a test input that gets past the early exit.",
+                self.condition, self.observed
+            )
+        } else {
+            format!(
+                "The change to `{owner_name}` sits inside `{}`, and no related test call enters it: {}. The changed line never runs under the tests, so no assertion can observe it. Add a test input that enters the guard.",
+                self.condition, self.observed
+            )
+        }
+    }
 }
 
 /// #8569: `Some` when the changed line sits under `if` / `else` arms and
@@ -13246,7 +13266,14 @@ fn ts_unentered_guard(context: &TsPostLadderContext<'_>) -> Option<TsUnenteredGu
     if context.candidates.is_empty() {
         return None;
     }
-    let enclosing = enclosing_conditions(source, owner.start_line, context.line, context.line_text);
+    // An early exit is read only when the diff is this one line: in a wider
+    // hunk the exit's own condition may be what changed, and a call that
+    // returns early on the new side could have reached this line on the old.
+    let enclosing = enclosing_conditions(source, owner.start_line, context.line, context.line_text)
+        .filter(|conditions| {
+            context.single_line_replacement
+                || !conditions.iter().any(|condition| condition.early_exit)
+        });
     let after_nonzero_return = enclosing.is_none();
     let conditions = enclosing.or_else(|| {
         let error = context.ladder.error_facts;
@@ -13415,6 +13442,7 @@ fn ts_unentered_guard(context: &TsPostLadderContext<'_>) -> Option<TsUnenteredGu
     observed.sort();
     observed.dedup();
     Some(TsUnenteredGuard {
+        past_early_exit: conditions.iter().any(|condition| condition.early_exit),
         condition: conditions
             .iter()
             .map(|condition| condition.display())

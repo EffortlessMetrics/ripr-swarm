@@ -1,0 +1,18 @@
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/tests/typescript_argument_shape_guard.rs",
+  "fixtures/typescript_text_length_guard_skipped_input",
+  "fixtures/typescript_text_length_guard_entered_input",
+  "fixtures/typescript_null_guard_object_argument",
+  "fixtures/typescript_null_guard_null_argument",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+tests = [
+  "fixtures/typescript_text_length_guard_skipped_input",
+  "fixtures/typescript_text_length_guard_entered_input",
+  "fixtures/typescript_null_guard_object_argument",
+  "fixtures/typescript_null_guard_null_argument",
+]
