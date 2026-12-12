@@ -75,6 +75,8 @@ pub struct InterventionStudyError {
     pub message: String,
 }
 
+impl std::error::Error for InterventionStudyError {}
+
 impl fmt::Display for InterventionStudyError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(formatter, "{}: {}", self.code, self.message)

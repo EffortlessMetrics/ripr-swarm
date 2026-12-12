@@ -1,0 +1,12 @@
+# Registers the human-report line-start guard against forged workflow
+# commands from multi-line repository text (#17467) under RIPR-SPEC-0122.
+[[extend]]
+id = "RIPR-SPEC-0122"
+tests = [
+  "crates/ripr/tests/workflow_command_lines_17467.rs::a_multi_line_source_literal_cannot_start_a_workflow_command_line",
+  "crates/ripr/tests/workflow_command_lines_17467.rs::the_github_format_keeps_its_own_workflow_commands",
+]
+code = [
+  "crates/ripr/src/terminal_text.rs::terminal_safe",
+  "crates/ripr/src/terminal_text.rs::terminal_safe_inline",
+]

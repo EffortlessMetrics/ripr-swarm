@@ -487,6 +487,22 @@ fn a_worker_error_keeps_its_own_wording() {
 }
 
 #[test]
+fn a_worker_error_displays_the_wording_it_hands_to_string_callers() {
+    let aborted = || {
+        WorkerError::Aborted(AnalysisCancellation {
+            kind: AnalysisAbortKind::Cancelled,
+        })
+    };
+    assert_eq!(aborted().to_string(), "analysis cancelled: Cancelled");
+    assert_eq!(aborted().to_string(), aborted().into_message());
+    let failed = || WorkerError::Failed("parse failed".to_string());
+    assert_eq!(failed().to_string(), "parse failed");
+    assert_eq!(failed().to_string(), failed().into_message());
+    let boxed: Box<dyn std::error::Error + Send + Sync> = Box::new(failed());
+    assert_eq!(boxed.to_string(), "parse failed");
+}
+
+#[test]
 fn token_debug_shows_the_reason_and_whether_a_budget_exists() {
     let token = AnalysisCancellationToken::new();
     assert_eq!(

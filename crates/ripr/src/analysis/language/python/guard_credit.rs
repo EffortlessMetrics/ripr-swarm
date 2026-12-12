@@ -2,14 +2,57 @@
 //! multiline strings from hiding executable escapes or inventing new ones.
 
 use super::PythonOwner;
+use super::source_utils::SourceText;
 use rustpython_parser::ast::{self, ExprContext, Fold, Ranged};
 use rustpython_parser::text_size::TextRange;
 use rustpython_parser::{Mode, Tok, lexer::lex};
 use std::path::Path;
 use std::rc::Rc;
 
+/// Keep the native tokens across owners, and the guard summary across
+/// consecutive changed lines in one owner (#16443).
+struct LexedSource {
+    source: String,
+    /// Byte offset of the start of every physical line.
+    line_starts: Rc<[usize]>,
+    /// Every token the lexer produced before its first error, with its
+    /// range and the 1-indexed line of its start.
+    tokens: Vec<(Tok, TextRange, usize)>,
+    /// Whether the lexer stopped on an error after `tokens`.
+    errored: bool,
+    prefix: Option<Rc<GuardPrefix>>,
+}
+
+impl LexedSource {
+    fn new(source: &str) -> Self {
+        #[cfg(test)]
+        PREFIX_LEXES.with(|count| count.set(count.get() + 1));
+        let text = SourceText::new(source);
+        let line_starts = std::iter::once(0)
+            .chain(source.match_indices('\n').map(|(offset, _)| offset + 1))
+            .collect();
+        let mut tokens = Vec::new();
+        let mut errored = false;
+        for result in lex(source, Mode::Module) {
+            let Ok((token, range)) = result else {
+                errored = true;
+                break;
+            };
+            let line = text.line_for_offset(usize::from(range.start()));
+            tokens.push((token, range, line));
+        }
+        Self {
+            source: source.to_owned(),
+            line_starts,
+            tokens,
+            errored,
+            prefix: None,
+        }
+    }
+}
+
 thread_local! {
-    static LAST_PREFIX: std::cell::RefCell<Option<Rc<GuardPrefix>>> = const { std::cell::RefCell::new(None) };
+    static LAST_LEXED: std::cell::RefCell<Option<LexedSource>> = const { std::cell::RefCell::new(None) };
     #[cfg(test)]
     pub(super) static PREFIX_LEXES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     #[cfg(test)]
@@ -19,12 +62,11 @@ thread_local! {
 /// Source facts shared by adjacent guarded writes in one owner. A byte end
 /// belongs to the token's starting physical line, even for a multiline string.
 pub(super) struct GuardPrefix {
-    source: String,
     owner_start: usize,
     owner_end: usize,
     parameters: Vec<String>,
     pub(super) body_start: usize,
-    pub(super) starts: Vec<usize>,
+    pub(super) starts: Rc<[usize]>,
     pub(super) ends: Vec<Option<usize>>,
     eligible: Vec<bool>,
 }
@@ -36,41 +78,37 @@ pub(super) fn safe_prefix(
     source: &str,
     changed_index: usize,
 ) -> Option<Rc<GuardPrefix>> {
-    LAST_PREFIX.with_borrow_mut(|last| {
-        let prefix = match last {
-            Some(prefix)
-                if prefix.eligible.len() > changed_index
-                    && prefix.owner_start == owner.start_line
-                    && prefix.owner_end == owner.end_line
-                    && prefix.source == source
-                    && prefix
-                        .parameters
-                        .iter()
-                        .eq(owner.parameters.iter().map(|p| &p.name)) =>
-            {
-                prefix
-            }
-            _ => last.insert(Rc::new(GuardPrefix::read(
-                owner,
-                source,
-                owner.end_line.max(changed_index.saturating_add(1)),
-            ))),
+    LAST_LEXED.with_borrow_mut(|last| {
+        let lexed = match last {
+            Some(lexed) if lexed.source == source => lexed,
+            _ => last.insert(LexedSource::new(source)),
         };
-        prefix
-            .eligible
-            .get(changed_index)
-            .copied()?
-            .then(|| Rc::clone(prefix))
+        lexed.line_starts.get(changed_index)?;
+        if let Some(prefix) = &lexed.prefix
+            && prefix.eligible.len() > changed_index
+            && prefix.owner_start == owner.start_line
+            && prefix.owner_end == owner.end_line
+            && prefix
+                .parameters
+                .iter()
+                .eq(owner.parameters.iter().map(|p| &p.name))
+        {
+            return prefix.eligible[changed_index].then(|| Rc::clone(prefix));
+        }
+        let limit = owner.end_line.max(changed_index + 1);
+        let prefix = Rc::new(GuardPrefix::read(owner, lexed, limit));
+        let eligible = prefix.eligible[changed_index];
+        lexed.prefix = Some(Rc::clone(&prefix));
+        eligible.then_some(prefix)
     })
 }
 
 impl GuardPrefix {
-    fn read(owner: &PythonOwner, source: &str, limit: usize) -> Self {
-        #[cfg(test)]
-        PREFIX_LEXES.with(|count| count.set(count.get() + 1));
-        let starts: Vec<usize> = std::iter::once(0)
-            .chain(source.match_indices('\n').map(|(offset, _)| offset + 1))
-            .collect();
+    fn read(owner: &PythonOwner, lexed: &LexedSource, limit: usize) -> Self {
+        let source = &lexed.source;
+        let starts = Rc::clone(&lexed.line_starts);
+        // An annotated parameter on a continuation line belongs to the
+        // def header, not a body statement that writes it (#15292).
         let body_start = super::guard_activation::owner_body_start(source, owner);
         let body_offset = starts.get(body_start).copied();
         let line_count = starts.len().min(limit);
@@ -79,8 +117,13 @@ impl GuardPrefix {
         let mut bindings = BindingPrefix::default();
         let mut next_line = 0usize;
         let mut blocked = false;
-        for result in lex(source, Mode::Module) {
-            let Ok((token, range)) = result else {
+        let replay = lexed
+            .tokens
+            .iter()
+            .map(Ok)
+            .chain(lexed.errored.then_some(Err(())));
+        for result in replay {
+            let Ok((token, range, token_line)) = result else {
                 // The old prefix read stops on the first successful token
                 // *after* the queried line. A failure before that lookahead
                 // also refuses the last successfully lexed physical line.
@@ -88,7 +131,7 @@ impl GuardPrefix {
                 break;
             };
             let start = usize::from(range.start());
-            let line = starts.partition_point(|&offset| offset <= start) - 1;
+            let line = token_line - 1;
             // A successful lookahead beyond the owner completes its final cut.
             if line >= line_count {
                 break;
@@ -115,7 +158,7 @@ impl GuardPrefix {
                 token,
                 Tok::Newline | Tok::Indent | Tok::Dedent | Tok::EndOfFile
             ) {
-                if prefix_blocker(&token, range, source) {
+                if prefix_blocker(token, *range, source) {
                     blocked = true;
                     continue;
                 }
@@ -126,7 +169,7 @@ impl GuardPrefix {
                 blocked = bindings.blocks_cut();
                 bindings = BindingPrefix::default();
             } else {
-                bindings.push(&token, owner);
+                bindings.push(token, owner);
                 blocked = bindings.blocked;
             }
         }
@@ -134,7 +177,6 @@ impl GuardPrefix {
             eligible[next_line..].fill(false);
         }
         Self {
-            source: source.to_owned(),
             owner_start: owner.start_line,
             owner_end: owner.end_line,
             parameters: owner.parameters.iter().map(|p| p.name.clone()).collect(),
@@ -427,3 +469,6 @@ fn literal_tokens_supported(
     }
     true
 }
+
+#[cfg(test)]
+mod prefix_lex_tests;
