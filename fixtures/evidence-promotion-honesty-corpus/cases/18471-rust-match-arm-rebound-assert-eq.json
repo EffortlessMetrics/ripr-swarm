@@ -1,0 +1,13 @@
+{
+  "id": "rust_match_arm_rebound_assert_eq",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/rust_match_arm_rebound_assert_eq",
+  "vector": "a_local_assert_eq_ignores_the_expected_value_and_calls_a_different_match_arm",
+  "probe_family": "match_arm",
+  "assertions": [
+    { "type": "must_not_report_clean" },
+    { "type": "expected_finding_count", "count": 1 },
+    { "type": "must_not_promote" }
+  ]
+}

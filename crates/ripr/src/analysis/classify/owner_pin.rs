@@ -1179,6 +1179,16 @@ impl OwnerPinSyntax {
         index: &RustIndex,
         matches_context: bool,
     ) -> Option<AssertionRefusal> {
+        // Match-arm equalities share the repository grip's binding rule. Keep
+        // the execution rules for plain `assert!` and other families separate.
+        if family == ProbeFamily::MatchArm
+            && matches!(
+                Self::assertion_macro_name(&assertion.text).as_deref(),
+                Some("assert_eq" | "assert_ne" | "debug_assert_eq" | "debug_assert_ne")
+            )
+        {
+            return self.rebound_assertion_macro_refusal(test, assertion, index);
+        }
         let refusal = if matches_context {
             self.context_refusal(test, assertion, index, true)
         } else {
@@ -1303,6 +1313,7 @@ impl OwnerPinSyntax {
             Some("assert_eq" | "assert_ne" | "debug_assert_eq" | "debug_assert_ne") => matches!(
                 family,
                 ProbeFamily::ReturnValue
+                    | ProbeFamily::MatchArm
                     | ProbeFamily::FieldConstruction
                     | ProbeFamily::ErrorPath
                     | ProbeFamily::Predicate
@@ -1390,15 +1401,13 @@ impl OwnerPinSyntax {
     /// extracted strength is not evidence. A site that only may rebind the
     /// name (a foreign glob, an unresolved `#[macro_use]`) is not counted
     /// here. Withholds only; it never grants credit.
-    pub(in crate::analysis) fn assertion_macro_rebound(
+    pub(in crate::analysis) fn rebound_assertion_macro_refusal(
         &self,
         test: &TestSummary,
         assertion: &OracleFact,
         index: &RustIndex,
-    ) -> bool {
-        let Some(path) = outer_macro_path(&assertion.text) else {
-            return false;
-        };
+    ) -> Option<AssertionRefusal> {
+        let path = outer_macro_path(&assertion.text)?;
         let name = path.strip_prefix("r#").unwrap_or(&path);
         // The memoized whole-index binding question answers the common
         // workspace that binds none of these names without the per-test site
@@ -1409,11 +1418,19 @@ impl OwnerPinSyntax {
         // not rebind this assertion; the lookup then still reads every other
         // covering or workspace site.
         let in_scope = |site: &MacroBindingSite| !defined_after(site, assertion.line);
-        ADMITTED_ASSERTION_MACROS.contains(&name)
-            && super::activation::macro_names_rebound(index, &ADMITTED_ASSERTION_MACROS)
-            && self
-                .macro_binding_site_accepting(test, assertion.line, name, index, &in_scope)
-                .is_some_and(|(_, site)| rebinds(&site))
+        if !ADMITTED_ASSERTION_MACROS.contains(&name)
+            || !super::activation::macro_names_rebound(index, &ADMITTED_ASSERTION_MACROS)
+        {
+            return None;
+        }
+        let site = self
+            .macro_binding_site_accepting(test, assertion.line, name, index, &in_scope)
+            .filter(|(_, site)| rebinds(site))?;
+        Some(AssertionRefusal::MacroBinding {
+            name: name.to_owned(),
+            site: Some(site),
+            placement_include: None,
+        })
     }
 
     /// The outer assertion's identity, shared by admission and its refusal note.

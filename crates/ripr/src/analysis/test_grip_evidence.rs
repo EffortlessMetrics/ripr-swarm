@@ -6098,7 +6098,10 @@ fn effective_oracle_strength(
     // `macro_rules! assert_eq`) may compare nothing, so its extracted strength
     // is not evidence. Read it as unknown, never above what was extracted, and
     // before any rule below could grade it up.
-    if pin_syntax.assertion_macro_rebound(test, oracle, index) {
+    if pin_syntax
+        .rebound_assertion_macro_refusal(test, oracle, index)
+        .is_some()
+    {
         let withheld = if oracle.strength.rank() < OracleStrength::Unknown.rank() {
             oracle.strength.clone()
         } else {

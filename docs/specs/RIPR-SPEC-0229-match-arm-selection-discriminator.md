@@ -777,6 +777,12 @@ closure are also refused. Direct standard assertions and supported eagerly calle
 local check helpers retain their credit. Admission filters assertion facts while
 preserving the original test summary and assertion cardinality.
 
+For a changed arm, an equality assertion contributes discriminator evidence
+only when its bare macro name has no confirmed rebinding at that invocation
+(#18471). A module-local replacement can discard the expected value and run a
+different arm. Diff and repository analysis share the binding-site lookup.
+An unaffected equality in the same test can still discriminate the changed arm.
+
 The public API controls in `crates/ripr/tests/match_arm_assert_admission.rs` bind a
 changed unknown-option parser arm to out-of-line tests. The adversarial fixture
 `fixtures/match_arm_shadowed_assert` additionally pins this false-promotion in
