@@ -10263,7 +10263,7 @@ fn named_limitation_dynamic_assertion_not_emitted_for_heuristic_only_relation() 
 #[test]
 fn oracle_confidence_high_when_strong_oracle_and_literal_expected() {
     assert_eq!(
-        derive_oracle_confidence(&OracleStrength::Strong, &Some("42".to_string()), "toBe"),
+        derive_oracle_confidence(&OracleStrength::Strong, &Some("42".to_string()), None),
         OracleConfidence::High
     );
 }
@@ -10272,7 +10272,7 @@ fn oracle_confidence_high_when_strong_oracle_and_literal_expected() {
 #[test]
 fn oracle_confidence_medium_when_strong_oracle_and_no_literal() {
     assert_eq!(
-        derive_oracle_confidence(&OracleStrength::Strong, &None, "toBe"),
+        derive_oracle_confidence(&OracleStrength::Strong, &None, None),
         OracleConfidence::Medium
     );
 }
@@ -10281,7 +10281,7 @@ fn oracle_confidence_medium_when_strong_oracle_and_no_literal() {
 #[test]
 fn oracle_confidence_medium_for_medium_strength() {
     assert_eq!(
-        derive_oracle_confidence(&OracleStrength::Medium, &None, "toMatchSnapshot"),
+        derive_oracle_confidence(&OracleStrength::Medium, &None, None),
         OracleConfidence::Medium
     );
 }
@@ -10290,11 +10290,11 @@ fn oracle_confidence_medium_for_medium_strength() {
 #[test]
 fn oracle_confidence_low_for_weak_and_smoke() {
     assert_eq!(
-        derive_oracle_confidence(&OracleStrength::Weak, &None, "toContain"),
+        derive_oracle_confidence(&OracleStrength::Weak, &None, None),
         OracleConfidence::Low
     );
     assert_eq!(
-        derive_oracle_confidence(&OracleStrength::Smoke, &None, "toBeTruthy"),
+        derive_oracle_confidence(&OracleStrength::Smoke, &None, None),
         OracleConfidence::Low
     );
 }
@@ -23431,10 +23431,10 @@ mod module_entry_tests;
 mod module_value_read_tests;
 mod namespace_reexport_tests;
 mod nested_callback_tests;
-mod oracle_disclosure_tests;
 mod nullish_chain_tests;
 mod object_row_callback_comment_tests;
 mod object_row_tests;
+mod oracle_disclosure_tests;
 mod out_dir_specifier_tests;
 mod overloaded_method_factory_tests;
 mod overwritten_method_tests;

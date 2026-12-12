@@ -1617,8 +1617,11 @@ pub(crate) fn expect_assertion_from_expression(
             _ => expected_value_or_variant,
         };
 
-    let oracle_confidence =
-        derive_oracle_confidence(&oracle_strength, &expected_value_or_variant, matcher);
+    let oracle_confidence = derive_oracle_confidence(
+        &oracle_strength,
+        &expected_value_or_variant,
+        error_payload.as_ref(),
+    );
 
     Some(TypeScriptAssertion {
         matcher: matcher.to_string(),
@@ -1808,8 +1811,11 @@ pub(crate) fn ava_assertion_from_expression(
         (oracle_kind, oracle_strength)
     };
 
-    let oracle_confidence =
-        derive_oracle_confidence(&oracle_strength, &expected_value_or_variant, method);
+    let oracle_confidence = derive_oracle_confidence(
+        &oracle_strength,
+        &expected_value_or_variant,
+        error_payload.as_ref(),
+    );
 
     Some(TypeScriptAssertion {
         matcher: method.to_string(),
@@ -2659,8 +2665,11 @@ fn assert_call_assertion(
         }
         (None, None) => expected_argument_metadata(expected_arg, source),
     };
-    let oracle_confidence =
-        derive_oracle_confidence(&oracle_strength, &expected_value_or_variant, method);
+    let oracle_confidence = derive_oracle_confidence(
+        &oracle_strength,
+        &expected_value_or_variant,
+        error_payload.as_ref(),
+    );
     let rendered_call = match &error_payload {
         Some(payload) => format!("{callee_text}(..., {})", payload.expected),
         None => format!("{callee_text}(...)"),
@@ -2993,8 +3002,11 @@ pub(crate) fn chai_expect_assertion_from_expression(
         .filter(|_| takes_expected);
     let (expected_value_or_variant, has_dynamic_matcher_arg) =
         expected_argument_metadata(expected_arg, source);
-    let oracle_confidence =
-        derive_oracle_confidence(&oracle_strength, &expected_value_or_variant, terminal);
+    let oracle_confidence = derive_oracle_confidence(
+        &oracle_strength,
+        &expected_value_or_variant,
+        error_payload.as_ref(),
+    );
     let mut rendered = format!("{expect_text}(...)");
     for word in &chain {
         rendered.push('.');
@@ -4178,27 +4190,25 @@ pub(crate) fn extract_matcher_expected_value(
 pub(crate) fn derive_oracle_confidence(
     strength: &OracleStrength,
     expected_value_or_variant: &Option<String>,
-    matcher: &str,
+    error_payload: Option<&TypeScriptErrorPayload>,
 ) -> OracleConfidence {
+    // Error messages live on the payload. Keep them out of the ordinary
+    // expected value, which the classifier uses to compare returned values.
+    let literal_message = matches!(
+        error_payload.map(|payload| payload.kind),
+        Some(
+            TypeScriptErrorPayloadKind::ThrowsLiteral
+                | TypeScriptErrorPayloadKind::RejectsThrowLiteral
+                | TypeScriptErrorPayloadKind::ChaiThrowLiteral
+        )
+    );
     match strength {
-        OracleStrength::Strong => {
-            if expected_value_or_variant.is_some() {
-                OracleConfidence::High
-            } else {
-                // Strong matcher but no concrete literal arg (dynamic, or
-                // matcher takes no arg like `toBeTruthy`).
-                OracleConfidence::Medium
-            }
+        OracleStrength::Strong if expected_value_or_variant.is_some() || literal_message => {
+            OracleConfidence::High
         }
-        OracleStrength::Medium => OracleConfidence::Medium,
-        OracleStrength::Weak => OracleConfidence::Low,
-        OracleStrength::Smoke => OracleConfidence::Low,
-        OracleStrength::Unknown | OracleStrength::None => {
-            // For error variant: oracle_kind=ExactErrorVariant, strength=Strong,
-            // but we check matcher to handle toThrow/toThrowError separately.
-            let _ = matcher;
-            OracleConfidence::Unknown
-        }
+        OracleStrength::Strong | OracleStrength::Medium => OracleConfidence::Medium,
+        OracleStrength::Weak | OracleStrength::Smoke => OracleConfidence::Low,
+        OracleStrength::Unknown | OracleStrength::None => OracleConfidence::Unknown,
     }
 }
 

@@ -19,6 +19,8 @@
 
 use super::*;
 
+mod omitted_assertion;
+
 /// A named TypeScript limitation derived from a real detected TypeScript construct.
 ///
 /// Each limitation carries the taxonomy `name` (the `typescript_limitation: <name>`
@@ -833,7 +835,14 @@ pub(crate) fn named_limitations_for_oracle_candidates(
             }
             continue;
         }
-        if !saw_oracle_helper_gated
+        if candidate.test.assertions.is_empty()
+            && let Some(gap) = omitted_assertion::limitation(owner, candidate.test)
+        {
+            saw_custom_matcher |= gap.name == "typescript_custom_matcher_unresolved";
+            if !limitations.iter().any(|existing| existing.name == gap.name) {
+                limitations.push(gap);
+            }
+        } else if !saw_oracle_helper_gated
             && candidate.test.assertions.is_empty()
             && let Some((helper_name, helper_line)) =
                 oracle_helper_gated_call(owner, candidate.test)
