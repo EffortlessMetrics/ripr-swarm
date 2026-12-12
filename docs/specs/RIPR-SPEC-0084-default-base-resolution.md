@@ -351,8 +351,11 @@ user's own system or global configuration gives it, or to nothing, and sets
 `log.showSignature=false` so `gpg.program` is not run on `git log`. A driver
 the user installed globally keeps working, including a `required` key
 written with no value, which stays true. The listing is read before each
-call and is not cached, runs inside the caller's deadline (a zero deadline
-starts no process), and an inherited `GIT_CONFIG` is removed so the listing
+call and is not cached, and runs inside the caller's deadline (a zero deadline
+starts no listing). A call that cannot run a filter driver starts no listing
+at all: the root probes and the `cat-file --batch` object session are among
+them, so each waits no longer than its own deadline, and a zero-budget object
+session enforces zero itself. An inherited `GIT_CONFIG` is removed so the listing
 reads the same configuration the call does. When the filter listing cannot be
 read, is ended by a signal, is truncated, or names a driver that cannot be reset on the command
 line, ripr does not run Git in that repository (Unix proof).
@@ -484,6 +487,7 @@ pointer; a moved submodule commit still is (Unix proof).
 - `crates/ripr/src/git_helper_pin_tests.rs::inherited_git_config_selector_is_removed_from_every_call`
 - `crates/ripr/src/git_helper_pin_tests.rs::clean_filter_added_to_an_included_file_does_not_run`
 - `crates/ripr/src/git_helper_pin_tests.rs::filter_listing_runs_inside_the_callers_deadline`
+- `crates/ripr/src/git_helper_pin_tests.rs::root_probes_and_the_object_session_start_no_filter_listing`
 - `crates/ripr/src/git_helper_pin_tests.rs::submodule_examining_calls_get_pointers_only`
 - `crates/ripr/tests/hostile_repos.rs::submodule_repository_helper_does_not_run`
 - `crates/ripr/tests/cli_smoke/offline_network.rs::offline_partial_clone_names_the_missing_download_not_object_damage`
