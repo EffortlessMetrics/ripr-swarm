@@ -47,6 +47,45 @@ fn a_reject_call_is_a_site() {
 }
 
 #[test]
+fn an_executor_parameter_named_reject_is_not_a_site() {
+    // #19416: the parameter rejects nothing; only the call below does.
+    for head in [
+        "new Promise((resolve, reject) => {",
+        "new Promise(function (resolve, reject) {",
+        "new Promise((resolve: Done, reject: Fail) => {",
+    ] {
+        let owner = format!(
+            "function f (a) {{\n  return {head}\n    if (a) reject(new Error('x'))\n    resolve(a)\n  }})\n}}"
+        );
+        assert_eq!(
+            other_throw_sites(&owner, "nothing"),
+            Some(vec!["reject(new Error('x'))".to_string()]),
+            "{head}"
+        );
+    }
+}
+
+#[test]
+fn a_reject_reference_handed_on_stays_a_site_that_may_carry_any_message() {
+    // `.catch(reject)` forwards an error ripr cannot read, like `throw err`.
+    for forward in [
+        "run().then(resolve).catch(reject)",
+        "run().then(resolve, reject)",
+        "stream.on('error', reject)",
+    ] {
+        let owner = format!(
+            "function f (run, stream) {{\n  return new Promise((resolve, reject) => {{\n    {forward}\n  }})\n}}"
+        );
+        let sites = other_throw_sites(&owner, "nothing").unwrap_or_default();
+        assert_eq!(sites, vec!["reject".to_string()], "{forward}");
+        assert!(
+            sites.iter().all(|site| site_may_carry(site, "x")),
+            "{forward}"
+        );
+    }
+}
+
+#[test]
 fn unreadable_or_built_messages_may_carry_any_message() {
     assert!(site_may_carry("throw err", "x"));
     assert!(site_may_carry("throw new Error(msg)", "x"));

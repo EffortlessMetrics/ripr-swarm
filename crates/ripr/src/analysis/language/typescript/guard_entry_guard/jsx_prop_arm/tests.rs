@@ -116,6 +116,20 @@ fn refuses_a_defaulted_renamed_or_reused_prop() {
         None,
         "`children` comes from the element body, not an attribute"
     );
+    // #18821: React never passes `key` to the component and, before React
+    // 19, not `ref` either, so `<Btn key="x" />` does not make `key` truthy.
+    for reserved in ["key", "ref"] {
+        let owner = BTN.replace("loading", reserved);
+        assert_eq!(
+            arm(
+                &owner,
+                &NEW.replace("loading", reserved),
+                &OLD.replace("loading", reserved)
+            ),
+            None,
+            "`{reserved}` is kept by React, not passed as a prop"
+        );
+    }
     let renamed = BTN.replace("({ loading }", "({ busy: loading }");
     assert_eq!(arm(&renamed, NEW, OLD), None, "a rename is not read");
     let whole_default = BTN.replace(

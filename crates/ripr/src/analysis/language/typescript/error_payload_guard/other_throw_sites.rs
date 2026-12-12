@@ -9,7 +9,7 @@
 
 use super::*;
 
-/// The source text of every `throw` statement and `reject` call in the
+/// The source text of every `throw` statement and `reject` call or reference in the
 /// owner except one changed site: the first statement that holds a line
 /// equal to `changed_line`. `None` when the owner source is unread or ripr
 /// cannot map its masked text back to the source.
@@ -23,7 +23,7 @@ pub(super) fn other_throw_sites(owner_source: &str, changed_line: &str) -> Optio
     let mut sites = Vec::new();
     for start in keyword_starts(&masked, "throw")
         .into_iter()
-        .chain(keyword_starts(&masked, "reject"))
+        .chain(reject_site_starts(&masked))
     {
         let end = statement_end(&masked, start);
         let text = owner_source.get(start..end)?;
@@ -84,6 +84,56 @@ fn keyword_starts(masked: &str, word: &str) -> Vec<usize> {
         })
         .map(|(at, _)| at)
         .collect()
+}
+
+/// Byte offsets where `reject` is a site: every whole-word `reject` except
+/// a parameter declaration (#19416). The executor parameter in
+/// `new Promise((resolve, reject) => ...)` rejects nothing by itself. A call
+/// `reject(err)` and a reference handed on, such as `.catch(reject)`, stay
+/// sites: the reference forwards an error ripr cannot read, like `throw err`.
+fn reject_site_starts(masked: &str) -> Vec<usize> {
+    keyword_starts(masked, "reject")
+        .into_iter()
+        .filter(|at| !is_parameter_declaration(masked, *at))
+        .collect()
+}
+
+/// Whether the name at `at` sits directly in a parameter list: the
+/// enclosing `( ... )` is followed by `=>` or by a function body `{`.
+fn is_parameter_declaration(masked: &str, at: usize) -> bool {
+    let mut depth = 0usize;
+    let mut open = None;
+    for (offset, ch) in masked[..at].char_indices().rev() {
+        match ch {
+            ')' | ']' | '}' => depth += 1,
+            '(' | '[' | '{' if depth > 0 => depth -= 1,
+            '(' => {
+                open = Some(offset);
+                break;
+            }
+            // Inside a destructuring pattern or a block, not a plain list.
+            '[' | '{' => return false,
+            _ => {}
+        }
+    }
+    let Some(open) = open else {
+        return false;
+    };
+    let mut depth = 0usize;
+    for (offset, ch) in masked[open..].char_indices() {
+        match ch {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    let after = masked[open + offset + 1..].trim_start();
+                    return after.starts_with("=>") || after.starts_with('{');
+                }
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 /// The end of the statement starting at `start`: a `;` or line break at

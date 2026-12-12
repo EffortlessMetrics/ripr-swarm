@@ -116,7 +116,9 @@ pub(crate) fn changed_prop_arm(
     };
     // `children` comes from the element body (`<Owner>text</Owner>`), not
     // from an attribute, so an absent attribute does not make it undefined.
-    if prop == "children"
+    // React keeps `key` for itself and, before React 19, `ref` too (#18821):
+    // the component reads `undefined` whatever the attribute says.
+    if matches!(prop, "children" | "key" | "ref")
         || !is_plain_identifier(prop)
         || !owner_binds_prop_plainly(owner_source, prop, source_type)
     {
