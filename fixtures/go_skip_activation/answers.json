@@ -1,0 +1,106 @@
+{
+  "base_sha256": "73e15b351c1c006b87d3f0bb019f8aa436277816b75f9ed8da6241cb87059f2a",
+  "source_sha256": "607b549da167381134cb1f34287ed6a932c1baa32fe841f9df3a392b55b83bc1",
+  "tests_sha256": "1a463ac5113dea77d363c328f6f9614b5f8ba116533b5cdaded79bb132755f3a",
+  "module_sha256": "46db7efe46b56ef7a9e8f60a1652f3b224fd014f5b164cdbff19b5c377301f98",
+  "patch_sha256": "fdcc172fa2af1b4d0db1b902026f9ba8eaf442cf62410c922dd828737ebc51c4",
+  "owner": "Allowed",
+  "base_probe": [
+    51,
+    56
+  ],
+  "head_probe": [
+    51,
+    57
+  ],
+  "short_modes": [
+    false,
+    true,
+    null
+  ],
+  "selected": "TestModes/active",
+  "rows": [
+    {
+      "path": "TestModes/skipped",
+      "call": [
+        135,
+        145
+      ],
+      "blocker": [
+        110,
+        128
+      ],
+      "when_matching": [
+        "skip",
+        "skip",
+        "skip"
+      ],
+      "when_selected": "selector_mismatch"
+    },
+    {
+      "path": "TestModes/length",
+      "call": [
+        268,
+        278
+      ],
+      "blocker": [
+        220,
+        230
+      ],
+      "when_matching": [
+        "eligible",
+        "skip",
+        "unknown"
+      ],
+      "when_selected": "selector_mismatch"
+    },
+    {
+      "path": "TestModes/conditional",
+      "call": [
+        413,
+        423
+      ],
+      "blocker": [
+        351,
+        385
+      ],
+      "when_matching": [
+        "unknown",
+        "unknown",
+        "unknown"
+      ],
+      "when_selected": "selector_mismatch"
+    },
+    {
+      "path": "TestModes/active",
+      "call": [
+        492,
+        502
+      ],
+      "blocker": null,
+      "when_matching": [
+        "eligible",
+        "eligible",
+        "eligible"
+      ],
+      "when_selected": "eligible"
+    },
+    {
+      "path": "TestParent/blocked",
+      "call": [
+        615,
+        625
+      ],
+      "blocker": [
+        563,
+        574
+      ],
+      "when_matching": [
+        "parent_skip",
+        "parent_skip",
+        "parent_skip"
+      ],
+      "when_selected": "selector_mismatch"
+    }
+  ]
+}

@@ -1438,6 +1438,7 @@ golden fixtures/glob_import_qualified_other_module/expected human.txt
 golden fixtures/go_example_empty_output/expected human.txt
 golden fixtures/go_receiver_owner/expected human.txt
 golden fixtures/go_same_line_predicates/expected human.txt
+golden fixtures/go_skip_activation/expected human.txt
 golden fixtures/go_subtest_registration/expected human.txt
 golden fixtures/go_threshold_clamp/expected human.txt
 golden fixtures/go_threshold_discount/expected human.txt

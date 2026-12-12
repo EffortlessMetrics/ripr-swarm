@@ -253,6 +253,71 @@ fn same_line_predicates() -> Result {
 }
 
 #[test]
+fn skip_activation() -> Result {
+    let Subject { tests, answers, .. } = load("go_skip_activation", "n > 0", "n >= 0")?;
+    assert_eq!(answers["owner"], "Allowed");
+    assert_eq!(
+        answers["short_modes"],
+        serde_json::json!([false, true, null])
+    );
+    assert_eq!(answers["selected"], "TestModes/active");
+    let cases = [
+        (
+            "TestModes/skipped",
+            Some(r#"s.Skip("disabled")"#),
+            ["skip"; 3],
+        ),
+        (
+            "TestModes/length",
+            Some("tt.Short()"),
+            ["eligible", "skip", "unknown"],
+        ),
+        (
+            "TestModes/conditional",
+            Some(r#"os.Getenv("RIPR_SKIP_EDGE") == "1""#),
+            ["unknown"; 3],
+        ),
+        ("TestModes/active", None, ["eligible"; 3]),
+        (
+            "TestParent/blocked",
+            Some("t.SkipNow()"),
+            ["parent_skip"; 3],
+        ),
+    ];
+    let rows = answers["rows"]
+        .as_array()
+        .ok_or("missing activation cases")?;
+    assert_eq!(rows.len(), cases.len());
+    let calls: Vec<_> = tests.match_indices("Allowed(0)").map(|(i, _)| i).collect();
+    assert_eq!(calls.len(), cases.len());
+    for ((path, blocker, states), (row, offset)) in cases.into_iter().zip(rows.iter().zip(calls)) {
+        assert_eq!(row["path"], path);
+        assert_eq!(at(&tests, &row["call"])?, "Allowed(0)");
+        assert_eq!(bounds(&row["call"])?[0], offset);
+        let (parent, child) = path.split_once('/').ok_or("expected subtest")?;
+        let prefix = &tests[..offset];
+        let function = prefix.rsplit_once("func Test").ok_or("missing test")?.1;
+        assert!(function.starts_with(&parent[4..]));
+        let call = function.rsplit_once("t.Run(").ok_or("missing child")?.1;
+        assert!(call.starts_with(&format!(r#""{child}","#)));
+        if let Some(blocker) = blocker {
+            assert_eq!(at(&tests, &row["blocker"])?, blocker);
+            assert!(bounds(&row["blocker"])?[1] <= offset);
+        } else {
+            assert!(row["blocker"].is_null());
+        }
+        assert_eq!(row["when_matching"], serde_json::json!(states));
+        let selected = if path == "TestModes/active" {
+            "eligible"
+        } else {
+            "selector_mismatch"
+        };
+        assert_eq!(row["when_selected"], selected);
+    }
+    Ok(())
+}
+
+#[test]
 fn threshold_discount() -> Result {
     threshold(
         "go_threshold_discount",
