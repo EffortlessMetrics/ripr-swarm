@@ -45,13 +45,10 @@ Evidence
   - observation yes: Strongest extracted Python oracle kind: `exact_value` (rank 5)
   - discriminator yes: Related Python test uses an `exact_value` oracle; static evidence suggests the changed behavior is discriminated
   - local flow reaches unknown sink: return age > 18 (line 2) — ripr could not classify where the changed value ends up; propagation confidence is limited
-  - related test tests/test_ages.py:7 test_threshold uses strong exact value oracle: assert is_adult(age) is False
+  - related test tests/test_ages.py:7 test_threshold uses strong exact value oracle: assert is_adult(age) is True
   - source function argument value age = 17 at line 9
   - source function argument value age = 18 at line 9
   - source function argument value age == 18 at line 9
-  - source function argument value age = 17 at line 11
-  - source function argument value age = 18 at line 11
-  - source function argument value age == 18 at line 11
 
 Weakness
   - Related Python test reaches `is_adult` with an `exact_value` oracle. Static evidence suggests the changed behavior is observed under an exact-value check

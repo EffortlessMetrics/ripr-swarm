@@ -22,3 +22,16 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — python_body_guard_test_input_branch_control (3)
+
+Reason:
+RIPR-SPEC-0028: #17881 control now asserts only under a branch on a parametrize argument, so it discriminates the parameter rule (review on #18189)
+
+Command:
+`cargo xtask goldens bless python_body_guard_test_input_branch_control --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

@@ -6,18 +6,19 @@ Spec: RIPR-SPEC-0108
 ## Given
 
 `return age >= 18` becomes `return age > 18` in `is_adult`. A parametrized
-test branches on one of its own arguments and returns early in one branch:
+test asserts only under a branch on one of its own arguments:
 
 ```python
-@pytest.mark.parametrize(("age", "expected"), [(18, True), (17, None)])
-def test_threshold(age, expected):
-    if expected is None:
-        assert is_adult(age) is False
-        return
-    assert is_adult(age) is expected
+@pytest.mark.parametrize(("age", "check"), [(18, True), (17, False)])
+def test_threshold(age, check):
+    if check:
+        assert is_adult(age) is True
 ```
 
-The row `(18, True)` fails after the edit.
+The row `(18, True)` fails after the edit. Every assertion sits under the
+branch, so reading `check` as a name the test does not set would demote the
+finding to `static_unknown`; the fixture discriminates the parameter rule
+(review on #18189).
 
 ## When
 
@@ -25,7 +26,7 @@ The row `(18, True)` fails after the edit.
 
 ## Then
 
-The condition reads `expected`, a parameter of the test, so the branch is not
+The condition reads `check`, a parameter of the test, so the branch is not
 a body guard (#17881) and the finding keeps `exposed`.
 
 The expected static class per finding (machine-checked against

@@ -153,8 +153,23 @@ fn read_body_guard(test: &PythonTest) -> Option<BodyGuard> {
         }
     }
     calls_set_names(body, &mut own);
+    // A module the test sets is set under every local name that binds it:
+    // `import os as operating_system` makes `monkeypatch.setenv(..)` set
+    // `operating_system` too (review on #18189). Only plain `import M as A`
+    // aliases of the same module count; a `from M import name` binds
+    // something else.
+    let set_modules = own.clone();
+    for import in &test.imports {
+        if import.source_module.is_empty()
+            && import.alias != import.imported
+            && set_modules.contains(&import.imported)
+        {
+            own.push(import.alias.clone());
+        }
+    }
     let mut scan = Scan {
         own: &own,
+        presence: false,
         guarded: 0,
         unguarded: 0,
         first: None,
@@ -178,6 +193,11 @@ fn read_body_guard(test: &PythonTest) -> Option<BodyGuard> {
 
 struct Scan<'a> {
     own: &'a [String],
+    /// Count assertions only, without reading guards: `shows_assertion` asks
+    /// whether a block holds one, and reading nested guards there rescanned
+    /// every inner chain per level (exponential in the nesting depth; review
+    /// on #18189).
+    presence: bool,
     guarded: usize,
     unguarded: usize,
     /// Control, byte offset of the `if` and range of its condition.
@@ -204,6 +224,7 @@ impl Scan<'_> {
                         self.count(guarded);
                     }
                 }
+                Stmt::If(branch) if self.presence => self.branches(branch, guarded),
                 Stmt::If(branch) => {
                     let outside = reads_only_outside_names(&branch.test, self.own);
                     if outside && top && chain_exits_outside(branch, self.own) {
@@ -368,26 +389,56 @@ fn exits_without_asserting(statements: &[Stmt]) -> bool {
     statements.iter().any(exits_quietly) && !asserts_directly(statements)
 }
 
-/// An `assert`, an `.assert*(...)` call or an asserting `with` block among
-/// the branch's own statements. A bare-name call does not count, even one
-/// spelled `assert_*`: the body scan cannot see whether a helper such as
-/// `assertion_note("skip")` checks anything, so a branch that calls one and
-/// leaves stays a guard and the reading fails closed (review on #18189).
+/// Whether the branch certainly checks something before it leaves: an
+/// `assert`, a `self.assert*(...)` unittest call, a `*.testing.assert*(...)`
+/// call (`np.testing`, `pd.testing`), an asserting `with` block, or one of
+/// these inside a `with` body, a `finally`, or a `try` body with no handler.
+/// Any other call does not count, even one spelled `assert_*`: the body scan
+/// cannot see whether `assertion_note("skip")` or `notes.assertion_note(..)`
+/// checks anything, so a branch that calls one and leaves stays a guard and
+/// the reading fails closed (review on #18189).
 fn asserts_directly(statements: &[Stmt]) -> bool {
     statements.iter().any(|statement| match statement {
         Stmt::Assert(_) => true,
-        Stmt::Expr(expr) => matches!(
-            expr.value.as_ref(),
-            Expr::Call(call) if matches!(
-                call.func.as_ref(),
-                Expr::Attribute(attribute) if attribute.attr.as_str().starts_with("assert")
-            )
-        ),
-        Stmt::With(node) => node
-            .items
-            .iter()
-            .any(|item| context_asserts(&item.context_expr)),
+        Stmt::Expr(expr) => {
+            matches!(expr.value.as_ref(), Expr::Call(call) if is_known_assert_call(call))
+        }
+        Stmt::With(node) => {
+            node.items
+                .iter()
+                .any(|item| context_asserts(&item.context_expr))
+                || asserts_directly(&node.body)
+        }
+        Stmt::AsyncWith(node) => {
+            node.items
+                .iter()
+                .any(|item| context_asserts(&item.context_expr))
+                || asserts_directly(&node.body)
+        }
+        Stmt::Try(node) => {
+            asserts_directly(&node.finalbody)
+                || (node.handlers.is_empty() && asserts_directly(&node.body))
+        }
+        Stmt::TryStar(node) => {
+            asserts_directly(&node.finalbody)
+                || (node.handlers.is_empty() && asserts_directly(&node.body))
+        }
         _ => false,
+    })
+}
+
+/// `self.assertEqual(..)` or `np.testing.assert_allclose(..)`: a call whose
+/// assertion identity is established by its receiver, not by the method
+/// name's prefix alone.
+fn is_known_assert_call(call: &ast::ExprCall) -> bool {
+    let Expr::Attribute(attribute) = call.func.as_ref() else {
+        return false;
+    };
+    if !attribute.attr.as_str().starts_with("assert") {
+        return false;
+    }
+    expr_full_name(&attribute.value).is_some_and(|receiver| {
+        receiver == "self" || receiver.rsplit('.').next() == Some("testing")
     })
 }
 
@@ -553,6 +604,7 @@ fn every_branch_asserts(branch: &ast::StmtIf) -> bool {
 fn shows_assertion(statements: &[Stmt]) -> bool {
     let mut scan = Scan {
         own: &[],
+        presence: true,
         guarded: 0,
         unguarded: 0,
         first: None,

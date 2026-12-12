@@ -40,7 +40,7 @@ fn function(body: &str) -> String {
     format!("{HEADER}def test_threshold():\n{body}\n")
 }
 
-const DEAD_BODIES: [(&str, &str, &str); 13] = [
+const DEAD_BODIES: [(&str, &str, &str); 15] = [
     (
         "    if not os.environ.get(\"RUN_SLOW\"):\n        return\n    assert is_adult(18) is True",
         GUARDED_EXIT,
@@ -95,6 +95,19 @@ const DEAD_BODIES: [(&str, &str, &str); 13] = [
     ),
     (
         "    if sys.platform == \"plan9\":\n        assert_adult(18)\n        return\n    assert is_adult(18) is True",
+        GUARDED_EXIT,
+        "sys.platform == \"plan9\"",
+    ),
+    // An attribute call spelled `assert*` on an unknown receiver is no more
+    // an established assertion than the bare name, and an assertion a
+    // handler can swallow is not certain to fail the test (review on #18189).
+    (
+        "    if sys.platform == \"plan9\":\n        notes.assertion_note(\"skip\")\n        return\n    assert is_adult(18) is True",
+        GUARDED_EXIT,
+        "sys.platform == \"plan9\"",
+    ),
+    (
+        "    if sys.platform == \"plan9\":\n        try:\n            assert is_adult(18) is True\n        except AssertionError:\n            pass\n        return\n    assert is_adult(18) is True",
         GUARDED_EXIT,
         "sys.platform == \"plan9\"",
     ),
@@ -311,6 +324,11 @@ fn honest_conditional_shapes_keep_their_credit() -> Result<(), String> {
         // The branch asserts before it leaves, so the code after it is its
         // implicit `else` and an assertion runs either way (review on #18189).
         "    if sys.platform == \"plan9\":\n        assert is_adult(18) is True\n        return\n    assert is_adult(18) is True",
+        // A certain assertion nested in `try`/`finally`, a `with` body or a
+        // `*.testing` call counts as the branch's own (review on #18189).
+        "    if sys.platform == \"plan9\":\n        try:\n            assert is_adult(18) is True\n        finally:\n            pass\n        return\n    assert is_adult(18) is True",
+        "    if sys.platform == \"plan9\":\n        with open(__file__):\n            assert is_adult(18) is True\n        return\n    assert is_adult(18) is True",
+        "    if sys.platform == \"plan9\":\n        np.testing.assert_equal(is_adult(18), True)\n        return\n    assert is_adult(18) is True",
         "    if sys.platform == \"plan9\":\n        self_check = is_adult(18)\n        assert self_check is True\n        return\n    elif os.name == \"nt\":\n        assert is_adult(18) is True\n        return\n    assert is_adult(18) is True",
     ] {
         assert_eq!(
@@ -319,5 +337,45 @@ fn honest_conditional_shapes_keep_their_credit() -> Result<(), String> {
             "{body}"
         );
     }
+    Ok(())
+}
+
+/// A module the test sets through `monkeypatch.setenv` is the test's own
+/// under its import alias too (review on #18189).
+#[test]
+fn a_set_module_is_the_tests_own_under_its_alias() -> Result<(), String> {
+    let source = "import os as operating_system\nfrom src.ages import is_adult\n\n\ndef test_threshold(monkeypatch):\n    monkeypatch.setenv(\"RUN_SLOW\", \"1\")\n    if operating_system.environ.get(\"RUN_SLOW\"):\n        assert is_adult(18) is True\n";
+    let tests = extract_tests(Path::new("tests/test_ages.py"), source);
+    let test = tests.first().ok_or("expected one test")?;
+    assert_eq!(body_guard(test).map(|guard| guard.control), None);
+    // Without the alias import, `operating_system` is a name nothing sets.
+    let unbound = source.replacen("import os as operating_system\n", "", 1);
+    let tests = extract_tests(Path::new("tests/test_ages.py"), &unbound);
+    let test = tests.first().ok_or("expected one test")?;
+    assert_eq!(
+        body_guard(test).map(|guard| guard.control),
+        Some(GUARDED_ASSERTIONS)
+    );
+    Ok(())
+}
+
+/// A deep chain of nested guards is read in time linear in its depth: the
+/// assertion-presence scans no longer read guards, so each level is scanned a
+/// bounded number of times (review on #18189). Before, every level rescanned
+/// the rest of the chain about 2.6 times over, so this depth took hours.
+#[test]
+fn a_deep_guard_chain_is_read_without_rescanning() -> Result<(), String> {
+    let depth = 40;
+    let mut body = String::new();
+    for level in 0..depth {
+        body.push_str(&" ".repeat(4 * (level + 1)));
+        body.push_str(&format!("if FLAG_{level}:\n"));
+    }
+    body.push_str(&" ".repeat(4 * (depth + 1)));
+    body.push_str("assert is_adult(18) is True");
+    assert_eq!(
+        guard_of("", &body)?,
+        Some((GUARDED_ASSERTIONS, "FLAG_0".to_string()))
+    );
     Ok(())
 }

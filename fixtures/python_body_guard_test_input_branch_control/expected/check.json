@@ -55,15 +55,14 @@
         {"stage":"observe","state":"yes","confidence":"low"},
         {"stage":"discriminate","state":"yes","confidence":"low"}
       ],
-      "evidence_path": ["reach yes: 1 related Python test(s) found for owner `is_adult`", "infection yes: Changed Python expression can alter preview-classified predicate behavior: `return age > 18`", "propagation weak: Changed Python fallback expression can propagate through selected behavior; preview evidence does not prove the concrete downstream sink.", "observation yes: Strongest extracted Python oracle kind: `exact_value` (rank 5)", "discriminator yes: Related Python test uses an `exact_value` oracle; static evidence suggests the changed behavior is discriminated.", "local flow reaches unknown sink: return age > 18 (line 2)", "related test tests/test_ages.py:7 test_threshold uses strong exact value oracle: assert is_adult(age) is False", "source function argument value age = 17 at line 9", "source function argument value age = 18 at line 9", "source function argument value age == 18 at line 9", "source function argument value age = 17 at line 11", "source function argument value age = 18 at line 11", "source function argument value age == 18 at line 11"],
+      "evidence_path": ["reach yes: 1 related Python test(s) found for owner `is_adult`", "infection yes: Changed Python expression can alter preview-classified predicate behavior: `return age > 18`", "propagation weak: Changed Python fallback expression can propagate through selected behavior; preview evidence does not prove the concrete downstream sink.", "observation yes: Strongest extracted Python oracle kind: `exact_value` (rank 5)", "discriminator yes: Related Python test uses an `exact_value` oracle; static evidence suggests the changed behavior is discriminated.", "local flow reaches unknown sink: return age > 18 (line 2)", "related test tests/test_ages.py:7 test_threshold uses strong exact value oracle: assert is_adult(age) is True", "source function argument value age = 17 at line 9", "source function argument value age = 18 at line 9", "source function argument value age == 18 at line 9"],
       "flow_sinks": [
         {"kind":"unknown","text":"return age > 18","line":2}
       ],
-      "evidence": ["owner: is_adult", "owner_kind: function", "test_framework: pytest (test_threshold)", "test_fixtures: age, expected (test_threshold)", "test_parametrized: pytest (test_threshold)", "test_verify_command: python -m pytest tests/test_ages.py::test_threshold (test_threshold)", "related_test_relation: syntactic_call (test_threshold)", "test_oracle: exact_value strong (test_threshold)"],
+      "evidence": ["owner: is_adult", "owner_kind: function", "test_framework: pytest (test_threshold)", "test_fixtures: age, check (test_threshold)", "test_parametrized: pytest (test_threshold)", "test_verify_command: python -m pytest tests/test_ages.py::test_threshold (test_threshold)", "related_test_relation: syntactic_call (test_threshold)", "test_oracle: exact_value strong (test_threshold)"],
       "missing": ["Related Python test reaches `is_adult` with an `exact_value` oracle. Static evidence suggests the changed behavior is observed under an exact-value check."],
       "assertion_texts": {
-        "9": "assert is_adult(age) is False [parametrize age=17]",
-        "11": "assert is_adult(age) is expected [parametrize age=17]"
+        "9": "assert is_adult(age) is True [parametrize age=17]"
       },
       "activation": {
         "observed_values": [
@@ -76,30 +75,13 @@
             "line": 9,
             "value": "age = 18",
             "context": "function_argument",
-            "provenance": "assert is_adult(age) is False [parametrize age=18]"
+            "provenance": "assert is_adult(age) is True [parametrize age=18]"
           },
           {
             "line": 9,
             "value": "age == 18",
             "context": "function_argument",
-            "provenance": "assert is_adult(age) is False [parametrize age=18] | age = 18; literal operand 18"
-          },
-          {
-            "line": 11,
-            "value": "age = 17",
-            "context": "function_argument"
-          },
-          {
-            "line": 11,
-            "value": "age = 18",
-            "context": "function_argument",
-            "provenance": "assert is_adult(age) is expected [parametrize age=18]"
-          },
-          {
-            "line": 11,
-            "value": "age == 18",
-            "context": "function_argument",
-            "provenance": "assert is_adult(age) is expected [parametrize age=18] | age = 18; literal operand 18"
+            "provenance": "assert is_adult(age) is True [parametrize age=18] | age = 18; literal operand 18"
           }
         ],
         "missing_discriminators": [
@@ -115,30 +97,13 @@
           "line": 9,
           "value": "age = 18",
           "context": "function_argument",
-          "provenance": "assert is_adult(age) is False [parametrize age=18]"
+          "provenance": "assert is_adult(age) is True [parametrize age=18]"
         },
         {
           "line": 9,
           "value": "age == 18",
           "context": "function_argument",
-          "provenance": "assert is_adult(age) is False [parametrize age=18] | age = 18; literal operand 18"
-        },
-        {
-          "line": 11,
-          "value": "age = 17",
-          "context": "function_argument"
-        },
-        {
-          "line": 11,
-          "value": "age = 18",
-          "context": "function_argument",
-          "provenance": "assert is_adult(age) is expected [parametrize age=18]"
-        },
-        {
-          "line": 11,
-          "value": "age == 18",
-          "context": "function_argument",
-          "provenance": "assert is_adult(age) is expected [parametrize age=18] | age = 18; literal operand 18"
+          "provenance": "assert is_adult(age) is True [parametrize age=18] | age = 18; literal operand 18"
         }
       ],
       "missing_discriminators": [
@@ -151,7 +116,7 @@
           "line": 7,
           "oracle_strength": "strong",
           "oracle_kind": "exact_value",
-          "oracle": "assert is_adult(age) is False"
+          "oracle": "assert is_adult(age) is True"
         }
       ],
       "stop_reasons": [],
@@ -163,7 +128,7 @@
       "language_status": "preview",
       "owner_kind": "function",
       "changed_sink": "age",
-      "observed_sink": "assert is_adult(age) is False",
+      "observed_sink": "assert is_adult(age) is True",
       "oracle_alignment": "direct",
       "alignment_reason": "strong_oracle_observes_owner_name",
       "source_currentness": "candidate_current"

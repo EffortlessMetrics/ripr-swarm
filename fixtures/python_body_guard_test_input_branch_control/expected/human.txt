@@ -28,7 +28,7 @@ Start here:
     Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 1 related Python test(s) found for owner `is_adult`
     - infection yes: Changed Python expression can alter preview-classified predicate behavior: `return age > 18`
-    - 11 more detail line(s) in --format human-full
+    - 8 more detail line(s) in --format human-full
 
 Next: drill into the top finding:
   (finding id, for explain/context)
