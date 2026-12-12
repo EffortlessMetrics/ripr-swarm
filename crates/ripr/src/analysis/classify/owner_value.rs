@@ -148,6 +148,9 @@ pub(super) struct ClosedOwner {
     range: (i128, i128),
     guards: Vec<(Cond, Ret)>,
     tail: Ret,
+    /// The declared return type when the signature ends in exactly
+    /// `-> <one type name>` (#19142 reads it to match a helper's parameter).
+    returns: Option<String>,
 }
 
 struct Parser<'a> {
@@ -374,6 +377,10 @@ impl ClosedOwner {
         if signature.get(at + 1) != Some(&Token::Sym("->")) {
             return None;
         }
+        let returns = match (signature.get(at + 2), signature.len() == at + 3) {
+            (Some(Token::Ident(returned)), true) => Some(returned.clone()),
+            _ => None,
+        };
         let body = lex(&masked[open + 1..close])?;
         let mut parser = Parser {
             tokens: &body,
@@ -425,6 +432,7 @@ impl ClosedOwner {
             range,
             guards,
             tail,
+            returns,
         })
     }
 
@@ -703,6 +711,64 @@ impl ClosedChange {
             return false;
         }
         after_exit == before_exit && after != before && (pinned == after || pinned == before)
+    }
+
+    /// #19142: the one declared return type both versions share, when it is a
+    /// bare fixed-width integer name (`u8`..`u64`, `i8`..`i64`).
+    pub(super) fn fixed_width_return_type(&self) -> Option<&str> {
+        const FIXED_WIDTH: [&str; 8] = ["u8", "u16", "u32", "u64", "i8", "i16", "i32", "i64"];
+        let (after, before) = (
+            self.after.returns.as_deref()?,
+            self.before.returns.as_deref()?,
+        );
+        (after == before && FIXED_WIDTH.contains(&after)).then_some(after)
+    }
+
+    /// #19142: the owner-level value an exact pin of `expected` on
+    /// `helper(call)` stands for. Both versions run on the call's literal
+    /// arguments to plain integers, the one-parameter `helper` runs on each
+    /// to plain integers that differ, and `expected` is one of those two
+    /// helper results, so the assertion passes on one version and fails on
+    /// the other. The answer is the owner value whose helper result is
+    /// `expected`. `None` is "no evidence": anything outside the subset, an
+    /// `Ok`/`Some`/`Err` result, or a helper that maps both versions to one
+    /// value (`x / 100`, `x % 4`, a constant).
+    pub(super) fn through_helper_value(
+        &self,
+        name: &str,
+        call: &str,
+        helper: &ClosedOwner,
+        expected: &str,
+    ) -> Option<String> {
+        let arguments = call_arguments(call, name)?;
+        let Outcome::Plain(after) = self.after.run(&arguments)? else {
+            return None;
+        };
+        let Outcome::Plain(before) = self.before.run(&arguments)? else {
+            return None;
+        };
+        if helper.parameters.len() != 1 {
+            return None;
+        }
+        let Outcome::Plain(helped_after) = helper.run(&[after])? else {
+            return None;
+        };
+        let Outcome::Plain(helped_before) = helper.run(&[before])? else {
+            return None;
+        };
+        let Outcome::Plain(pinned) = literal_outcome(expected)? else {
+            return None;
+        };
+        if helped_after == helped_before {
+            return None;
+        }
+        if pinned == helped_after {
+            Some(after.to_string())
+        } else if pinned == helped_before {
+            Some(before.to_string())
+        } else {
+            None
+        }
     }
 
     /// Whether `expected` is a value neither version provably returns for
