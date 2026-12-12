@@ -112,7 +112,7 @@ jobs:
           gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" \
             | ripr pr-comments summary --root . --raw - --pull-request "$PR_NUMBER" --head-sha "$PR_HEAD_SHA" --run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           while IFS=$'\t' read -r method endpoint request message; do
-            gh api --method "$method" "repos/$GITHUB_REPOSITORY/$endpoint" --input "$request" </dev/null >/dev/null
+            gh api --method "$method" "repos/$GITHUB_REPOSITORY/$endpoint" --input "$request" </dev/null >/dev/null || { echo "::warning title=RIPR comment publish failed::RIPR could not write to this pull request (gh error above). The usual cause is a job token without pull-requests: write. To stop writing, set the RIPR_SUMMARY_COMMENT variable to false and keep RIPR_COMMENT_MODE off."; exit 1; }
             echo "$message"
           done < target/ripr/review/summary/summary.tsv
 
@@ -124,7 +124,7 @@ jobs:
         run: |
           ripr pr-comments requests --root . --pull-request "$PR_NUMBER" --head-sha "$PR_HEAD_SHA"
           while IFS=$'\t' read -r method endpoint request message; do
-            gh api --method "$method" "repos/$GITHUB_REPOSITORY/$endpoint" --input "$request" </dev/null >/dev/null
+            gh api --method "$method" "repos/$GITHUB_REPOSITORY/$endpoint" --input "$request" </dev/null >/dev/null || { echo "::warning title=RIPR comment publish failed::RIPR could not write to this pull request (gh error above). The usual cause is a job token without pull-requests: write. To stop writing, set the RIPR_SUMMARY_COMMENT variable to false and keep RIPR_COMMENT_MODE off."; exit 1; }
             echo "$message"
           done < target/ripr/review/publish/requests.tsv
 

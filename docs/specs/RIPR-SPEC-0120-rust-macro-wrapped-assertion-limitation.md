@@ -142,6 +142,12 @@ shows no assertion, a duplicate, imported or cfg-gated definition, a macro
 from another file or crate, and a call in a closure, branch or `use`-bearing
 test keep this limit.
 
+A `macro_rules!` defined as a statement of the test function's own body is read
+by the same rules, but its textual scope is that function body only (#17763): a
+call after the definition in the same body is credited as above, while a sibling
+test that calls the same name, a second definition in scope at once, and a name
+that is also defined at module level or as a `macro` item credit nothing.
+
 ### Exactly expandable same-file macro (#10650)
 
 A definition gated by exactly `#[cfg(test)]` is read as in scope: a `#[test]`
@@ -207,6 +213,14 @@ same rule, and the definition must still be live: one inside another
 macro's input, one in a block that has ended, or one shadowed by a later
 definition of the same name keeps `no_assertion`. So does a wrapper whose
 body only stringifies the macro or compares an `assert_*` variable.
+
+A statement-level call to a same-file wrapper with one expression-fragment
+arm can also name an unproven row when the arm binds input values to plain
+immutable locals and ends in a standard assertion using a bound operand
+(#17945). The call must occur after the definition, directly in the test
+body. A nested or unreachable call, a shadowed name or an assertion spelling
+inside inert macro input supplies no such witness. This changes the missing
+assertion report only.
 
 ## Fail-Closed Boundaries
 

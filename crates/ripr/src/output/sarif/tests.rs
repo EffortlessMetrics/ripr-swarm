@@ -714,6 +714,76 @@ fn sarif_discloses_incomplete_zero_finding_outcome_at_run_level() -> Result<(), 
         props["analysis_outcome"]["limitations"][0]["kind"],
         "unresolved_conflict_markers"
     );
+    // #17337: code scanning reads `invocations`, not ripr's properties, so
+    // the incomplete run also carries a notification there; input ripr could
+    // not analyze is an unsuccessful execution with an error.
+    let invocation = &sarif["runs"][0]["invocations"][0];
+    assert_eq!(invocation["executionSuccessful"], false);
+    let notification = &invocation["toolExecutionNotifications"][0];
+    assert_eq!(notification["level"], "error");
+    assert_eq!(notification["descriptor"]["id"], "analysis_incomplete");
+    assert_eq!(
+        notification["properties"]["analysis_outcome"],
+        "unsupported_input"
+    );
+    assert_eq!(
+        sarif["runs"][0]["tool"]["driver"]["notifications"][0]["id"],
+        "analysis_incomplete"
+    );
+
+    // A producer failure is an unsuccessful execution.
+    let mut failed = sample_output();
+    failed.findings.clear();
+    failed.analysis_outcome = Some(AnalysisOutcome::new(
+        AnalysisOutcomeKind::AnalysisFailed,
+        Default::default(),
+        AnalysisOutcomeCounts::default(),
+        incomplete_outcome()?.limitations,
+    )?);
+    let failed = parse_json(&render_findings_sarif(&failed, &RiprConfig::default(), &[]))?;
+    assert_eq!(
+        failed["runs"][0]["invocations"][0]["executionSuccessful"],
+        false
+    );
+
+    // A partial run keeps findings yet still discloses its outcome, and the
+    // compact renderer carries the same invocation.
+    let mut partial = sample_output();
+    partial.analysis_outcome = Some(AnalysisOutcome::new(
+        AnalysisOutcomeKind::PartialWithLimitations,
+        Default::default(),
+        AnalysisOutcomeCounts::default(),
+        incomplete_outcome()?.limitations,
+    )?);
+    let partial = parse_json(&render_findings_sarif_compact_with_budget(
+        &partial,
+        &RiprConfig::default(),
+        &[],
+        None,
+    ))?;
+    let partial_invocation = &partial["runs"][0]["invocations"][0];
+    assert_eq!(partial_invocation["executionSuccessful"], true);
+    assert_eq!(
+        partial_invocation["toolExecutionNotifications"][0]["level"],
+        "warning"
+    );
+    assert_eq!(
+        partial_invocation["toolExecutionNotifications"][0]["properties"]["analysis_outcome"],
+        "partial_with_limitations"
+    );
+
+    // Negative control: a complete run states no invocation notification.
+    let mut complete = sample_output();
+    complete.analysis_outcome = Some(complete_with_findings_outcome(1)?);
+    let complete = parse_json(&render_findings_sarif(
+        &complete,
+        &RiprConfig::default(),
+        &[],
+    ))?;
+    assert!(
+        complete["runs"][0].get("invocations").is_none(),
+        "{complete}"
+    );
     Ok(())
 }
 
@@ -1305,6 +1375,53 @@ weakly_exposed = "note"
 
     assert_eq!(result["level"], "note");
     assert_eq!(result["properties"]["severity"], "note");
+    Ok(())
+}
+
+/// #17756: a reached-class finding whose reach is not established is a
+/// `note` result, the level the human report prints, not a configured
+/// `warning`. Reach `yes` keeps `warning` (above), a configured `off` still
+/// drops the result, and the JSON contract's configured severity is not
+/// this renderer's concern.
+#[test]
+fn sarif_lowers_an_unconfirmed_reach_warning_to_note_like_the_human_report() -> Result<(), String> {
+    for class in [
+        ExposureClass::WeaklyExposed,
+        ExposureClass::ReachableUnrevealed,
+    ] {
+        for reach in [
+            stage(StageState::Weak, "tests share only a name token"),
+            stage(StageState::Unknown, "reach not established"),
+            stage(
+                StageState::Yes,
+                &format!(
+                    "{}: observes_callee_outcome",
+                    crate::domain::CALLEE_ONLY_REACH_PREFIX
+                ),
+            ),
+        ] {
+            let mut output = sample_output();
+            let finding = output.findings.first_mut().ok_or("missing finding")?;
+            finding.class = class.clone();
+            finding.ripr.reach = reach;
+            let rendered = render_findings_sarif(&output, &RiprConfig::default(), &[]);
+            let sarif = parse_json(&rendered)?;
+            let result = first_result(&sarif)?;
+            assert_eq!(result["level"], "note", "{class:?}");
+            assert_eq!(result["properties"]["severity"], "note", "{class:?}");
+
+            let mut off = RiprConfig::default();
+            off.severity.findings.weakly_exposed = crate::config::ConfigSeverity::Off;
+            off.severity.findings.reachable_unrevealed = crate::config::ConfigSeverity::Off;
+            let rendered = render_findings_sarif(&output, &off, &[]);
+            let sarif = parse_json(&rendered)?;
+            assert_eq!(
+                sarif["runs"][0]["results"].as_array().map(Vec::len),
+                Some(0),
+                "{class:?}"
+            );
+        }
+    }
     Ok(())
 }
 
