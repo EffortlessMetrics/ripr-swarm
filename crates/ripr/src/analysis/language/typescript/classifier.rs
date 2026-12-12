@@ -12738,12 +12738,13 @@ fn ts_apply_post_ladder_rules(
     if let Some(change) = context
         .old_line_text
         .and_then(|old| NullishChainChange::read(old, context.line_text, &context.owner.params))
-        && ts_nullish_operand_unreached(
+        && ts_observed_inputs_miss_nullish_change(
             &change,
             context.owner,
             context.candidates,
             context.alias_map,
             context.workspace_root,
+            Some(context.line_text),
         )
     {
         verdict.class = ExposureClass::WeaklyExposed;
@@ -14392,6 +14393,26 @@ pub(crate) fn ts_nullish_operand_unreached(
     alias_map: Option<&TsAliasMap>,
     workspace_root: Option<&Path>,
 ) -> bool {
+    ts_observed_inputs_miss_nullish_change(
+        change,
+        owner,
+        candidates,
+        alias_map,
+        workspace_root,
+        None,
+    )
+}
+
+/// Only the exposure check can use a verified spread copy (#19250).
+/// Missing-input guidance still requires the stronger direct argument.
+fn ts_observed_inputs_miss_nullish_change(
+    change: &NullishChainChange,
+    owner: &TypeScriptOwner,
+    candidates: &[TypeScriptRelatedCandidate<'_>],
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+    returned_line: Option<&str>,
+) -> bool {
     let Some(index) = owner.params.iter().position(|p| p == &change.subject) else {
         return false;
     };
@@ -14466,6 +14487,10 @@ pub(crate) fn ts_nullish_operand_unreached(
             };
             match object.map_or(ChainInput::Unknown, |object| change.input(&object)) {
                 ChainInput::Unreached => {}
+                ChainInput::Unknown
+                    if returned_line.is_some_and(|line| {
+                        change.copied_input_skips_default(candidate.test, argument, owner, line)
+                    }) => {}
                 ChainInput::Differs | ChainInput::Unknown => return false,
             }
         }
