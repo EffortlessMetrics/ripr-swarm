@@ -104,3 +104,15 @@ Command:
 
 Updated:
 - `expected/check.json`
+
+## Pending — javascript_tap_template_eval (10)
+
+Reason:
+RIPR-SPEC-0088: #17796 a TypeScript preview gap id is named on human, GitHub and SARIF as in check JSON
+
+Command:
+`cargo xtask goldens bless javascript_tap_template_eval --reason "..."`
+
+Updated:
+- `expected/human.txt`
+- `expected/human-full.txt`

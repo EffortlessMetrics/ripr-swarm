@@ -27,6 +27,7 @@ Change type
   family: return_value
   delta:  value (changes a computed value)
   owner:  javascript:src/utils.js::hasLocalConfig
+  gap id (for scripts): gap:typescript:typescript_preview:18963bba
 
 Language
   language: javascript

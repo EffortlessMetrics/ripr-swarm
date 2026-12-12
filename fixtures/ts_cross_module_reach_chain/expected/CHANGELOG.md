@@ -129,3 +129,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — ts_cross_module_reach_chain (12)
+
+Reason:
+RIPR-SPEC-0088: #17796 a TypeScript preview gap id is named on human, GitHub and SARIF as in check JSON
+
+Command:
+`cargo xtask goldens bless ts_cross_module_reach_chain --reason "..."`
+
+Updated:
+- `expected/human.txt`
+- `expected/human-full.txt`

@@ -27,6 +27,7 @@ Change type
   family: return_value
   delta:  value (changes a computed value)
   owner:  typescript:src/join.ts::joinProto
+  gap id (for scripts): gap:typescript:typescript_preview:87e56ed3
 
 Language
   language: typescript

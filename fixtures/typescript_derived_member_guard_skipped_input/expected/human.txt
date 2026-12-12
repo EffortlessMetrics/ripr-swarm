@@ -19,6 +19,7 @@ Start here:
   Static exposure: unrevealed (severity: warning, confidence 0.40)
   Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; the assertion is not confirmed to observe the changed value. Preview score, not on the same scale as Rust confidence.
   Why unrevealed: a related test reaches this change, but no assertion tells the old and new behavior apart
+  Gap ID (for scripts): gap:typescript:typescript_preview:dcfac068
   Changed behavior: return kind.length + base + 1;
   Missing check: The change to `size` sits inside `typeof kind === 'string'`, and no related test
     call enters it: observed `size` calls: `({ kind: 7 })`. The changed line never runs under the

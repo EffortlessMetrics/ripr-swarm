@@ -19,6 +19,7 @@ Start here:
   Static exposure: unknown (severity: note, confidence 0.40)
   Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; whether a test checks this behavior is not established. Preview score, not on the same scale as Rust confidence.
   Why unknown: the analysis could not determine a static exposure state
+  Gap ID (for scripts): gap:typescript:typescript_preview:0785697a
   Changed behavior: return decodeURIComponent(text.replace(/%252F/g, ""));
   Analyzer limit: Related tests reach `decodeThing` only through cross-module callers (`normalize`);
     static evidence cannot confirm whether the changed behavior reaches their assertions, so whether

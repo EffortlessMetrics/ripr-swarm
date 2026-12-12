@@ -27,6 +27,7 @@ Change type
   family: predicate
   delta:  control (changes which code path runs)
   owner:  typescript:src/settings.ts::f
+  gap id (for scripts): gap:typescript:typescript_preview:4507adae
 
 Language
   language: typescript

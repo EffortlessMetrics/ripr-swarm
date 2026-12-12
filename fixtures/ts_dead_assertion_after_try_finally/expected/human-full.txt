@@ -27,6 +27,7 @@ Change type
   family: predicate
   delta:  control (changes which code path runs)
   owner:  typescript:src/eligibility.ts::isEligible
+  gap id (for scripts): gap:typescript:typescript_preview:013a8947
 
 Language
   language: typescript

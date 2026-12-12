@@ -19,6 +19,7 @@ Start here:
   Static exposure: unknown (severity: warning, confidence 0.40)
   Why capped: preview adapter: infection/propagation not modeled (JavaScript); syntax-first, no type or import resolution; whether the changed value alters behavior is not established. Preview score, not on the same scale as Rust confidence.
   Why unknown: ripr could not tell which inputs would trigger the change, and could not follow it to something a test can check
+  Gap ID (for scripts): gap:typescript:typescript_preview:3c5dcc06
   Changed behavior: module.exports = function pad(str, width, ch = '-') {
   Missing check: The change to `pad` is a `default_parameter` edit: the edit changes a default
     parameter value, and the adapter does not model whether any test call omits the argument. No

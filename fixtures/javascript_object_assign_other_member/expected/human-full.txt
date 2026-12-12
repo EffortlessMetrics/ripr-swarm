@@ -27,6 +27,7 @@ Change type
   family: return_value
   delta:  value (changes a computed value)
   owner:  javascript:lib/calc.js::price
+  gap id (for scripts): gap:typescript:typescript_preview:d05993a4
 
 Language
   language: javascript

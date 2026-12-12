@@ -19,6 +19,7 @@ Start here:
   Static exposure: weak (severity: warning, confidence 0.40)
   Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; the assertion is not confirmed to observe the changed value. Preview score, not on the same scale as Rust confidence.
   Why weak: a related test reaches this change but does not observe the exact changed value
+  Gap ID (for scripts): gap:typescript:typescript_preview:88b87158
   Changed behavior: ArrayBuffer.isView(p);
   Missing check: The change to `isTyped` only adds or drops the `&&` conjunct `!(p instanceof
     DataView)`, and no related test is shown to pass an input on which it decides the result (where

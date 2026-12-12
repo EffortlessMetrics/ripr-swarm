@@ -19,6 +19,7 @@ Start here:
   Static exposure: weak (severity: warning, confidence 0.40)
   Why capped: preview adapter: infection/propagation not modeled (JavaScript); syntax-first, no type or import resolution; the assertion is not confirmed to observe the changed value. Preview score, not on the same scale as Rust confidence.
   Why weak: a related test reaches this change but does not observe the exact changed value
+  Gap ID (for scripts): gap:typescript:typescript_preview:9bf8297c
   Changed behavior: return Math.trunc(value);
   Missing check (1 of 2): The change to `clamp` only wraps `value` in `Math.trunc`, and the related
     tests only pass inputs whose pre-rounding value is whole, so the rounding mode is not

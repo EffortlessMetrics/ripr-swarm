@@ -156,3 +156,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_parameter_default_setup_hook (14)
+
+Reason:
+RIPR-SPEC-0088: #17796 a TypeScript preview gap id is named on human, GitHub and SARIF as in check JSON
+
+Command:
+`cargo xtask goldens bless typescript_parameter_default_setup_hook --reason "..."`
+
+Updated:
+- `expected/human.txt`
+- `expected/human-full.txt`

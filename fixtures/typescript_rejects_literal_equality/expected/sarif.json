@@ -58,6 +58,7 @@
             "riprFingerprintV1": "ripr.finding.exposed|probe:src_load.ts:typescript_preview:fd09bc48|probe:src_load.ts:typescript_preview:fd09bc48|fixtures/typescript_rejects_literal_equality/input/src/load.ts"
           },
           "properties": {
+            "canonical_gap_id": "gap:typescript:typescript_preview:fd09bc48",
             "changed_expression": "    throw \"TOKEN_REQUIRED\";",
             "classification": "exposed",
             "confidence": 0.6,
@@ -207,6 +208,7 @@
             "riprFingerprintV1": "ripr.finding.infection_unknown|probe:src_load.ts:typescript_preview:2209cfc8|probe:src_load.ts:typescript_preview:2209cfc8|fixtures/typescript_rejects_literal_equality/input/src/load.ts"
           },
           "properties": {
+            "canonical_gap_id": "gap:typescript:typescript_preview:2209cfc8",
             "changed_expression": "  return \"ready\";",
             "classification": "infection_unknown",
             "confidence": 0.4,

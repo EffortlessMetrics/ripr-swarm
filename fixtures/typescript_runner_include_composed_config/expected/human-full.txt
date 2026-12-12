@@ -27,6 +27,7 @@ Change type
   family: return_value
   delta:  value (changes a computed value)
   owner:  typescript:src/tzOffset/index.ts::tzOffset
+  gap id (for scripts): gap:typescript:typescript_preview:49872fc2
 
 Language
   language: typescript

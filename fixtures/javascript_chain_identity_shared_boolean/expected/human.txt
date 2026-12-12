@@ -19,6 +19,7 @@ Start here:
   Static exposure: weak (severity: warning, confidence 0.40)
   Why capped: preview adapter: infection/propagation not modeled (JavaScript); syntax-first, no type or import resolution; the assertion is not confirmed to observe the changed value. Preview score, not on the same scale as Rust confidence.
   Why weak: a related test reaches this change but does not observe the exact changed value
+  Gap ID (for scripts): gap:typescript:typescript_preview:59c0a6c6
   Changed behavior: this._showHint = false;
   Missing check (1 of 2): changed value sinks to the owner return value or constructed object
     (`false`); all strong assertions observe an unrelated expression, not the changed sink;

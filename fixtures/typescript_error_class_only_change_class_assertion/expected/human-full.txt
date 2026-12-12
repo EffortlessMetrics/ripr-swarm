@@ -27,6 +27,7 @@ Change type
   family: error_path
   delta:  control (changes which code path runs)
   owner:  typescript:src/m.ts::check
+  gap id (for scripts): gap:typescript:typescript_preview:de356f70
 
 Language
   language: typescript

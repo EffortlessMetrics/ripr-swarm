@@ -18,6 +18,7 @@ Start here:
   Static exposure: unknown (severity: note, confidence 0.40)
   Why capped: preview adapter: infection/propagation not modeled (JavaScript); syntax-first, no type or import resolution; whether a test checks this behavior is not established. Preview score, not on the same scale as Rust confidence.
   Why unknown: the analysis could not determine a static exposure state
+  Gap ID (for scripts): gap:typescript:typescript_preview:4a1ebc81
   Changed behavior: var UNITS = /^(\d+)(kb|gb)$/;
   Analyzer limit: Related tests reach `UNITS` only through same-module callers (`parse`); static
     evidence cannot confirm whether the changed behavior reaches their assertions, so whether a test

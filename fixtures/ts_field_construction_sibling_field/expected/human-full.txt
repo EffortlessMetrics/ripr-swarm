@@ -27,6 +27,7 @@ Change type
   family: field_construction
   delta:  value (changes a computed value)
   owner:  typescript:src/config.ts::buildConfig
+  gap id (for scripts): gap:typescript:typescript_preview:0bfbca8c
 
 Language
   language: typescript

@@ -27,6 +27,7 @@ Change type
   family: predicate
   delta:  control (changes which code path runs)
   owner:  typescript:src/stats.ts::recordMiss
+  gap id (for scripts): gap:typescript:typescript_preview:6e11f2c2
 
 Language
   language: typescript

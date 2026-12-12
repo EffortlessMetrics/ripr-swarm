@@ -27,6 +27,7 @@ Change type
   family: predicate
   delta:  control (changes which code path runs)
   owner:  typescript:src/badge.tsx::formatBadge
+  gap id (for scripts): gap:typescript:typescript_preview:6ebbadf9
 
 Language
   language: typescript

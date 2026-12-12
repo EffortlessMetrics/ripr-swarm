@@ -501,3 +501,14 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human.txt`
+
+## Pending — ts_repair_packet_boundary_parameter_pair (43)
+
+Reason:
+RIPR-SPEC-0088: #17796 a TypeScript preview gap id is named on human, GitHub and SARIF as in check JSON
+
+Command:
+`cargo xtask goldens bless ts_repair_packet_boundary_parameter_pair --reason "..."`
+
+Updated:
+- `expected/human.txt`

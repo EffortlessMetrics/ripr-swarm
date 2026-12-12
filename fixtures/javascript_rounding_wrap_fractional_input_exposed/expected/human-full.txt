@@ -27,6 +27,7 @@ Change type
   family: return_value
   delta:  value (changes a computed value)
   owner:  javascript:src/clamp.js::clamp
+  gap id (for scripts): gap:typescript:typescript_preview:9bf8297c
 
 Language
   language: javascript

@@ -27,6 +27,7 @@ Change type
   family: return_value
   delta:  value (changes a computed value)
   owner:  typescript:src/math.ts::add
+  gap id (for scripts): gap:typescript:typescript_preview:1f83e897
 
 Language
   language: typescript

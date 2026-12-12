@@ -19,6 +19,7 @@ Start here:
   Static exposure: weak (severity: warning, confidence 0.40)
   Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; the assertion is not confirmed to observe the changed value. Preview score, not on the same scale as Rust confidence.
   Why weak: a related test reaches this change but does not observe the exact changed value
+  Gap ID (for scripts): gap:typescript:typescript_preview:eedafe47
   Changed behavior: out[kv[0]] = kv[1] || '';
   Missing check: The change to `parse` only differs when `kv[1]` is missing or falsy (undefined,
     null, "", 0, or false), and ripr does not see a related test call `parse` with an input that

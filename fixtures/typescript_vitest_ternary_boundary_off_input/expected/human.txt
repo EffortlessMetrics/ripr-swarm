@@ -19,6 +19,7 @@ Start here:
   Static exposure: weak (severity: warning, confidence 0.40)
   Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; no observed call supplies the changed boundary input. Preview score, not on the same scale as Rust confidence.
   Why weak: a related test reaches this change but does not observe the exact changed value
+  Gap ID (for scripts): gap:typescript:typescript_preview:9145100c
   Changed behavior: return years > 5 ? 20 : years === 5 ? 15 : 0;
   Missing check: Every related assertion calls `discount` with literal inputs on which the old and
     the changed returned expression evaluate to the same value; the changed arm or bound is not

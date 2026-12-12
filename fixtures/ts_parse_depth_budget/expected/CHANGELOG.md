@@ -608,3 +608,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — ts_parse_depth_budget (51)
+
+Reason:
+RIPR-SPEC-0088: #17796 a TypeScript preview gap id is named on human, GitHub and SARIF as in check JSON
+
+Command:
+`cargo xtask goldens bless ts_parse_depth_budget --reason "..."`
+
+Updated:
+- `expected/human.txt`

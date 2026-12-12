@@ -273,3 +273,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_call_removal_unbound_argument (23)
+
+Reason:
+RIPR-SPEC-0088: #17796 a TypeScript preview gap id is named on human, GitHub and SARIF as in check JSON
+
+Command:
+`cargo xtask goldens bless typescript_call_removal_unbound_argument --reason "..."`
+
+Updated:
+- `expected/human.txt`
+- `expected/human-full.txt`

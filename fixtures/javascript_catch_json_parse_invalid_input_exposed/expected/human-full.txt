@@ -27,6 +27,7 @@ Change type
   family: field_construction
   delta:  value (changes a computed value)
   owner:  javascript:src/safe.js::safeParse
+  gap id (for scripts): gap:typescript:typescript_preview:5e30c851
 
 Language
   language: javascript

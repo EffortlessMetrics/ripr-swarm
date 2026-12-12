@@ -27,6 +27,7 @@ Change type
   family: return_value
   delta:  value (changes a computed value)
   owner:  typescript:src/is.ts::isTyped
+  gap id (for scripts): gap:typescript:typescript_preview:88b87158
 
 Language
   language: typescript
