@@ -430,7 +430,7 @@ movement remains static evidence movement rather than mutation proof.
 - `xtask::tests::lane1_evidence_audit_sampled_report_keeps_counts_and_names_limits`
   pins that sampled completed repo-exposure input keeps canonical/actionable
   counts while recording `lane1_repo_exposure_sampled`.
-- `crates/ripr/src/analysis/seam_inventory.rs::tests::repo_exposure_seam_limit_parser_accepts_positive_integer_only`
+- `crates/ripr/src/analysis/seam_inventory/tests.rs::repo_exposure_seam_limit_parser_accepts_positive_integer_or_zero_opt_out`
   pins the repo-exposure seam-limit parser used by the generated input path.
 - `xtask::tests::lane1_evidence_audit_limited_report_names_timeout_limitation`
   pins the bounded timeout artifact, named run limitation, repair route, and
@@ -482,7 +482,7 @@ movement remains static evidence movement rather than mutation proof.
   `evidence-quality-audit` alias, and `actionable-gap-outcomes`.
 - `xtask/src/dispatch.rs`, `xtask/src/reports/mod.rs`, and
   `xtask/src/reports/repo.rs` route the report facade.
-- `xtask/src/main.rs` generates repo exposure, builds the audit, renders JSON
+- `xtask/src/evidence_audit.rs` generates repo exposure, builds the audit, renders JSON
   and Markdown, writes the audit plus actionable-gap packet artifacts, and
   joins packet/receipt/movement artifacts into actionable-gap outcome reports.
 - `fixtures/actionable-gap-outcomes-corpus` pins report outcomes for

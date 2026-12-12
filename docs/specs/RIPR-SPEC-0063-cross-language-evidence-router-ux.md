@@ -329,19 +329,19 @@ Projection: not eligible for analyzer credit, placement, or repair packets until
 
 ## Test Mapping
 
-Implemented and planned tests:
+These controls cover the existing summary, preview card and bridge inventory.
 
-- `xtask/src/main.rs::tests::bun_ub_preview_summary_reports_route_quality`
-- `xtask/src/main.rs::tests::bun_ub_preview_summary_rejects_public_repair_packets`
-- `crates/ripr/src/output/typescript_preview_card.rs::tests::bun_cross_language_agent_packet_projects_missing_discriminator`
-- `crates/ripr/src/output/typescript_preview_card.rs::tests::bun_cross_language_agent_packet_projects_bridge_unknown_stop_condition`
-- `crates/ripr/src/output/typescript_preview_card.rs::tests::stable_byte_proof_mode_is_advisory`
-- `xtask/src/main.rs::tests::cross_language_profile_intake_requires_manifest_rows`
-- `xtask/src/main.rs::tests::cross_language_profile_intake_requires_helper_gated_rows`
-- `xtask/src/main.rs::tests::configured_bridge_inventory_reports_missing_future_surfaces`
-- `xtask/src/main.rs::tests::configured_bridge_inventory_command_writes_markdown_and_json`
-- `xtask/src/main.rs::tests::configured_bridge_inventory_accepts_custom_paths_and_rejects_bad_args`
-- `xtask/src/main.rs::tests::live_bun_stable_byte_dogfood_receipts_are_checked`
+- `xtask/src/tests.rs::bun_ub_preview_summary_summarizes_existing_cross_language_state`
+- `xtask/src/tests.rs::bun_ub_preview_summary_fails_closed_on_public_repair_claims`
+- `crates/ripr/src/output/typescript_preview_card/tests.rs::bun_cross_language_agent_packet_projects_missing_discriminator`
+- `crates/ripr/src/output/typescript_preview_card/tests.rs::bun_cross_language_agent_packet_projects_bridge_unknown_stop_condition`
+- `crates/ripr/src/output/typescript_preview_card/tests.rs::stable_byte_proof_mode_is_advisory`
+- `xtask/src/tests.rs::cross_language_profile_intake_requires_manifest_rows`
+- `xtask/src/tests.rs::cross_language_profile_intake_requires_helper_gated_rows`
+- `xtask/src/tests.rs::configured_bridge_inventory_reports_missing_future_surfaces`
+- `xtask/src/tests.rs::configured_bridge_inventory_command_writes_markdown_and_json`
+- `xtask/src/tests.rs::configured_bridge_inventory_accepts_custom_paths_and_rejects_bad_args`
+- `xtask/src/tests.rs::live_bun_stable_byte_dogfood_receipts_are_checked`
 
 Existing related tests are owned by RIPR-SPEC-0062 and remain the proof for the
 current bounded graph behavior. The Bun preview summary, advisory packet,
@@ -355,18 +355,18 @@ stable-byte dogfood receipt pack is now implemented in
 
 ## Implementation Mapping
 
-Implementation surfaces:
+These files own the preview output and supporting evidence.
 
 - `crates/ripr/src/output/typescript_preview_card.rs` for packet projection and
-  proof-mode rendering;
+  proof-mode rendering.
 - `crates/ripr/src/output/evidence_record.rs` for shared output fields when the
-  packet needs evidence-record projection;
-- `xtask/src/reports/bun.rs` for Bun UB preview summary, bridge inventory, and
-  dogfood receipt aggregation;
+  packet needs evidence-record projection.
+- `xtask/src/reports/bun.rs` routes the report commands to
+  `xtask/src/dogfood.rs`, which builds the Bun UB preview summary.
 - `xtask/src/main.rs`, `xtask/src/command.rs`, and `xtask/src/dispatch.rs` for
-  report command routing if the existing report command surface expands;
-- `fixtures/cross-language-oracle-graph-corpus` for profile intake rows;
-- `fixtures/bun-ub-cross-language-dogfood` for live review receipts;
+  report command routing if the existing report command surface expands.
+- `fixtures/cross-language-oracle-graph-corpus` for profile intake rows.
+- `fixtures/bun-ub-cross-language-dogfood` for live review receipts.
 - `docs/BUN_UB_TYPESCRIPT_PREVIEW_RUNBOOK.md` for operator workflow updates.
 
 ## Metrics

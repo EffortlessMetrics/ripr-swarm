@@ -1,0 +1,16 @@
+schema_version = "1"
+producer = "xtask specs close"
+spec_id = "RIPR-SPEC-0061"
+spec_path = "docs/specs/RIPR-SPEC-0061-lane1-canonical-actionability-contract.md"
+content_digest = "sha256:4e1a83a8823cc75677f9a3db262de78b5cdc6e93dcfc27dab6ad7db720a25d94"
+status_observed = "proposed"
+observed_at = "2026-12-11"
+reviewed_by = "OpenAI Codex review for #2708 (verified by landing PR review)"
+disposition = "retain_proposed_named_evidence_gap"
+disposition_detail = "The mapped controls preserve named limitations for unresolved and computed inputs and distinguish concrete boundary routes. Those tests and the evidence audit check the local decisions. False-actionable outcomes across downstream agent runs remain unmeasured here."
+reasons_inspected = []
+evidence_refs = []
+limitations = []
+receipt_id = "sha256:564056acd6ce683e90a3fe5564d157fae7c5a7a3fbcdc518ca079c56869325a9"
+claim_boundary = "An asserted, content-bound record that this exact spec content was observed by the named reviewer and reached the labeled advisory maintenance disposition; the PR review that lands the receipt is the verification act."
+non_claims = ["specification correctness or completeness", "normative document status, requirement lifecycle, implementation, evidence, or support state", "acceptance, deprecation, supersession, migration, merge eligibility, or branch protection"]
