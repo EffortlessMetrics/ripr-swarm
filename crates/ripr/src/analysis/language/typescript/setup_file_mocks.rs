@@ -14,8 +14,9 @@
 //! pure function of one file, so it cannot see this. This pass runs once per
 //! analysis, after extraction, and adds each setup-file mock to
 //! `TypeScriptTest::mocks_in_file` of the tests the config governs. The
-//! owner-module mock guard and the `mocked_module` static limit then read it
-//! like any in-file mock.
+//! relation and changed-callee checks use these mocks when they match a module.
+//! The returned file-local counts keep unrelated setup registrations out of the
+//! per-owner `mocked_module` evidence.
 //!
 //! Bounded and syntax-only:
 //!
@@ -95,13 +96,14 @@ pub(crate) fn apply_setup_file_mocks(
     workspace_files: &[PathBuf],
     sources: &HashMap<PathBuf, String>,
     tests: &mut [TypeScriptTest],
-) {
+) -> HashMap<PathBuf, usize> {
+    let mut local_mock_counts = HashMap::new();
     if tests.is_empty() {
-        return;
+        return local_mock_counts;
     }
     let configs = runner_setup_mocks(root, workspace_files, sources, tests);
     if configs.is_empty() {
-        return;
+        return local_mock_counts;
     }
     // Tests of one file are contiguous and share one list.
     let mut start = 0;
@@ -130,6 +132,7 @@ pub(crate) fn apply_setup_file_mocks(
             }
         }
         if merged.len() != before {
+            local_mock_counts.insert(file, before);
             let shared: Shared<String> = merged.into();
             for test in &mut tests[start..end] {
                 test.mocks_in_file = shared.clone();
@@ -137,6 +140,7 @@ pub(crate) fn apply_setup_file_mocks(
         }
         start = end;
     }
+    local_mock_counts
 }
 
 /// Setup-file mocks per config directory (workspace-relative, `""` for the

@@ -1225,9 +1225,9 @@ impl TypeScriptAdapter {
             &export_facts_by_file,
         );
 
-        // A mock a runner setup file registers applies to every test the
-        // config governs, exactly like a mock in the test's own file.
-        setup_file_mocks::apply_setup_file_mocks(
+        // Setup mocks affect module resolution for every test under their config.
+        // Track local registrations separately for finding-level guidance.
+        let local_mock_counts = setup_file_mocks::apply_setup_file_mocks(
             &options.root,
             &workspace_files,
             &source_cache,
@@ -1321,7 +1321,8 @@ impl TypeScriptAdapter {
         // (pass-1 candidates, module-entry union, the two named-limitation
         // passes) pre-filter by body-name / import-shape / re-export-exposure
         // keys instead of scanning every workspace test per owner.
-        let relation_index = relation_index::RelationIndex::build(&all_tests, &reexport_index);
+        let mut relation_index = relation_index::RelationIndex::build(&all_tests, &reexport_index);
+        relation_index.local_mock_counts = local_mock_counts;
 
         // Phase 2: for each accepted changed file, classify each changed
         // line that falls inside an owner.

@@ -12826,6 +12826,35 @@ fn ts_apply_post_ladder_rules(
     context: &TsPostLadderContext<'_>,
 ) {
     if !matches!(verdict.class, ExposureClass::Exposed) {
+        // A weak observation still needs the right explanation when every real
+        // route substitutes the dependency. Keep the verdict and any higher
+        // priority limit (dynamic dispatch, metaprogramming or a decorator).
+        if static_limit.as_ref().is_some_and(|limit| {
+            matches!(
+                limit.kind,
+                StaticLimitKind::MissingImportGraph | StaticLimitKind::MockedModule
+            )
+        }) && context
+            .candidates
+            .iter()
+            .any(|candidate| candidate.local_mock_count < candidate.test.mocks_in_file.len())
+        {
+            let reached: Vec<_> = context
+                .candidates
+                .iter()
+                .copied()
+                .filter(|candidate| candidate.relation.uses_oracle())
+                .collect();
+            if let Some(callee) = changed_line_callee_mocked_by_every_file(
+                context.line_text,
+                context.owner,
+                &reached,
+                context.alias_map,
+                context.workspace_root,
+            ) {
+                *static_limit = callee.limit(context.mock_paths);
+            }
+        }
         return;
     }
     if let Some(subject) = context
@@ -12863,12 +12892,9 @@ fn ts_apply_post_ladder_rules(
         context.alias_map,
         context.workspace_root,
     ) {
-        let limit = match static_limit {
-            Some(limit) if limit.kind == StaticLimitKind::MockedModule => static_limit.take(),
-            _ => mocked_module_limit(context.mock_paths),
-        };
-        if let Some(mut limit) = limit {
-            limit.evidence.push(callee.evidence_line());
+        // A runner setup mock belongs in this limit when every exposing test
+        // substitutes this particular callee on the changed line.
+        if let Some(limit) = callee.limit(context.mock_paths) {
             *static_limit = Some(limit);
             verdict.class = ExposureClass::StaticUnknown;
             verdict.observe_state = StageState::Unknown;
@@ -16056,8 +16082,8 @@ fn ts_rule8_mocked_changed_callee(
             files.push(candidate.test.file.as_path());
         }
     }
-    let mut exposing: Vec<&TypeScriptTest> = Vec::new();
-    let mut contributing: Vec<&TypeScriptTest> = Vec::new();
+    let mut exposing = Vec::new();
+    let mut contributing = Vec::new();
     for file in files {
         let in_file =
             |candidate: &TypeScriptRelatedCandidate<'_>| candidate.test.file.as_path() == file;
@@ -16073,7 +16099,7 @@ fn ts_rule8_mocked_changed_callee(
         let Some(representative) = subset
             .iter()
             .find(|candidate| candidate.relation.uses_oracle())
-            .map(|candidate| candidate.test)
+            .copied()
         else {
             continue;
         };

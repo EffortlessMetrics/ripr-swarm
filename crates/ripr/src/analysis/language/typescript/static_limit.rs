@@ -1325,6 +1325,17 @@ pub(crate) struct MockedChangedCallee {
 }
 
 impl MockedChangedCallee {
+    /// Keep test-local registrations in order, then name the callee's actual substitution.
+    pub(super) fn limit(&self, local_paths: &[String]) -> Option<TypeScriptStaticLimit> {
+        let mut paths = local_paths.to_vec();
+        if !paths.contains(&self.mock) {
+            paths.push(self.mock.clone());
+        }
+        let mut limit = mocked_module_limit(&paths)?;
+        limit.evidence.push(self.evidence_line());
+        Some(limit)
+    }
+
     /// The rule-8 evidence line.
     pub(crate) fn evidence_line(&self) -> String {
         format!(
@@ -1357,7 +1368,7 @@ impl MockedChangedCallee {
 pub(crate) fn changed_line_callee_mocked_by_every_file(
     line_text: &str,
     owner: &TypeScriptOwner,
-    test_files: &[&TypeScriptTest],
+    test_files: &[TypeScriptRelatedCandidate<'_>],
     alias_map: Option<&TsAliasMap>,
     workspace_root: Option<&Path>,
 ) -> Option<MockedChangedCallee> {
@@ -1374,17 +1385,23 @@ pub(crate) fn changed_line_callee_mocked_by_every_file(
     // callees, each file still runs the others for real.
     callees.iter().find_map(|import| {
         let mut first: Option<MockedChangedCallee> = None;
-        for test in test_files {
-            let mock = test.mocks_in_file.iter().find(|mock| {
-                mock_names_import_module(
-                    mock,
-                    &test.file,
-                    import,
-                    &owner.file,
-                    alias_map,
-                    workspace_root,
-                )
-            })?;
+        for candidate in test_files {
+            let test = candidate.test;
+            let (_, mock) = test
+                .mocks_in_file
+                .iter()
+                .enumerate()
+                .find(|(index, mock)| {
+                    mock_names_import_module(
+                        mock,
+                        &test.file,
+                        import,
+                        &owner.file,
+                        alias_map,
+                        workspace_root,
+                        *index < candidate.local_mock_count,
+                    )
+                })?;
             if first.is_none() {
                 first = Some(MockedChangedCallee {
                     symbol: if import.namespace {
@@ -1405,8 +1422,8 @@ pub(crate) fn changed_line_callee_mocked_by_every_file(
 /// `true` when the mock specifier `mock` (written in `test_file`) may name
 /// the module `import` (written in `owner_file`) loads. Fail-closed: an
 /// unreadable specifier matches; an unresolved non-relative specifier
-/// matches a resolved import whose last path segment it ends with, or an
-/// unresolved import with the same text; a root-relative specifier matches
+/// in a test file matches a resolved import whose last path segment it ends
+/// with. Inherited mocks require a resolved path or the same import specifier; a root-relative specifier matches
 /// any whole-segment suffix (the runner's root is not modelled).
 pub(crate) fn mock_names_import_module(
     mock: &str,
@@ -1415,6 +1432,7 @@ pub(crate) fn mock_names_import_module(
     owner_file: &Path,
     alias_map: Option<&TsAliasMap>,
     workspace_root: Option<&Path>,
+    file_local: bool,
 ) -> bool {
     if mock == UNRESOLVED_MOCK_SPECIFIER {
         return true;
@@ -1435,7 +1453,9 @@ pub(crate) fn mock_names_import_module(
                 || imported
                     .strip_suffix("/index")
                     .is_some_and(|module| root_relative_mock_names_module(mock, module))
-                || (!mock.starts_with('/') && unresolved_specifier_tail_matches(mock, &imported))
+                // A setup-file package affects every test. With no alias resolution,
+                // a matching basename alone cannot identify it as a relative module.
+                || (file_local && !mock.starts_with('/') && unresolved_specifier_tail_matches(mock, &imported))
         }
         (None, None) => specifier_text(mock) == specifier_text(&import.source),
         // A relative mock path names a workspace file; an unresolved

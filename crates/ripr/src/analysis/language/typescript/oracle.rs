@@ -5240,7 +5240,7 @@ pub(crate) fn related_mock_payload_oracle(related: &[RelatedTest]) -> Option<Str
 /// Related tests are identified through the same fallback ordering as
 /// `find_related_tests`: trusted call/import relations first, then
 /// uncertainty-only name/proximity links only when no trusted relation exists.
-/// Each selected test's `mocks_in_file` list is contributed once. The
+/// Each selected test contributes its file-local mock registrations. The
 /// classifier uses the resulting list to surface the `mocked_module`
 /// static-limit per RIPR-SPEC-0026.
 ///
@@ -5281,7 +5281,10 @@ pub(crate) fn mock_paths_from_candidates(
 ) -> Vec<String> {
     let mut paths: Vec<String> = Vec::new();
     for candidate in candidates {
-        for path in &candidate.test.mocks_in_file {
+        let mocks = &candidate.test.mocks_in_file;
+        // An inherited mock already filtered substituted routes during relation
+        // resolution. Its registration alone says nothing about this owner.
+        for path in mocks.iter().take(candidate.local_mock_count) {
             if !paths.iter().any(|existing| existing == path) {
                 paths.push(path.clone());
             }

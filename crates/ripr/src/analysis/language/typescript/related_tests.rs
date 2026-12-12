@@ -3342,6 +3342,13 @@ pub(crate) fn related_test_candidates<'a>(
     if candidates.is_empty() && !heuristic_tried {
         candidates = heuristic_candidates();
     }
+    if !relation_index.local_mock_counts.is_empty() {
+        for candidate in &mut candidates {
+            if let Some(count) = relation_index.local_mock_counts.get(&candidate.test.file) {
+                candidate.local_mock_count = *count;
+            }
+        }
+    }
     sort_related_candidates(&mut candidates, &owner.file);
     candidates
 }

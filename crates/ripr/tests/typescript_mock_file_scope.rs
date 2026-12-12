@@ -5,8 +5,8 @@
 //! the config governs). The `mocked_module` static limit therefore does not
 //! belong on an `exposed` finding that a related test file which mocks
 //! nothing credits on its own, whatever another related file mocks. It stays
-//! when the exposure needs a mocked file's evidence, when a setup file mocks
-//! for every test, and under RIPR-SPEC-0243 rule 8. Every case runs
+//! when the exposure needs a mocked file's evidence and when setup replaces
+//! the changed callee under RIPR-SPEC-0243 rule 8. Every case runs
 //! `ripr check`, the production path, on a workspace on disk.
 
 #![cfg(feature = "lang-typescript")]
@@ -194,7 +194,7 @@ fn a_mock_in_another_test_file_leaves_an_unmocked_exposure_unlimited() -> Result
         has_line(
             &finding,
             "evidence",
-            "typescript_mock_scope: exposed by related test file(s) that mock no module (packages/a/test/boundary.test.ts); module mocks in packages/a/test/fs.test.ts"
+            "typescript_mock_scope: exposed by related test file(s) that declare no local module mock (packages/a/test/boundary.test.ts); module mocks in packages/a/test/fs.test.ts"
         ),
         "{finding:#}"
     );
@@ -245,10 +245,10 @@ fn a_mock_in_the_observing_test_file_keeps_the_limit() -> Result<(), String> {
     Ok(())
 }
 
-/// A runner setup file mocks for every test it governs, the unmocked-looking
-/// boundary file included, so the limit stays.
+/// The boundary test declares no local mocks. The unrelated setup mock
+/// must neither count against this owner nor spread a sibling's mock (#18083).
 #[test]
-fn a_setup_file_mock_keeps_the_limit() -> Result<(), String> {
+fn an_unrelated_setup_mock_preserves_the_deciding_files_scope() -> Result<(), String> {
     let finding = changed_line_finding(
         "setup-file",
         &[
@@ -277,17 +277,21 @@ fn a_setup_file_mock_keeps_the_limit() -> Result<(), String> {
         OLD_LINE,
     )?;
     assert_eq!(class(&finding), "exposed", "{finding:#}");
-    assert_eq!(limit(&finding), "mocked_module", "{finding:#}");
+    assert_eq!(limit(&finding), "<none>", "{finding:#}");
+    assert!(
+        !has_line(&finding, "evidence", "static_limit mocked_module:"),
+        "{finding:#}"
+    );
+    assert!(
+        !has_line(&finding, "missing", "Static limit `mocked_module`"),
+        "{finding:#}"
+    );
     assert!(
         has_line(
             &finding,
             "evidence",
-            "static_limit mocked_module: `node:fs`"
+            "typescript_mock_scope: exposed by related test file(s) that declare no local module mock (packages/a/test/boundary.test.ts); module mocks in packages/a/test/fs.test.ts"
         ),
-        "{finding:#}"
-    );
-    assert!(
-        !has_line(&finding, "evidence", "typescript_mock_scope:"),
         "{finding:#}"
     );
     Ok(())
@@ -381,6 +385,53 @@ fn spec0243_ex33_unmocked_file_lifts_the_mock_limit() -> Result<(), String> {
     );
     assert!(
         has_line(&finding, "evidence", "typescript_mock_scope:"),
+        "{finding:#}"
+    );
+    Ok(())
+}
+
+/// The same two-file split cannot lift a substitution of the changed callee.
+/// Both reaching files inherit the mock of other, including the file with no
+/// mock declarations of its own.
+#[test]
+fn a_setup_mock_of_the_changed_callee_keeps_the_limit_in_every_file() -> Result<(), String> {
+    let finding = changed_line_finding(
+        "setup-callee",
+        &[
+            (FEE_OWNER_FILE, FEE_OWNER),
+            ("src/other.ts", FEE),
+            (
+                "jest.config.js",
+                "module.exports = { setupFilesAfterEnv: ['<rootDir>/tests/setup.js'] };\n",
+            ),
+            (
+                "tests/setup.js",
+                "jest.mock('../src/other', () => ({ fee: () => 5 }));\n",
+            ),
+            (
+                "tests/plain.test.ts",
+                &price_test("", "expect(price(150)).toBe(5);"),
+            ),
+            (
+                "tests/fs.test.ts",
+                &price_test("jest.mock('node:fs');", "expect(price(150)).toBeDefined();"),
+            ),
+        ],
+        FEE_OWNER_FILE,
+        FEE_OLD_LINE,
+    )?;
+    assert_eq!(class(&finding), "static_unknown", "{finding:#}");
+    assert_eq!(limit(&finding), "mocked_module", "{finding:#}");
+    assert!(
+        has_line(
+            &finding,
+            "evidence",
+            "static_limit mocked_module: changed line calls `fee` from `./other`"
+        ),
+        "{finding:#}"
+    );
+    assert!(
+        !has_line(&finding, "evidence", "typescript_mock_scope:"),
         "{finding:#}"
     );
     Ok(())

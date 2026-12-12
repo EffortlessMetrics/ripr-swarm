@@ -2255,21 +2255,24 @@ the rule fails closed. It only withdraws credit; it never adds any.
 `static_limit_for_change` picks at most one limit, in order:
 `dynamic_dispatch`, `metaprogramming`, `decorator_indirection`,
 `mocked_module`, then `missing_import_graph`. `mocked_module` reads the
-mocks of every related test the mock collector selects
+file-local mocks of every related test the mock collector selects
 (`mock_paths_from_candidates`), including heuristic-only links. The limit
 is appended to `missing` after the class is chosen.
 
 A module mock is file-scoped (#17532): `vi.mock(...)` / `jest.mock(...)`
 replaces a module only for the tests of the file that declares it, and a
 runner setup file's mock reaches every test the config governs (it is
-copied into each governed test's `mocks_in_file`). So an `exposed` finding
-under `mocked_module` is read twice more: once with only the related tests
-whose file mocks nothing, and once with every related test and no mock
-paths. When both read `exposed`, the second reading is the finding, with a
+copied into each governed test's `mocks_in_file`). An inherited mock
+affects the routes that load the mocked module and rule 8 for a changed
+callee. Its presence alone does not limit unrelated owners (#18083).
+An `exposed` finding under `mocked_module` is read twice more, once with only
+the related tests whose file declares no mocks, and once with every related
+test and no file-local mock paths. Both readings retain setup substitutions.
+When both read `exposed`, the second reading is the finding, with a
 `typescript_mock_scope:` evidence line naming the deciding unmocked files
 and the mocked ones; otherwise the finding and its limit stand. The
-unmocked tests run every module for real, so a mock in another file cannot
-affect their exposure. The rule only lifts a limit from a finding that is
+deciding tests run independently of the other file's local mocks.
+The rule only lifts a limit from a finding that is
 already `exposed`: a weak or unknown finding keeps it, because a mocked
 file's test may discriminate in a way static evidence does not see, and
 rule 8 reclassifies to `static_unknown` before this reading. An imported
@@ -4576,8 +4579,12 @@ keys); do not take the next number.
   (`static_limit_for_change`, `imported_symbol_call`,
   `named_limitation_for_static_limit`).
 - `crates/ripr/src/analysis/language/typescript/oracle.rs`:
-  `mock_paths_from_candidates`, unchanged for the advisory limit; rule 8
-  reads mock paths per test file.
+  `mock_paths_from_candidates` projects file-local mock registrations. Rule 8
+  also reads mocks from the governing runner setup. An inherited module
+  matches the changed-line callee by import identity, including resolved
+  aliases; an external package and a relative file with the same basename
+  are distinct. A weak finding retains its verdict and names the substitution
+  when every reached test uses it (#18083).
 - #8569: `crates/ripr/src/analysis/language/typescript/guard_entry_guard.rs`
   reads the enclosing conditions and evaluates literal call inputs;
   `ts_unentered_guard` in `classifier.rs` applies it as a post-ladder rule in

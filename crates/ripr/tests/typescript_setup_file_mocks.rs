@@ -29,9 +29,12 @@ fn write_file(root: &Path, relative: &str, contents: &str) -> Result<(), String>
     std::fs::write(&path, contents).map_err(|error| format!("write {}: {error}", path.display()))
 }
 
-/// The classification of one finding.
+/// Public verdict and mock guidance on one owner.
 struct OwnerFinding {
     class: String,
+    static_limit: Option<String>,
+    has_mock_only_observer: bool,
+    actionability_category: Option<String>,
 }
 
 /// Writes `files` plus a diff that changes line `line` of `owner_file` from
@@ -113,7 +116,18 @@ fn owner_finding(
         .as_str()
         .ok_or_else(|| format!("{label}: finding has no classification"))?
         .to_string();
-    Ok(OwnerFinding { class })
+    Ok(OwnerFinding {
+        class,
+        static_limit: finding["static_limit_kind"].as_str().map(str::to_owned),
+        has_mock_only_observer: finding["evidence"].as_array().is_some_and(|lines| {
+            lines.iter().any(|line| {
+                line.as_str() == Some("typescript_limitation: typescript_mock_only_observer")
+            })
+        }),
+        actionability_category: finding["preview_actionability"]["actionability_category"]
+            .as_str()
+            .map(str::to_owned),
+    })
 }
 
 const OWNER: &str = "export function applyDiscount(amount: number, threshold: number): number {\n    if (amount >= threshold) {\n        return amount - 10;\n    }\n    return amount;\n}\n";
@@ -168,6 +182,102 @@ fn a_setup_file_that_mocks_another_module_keeps_the_relation() -> Result<(), Str
         ],
         "exposed",
     )
+}
+
+#[test]
+fn a_global_package_mock_does_not_limit_an_independent_owner() -> Result<(), String> {
+    let math = "export const double = (n: number) => n * 3;\n";
+    let test = "import { expect, it } from 'vitest';\nimport { double } from '../src/math';\nit('doubles', () => { expect(double(2)).toBe(4); });\n";
+    for setup in ["", "import { vi } from 'vitest';\nvi.mock('zustand');\n"] {
+        let finding = owner_finding(
+            "independent-math",
+            &[
+                ("vitest.config.ts", VITEST_CONFIG),
+                ("test/setup.ts", setup),
+                ("src/math.ts", math),
+                ("test/math.test.ts", test),
+            ],
+            "src/math.ts",
+            (1, "export const double = (n: number) => n * 2;"),
+            "double",
+        )?;
+        assert_eq!(finding.class, "exposed");
+        assert_ne!(finding.static_limit.as_deref(), Some("mocked_module"));
+        assert_ne!(
+            finding.actionability_category.as_deref(),
+            Some("mocked_module")
+        );
+        assert!(!finding.has_mock_only_observer);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_setup_mock_is_attributed_to_the_changed_lines_actual_callee() -> Result<(), String> {
+    let strong = "expect(price(150)).toBe(130);";
+    for (label, mock, statement, expected, limit) in [
+        (
+            "substituted",
+            "../src/other",
+            strong,
+            "static_unknown",
+            "mocked_module",
+        ),
+        (
+            "substituted-weak",
+            "../src/other",
+            "price(150);",
+            "weakly_exposed",
+            "mocked_module",
+        ),
+        (
+            "package-twin",
+            "other",
+            strong,
+            "exposed",
+            "missing_import_graph",
+        ),
+        (
+            "package-twin-weak",
+            "other",
+            "price(150);",
+            "weakly_exposed",
+            "missing_import_graph",
+        ),
+    ] {
+        let setup = format!("import {{ vi }} from 'vitest';\nvi.mock('{mock}');\n");
+        let test = format!(
+            "import {{ it, expect }} from 'vitest';\nimport {{ price }} from '../src/price';\nit('discounts', () => {{ {statement} }});\n"
+        );
+        let finding = owner_finding(
+            label,
+            &[
+                ("vitest.config.ts", VITEST_CONFIG),
+                ("test/setup.ts", &setup),
+                ("package.json", r#"{"dependencies":{"other":"1.0.0"}}"#),
+                (
+                    "src/other.ts",
+                    "export function fee(amount: number) { return amount; }\n",
+                ),
+                (
+                    "src/price.ts",
+                    "import { fee } from './other';\nexport function price(amount: number) {\n  if (amount > 100) {\n    return fee(amount - 20);\n  }\n  return amount;\n}\n",
+                ),
+                ("test/price.test.ts", &test),
+            ],
+            "src/price.ts",
+            (4, "    return fee(amount - 10);"),
+            "price",
+        )?;
+        assert_eq!(finding.class, expected, "{label}");
+        assert_eq!(finding.static_limit.as_deref(), Some(limit), "{label}");
+        assert_eq!(
+            finding.has_mock_only_observer,
+            limit == "mocked_module",
+            "{label}"
+        );
+    }
+    Ok(())
 }
 
 #[test]

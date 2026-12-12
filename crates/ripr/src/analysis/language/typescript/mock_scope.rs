@@ -6,16 +6,16 @@
 //! copies those into each governed test's `mocks_in_file`). A mock in one
 //! test file never replaces a module for a test in another file. The mock
 //! collector (`mock_paths_from_candidates`) still unions every related file's
-//! mocks, so a mock of an unrelated module in another file used to put the
+//! local mocks, so an unrelated module mocked in another file used to put the
 //! limit, and its "validate the real substitution" advice, on a finding that
 //! an unmocked test file credits on its own.
 //!
 //! The rule here is counterfactual and narrow. It only lifts the limit from
 //! an `exposed` finding, and only when both of these classify `exposed`:
 //!
-//! 1. the same changed line with only the related tests whose file mocks
-//!    nothing (no in-file and no setup-file mock): those tests run every
-//!    module for real, so their exposure does not depend on any mock;
+//! 1. the same changed line with only tests that declare no local mocks.
+//!    Inherited mocks still participate in relation resolution and rule 8,
+//!    so a substituted owner or changed callee cannot supply this reading;
 //! 2. the same changed line with every related test and no mock paths: the
 //!    reading the finding gets once the limit is gone, so every other rule
 //!    (including the ones a static limit skips) still has its say.
@@ -51,7 +51,7 @@ pub(crate) fn classify_with_file_scoped_mocks<'a>(
         .related_candidates
         .iter()
         .copied()
-        .partition(|candidate| candidate.test.mocks_in_file.is_empty());
+        .partition(|candidate| candidate.local_mock_count == 0);
     if unmocked.is_empty() || mocked.is_empty() {
         return Some(finding);
     }
@@ -123,7 +123,7 @@ fn named(files: &[String]) -> String {
 
 fn scope_evidence_line(unmocked_files: &[String], mocked_files: &[String]) -> String {
     format!(
-        "typescript_mock_scope: exposed by related test file(s) that mock no module ({}); module mocks in {} apply only to the tests of the file that declares them, so no `mocked_module` limit",
+        "typescript_mock_scope: exposed by related test file(s) that declare no local module mock ({}); module mocks in {} apply only to the tests of the file that declares them, so no `mocked_module` limit",
         named(unmocked_files),
         named(mocked_files)
     )
