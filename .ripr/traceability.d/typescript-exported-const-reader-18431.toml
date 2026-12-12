@@ -1,0 +1,20 @@
+# Registers the exported-const closure reader proof (#18431) under RIPR-SPEC-0243.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/exported_value_read_tests.rs::every_reader_shape_is_a_closure_entry",
+  "crates/ripr/src/analysis/language/typescript/tests/exported_value_read_tests.rs::a_called_reader_reads_unknown_never_a_credit",
+  "crates/ripr/src/analysis/language/typescript/tests/exported_value_read_tests.rs::an_uncalled_reader_or_an_unexported_aliased_value_keeps_no_static_path",
+  "crates/ripr/src/analysis/language/typescript/tests/exported_value_read_tests.rs::a_reader_the_module_does_not_export_relates_nothing",
+  "crates/ripr/src/analysis/language/typescript/tests/exported_value_read_tests.rs::a_shadowing_binding_or_a_member_of_the_same_name_relates_nothing",
+  "crates/ripr/src/analysis/language/typescript/tests/exported_value_read_tests.rs::an_export_list_keeps_the_read_only_value_rule",
+  "crates/ripr/src/analysis/language/typescript/tests/exported_value_read_tests.rs::a_type_or_text_mention_relates_nothing",
+  "crates/ripr/src/analysis/language/typescript/tests/exported_value_read_tests.rs::a_same_name_rebinding_in_the_module_fails_closed",
+  "crates/ripr/src/analysis/language/typescript/tests/module_value_read_tests.rs::escaping_aliasing_or_exported_value_gets_no_edge",
+]
+fixtures = [
+  "fixtures/typescript_module_value_unused",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/module_entries.rs::module_entries_and_outbound",
+]

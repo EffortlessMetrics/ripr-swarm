@@ -288,9 +288,22 @@ fn escaping_aliasing_or_exported_value_gets_no_edge() {
         let source = format!("const TABLE = {{ a: 1 }};\n{reader}{extra}");
         assert!(entry_names(&source, "TABLE").is_empty(), "{label}");
     }
+    // An exported value is no followable value node: its reader is only a
+    // closure entry (#18431), which never reads stronger than unknown.
     let exported =
         "export const TABLE = { a: 1 };\nexport function f(k: string) {\n  return TABLE[k];\n}\n";
-    assert_eq!(entry_names(exported, "TABLE"), Vec::<String>::new());
+    let entries: Vec<(String, bool)> = extract_owners(Path::new("src/c.ts"), exported)
+        .into_iter()
+        .find(|candidate| candidate.name == "TABLE")
+        .map(|candidate| {
+            candidate
+                .module_entries
+                .into_iter()
+                .map(|entry| (entry.name, entry.closure))
+                .collect()
+        })
+        .unwrap_or_default();
+    assert_eq!(entries, [("f".to_string(), true)]);
 }
 
 #[test]
