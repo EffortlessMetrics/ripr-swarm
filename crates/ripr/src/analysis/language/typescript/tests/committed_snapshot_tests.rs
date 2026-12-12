@@ -2976,11 +2976,25 @@ fn commonjs_jest_presets_follow_the_wrapper_receiver() -> Result<(), String> {
             Medium,
         ),
         ("jest.config.cjs", "this.preset = 'ts-jest';", Strong),
-        // The root scanner independently refuses the function keyword.
-        ("jest.config.cjs", "function f() {}", Medium),
+        ("jest.config.cjs", "function f() {}", Strong),
         (
             "jest.config.cjs",
             "function f() { this.preset = 'custom-project'; }",
+            Strong,
+        ),
+        (
+            "jest.config.cjs",
+            "function f() { this.preset = 'custom-project'; } f.call(this);",
+            Medium,
+        ),
+        (
+            "jest.config.cjs",
+            "function f() { return {preset: 'custom-project'}; } module.exports = f;",
+            Medium,
+        ),
+        (
+            "jest.config.cjs",
+            "class C { static [this.preset = 'custom-project']() {} }",
             Medium,
         ),
         (
