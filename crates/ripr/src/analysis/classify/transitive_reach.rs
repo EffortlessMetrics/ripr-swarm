@@ -3976,7 +3976,7 @@ fn top_level_test_attribute(transcriber: &str) -> Option<usize> {
 
 /// The offset of the `}` closing the innermost block that encloses
 /// `offset`, or the text's length at file scope.
-fn enclosing_block_end(masked: &str, offset: usize) -> usize {
+pub(super) fn enclosing_block_end(masked: &str, offset: usize) -> usize {
     let mut depth = 0usize;
     for (index, byte) in masked.bytes().enumerate().skip(offset) {
         match byte {
