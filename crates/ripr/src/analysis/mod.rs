@@ -242,6 +242,7 @@ pub(crate) use seam_inventory::{file_fact_cache_receipt, file_fact_store_failure
 pub(crate) use seams::{RepoSeam, RequiredDiscriminator, match_arm_seam_result};
 pub(crate) use syntax::fn_signature::{
     owner_call_shape_at_line, owner_fn_line_span, rust_source_parses_cleanly,
+    syntax_node_texts_near_line,
 };
 pub(crate) use syntax::governed_cfg_test_modules;
 pub(crate) use syntax::parse_clean_source_file;
