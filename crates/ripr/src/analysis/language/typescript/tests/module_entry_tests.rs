@@ -1152,3 +1152,75 @@ fn grouped_generic_local_preserves_only_the_direct_boundary() -> Result<(), Stri
     }));
     Ok(())
 }
+
+// An "as number" assertion erases at runtime. It does not convert a value.
+#[test]
+fn generic_local_reads_only_a_literal_asserted_as_number() -> Result<(), String> {
+    for (label, call) in [
+        ("number", "pick<number>(\n 2 as number,\n )"),
+        ("grouped", "(pick<number>(\n ((2) as number),\n ))"),
+        ("comments", "pick<number>(\n 2 /*a*/ as /*b*/ number,\n )"),
+    ] {
+        let body = format!("const r = {call}; expect(r).toBe(0);");
+        let finding = pick_finding(label, &body)?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::Exposed,
+            "{label}: {:?}",
+            finding.evidence
+        );
+        assert!(
+            finding.related_tests.iter().any(|test| {
+                test.relation_reason == Some(crate::domain::RelationReason::DirectOwnerCall)
+            }),
+            "{label}"
+        );
+        assert!(
+            finding.activation.missing_discriminators.is_empty(),
+            "{label}"
+        );
+    }
+    for (label, input) in [
+        ("string", "'2' as number"),
+        ("computed", "(1 + 1) as number"),
+        ("call", "Number(2) as number"),
+        ("comma", "(9, 2) as number"),
+        ("spread", "...[2 as number]"),
+        ("nested", "2 as any as number"),
+        ("other-type", "2 as any"),
+        ("union", "2 as number | string"),
+        ("bigint", "2n as number"),
+        ("unsafe", "9007199254740993 as number"),
+        ("derived", "2 as number * 0"),
+        ("replaced", "(2 as number, 0)"),
+        ("extra", "2 as number, 0"),
+    ] {
+        let body = format!("const r = pick<number>(\n {input},\n ); expect(r).toBe(0);");
+        assert_multi_line_starts_no_repair(label, &body)?;
+    }
+    for (label, body) in [
+        (
+            "off-boundary",
+            "const r = pick<number>(\n 1 as number\n ); expect(r).toBe(0);",
+        ),
+        (
+            "shadow",
+            "const pick = () => 0; const r = pick<number>(\n 2 as number\n ); expect(r).toBe(0);",
+        ),
+        (
+            "overwritten",
+            "let r = pick<number>(\n 2 as number\n ); [r] = [0]; expect(r).toBe(0);",
+        ),
+        (
+            "transformed",
+            "const r = pick<number>(\n 2 as number\n ) * 0; expect(r).toBe(0);",
+        ),
+    ] {
+        assert_ne!(
+            pick_finding(label, body)?.class,
+            ExposureClass::Exposed,
+            "{label}"
+        );
+    }
+    Ok(())
+}

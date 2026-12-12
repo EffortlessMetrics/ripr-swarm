@@ -6779,7 +6779,7 @@ fn scan_test_body_constant_declarations(body: &str, name: &str) -> (Option<Strin
 
 pub(super) struct ObservedInitializer {
     pub(super) text: String,
-    pub(super) grouped_call: bool,
+    pub(super) normalized_call: bool,
 }
 
 /// The initializer of the one visible, unchanged local read by the assertion.
@@ -6820,9 +6820,9 @@ pub(super) fn observed_local_initializer(
     {
         return None;
     }
-    let call = super::local_initializer::grouped_call(test, &init.initializer);
+    let call = super::local_initializer::normalized_call(test, &init.initializer);
     Some(ObservedInitializer {
-        grouped_call: call.is_some(),
+        normalized_call: call.is_some(),
         text: call.unwrap_or(init.initializer),
     })
 }
