@@ -108,7 +108,10 @@ fn class_entries_for(
         .copied()
         .zip(members.iter().copied())
         .filter(|(_, member)| {
+            // A decorator can replace the caller or the helper outright.
             member.source_text.is_some()
+                && !member.decorated
+                && instance_fields.is_none_or(|fields| !fields.contains(&member.name))
                 && matches!(
                     member.method_kind,
                     TypeScriptMethodKind::Ordinary
@@ -131,11 +134,8 @@ fn class_entries_for(
         .filter(|node| node.method_kind == TypeScriptMethodKind::Ordinary)
         .map(|node| node.name.as_str())
         .filter(|name| is_safe_javascript_identifier(name))
-        // An instance field of the same name (or a computed field, `*`) replaces
-        // the prototype method on every instance.
-        .filter(|name| {
-            instance_fields.is_none_or(|fields| !fields.contains(*name) && !fields.contains("*"))
-        })
+        // An unknown field key could replace any callee.
+        .filter(|_| instance_fields.is_none_or(|fields| !fields.contains("*")))
         .filter(|name| {
             !class_sources
                 .iter()
@@ -718,8 +718,60 @@ pub(crate) fn repeated_class_names(program: &oxc_ast::ast::Program<'_>) -> BTree
         .collect()
 }
 
-/// Names the instance fields of each class in `program` define, keyed by class
-/// name; `*` marks a computed field key, which may define any name.
+/// Literal instance writes whose keys the dotted `this.name` scan cannot
+/// read. An arrow shares the method's receiver, but a nested function or
+/// class has its own. Only the target of Object.assign receives the keys.
+struct InstanceWrites<'s>(&'s mut BTreeSet<String>);
+
+impl<'a> oxc_ast_visit::Visit<'a> for InstanceWrites<'_> {
+    fn visit_assignment_expression(&mut self, assignment: &oxc_ast::ast::AssignmentExpression<'a>) {
+        if let oxc_ast::ast::AssignmentTarget::ComputedMemberExpression(member) = &assignment.left
+            && matches!(
+                member.object.get_inner_expression(),
+                Expression::ThisExpression(_)
+            )
+            && let Some(key) = member.static_property_name()
+        {
+            self.0.insert(key.to_string());
+        }
+        oxc_ast_visit::walk::walk_assignment_expression(self, assignment);
+    }
+
+    fn visit_call_expression(&mut self, call: &oxc_ast::ast::CallExpression<'a>) {
+        use oxc_ast::ast::ObjectPropertyKind;
+        if call
+            .callee
+            .get_inner_expression()
+            .is_specific_member_access("Object", "assign")
+            && let Some(target) = call.arguments.first().and_then(|arg| arg.as_expression())
+            && matches!(target.get_inner_expression(), Expression::ThisExpression(_))
+        {
+            for arg in call.arguments.iter().skip(1) {
+                let Some(Expression::ObjectExpression(object)) =
+                    arg.as_expression().map(Expression::get_inner_expression)
+                else {
+                    continue;
+                };
+                for property in &object.properties {
+                    if let ObjectPropertyKind::ObjectProperty(property) = property
+                        && let Some(key) = property.key.static_name()
+                    {
+                        self.0.insert(key.into_owned());
+                    }
+                }
+            }
+        }
+        oxc_ast_visit::walk::walk_call_expression(self, call);
+    }
+
+    fn visit_function(&mut self, _: &oxc_ast::ast::Function<'a>, _: oxc_syntax::scope::ScopeFlags) {
+    }
+    fn visit_class(&mut self, _: &Class<'a>) {}
+}
+
+/// Names the instance fields and literal instance writes of each class in
+/// `program` define, keyed by class name. `*` marks a computed field key
+/// which may define any name.
 pub(crate) fn class_instance_field_names(
     program: &oxc_ast::ast::Program<'_>,
 ) -> BTreeMap<String, BTreeSet<String>> {
@@ -732,6 +784,15 @@ pub(crate) fn class_instance_field_names(
         let fields = out.entry(name.to_string()).or_default();
         for element in &class.body.body {
             let (is_static, computed, key) = match element {
+                ClassElement::MethodDefinition(method) if !method.r#static => {
+                    use oxc_ast_visit::Visit;
+                    if let Some(body) = &method.value.body {
+                        let mut writes = InstanceWrites(fields);
+                        writes.visit_formal_parameters(&method.value.params);
+                        writes.visit_function_body(body);
+                    }
+                    continue;
+                }
                 ClassElement::PropertyDefinition(field) => {
                     (field.r#static, field.computed, Some(&field.key))
                 }
