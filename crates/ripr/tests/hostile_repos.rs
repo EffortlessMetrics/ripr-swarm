@@ -822,6 +822,44 @@ fn fifo_include_targets_do_not_block_the_run() -> Result<(), String> {
     Ok(())
 }
 
+/// #19017: `ripr init --mcp` read an existing `.mcp.json`,
+/// `.cursor/mcp.json` or `.codex/config.toml` behind only a symlink check, so
+/// a FIFO there blocked `open` forever. Each run must refuse it by name and
+/// write nothing.
+#[cfg(unix)]
+#[test]
+fn fifo_mcp_configs_are_refused_by_init() -> Result<(), String> {
+    let scratch = Scratch::new("fifo-init-mcp")?;
+    let cases: [(&str, &[&str]); 3] = [
+        (".mcp.json", &["init", "--mcp", "--root", "."]),
+        (
+            ".cursor/mcp.json",
+            &["init", "--mcp", "--agents", "cursor", "--root", "."],
+        ),
+        (
+            ".codex/config.toml",
+            &["init", "--mcp", "--agents", "codex", "--root", "."],
+        ),
+    ];
+    for (index, (config, args)) in cases.into_iter().enumerate() {
+        let root = scratch.path.join(format!("r{index}"));
+        let fifo = root.join(config);
+        if let Some(parent) = fifo.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("mkdir failed: {e}"))?;
+        }
+        plant_fifo(&fifo)?;
+        let ran = ripr(&root, args, &[])?;
+        assert_no_panic(&ran, &format!("init --mcp with a FIFO {config}"))?;
+        if ran.code == Some(0) || !ran.stderr.contains("is not a regular file") {
+            return Err(format!(
+                "expected a named refusal for a FIFO {config}\n{:?}\n{}",
+                ran.code, ran.stderr
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// A tracked source file replaced by a FIFO in the working tree is never
 /// opened under `--committed`, and the run says it is incomplete rather than
 /// reporting a clean zero.
