@@ -148,9 +148,10 @@ pub(in crate::analysis) use witness::{
     match_arm_selection_witness_linkage, match_arm_selection_witness_schema_version,
 };
 
+mod tuple_scrutinee;
+
 mod guard_entry;
 mod literal_payload;
-mod tuple_scrutinee;
 pub(in crate::analysis) use guard_entry::{GuardEntry, GuardEntryEvidence, named_integer_bound};
 
 /// RIPR-SPEC-0229 decision 6: an integer scrutinee computed from its
