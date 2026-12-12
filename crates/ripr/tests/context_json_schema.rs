@@ -237,6 +237,36 @@ fn conforms(document: &Value, schema: &Value, label: &str) -> Result<(), String>
     published_schema::check(document, schema, schema, label)
 }
 
+/// `severity.findings.exposed = "off"` (#17602): the exposed finding's
+/// context packet carries `severity: "off"` and still conforms to the
+/// published schema, as does the fixture's other (warning) packet.
+#[cfg(feature = "lang-typescript")]
+#[test]
+fn context_packet_admits_a_finding_configured_off() -> Result<(), String> {
+    let schema = published_schema::read(CONTEXT_SCHEMA)?;
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/exposed_severity_off_omits_annotations");
+    let root = fixture.join("input").display().to_string();
+    let diff = fixture.join("diff.patch").display().to_string();
+    let packets = packets_for(
+        "exposed_severity_off_omits_annotations",
+        &["--root", root.as_str(), "--diff", diff.as_str()],
+    )?;
+    for (label, packet) in &packets {
+        conforms(packet, &schema, label)?;
+    }
+    let severities: BTreeSet<&str> = packets
+        .iter()
+        .filter_map(|(_, packet)| packet["severity"].as_str())
+        .collect();
+    if !severities.contains("off") || !severities.contains("warning") {
+        return Err(format!(
+            "expected one `off` and one `warning` packet, got severities {severities:?}"
+        ));
+    }
+    Ok(())
+}
+
 /// The variants a packet reaches, named for the coverage check.
 fn variants(packet: &Value) -> BTreeSet<String> {
     let mut found = BTreeSet::new();
@@ -438,8 +468,10 @@ fn published_context_schema_rejects_documents_it_forbids() -> Result<(), String>
         ("an unknown classification", |doc| {
             doc["classification"] = json!("covered")
         }),
-        ("a severity a finding cannot carry", |doc| {
-            doc["severity"] = json!("off")
+        // `off` is a configured severity for `exposed` (#17602); `error` is
+        // outside the vocabulary for every class.
+        ("a severity outside the vocabulary", |doc| {
+            doc["severity"] = json!("error")
         }),
         ("a confidence above one", |doc| {
             doc["confidence"] = json!(1.5)

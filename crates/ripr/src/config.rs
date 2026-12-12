@@ -1897,10 +1897,12 @@ fn parse_partial_severity(
     let prefix = format!("overrides[{index}].severity");
     let mut partial = overrides::PartialSeverityConfig::default();
     if let Some(findings) = raw.findings {
+        // `exposed` is positive evidence, not debt, so it alone may be turned
+        // off (#17602); the other finding classes keep refusing `off`.
         partial.findings.exposed = optional_severity(
             findings.exposed,
             &format!("{prefix}.findings.exposed"),
-            false,
+            true,
             text,
         )?;
         partial.findings.weakly_exposed = optional_severity(
@@ -2296,7 +2298,9 @@ fn merge_finding_severity(
         &mut current.exposed,
         raw.exposed,
         "severity.findings.exposed",
-        false,
+        // Positive evidence, not debt: `off` keeps exposed findings out of
+        // SARIF, GitHub annotations and editor diagnostics (#17602).
+        true,
         text,
     )?;
     assign_severity(

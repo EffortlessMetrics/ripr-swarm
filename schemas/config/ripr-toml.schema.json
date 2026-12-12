@@ -162,9 +162,10 @@
               "enum": [
                 "info",
                 "warning",
-                "note"
+                "note",
+                "off"
               ],
-              "description": "Severity for `exposed` findings."
+              "description": "Severity for `exposed` findings. `off` omits them from SARIF, GitHub annotations, missed-txt and LSP diagnostics (#17602); it is the only finding class that accepts `off`."
             },
             "weakly_exposed": {
               "type": "string",
@@ -562,9 +563,10 @@
                     "enum": [
                       "info",
                       "warning",
-                      "note"
+                      "note",
+                      "off"
                     ],
-                    "description": "Severity for `exposed` findings."
+                    "description": "Severity for `exposed` findings. `off` omits them from SARIF, GitHub annotations, missed-txt and LSP diagnostics (#17602); it is the only finding class that accepts `off`."
                   },
                   "weakly_exposed": {
                     "type": "string",

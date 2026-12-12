@@ -1,0 +1,16 @@
+# Golden Output Changes
+
+## Pending — exposed_severity_off_omits_annotations (1)
+
+Reason:
+RIPR-SPEC-0008: exposed findings configured off are omitted from SARIF and GitHub annotations (#17602)
+
+Command:
+`cargo xtask goldens bless exposed_severity_off_omits_annotations --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
+- `expected/sarif.json`
+- `expected/github.txt`
