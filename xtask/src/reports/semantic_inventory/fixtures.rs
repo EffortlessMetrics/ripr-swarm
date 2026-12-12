@@ -1,4 +1,4 @@
-use super::{Artifact, Checked, Collector, Disposition, entries, field};
+use super::{Artifact, Checked, Collector, Disposition, UNKNOWN, entries, field};
 use crate::evidence_promotion::{
     EVIDENCE_PROMOTION_HONESTY_CORPUS, read_evidence_promotion_corpus,
 };
@@ -23,7 +23,7 @@ pub(super) fn collect(c: &mut Collector<'_>) -> Checked<()> {
         let expected = absolute.join("expected").is_dir();
         let input = absolute.join("input").is_dir();
         let diff = absolute.join("diff.patch").is_file();
-        let language = fixture_language(&path, &absolute);
+        let family = fixture_language(&path, &absolute);
         let (kind, class, disposition) = match (manifest_only, input, diff, expected) {
             (true, _, _, _) => (
                 "fixture_manifest",
@@ -41,6 +41,15 @@ pub(super) fn collect(c: &mut Collector<'_>) -> Checked<()> {
                 Disposition::RequiresIndependentJudgment,
             ),
         };
+        let language =
+            if kind == "executable_fixture" && matches!(family, "typescript" | "javascript") {
+                let patch = format!("{path}/diff.patch");
+                let text = std::fs::read_to_string(c.require(&patch)?)
+                    .map_err(|e| format!("read {patch}: {e}"))?;
+                script_language(&text)
+            } else {
+                family
+            };
         let mut row = Artifact::new(&path, "", &path, language, kind, class, disposition);
         if path == DOMOCK_FIXTURE {
             row.approximation_or_defect = Some(DOMOCK_APPROXIMATION.into());
@@ -93,6 +102,36 @@ fn goldens(c: &mut Collector<'_>, family: &str, dir: &str, language: &str) -> Ch
         c.add(row)?;
     }
     Ok(())
+}
+
+// JS and TS share one adapter. Only the changed files identify its language.
+// A mixed patch needs per-owner adjudication before it can enter either profile.
+fn script_language(patch: &str) -> &'static str {
+    let Ok(diff) = crate::python_judged_panel::parse_unified_diff(patch) else {
+        return UNKNOWN;
+    };
+    let mut language = None;
+    for section in diff.sections {
+        if section.hunks.is_empty()
+            || (section.old_path.is_some() && section.old_path != section.new_path)
+        {
+            return UNKNOWN;
+        }
+        let Some(current @ ("javascript" | "typescript")) = section
+            .new_path
+            .as_deref()
+            .and_then(verdict_corpus::expected_language)
+        else {
+            return UNKNOWN;
+        };
+        if language
+            .replace(current)
+            .is_some_and(|first| first != current)
+        {
+            return UNKNOWN;
+        }
+    }
+    language.unwrap_or(UNKNOWN)
 }
 
 fn fixture_language(path: &str, dir: &std::path::Path) -> &'static str {
