@@ -10820,12 +10820,27 @@ fn classify_resolved_owner_once(
                 .iter()
                 .all(|param| identifier_offsets(&masked_line, param).is_empty())
         };
+    // #18992: a catch local can feed the exact public Error.message.
+    let message_witnessed = context.single_line_replacement
+        && owner.method_kind == TypeScriptMethodKind::Constructor
+        && probe_shape.family == ProbeFamily::FieldConstruction
+        && old_line_text.zip(sources).is_some_and(|(old, sources)| {
+            super::constructor_message::witnessed(
+                owner,
+                (line, old, line_text),
+                related_candidates,
+                sources,
+                alias_map,
+                workspace_root,
+            )
+        });
     let probe_shape = if lookup_change.is_some()
         || returns_changed_state
         || arm_change_witnessed
         || threshold_move_witnessed
         || loop_bound_witnessed
         || field_update_witnessed
+        || message_witnessed
     {
         TypeScriptProbeShape::new(ProbeFamily::ReturnValue, DeltaKind::Value)
     } else {
@@ -11455,6 +11470,7 @@ fn classify_resolved_owner_once(
         && !call_argument_field_unobserved
         && unwitnessed_input_class.is_none()
         && (field_update_witnessed
+            || message_witnessed
             || ts_changed_value_is_observed(
                 &probe_shape,
                 line_text,
