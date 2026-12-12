@@ -320,7 +320,7 @@ pub(super) fn inner_elements(tree: &SyntaxNode) -> Vec<NodeOrToken<SyntaxNode, S
 /// One invocation argument: its source text and the kinds of its
 /// top-level elements.
 #[derive(Clone)]
-struct Argument {
+pub(super) struct Argument {
     text: String,
     kinds: Vec<SyntaxKind>,
 }
@@ -336,7 +336,7 @@ impl Argument {
 
 /// Splits an invocation's token tree at top-level commas. A trailing comma
 /// is dropped; an empty argument between commas refuses.
-fn top_level_arguments(tree: &ast::TokenTree) -> Option<Vec<Argument>> {
+pub(super) fn top_level_arguments(tree: &ast::TokenTree) -> Option<Vec<Argument>> {
     let elements = inner_elements(tree.syntax());
     let mut arguments = Vec::new();
     let mut current: Vec<NodeOrToken<SyntaxNode, SyntaxToken>> = Vec::new();
@@ -376,7 +376,7 @@ fn argument(elements: &[NodeOrToken<SyntaxNode, SyntaxToken>]) -> Option<Argumen
     })
 }
 
-fn invocation_ends_with_comma(invocation: &ast::TokenTree) -> bool {
+pub(super) fn invocation_ends_with_comma(invocation: &ast::TokenTree) -> bool {
     inner_elements(invocation.syntax())
         .last()
         .is_some_and(|element| element.kind() == SyntaxKind::COMMA)
@@ -566,7 +566,7 @@ fn closure_callback_bindings(
 
 /// A matcher of comma-separated `$name:fragment` metavariables, as
 /// `(name, fragment)` pairs; `None` for any other matcher.
-fn simple_matcher(matcher: &SyntaxNode) -> Option<Vec<(String, String)>> {
+pub(super) fn simple_matcher(matcher: &SyntaxNode) -> Option<Vec<(String, String)>> {
     let elements = inner_elements(matcher);
     let mut variables = Vec::new();
     let mut index = 0;
@@ -614,7 +614,7 @@ fn element_text(element: &NodeOrToken<SyntaxNode, SyntaxToken>) -> String {
 /// Whether rustc would match `argument` against `fragment`: `Some(false)`
 /// moves on to the next arm, as rustc does; `None` means ripr cannot tell,
 /// and the invocation is refused rather than guessing an arm.
-fn argument_fits(fragment: &str, argument: &Argument) -> Option<bool> {
+pub(super) fn argument_fits(fragment: &str, argument: &Argument) -> Option<bool> {
     match fragment {
         "ident" => match argument.single() {
             Some(SyntaxKind::IDENT) => Some(true),
@@ -836,7 +836,7 @@ pub(super) fn imported_names(root: &SyntaxNode) -> BTreeSet<String> {
 /// Replaces each `$name` in a transcriber's body (its delimiters
 /// stripped) with the argument `lookup` binds it to, with that argument's
 /// fragment kind.
-fn substitute<'a>(
+pub(super) fn substitute<'a>(
     transcriber: &SyntaxNode,
     lookup: impl Fn(&str) -> Option<(&'a str, &'a Argument)>,
 ) -> Option<String> {

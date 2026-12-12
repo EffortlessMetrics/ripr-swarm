@@ -11,8 +11,10 @@
 //!   `let f: fn(..) -> .. = owner;` binding is left to the typed
 //!   function-pointer reading (RIPR-SPEC-0115, #9478);
 //! - **generated owner**: the changed line is an item-position macro
-//!   invocation (`def_add!(add_five, 2 + 3);`) that defines the owner, and the
-//!   expansion is not source ripr reads;
+//!   invocation (`def_add!(add_five, 2 + 3);`) that defines the owner. When
+//!   the invocation and its same-file definition fit the bounded expansion
+//!   (`facts::macro_generated_owners`) ripr reads the generated function, and
+//!   the advice says so; either way no rule pairs the assertion with it yet;
 //! - **executor-wrapped call**: the owner call is the only argument of
 //!   `block_on(..)`, a local helper polling a `Future` or a known executor,
 //!   and the assertion reads the helper's result.
@@ -40,6 +42,11 @@ const KNOWN_EXECUTORS: [&str; 1] = ["block_on"];
 enum Form {
     FunctionValue,
     Generated,
+    /// A generated owner whose invocation and same-file definition fit the
+    /// bounded expansion (`facts::macro_generated_owners`): ripr reads the
+    /// function the macro defines, but no rule pairs a test's assertion with
+    /// it, so the gap stays withheld.
+    ExpandedGenerated,
     ExecutorWrapped,
 }
 
@@ -51,6 +58,9 @@ impl Form {
             }
             Form::Generated => {
                 "reaches an owner a macro generates, and ripr does not expand the macro"
+            }
+            Form::ExpandedGenerated => {
+                "reaches an owner a same-file macro generates; ripr reads the generated function but does not pair the assertion with it"
             }
             Form::ExecutorWrapped => {
                 "calls the owner inside an executor helper such as `block_on`, and ripr does not pair the assertion on the helper's result with the owner's call"
@@ -243,7 +253,40 @@ fn generated_owner(finding: &Finding, index: &RustIndex) -> Option<(String, Form
     let test = index.tests().iter().find(|test| {
         test.name == related.name && test.file == related.file && test.start_line == related.line
     })?;
-    Some((label(test), Form::Generated))
+    // Both sides of the edit must expand: the new invocation as written, and
+    // the old one read against the same definition.
+    let expanded = indexed_file(index, file).is_some_and(|(path, facts)| {
+        let source = &facts.data().source;
+        crate::analysis::facts::macro_generated_owner(path, source, line).is_some()
+            && finding.probe.before.as_deref().is_some_and(|before| {
+                crate::analysis::facts::macro_generated_owner_before(path, source, line, before)
+                    .is_some()
+            })
+    });
+    let form = if expanded {
+        Form::ExpandedGenerated
+    } else {
+        Form::Generated
+    };
+    Some((label(test), form))
+}
+
+/// The indexed file a probe names. The probe spells the path as the run
+/// did (absolute, or `./`-prefixed); the index keys it relative to the root.
+/// The longest indexed tail of the path is the file, read by key so the
+/// lookup depends on that one file only.
+fn indexed_file<'a>(
+    index: &'a RustIndex,
+    file: &std::path::Path,
+) -> Option<(&'a std::path::PathBuf, crate::analysis::facts::FileFactsView<'a>)> {
+    let components: Vec<_> = file
+        .components()
+        .filter(|component| !matches!(component, std::path::Component::CurDir))
+        .collect();
+    (0..components.len()).find_map(|start| {
+        let tail: std::path::PathBuf = components[start..].iter().collect();
+        index.files().get_key_value(&tail)
+    })
 }
 
 /// The related row the generated-owner withholding names as reaching the
