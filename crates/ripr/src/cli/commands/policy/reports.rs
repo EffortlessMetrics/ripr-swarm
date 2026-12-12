@@ -388,9 +388,15 @@ pub(crate) fn policy_suppression_health(args: &[String]) -> Result<(), String> {
         }
         Err(err) => {
             return Err(format!(
-                "policy suppression-health --root {} cannot be read: {err}; pass the repository root that holds {}",
+                "policy suppression-health --root {} {}",
                 options.root.display(),
-                output::suppressions::SUPPRESSIONS_PATH
+                crate::bounded_input::unreadable_input_phrase(
+                    &err,
+                    &format!(
+                        "pass the repository root that holds {}",
+                        output::suppressions::SUPPRESSIONS_PATH
+                    ),
+                ),
             ));
         }
     }
