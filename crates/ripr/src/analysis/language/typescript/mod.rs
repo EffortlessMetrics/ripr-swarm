@@ -84,6 +84,7 @@ mod class_heritage;
 mod classifier;
 mod collapsed_ternary_guard;
 mod committed_snapshot;
+pub(crate) use committed_snapshot::is_repository_boundary as snapshot_repository_boundary;
 mod commonjs_default_class;
 mod commonjs_entries;
 mod commonjs_reexports;
