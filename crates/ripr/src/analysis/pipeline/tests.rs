@@ -6972,6 +6972,41 @@ fn excluded_path_skip_kinds_name_typescript_only_rules_for_typescript_only() {
     assert!(!python.contains("docs sites"));
     assert!(!python.contains("tool configuration"));
     assert!(python.contains("build-output and cache directories"));
+    // #17404: the Python adapter's own non-product rule is named.
+    assert!(python.contains("`docs/conf.py`"));
+    assert!(python.contains("`typing_tests/`"));
+    assert!(python.contains("`setup.py`"));
+    assert!(!typescript.contains("typing_tests"));
+}
+
+#[test]
+fn changed_python_line_count_ignores_non_product_paths_unless_declared() -> Result<(), String> {
+    // #17404: Sphinx config, type-check examples and build scripts are not
+    // finding subjects, so their lines do not count; a `handwritten_files`
+    // declaration admits one back.
+    let files = vec![
+        changed_line_file("src/attr/_make.py", 2, 1),
+        changed_line_file("docs/conf.py", 2_001, 0),
+        changed_line_file("typing_tests/strict_test.py", 2_001, 0),
+        changed_line_file("setup.py", 7, 0),
+        // A package module named `setup.py` is product code and counts.
+        changed_line_file("homeassistant/setup.py", 4, 0),
+    ];
+    let plain = changed_language_line_count(&files, LanguageId::Python, &Default::default());
+    if plain != 7 {
+        return Err(format!(
+            "expected only src/attr/_make.py and homeassistant/setup.py to count, got {plain}"
+        ));
+    }
+    let mut declared = crate::config::LanguagesConfig::default();
+    declared.python.handwritten_files = vec!["setup.py".to_string()];
+    let count = changed_language_line_count(&files, LanguageId::Python, &declared);
+    if count != 14 {
+        return Err(format!(
+            "expected the declared setup.py to count again, got {count}"
+        ));
+    }
+    Ok(())
 }
 
 #[test]

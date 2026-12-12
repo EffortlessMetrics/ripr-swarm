@@ -2099,7 +2099,8 @@ impl PythonAdapter {
                         &python_config.excluded_file_patterns,
                         &changed.path,
                     )
-                    && (!is_detectable_excluded_python_path(&changed.path)
+                    && (!(is_detectable_excluded_python_path(&changed.path)
+                        || crate::config::is_python_non_product_path(&changed.path))
                         || crate::config::is_declared_handwritten_python_path(
                             &python_config.handwritten_files,
                             &changed.path,

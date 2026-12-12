@@ -117,6 +117,73 @@ pub(crate) fn is_detectable_excluded_python_path(path: &Path) -> bool {
     })
 }
 
+/// Directory components whose Python files are type-checker examples, not
+/// runtime code: mypy/pyright fixtures such as attrs' `typing_tests/`
+/// (#17404). Nothing runs them under a test runner, so "add a test that
+/// calls it" is wrong advice.
+const PYTHON_TYPE_CHECK_EXAMPLE_DIRS: &[&str] = &["typing_tests"];
+
+/// File names that configure a build or task runner rather than ship
+/// product behavior (#17404). `setup.py` is run by packaging tools and
+/// `noxfile.py` by nox; no test imports either. Only the repository-root
+/// file counts: packages ship runtime modules with these names (Home
+/// Assistant's `homeassistant/setup.py`, `src/<pkg>/setup.py` helpers), and
+/// a path alone cannot tell a nested project's build script from such a
+/// module, so a nested one stays a finding subject.
+const PYTHON_BUILD_SCRIPT_NAMES: &[&str] = &["setup.py", "noxfile.py"];
+
+/// Directory names that hold a Sphinx documentation project, whose
+/// `conf.py` is read by the docs build (#17404).
+const PYTHON_DOCS_DIRS: &[&str] = &["docs", "doc"];
+
+/// Whether a changed Python file is refused as a finding subject while
+/// staying in the workspace walk (#17404): a Sphinx `conf.py` under a
+/// `docs`/`doc` directory, a file under a type-check example directory
+/// ([`PYTHON_TYPE_CHECK_EXAMPLE_DIRS`]), or a repository-root build script
+/// ([`PYTHON_BUILD_SCRIPT_NAMES`]).
+///
+/// Like the TypeScript docs-site and tool-config rule (#13088, #15947) this
+/// is diff-only: the workspace walk keeps reading these files. The diff loop
+/// and the pipeline's admitted-diff measure share this one answer; each
+/// applies the `[languages.python] handwritten_files` opt-in, so a script
+/// with real, tested logic can be admitted again. Near-misses stay ordinary
+/// source: `src/conf.py`, `docs/api.py`, `typing_tests_helpers/x.py`,
+/// `my_setup.py`, and any `setup.py`/`noxfile.py` below the root.
+pub(crate) fn is_python_non_product_path(path: &Path) -> bool {
+    let file_name = path.file_name().and_then(|name| name.to_str());
+    if file_name.is_some_and(|name| PYTHON_BUILD_SCRIPT_NAMES.contains(&name))
+        && is_repository_root_file(path)
+    {
+        return true;
+    }
+    let mut directories = path.components().rev().skip(1);
+    if file_name == Some("conf.py")
+        && directories.clone().any(|component| {
+            component
+                .as_os_str()
+                .to_str()
+                .is_some_and(|name| PYTHON_DOCS_DIRS.contains(&name))
+        })
+    {
+        return true;
+    }
+    directories.any(|component| {
+        component
+            .as_os_str()
+            .to_str()
+            .is_some_and(|name| PYTHON_TYPE_CHECK_EXAMPLE_DIRS.contains(&name))
+    })
+}
+
+/// Whether a repository-relative path names a file directly in the root:
+/// one normal component after any leading `./`.
+fn is_repository_root_file(path: &Path) -> bool {
+    let mut normal = path
+        .components()
+        .filter(|component| !matches!(component, std::path::Component::CurDir));
+    matches!(normal.next(), Some(std::path::Component::Normal(_))) && normal.next().is_none()
+}
+
 /// Whether an exact normalized repository-relative declaration admits this
 /// path past the built-in excluded-directory conventions (#7386).
 ///

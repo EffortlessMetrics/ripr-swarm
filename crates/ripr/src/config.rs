@@ -74,8 +74,9 @@ pub(crate) use python::{
     PYTEST_CONFIG_FILE_NAMES, PYTHON_PROJECT_MARKERS, PYTHON_SOURCE_DIR_MARKERS,
     detect_python_project, is_declared_handwritten_python_path, is_detectable_excluded_python_path,
     is_detectable_generated_python_path, is_detectable_python_source_name,
-    is_python_excluded_dir_everywhere, python_project_marker_name, python_source_dir_marker_name,
-    root_contains_detectable_python, source_dir_contains_detectable_python,
+    is_python_excluded_dir_everywhere, is_python_non_product_path, python_project_marker_name,
+    python_source_dir_marker_name, root_contains_detectable_python,
+    source_dir_contains_detectable_python,
 };
 #[cfg(test)]
 pub(crate) use python::{PYTHON_EXCLUDED_DIRS, PYTHON_VENDOR_DIR};
