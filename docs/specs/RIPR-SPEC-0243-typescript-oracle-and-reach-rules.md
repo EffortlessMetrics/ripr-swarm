@@ -1818,6 +1818,13 @@ plain form in seven places:
    pair. The base must be the owner call or a local alias of it; a field
    whose value is unchanged, another object's field and another owner keep
    the old reading.
+   A test can also bind a scalar field directly with `const { role } = mk("bo")`
+   and assert its old or new value. A renamed binding (`{ role: tier }`) reads
+   the same field. The callback must follow its plain destructure immediately
+   with the exact assertion. The owner must synchronously return that literal
+   object, with scalar fields or unchanged parameters as its other values.
+   A sibling field, a default initializer, or an expected value shared by
+   neither version supplies no such observation (#18256, item 1).
 7. `test.describe(name, body)` (and `.describe.serial`, `.describe.parallel`
    and `.only` on them) is a suite spelled as a member of the `test` root
    (#10177). Its nested tests are extracted like those of a `describe`.
@@ -3364,6 +3371,23 @@ keys); do not take the next number.
   findings against the credited control
   `fixtures/typescript_added_fallback_empty_input_control` in the
   cross-language evidence-promotion-honesty corpus.
+
+- #18086 (namespace member chains):
+  `crates/ripr/tests/typescript_namespace_member_chain.rs` runs the binary over
+  `ns.a.fn()` and `ns.a.b.fn()` calls whose links are `export * as` namespace
+  re-exports (also `import * as a; export { a }`), a decoy module exporting the
+  same name, a missing link, a link that is an object value, and local-shadow,
+  spy, assignment, optional-link, sub-namespace-alias, comment and string
+  controls. Each link must resolve to a namespace re-export and the last name
+  to the owner's own declaration; the relation is credited only to the
+  declaring module. A function called through the chain stays `weakly_exposed`
+  (`re_export_chain_followed`) until a chain-aware oracle credit exists. A
+  class constructed through the chain (`new z.util.Cart().total()`) reads
+  `exposed` (`direct_owner_call`): the namespace members carry the dotted
+  chain and the constructed class is the owner's own, so it takes the ordinary
+  direct-owner credit; a same-named class in another module stays
+  `no_static_path`. A link that collides with an `export *` name stays
+  `weakly_exposed`, and a link carrying `!` stays unrelated.
 
 - #15939 (replaced owner function):
   `crates/ripr/tests/typescript_replaced_owner_function.rs` runs the binary over
