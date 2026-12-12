@@ -1877,7 +1877,8 @@ kinds (a string, `true`, `false`, `0`) for every argument, and flips boolean
 arguments, because a shifted number cannot separate a kind test.
 
 For a weak assertion on `return Math.floor(amount * 0.9);`, a change to
-the multiplier alone reads `infection_unknown` (#11034). Rounding can
+the multiplier's spelling alone reads `infection_unknown` (#11034).
+The adapter makes no assumption about the binding of `Math`. Rounding can
 leave a tested result unchanged. For example, multiplying 2 by either
 0.9 or 0.8 and rounding down gives 1. This rule requires the same bare
 identifier and one unsigned decimal multiplier. It leaves exact assertions

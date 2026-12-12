@@ -86,7 +86,7 @@ pub(crate) fn ts_unmodeled_infection(
     {
         return Some(UnmodeledInfection {
             shape: "floor_multiplier",
-            reason: "the multiplier in `Math.floor` changed, but rounding can leave the result unchanged for a tested input",
+            reason: "the multiplier is written differently in `Math.floor`, and the adapter cannot establish whether the call returns a different result for any tested input",
             behavior_neutral: false,
         });
     }
@@ -456,6 +456,7 @@ fn floor_multiplier(code: &str) -> Option<(&str, &str)> {
     let (operand, factor) = (operand.trim(), factor.trim());
     (callee.trim_end() == "Math.floor"
         && is_identifier(operand)
+        && !matches!(operand, "true" | "false" | "null" | "this")
         && factor.bytes().all(|c| c.is_ascii_digit() || c == b'.')
         && factor.parse::<f64>().is_ok_and(f64::is_finite))
     .then_some((operand, factor))
