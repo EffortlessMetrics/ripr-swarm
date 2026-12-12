@@ -1754,20 +1754,31 @@ mutant calibrates the rule; ripr reports only the static shape.
     `addopts`) withholds credit for its scope. An `addopts` `-m` or `-k`
     expression is evaluated against the marks the test file states (on the
     function, its classes, their same-file base classes and `pytestmark`;
-    a base from elsewhere other than `object` or `TestCase` leaves the
-    answer unevaluated) and the names pytest matches
-    keywords against; a test it rejects is controlled by
+    a base from elsewhere other than `object` or `TestCase`, or one whose
+    name the file rebinds, leaves the answer unevaluated) and the names
+    pytest matches keywords against (including attributes assigned onto
+    the test function); a test it rejects is controlled by
     `pytest.collection(-m)` or `pytest.collection(-k)`, and one whose
-    answer depends on a computed `pytestmark`, a parametrize id, a
-    directory name or a mark a conftest adds is unevaluated. A chain
+    answer depends on a computed `pytestmark` element, a parametrize id or
+    row mark, a decorator that is not a literal mark or a module name bound
+    once to one, a directory name, a mark a conftest adds, or an expression
+    longer than 256 tokens is unevaluated. A later `pytestmark` assignment
+    replaces an earlier one. A chain
     conftest's `pytest_collection_modifyitems` hook that can skip, xfail
     or remove items, or adds a mark other than a literal ordinary
     `pytest.mark.<name>` (a hoisted `OFF = pytest.mark.skip(..)`, a
-    `getattr(pytest.mark, ..)`), controls the tests its compared string literals single
-    out (a mark, or part of the test's name or path), or every test below
-    it when it names none or when a condition in it is not read (a guard
-    about the run rather than the item, an item compared with anything but
-    string literals, or an item method such as `startswith`); a hook that only reorders or adds ordinary marks
+    `getattr(pytest.mark, ..)`), controls the tests it singles out, or
+    every test below it. It singles out tests only in one shape: run-level
+    `if <option>: return` guards before any loop, names bound to values
+    that do not read items, and `for item in items` loops whose every
+    action on an item sits in the body of an `if` that compares
+    `item.name`, `nodeid`, `originalname` or `keywords` with string
+    literals by `==` or `in`, or looks a mark up by a literal name (an
+    `or` of those, or an `and` with one), with no `else`, `continue`,
+    `break` or `return` in the loop. A negated or run-wide condition, an
+    item method such as `startswith`, a write to the collected list
+    (`items[:] = [...]`), a second unguarded action or a redefined hook
+    affects every test (#18887 review); a hook that only reorders or adds ordinary marks
     changes nothing unless a `-m` expression reads the added mark, and a
     conftest that names the hook only in a comment has no hook (#17966). A `norecursedirs` entry with
     exactly one trailing `/` and no other `/` (`env/`) is read as the

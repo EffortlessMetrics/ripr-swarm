@@ -16,14 +16,14 @@
 //! at run time) is unevaluated, which withholds credit like any other
 //! configuration form that is not understood.
 //!
-//! Limits: a mark applied through an imported alias counts only when the
-//! decorator's last name is the mark name (`@slow`, `@marks.slow`); plugins
-//! and hooks outside a `conftest.py` on the test's directory chain are not
-//! read.
+//! Limits: a decorator other than a literal `pytest.mark.<name>` or a
+//! module name bound once to one may apply any mark, so a mark it does not
+//! state is unknown; plugins and hooks outside a `conftest.py` on the test's
+//! directory chain are not read.
 
 use super::super::{PythonTest, expr_full_name};
 use rustpython_parser::ast::{self, Constant, Expr, Mod, Ranged, Stmt};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 pub(super) const MARKER_EXPRESSION: &str = "pytest.collection(-m)";
@@ -75,6 +75,9 @@ impl Expression {
     /// unbalanced parenthesis, an empty expression).
     pub(super) fn parse(text: &str) -> Option<Self> {
         let tokens = tokens(text)?;
+        if tokens.len() > MAX_EXPRESSION_TOKENS {
+            return None;
+        }
         let mut parser = Parser {
             tokens: &tokens,
             at: 0,
@@ -103,6 +106,11 @@ enum Token {
 
 /// Deepest parenthesis or `not` nesting an expression may have.
 const MAX_EXPRESSION_DEPTH: usize = 32;
+
+/// Most tokens an expression may have. `and` / `or` chains nest one level
+/// per operand in the parsed tree, so this also bounds the recursion of
+/// evaluating and dropping it (CodeRabbit review on #18887).
+const MAX_EXPRESSION_TOKENS: usize = 256;
 
 fn tokens(text: &str) -> Option<Vec<Token>> {
     let mut found = Vec::new();
@@ -204,6 +212,17 @@ pub(super) struct FileMarks {
     /// Marks a class carries, own and inherited, by qualified name, for the
     /// classes that derive from it.
     by_class: BTreeMap<String, TestMarks>,
+    /// Names the file binds more than once or other than by one `class`
+    /// statement: a base spelled with one may not be the class read under it.
+    rebound: BTreeSet<String>,
+    /// Module names bound once to a literal mark (`slow = pytest.mark.slow`).
+    aliases: BTreeMap<String, String>,
+    /// Attribute names assigned onto a function (`test_p.billing = True`),
+    /// which `-k` matches, by the function's dotted name.
+    attributes: BTreeMap<String, Vec<String>>,
+    /// The file sets attributes in a way this pass does not name (`setattr`,
+    /// `__dict__`): a `-k` name may match any test.
+    dynamic_attributes: bool,
     /// The file could not be read or parsed: every answer is unknown.
     unread: bool,
 }
@@ -211,14 +230,31 @@ pub(super) struct FileMarks {
 /// The marks stated for one test.
 #[derive(Clone, Default)]
 struct TestMarks {
-    /// Names from `pytest.mark.<name>` on the function, its classes and
-    /// `pytestmark`.
+    /// Names from `pytest.mark.<name>` (or a verified alias of one) on the
+    /// function, its classes and `pytestmark`, each once.
     marks: Vec<String>,
-    /// Last names of the other decorators (`slow` for `@slow`, `@marks.slow`),
-    /// which may be an alias of a mark.
+    /// Last names of the other decorators (`slow` for `@slow` when `slow` is
+    /// not a verified mark alias), which may apply any mark or set attributes.
     other_decorators: Vec<String>,
-    /// A `pytestmark` this reader finds no mark name in.
+    /// A `pytestmark`, base class or parametrize row this reader cannot read.
     computed: bool,
+}
+
+/// Decorators known to apply no mark and set no attribute `-k` reads.
+const INERT_DECORATORS: [&str; 7] = [
+    "patch",
+    "object",
+    "dict",
+    "multiple",
+    "staticmethod",
+    "classmethod",
+    "usefixtures",
+];
+
+fn push_unique(list: &mut Vec<String>, name: String) {
+    if !list.contains(&name) {
+        list.push(name);
+    }
 }
 
 impl FileMarks {
@@ -235,8 +271,25 @@ impl FileMarks {
             return Self::unread();
         };
         let mut found = Self::default();
+        let mut bindings = BTreeMap::new();
+        count_bindings(&module.body, &mut bindings, &mut found.attributes);
+        found.rebound = bindings
+            .into_iter()
+            .filter(|(_, count)| *count > 1)
+            .map(|(name, _)| name)
+            .collect();
+        found.dynamic_attributes = source.contains("setattr") || source.contains("__dict__");
+        for stmt in &module.body {
+            if let Stmt::Assign(assign) = stmt
+                && let [Expr::Name(target)] = assign.targets.as_slice()
+                && !found.rebound.contains(target.id.as_str())
+                && let Some(mark) = mark_expr_name(&assign.value)
+            {
+                found.aliases.insert(target.id.to_string(), mark);
+            }
+        }
         let mut inherited = TestMarks::default();
-        scope_marks(&module.body, source, &mut inherited);
+        found.scope_marks(&module.body, source, &mut inherited);
         found.collect(&module.body, source, "", &inherited);
         found
     }
@@ -249,8 +302,8 @@ impl FileMarks {
                 Stmt::ClassDef(class) => {
                     let mut marks = inherited.clone();
                     self.base_marks(&class.bases, prefix, &mut marks);
-                    decorator_marks(&class.decorator_list, source, &mut marks);
-                    scope_marks(&class.body, source, &mut marks);
+                    self.decorator_marks(&class.decorator_list, source, &mut marks);
+                    self.scope_marks(&class.body, source, &mut marks);
                     self.by_class
                         .insert(format!("{prefix}{}", class.name), marks.clone());
                     let prefix = format!("{prefix}{}.", class.name);
@@ -260,31 +313,128 @@ impl FileMarks {
                 _ => continue,
             };
             let mut marks = inherited.clone();
-            decorator_marks(decorators, source, &mut marks);
+            self.decorator_marks(decorators, source, &mut marks);
             self.by_test.insert(format!("{prefix}{name}"), marks);
         }
     }
 
     /// Adds the marks pytest applies from a class's bases: a same-file class
-    /// defined earlier contributes its own; `object` and `TestCase` carry
-    /// none; any other base may carry marks this pass cannot read.
+    /// defined earlier, whose name nothing rebinds, contributes its own;
+    /// `object` and `TestCase` carry none; any other base may carry marks
+    /// this pass cannot read.
     fn base_marks(&self, bases: &[Expr], prefix: &str, marks: &mut TestMarks) {
         for base in bases {
             let name = expr_full_name(base).unwrap_or_default();
             if matches!(name.as_str(), "object" | "TestCase" | "unittest.TestCase") {
                 continue;
             }
+            let rebound = name.split('.').any(|part| self.rebound.contains(part));
             let known = [format!("{prefix}{name}"), name.clone()]
                 .into_iter()
-                .find_map(|key| self.by_class.get(&key));
+                .find_map(|key| self.by_class.get(&key))
+                .filter(|_| !rebound);
             match known {
                 Some(base) => {
-                    marks.marks.extend(base.marks.iter().cloned());
-                    marks
-                        .other_decorators
-                        .extend(base.other_decorators.iter().cloned());
+                    for mark in &base.marks {
+                        push_unique(&mut marks.marks, mark.clone());
+                    }
+                    for last in &base.other_decorators {
+                        push_unique(&mut marks.other_decorators, last.clone());
+                    }
                     marks.computed |= base.computed;
                 }
+                None => marks.computed = true,
+            }
+        }
+    }
+
+    /// Adds the marks of a module's or class's `pytestmark` binding. A later
+    /// assignment replaces an earlier one; each element of the bound list
+    /// must be a literal mark or a verified alias, or the binding is computed.
+    fn scope_marks(&self, body: &[Stmt], source: &str, marks: &mut TestMarks) {
+        let mut binding: Option<(Vec<String>, bool)> = None;
+        for stmt in body {
+            let value = match stmt {
+                Stmt::Assign(assign)
+                    if assign.targets.iter().any(
+                        |target| matches!(target, Expr::Name(name) if name.id.as_str() == "pytestmark"),
+                    ) =>
+                {
+                    assign.value.as_ref()
+                }
+                Stmt::AnnAssign(assign)
+                    if matches!(assign.target.as_ref(), Expr::Name(name) if name.id.as_str() == "pytestmark") =>
+                {
+                    match &assign.value {
+                        Some(value) => value.as_ref(),
+                        None => continue,
+                    }
+                }
+                Stmt::FunctionDef(_) | Stmt::AsyncFunctionDef(_) | Stmt::ClassDef(_) => continue,
+                // A `pytestmark` bound or changed any other way is not read.
+                other => {
+                    if slice(source, other.range()).contains("pytestmark") {
+                        marks.computed = true;
+                    }
+                    continue;
+                }
+            };
+            binding = Some(self.binding_marks(value));
+        }
+        if let Some((names, computed)) = binding {
+            for name in names {
+                push_unique(&mut marks.marks, name);
+            }
+            marks.computed |= computed;
+        }
+    }
+
+    fn binding_marks(&self, value: &Expr) -> (Vec<String>, bool) {
+        let elements: Vec<&Expr> = match value {
+            Expr::List(list) => list.elts.iter().collect(),
+            Expr::Tuple(tuple) => tuple.elts.iter().collect(),
+            other => vec![other],
+        };
+        let mut names = Vec::new();
+        let mut computed = false;
+        for element in elements {
+            match self.mark_of(element) {
+                Some(name) => names.push(name),
+                None => computed = true,
+            }
+        }
+        (names, computed)
+    }
+
+    /// The mark `expr` applies: a literal `pytest.mark.<name>` (called or
+    /// not) or a verified module alias of one.
+    fn mark_of(&self, expr: &Expr) -> Option<String> {
+        mark_expr_name(expr).or_else(|| {
+            let name = expr_full_name(expr)?;
+            self.aliases.get(&name).cloned()
+        })
+    }
+
+    fn decorator_marks(&self, decorators: &[Expr], source: &str, marks: &mut TestMarks) {
+        for decorator in decorators {
+            if let Some(mark) = self.mark_of(decorator) {
+                // A parametrize row can carry its own marks (`marks=`), and
+                // rows read from a name may: only a literal list of rows
+                // that spells no mark leaves `-m` reading the function.
+                if mark == "parametrize" && !plain_parametrize(decorator, source) {
+                    marks.computed = true;
+                }
+                push_unique(&mut marks.marks, mark);
+                continue;
+            }
+            let name = expr_full_name(decorator).unwrap_or_default();
+            if !mark_names(slice(source, decorator.range())).is_empty() {
+                // A mark passed through another decorator.
+                marks.computed = true;
+            }
+            match name.rsplit('.').next().filter(|last| !last.is_empty()) {
+                Some(last) if INERT_DECORATORS.contains(&last) => {}
+                Some(last) => push_unique(&mut marks.other_decorators, last.to_string()),
                 None => marks.computed = true,
             }
         }
@@ -298,68 +448,152 @@ impl FileMarks {
     }
 }
 
-/// Adds the marks of a module's or class's `pytestmark` binding.
-fn scope_marks(body: &[Stmt], source: &str, marks: &mut TestMarks) {
+/// `<name>` of a literal `pytest.mark.<name>` or `mark.<name>`, called or not.
+fn mark_expr_name(expr: &Expr) -> Option<String> {
+    let target = match expr {
+        Expr::Call(call) => call.func.as_ref(),
+        other => other,
+    };
+    let Expr::Attribute(attribute) = target else {
+        return None;
+    };
+    let holder = expr_full_name(&attribute.value)?;
+    (holder == "pytest.mark" || holder == "mark").then(|| attribute.attr.to_string())
+}
+
+/// A `parametrize` call whose rows are a literal list or tuple and whose
+/// text spells no row mark.
+fn plain_parametrize(decorator: &Expr, source: &str) -> bool {
+    let Expr::Call(call) = decorator else {
+        return false;
+    };
+    let rows = call.args.get(1).or_else(|| {
+        call.keywords
+            .iter()
+            .find(|keyword| keyword.arg.as_deref() == Some("argvalues"))
+            .map(|keyword| &keyword.value)
+    });
+    matches!(rows, Some(Expr::List(_) | Expr::Tuple(_)))
+        && !slice(source, decorator.range()).contains("marks")
+}
+
+/// Counts every name binding in `body` and below, and records attribute
+/// assignments onto dotted names (`test_p.billing = True`).
+fn count_bindings(
+    body: &[Stmt],
+    counts: &mut BTreeMap<String, usize>,
+    attributes: &mut BTreeMap<String, Vec<String>>,
+) {
+    fn bind(target: &Expr, counts: &mut BTreeMap<String, usize>, weight: usize) {
+        match target {
+            Expr::Name(name) => *counts.entry(name.id.to_string()).or_default() += weight,
+            Expr::Tuple(tuple) => tuple.elts.iter().for_each(|e| bind(e, counts, weight)),
+            Expr::List(list) => list.elts.iter().for_each(|e| bind(e, counts, weight)),
+            Expr::Starred(starred) => bind(&starred.value, counts, weight),
+            _ => {}
+        }
+    }
+    fn attribute(target: &Expr, attributes: &mut BTreeMap<String, Vec<String>>) {
+        if let Expr::Attribute(node) = target
+            && let Some(owner) = expr_full_name(&node.value)
+        {
+            push_unique(attributes.entry(owner).or_default(), node.attr.to_string());
+        }
+    }
     for stmt in body {
-        let (binds, range) = match stmt {
-            Stmt::Assign(assign) => (
-                assign.targets.iter().any(
-                    |target| matches!(target, Expr::Name(name) if name.id.as_str() == "pytestmark"),
-                ),
-                assign.value.range(),
-            ),
-            Stmt::AnnAssign(assign) => match &assign.value {
-                Some(value) => (
-                    matches!(assign.target.as_ref(), Expr::Name(name) if name.id.as_str() == "pytestmark"),
-                    value.range(),
-                ),
-                None => continue,
-            },
-            // A `pytestmark` bound any other way is not read.
-            other => {
-                let text = slice(source, other.range());
-                if !matches!(
-                    other,
-                    Stmt::FunctionDef(_) | Stmt::AsyncFunctionDef(_) | Stmt::ClassDef(_)
-                ) && text.contains("pytestmark")
-                {
-                    marks.computed = true;
-                }
-                continue;
+        let mut bodies: Vec<&[Stmt]> = Vec::new();
+        match stmt {
+            Stmt::ClassDef(node) => {
+                bind_name(node.name.as_str(), counts, 1);
+                bodies.push(&node.body);
             }
-        };
-        if !binds {
-            continue;
+            Stmt::FunctionDef(node) => {
+                bind_name(node.name.as_str(), counts, 1);
+                bodies.push(&node.body);
+            }
+            Stmt::AsyncFunctionDef(node) => {
+                bind_name(node.name.as_str(), counts, 1);
+                bodies.push(&node.body);
+            }
+            Stmt::Assign(node) => {
+                for target in &node.targets {
+                    bind(target, counts, 1);
+                    attribute(target, attributes);
+                }
+            }
+            Stmt::AnnAssign(node) => {
+                bind(&node.target, counts, 1);
+                attribute(&node.target, attributes);
+            }
+            Stmt::AugAssign(node) => {
+                bind(&node.target, counts, 2);
+                attribute(&node.target, attributes);
+            }
+            Stmt::Delete(node) => node.targets.iter().for_each(|t| bind(t, counts, 2)),
+            Stmt::Import(node) => {
+                for alias in &node.names {
+                    let name = alias.asname.as_ref().unwrap_or(&alias.name);
+                    let first = name.split('.').next().unwrap_or_default();
+                    bind_name(first, counts, 1);
+                }
+            }
+            Stmt::ImportFrom(node) => {
+                for alias in &node.names {
+                    bind_name(alias.asname.as_ref().unwrap_or(&alias.name), counts, 1);
+                }
+            }
+            Stmt::Global(node) => node.names.iter().for_each(|n| bind_name(n, counts, 2)),
+            Stmt::Nonlocal(node) => node.names.iter().for_each(|n| bind_name(n, counts, 2)),
+            Stmt::For(node) => {
+                bind(&node.target, counts, 1);
+                bodies.extend([&node.body[..], &node.orelse[..]]);
+            }
+            Stmt::AsyncFor(node) => {
+                bind(&node.target, counts, 1);
+                bodies.extend([&node.body[..], &node.orelse[..]]);
+            }
+            Stmt::While(node) => bodies.extend([&node.body[..], &node.orelse[..]]),
+            Stmt::If(node) => bodies.extend([&node.body[..], &node.orelse[..]]),
+            Stmt::With(node) => {
+                for item in &node.items {
+                    if let Some(vars) = &item.optional_vars {
+                        bind(vars, counts, 1);
+                    }
+                }
+                bodies.push(&node.body);
+            }
+            Stmt::AsyncWith(node) => {
+                for item in &node.items {
+                    if let Some(vars) = &item.optional_vars {
+                        bind(vars, counts, 1);
+                    }
+                }
+                bodies.push(&node.body);
+            }
+            Stmt::Try(node) => {
+                bodies.extend([&node.body[..], &node.orelse[..], &node.finalbody[..]]);
+                for handler in &node.handlers {
+                    let ast::ExceptHandler::ExceptHandler(handler) = handler;
+                    bodies.push(&handler.body);
+                }
+            }
+            Stmt::TryStar(node) => {
+                bodies.extend([&node.body[..], &node.orelse[..], &node.finalbody[..]]);
+                for handler in &node.handlers {
+                    let ast::ExceptHandler::ExceptHandler(handler) = handler;
+                    bodies.push(&handler.body);
+                }
+            }
+            _ => {}
         }
-        let names = mark_names(slice(source, range));
-        if names.is_empty() {
-            marks.computed = true;
+        for inner in bodies {
+            count_bindings(inner, counts, attributes);
         }
-        marks.marks.extend(names);
     }
 }
 
-fn decorator_marks(decorators: &[Expr], source: &str, marks: &mut TestMarks) {
-    for decorator in decorators {
-        let text = slice(source, decorator.range());
-        // A parametrize decorator can mark single rows (`marks=`); the
-        // other rows still run, so only its own name counts.
-        let name = expr_full_name(decorator).unwrap_or_default();
-        if let Some((holder, mark)) = name.rsplit_once('.')
-            && (holder == "mark" || holder.ends_with(".mark"))
-        {
-            marks.marks.push(mark.to_string());
-            continue;
-        }
-        let names = mark_names(text);
-        if !names.is_empty() {
-            marks.marks.extend(names);
-        } else if let Some(last) = name.rsplit('.').next().filter(|last| !last.is_empty()) {
-            marks.other_decorators.push(last.to_string());
-        } else {
-            marks.computed = true;
-        }
-    }
+fn bind_name(name: &str, counts: &mut BTreeMap<String, usize>, weight: usize) {
+    *counts.entry(name.to_string()).or_default() += weight;
 }
 
 fn slice(source: &str, range: rustpython_parser::text_size::TextRange) -> &str {
@@ -410,12 +644,15 @@ pub(super) fn marker_verdict(
     expression.evaluate(&mut |name| mark_state(name, marks, chain))
 }
 
+/// A mark is present when stated, and absent only when every source of
+/// marks was read: another decorator may apply any mark.
 fn mark_state(name: &str, marks: &TestMarks, chain: &ChainFacts<'_>) -> Verdict {
-    if marks.marks.iter().any(|mark| mark == name)
-        || marks.other_decorators.iter().any(|last| last == name)
-    {
+    if marks.marks.iter().any(|mark| mark == name) {
         Verdict::Selected
-    } else if marks.computed || chain.added_marks.contains(&name) {
+    } else if marks.computed
+        || !marks.other_decorators.is_empty()
+        || chain.added_marks.contains(&name)
+    {
         Verdict::Unknown
     } else {
         Verdict::Deselected
@@ -424,7 +661,8 @@ fn mark_state(name: &str, marks: &TestMarks, chain: &ChainFacts<'_>) -> Verdict 
 
 /// Evaluate a `-k` expression for `test`. pytest matches each name, ignoring
 /// case, as a substring of the test's name, of its classes and module file,
-/// and of its marks; a parametrize id or a directory name may also match.
+/// of its marks and of the attributes set on the test function; a
+/// parametrize id or a directory name may also match.
 pub(super) fn keyword_verdict(
     expression: &Expression,
     test: &PythonTest,
@@ -437,12 +675,17 @@ pub(super) fn keyword_verdict(
     };
     let (directories, file_name) = relative.rsplit_once('/').unwrap_or(("", relative));
     let directories = directories.to_lowercase();
+    let attributes = file
+        .attributes
+        .get(&test.qualified_name)
+        .into_iter()
+        .flatten();
     let stated: Vec<String> = test
         .qualified_name
         .split('.')
         .chain([file_name])
         .chain(marks.marks.iter().map(String::as_str))
-        .chain(marks.other_decorators.iter().map(String::as_str))
+        .chain(attributes.map(String::as_str))
         .map(str::to_lowercase)
         .collect();
     expression.evaluate(&mut |name| {
@@ -451,6 +694,8 @@ pub(super) fn keyword_verdict(
             Verdict::Selected
         } else if test.parametrized
             || marks.computed
+            || !marks.other_decorators.is_empty()
+            || file.dynamic_attributes
             || directories.contains(&name)
             || chain
                 .added_marks
@@ -467,19 +712,24 @@ pub(super) fn keyword_verdict(
 /// A `pytest_collection_modifyitems` hook of one `conftest.py` that can
 /// deselect or skip items.
 pub(super) struct ModifyItems {
-    /// The string literals the hook compares or looks a mark up by: the
-    /// tests it singles out. Empty when it names none, so every test below
-    /// the conftest may be affected.
+    /// The string literals the hook's positive item guards compare with or
+    /// look a mark up by: the tests it singles out. Empty when it names none
+    /// or when any part of it is not read, so every test below the conftest
+    /// may be affected.
     selectors: Vec<String>,
 }
 
-/// Spellings in a hook body that remove, skip or xfail an item. A hook with
-/// none of them, and no added mark [`adds_unread_mark`] cannot name, only
+/// Spellings in a hook body, compared with whitespace removed, that remove,
+/// skip or xfail an item. A hook with none of them, no added mark
+/// [`adds_unread_mark`] cannot name and no write to the collected list only
 /// reorders or adds ordinary marks; an added mark matters only to a `-m`
 /// expression, which `conftest_added_marks` already reads.
-const ITEM_MUTATIONS: [&str; 8] = [
-    "xfail", "deselect", "items[", ".remove(", ".pop(", ".clear(", "del ", "skip",
+const ITEM_MUTATIONS: [&str; 7] = [
+    "xfail", "deselect", "items[", ".remove(", ".pop(", ".clear(", "skip",
 ];
+
+/// Methods of the collected list that only reorder or read it.
+const LIST_READS: [&str; 4] = ["sort", "reverse", "index", "count"];
 
 impl ModifyItems {
     /// The hook of `source`, when it has one that can change which tests run.
@@ -487,23 +737,34 @@ impl ModifyItems {
         if !source.contains("pytest_collection_modifyitems") {
             return None;
         }
+        let every_test = Some(Self {
+            selectors: Vec::new(),
+        });
         let Ok(Mod::Module(module)) =
             super::super::source_facts::parse_module_result(Path::new("conftest.py"), source)
         else {
-            return Some(Self {
-                selectors: Vec::new(),
-            });
+            return every_test;
         };
-        let mut hooks = module.body.iter().filter_map(|stmt| match stmt {
-            Stmt::FunctionDef(def) if def.name.as_str() == "pytest_collection_modifyitems" => {
-                Some((&def.body, def.range()))
+        let hooks: Vec<(&[Stmt], &ast::Arguments, _)> = module
+            .body
+            .iter()
+            .filter_map(|stmt| match stmt {
+                Stmt::FunctionDef(def) if def.name.as_str() == "pytest_collection_modifyitems" => {
+                    Some((&def.body[..], def.args.as_ref(), def.range()))
+                }
+                Stmt::AsyncFunctionDef(def)
+                    if def.name.as_str() == "pytest_collection_modifyitems" =>
+                {
+                    Some((&def.body[..], def.args.as_ref(), def.range()))
+                }
+                _ => None,
+            })
+            .collect();
+        let [(body, arguments, range)] = hooks.as_slice() else {
+            if hooks.len() > 1 {
+                // A redefinition replaces the first; neither is trusted.
+                return every_test;
             }
-            Stmt::AsyncFunctionDef(def) if def.name.as_str() == "pytest_collection_modifyitems" => {
-                Some((&def.body, def.range()))
-            }
-            _ => None,
-        });
-        let Some((body, range)) = hooks.next() else {
             // Named outside comments but not a plain top-level def (an
             // alias, a hookimpl `specname=`, a nested def): not read. A name
             // only in a comment between statements is no hook.
@@ -511,23 +772,34 @@ impl ModifyItems {
                 .body
                 .iter()
                 .any(|stmt| slice(source, stmt.range()).contains("pytest_collection_modifyitems"));
-            return named_in_code.then(|| Self {
+            return named_in_code.then_some(Self {
                 selectors: Vec::new(),
             });
         };
-        let text = slice(source, range);
+        let text = slice(source, *range);
+        let compact: String = text.chars().filter(|ch| !ch.is_whitespace()).collect();
+        let list_name = arguments
+            .args
+            .iter()
+            .map(|argument| argument.def.arg.to_string())
+            .find(|name| name == "items")
+            .unwrap_or_else(|| "items".to_string());
         if !ITEM_MUTATIONS
             .iter()
-            .any(|spelling| text.contains(spelling))
+            .any(|spelling| compact.contains(spelling))
             && !adds_unread_mark(text)
+            && !writes_list(body, &list_name)
         {
             return None;
         }
-        let mut read = HookSelectors::default();
-        for stmt in body {
-            read.statement(stmt, 0);
+        let mut read = HookSelectors {
+            source,
+            ..HookSelectors::default()
+        };
+        for stmt in *body {
+            read.statement(stmt, 0, Scope::default());
         }
-        // An unread selector leaves every test below the conftest affected.
+        // An unread part leaves every test below the conftest affected.
         let selectors = if read.unread { Vec::new() } else { read.found };
         Some(Self { selectors })
     }
@@ -540,14 +812,81 @@ impl ModifyItems {
         let Some(marks) = file.marks(test) else {
             return true;
         };
+        let own_name = test
+            .qualified_name
+            .rsplit('.')
+            .next()
+            .unwrap_or(&test.qualified_name);
+        let attributes = file.attributes.get(&test.qualified_name);
         marks.computed
+            || !marks.other_decorators.is_empty()
+            || file.dynamic_attributes
             || self.selectors.iter().any(|selector| {
                 marks.marks.iter().any(|mark| mark == selector)
-                    || marks.other_decorators.iter().any(|last| last == selector)
+                    || attributes.is_some_and(|names| names.contains(selector))
                     || test.qualified_name.contains(selector.as_str())
                     || relative.contains(selector.as_str())
+                    // `item.name == "test_p[2]"`, a node id
+                    || selector.contains(own_name)
             })
     }
+}
+
+/// Whether a hook body writes the collected list: an assignment, augmented
+/// assignment or `del` through it (`items [:] = ...`), or a call of a method
+/// of it other than one that only reorders or reads it.
+fn writes_list(body: &[Stmt], list: &str) -> bool {
+    fn on_list(expr: &Expr, list: &str) -> bool {
+        match expr {
+            Expr::Name(name) => name.id.as_str() == list,
+            Expr::Subscript(node) => on_list(&node.value, list),
+            Expr::Attribute(node) => on_list(&node.value, list),
+            _ => false,
+        }
+    }
+    fn calls(expr: &Expr, list: &str) -> bool {
+        match expr {
+            Expr::Call(call) => {
+                let mutating = matches!(call.func.as_ref(), Expr::Attribute(attribute)
+                    if on_list(&attribute.value, list)
+                        && !LIST_READS.contains(&attribute.attr.as_str()));
+                mutating
+                    || calls(&call.func, list)
+                    || call.args.iter().any(|arg| calls(arg, list))
+                    || call
+                        .keywords
+                        .iter()
+                        .any(|keyword| calls(&keyword.value, list))
+            }
+            Expr::Attribute(node) => calls(&node.value, list),
+            _ => false,
+        }
+    }
+    body.iter().any(|stmt| match stmt {
+        Stmt::Assign(node) => {
+            node.targets
+                .iter()
+                .any(|target| !matches!(target, Expr::Name(_)) && on_list(target, list))
+                || calls(&node.value, list)
+        }
+        Stmt::AugAssign(node) => on_list(&node.target, list) || calls(&node.value, list),
+        Stmt::Delete(node) => node.targets.iter().any(|target| on_list(target, list)),
+        Stmt::Expr(node) => calls(&node.value, list),
+        Stmt::For(node) => writes_list(&node.body, list) || writes_list(&node.orelse, list),
+        Stmt::While(node) => writes_list(&node.body, list) || writes_list(&node.orelse, list),
+        Stmt::If(node) => writes_list(&node.body, list) || writes_list(&node.orelse, list),
+        Stmt::With(node) => writes_list(&node.body, list),
+        Stmt::Try(node) => {
+            writes_list(&node.body, list)
+                || writes_list(&node.orelse, list)
+                || writes_list(&node.finalbody, list)
+                || node.handlers.iter().any(|handler| {
+                    let ast::ExceptHandler::ExceptHandler(handler) = handler;
+                    writes_list(&handler.body, list)
+                })
+        }
+        _ => false,
+    })
 }
 
 /// Whether a hook adds a mark this reader cannot name: an `add_marker` or
@@ -606,72 +945,214 @@ fn ordinary_mark_literal(argument: &str) -> bool {
 /// Deepest statement or expression nesting read in a hook body.
 const MAX_HOOK_DEPTH: usize = 48;
 
+/// Item attributes a guard may compare with string literals: what they hold
+/// is matched by [`ModifyItems::affects`]. A path (`item.fspath`) includes
+/// directories above the project and is not read.
+const ITEM_FIELDS: [&str; 4] = ["name", "nodeid", "originalname", "keywords"];
+
+/// Where a statement sits in the hook body.
+#[derive(Clone, Copy, Default)]
+struct Scope {
+    /// Inside a `for` over items.
+    in_loop: bool,
+    /// Inside the body of a positive item guard.
+    guarded: bool,
+}
+
 /// What the hook body says about which items it singles out. `found` is
-/// trusted as the complete set only while `unread` stays false: a condition
-/// that is not about the item (`if sys.platform != "x":`, `"CI" in
-/// os.environ`), a comparison of the item with something other than string
-/// literals, or an item method this reader does not know (`.startswith(..)`)
-/// may gate a skip of any test (Graphite review on #18887).
+/// trusted as the complete set only while `unread` stays false. The hook is
+/// read only in one shape: run-level `if <option>: return` guards before any
+/// loop, names bound to values that do not read items, and `for` loops over
+/// items whose every action on an item sits in the body of an `if` that
+/// positively selects it (`==`, `in`, `get_closest_marker("x")`, or an `or`
+/// of those), with no `else`, `continue`, `break` or `return` that would
+/// act on the complement. Anything else (a negated or run-wide condition, an
+/// item method this reader does not know, a comprehension that keeps or
+/// drops items, a second unguarded action) may reach any test (Graphite and
+/// CodeRabbit review on #18887).
 #[derive(Default)]
-struct HookSelectors {
+struct HookSelectors<'a> {
+    source: &'a str,
     found: Vec<String>,
     unread: bool,
-    /// Names bound to an item: `for` and comprehension targets.
+    /// Names bound to an item: `for` targets.
     item_names: Vec<String>,
 }
 
-impl HookSelectors {
-    fn statement(&mut self, stmt: &Stmt, depth: usize) {
-        if depth > MAX_HOOK_DEPTH {
+impl HookSelectors<'_> {
+    fn statement(&mut self, stmt: &Stmt, depth: usize, scope: Scope) {
+        if depth > MAX_HOOK_DEPTH || self.unread {
             self.unread = true;
             return;
         }
-        let (tests, bodies): (Vec<&Expr>, Vec<&[Stmt]>) = match stmt {
-            Stmt::If(node) => {
-                // A guard about the run, not the item, may gate a skip of
-                // every test; only one whose body just returns skips nothing
-                // (the `--runslow` recipe's `if config.getoption(..): return`).
-                let returns_only = node
-                    .body
-                    .iter()
-                    .all(|inner| matches!(inner, Stmt::Return(_)));
-                if !returns_only && !self.mentions_item(&node.test, depth + 1) {
+        let next = depth + 1;
+        match stmt {
+            Stmt::If(node) if !self.mentions_item(&node.test, next) => {
+                // Only `if config.getoption(..): return` before the loop
+                // skips nothing (the `--runslow` recipe).
+                let returns_only = !node.body.is_empty()
+                    && node
+                        .body
+                        .iter()
+                        .all(|inner| matches!(inner, Stmt::Return(_)));
+                if scope.in_loop || !returns_only || !node.orelse.is_empty() {
                     self.unread = true;
                 }
-                (vec![&node.test], vec![&node.body, &node.orelse])
             }
-            Stmt::While(node) => (vec![&node.test], vec![&node.body, &node.orelse]),
-            Stmt::For(node) => {
-                self.bind_targets(&node.target);
-                (vec![&node.iter], vec![&node.body, &node.orelse])
+            Stmt::If(node) => {
+                if !scope.in_loop || !node.orelse.is_empty() || !self.positive(&node.test, next) {
+                    self.unread = true;
+                    return;
+                }
+                let inner = Scope {
+                    guarded: true,
+                    ..scope
+                };
+                for stmt in &node.body {
+                    self.statement(stmt, next, inner);
+                }
             }
-            Stmt::With(node) => (Vec::new(), vec![&node.body]),
-            Stmt::Try(node) => (Vec::new(), vec![&node.body, &node.orelse, &node.finalbody]),
-            Stmt::Expr(node) => (vec![&node.value], Vec::new()),
-            Stmt::Assign(node) => (vec![&node.value], Vec::new()),
-            Stmt::Return(node) => (node.value.iter().map(Box::as_ref).collect(), Vec::new()),
-            _ => (Vec::new(), Vec::new()),
-        };
-        for test in tests {
-            self.expression(test, depth + 1);
-        }
-        for body in bodies {
-            for inner in body {
-                self.statement(inner, depth + 1);
+            Stmt::For(node) if !scope.guarded && node.orelse.is_empty() => {
+                let Expr::Name(target) = node.target.as_ref() else {
+                    self.unread = true;
+                    return;
+                };
+                if self.reads_items(&node.iter) {
+                    self.unread = true;
+                    return;
+                }
+                self.item_names.push(target.id.to_string());
+                let inner = Scope {
+                    in_loop: true,
+                    guarded: false,
+                };
+                for stmt in &node.body {
+                    self.statement(stmt, next, inner);
+                }
             }
+            // Names bound to a value that does not read items: a mark built
+            // once (`skip_slow = pytest.mark.skip(...)`).
+            Stmt::Assign(node)
+                if node
+                    .targets
+                    .iter()
+                    .all(|target| matches!(target, Expr::Name(_)))
+                    && !self.mentions_item(&node.value, next)
+                    && !self.reads_items(&node.value) => {}
+            Stmt::Pass(_) => {}
+            Stmt::Return(node) if !scope.in_loop && node.value.is_none() => {}
+            // An action on an item, read only inside a positive guard.
+            Stmt::Expr(node) if scope.guarded => self.action(&node.value, next),
+            Stmt::Expr(node)
+                if ordinary_mark_literal_call(slice(self.source, node.value.range())) => {}
+            _ => self.unread = true,
         }
     }
 
-    fn bind_targets(&mut self, target: &Expr) {
-        match target {
-            Expr::Name(name) => self.item_names.push(name.id.to_string()),
-            Expr::Tuple(tuple) => {
-                for element in &tuple.elts {
-                    self.bind_targets(element);
+    /// Whether `expr` reads the collected list or builds a comprehension.
+    fn reads_items(&self, expr: &Expr) -> bool {
+        let text = slice(self.source, expr.range());
+        matches!(
+            expr,
+            Expr::ListComp(_) | Expr::SetComp(_) | Expr::GeneratorExp(_) | Expr::DictComp(_)
+        ) || !matches!(expr, Expr::Name(_)) && text.contains("items")
+    }
+
+    /// An action inside a positive guard: a method call on the item, on the
+    /// collected list (`items.remove(item)`), or on the config hook. A
+    /// method of the item other than adding a mark is not read.
+    fn action(&mut self, expr: &Expr, depth: usize) {
+        let Expr::Call(call) = expr else {
+            self.unread = true;
+            return;
+        };
+        if let Expr::Attribute(attribute) = call.func.as_ref()
+            && self.mentions_item(&attribute.value, depth)
+            && !matches!(attribute.attr.as_str(), "add_marker" | "applymarker")
+        {
+            self.unread = true;
+        }
+    }
+
+    /// Whether `test` selects only items it names: an `==` or `in`
+    /// comparison of an item field with string literals, a mark lookup by a
+    /// literal name, or an `or` of those. An `and` with one such operand
+    /// selects a subset of it.
+    fn positive(&mut self, test: &Expr, depth: usize) -> bool {
+        if depth > MAX_HOOK_DEPTH {
+            return false;
+        }
+        let next = depth + 1;
+        match test {
+            Expr::BoolOp(node) => match node.op {
+                ast::BoolOp::Or => node.values.iter().all(|value| self.positive(value, next)),
+                ast::BoolOp::And => {
+                    let mut any = false;
+                    for value in &node.values {
+                        if self.mentions_item(value, next) {
+                            any |= self.positive(value, next);
+                        }
+                    }
+                    any
+                }
+            },
+            Expr::Compare(compare) => {
+                let [op] = compare.ops.as_slice() else {
+                    return false;
+                };
+                let [right] = compare.comparators.as_slice() else {
+                    return false;
+                };
+                let left = compare.left.as_ref();
+                let literals = match (self.item_field(left), self.item_field(right), op) {
+                    (true, false, ast::CmpOp::Eq | ast::CmpOp::In) => literal_strings(right),
+                    (false, true, ast::CmpOp::Eq | ast::CmpOp::In) => literal_strings(left),
+                    _ => None,
+                };
+                match literals {
+                    Some(names) if !names.is_empty() => {
+                        self.found.extend(names);
+                        true
+                    }
+                    _ => false,
                 }
             }
-            _ => {}
+            Expr::Call(call) => {
+                let Expr::Attribute(attribute) = call.func.as_ref() else {
+                    return false;
+                };
+                if !self.is_item(&attribute.value)
+                    || !matches!(
+                        attribute.attr.as_str(),
+                        "get_closest_marker" | "iter_markers"
+                    )
+                    || !call.keywords.is_empty()
+                {
+                    return false;
+                }
+                match call.args.as_slice() {
+                    [name] => match string_constant(name) {
+                        Some(name) => {
+                            self.found.push(name);
+                            true
+                        }
+                        None => false,
+                    },
+                    _ => false,
+                }
+            }
+            _ => false,
         }
+    }
+
+    fn is_item(&self, expr: &Expr) -> bool {
+        matches!(expr, Expr::Name(name) if self.item_names.iter().any(|item| item == name.id.as_str()))
+    }
+
+    /// `item.name`, `item.nodeid`, `item.originalname` or `item.keywords`.
+    fn item_field(&self, expr: &Expr) -> bool {
+        matches!(expr, Expr::Attribute(attribute)
+            if self.is_item(&attribute.value) && ITEM_FIELDS.contains(&attribute.attr.as_str()))
     }
 
     /// Whether `expr` reads a name bound to an item.
@@ -689,6 +1170,10 @@ impl HookSelectors {
             Expr::Call(node) => {
                 self.mentions_item(&node.func, next)
                     || node.args.iter().any(|arg| self.mentions_item(arg, next))
+                    || node
+                        .keywords
+                        .iter()
+                        .any(|keyword| self.mentions_item(&keyword.value, next))
             }
             Expr::Compare(node) => std::iter::once(node.left.as_ref())
                 .chain(&node.comparators)
@@ -701,105 +1186,40 @@ impl HookSelectors {
             Expr::BinOp(node) => {
                 self.mentions_item(&node.left, next) || self.mentions_item(&node.right, next)
             }
+            Expr::IfExp(node) => {
+                self.mentions_item(&node.test, next)
+                    || self.mentions_item(&node.body, next)
+                    || self.mentions_item(&node.orelse, next)
+            }
+            Expr::Tuple(node) => node.elts.iter().any(|e| self.mentions_item(e, next)),
+            Expr::List(node) => node.elts.iter().any(|e| self.mentions_item(e, next)),
             _ => false,
-        }
-    }
-
-    fn expression(&mut self, expr: &Expr, depth: usize) {
-        if depth > MAX_HOOK_DEPTH {
-            self.unread = true;
-            return;
-        }
-        let next = depth + 1;
-        match expr {
-            Expr::Compare(compare) => {
-                let sides: Vec<&Expr> = std::iter::once(compare.left.as_ref())
-                    .chain(&compare.comparators)
-                    .collect();
-                if !sides.iter().any(|side| self.mentions_item(side, next)) {
-                    // A comparison about the run, not the item.
-                    self.unread = true;
-                    return;
-                }
-                for side in sides {
-                    if self.mentions_item(side, next) {
-                        self.expression(side, next);
-                    } else if let Some(text) = string_constant(side) {
-                        self.found.push(text);
-                    } else if let Some(texts) = string_collection(side) {
-                        self.found.extend(texts);
-                    } else {
-                        self.unread = true;
-                    }
-                }
-            }
-            Expr::Call(call) => {
-                let method = match call.func.as_ref() {
-                    Expr::Attribute(attribute) => attribute.attr.as_str(),
-                    _ => "",
-                };
-                let on_item = match call.func.as_ref() {
-                    Expr::Attribute(attribute) => self.mentions_item(&attribute.value, next),
-                    _ => false,
-                };
-                if matches!(method, "get_closest_marker" | "iter_markers") {
-                    let arguments: Vec<&Expr> = call
-                        .args
-                        .iter()
-                        .chain(call.keywords.iter().map(|keyword| &keyword.value))
-                        .collect();
-                    match arguments
-                        .iter()
-                        .map(|argument| string_constant(argument))
-                        .collect::<Option<Vec<_>>>()
-                    {
-                        Some(names) if !names.is_empty() => self.found.extend(names),
-                        _ => self.unread = true,
-                    }
-                } else if on_item && !matches!(method, "add_marker" | "applymarker") {
-                    // `item.name.startswith("x")` and the like select items
-                    // by a test this reader does not evaluate.
-                    self.unread = true;
-                }
-                self.expression(call.func.as_ref(), next);
-                for arg in &call.args {
-                    self.expression(arg, next);
-                }
-            }
-            Expr::Attribute(attribute) => self.expression(&attribute.value, next),
-            Expr::BoolOp(node) => {
-                for value in &node.values {
-                    self.expression(value, next);
-                }
-            }
-            Expr::UnaryOp(node) => self.expression(&node.operand, next),
-            Expr::ListComp(node) => self.comprehension(&node.elt, &node.generators, depth),
-            Expr::GeneratorExp(node) => self.comprehension(&node.elt, &node.generators, depth),
-            Expr::IfExp(node) => self.expression(&node.test, next),
-            _ => {}
-        }
-    }
-
-    fn comprehension(&mut self, element: &Expr, generators: &[ast::Comprehension], depth: usize) {
-        for generator in generators {
-            self.bind_targets(&generator.target);
-        }
-        self.expression(element, depth + 1);
-        for generator in generators {
-            for condition in &generator.ifs {
-                self.expression(condition, depth + 1);
-            }
         }
     }
 }
 
-/// The strings of a tuple, list or set literal that holds only strings.
-fn string_collection(expr: &Expr) -> Option<Vec<String>> {
+/// An `add_marker`/`applymarker` call of an ordinary literal mark, which
+/// may stand outside a guard.
+fn ordinary_mark_literal_call(text: &str) -> bool {
+    ["add_marker", "applymarker"].iter().any(|method| {
+        text.find(method).is_some_and(|at| {
+            text[at + method.len()..]
+                .trim_start()
+                .strip_prefix('(')
+                .and_then(call_argument)
+                .is_some_and(ordinary_mark_literal)
+        })
+    }) && !adds_unread_mark(text)
+}
+
+/// The strings of a string literal or of a tuple, list or set literal that
+/// holds only strings.
+fn literal_strings(expr: &Expr) -> Option<Vec<String>> {
     let elements = match expr {
         Expr::Tuple(node) => &node.elts,
         Expr::List(node) => &node.elts,
         Expr::Set(node) => &node.elts,
-        _ => return None,
+        other => return string_constant(other).map(|text| vec![text]),
     };
     elements.iter().map(string_constant).collect()
 }

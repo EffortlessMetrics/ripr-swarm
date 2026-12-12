@@ -48,6 +48,27 @@ const RUN_GUARDED_SKIP_HOOK: &str = "import sys\n\nimport pytest\n\n\ndef pytest
 const PREFIX_SKIP_HOOK: &str = "import pytest\n\n\ndef pytest_collection_modifyitems(items):\n    for item in items:\n        if \"slow\" in item.keywords or item.name.startswith(\"test_p\"):\n            item.add_marker(pytest.mark.skip(reason=\"off\"))\n";
 const NAME_TUPLE_SKIP_HOOK: &str = "import pytest\n\n\ndef pytest_collection_modifyitems(items):\n    for item in items:\n        if item.name in (\"test_a\", \"test_b\"):\n            item.add_marker(pytest.mark.skip(reason=\"off\"))\n";
 const COMMENT_ONLY_HOOK: &str = "# pytest_collection_modifyitems is not used here; see docs.\nimport pytest\n\n\n@pytest.fixture\ndef unit():\n    return 1\n";
+const NOT_EQUAL_HOOK: &str = "import pytest\n\n\ndef pytest_collection_modifyitems(config, items):\n    for item in items:\n        if item.name != \"test_a\":\n            item.add_marker(pytest.mark.skip(reason=\"off\"))\n";
+const NOT_IN_HOOK: &str = "import pytest\n\n\ndef pytest_collection_modifyitems(config, items):\n    for item in items:\n        if item.name not in (\"test_a\",):\n            item.add_marker(pytest.mark.skip(reason=\"off\"))\n";
+const ELSE_HOOK: &str = "import pytest\n\n\ndef pytest_collection_modifyitems(config, items):\n    for item in items:\n        if item.name == \"test_a\":\n            pass\n        else:\n            item.add_marker(pytest.mark.skip(reason=\"off\"))\n";
+const CONTINUE_HOOK: &str = "import pytest\n\n\ndef pytest_collection_modifyitems(config, items):\n    for item in items:\n        if item.name == \"test_a\":\n            continue\n        item.add_marker(pytest.mark.skip(reason=\"off\"))\n";
+const KEEP_LIST_HOOK: &str = "import pytest\n\n\ndef pytest_collection_modifyitems(config, items):\n    items[:] = [i for i in items if i.name in (\"test_a\",)]\n";
+const SPACED_KEEP_LIST_HOOK: &str = "import pytest\n\n\ndef pytest_collection_modifyitems(config, items):\n    items [:] = [i for i in items if i.name != \"test_p\"]\n";
+const DESELECTED_KEEP_HOOK: &str = "import pytest\n\n\ndef pytest_collection_modifyitems(config, items):\n    keep = [i for i in items if i.name == \"test_a\"]\n    config.hook.pytest_deselected(items=[i for i in items if i not in keep])\n    items[:] = keep\n";
+const SECOND_LOOP_HOOK: &str = "import pytest\n\n\ndef pytest_collection_modifyitems(config, items):\n    for item in items:\n        if \"slow\" in item.keywords:\n            item.add_marker(pytest.mark.skip(reason=\"off\"))\n    for item in items:\n        item.add_marker(pytest.mark.skip(reason=\"off\"))\n";
+const RUN_WIDE_OR_HOOK: &str = "import pytest\n\n\ndef pytest_collection_modifyitems(config, items):\n    for item in items:\n        if item.name == \"test_a\" or config.getoption(\"verbose\"):\n            item.add_marker(pytest.mark.skip(reason=\"off\"))\n";
+const REDEFINED_HOOK: &str = "import pytest\n\n\ndef pytest_collection_modifyitems(config, items):\n    items.sort(key=lambda item: item.name)\n\n\ndef pytest_collection_modifyitems(config, items):\n    for item in items:\n        item.add_marker(pytest.mark.skip(reason=\"off\"))\n";
+const MIXED_PYTESTMARK: &str = "import pytest\nfrom m import price\n\nEXTRA = pytest.mark.slow\npytestmark = [pytest.mark.fast, EXTRA]\n\n\ndef test_p():\n    assert price(2) == 6\n";
+const REASSIGNED_PYTESTMARK: &str = "import pytest\nfrom m import price\n\npytestmark = pytest.mark.slow\npytestmark = []\n\n\ndef test_p():\n    assert price(2) == 6\n";
+const REBOUND_BASE: &str = "import pytest\nfrom m import price\n\n\n@pytest.mark.slow\nclass Base:\n    pass\n\n\nclass Plain:\n    pass\n\n\nBase = Plain\n\n\nclass TestP(Base):\n    def test_p(self):\n        assert price(2) == 6\n";
+const ROW_MARK: &str = "import pytest\nfrom m import price\n\n\n@pytest.mark.parametrize(\"n\", [pytest.param(2, marks=pytest.mark.slow)])\ndef test_p(n):\n    assert price(n) == 6\n";
+const LOCAL_DECORATOR: &str = "from m import price\n\n\ndef slow(f):\n    return f\n\n\n@slow\ndef test_p():\n    assert price(2) == 6\n";
+const MARKING_DECORATOR: &str = "import pytest\nfrom m import price\n\n\ndef heavy(f):\n    return pytest.mark.slow(f)\n\n\n@heavy\ndef test_p():\n    assert price(2) == 6\n";
+const ALIAS_DECORATOR: &str = "import pytest\nfrom m import price\n\nslow = pytest.mark.slow\n\n\n@slow\ndef test_p():\n    assert price(2) == 6\n";
+const FUNCTION_ATTRIBUTE: &str =
+    "from m import price\n\n\ndef test_p():\n    assert price(2) == 6\n\n\ntest_p.billing = True\n";
+/// 259 tokens, past the reader's bound.
+const LONG_CHAIN: &str = "-m 'slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow or slow'";
 
 /// One workspace: the `addopts` value, the test file, and a root conftest.
 struct Case {
@@ -180,6 +201,62 @@ fn a_test_the_default_invocation_deselects_is_not_credited() -> Result<(), Strin
             Some(RUN_GUARDED_SKIP_HOOK),
         ),
         case("prefix-skip-hook", None, PLAIN, Some(PREFIX_SKIP_HOOK)),
+        // Each hook names `test_a` and acts on every other test, or acts
+        // outside its named branch (reviewer kill matrix on #18887).
+        case("not-equal-hook", None, PLAIN, Some(NOT_EQUAL_HOOK)),
+        case("not-in-hook", None, PLAIN, Some(NOT_IN_HOOK)),
+        case("else-hook", None, PLAIN, Some(ELSE_HOOK)),
+        case("continue-hook", None, PLAIN, Some(CONTINUE_HOOK)),
+        case("keep-list-hook", None, PLAIN, Some(KEEP_LIST_HOOK)),
+        case(
+            "spaced-keep-list-hook",
+            None,
+            PLAIN,
+            Some(SPACED_KEEP_LIST_HOOK),
+        ),
+        case(
+            "deselected-keep-hook",
+            None,
+            PLAIN,
+            Some(DESELECTED_KEEP_HOOK),
+        ),
+        case("second-loop-hook", None, PLAIN, Some(SECOND_LOOP_HOOK)),
+        case(
+            "run-wide-or-hook",
+            Some("-v"),
+            PLAIN,
+            Some(RUN_WIDE_OR_HOOK),
+        ),
+        // pytest keeps the second definition.
+        case("redefined-hook", None, PLAIN, Some(REDEFINED_HOOK)),
+        // Marks this reader once read wrong (CodeRabbit review on #18887).
+        case(
+            "mixed-pytestmark",
+            Some("-m 'not slow'"),
+            MIXED_PYTESTMARK,
+            None,
+        ),
+        case(
+            "reassigned-pytestmark",
+            Some("-m slow"),
+            REASSIGNED_PYTESTMARK,
+            None,
+        ),
+        case("rebound-base", Some("-m slow"), REBOUND_BASE, None),
+        case("row-mark", Some("-m 'not slow'"), ROW_MARK, None),
+        case("local-decorator", Some("-m slow"), LOCAL_DECORATOR, None),
+        case(
+            "marking-decorator",
+            Some("-m 'not slow'"),
+            MARKING_DECORATOR,
+            None,
+        ),
+        case(
+            "function-attribute",
+            Some("-k 'not billing'"),
+            FUNCTION_ATTRIBUTE,
+            None,
+        ),
         // The hook adds the mark `-m` deselects.
         case(
             "hook-mark-deselected",
@@ -188,15 +265,19 @@ fn a_test_the_default_invocation_deselects_is_not_credited() -> Result<(), Strin
             Some(SLOW_MARK_HOOK),
         ),
     ];
+    let mut wrong = Vec::new();
     for case in &cases {
         let classes = classes_for(case)?;
         if classes != ["static_unknown"] {
-            return Err(format!(
+            wrong.push(format!(
                 "{}: the default pytest run does not run the test; \
                  expected one static_unknown finding, got {classes:?}",
                 case.label
             ));
         }
+    }
+    if !wrong.is_empty() {
+        return Err(wrong.join("\n"));
     }
     Ok(())
 }
@@ -248,18 +329,45 @@ fn a_test_the_default_invocation_selects_keeps_its_credit() -> Result<(), String
             PLAIN,
             Some(DIRECTORY_MARK_HOOK),
         ),
+        // A later empty `pytestmark` replaces the marked one.
+        case(
+            "reassigned-pytestmark-unmarked",
+            Some("-m 'not slow'"),
+            REASSIGNED_PYTESTMARK,
+            None,
+        ),
+        // A module name bound once to a literal mark is that mark.
+        case("alias-decorator", Some("-m slow"), ALIAS_DECORATOR, None),
         // A conftest that names the hook only in a comment has no hook.
         case("comment-only-hook", None, PLAIN, Some(COMMENT_ONLY_HOOK)),
     ];
+    let mut wrong = Vec::new();
     for case in &cases {
         let classes = classes_for(case)?;
         if classes != ["exposed"] {
-            return Err(format!(
+            wrong.push(format!(
                 "{}: the default pytest run runs the test and its exact assertion \
                  reads the change; expected one exposed finding, got {classes:?}",
                 case.label
             ));
         }
+    }
+    if !wrong.is_empty() {
+        return Err(wrong.join("\n"));
+    }
+    Ok(())
+}
+
+/// An expression longer than the reader's bound is left unevaluated, so it
+/// withholds credit even where pytest would select the test, and the reader
+/// neither evaluates nor drops a deep tree (CodeRabbit review on #18887).
+#[test]
+fn an_expression_past_the_bound_is_unevaluated() -> Result<(), String> {
+    let classes = classes_for(&case("long-chain", Some(LONG_CHAIN), SLOW, None))?;
+    if classes != ["static_unknown"] {
+        return Err(format!(
+            "expected one static_unknown finding, got {classes:?}"
+        ));
     }
     Ok(())
 }
