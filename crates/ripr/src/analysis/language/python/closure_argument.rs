@@ -40,7 +40,8 @@ type Token = (Tok, String, usize);
 /// The closure called by the changed line, and the argument edit.
 struct ChangedClosureCall {
     callee: String,
-    column: usize,
+    old_column: usize,
+    new_column: usize,
     old: String,
     new: String,
 }
@@ -133,34 +134,37 @@ pub(super) fn skipped_comprehension_argument(old: &str, new: &str) -> bool {
     let Some(call) = changed_closure_call(old, new) else {
         return false;
     };
-    let Ok(offset) = TextSize::try_from(call.column) else {
-        return false;
-    };
-    [old, new].iter().all(|line| {
-        let Ok(Mod::Module(module)) =
-            super::source_facts::parse_module_result(std::path::Path::new("<return>"), line.trim())
-        else {
-            return false;
-        };
-        let [Stmt::Return(_)] = module.body.as_slice() else {
-            return false;
-        };
-        let element = |expr: &Expr| {
-            matches!(expr, Expr::Call(inner)
+    [(old, call.old_column), (new, call.new_column)]
+        .into_iter()
+        .all(|(line, column)| {
+            let Ok(offset) = TextSize::try_from(column) else {
+                return false;
+            };
+            let Ok(Mod::Module(module)) = super::source_facts::parse_module_result(
+                std::path::Path::new("<return>"),
+                line.trim(),
+            ) else {
+                return false;
+            };
+            let [Stmt::Return(_)] = module.body.as_slice() else {
+                return false;
+            };
+            let element = |expr: &Expr| {
+                matches!(expr, Expr::Call(inner)
                 if matches!(inner.func.as_ref(), Expr::Name(name)
                     if name.range().start() == offset && name.id.as_str() == call.callee))
-        };
-        let mut skipped = false;
-        visit_exprs_in_statements(&module.body, &mut |expr| {
-            let generators = match expr {
-                Expr::ListComp(comp) if element(&comp.elt) => &comp.generators,
-                Expr::SetComp(comp) if element(&comp.elt) => &comp.generators,
-                Expr::DictComp(comp) if element(&comp.key) || element(&comp.value) => {
-                    &comp.generators
-                }
-                _ => return,
             };
-            skipped |= generators.iter().any(|generator| {
+            let mut skipped = false;
+            visit_exprs_in_statements(&module.body, &mut |expr| {
+                let generators = match expr {
+                    Expr::ListComp(comp) if element(&comp.elt) => &comp.generators,
+                    Expr::SetComp(comp) if element(&comp.elt) => &comp.generators,
+                    Expr::DictComp(comp) if element(&comp.key) || element(&comp.value) => {
+                        &comp.generators
+                    }
+                    _ => return,
+                };
+                skipped |= generators.iter().any(|generator| {
                 !generator.is_async
                     && (matches!(&generator.iter, Expr::List(items) if items.elts.is_empty())
                         || matches!(&generator.iter, Expr::Tuple(items) if items.elts.is_empty())
@@ -169,9 +173,9 @@ pub(super) fn skipped_comprehension_argument(old: &str, new: &str) -> bool {
                             if matches!(literal.value, ast::Constant::Bool(false)))
                         }))
             });
-        });
-        skipped
-    })
+            });
+            skipped
+        })
 }
 
 /// The one literal argument both lines pass to a `name(...)` call, as spelled.
@@ -215,7 +219,8 @@ fn changed_closure_call(old_line: &str, new_line: &str) -> Option<ChangedClosure
     }
     Some(ChangedClosureCall {
         callee,
-        column,
+        old_column: old.get(i.checked_sub(2)?)?.2,
+        new_column: column,
         old: old[i].1.clone(),
         new: new[i].1.clone(),
     })
@@ -320,7 +325,7 @@ fn closure_guard(
     // The owner may bind the closure exactly once yet a nearer expression
     // scope may supply this particular call's callee (#19111).
     let start = offset_of_line_code(&text, line.checked_sub(owner.start_line)? + 1)?;
-    let offset = start.checked_add(TextSize::try_from(call.column).ok()?)?;
+    let offset = start.checked_add(TextSize::try_from(call.new_column).ok()?)?;
     let mut shadowed = false;
     visit_exprs_in_statements(&function.body, &mut |expr| {
         shadowed |= shadows_callee(expr, callee, offset);
