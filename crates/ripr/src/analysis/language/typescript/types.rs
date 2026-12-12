@@ -985,13 +985,12 @@ pub(crate) enum TypeScriptOwnerPathDisposition {
     ModuleEntryPath,
     /// A heuristic-linked test calls a function of the owner's name, none of
     /// the disposition's gates found a mismatch, and no declaration anchors
-    /// the name to the owner. A same-name binding in an enclosing `describe`
-    /// scope is not one of those gates yet (`enclosing_scope_shadows` only
-    /// refuses the direct relation), so such a test also lands here.
+    /// the name to the owner.
     OwnerNameCallUnanchored,
     /// Proximity or name evidence only: the test does not call the owner name.
     HeuristicOnly,
-    /// A body-local declaration of the owner name shadows the call.
+    /// A declaration of the owner name in the test body or an enclosing
+    /// `describe` scope shadows the call (#6940).
     RejectedLocalShadow,
     /// An import or body-local destructure binds the owner name to a source
     /// that resolves to a different module or binding.
