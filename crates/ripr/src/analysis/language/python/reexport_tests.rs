@@ -168,6 +168,48 @@ fn from_package_import_through_init_reexport_carries_module_identity() -> Result
     Ok(())
 }
 
+/// #13988: a shadow alone withholds identity but cannot establish which
+/// function a bare call names. An exact rival definition matters when the
+/// owner is reached only by re-export. Keep #8759's ambiguous src control.
+#[test]
+fn shadowed_package_requires_a_rival_definition_to_drop_the_bare_name() -> Result<(), String> {
+    let owner = "def price(x):\n    return x + 2\n";
+    let rival = "def price(x):\n    return x + 1\n";
+    let test = (
+        "tests/test_core.py",
+        "from core import price\n\n\ndef test_price():\n    assert price(1) == 3\n",
+    );
+    let through_package = |plain| {
+        analyze_one_line(
+            "shadowed-package",
+            &[
+                ("src/core/impl.py", owner),
+                ("src/core/__init__.py", "from .impl import price\n"),
+                ("core.py", plain),
+                test,
+            ],
+            "src/core/impl.py",
+            2,
+        )
+    };
+    let other = through_package(rival)?;
+    assert_eq!(other.class, ExposureClass::NoStaticPath);
+    assert!(other.related_tests.is_empty());
+
+    let unresolved = through_package("def quantity(x):\n    return x + 1\n")?;
+    let direct = analyze_one_line(
+        "shadowed-direct",
+        &[("src/core.py", owner), ("core.py", rival), test],
+        "src/core.py",
+        2,
+    )?;
+    for finding in [unresolved, direct] {
+        assert_eq!(finding.class, ExposureClass::WeaklyExposed);
+        assert_eq!(related_names(&finding), ["test_price"]);
+    }
+    Ok(())
+}
+
 #[test]
 fn star_reexport_with_all_reaches_owner_through_module_alias() -> Result<(), String> {
     let finding = analyze_one_line(

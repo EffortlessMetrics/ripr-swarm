@@ -2415,8 +2415,12 @@ fn reexport_package_receiver_spelling_is_withheld_when_the_package_is_shadowed()
     assert!(callees(&package).contains(&receiver));
     // A plain module beside the project's `src/` shadows the package name.
     assert!(!callees(&[package[0], package[1], "svc/a/core.py"]).contains(&receiver));
-    // A plain `core.py` of a different project does not.
+    // A plain module at the repository root shadows it by full module path.
+    assert!(!callees(&[package[0], package[1], "core.py"]).contains(&receiver));
+    // Neither a sibling's plain module nor its src root shadows this receiver.
+    // Only the src root produces a rival short name for the project-root check.
     assert!(callees(&[package[0], package[1], "svc/b/core.py"]).contains(&receiver));
+    assert!(callees(&[package[0], package[1], "svc/b/src/core.py"]).contains(&receiver));
 }
 
 /// #13745: a src short name that a plain module of the same project also
