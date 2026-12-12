@@ -1,0 +1,178 @@
+//! #18096: a changed literal argument of a call to a short-circuiting local
+//! closure is not `exposed` when every strong related call settles the
+//! closure's guard before the argument is read.
+//!
+//! The owner defines `permitted(name)` as `user is None or user.has_perm(...)`.
+//! Controls: a test whose `user` object distinguishes the two names, a pure
+//! closure whose result is asserted exactly, and a closure whose guard reads
+//! its own argument all stay `exposed`.
+
+#![cfg(feature = "lang-python")]
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+#[path = "common/mod.rs"]
+mod common;
+
+use common::fixture_git::fixture_git_ok;
+
+struct TempRoot(PathBuf);
+
+impl Drop for TempRoot {
+    fn drop(&mut self) {
+        if let Ok(()) = std::fs::remove_dir_all(&self.0) {}
+    }
+}
+
+static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+const EVENTS: &str = "def get_objects(user=None):\n    events = []\n\n    def permitted(model_name):\n        return user is None or user.has_perm(f\"core.view_{model_name}\")\n\n    if permitted(\"medication\"):\n        events.append(\"medication\")\n    if permitted(\"note\"):\n        events.append(\"note\")\n    return events\n";
+
+const NO_USER_TEST: &str = "from shop.timeline import get_objects\n\n\ndef test_all_events_without_user():\n    assert get_objects() == [\"medication\", \"note\"]\n";
+
+const USER_OBJECT_TEST: &str = "from shop.timeline import get_objects\n\n\nclass Viewer:\n    def has_perm(self, permission):\n        return permission == \"core.view_note\"\n\n\ndef test_all_events_without_user():\n    assert get_objects() == [\"medication\", \"note\"]\n\n\ndef test_viewer_sees_notes_only():\n    assert get_objects(Viewer()) == [\"note\"]\n";
+
+const PURE: &str =
+    "def label():\n    def fmt(x):\n        return x.upper()\n\n    return fmt(\"a\")\n";
+
+const PURE_TEST: &str =
+    "from shop.timeline import label\n\n\ndef test_label():\n    assert label() == \"A\"\n";
+
+/// The guard reads the closure's own argument, so no call settles it.
+const OWN_ARGUMENT: &str = "def get_objects(user=None):\n    events = []\n\n    def permitted(model_name):\n        return model_name is None or user.has_perm(model_name)\n\n    if permitted(\"medication\"):\n        events.append(\"medication\")\n    return events\n";
+
+/// `user` is rebound before the closure runs, so the default says nothing.
+const REBOUND: &str = "def get_objects(user=None):\n    events = []\n\n    def permitted(model_name):\n        return user is None or user.has_perm(f\"core.view_{model_name}\")\n\n    user = \"admin\"\n    if permitted(\"medication\"):\n        events.append(\"medication\")\n    return events\n";
+
+fn write(root: &Path, relative: &str, text: &str) -> Result<(), String> {
+    let path = root.join(relative);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| format!("mkdir {relative}: {error}"))?;
+    }
+    std::fs::write(&path, text).map_err(|error| format!("write {relative}: {error}"))
+}
+
+/// Classification of the one finding after editing `from` to `to` in `source`.
+fn classify(
+    label: &str,
+    source: &str,
+    tests: &str,
+    from: &str,
+    to: &str,
+) -> Result<String, String> {
+    let counter = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!(
+        "ripr-18096-{label}-{}-{counter}",
+        std::process::id()
+    ));
+    if dir.exists() {
+        std::fs::remove_dir_all(&dir).map_err(|error| format!("clear temp: {error}"))?;
+    }
+    let _guard = TempRoot(dir.clone());
+    let root = dir.join("repo");
+    write(
+        &root,
+        "pyproject.toml",
+        "[project]\nname = \"shop\"\nversion = \"0.1.0\"\n\n[tool.pytest.ini_options]\ntestpaths = [\"tests\"]\n",
+    )?;
+    write(&root, "shop/__init__.py", "")?;
+    write(&root, "shop/timeline.py", source)?;
+    write(&root, "tests/test_timeline.py", tests)?;
+    fixture_git_ok(&root, &["init", "-q", "-b", "main"])?;
+    for (key, value) in [
+        ("core.autocrlf", "false"),
+        ("commit.gpgsign", "false"),
+        ("user.name", "fixture"),
+        ("user.email", "fixture@example.invalid"),
+    ] {
+        fixture_git_ok(&root, &["config", key, value])?;
+    }
+    fixture_git_ok(&root, &["add", "-A"])?;
+    fixture_git_ok(&root, &["commit", "-q", "-m", "base"])?;
+    if !source.contains(from) {
+        return Err(format!("source lacks `{from}`"));
+    }
+    write(&root, "shop/timeline.py", &source.replacen(from, to, 1))?;
+    fixture_git_ok(&root, &["commit", "-q", "-am", "edit"])?;
+    let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
+        .current_dir(&root)
+        .args(["check", "--base", "HEAD~1", "--format", "json"])
+        .output()
+        .map_err(|error| format!("spawn ripr: {error}"))?;
+    let text = String::from_utf8_lossy(&output.stdout).into_owned();
+    let value: serde_json::Value =
+        serde_json::from_str(&text).map_err(|error| format!("json: {error}\n{text}"))?;
+    let findings = value["findings"]
+        .as_array()
+        .ok_or_else(|| format!("no findings array:\n{text}"))?;
+    let [finding] = findings.as_slice() else {
+        return Err(format!("expected one finding:\n{text}"));
+    };
+    finding["classification"]
+        .as_str()
+        .map(str::to_string)
+        .ok_or_else(|| format!("no classification:\n{text}"))
+}
+
+#[test]
+fn closure_argument_never_read_under_no_user_calls_is_weakly_exposed() -> Result<(), String> {
+    let class = classify(
+        "none",
+        EVENTS,
+        NO_USER_TEST,
+        "permitted(\"medication\")",
+        "permitted(\"note\")",
+    )?;
+    assert_eq!(class, "weakly_exposed");
+    Ok(())
+}
+
+#[test]
+fn user_object_that_tells_the_names_apart_stays_exposed() -> Result<(), String> {
+    let class = classify(
+        "viewer",
+        EVENTS,
+        USER_OBJECT_TEST,
+        "permitted(\"medication\")",
+        "permitted(\"note\")",
+    )?;
+    assert_eq!(class, "exposed");
+    Ok(())
+}
+
+#[test]
+fn pure_closure_with_an_exact_result_stays_exposed() -> Result<(), String> {
+    let class = classify("pure", PURE, PURE_TEST, "fmt(\"a\")", "fmt(\"b\")")?;
+    assert_eq!(class, "exposed");
+    Ok(())
+}
+
+#[test]
+fn guard_over_the_closures_own_argument_stays_exposed() -> Result<(), String> {
+    let tests = "from shop.timeline import get_objects\n\n\ndef test_events():\n    assert get_objects() == [\"medication\"]\n";
+    let class = classify(
+        "own",
+        OWN_ARGUMENT,
+        tests,
+        "permitted(\"medication\")",
+        "permitted(\"note\")",
+    )?;
+    assert_ne!(class, "weakly_exposed");
+    Ok(())
+}
+
+#[test]
+fn rebound_guard_variable_is_not_read_from_the_default() -> Result<(), String> {
+    let tests = "from shop.timeline import get_objects\n\n\ndef test_events():\n    assert get_objects() == []\n";
+    let class = classify(
+        "rebound",
+        REBOUND,
+        tests,
+        "permitted(\"medication\")",
+        "permitted(\"note\")",
+    )?;
+    assert_ne!(class, "weakly_exposed");
+    Ok(())
+}

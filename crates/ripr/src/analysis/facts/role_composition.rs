@@ -1823,7 +1823,7 @@ fn directory_of(file: &Path) -> PathBuf {
 
 /// Resolves a `#[path]` literal against a base directory, rejecting absolute
 /// targets and repository escapes the same way the include pass does.
-fn resolve_relative(base: &Path, literal: &str) -> Option<PathBuf> {
+pub(in crate::analysis) fn resolve_relative(base: &Path, literal: &str) -> Option<PathBuf> {
     if Path::new(literal).is_absolute() {
         return None;
     }
