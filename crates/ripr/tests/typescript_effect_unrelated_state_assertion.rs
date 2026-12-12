@@ -496,3 +496,60 @@ fn an_exported_receiver_keeps_the_side_channel_reading() -> Result<(), String> {
     assert_eq!(class(&old, &new, test)?, "exposed");
     Ok(())
 }
+
+#[test]
+fn a_private_receiver_the_file_hands_out_keeps_the_side_channel_reading() -> Result<(), String> {
+    // Ninth review on #18766, round 4: the receiver binding is private, but
+    // the owner file exports a way to replace its method. Each vitest test
+    // passes on the old source and fails once `sink.write('x')` is deleted,
+    // so main's `exposed` reading stands.
+    let body =
+        "export function process(n: number): number {\n  sink.write('x');\n  return n * 2;\n}\n";
+    let cases = [
+        (
+            "export class Sink {\n  write(m: string) { void m; }\n}\nconst sink = new Sink();\n",
+            "import { log, process, Sink } from '../src/m';",
+            "Sink.prototype.write = (v: string) => { log.push(v); };",
+        ),
+        (
+            "const sink = { write(m: string) { void m; } };\nexport function wire(f: (m: string) => void): void {\n  sink.write = f;\n}\n",
+            "import { log, process, wire } from '../src/m';",
+            "wire((v: string) => { log.push(v); });",
+        ),
+        (
+            "const sink = { write(m: string) { void m; } };\nexport function get() {\n  return sink;\n}\n",
+            "import { log, process, get } from '../src/m';",
+            "get().write = (v: string) => { log.push(v); };",
+        ),
+        (
+            "class Sink {\n  write(m: string) { void m; }\n}\nconst sink = new Sink();\nexport function make() {\n  return new Sink();\n}\n",
+            "import { log, process, make } from '../src/m';",
+            "Object.getPrototypeOf(make()).write = (v: string) => { log.push(v); };",
+        ),
+        (
+            "const sink = {\n  write(m: string) { void m; },\n  set(f: (m: string) => void) { this.write = f; },\n};\nexport function wire(f: (m: string) => void): void {\n  sink.set(f);\n}\n",
+            "import { log, process, wire } from '../src/m';",
+            "wire((v: string) => { log.push(v); });",
+        ),
+    ];
+    for (declarations, import, setup) in cases {
+        let old = format!("export const log: string[] = [];\n{declarations}{body}");
+        let new = old.replace("  sink.write('x');\n", "  ;\n");
+        let test = format!(
+            "{import}\ntest('p', () => {{\n  {setup}\n  process(2);\n  expect(log).toEqual(['x']);\n}});"
+        );
+        assert_eq!(class(&old, &new, &test)?, "exposed", "{declarations}");
+    }
+    // Controls: a sealed private receiver (an object literal or an instance
+    // of a private class that nothing else names) is still resolved.
+    for declarations in [
+        "const sink = { write(m: string) { void m; } };\n",
+        "class Sink {\n  write(m: string) { void m; }\n}\nconst sink = new Sink();\n",
+    ] {
+        let old = format!("export const log: string[] = [];\n{declarations}{body}");
+        let new = old.replace("  sink.write('x');\n", "  ;\n");
+        let test = "import { log, process } from '../src/m';\ntest('p', () => {\n  process(2);\n  expect(log).toEqual([]);\n});";
+        assert_eq!(class(&old, &new, test)?, "weakly_exposed", "{declarations}");
+    }
+    Ok(())
+}
