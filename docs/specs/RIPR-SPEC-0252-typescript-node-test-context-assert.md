@@ -109,7 +109,8 @@ a computed member whose key is not a string literal (`t[key]`,
 
 ### Files the `node --test` script does not select (#17986)
 
-A `node:test` file runs only when the runner selects it. With no positional
+A `node:test` file runs when the runner selects it or a selected file loads
+it. With no positional
 argument `node --test` runs `*.test.*`, `*-test.*`, `*_test.*`, `test-*.*`,
 `test.*` and every file under a `test` directory (outside `node_modules`);
 with positional arguments it runs what they name. The adapter also recognizes
@@ -136,7 +137,12 @@ of `*`, `**` and `?`, and when no other script of that manifest passes
 and every file under a directory it names. The title filters
 (`--test-name-pattern`, `--test-skip-pattern`, `--test-only`) are not
 evaluated: they only narrow what runs, so a selected file keeps its reading.
-A file that does not load `node:test` keeps its reading too.
+A file that does not import or require `node:test` (a comment or a string
+that mentions it is not a load) keeps its reading too, and so does a file
+that another workspace file names in a relative module specifier, because a
+selected file that loads it runs its tests. The withdrawn tests keep no
+assertion, so a selected test that only calls the owner cannot borrow the
+unselected file's assertion.
 
 ### Decisions
 
@@ -237,7 +243,10 @@ documented decisions and proceed"). Recorded on #6654.
    `static_unknown`, naming `typescript_conditional_registration`. The same
    test in `test/calc.js`, or with `"test": "node --test lib/calc.spec.js"`:
    `exposed`. With a second script `"test:spec": "node --test lib/*.spec.js"`,
-   or `"test": "node --test && node other.js"`: the reading is kept.
+   or `"test": "node --test && node other.js"`, or a selected
+   `test/all.test.js` holding `require('../lib/calc.spec.js')`: the reading
+   is kept. With a selected `test/smoke.test.js` that only calls `price(2)`
+   beside the unselected pinning file: not `exposed`.
 
 ## Test Mapping
 

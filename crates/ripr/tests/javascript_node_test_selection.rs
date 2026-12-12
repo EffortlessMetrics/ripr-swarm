@@ -41,6 +41,16 @@ struct Reading {
 /// One project: `manifests` are (directory, manifest text) pairs, and the
 /// pinning test is written to `test_file` with `header` above it.
 fn read(manifests: &[(&str, &str)], test_file: &str, header: &str) -> Result<Reading, String> {
+    read_with(manifests, test_file, header, &[])
+}
+
+/// [`read`] with `extra` (path, text) files beside the pinning test.
+fn read_with(
+    manifests: &[(&str, &str)],
+    test_file: &str,
+    header: &str,
+    extra: &[(&str, &str)],
+) -> Result<Reading, String> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let parent = std::env::temp_dir();
     fs::create_dir_all(&parent).map_err(|error| format!("mkdir {}: {error}", parent.display()))?;
@@ -57,6 +67,9 @@ fn read(manifests: &[(&str, &str)], test_file: &str, header: &str) -> Result<Rea
         write_file(root, &format!("{directory}package.json"), manifest)?;
     }
     write_file(root, "lib/calc.js", OWNER)?;
+    for (path, text) in extra {
+        write_file(root, path, text)?;
+    }
     let depth = test_file.matches('/').count();
     let owner = format!("{}lib/calc", "../".repeat(depth));
     let owner = if depth == 0 {
@@ -192,6 +205,52 @@ fn a_script_or_file_this_rule_does_not_read_keeps_its_reading() -> Result<(), St
         ],
         "test/calc.js",
         NODE_TEST,
+    )?;
+    assert_eq!(reading.class, "exposed");
+    assert!(!reading.names_selection);
+    Ok(())
+}
+
+#[test]
+fn a_selected_test_that_only_calls_the_owner_does_not_lend_the_unselected_assertion()
+-> Result<(), String> {
+    let smoke = "const test = require('node:test');\nconst { price } = require('../lib/calc');\ntest('smoke', () => { price(2); });\n";
+    let reading = read_with(
+        &[("", &manifest(r#"{"test":"node --test"}"#))],
+        "lib/calc.spec.js",
+        NODE_TEST,
+        &[("test/smoke.test.js", smoke)],
+    )?;
+    assert_ne!(reading.class, "exposed");
+    // Control: the same pair with the pinning test selected keeps its credit.
+    let reading = read_with(
+        &[("", &manifest(r#"{"test":"node --test"}"#))],
+        "lib/calc.test.js",
+        NODE_TEST,
+        &[("test/smoke.test.js", smoke)],
+    )?;
+    assert_eq!(reading.class, "exposed");
+    Ok(())
+}
+
+#[test]
+fn a_file_a_selected_file_loads_or_that_only_mentions_node_test_keeps_its_credit()
+-> Result<(), String> {
+    // A selected entry file requires the unselected one, so its tests run.
+    let reading = read_with(
+        &[("", &manifest(r#"{"test":"node --test"}"#))],
+        "lib/calc.spec.js",
+        NODE_TEST,
+        &[("test/all.test.js", "require('../lib/calc.spec.js');\n")],
+    )?;
+    assert_eq!(reading.class, "exposed");
+    assert!(!reading.names_selection);
+    // A comment or a string that mentions `node:test` is not a load.
+    let other_runner = "// Migrated from 'node:test'.\nconst label = \"node:test\";\nconst { test } = require('vitest');\nconst assert = require('node:assert');\n";
+    let reading = read(
+        &[("", &manifest(r#"{"test":"node --test"}"#))],
+        "lib/calc.spec.js",
+        other_runner,
     )?;
     assert_eq!(reading.class, "exposed");
     assert!(!reading.names_selection);

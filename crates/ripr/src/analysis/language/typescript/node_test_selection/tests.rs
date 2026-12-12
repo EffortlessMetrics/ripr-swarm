@@ -112,10 +112,40 @@ fn a_manifest_without_a_test_script_is_not_weighed() {
 }
 
 #[test]
-fn only_a_file_that_loads_node_test_is_read() {
-    assert!(loads_node_test("const test = require('node:test');"));
-    assert!(loads_node_test("import test from \"node:test\";"));
-    assert!(!loads_node_test("import { it } from 'vitest';"));
+fn a_file_another_file_loads_keeps_its_reading() {
+    let sources = |entry: &str| -> HashMap<PathBuf, String> {
+        [
+            (
+                PathBuf::from("lib/calc.spec.js"),
+                "test('price');".to_string(),
+            ),
+            (PathBuf::from("test/all.test.js"), entry.to_string()),
+        ]
+        .into_iter()
+        .collect()
+    };
+    for entry in [
+        "require('../lib/calc.spec.js');",
+        "import \"../lib/calc.spec\";",
+        "await import(`../lib/calc.spec.js`);",
+        "require('./../lib/./calc.spec.js');",
+    ] {
+        assert!(
+            loaded_by_another_file("lib/calc.spec.js", &sources(entry)),
+            "{entry}"
+        );
+    }
+    for entry in [
+        "require('../lib/calc');",
+        "require('./calc.spec.js');",
+        "// see ../lib/calc.spec.js",
+        "const name = 'calc.spec.js';",
+    ] {
+        assert!(
+            !loaded_by_another_file("lib/calc.spec.js", &sources(entry)),
+            "{entry}"
+        );
+    }
 }
 
 #[test]

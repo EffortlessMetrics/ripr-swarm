@@ -5,6 +5,8 @@ tests = [
   "crates/ripr/tests/javascript_node_test_selection.rs::a_file_the_script_does_not_select_earns_no_credit",
   "crates/ripr/tests/javascript_node_test_selection.rs::a_selected_file_keeps_its_credit",
   "crates/ripr/tests/javascript_node_test_selection.rs::a_script_or_file_this_rule_does_not_read_keeps_its_reading",
+  "crates/ripr/tests/javascript_node_test_selection.rs::a_selected_test_that_only_calls_the_owner_does_not_lend_the_unselected_assertion",
+  "crates/ripr/tests/javascript_node_test_selection.rs::a_file_a_selected_file_loads_or_that_only_mentions_node_test_keeps_its_credit",
 ]
 fixtures = [
   "fixtures/javascript_node_test_unselected_spec_file",
