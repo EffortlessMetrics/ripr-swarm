@@ -270,3 +270,71 @@ fn adopted_last_commit_retry_prints_its_buffered_disclosures()
     );
     Ok(())
 }
+
+// #16960: on a clean tree whose last commit touched only non-source files,
+// stderr states one coherent outcome instead of "Nothing was analyzed"
+// followed by "analyzed the last commit"; and a formatting-only Rust commit
+// (`&mut*self.value` -> `&mut *self.value`) produces no findings.
+#[test]
+fn clean_tree_non_source_and_formatting_only_last_commit_are_coherent()
+-> Result<(), Box<dyn std::error::Error>> {
+    let root = unique_temp_workspace("check-clean-tree-16960");
+    std::fs::create_dir_all(root.join("src"))?;
+    init_git_fixture_repo(&root)?;
+    super::run_git(&root, &["checkout", "-B", "main"])?;
+    std::fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname = \"sm\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )?;
+    std::fs::write(
+        root.join("src/lib.rs"),
+        "pub struct Guard { value: u32 }\nimpl Guard {\n    pub fn get_mut(&mut self) -> &mut u32 {\n        &mut*(&mut self.value)\n    }\n}\n",
+    )?;
+    std::fs::write(root.join("README.md"), "initial\n")?;
+    commit_all(&root, "initial")?;
+
+    // Case 1: last commit touches only non-source files.
+    std::fs::write(root.join("README.md"), "updated\n")?;
+    std::fs::write(root.join("NOTES.txt"), "notes\n")?;
+    commit_all(&root, "docs only")?;
+    let root_arg = root.display().to_string();
+
+    let non_source = run_ripr(&["check", "--root", &root_arg, "--quiet"]);
+    let non_source_err = String::from_utf8_lossy(&non_source.stderr).into_owned();
+
+    // Case 2: last commit is a Rust formatting-only edit (`&mut*` -> `&mut *`).
+    std::fs::write(
+        root.join("src/lib.rs"),
+        "pub struct Guard { value: u32 }\nimpl Guard {\n    pub fn get_mut(&mut self) -> &mut u32 {\n        &mut *(&mut self.value)\n    }\n}\n",
+    )?;
+    commit_all(&root, "rustfmt spacing")?;
+
+    let fmt_only = run_ripr(&["check", "--root", &root_arg, "--quiet"]);
+    let fmt_only_out = String::from_utf8_lossy(&fmt_only.stdout).into_owned();
+    let fmt_only_err = String::from_utf8_lossy(&fmt_only.stderr).into_owned();
+    let _ = std::fs::remove_dir_all(&root);
+
+    assert!(
+        non_source_err
+            .contains("checked the last commit (--base HEAD~1) because the working tree is clean"),
+        "non-source clean-tree fallback must state which range was checked: {non_source_err}"
+    );
+    assert!(
+        non_source_err.contains("2 non-source file(s)"),
+        "non-source clean-tree fallback must name what the commit contained: {non_source_err}"
+    );
+    assert!(
+        !non_source_err.contains("analyzed the last commit"),
+        "must not print 'analyzed the last commit' after 'Nothing was analyzed': {non_source_err}"
+    );
+
+    assert!(
+        fmt_only_err.contains("analyzed the last commit (--base HEAD~1)"),
+        "formatting-only Rust commit should still report the last-commit fallback: {fmt_only_err}"
+    );
+    assert!(
+        fmt_only_out.contains("No findings: ripr checked no changed behavior"),
+        "formatting-only `&mut*` -> `&mut *` commit must produce no findings: {fmt_only_out}"
+    );
+    Ok(())
+}

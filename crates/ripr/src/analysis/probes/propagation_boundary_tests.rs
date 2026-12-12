@@ -263,8 +263,11 @@ fn changed_opening_and_closing_lines_retain_the_propagation_origin() -> Result<(
 
 #[test]
 fn paired_opening_evidence_survives_closing_canonicalization() -> Result<(), String> {
+    // The opening line carries a real token delta (the other in-scope receiver): a
+    // spacing-only edit of that line seeds nothing, which `spacing_only_opening_edit_
+    // seeds_no_error_path_probe` below pins.
     let path = PathBuf::from("src/lib.rs");
-    let source = "enum Failure { Missing }\nfn check(value: Option<Result<(), Failure>>) -> Result<(), Failure> {\n    value .ok_or(\n        Failure::Missing\n    )?\n}\n";
+    let source = "enum Failure { Missing }\nfn check(value: Option<Result<(), Failure>>, pending: Option<Result<(), Failure>>) -> Result<(), Failure> {\n    pending.ok_or(\n        Failure::Missing\n    )?\n}\n";
     let facts = RaRustSyntaxAdapter.summarize_file(&path, source)?;
     let mut index = RustIndex::default();
     index.insert_file(path.clone(), facts, true);
@@ -273,7 +276,7 @@ fn paired_opening_evidence_survives_closing_canonicalization() -> Result<(), Str
         added_lines: vec![ChangedLine {
             line: 3,
             new_side_line: 3,
-            text: "    value .ok_or(".to_string(),
+            text: "    pending.ok_or(".to_string(),
         }],
         removed_lines: vec![ChangedLine {
             line: 3,
@@ -348,6 +351,40 @@ fn paired_opening_evidence_survives_closing_canonicalization() -> Result<(), Str
             "opening span cannot represent the complete TryExpr"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn spacing_only_opening_edit_seeds_no_error_path_probe() -> Result<(), String> {
+    // The same opening line changed in spacing only (`pending.ok_or(` to
+    // `pending .ok_or(`) is a formatting edit: it seeds no ErrorPath probe, so
+    // the pairing test above cannot use it to open a `?` expression.
+    let path = PathBuf::from("src/lib.rs");
+    let source = "enum Failure { Missing }\nfn check(value: Option<Result<(), Failure>>, pending: Option<Result<(), Failure>>) -> Result<(), Failure> {\n    pending .ok_or(\n        Failure::Missing\n    )?\n}\n";
+    let facts = RaRustSyntaxAdapter.summarize_file(&path, source)?;
+    let mut index = RustIndex::default();
+    index.insert_file(path.clone(), facts, true);
+    let spacing_only = ChangedFile {
+        path,
+        added_lines: vec![ChangedLine {
+            line: 3,
+            new_side_line: 3,
+            text: "    pending .ok_or(".to_string(),
+        }],
+        removed_lines: vec![ChangedLine {
+            line: 3,
+            new_side_line: 3,
+            text: "    pending.ok_or(".to_string(),
+        }],
+    };
+    let seeded =
+        super::diff::probes_for_file_with_relations(Path::new("."), &spacing_only, &index, &[]);
+    assert!(
+        !seeded
+            .iter()
+            .any(|seed| seed.probe.family == ProbeFamily::ErrorPath),
+        "{seeded:?}"
+    );
     Ok(())
 }
 
