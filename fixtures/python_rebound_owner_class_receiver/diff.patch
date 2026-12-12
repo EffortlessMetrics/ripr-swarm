@@ -1,0 +1,11 @@
+diff --git a/src/stats.py b/src/stats.py
+index 0000000..1111111 100644
+--- a/src/stats.py
++++ b/src/stats.py
+@@ -3,5 +3,5 @@ class Stats:
+         self.writes = 0
+ 
+     def record(self, value):
+-        self.writes += 1
++        self.writes += 2
+         return value

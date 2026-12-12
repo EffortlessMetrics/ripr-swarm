@@ -1,0 +1,10 @@
+# RIPR-SPEC-0238 rule 9: a receiver built from a rebound owner class name is not bound to the owner (#19072).
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/related_tests/bound_receiver_tests.rs::an_unrebound_class_name_keeps_the_receiver_bound",
+  "crates/ripr/src/analysis/language/python/related_tests/bound_receiver_tests.rs::a_rebound_class_name_binds_no_receiver",
+]
+fixtures = [
+  "fixtures/python_rebound_owner_class_receiver",
+]

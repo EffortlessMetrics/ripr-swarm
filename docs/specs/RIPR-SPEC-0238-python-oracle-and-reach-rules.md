@@ -1173,8 +1173,12 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
    `assert_valid(r)` and `obj.len(r)` withhold, and a body that does not
    parse counts every call argument; and the assertion must follow the bind at the same
    indentation, inside nothing but `with` blocks that cannot skip their
-   body, #17865), through
-   `changed_sink_token` as today, or
+   body, #17865; the class name must still be the imported one: a test
+   module that rebinds it after the import (`Cls = Other`, a later
+   `class Cls` or `def Cls`, a `global` write, a star import,
+   `mod.Cls = Other`, or a `globals()`/`setattr` write that spells the
+   name) binds no receiver, so the assertion is not credited `direct`
+   through this branch, #19072), through `changed_sink_token` as today, or
    through rule 17 when the test calls the method on a local bound to its
    class. A method owner has no `alias` tokens: a class import alias is
    the class token again, so that branch no longer credits it (credit

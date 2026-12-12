@@ -22171,6 +22171,30 @@
       ]
     },
     {
+      "id": "python_rebound_owner_class_receiver",
+      "language": "python",
+      "tier": "pure",
+      "source_fixture": "fixtures/python_rebound_owner_class_receiver",
+      "vector": "receiver_built_from_owner_class_name_the_test_module_rebinds_cannot_credit_a_changed_method",
+      "probe_family": "predicate",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "weakly_exposed"
+        }
+      ]
+    },
+    {
       "id": "rust_match_arm_result_method_tail",
       "language": "rust",
       "tier": "pure",

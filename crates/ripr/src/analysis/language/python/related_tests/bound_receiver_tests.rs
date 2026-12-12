@@ -54,3 +54,55 @@ fn a_construction_bound_to_another_local_is_not_the_receiver() -> Result<(), Str
     ));
     Ok(())
 }
+
+/// Locals bound to the owner's class by a test module with `prelude` between
+/// the import and the test (#19072).
+fn bound_locals_after(prelude: &str) -> Result<Vec<String>, String> {
+    let owners = extract_owners(Path::new("src/ver.py"), OWNER);
+    let owner = owners
+        .iter()
+        .find(|owner| owner.qualified_name == "Version.bump_pre")
+        .ok_or("expected the bump_pre owner")?;
+    let source = format!(
+        "import src.ver as ver\nfrom src.ver import Version\n\n{prelude}\n\ndef test_bump():\n    v = Version(5)\n    assert v.bump_pre(\"\") == 1\n"
+    );
+    let tests = extract_tests(Path::new("tests/test_ver.py"), &source);
+    let [test] = tests.as_slice() else {
+        return Err("expected one test".into());
+    };
+    Ok(owner_method_bound_locals(
+        test, owner, "Version", "bump_pre",
+    ))
+}
+
+#[test]
+fn an_unrebound_class_name_keeps_the_receiver_bound() -> Result<(), String> {
+    // Controls: nothing rebinds `Version`; an unrelated class beside it does not.
+    assert_eq!(bound_locals_after("")?, vec!["v".to_string()]);
+    let sibling = "class Other:\n    def bump_pre(self, token):\n        return 1\n";
+    assert_eq!(bound_locals_after(sibling)?, vec!["v".to_string()]);
+    Ok(())
+}
+
+#[test]
+fn a_rebound_class_name_binds_no_receiver() -> Result<(), String> {
+    let rebindings = [
+        "class Other:\n    pass\n\nVersion = Other\n",
+        "class Version:\n    def bump_pre(self, token):\n        return 1\n",
+        "Version = lambda *args: None\n",
+        "def Version():\n    return None\n",
+        "globals()[\"Version\"] = dict\n",
+        "ver.Version = dict\n",
+        "from os.path import *\n",
+        "class Other:\n    pass\n\n(Version := Other)\n",
+        "class Other:\n    pass\n\nif (Version := Other):\n    pass\n",
+        "class Other:\n    pass\n\n[(Version := Other) for _ in range(1)]\n",
+    ];
+    for prelude in rebindings {
+        assert!(
+            bound_locals_after(prelude)?.is_empty(),
+            "a module that does `{prelude}` rebinds the class name"
+        );
+    }
+    Ok(())
+}

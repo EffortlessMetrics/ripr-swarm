@@ -663,6 +663,18 @@ pub(super) struct PythonTestRebinding {
     /// by every test of the module.
     #[serde(default)]
     pub(super) outside_test_names: Option<Arc<Vec<String>>>,
+    /// Names the module rewrites by a route that is not a plain rebinding
+    /// statement: an assigned attribute (`mod.Stats = Other`), or, when the
+    /// module writes its namespace dynamically, any name the file spells in a
+    /// string (`globals()["Stats"] = ...`, `patch("m.Stats")`) or as a keyword
+    /// (`globals().update(Stats=...)`). Shared by every test of the module
+    /// (#19072).
+    #[serde(default)]
+    pub(super) rewritten_names: Arc<Vec<String>>,
+    /// The module binds names the walk cannot enumerate (a star import or a
+    /// module-scope `match`), so any imported name may have been replaced.
+    #[serde(default)]
+    pub(super) unenumerable_bindings: bool,
 }
 
 impl PythonTestRebinding {
@@ -676,6 +688,19 @@ impl PythonTestRebinding {
     /// Whether the test's module rebinds `name` after, or besides, importing it.
     pub(super) fn module_rebinds(&self, name: &str) -> bool {
         self.module_names.iter().any(|bound| bound == name)
+    }
+
+    /// Whether the test's module may replace what the imported class name
+    /// `name` builds after the import: a rebinding statement, an unenumerable
+    /// binding, or a write that names it (#19072).
+    pub(super) fn may_replace_class(&self, name: &str) -> bool {
+        self.unenumerable_bindings
+            || self.module_rebinds(name)
+            || self.rewritten_names.iter().any(|written| written == name)
+            || self
+                .foreign_attributes
+                .iter()
+                .any(|written| written == name)
     }
 
     /// Whether the test file may assign attribute `name` on another module,
@@ -727,6 +752,8 @@ pub(super) fn python_test_rebinding(
         module_constants: Arc::default(),
         foreign_attributes: Arc::default(),
         outside_test_names: None,
+        rewritten_names: Arc::default(),
+        unenumerable_bindings: false,
     }
 }
 
@@ -809,6 +836,17 @@ pub(super) fn with_module_rebinding(
     let attributes = Arc::new(attributes);
     let noncallable_literals = Arc::new(final_literal_names(statements, &globals, source));
     let module_constants = Arc::new(module_constants.to_vec());
+    let mut rewritten_names = assigned_attribute_names(statements);
+    // A module-scope walrus (`(Stats := Other)`, also inside an `if` test or
+    // a comprehension) rebinds the module name; the scan cannot place a
+    // walrus by scope, so any target counts and a local one only declines.
+    rewritten_names.extend(walrus_target_names(source).into_iter().map(str::to_string));
+    if dynamic {
+        rewritten_names.extend(names_spelled_as_data(source));
+    }
+    rewritten_names.sort();
+    rewritten_names.dedup();
+    let rewritten_names = Arc::new(rewritten_names);
     for test in tests {
         let rebinding = &mut test.constant_rebinding;
         rebinding.module_constants = Arc::clone(&module_constants);
@@ -818,6 +856,8 @@ pub(super) fn with_module_rebinding(
         rebinding.names.dedup();
         rebinding.module_names = Arc::clone(&module_names);
         rebinding.module_opaque = module.opaque || dynamic;
+        rebinding.unenumerable_bindings = module.opaque;
+        rebinding.rewritten_names = Arc::clone(&rewritten_names);
         rebinding.plain_test_module = plain_test_module;
         rebinding.module_bound = Arc::clone(&module_bound);
         rebinding.attributes = Arc::clone(&attributes);
@@ -1531,6 +1571,41 @@ pub(super) fn assigned_attributes(source: &str) -> Option<Vec<String>> {
 
 pub(super) fn assigned_attribute_names(statements: &[Stmt]) -> Vec<String> {
     assigned_attribute_targets(statements, &|attribute| Some(attribute.attr.to_string()))
+}
+
+/// Every word the source spells inside a string literal, and every name it
+/// spells as a keyword argument or assignment target: the names a dynamic
+/// namespace write can carry as data (`globals()["Stats"]`, `update(Stats=...)`).
+fn names_spelled_as_data(source: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    for result in lex(source, Mode::Module) {
+        match result {
+            Ok((token, _)) => tokens.push(token),
+            Err(_) => {
+                return source
+                    .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                    .filter(|word| !word.is_empty())
+                    .map(str::to_string)
+                    .collect();
+            }
+        }
+    }
+    let mut names = Vec::new();
+    for (index, token) in tokens.iter().enumerate() {
+        match token {
+            Tok::String { value, .. } => names.extend(
+                value
+                    .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                    .filter(|word| !word.is_empty())
+                    .map(str::to_string),
+            ),
+            Tok::Name { name } if matches!(tokens.get(index + 1), Some(Tok::Equal)) => {
+                names.push(name.to_string());
+            }
+            _ => {}
+        }
+    }
+    names
 }
 
 /// The names the module uses other than to import them or to construct them
