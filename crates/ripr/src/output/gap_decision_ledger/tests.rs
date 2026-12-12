@@ -2159,7 +2159,11 @@ fn python_repair_card_corpus_pins_alignment_inventory() -> Result<(), String> {
             "corpus inventory drift: direct_through_module={direct_through_module}"
         ));
     }
-    if (direct, no_strong, orthogonal, family_selection) != (45, 37, 49, 5) {
+    // #17878: `python_receiver_rebound_by_tuple_target` rebinds the receiver
+    // (`v, old = old, v`) before the asserted call, so its strong oracle
+    // observes another class's method; the weak card reads orthogonal, one
+    // more orthogonal card. Its control fixture is `exposed` and has no card.
+    if (direct, no_strong, orthogonal, family_selection) != (45, 37, 50, 5) {
         return Err(format!(
             "corpus inventory drift: direct={direct}, unknown={no_strong}, orthogonal={orthogonal}, family_selection={family_selection}"
         ));

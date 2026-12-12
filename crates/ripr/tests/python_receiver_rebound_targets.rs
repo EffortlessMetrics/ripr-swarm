@@ -1,0 +1,185 @@
+//! A local the test binds to `Class(...)` is the owner's receiver only while
+//! that plain assignment is its one binding (#17878, RIPR-SPEC-0238). The
+//! line count behind the rule saw only lines that start with `name =`, so a
+//! tuple, chained, starred, bracketed, annotated or `;`-separated target
+//! rebound the name unseen: `v.bump_pre("")` then ran another class's method
+//! and the changed one read `exposed` on a test that passes before and after
+//! the edit. Each rebinding form stays `weakly_exposed`; a receiver that is
+//! only named in values keeps `exposed`.
+#![cfg(feature = "lang-python")]
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static SERIAL: AtomicU64 = AtomicU64::new(0);
+
+const SOURCE: &str = "class Version:
+    def __init__(self, patch, pre=None):
+        self.patch = patch
+        self.pre = pre
+
+    def __eq__(self, other):
+        return (self.patch, self.pre) == (other.patch, other.pre)
+
+    def bump_pre(self, token):
+        return Version(self.patch, \"2\")
+
+
+class Legacy:
+    def __init__(self, inner):
+        self.inner = inner
+
+    def bump_pre(self, token):
+        return Version(9, \"1\")
+
+
+def pair():
+    return Legacy(None), 1
+";
+
+const DIFF: &str = "diff --git a/src/version.py b/src/version.py
+--- a/src/version.py
++++ b/src/version.py
+@@ -7,4 +7,4 @@
+         return (self.patch, self.pre) == (other.patch, other.pre)
+
+     def bump_pre(self, token):
+-        return Version(self.patch, \"1\")
++        return Version(self.patch, \"2\")
+";
+
+const TEST_HEAD: &str = "from src.version import Legacy, Version, pair
+
+
+def make_legacy():
+    return Legacy(None)
+
+
+def test_bump_pre():
+    v = Version(5)
+";
+
+fn workspace(label: &str, test_tail: &str) -> Result<PathBuf, String> {
+    let root = std::env::temp_dir().join(format!(
+        "ripr-py-receiver-rebound-{label}-{}-{}",
+        std::process::id(),
+        SERIAL.fetch_add(1, Ordering::Relaxed)
+    ));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(root.join("src")).map_err(|error| format!("mkdir src: {error}"))?;
+    fs::create_dir_all(root.join("tests")).map_err(|error| format!("mkdir tests: {error}"))?;
+    let test = format!("{TEST_HEAD}{test_tail}");
+    let files = [
+        ("ripr.toml", "[languages]\nenabled = [\"python\"]\n"),
+        ("src/__init__.py", ""),
+        ("tests/__init__.py", ""),
+        ("src/version.py", SOURCE),
+        ("tests/test_version.py", test.as_str()),
+        ("change.diff", DIFF),
+    ];
+    for (path, text) in files {
+        fs::write(root.join(path), text).map_err(|error| format!("write {path}: {error}"))?;
+    }
+    Ok(root)
+}
+
+/// The class of every finding, from the JSON report.
+fn finding_classes(root: &Path) -> Result<Vec<String>, String> {
+    let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
+        .current_dir(root)
+        .args([
+            "check",
+            "--root",
+            ".",
+            "--diff",
+            "change.diff",
+            "--format",
+            "json",
+        ])
+        .output()
+        .map_err(|error| format!("spawn ripr: {error}"))?;
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    let report: serde_json::Value = serde_json::from_str(&stdout)
+        .map_err(|error| format!("parse check JSON: {error}\n{stdout}"))?;
+    let findings = report
+        .get("findings")
+        .and_then(serde_json::Value::as_array)
+        .ok_or_else(|| format!("no findings array:\n{stdout}"))?;
+    Ok(findings
+        .iter()
+        .filter_map(|finding| finding.get("classification"))
+        .filter_map(serde_json::Value::as_str)
+        .map(str::to_string)
+        .collect())
+}
+
+fn classes_for(label: &str, test_tail: &str) -> Result<Vec<String>, String> {
+    let root = workspace(label, test_tail)?;
+    let classes = finding_classes(&root);
+    let _ = fs::remove_dir_all(&root);
+    classes
+}
+
+/// Each tail rebinds `v` to a `Legacy` after `v = Version(5)`, so the
+/// asserted call runs `Legacy.bump_pre`. Native Python passes on the old and
+/// the new `Version.bump_pre` for every one.
+#[test]
+fn a_receiver_rebound_by_another_target_form_is_not_bound_once() -> Result<(), String> {
+    // The same assertion as the controls below: the two differ only by the
+    // rebinding. `Legacy.bump_pre` returns pre "1" on both sides of the edit.
+    let assertion = "    assert v.bump_pre(\"\").pre == \"1\"\n";
+    let rebindings = [
+        (
+            "tuple-swap",
+            "    old = make_legacy()\n    v, old = old, v\n",
+        ),
+        ("chained", "    w = v = make_legacy()\n"),
+        ("semicolon", "    w = 1; v = make_legacy()\n"),
+        ("starred", "    *rest, v = [1, make_legacy()]\n"),
+        ("tuple-call", "    v, n = pair()\n"),
+        ("bracketed", "    [v, n] = pair()\n"),
+        ("annotated", "    v: Legacy = make_legacy()\n"),
+    ];
+    for (label, rebinding) in rebindings {
+        let classes = classes_for(label, &format!("{rebinding}{assertion}"))?;
+        if classes != ["weakly_exposed"] {
+            return Err(format!(
+                "{label}: `v` is rebound before the call, so the changed method never runs; \
+                 expected one weakly_exposed finding, got {classes:?}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Controls: `v` keeps its one binding, the call runs the changed method and
+/// the assertion reads the changed field. Native Python passes on the old
+/// `Version.bump_pre` and stops passing on the new one.
+#[test]
+fn a_receiver_named_only_in_values_keeps_its_one_binding() -> Result<(), String> {
+    let assertion = "    assert v.bump_pre(\"\").pre == \"1\"\n";
+    let uses = [
+        ("plain", ""),
+        (
+            "tuple-value",
+            "    old = make_legacy()\n    both = v, old\n    first, second = old, v\n",
+        ),
+        (
+            "argument-and-index",
+            "    print(v, 1)\n    seen = {}\n    seen[v.patch] = 1\n",
+        ),
+        ("other-chained", "    w = u = make_legacy()\n"),
+    ];
+    for (label, used) in uses {
+        let classes = classes_for(label, &format!("{used}{assertion}"))?;
+        if classes != ["exposed"] {
+            return Err(format!(
+                "{label}: `v` is bound once and the assertion reads the changed field; \
+                 expected one exposed finding, got {classes:?}"
+            ));
+        }
+    }
+    Ok(())
+}

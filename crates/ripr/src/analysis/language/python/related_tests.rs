@@ -2717,10 +2717,27 @@ pub(super) fn binding_target_for_construction(
     Some(name.to_string())
 }
 
-/// Counts direct assignments `name = ...` (whole-token target, not `==`, not an
-/// augmented assignment, not a substring of a longer identifier or an attribute
-/// like `self.name`) across the test body, so a reassigned binding is rejected.
+/// Counts the test body's bindings of `name` by assignment, so a reassigned
+/// binding is rejected. The count is the plain `name = ...` lines; one such
+/// line counts as two when the parsed scope holds another binding of the
+/// name. The line reading alone misses a tuple target (`v, old = old, v`), a
+/// chained target (`w = v = other`), a starred or bracketed target, an
+/// annotated assignment and a second statement after `;`, so a local rebound
+/// that way still read as bound once to its first value (#17878). A tuple
+/// value, a subscript index and a call argument never bind the name.
 fn assignment_count(body_text: &str, name: &str) -> usize {
+    let lines = plain_assignment_lines(body_text, name);
+    if lines == 1 && parsed_receiver_rebound(body_text, name) {
+        2
+    } else {
+        lines
+    }
+}
+
+/// Counts lines that are a direct assignment `name = ...` (whole-token
+/// target, not `==`, not an augmented assignment, not a substring of a longer
+/// identifier or an attribute like `self.name`).
+fn plain_assignment_lines(body_text: &str, name: &str) -> usize {
     body_text
         .lines()
         .filter(|line| {
@@ -4841,7 +4858,7 @@ fn binds_other_than_assignment(test: &PythonTest, name: &str) -> bool {
 /// Whether `text` binds `name` by assignment, `def`/`class`/`for`/`as`/import,
 /// augmented assignment or walrus. Shared by test-body and owner-body checks.
 pub(super) fn text_binds_name(text: &str, name: &str) -> bool {
-    assignment_count(text, name) > 0 || keyword_or_operator_binds_text(text, name, true)
+    plain_assignment_lines(text, name) > 0 || keyword_or_operator_binds_text(text, name, true)
 }
 
 /// [`test_binds_local`] for an imported alias: the test body's own
@@ -4849,7 +4866,7 @@ pub(super) fn text_binds_name(text: &str, name: &str) -> bool {
 /// records it among the test's imports), not a rebinding of it.
 pub(super) fn test_rebinds_import_alias(test: &PythonTest, alias: &str) -> bool {
     test.fixtures.iter().any(|fixture| fixture == alias)
-        || assignment_count(&test.body_text, alias) > 0
+        || plain_assignment_lines(&test.body_text, alias) > 0
         || keyword_or_operator_binds_text(&test.body_text, alias, false)
 }
 
