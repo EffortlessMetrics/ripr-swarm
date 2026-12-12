@@ -2367,6 +2367,23 @@ pub(crate) fn read_terminal_artifact_bytes(
     )
 }
 
+/// Most bytes [`read_attempt_artifact_by_role`] reads for a display-only
+/// lookup such as the `ripr continue` selection listing (#15266).
+pub(crate) const ATTEMPT_ARTIFACT_DISPLAY_READ_LIMIT: u64 = 1024 * 1024;
+
+/// The retained artifact for `role`, read through the store's containment,
+/// regular-file, size-cap and digest checks. `None` when the manifest has no
+/// such artifact or any check refuses it.
+pub(crate) fn read_attempt_artifact_by_role(
+    root: &Path,
+    manifest: &RepairAttemptManifest,
+    role: &str,
+    limit: u64,
+) -> Option<Vec<u8>> {
+    let artifact = find_manifest_artifact_by_role(manifest, role)?;
+    read_attempt_artifact_bytes_with_limit(root, manifest, artifact, limit).ok()
+}
+
 fn read_attempt_artifact_bytes_with_limit(
     root: &Path,
     manifest: &RepairAttemptManifest,

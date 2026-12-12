@@ -130,6 +130,13 @@ canonical gap, missing discriminator, test target, verify command, stop
 conditions, bounded agent packet, and before/after receipt. It does not promote
 other Python evidence, generated CI, gates, badges, baselines, or RIPR Zero.
 
+On Linux and macOS, a pytest verify command uses `.venv/bin/python` or
+`venv/bin/python` when that interpreter exists in the project directory
+where the command runs. Otherwise it uses `python`. Windows pytest commands
+and all unittest commands use `python`. The analyzer chooses from the project
+layout without probing the shell's PATH. If your shell has no `python`, see
+[Troubleshooting](TROUBLESHOOTING.md#python-command-not-found-from-a-python-verify-command).
+
 Exposure classes keep RIPR's conservative vocabulary: `exposed`,
 `weakly_exposed`, `reachable_unrevealed`, `no_static_path`,
 `infection_unknown`, `propagation_unknown`, and `static_unknown`.
