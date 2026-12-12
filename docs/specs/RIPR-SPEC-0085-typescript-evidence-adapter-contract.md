@@ -243,12 +243,14 @@ method is replaced or its name is shadowed. Multiple registrations also need
 callbacks with bounded uses of their contexts. A subtest can use its parent
 to replace the runner before a later call. Another Tap import can expose
 the same runner. Jest-style registration chains are outside this profile.
-An inline callback may supply two-argument `equal` / `strictEqual` evidence
-only when its context is used solely for those calls and completion: a
-synchronous callback needs one final `t.end()`, while an async callback can
-return its lifetime without `end`. Rebinding, matcher replacement, context
-escape, opaque code, early completion, skipped assertion options and other
-methods (including `same`) withhold oracle credit. Existing registration
+An inline callback may use two-argument `equal` / `strictEqual`, two-argument
+`same`, and `throws` with one inline synchronous arrow or non-generator
+function. Tap's `same` compares recursively with coercion and supplies weak
+relational evidence. Bare `throws` checks only that an error occurred and
+supplies weak broad-error evidence. A synchronous callback needs one final
+`t.end()`, while an async callback can return its lifetime without `end`.
+Rebinding, matcher replacement, context escape, opaque code, early completion,
+skipped assertion options and other methods withhold oracle credit. Existing registration
 skip/todo and detached-callback fences still apply. This profile does not
 establish general tap coverage, runtime adequacy, or a support-tier change.
 Tap callbacks without a modeled oracle keep unresolved assertion admission;

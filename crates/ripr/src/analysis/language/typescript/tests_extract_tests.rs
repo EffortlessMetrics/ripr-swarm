@@ -2151,9 +2151,50 @@ fn tap_member_registrations_withhold_a_runner_reachable_through_another_test() {
         );
         let tests = extract_tests(Path::new("test.mjs"), &source);
         assert_eq!(tests.len(), 2, "{source}");
-        assert!(tests[0].assertions.is_empty());
+        assert_eq!(tests[0].assertions.len(), 1);
+        assert_eq!(tests[0].assertions[0].oracle_strength, OracleStrength::Weak);
         assert_eq!(tests[1].assertions.len(), 1);
+        assert_eq!(
+            tests[1].assertions[0].oracle_strength,
+            OracleStrength::Strong
+        );
     }
+}
+
+#[test]
+fn tap_same_and_bare_throws_keep_weak_runner_scoped_evidence() {
+    for (header, register) in [
+        ("const { test } = require('tap');", "test"),
+        ("const test = require('tap').test;", "test"),
+        ("import { test } from 'tap';", "test"),
+        ("import runner from 'tap';", "runner.test"),
+        ("import * as runner from 'tap';", "runner.test"),
+    ] {
+        let source = format!(
+            "{header} {register}('x', ctx => {{ ctx.same(value(), {{ count: 1 }}); ctx.throws(() => fail()); ctx.throws(function () {{ fail(); }}); ctx.end(); }});"
+        );
+        let tests = extract_tests(Path::new("test.js"), &source);
+        assert_eq!(tests.len(), 1, "{source}: {tests:?}");
+        let assertions = &tests[0].assertions;
+        assert_eq!(assertions.len(), 3, "{source}: {assertions:?}");
+        assert_eq!(assertions[0].oracle_kind, OracleKind::RelationalCheck);
+        assert_eq!(
+            assertions[0].observed_expression.as_deref(),
+            Some("value()")
+        );
+        assert_eq!(assertions[1].oracle_kind, OracleKind::BroadError);
+        assert_eq!(assertions[2].oracle_kind, OracleKind::BroadError);
+        assert!(
+            assertions
+                .iter()
+                .all(|a| a.oracle_strength == OracleStrength::Weak)
+        );
+    }
+
+    let source = "import test from 'ava'; test('other', t => { t.same(value(), 1); });";
+    let tests = extract_tests(Path::new("test.mjs"), source);
+    assert_eq!(tests.len(), 1);
+    assert!(tests[0].assertions.is_empty());
 }
 
 #[test]
@@ -2188,7 +2229,14 @@ fn tap_callback_assertion_profile_keeps_completion_and_receiver_fences() {
         "setTimeout(() => t.equal(value(), 1), 0); t.end();",
         "t.end(); t.equal(value(), 1);",
         "t.equal(value(), 1);",
-        "t.same(value(), 1); t.end();",
+        "t.same(value(), 1, {skip: true}); t.end();",
+        "t.same(...values); t.end();",
+        "t.end(); t.same(value(), 1);",
+        "t.same = () => {}; t.same(value(), 1); t.end();",
+        "t.throws(Error); t.end();",
+        "t.throws(async () => value()); t.end();",
+        "t.throws(function* () { value(); }); t.end();",
+        "t.throws(() => value(), {message: 'x'}); t.end();",
         "t.equal(value(), 1, {skip: true}); t.end();",
         "t.plan(0); t.equal(value(), 1); t.end();",
         "eval('t.equal = () => {}'); t.equal(value(), 1); t.end();",
