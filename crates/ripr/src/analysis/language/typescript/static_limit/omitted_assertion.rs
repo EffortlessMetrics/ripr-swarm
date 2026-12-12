@@ -102,7 +102,7 @@ pub(super) fn limitation(
         return None;
     }
     let line = test.factory_call_line.unwrap_or_else(|| {
-        test.line - 1 + SourceText::new(body).line_for_offset(call.span.start as usize)
+        test.line + SourceText::new(body).line_for_offset(call.span.start as usize) - 1
     });
     Some(TypeScriptNamedLimitation {
         name,
