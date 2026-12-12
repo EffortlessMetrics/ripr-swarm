@@ -1037,7 +1037,48 @@ fn meta_gates(meta: &ast::Meta) -> bool {
     match meta {
         ast::Meta::CfgMeta(_) => true,
         ast::Meta::CfgAttrMeta(cfg_attr) => cfg_attr.metas().any(|injected| meta_gates(&injected)),
-        _ => false,
+        // The parser keys `cfg` and `cfg_attr` on exact token text, so a raw
+        // `r#cfg` or `r#cfg_attr` head, which rustc reads as the same
+        // attribute, arrives as an ordinary meta.
+        other => match other
+            .simple_name()
+            .as_deref()
+            .map(|name| name.strip_prefix("r#").unwrap_or(name))
+        {
+            Some("cfg") => true,
+            Some("cfg_attr") => respelled_cfg_attr_gates(other),
+            _ => false,
+        },
+    }
+}
+
+/// Reads a raw-spelled `r#cfg_attr(..)` by re-parsing its token tree under the
+/// plain head. A tree that does not parse cleanly counts as a gate, so an
+/// unreadable spelling can only withhold reach.
+fn respelled_cfg_attr_gates(meta: &ast::Meta) -> bool {
+    let ast::Meta::TokenTreeMeta(meta) = meta else {
+        return true;
+    };
+    let Some(tree) = meta.token_tree() else {
+        return true;
+    };
+    let text = format!("#[cfg_attr{tree}]\nfn respelled() {{}}\n");
+    let Some(parse) = parse_clean_source_file(&text) else {
+        return true;
+    };
+    let Some(attr) = parse
+        .tree()
+        .syntax()
+        .descendants()
+        .find_map(ast::Attr::cast)
+    else {
+        return true;
+    };
+    match attr.meta() {
+        Some(ast::Meta::CfgAttrMeta(cfg_attr)) => {
+            cfg_attr.metas().any(|injected| meta_gates(&injected))
+        }
+        _ => true,
     }
 }
 

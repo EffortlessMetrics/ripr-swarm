@@ -659,11 +659,41 @@ fn dead_helper(buf: &mut [u8; 40]) -> usize {
             "#[cfg_attr(all(), doc = r#\"a\"b\"#, cfg(any()))]\nimpl_unsigned!(u128);\n",
             false,
         ),
+        (
+            "raw r#cfg on the call",
+            ("", ""),
+            "#[r#cfg(any())]\nimpl_unsigned!(u128);\n",
+            false,
+        ),
+        (
+            "raw r#cfg injected by cfg_attr",
+            ("", ""),
+            "#[cfg_attr(all(), r#cfg(any()))]\nimpl_unsigned!(u128);\n",
+            false,
+        ),
+        (
+            "cfg injected by a raw r#cfg_attr",
+            ("", ""),
+            "#[r#cfg_attr(all(), cfg(any()))]\nimpl_unsigned!(u128);\n",
+            false,
+        ),
+        (
+            "raw r#cfg on the transcribed impl",
+            ("#[r#cfg(any())]", ""),
+            CALL,
+            false,
+        ),
         ("unguarded call", ("", ""), CALL, true),
         (
             "doc(cfg) on a module holding the call",
             ("", ""),
             "#[cfg_attr(docsrs, doc(cfg(feature = \"wide\")))]\nmod documented {\n    use super::*;\n    impl_unsigned!(u128);\n}\n",
+            true,
+        ),
+        (
+            "raw r#cfg_attr injecting only doc on a module holding the call",
+            ("", ""),
+            "#[r#cfg_attr(all(), doc = \"wide\")]\nmod documented {\n    use super::*;\n    impl_unsigned!(u128);\n}\n",
             true,
         ),
     ] {
