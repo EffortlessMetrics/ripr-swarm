@@ -90,4 +90,4 @@ Drill in:
   ripr explain --root <cwd>/fixtures/javascript_catch_json_parse_invalid_input_exposed/input --diff <cwd>/fixtures/javascript_catch_json_parse_invalid_input_exposed/diff.patch --mode fast probe:src_safe.js:typescript_preview:5e30c851
   ripr context --root <cwd>/fixtures/javascript_catch_json_parse_invalid_input_exposed/input --diff <cwd>/fixtures/javascript_catch_json_parse_invalid_input_exposed/diff.patch --mode fast --at probe:src_safe.js:typescript_preview:5e30c851
 
-Note: 1 JavaScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 JavaScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.

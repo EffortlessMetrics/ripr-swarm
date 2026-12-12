@@ -89,4 +89,4 @@ Drill in:
   ripr explain --root <cwd>/fixtures/typescript_untaken_arm_reachable_unrevealed/input --diff <cwd>/fixtures/typescript_untaken_arm_reachable_unrevealed/diff.patch --mode fast probe:src_price.ts:typescript_preview:89123e3a
   ripr context --root <cwd>/fixtures/typescript_untaken_arm_reachable_unrevealed/input --diff <cwd>/fixtures/typescript_untaken_arm_reachable_unrevealed/diff.patch --mode fast --at probe:src_price.ts:typescript_preview:89123e3a
 
-Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.

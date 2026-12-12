@@ -92,4 +92,4 @@ Drill in:
   ripr explain --root <cwd>/fixtures/typescript_error_class_only_change_message_assertion/input --diff <cwd>/fixtures/typescript_error_class_only_change_message_assertion/diff.patch --mode fast probe:src_m.ts:typescript_preview:de356f70
   ripr context --root <cwd>/fixtures/typescript_error_class_only_change_message_assertion/input --diff <cwd>/fixtures/typescript_error_class_only_change_message_assertion/diff.patch --mode fast --at probe:src_m.ts:typescript_preview:de356f70
 
-Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.

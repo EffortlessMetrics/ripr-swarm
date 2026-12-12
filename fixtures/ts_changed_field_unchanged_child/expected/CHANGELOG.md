@@ -36,3 +36,14 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — ts_changed_field_unchanged_child (4)
+
+Reason:
+RIPR-SPEC-0082: preview note wording (#17751)
+
+Command:
+`cargo xtask goldens bless ts_changed_field_unchanged_child --reason "..."`
+
+Updated:
+- `expected/human.txt`

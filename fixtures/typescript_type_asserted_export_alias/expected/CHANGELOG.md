@@ -23,3 +23,15 @@ Command:
 
 Updated:
 - `expected/check.json`
+
+## Pending — typescript_type_asserted_export_alias (3)
+
+Reason:
+RIPR-SPEC-0082: preview note wording (#17751)
+
+Command:
+`cargo xtask goldens bless typescript_type_asserted_export_alias --reason "..."`
+
+Updated:
+- `expected/human.txt`
+- `expected/human-full.txt`

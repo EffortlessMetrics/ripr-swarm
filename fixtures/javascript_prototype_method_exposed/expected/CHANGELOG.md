@@ -36,3 +36,15 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — javascript_prototype_method_exposed (4)
+
+Reason:
+RIPR-SPEC-0082: preview note wording (#17751)
+
+Command:
+`cargo xtask goldens bless javascript_prototype_method_exposed --reason "..."`
+
+Updated:
+- `expected/human.txt`
+- `expected/human-full.txt`

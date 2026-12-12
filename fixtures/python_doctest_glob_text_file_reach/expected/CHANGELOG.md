@@ -25,3 +25,15 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — python_doctest_glob_text_file_reach (2)
+
+Reason:
+RIPR-SPEC-0082: preview note wording (#17751)
+
+Command:
+`cargo xtask goldens bless python_doctest_glob_text_file_reach --reason "..."`
+
+Updated:
+- `expected/human.txt`
+- `expected/human-full.txt`

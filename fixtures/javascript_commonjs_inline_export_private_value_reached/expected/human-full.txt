@@ -92,4 +92,4 @@ Drill in:
   ripr explain --root <cwd>/fixtures/javascript_commonjs_inline_export_private_value_reached/input --diff <cwd>/fixtures/javascript_commonjs_inline_export_private_value_reached/diff.patch --mode fast probe:index.js:typescript_preview:4a1ebc81
   ripr context --root <cwd>/fixtures/javascript_commonjs_inline_export_private_value_reached/input --diff <cwd>/fixtures/javascript_commonjs_inline_export_private_value_reached/diff.patch --mode fast --at probe:index.js:typescript_preview:4a1ebc81
 
-Note: 1 JavaScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 JavaScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.

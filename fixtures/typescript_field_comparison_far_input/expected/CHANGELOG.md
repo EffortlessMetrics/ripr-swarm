@@ -38,3 +38,15 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — typescript_field_comparison_far_input (4)
+
+Reason:
+RIPR-SPEC-0082: preview note wording (#17751)
+
+Command:
+`cargo xtask goldens bless typescript_field_comparison_far_input --reason "..."`
+
+Updated:
+- `expected/human.txt`
+- `expected/human-full.txt`

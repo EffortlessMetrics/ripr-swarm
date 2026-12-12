@@ -97,4 +97,4 @@ Drill in:
   ripr explain --root <cwd>/fixtures/typescript_effect_owner_result_derived_values/input --diff <cwd>/fixtures/typescript_effect_owner_result_derived_values/diff.patch --mode fast probe:src_day.ts:typescript_preview:8549ffbd
   ripr context --root <cwd>/fixtures/typescript_effect_owner_result_derived_values/input --diff <cwd>/fixtures/typescript_effect_owner_result_derived_values/diff.patch --mode fast --at probe:src_day.ts:typescript_preview:8549ffbd
 
-Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.
