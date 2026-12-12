@@ -54,6 +54,9 @@ pub(crate) use std::path::{Path, PathBuf};
 mod actionability;
 #[cfg(test)]
 mod actionability_proptest_tests;
+mod added_alternative_guard;
+#[cfg(test)]
+mod added_alternative_guard_tests;
 mod admission;
 #[cfg(test)]
 mod admission_tests;
@@ -291,6 +294,7 @@ mod workspace_packages;
 // submodule's `use super::*;` resolves, and so that `tests.rs` which
 // uses `use super::*;` can access all items.
 pub(crate) use actionability::*;
+pub(crate) use added_alternative_guard::*;
 pub(crate) use admission::{
     RegistrationNames, TypeScriptAdmissionContext, TypeScriptAssertionAdmission,
 };

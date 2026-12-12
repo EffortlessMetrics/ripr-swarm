@@ -1,0 +1,21 @@
+{
+  "id": "ts_prepended_index_search_shift",
+  "language": "typescript",
+  "tier": "pure",
+  "source_fixture": "fixtures/typescript_vitest_prepended_index_search_shift",
+  "vector": "leading_element_in_an_index_search_shifts_a_tested_position_and_keeps_credit",
+  "control": "must_stay_exposed",
+  "assertions": [
+    {
+      "type": "must_promote"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    }
+  ]
+}
