@@ -749,15 +749,26 @@ pub(super) struct ModifyItems {
 
 /// Spellings in a hook body, compared with whitespace removed, that remove,
 /// skip or xfail an item. A hook with none of them, no added mark
-/// [`adds_unread_mark`] cannot name and no write to the collected list only
+/// [`adds_unread_mark`] cannot name and no write to the collected list
+/// ([`writes_list`]: `items[:] = ...` with or without spaces) only
 /// reorders or adds ordinary marks; an added mark matters only to a `-m`
 /// expression, which `conftest_added_marks` already reads.
-const ITEM_MUTATIONS: [&str; 7] = [
-    "xfail", "deselect", "items[", ".remove(", ".pop(", ".clear(", "skip",
-];
+const ITEM_MUTATIONS: [&str; 6] = ["xfail", "deselect", ".remove(", ".pop(", ".clear(", "skip"];
 
 /// Methods of the collected list that only reorder or read it.
 const LIST_READS: [&str; 4] = ["sort", "reverse", "index", "count"];
+
+/// Builtins that only read a list handed to them.
+const LIST_READERS: [&str; 8] = [
+    "len",
+    "sorted",
+    "reversed",
+    "list",
+    "tuple",
+    "enumerate",
+    "iter",
+    "print",
+];
 
 impl ModifyItems {
     /// The hook of `source`, when it has one that can change which tests run.
@@ -878,7 +889,18 @@ fn writes_list(body: &[Stmt], list: &str) -> bool {
                 let mutating = matches!(call.func.as_ref(), Expr::Attribute(attribute)
                     if on_list(&attribute.value, list)
                         && !LIST_READS.contains(&attribute.attr.as_str()));
+                // A function handed the list itself (`prune(items)`) may
+                // change it; the builtins that only read it may not.
+                let reader = expr_full_name(&call.func)
+                    .is_some_and(|name| LIST_READERS.contains(&name.as_str()));
+                let handed = !reader
+                    && call
+                        .args
+                        .iter()
+                        .chain(call.keywords.iter().map(|keyword| &keyword.value))
+                        .any(|arg| matches!(arg, Expr::Name(name) if name.id.as_str() == list));
                 mutating
+                    || handed
                     || calls(&call.func, list)
                     || call.args.iter().any(|arg| calls(arg, list))
                     || call
@@ -890,11 +912,31 @@ fn writes_list(body: &[Stmt], list: &str) -> bool {
             _ => false,
         }
     }
+    // `sorted(items, ...)` or `reversed(items)` holds every item: writing it
+    // back (`items[:] = sorted(items)`) only reorders.
+    fn reordered(expr: &Expr, list: &str) -> bool {
+        match expr {
+            Expr::Call(call) => {
+                let name = expr_full_name(&call.func).unwrap_or_default();
+                match (name.as_str(), call.args.as_slice()) {
+                    ("sorted" | "reversed", [Expr::Name(arg)]) => arg.id.as_str() == list,
+                    ("list", [inner]) => reordered(inner, list),
+                    _ => false,
+                }
+            }
+            _ => false,
+        }
+    }
     body.iter().any(|stmt| match stmt {
         Stmt::Assign(node) => {
-            node.targets
-                .iter()
-                .any(|target| !matches!(target, Expr::Name(_)) && on_list(target, list))
+            let reorder = reordered(&node.value, list);
+            // `keep = items` aliases the list under another name.
+            let aliased =
+                matches!(node.value.as_ref(), Expr::Name(name) if name.id.as_str() == list);
+            aliased
+                || node.targets.iter().any(|target| {
+                    !matches!(target, Expr::Name(_)) && on_list(target, list) && !reorder
+                })
                 || calls(&node.value, list)
         }
         Stmt::AugAssign(node) => on_list(&node.target, list) || calls(&node.value, list),

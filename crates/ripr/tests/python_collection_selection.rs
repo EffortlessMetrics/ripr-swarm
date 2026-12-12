@@ -58,6 +58,10 @@ const DESELECTED_KEEP_HOOK: &str = "import pytest\n\n\ndef pytest_collection_mod
 const SECOND_LOOP_HOOK: &str = "import pytest\n\n\ndef pytest_collection_modifyitems(config, items):\n    for item in items:\n        if \"slow\" in item.keywords:\n            item.add_marker(pytest.mark.skip(reason=\"off\"))\n    for item in items:\n        item.add_marker(pytest.mark.skip(reason=\"off\"))\n";
 const RUN_WIDE_OR_HOOK: &str = "import pytest\n\n\ndef pytest_collection_modifyitems(config, items):\n    for item in items:\n        if item.name == \"test_a\" or config.getoption(\"verbose\"):\n            item.add_marker(pytest.mark.skip(reason=\"off\"))\n";
 const REDEFINED_HOOK: &str = "import pytest\n\n\ndef pytest_collection_modifyitems(config, items):\n    items.sort(key=lambda item: item.name)\n\n\ndef pytest_collection_modifyitems(config, items):\n    for item in items:\n        item.add_marker(pytest.mark.skip(reason=\"off\"))\n";
+const COPY_REBIND_HOOK: &str = "import pytest\n\n\ndef pytest_collection_modifyitems(config, items):\n    items = items[:]\n    items.sort(key=lambda item: item.name)\n";
+const SORTED_SLICE_HOOK: &str = "import pytest\n\n\ndef pytest_collection_modifyitems(config, items):\n    items[:] = sorted(items, key=lambda item: item.name)\n";
+const ALIAS_CLEAR_HOOK: &str = "import pytest\n\n\ndef pytest_collection_modifyitems(config, items):\n    keep = items\n    keep[:] = []\n";
+const HELPER_PRUNE_HOOK: &str = "def prune(found):\n    found[:] = []\n\n\ndef pytest_collection_modifyitems(config, items):\n    prune(items)\n";
 const MIXED_PYTESTMARK: &str = "import pytest\nfrom m import price\n\nEXTRA = pytest.mark.slow\npytestmark = [pytest.mark.fast, EXTRA]\n\n\ndef test_p():\n    assert price(2) == 6\n";
 const REASSIGNED_PYTESTMARK: &str = "import pytest\nfrom m import price\n\npytestmark = pytest.mark.slow\npytestmark = []\n\n\ndef test_p():\n    assert price(2) == 6\n";
 const REBOUND_BASE: &str = "import pytest\nfrom m import price\n\n\n@pytest.mark.slow\nclass Base:\n    pass\n\n\nclass Plain:\n    pass\n\n\nBase = Plain\n\n\nclass TestP(Base):\n    def test_p(self):\n        assert price(2) == 6\n";
@@ -231,6 +235,9 @@ fn a_test_the_default_invocation_deselects_is_not_credited() -> Result<(), Strin
         ),
         // pytest keeps the second definition.
         case("redefined-hook", None, PLAIN, Some(REDEFINED_HOOK)),
+        // The list written through another name or by a helper.
+        case("alias-clear-hook", None, PLAIN, Some(ALIAS_CLEAR_HOOK)),
+        case("helper-prune-hook", None, PLAIN, Some(HELPER_PRUNE_HOOK)),
         // Marks this reader once read wrong (CodeRabbit review on #18887).
         case(
             "mixed-pytestmark",
@@ -321,6 +328,10 @@ fn a_test_the_default_invocation_selects_keeps_its_credit() -> Result<(), String
         case("keyword-module-name", Some("-k test_m"), PLAIN, None),
         case("runslow-hook-unmarked", None, PLAIN, Some(RUNSLOW_HOOK)),
         case("reorder-hook", None, PLAIN, Some(REORDER_HOOK)),
+        // A local copy, or writing back every item in a new order, removes
+        // nothing (CodeRabbit review on #18887).
+        case("copy-rebind-hook", None, PLAIN, Some(COPY_REBIND_HOOK)),
+        case("sorted-slice-hook", None, PLAIN, Some(SORTED_SLICE_HOOK)),
         // A skip that names other tests in a literal tuple leaves this one.
         case(
             "name-tuple-skip-hook",
