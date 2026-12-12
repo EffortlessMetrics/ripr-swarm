@@ -11,7 +11,8 @@ mod path;
 mod side_prefix;
 mod source;
 pub(crate) use base_owner::{
-    ModuleDeclarations, may_declare_module, owner_may_be_swapped, verified_base_owner,
+    ModuleDeclarations, function_gates_provably, may_declare_module, owner_may_be_swapped,
+    verified_base_owner,
 };
 pub(crate) use copy_section::expand_copy_destinations;
 pub(crate) use source::{reconstruct_old_lines_with_origins, reconstruct_old_source};
@@ -24,6 +25,7 @@ pub(crate) use load::load_ci_packet_diff_bytes;
 pub(crate) use load::no_work_tree_message;
 #[cfg(test)]
 pub(crate) use load::not_a_work_tree_message;
+pub(crate) use load::root_is_outside_git;
 pub(crate) use load::{
     AnalyzedRevisions, HeadRefState, LoadedDiff, default_base_unresolved_message,
     doctor_base_history, git_operation_advisory, origin_lacks_head_pointer, probe_head_ref_state,

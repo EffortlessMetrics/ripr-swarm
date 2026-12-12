@@ -44,6 +44,10 @@ pub(crate) struct PilotOptions {
     pub(crate) root: PathBuf,
     /// `--root` was typed, so the root is used as given (#8767).
     pub(crate) root_explicit: bool,
+    /// `--base REV` (#17423): the comparison base for the current change,
+    /// as `ripr check --base` takes it. `None` keeps default-branch
+    /// detection.
+    pub(crate) base: Option<String>,
     pub(crate) out_dir: PathBuf,
     /// `--out` was typed; otherwise the packet directory follows the root.
     pub(crate) out_explicit: bool,

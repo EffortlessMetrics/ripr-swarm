@@ -6693,6 +6693,23 @@ fn non_rust_programming_policy_requires_retention_rule() {
             .is_some()
     );
     assert!(non_rust_programming_retention_reason("scripts/check.py").is_none());
+    for path in [
+        "crates/ripr/tests/fixtures/vitest_for_boundary/src/tier.ts",
+        "crates/ripr/tests/fixtures/vitest_for_boundary/tests/tier.test.ts",
+    ] {
+        assert!(is_non_rust_programming_candidate(path), "{path}");
+        let reason = non_rust_programming_retention_reason(path);
+        assert!(
+            reason.is_some_and(|reason| reason.contains("#10760")),
+            "{path}"
+        );
+    }
+    assert!(
+        non_rust_programming_retention_reason(
+            "crates/ripr/tests/fixtures/vitest_for_boundary/run.ts"
+        )
+        .is_none()
+    );
     for path in ["tools/ci/guide-help.py", "tools/ci/test_guide_help.py"] {
         assert!(is_non_rust_programming_candidate(path), "{path}");
         let reason = non_rust_programming_retention_reason(path);
@@ -57351,4 +57368,110 @@ jobs:
     assert!(ci_enforced_xtask_invocations(&active).contains(&invocation("publish-crates-io")));
     let conditional = workflow.replace("if: false", "if: github.run_attempt == '1'");
     assert!(ci_enforced_xtask_invocations(&conditional).contains(&invocation("publish-crates-io")));
+}
+
+fn gh_pr_status_rollup_action(
+    rollup: serde_json::Value,
+) -> Result<(String, crate::GhPrStatusReadiness), String> {
+    let fixture = serde_json::json!({
+        "number": 7, "title": "t", "isDraft": false, "mergeStateStatus": "CLEAN",
+        "headRefName": "h", "baseRefName": "main", "reviewDecision": "",
+        "statusCheckRollup": rollup
+    });
+    let pr = parse_gh_pr_status_pull_request(&fixture.to_string())?;
+    let contexts = vec!["rust".to_string()];
+    let readiness = gh_pr_status_readiness(&pr, &contexts, true, Vec::new());
+    Ok((readiness.safe_next_action.to_string(), readiness))
+}
+
+#[test]
+fn gh_pr_status_superseded_failure_does_not_read_as_failure() -> Result<(), String> {
+    let (action, readiness) = gh_pr_status_rollup_action(serde_json::json!([
+        {"__typename":"CheckRun","name":"rust","workflowName":"CI","status":"COMPLETED","conclusion":"FAILURE",
+         "startedAt":"2026-11-29T05:00:00Z","completedAt":"2026-11-29T05:51:14Z"},
+        {"__typename":"CheckRun","name":"rust","workflowName":"CI","status":"COMPLETED","conclusion":"SUCCESS",
+         "startedAt":"2026-11-29T06:00:00Z","completedAt":"2026-11-29T07:05:29Z"}
+    ]))?;
+    assert!(
+        readiness.failed_checks.is_empty(),
+        "{:?}",
+        readiness.failed_checks
+    );
+    assert_eq!(action, "inspect final merge gates");
+    // Order in the rollup must not matter.
+    let (reversed, _) = gh_pr_status_rollup_action(serde_json::json!([
+        {"name":"rust","status":"COMPLETED","conclusion":"SUCCESS","startedAt":"2026-11-29T06:00:00Z"},
+        {"name":"rust","status":"COMPLETED","conclusion":"FAILURE","startedAt":"2026-11-29T05:00:00Z"}
+    ]))?;
+    assert_eq!(reversed, "inspect final merge gates");
+    Ok(())
+}
+
+#[test]
+fn gh_pr_status_current_failure_after_earlier_success_still_fails() -> Result<(), String> {
+    let (action, readiness) = gh_pr_status_rollup_action(serde_json::json!([
+        {"name":"rust","status":"COMPLETED","conclusion":"SUCCESS","startedAt":"2026-11-29T05:00:00Z"},
+        {"name":"rust","status":"COMPLETED","conclusion":"FAILURE","startedAt":"2026-11-29T06:00:00Z"}
+    ]))?;
+    assert_eq!(readiness.failed_checks.len(), 1);
+    assert_eq!(action, "inspect failure");
+    Ok(())
+}
+
+#[test]
+fn gh_pr_status_superseded_in_progress_does_not_read_pending() -> Result<(), String> {
+    let (action, readiness) = gh_pr_status_rollup_action(serde_json::json!([
+        {"name":"rust","status":"IN_PROGRESS","conclusion":"","startedAt":"2026-11-29T05:00:00Z",
+         "completedAt":"0001-01-01T00:00:00Z"},
+        {"name":"rust","status":"COMPLETED","conclusion":"SUCCESS","startedAt":"2026-11-29T06:00:00Z"}
+    ]))?;
+    assert!(
+        readiness.pending_checks.is_empty(),
+        "{:?}",
+        readiness.pending_checks
+    );
+    assert_eq!(action, "inspect final merge gates");
+    Ok(())
+}
+
+#[test]
+fn gh_pr_status_distinct_check_names_and_undated_runs_are_not_collapsed() -> Result<(), String> {
+    let (action, readiness) = gh_pr_status_rollup_action(serde_json::json!([
+        {"name":"rust","status":"COMPLETED","conclusion":"SUCCESS","startedAt":"2026-11-29T06:00:00Z"},
+        {"name":"docs","status":"COMPLETED","conclusion":"FAILURE","startedAt":"2026-11-29T05:00:00Z"}
+    ]))?;
+    assert_eq!(readiness.failed_checks.len(), 1);
+    assert_eq!(action, "inspect failure");
+    // An undated failure neither wins over nor is hidden by a dated success.
+    let (undated, _) = gh_pr_status_rollup_action(serde_json::json!([
+        {"name":"rust","status":"COMPLETED","conclusion":"FAILURE"},
+        {"name":"rust","status":"COMPLETED","conclusion":"SUCCESS","startedAt":"2026-11-29T06:00:00Z"}
+    ]))?;
+    assert_eq!(undated, "inspect failure");
+    // The same name in another workflow is another check.
+    let (workflows, _) = gh_pr_status_rollup_action(serde_json::json!([
+        {"name":"test","workflowName":"Lint","status":"COMPLETED","conclusion":"FAILURE","startedAt":"2026-11-29T05:00:00Z"},
+        {"name":"test","workflowName":"CI","status":"COMPLETED","conclusion":"SUCCESS","startedAt":"2026-11-29T06:00:00Z"}
+    ]))?;
+    assert_eq!(workflows, "inspect failure");
+    // An exact tie cannot say which run is current, so the failure stays.
+    let (tie, _) = gh_pr_status_rollup_action(serde_json::json!([
+        {"name":"rust","status":"COMPLETED","conclusion":"FAILURE","startedAt":"2026-11-29T06:00:00Z","completedAt":"2026-11-29T06:10:00Z"},
+        {"name":"rust","status":"COMPLETED","conclusion":"SUCCESS","startedAt":"2026-11-29T06:00:00Z","completedAt":"2026-11-29T06:10:00Z"}
+    ]))?;
+    assert_eq!(tie, "inspect failure");
+    Ok(())
+}
+
+#[test]
+fn pr_triage_report_reads_only_current_check_run() -> Result<(), String> {
+    let text = serde_json::json!([{"number":42,"title":"t","body":"","isDraft":false,
+        "mergeStateStatus":"CLEAN","statusCheckRollup":[
+        {"__typename":"StatusContext","context":"ci","state":"FAILURE","startedAt":"2026-11-29T05:00:00Z"},
+        {"__typename":"StatusContext","context":"ci","state":"SUCCESS","startedAt":"2026-11-29T06:00:00Z"}]}])
+    .to_string();
+    let prs = parse_pr_triage_pull_requests(&text)?;
+    assert_eq!(prs[0].checks.len(), 1);
+    assert!(!crate::pr_check_failed(&prs[0].checks[0]));
+    Ok(())
 }
