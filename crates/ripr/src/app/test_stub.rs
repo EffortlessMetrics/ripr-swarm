@@ -1268,6 +1268,20 @@ pub(crate) fn check_stub_routes(
     let Ok(config) = crate::config::load_for_root(root) else {
         return Vec::new();
     };
+    // Every complete-workspace lookup below (entry facts, stub choices)
+    // reads the same corpus: build its index once for the whole pass.
+    analysis::with_shared_complete_preparation(|| {
+        stub_routes_for_subjects(root, &config, selected, hidden, seam_index)
+    })
+}
+
+fn stub_routes_for_subjects(
+    root: &Path,
+    config: &RiprConfig,
+    selected: Option<&Finding>,
+    hidden: Vec<&Finding>,
+    seam_index: &mut Option<analysis::FileSeamIndex>,
+) -> Vec<StubRoute> {
     let plans = selected
         .into_iter()
         .map(|finding| (finding, false))
@@ -1280,12 +1294,12 @@ pub(crate) fn check_stub_routes(
             Some(PendingStubRoute {
                 finding_id: finding.id.clone(),
                 hidden,
-                decision: plan_stub_decision(root, &config, finding, hidden, seam_index)?,
+                decision: plan_stub_decision(root, config, finding, hidden, seam_index)?,
             })
         })
         .collect();
-    let routes = finish_stub_routes(root, &config, plans, |file, ids| {
-        classify_stub_choices(root, &config, file, ids)
+    let routes = finish_stub_routes(root, config, plans, |file, ids| {
+        classify_stub_choices(root, config, file, ids)
     });
     // `ripr check` runs this lookup under what is left of its time budget. A
     // stub's syntax can resolve while the existing-test lookup behind it
@@ -1298,31 +1312,130 @@ pub(crate) fn check_stub_routes(
     routes
 }
 
-/// Whether the finding's expression is still on disk in the function the
-/// resolver will search (the finding line alone outside a function). A
-/// `--diff` patch (a file or stdin) can disagree with the checkout, and a
-/// removed-only finding names text the disk no longer holds; the resolver
-/// reads the disk, so either would route to a seam the finding never named.
-/// The function, not the exact line, is the scope because hunk headers can
-/// be off by a line while the text is the same; whitespace is ignored so a
-/// multi-line expression still matches.
+/// Whether the finding's expression is still written on disk where the
+/// resolver will look. A `--diff` patch (a file or stdin) can disagree with
+/// the checkout, and a removed-only finding names text the disk no longer
+/// holds; the resolver reads the disk, so either would route to a seam the
+/// finding never named.
+///
+/// After whitespace normalization at token boundaries, the expression must
+/// equal one syntax node at the finding's line or a neighbor (hunk headers
+/// can be one line off), or open one of those lines (a finding expression is
+/// often a line fragment such as `None =>` or `if x > 3 {`). Never a
+/// substring of the owner function: `n > cap` is not `n > capacity`, `a > 10`
+/// neither is a node of nor opens `b - a > 10`, and the same text on a
+/// distant line of the function does not vouch for this one (#17996,
+/// #6689 item 8).
 fn finding_text_is_on_disk(root: &Path, file: &str, line: usize, expression: &str) -> bool {
-    let squash = |text: &str| text.split_whitespace().collect::<String>();
-    let wanted = squash(expression);
+    let wanted = normalize_tokens(expression);
     if wanted.is_empty() || line == 0 {
         return false;
     }
     let Ok(source) = std::fs::read_to_string(root.join(file)) else {
         return false;
     };
-    let (start, end) = owner_fn_line_span(&source, line).unwrap_or((line, line));
-    let scope = source
-        .lines()
-        .skip(start.saturating_sub(1))
-        .take(end.saturating_sub(start) + 1)
-        .collect::<Vec<_>>()
-        .join(" ");
-    squash(&scope).contains(&wanted)
+    // An expression read off a list element or statement keeps its trailing
+    // `,` or `;`, which an expression node does not.
+    let bare = wanted.trim_end_matches([',', ';']);
+    if analysis::syntax_node_texts_near_line(&source, line).is_some_and(|nodes| {
+        nodes.iter().any(|node| {
+            let node = normalize_tokens(node);
+            node == wanted || node == bare
+        })
+    }) {
+        return true;
+    }
+    let lines = source.lines().collect::<Vec<_>>();
+    let span = expression.lines().count().max(1);
+    [line.saturating_sub(1).max(1), line, line + 1]
+        .into_iter()
+        .filter_map(|start| lines.get(start - 1..start - 1 + span))
+        .any(|window| opens_with_tokens(&normalize_tokens(&window.join(" ")), &wanted))
+}
+
+/// Whether normalized `text` starts with normalized `wanted` and the match
+/// ends where the expression ends. A fragment that itself ends in an opener
+/// or separator (`if x > 3 {`, `None =>`, `f(`) may be followed by anything;
+/// otherwise the rest of the line must be empty or start with a closer,
+/// separator, `=>` or a comment. So `n > cap` does not open `n > capacity`,
+/// `n >` does not open `n >= cap`, and `a > 10` opens neither `a > 10 + b`,
+/// `a > 10.5` nor `a > 10.max(b)` (#17996).
+fn opens_with_tokens(text: &str, wanted: &str) -> bool {
+    let Some(rest) = text.strip_prefix(wanted) else {
+        return false;
+    };
+    if rest.is_empty() {
+        return true;
+    }
+    let fragment_is_open = ["{", "=>", ",", ";", "(", "["]
+        .iter()
+        .any(|end| wanted.ends_with(end))
+        || wanted
+            .strip_suffix("else")
+            .is_some_and(|head| !head.ends_with(|c: char| c.is_alphanumeric() || c == '_'));
+    if fragment_is_open {
+        return !(wanted.ends_with("else")
+            && rest.starts_with(|c: char| c.is_alphanumeric() || c == '_'));
+    }
+    [";", ",", ")", "]", "}", "{", "=>", "//", "/*"]
+        .iter()
+        .any(|end| rest.starts_with(end))
+}
+
+/// `text` with each whitespace run dropped, except where it separates two
+/// identifier characters (`let x`, `a as u8`), where it stays one space so
+/// `a b` and `ab` differ. String, raw-string and character literals are
+/// copied byte for byte, so `x == "a  b"` and `x == "a b"` stay different
+/// (#17996).
+fn normalize_tokens(text: &str) -> String {
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    let chars = text.chars().collect::<Vec<_>>();
+    let mut out = String::new();
+    let mut pending_space = false;
+    let mut index = 0;
+    while let Some(&c) = chars.get(index) {
+        if c.is_whitespace() {
+            pending_space = true;
+            index += 1;
+            continue;
+        }
+        if pending_space && is_word(c) && out.chars().next_back().is_some_and(is_word) {
+            out.push(' ');
+        }
+        pending_space = false;
+        let literal_end = raw_string_end(&chars, index)
+            .or_else(|| string_literal_end(&chars, index))
+            .or_else(|| char_literal_end(&chars, index));
+        match literal_end {
+            Some(end) => {
+                out.extend(chars.get(index..end).unwrap_or_default());
+                index = end;
+            }
+            None => {
+                out.push(c);
+                index += 1;
+            }
+        }
+    }
+    out
+}
+
+/// The exclusive end of an ordinary string literal (`"…"`, `b"…"`) whose
+/// opening `"` is at `at`, running to the end of the text when it never
+/// closes.
+fn string_literal_end(chars: &[char], at: usize) -> Option<usize> {
+    if chars.get(at) != Some(&'"') {
+        return None;
+    }
+    let mut index = at + 1;
+    while let Some(&c) = chars.get(index) {
+        match c {
+            '\\' => index += 2,
+            '"' => return Some(index + 1),
+            _ => index += 1,
+        }
+    }
+    Some(chars.len())
 }
 
 /// Byte offset of the start of a 1-based `line` in `source`.
@@ -1458,7 +1571,10 @@ fn resolve_at(
     let Some(first) = in_file.first() else {
         // Name the parse failure: a file ripr cannot parse has no seams,
         // which is a static limit, not evidence that nothing changed.
-        let unparsed = std::fs::read_to_string(root.join(file))
+        // Read the path the lookup scoped to: the raw `--at` text can differ
+        // from it (`src\lib.rs`, `./src/lib.rs`, a `%`-encoded name).
+        let read_path = scoped_file(root, file).unwrap_or_else(|| PathBuf::from(file));
+        let unparsed = std::fs::read_to_string(root.join(read_path))
             .is_ok_and(|source| !analysis::rust_source_parses_cleanly(&source));
         let why = if unparsed {
             "; the file did not parse cleanly as current-edition Rust, so ripr has no seams for it"
@@ -1491,7 +1607,22 @@ fn resolve_at(
     if return_value_exact_line {
         candidates.retain(|candidate| candidate.seam().display_line() == line);
     }
-    candidates.sort_by_key(|candidate| candidate.seam().display_line().abs_diff(line));
+    // A seam's `display_line` is where its expression starts, while `--at`
+    // names the changed line. A predicate written across two lines starts on
+    // the first one, so the seam that *contains* the named line is the one
+    // the finding means, and a seam that merely starts there is not (#18472).
+    let contains_named_line = |candidate: &AtCandidate<'_>| {
+        candidate
+            .seam()
+            .span()
+            .is_some_and(|span| span.start_line < line && line <= span.end_line)
+    };
+    candidates.sort_by_key(|candidate| {
+        (
+            !contains_named_line(candidate),
+            candidate.seam().display_line().abs_diff(line),
+        )
+    });
     // A single-file parse lists every seam, not only the reported gaps, so
     // two disjoint seams of one kind that rank equally (`a > 10 && b > 20`)
     // cannot be told apart by `--at` and `--kind`. Picking the first could
@@ -1503,6 +1634,7 @@ fn resolve_at(
         let rank = |candidate: &AtCandidate<'_>| {
             (
                 candidate.seam().kind(),
+                !contains_named_line(candidate),
                 candidate.seam().display_line().abs_diff(line),
             )
         };
@@ -1859,10 +1991,13 @@ pub(crate) fn write_test_stub(
                 .map_err(|error| format!("failed to read {}: {error}; check that the file still exists and is readable, then rerun", relative.display()))?;
             let separator = if current.ends_with('\n') || current.is_empty() {
                 ""
+            } else if is_predominantly_crlf(&current) {
+                "\r\n"
             } else {
                 "\n"
             };
-            let updated = format!("{current}{separator}{}", stub.text);
+            let text = match_line_endings(&stub.text, &current);
+            let updated = format!("{current}{separator}{text}");
             crate::atomic_file::write(&path, updated.as_bytes(), "test stub")?;
         }
         TestStubPlacement::NewIntegrationFile { .. } => {
@@ -1939,13 +2074,18 @@ pub(crate) fn revalidate_already_present_stub(
 /// is predominantly CRLF with CRLF breaks so the write does not leave mixed
 /// line endings behind.
 fn match_line_endings(text: &str, file: &str) -> String {
-    let crlf = file.matches("\r\n").count();
-    let lf = file.matches('\n').count();
-    if crlf > 0 && crlf * 2 > lf {
+    if is_predominantly_crlf(file) {
         text.replace("\r\n", "\n").replace('\n', "\r\n")
     } else {
         text.to_string()
     }
+}
+
+/// Whether most line breaks in `file` are CRLF (#17162).
+fn is_predominantly_crlf(file: &str) -> bool {
+    let crlf = file.matches("\r\n").count();
+    let lf = file.matches('\n').count();
+    crlf > 0 && crlf * 2 > lf
 }
 
 /// The root-relative manifest of the Cargo package that will own the stub:

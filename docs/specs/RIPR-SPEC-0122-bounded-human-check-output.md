@@ -244,14 +244,20 @@ anchor, and it is never folded into a grouped multi-line row; rows for
 different old lines therefore stay separate (#17421). A finding without
 `base_line` keeps `./path:N`.
 
-When `ripr check` runs from a directory strictly below an absolute analysis
-root, the human location rows (the `File:` digest row, the arm-head note,
-owner opt-out and suppression-selector rows, and triage rows) replace the
-leading `./` with one `../` per directory between the invocation directory and
-the root, so a copied path opens from where the command ran (#15473). At the
-root, with a relative root, or for a path outside the root, the text is the
-shared renderer's byte for byte. The finding header line, `--format agent`,
-JSON, MCP, LSP and selector identities keep the shared `./` spelling.
+From a directory below the analysis root, human `File:`, arm-head, condition-only,
+owner opt-out, suppression and triage rows give the path from the invocation
+directory. For example, from `py/`, both an absolute root and `--root ..`
+show `../src/price%tax.rs:2` for the file named `price%tax.rs`. A literal
+percent stays literal in these rows. Non-UTF-8 bytes keep their escapes.
+At the root, and for files outside it, the shared spelling still applies
+(#15473, #15566).
+
+The finding header and JSON keep the encoded finding location
+(`./src/price%25tax.rs` in this example). In `--format agent`, read an
+in-root gap location and its `tN=` test path from the analysis root. Gap
+rows omit JSON's leading `./` and retain its percent encoding, so this gap
+reads `src/price%25tax.rs:2` from either directory. Selector identities,
+test references and gap folding keep their existing keys.
 
 When the hidden identity list exceeds its 20-row window, its remainder
 line tells readers to set `RIPR_CHECK_FINDINGS_BYTES=0` for all JSON IDs.
@@ -906,6 +912,14 @@ completeness, with the shared repair-packet validator as the only authority:
   must resolve the limitation and rerun preview evidence before acting.
   Without a structured static-limit kind the finding falls through to the
   exposed and closed-packet rules below.
+- When that limit is `dynamic_dispatch`, `metaprogramming`,
+  `missing_import_graph` or `decorator_indirection` on a TypeScript or
+  JavaScript finding, the adapter raised it from the changed production line or
+  the owner's own decorator, so no test change clears it (#17693). The action
+  says so and asks for a hand check instead of a rerun; the `Static limitation`
+  `Next:` line (`StaticLimitKind::next_step_for_language`) and the
+  `no repair start offered` line say the same and never tell the reader to add
+  a test. Rust, Python and Perl wording is unchanged.
 - An `exposed` preview finding says there is no repair to make and must be
   verified independently, in every preview language (#4216).
 - Otherwise, when `preview_actionability_for` projects a packet the shared

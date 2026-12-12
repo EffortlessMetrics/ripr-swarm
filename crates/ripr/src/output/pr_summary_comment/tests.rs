@@ -176,7 +176,8 @@ fn findings_create_one_comment_on_the_pull_request() -> Result<(), String> {
     let body = request.payload["body"].as_str().ok_or("body")?;
     assert!(body.starts_with(SUMMARY_MARKER));
     assert!(body.contains("| `src/lib.rs:2` |"));
-    assert!(body.contains("`5 (equality boundary)`"));
+    // #17807: the third cell is prose (what the tests may miss), not code.
+    assert!(body.contains("| 5 (equality boundary) |"), "{body}");
     assert!(body.contains("ripr agent repair"));
     assert!(body.contains(&format!("]({RUN})")));
     assert!(body.contains("`abcdef0`"));
@@ -268,7 +269,7 @@ fn text_from_the_analyzed_change_cannot_inject_markup_or_mentions() -> Result<()
     assert!(!body.contains("<img"));
     assert!(!body.contains("@admin"));
     assert!(!body.contains("x.test"));
-    assert!(body.contains("| `a/b'.rs:1` | `predicate_boundary in src/lib.rs::discount` | `x' @\u{200b}admin (img src=x) / [l](u)` |"));
+    assert!(body.contains("| `a/b'.rs:1` | `predicate_boundary in src/lib.rs::discount` | x' @\u{200b}admin (img src=x) / \\[l\\](u) |"));
     Ok(())
 }
 
@@ -291,7 +292,7 @@ fn summary_only_items_are_counted_beyond_the_shown_rows() -> Result<(), String> 
     let request = summary_request(&g, &json!([]), "7", "ab", RUN, &GateState::default())
         .ok_or("expected a comment")?;
     let body = request.payload["body"].as_str().ok_or("body")?;
-    assert!(body.contains("1 changed-behavior spot(s)"));
+    assert!(body.contains("1 changed-behavior spot where"));
     assert!(body.contains("3 item(s) lack verified changed-line placement"));
     assert!(!body.contains("…and"));
     Ok(())
@@ -451,5 +452,99 @@ fn changed_line_limitation_survives_off_line_context_and_a_bounded_report() -> R
     capped["analysis_scope"] = json!({"cap_omitted_seams":2});
     let body = body_for(&capped, &GateState::default())?;
     assert!(body.contains("reported subset") && !body.contains("found no weak-evidence"));
+    Ok(())
+}
+
+fn body_of(rows: Vec<Value>) -> Result<String, String> {
+    let request = summary_request(
+        &guidance(rows),
+        &json!([]),
+        "7",
+        "ab",
+        RUN,
+        &GateState::default(),
+    )
+    .ok_or("expected a request")?;
+    Ok(request.payload["body"].as_str().ok_or("body")?.to_string())
+}
+
+fn limitation_row() -> Value {
+    json!({
+        "seam": {
+            "file": "src/parse.rs",
+            "line": 12,
+            "expression": "Err(format!(\"input is longer than 64 bytes: {}\", value.len()))",
+        },
+        "placement": {"path": "src/parse.rs", "line": 12, "mode": "exact_seam_line"},
+        "owner": "src/parse.rs::impl str::FromStr for ByteSize::from_str",
+        "kind": "error_variant",
+        "reason": "RIPR has no test to suggest here: it could not follow this change through to a test assertion.",
+        "missing_discriminator": null,
+    })
+}
+
+#[test]
+fn a_row_shows_the_changed_code_and_what_the_tests_may_miss() -> Result<(), String> {
+    let mut with_check = row("src/lib.rs", 3);
+    with_check["seam"]["expression"] = json!("amount >= discount_threshold");
+    let body = body_of(vec![limitation_row(), with_check])?;
+    assert!(body.contains("| Where | Changed code | What the tests may miss |"));
+    assert!(!body.contains("Missing check"));
+    // No missing discriminator: the row's own reason, as plain text.
+    assert!(body.contains(
+        "| `src/parse.rs:12` | `Err(format!(\"input is longer than 64 bytes: {}\", value.len()))` in `from_str` | RIPR has no test to suggest here: it could not follow this change through to a test assertion. |"
+    ));
+    // A missing discriminator wins over the reason.
+    assert!(body.contains(
+        "| `src/lib.rs:3` | `amount )= discount_threshold` in `discount` | 5 (equality boundary) |"
+    ));
+    assert!(!body.contains("see the full report"));
+    Ok(())
+}
+
+#[test]
+fn a_row_without_expression_or_reason_keeps_the_old_fallbacks() -> Result<(), String> {
+    let mut bare = row("src/lib.rs", 4);
+    bare["missing_discriminator"] = Value::Null;
+    let body = body_of(vec![bare])?;
+    assert!(body.contains(
+        "| `src/lib.rs:4` | `predicate_boundary in src/lib.rs::discount` | see the full report |"
+    ));
+    Ok(())
+}
+
+#[test]
+fn the_spot_count_agrees_with_its_plural() -> Result<(), String> {
+    let one = body_of(vec![limitation_row()])?;
+    assert!(
+        one.contains("\n1 changed-behavior spot where the tests may not notice a wrong result.")
+    );
+    let two = body_of(vec![limitation_row(), row("src/lib.rs", 3)])?;
+    assert!(
+        two.contains("\n2 changed-behavior spots where the tests may not notice a wrong result.")
+    );
+    assert!(!one.contains("spot(s)") && !two.contains("spot(s)"));
+    Ok(())
+}
+
+#[test]
+fn a_long_changed_expression_is_cut_with_an_ellipsis_and_cleaned() -> Result<(), String> {
+    let mut long = limitation_row();
+    long["seam"]["expression"] = json!(format!("@admin`|{}", "x".repeat(400)));
+    long["owner"] = json!("src/a.rs::f<T>");
+    long["reason"] = json!("**bold** [l](https://x.test) <b> #1 & ~s~ _e_ \\");
+    let body = body_of(vec![long])?;
+    let cell = format!(
+        "`@\u{200b}admin'/{}…` in `f(T)`",
+        "x".repeat(MAX_CELL_CHARS - 9)
+    );
+    assert!(body.contains(&cell), "{body}");
+    assert!(
+        body.contains(
+            "| \\*\\*bold\\*\\* \\[l\\](https://x.test) (b) \\#1 &amp; \\~s\\~ \\_e\\_ \\\\ |"
+        ),
+        "{body}"
+    );
+    assert!(!body.contains("@admin"));
     Ok(())
 }

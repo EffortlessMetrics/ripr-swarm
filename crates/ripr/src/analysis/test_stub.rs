@@ -611,11 +611,11 @@ fn scope_contains_test_fn(scope: &StubScope<'_>, rendered: &str, name: &str) -> 
         return false;
     };
     let expected = normalize_test_fn_text(rendered);
-    // A previous ripr wrote the unconditional prompt for this same test.
+    // A previous ripr wrote the pre-change prompt for this same test.
     // Match that complete rendering too so --write preserves an existing stub.
-    let previous = expected.contains(CONDITIONAL_PREDICATE_HINT).then(|| {
+    let previous = expected.contains(PREDICATE_CHANGE_HINT).then(|| {
         // Every prompt in the stub: one per mutable output.
-        expected.replace(CONDITIONAL_PREDICATE_HINT, " before the predicate change")
+        expected.replace(PREDICATE_CHANGE_HINT, " before the predicate change")
     });
     parse
         .tree()
@@ -1151,7 +1151,7 @@ fn stub_body(
         }
         let label = format!(
             "ripr: write the exact text `{rendered}` should produce{}",
-            before_predicate_change(seam, discriminator_hint(seam, &[subject.to_string()]))
+            after_predicate_change(seam, discriminator_hint(seam, &[subject.to_string()]))
         );
         lines.push(format!(
             "let expected: &str = todo!(\"{}\");",
@@ -1358,7 +1358,7 @@ fn stub_body(
             } else {
                 discriminator_hint(seam, &input_names)
             };
-            let hint = before_predicate_change(seam, hint);
+            let hint = after_predicate_change(seam, hint);
             let label = match traits {
                 ValueTraits::Unknown => format!(
                     "ripr: assert that `actual` is the value `{}` should return{hint}",
@@ -1428,7 +1428,7 @@ fn stub_body(
         } else {
             format!(" for {}", inputs_text(&written_inputs))
         };
-        let hint = before_predicate_change(seam, hint);
+        let hint = after_predicate_change(seam, hint);
         for (binding, ty) in targets {
             let label = if pushed.as_ref().is_some_and(|(name, _)| name == &binding) {
                 format!(
@@ -2274,14 +2274,18 @@ fn chosen_inputs_text(inputs: &[String]) -> String {
     }
 }
 
-const CONDITIONAL_PREDICATE_HINT: &str =
-    " (use the pre-change result if modifying an existing predicate)";
+/// The value contract a predicate-boundary prompt ends with.
+const PREDICATE_CHANGE_HINT: &str =
+    " after the predicate change (what the changed code returns now)";
 
-/// A location selector can name either a new predicate or an edit to an existing
-/// one. The previous result is a reference only for the latter.
-fn before_predicate_change(seam: &RepoSeam, hint: String) -> String {
+/// A predicate change alters which branch the written inputs reach, so the
+/// label names which side to pin: what the changed code returns now, the
+/// same rule as the repair card and the `ripr init --agents` block (#17726).
+/// Either side discriminates the change at the boundary input, but only the
+/// current value passes against the working tree the loop verifies.
+fn after_predicate_change(seam: &RepoSeam, hint: String) -> String {
     if seam.kind() == SeamKind::PredicateBoundary {
-        format!("{hint}{CONDITIONAL_PREDICATE_HINT}")
+        format!("{hint}{PREDICATE_CHANGE_HINT}")
     } else {
         hint
     }
