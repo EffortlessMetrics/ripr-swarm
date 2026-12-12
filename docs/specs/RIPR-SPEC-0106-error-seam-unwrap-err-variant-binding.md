@@ -10,6 +10,7 @@ Linked issues:
 
 - #1168
 - #6695 (`ok_or(Variant)?` propagation, Part C)
+- #18691 (shared enum qualifier observes no family, Part B)
 - #6904 (ReturnExpr enclosure: skip closure / async / nested-fn returns)
 
 Linked PRs:
@@ -137,6 +138,18 @@ Implementation:
   `error_variant_oracle_matches_seam_variant`, which parses both the
   `RequiredDiscriminator::ErrorVariant { variant }` on the seam and the
   oracle assertion text and rejects a mismatch.
+
+#### The shared enum qualifier observes no family (#18691)
+
+An assertion that names the changed error's enum only through sibling
+variants (`Err(PayError::Other)` against a changed `Err(PayError::Code(8))`),
+whether a `matches!` pattern or an exact `assert_eq!`, shares only the enum
+qualifier with the changed line. That qualifier is not counted as a token
+observation for the `return_value` or any other family's row, as it already
+was not for `error_path`. Other shared tokens and effect literals still count.
+Before, the qualifier counted when it was longer than two characters (the
+token extractor's floor), so `PayError` read `weakly_exposed` where `E` read
+`reachable_unrevealed`.
 
 ### Part C — `ok_or(Variant)?` returns the variant from the owner (#6695)
 

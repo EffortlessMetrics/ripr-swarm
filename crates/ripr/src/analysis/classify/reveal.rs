@@ -3807,6 +3807,17 @@ fn names_only_sibling_variants(text: &str, qualifier: &str, variant: &str) -> bo
     named_any
 }
 
+/// Whether a probe token other than the changed error's enum qualifier
+/// appears in `text` as a whole word (#18691). The qualifier alone names the
+/// type, not the changed variant or value, and the token extractor keeps it
+/// only for names longer than two characters.
+fn token_match_beyond_qualifier(probe_tokens: &[String], text: &str, qualifier: &str) -> bool {
+    probe_tokens
+        .iter()
+        .filter(|token| token.as_str() != qualifier)
+        .any(|token| contains_as_whole_word(text, token))
+}
+
 /// RIPR-SPEC-0231 examples 19 and 20: `assert_ne!(owner(..), Err(E::Bad))`
 /// or `assert!(!matches!(owner(..), Err(E::Bad)))` against a changed
 /// `Err(E::Big)`. The assertion names the changed error's enum only through
@@ -5412,7 +5423,14 @@ fn assertion_matches_probe_detail_with_literals(
         if matches!(family, ProbeFamily::ErrorPath) {
             return (false, false);
         }
-        return (token_match || effect_literal_match, false);
+        // #18691: the enum qualifier this assertion shares with the changed
+        // line is not an observation of it for any family. Counting it gave
+        // a long type name (`PayError`) a match that a short one (`E`, which
+        // the token extractor drops) never got, so the reading depended on
+        // the enum's name.
+        let beyond_qualifier =
+            token_match_beyond_qualifier(probe_tokens, &assertion.text, qualifier);
+        return (beyond_qualifier || effect_literal_match, false);
     }
     // Fail-closed: if error_construction_variant is None (no parseable variant
     // in the probe), fall through to the standard token_match + family_match
@@ -5430,7 +5448,20 @@ fn assertion_matches_probe_detail_with_literals(
         if matches!(family, ProbeFamily::ErrorPath) {
             return (variant_matches, variant_confirms);
         }
-        return (token_match || effect_literal_match, variant_confirms);
+        // #18691: an exact pin of a sibling variant shares only the enum
+        // qualifier with the changed line, which observes nothing whatever
+        // the enum is named (see the sibling branch above).
+        let sibling_only_pin = !variant_matches
+            && error_construction_qualifier.is_some_and(|qualifier| {
+                names_only_sibling_variants(&assertion.text, qualifier, variant)
+            });
+        let observed_by_token = match error_construction_qualifier {
+            Some(qualifier) if sibling_only_pin => {
+                token_match_beyond_qualifier(probe_tokens, &assertion.text, qualifier)
+            }
+            _ => token_match,
+        };
+        return (observed_by_token || effect_literal_match, variant_confirms);
     }
     let family_match = oracle_matches_family(family, assertion);
     let matched = token_match

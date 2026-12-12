@@ -26244,6 +26244,20 @@
         {"type": "must_promote"},
         {"type": "expected_class", "class": "exposed"}
       ]
+    },
+    {
+      "id": "rust_sibling_variant_pin_long_enum_name_return_value_stays_unrevealed",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/unwrap_err_sibling_variant",
+      "vector": "sibling_variant_pin_shares_only_the_enum_qualifier_with_the_changed_return",
+      "probe_family": "return_value",
+      "assertions": [
+        {"type": "must_not_report_clean"},
+        {"type": "expected_finding_count", "count": 1},
+        {"type": "must_not_promote"},
+        {"type": "expected_class", "class": "reachable_unrevealed"}
+      ]
     }
   ]
 }
