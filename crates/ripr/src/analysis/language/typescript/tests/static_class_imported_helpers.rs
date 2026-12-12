@@ -92,6 +92,20 @@ fn static_method_helper_requires_the_unchanged_class_method_and_import() -> Resu
             ),
         ),
         (
+            "shadowed-by-local-function",
+            CLASS.replace(
+                "return decode(p)",
+                "function /* local */ decode(s: string) { return s; } return decode(p)",
+            ),
+        ),
+        (
+            "shadowed-by-generator",
+            CLASS.replace(
+                "return decode(p)",
+                "function* decode(s: string) { yield s; } return decode(p)",
+            ),
+        ),
+        (
             "type-only-helper",
             CLASS.replace("import {", "import type {"),
         ),

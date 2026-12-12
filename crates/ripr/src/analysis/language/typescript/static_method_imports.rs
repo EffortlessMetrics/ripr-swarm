@@ -133,13 +133,14 @@ pub(super) fn outbound(
             let mut reader = ImportedCalls {
                 bindings: &bindings,
                 found: BTreeSet::new(),
+                shadowed: BTreeSet::new(),
             };
             reader.visit_function_body(body);
-            for local in reader.found {
+            for local in reader.found.difference(&reader.shadowed) {
                 let Some(Some(binding)) = bindings.get(local.as_str()) else {
                     continue;
                 };
-                if module_entries::every_mention_is_a_bare_call(scope, &local) {
+                if module_entries::every_mention_is_a_bare_call(scope, local) {
                     calls.push(OutboundImportCall {
                         import: (*binding).clone(),
                         static_class: Some(class_name.to_owned()),
@@ -155,6 +156,7 @@ pub(super) fn outbound(
 struct ImportedCalls<'a> {
     bindings: &'a BTreeMap<&'a str, Option<&'a TypeScriptImport>>,
     found: BTreeSet<String>,
+    shadowed: BTreeSet<String>,
 }
 impl<'a> Visit<'a> for ImportedCalls<'_> {
     fn visit_call_expression(&mut self, call: &oxc_ast::ast::CallExpression<'a>) {
@@ -168,8 +170,16 @@ impl<'a> Visit<'a> for ImportedCalls<'_> {
         }
         oxc_ast_visit::walk::walk_call_expression(self, call);
     }
-    // Creating a nested function, callback or class does not run its body.
-    fn visit_function(&mut self, _: &Function<'a>, _: oxc_syntax::scope::ScopeFlags) {}
+    // A nested declaration binds its name even though its body does not run.
+    // Comments and a generator star may separate the name from `function`.
+    fn visit_function(&mut self, function: &Function<'a>, _: oxc_syntax::scope::ScopeFlags) {
+        if function.is_declaration()
+            && let Some(id) = &function.id
+            && self.bindings.contains_key(id.name.as_str())
+        {
+            self.shadowed.insert(id.name.to_string());
+        }
+    }
     fn visit_arrow_function_expression(&mut self, _: &oxc_ast::ast::ArrowFunctionExpression<'a>) {}
     fn visit_class(&mut self, _: &Class<'a>) {}
     fn visit_ts_type(&mut self, _: &oxc_ast::ast::TSType<'a>) {}
