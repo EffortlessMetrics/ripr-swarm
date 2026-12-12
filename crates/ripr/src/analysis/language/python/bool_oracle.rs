@@ -36,7 +36,8 @@
 //! A `bool` operand may also be a call of a known-bool builtin (`isinstance`,
 //! `callable`, `hasattr`, `issubclass`, while no binding shadows it) or of a
 //! string predicate method (`startswith`, `isdigit`, ..) on a `str` or `bytes`
-//! literal. A name or attribute operand is not read, because nothing types it.
+//! literal with literal arguments of the same kind. A name or attribute operand
+//! or argument is not read, because nothing types it.
 //!
 //! A bare `assert recv.m(lit, ..)` on a method is credited by [`method`] only
 //! when the receiver provably is an instance of the owning class: an inline
@@ -543,26 +544,56 @@ fn bool_valued(
 }
 
 /// A call of a known-bool builtin, or of a string predicate method on a `str`
-/// or `bytes` literal (`"abc".startswith(..)`).
+/// or `bytes` literal (`"abc".startswith("a")`) whose arguments cannot raise.
 ///
 /// A name or attribute operand is not read: nothing here types it. A parameter
 /// holds whatever the assertion passes, so `suffix.startswith("/")` asserted
 /// with `123` raises before it returns anything, and `self.at` holds whatever
-/// `__init__` or a later write stored (#18687).
+/// `__init__` or a later write stored (#18687). The same holds on the argument
+/// side: `"abc".startswith(prefix)` raises `TypeError` for `prefix = 123`, so
+/// `startswith` / `endswith` take one literal of the receiver's kind, or a
+/// tuple of them, with no start or end, and every other predicate takes no
+/// argument.
 fn builtin_bool_call(call: &ast::ExprCall, builtins_kept: bool) -> bool {
     match call.func.as_ref() {
         Expr::Name(name) => builtins_kept && BOOL_BUILTINS.contains(&name.id.as_str()),
         Expr::Attribute(attribute) => {
-            STRING_PREDICATES.contains(&attribute.attr.as_str())
-                && matches!(
-                    attribute.value.as_ref(),
-                    Expr::Constant(ast::ExprConstant {
-                        value: ast::Constant::Str(_) | ast::Constant::Bytes(_),
-                        ..
-                    })
-                )
+            let Some(bytes) = text_literal_kind(attribute.value.as_ref()) else {
+                return false;
+            };
+            if !call.keywords.is_empty() || !STRING_PREDICATES.contains(&attribute.attr.as_str()) {
+                return false;
+            }
+            match (attribute.attr.as_str(), call.args.as_slice()) {
+                ("startswith" | "endswith", [affix]) => match affix {
+                    Expr::Tuple(tuple) => tuple
+                        .elts
+                        .iter()
+                        .all(|element| text_literal_kind(element) == Some(bytes)),
+                    single => text_literal_kind(single) == Some(bytes),
+                },
+                ("startswith" | "endswith", _) => false,
+                // `bytes` has no `isdecimal`, `isnumeric` or `isidentifier`.
+                ("isdecimal" | "isnumeric" | "isidentifier", _) if bytes => false,
+                (_, arguments) => arguments.is_empty(),
+            }
         }
         _ => false,
+    }
+}
+
+/// `Some(true)` for a `bytes` literal, `Some(false)` for a `str` literal.
+fn text_literal_kind(expr: &Expr) -> Option<bool> {
+    match expr {
+        Expr::Constant(ast::ExprConstant {
+            value: ast::Constant::Str(_),
+            ..
+        }) => Some(false),
+        Expr::Constant(ast::ExprConstant {
+            value: ast::Constant::Bytes(_),
+            ..
+        }) => Some(true),
+        _ => None,
     }
 }
 

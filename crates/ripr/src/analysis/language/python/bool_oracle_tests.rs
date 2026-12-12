@@ -134,15 +134,28 @@ fn given_a_string_predicate_on_an_untyped_operand_then_the_assertion_stays_smoke
         "def is_adult(age):\n    return age.isdigit()\n",
         "PREFIX = Custom()\n\n\ndef is_adult(age):\n    return PREFIX.startswith(age)\n",
         "def is_adult(age):\n    return (5).isdigit()\n",
+        // The argument side raises TypeError the same way.
+        "def is_adult(age):\n    return \"abc/def\".startswith(age)\n",
+        "def is_adult(age):\n    return \"abc\".endswith(None)\n",
+        "def is_adult(age):\n    return b\"abc\".startswith(\"a\")\n",
+        "def is_adult(age):\n    return \"abc\".startswith((\"a\", b\"b\"))\n",
+        "def is_adult(age):\n    return \"abc\".startswith(\"a\", age)\n",
+        "def is_adult(age):\n    return \"abc\".startswith()\n",
+        "def is_adult(age):\n    return \"abc\".isdigit(age)\n",
+        "def is_adult(age):\n    return \"abc\".startswith(prefix=\"a\")\n",
+        "def is_adult(age):\n    return b\"1\".isdecimal()\n",
     ] {
         let strengths = credited_strengths(owner_source, ADULT_TEST);
         assert_eq!(strengths, vec![OracleStrength::Smoke; 2], "{owner_source}");
     }
-    let literal = "def is_adult(age):\n    return \"18\".startswith(\"1\") and b\"1\".isdigit()\n";
-    assert_eq!(
-        credited_strengths(literal, ADULT_TEST),
-        vec![OracleStrength::Strong; 2]
-    );
+    for literal in [
+        "def is_adult(age):\n    return \"18\".startswith(\"1\") and b\"1\".isdigit()\n",
+        "def is_adult(age):\n    return \"18\".endswith((\"8\", \"9\"))\n",
+        "def is_adult(age):\n    return b\"18\".startswith(b\"1\")\n",
+    ] {
+        let strengths = credited_strengths(literal, ADULT_TEST);
+        assert_eq!(strengths, vec![OracleStrength::Strong; 2], "{literal}");
+    }
 }
 
 #[test]

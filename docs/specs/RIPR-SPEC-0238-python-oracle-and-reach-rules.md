@@ -1337,7 +1337,9 @@ mutant calibrates the rule; ripr reports only the static shape.
     known-bool builtin is a `bool` operand, and so is a string-predicate call
     on a `str` or `bytes` literal. A string predicate on a name or attribute
     is not read: a parameter holds whatever the assertion passes, so
-    `suffix.startswith("/")` asserted with `123` raises. Residual, not
+    `suffix.startswith("/")` asserted with `123` raises. For the same reason
+    `startswith` / `endswith` take one literal of the receiver's kind or a
+    tuple of them, and the other predicates take no argument. Residual, not
     established: a custom `__eq__` returning a non-bool, a lying `-> bool`
     annotation, rewrites from a module other than those three, and
     writes through an expression that only evaluates to the class

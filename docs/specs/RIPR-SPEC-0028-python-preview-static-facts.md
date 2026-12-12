@@ -381,7 +381,9 @@ mock expectations, and custom `assert_*` helpers.
     (`isinstance`, `callable`, `hasattr`, `issubclass`)
     counts as a `bool` operand; so does a string predicate (`startswith`,
     `endswith`, `isdigit`, ..) on a `str` or `bytes` literal, but not on a name
-    or attribute, whose type nothing establishes. Residual, not established: a
+    or attribute, whose type nothing establishes, and only with a literal
+    argument of the receiver's kind (`"abc".startswith(prefix)` raises on a
+    non-string `prefix`). Residual, not established: a
     custom `__eq__` returning a non-bool, a lying `-> bool` annotation, and
     rewrites from a module other than those three. The patch veto is narrowed
     only to a closed allow-list (#10391): a test file keeps the credit when
