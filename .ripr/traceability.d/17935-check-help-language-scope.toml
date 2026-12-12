@@ -1,0 +1,6 @@
+[[extend]]
+id = "RIPR-SPEC-0184"
+tests = [
+  "crates/ripr/tests/cli_help_hierarchy.rs::check_help_is_one_screen_and_all_is_the_full_reference",
+]
+code = ["crates/ripr/src/cli/help/core.rs"]

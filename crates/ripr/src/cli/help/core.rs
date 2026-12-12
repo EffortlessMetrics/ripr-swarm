@@ -195,6 +195,7 @@ and on stderr.
 /// exhaustive reference stays in [`CHECK_HELP`], reachable with `--help --all`;
 /// flag mining for typo suggestions and the help tests read the full text.
 pub(super) const CHECK_HELP_SHORT: &str = r#"Analyze the current diff and name the changed behavior your tests may not catch.
+The default build checks Rust, with Python, TypeScript and JavaScript in preview.
 
 Usage: ripr check [OPTIONS] [PATH...]
 
@@ -226,10 +227,11 @@ a CI gate on check's exit code; run `ripr gate evaluate` (exit 3 on `blocked`).
 Examples:
   ripr check [src/lib.rs]   (a PATH keeps only that changed file, like --path)
   ripr check --base origin/main --json --quiet   (--json on a pipe is already quiet; --quiet also silences a terminal)
-More:
-  ripr check --help --all   Every option (--path/--exclude too), format, and env var.
-"#;
+  ripr capabilities         Language support and limits for this build.
+  ripr check --help --all   Every option (--path/--exclude too), format, and env var."#;
 pub(super) const CHECK_HELP: &str = r#"Analyze a diff or workspace and emit findings in human, JSON, SARIF, or badge form.
+The default build checks Rust, with Python, TypeScript and JavaScript in preview.
+Run `ripr capabilities` for this build's language support and limits.
 
 Usage: ripr check [OPTIONS] [PATH...]
 
