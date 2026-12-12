@@ -101,6 +101,7 @@ mod effect_owner_result;
 mod enum_member_guard;
 mod error_payload_guard;
 mod export_equals;
+mod export_value_alias;
 mod extraction_cache;
 mod fact_prefetch;
 mod fact_store;
@@ -135,8 +136,12 @@ mod infection_shape;
 #[cfg(test)]
 mod infection_shape_tests;
 mod inline_new_receiver;
+mod inline_require;
+#[cfg(test)]
+mod inline_require_tests;
 mod instance_class_guard;
 mod instance_factories;
+mod join_separator;
 mod jsx_render;
 #[cfg(test)]
 mod line_index_tests;
@@ -1726,7 +1731,54 @@ impl TypeScriptAdapter {
                     });
                 if let Some(mut finding) = resolved_finding {
                     test_index_consumed = true;
-                    finding.evidence.extend(discovery_evidence.clone());
+                    let best_test = crate::domain::typescript_script_preview_related_test(&finding)
+                        .map(|test| (test.file.clone(), test.line));
+                    // #17529: the verify command runs the related test, so its
+                    // package, framework and runner come from the test file's
+                    // package. In a workspace the strongest test often lives in
+                    // another package than the changed file (B's test imports A
+                    // by package name); A's manifest may not declare B's
+                    // framework at all, and A's root is not where B's test runs.
+                    // The test's package carries the route only when it names
+                    // tooling of its own: a framework in its manifest or in its
+                    // own config files, or a `scripts.test` that takes the file
+                    // argument. The analyzer's own `node --test` and Bun
+                    // fallbacks do not count. A package that names no tooling
+                    // does not take the route away from the package that
+                    // collects its test: the changed file's package keeps the
+                    // route while the related test is inside its root, and a
+                    // related test in a package that stands alone keeps its own
+                    // facts and names no command, because the changed file's
+                    // package is not its working directory.
+                    let test_package = best_test.as_ref().and_then(|(file, _)| {
+                        let discovery = resolve_package_discovery(file, &options.root);
+                        if discovery.package_root.is_some() {
+                            Some(discovery)
+                        } else {
+                            None
+                        }
+                    });
+                    let route = match (&test_package, best_test.as_ref()) {
+                        (Some(discovery), Some((file, _))) => {
+                            verify_route(&pkg_discovery, discovery, file, &options.root)
+                        }
+                        _ => VerifyRoute::ChangedPackage,
+                    };
+                    let verify_discovery = match route {
+                        VerifyRoute::ChangedPackage => Some(&pkg_discovery),
+                        VerifyRoute::TestPackage => test_package.as_ref(),
+                        VerifyRoute::NoRoute => None,
+                    };
+                    match verify_discovery {
+                        Some(discovery) => finding.evidence.extend(discovery.evidence_lines()),
+                        // No package names a runnable route: the related test's
+                        // own package keeps its facts, and no command is named.
+                        None => {
+                            if let Some(discovery) = &test_package {
+                                finding.evidence.extend(discovery.evidence_lines());
+                            }
+                        }
+                    }
                     // Inject verify-command evidence derived from the strongest
                     // related test and the package-discovery facts already
                     // resolved above. Fail-closed: invent no command when
@@ -1740,17 +1792,12 @@ impl TypeScriptAdapter {
                     // lockfile, …) omit the limitation rather than contradict
                     // the detected name. Do not invent a second limitation
                     // code for the no-related-test case (#7646).
-                    let inferred_cmd = crate::domain::typescript_script_preview_related_test(
-                        &finding,
-                    )
-                    .and_then(|best_test| {
-                        verify_command_for_test_file(
-                            &pkg_discovery,
-                            &best_test.file,
-                            best_test.line,
-                            &options.root,
-                        )
-                    });
+                    let inferred_cmd = match verify_discovery {
+                        Some(discovery) => best_test.as_ref().and_then(|(file, line)| {
+                            verify_command_for_test_file(discovery, file, *line, &options.root)
+                        }),
+                        None => None,
+                    };
                     if let Some(cmd) = inferred_cmd {
                         finding
                             .evidence
@@ -1770,8 +1817,9 @@ impl TypeScriptAdapter {
                             }
                         }
                         finding.evidence.retain(|ev| !ev.is_empty());
-                    } else if pkg_discovery.framework_hint.is_none()
-                        && pkg_discovery.runner_hint.is_none()
+                    } else if let Some(discovery) = verify_discovery.or(test_package.as_ref())
+                        && discovery.framework_hint.is_none()
+                        && discovery.runner_hint.is_none()
                     {
                         finding.evidence.push(
                             "typescript_package_limitation: typescript_test_runner_unresolved"

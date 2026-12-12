@@ -609,6 +609,7 @@ case fixtures/evidence-promotion-honesty-corpus/corpus.json#rust_module_reach_su
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#rust_module_reach_super_import_path_remap
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#rust_module_reach_super_import_wrong_module
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#rust_multi_line_dropped_conjunct_not_promoted
+case fixtures/evidence-promotion-honesty-corpus/corpus.json#rust_multi_line_err_payload_sibling_pin
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#rust_nested_use_cfg
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#rust_nested_use_dependency_alias
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#rust_nested_use_dependency_glob
@@ -2007,6 +2008,8 @@ golden fixtures/rust_field_construction_token_coincidence/expected human.txt
 golden fixtures/rust_float_exponent_input_not_boundary/expected human.txt
 golden fixtures/rust_forwarding_wrapper_discriminating_input/expected human-full.txt human.txt
 golden fixtures/rust_forwarding_wrapper_invisible_input/expected human-full.txt human.txt
+golden fixtures/rust_generic_instantiation_owner_receiver/expected human-full.txt human.txt
+golden fixtures/rust_generic_instantiation_sibling_receiver/expected human-full.txt human.txt
 golden fixtures/rust_generic_trait_sibling_impl/expected human-full.txt human.txt
 golden fixtures/rust_generic_trait_sibling_impl_inferred_literal/expected human-full.txt human.txt
 golden fixtures/rust_generic_trait_sibling_impl_named_operator/expected human-full.txt human.txt
@@ -2038,6 +2041,7 @@ golden fixtures/rust_map_overwrite_count/expected human-full.txt human.txt
 golden fixtures/rust_missing_discriminator_evidence/expected human.txt
 golden fixtures/rust_mixed_direct_macro_reach/expected human-full.txt human.txt
 golden fixtures/rust_multi_line_dropped_conjunct/expected human-full.txt human.txt
+golden fixtures/rust_multi_line_err_payload_sibling_pin/expected human-full.txt human.txt
 golden fixtures/rust_multi_site_helper_reach/expected human.txt
 golden fixtures/rust_nested_use_cfg/expected human-full.txt human.txt
 golden fixtures/rust_nested_use_dependency_alias/expected human-full.txt human.txt
@@ -2105,8 +2109,10 @@ golden fixtures/rust_test_written_expected_file_bound/expected human-full.txt hu
 golden fixtures/rust_tolerance_assertion_macro_limitation/expected human.txt
 golden fixtures/rust_tolerance_ne_assertion_macro_limitation/expected human.txt
 golden fixtures/rust_trait_default_import/expected human-full.txt human.txt
+golden fixtures/rust_trait_default_kept_by_receiver/expected human-full.txt human.txt
 golden fixtures/rust_trait_default_overridden/expected human-full.txt human.txt
 golden fixtures/rust_trait_default_shadow/expected human-full.txt human.txt
+golden fixtures/rust_trait_default_test_double_override/expected human-full.txt human.txt
 golden fixtures/rust_trait_impl_import/expected human-full.txt human.txt
 golden fixtures/rust_trait_impl_shadow/expected human-full.txt human.txt
 golden fixtures/rust_trait_inherent_twin/expected human-full.txt human.txt
