@@ -10,7 +10,7 @@
 
 use super::*;
 use crate::analysis::language::typescript::registration_tables::{
-    Enumeration, TableUses, TableValue, iterated, table_value, truthiness,
+    Enumeration, TableUses, TableValue, iterated, may_exit_early, table_value, truthiness,
 };
 
 const OWNER: &str =
@@ -63,7 +63,7 @@ fn looped_registration(label: &str, body: &str) -> Result<(bool, bool), String> 
 }
 
 /// Shapes whose registration is known to run: credited end to end.
-const CREDITED: [(&str, &str); 9] = [
+const CREDITED: [(&str, &str); 10] = [
     (
         "array-rows",
         "const rows = [['a', '/a'], ['b', '/b']];\nfor (const [a, b] of rows) {\n  REGISTRATION\n}\n",
@@ -96,6 +96,11 @@ const CREDITED: [(&str, &str); 9] = [
         "inline-literal-rows",
         "for (const [a, b, todo] of [['a', '/a'], ['b', '/b', true]]) {\n  if (!todo) {\n    REGISTRATION\n  }\n}\n",
     ),
+    // The one row that sets `run` also has inner rows (review of #19085).
+    (
+        "nested-flag-on-the-row-with-cases",
+        "for (const [run, cases] of [[true, [['a', '/a']]], [false, []]]) {\n  for (const [a, b] of cases) {\n    if (run) {\n      REGISTRATION\n    }\n  }\n}\n",
+    ),
     // unjs/pathe test/node-glob.spec.ts, reduced.
     (
         "pathe-node-glob",
@@ -105,7 +110,7 @@ const CREDITED: [(&str, &str); 9] = [
 
 /// Shapes where the registration may never run: reached, never credited.
 /// Each was `exposed` before #18939 or would be without its guard.
-const WITHHELD: [(&str, &str); 43] = [
+const WITHHELD: [(&str, &str); 46] = [
     // A loop that can end before its last row says nothing about later
     // rows (review of #18939).
     (
@@ -284,6 +289,23 @@ const WITHHELD: [(&str, &str); 43] = [
         "flag-reassigned",
         "const rows = [['a', '/a', true]];\nfor (let [a, b, run] of rows) {\n  run = false;\n  if (run) {\n    REGISTRATION\n  }\n}\n",
     ),
+    // Review of #19085, each reproduced under Vitest 3.2.4: no row both
+    // sets `run` and has inner rows.
+    (
+        "nested-flag-and-cases-on-different-rows",
+        "for (const [run, cases] of [[false, [['a', '/a']]], [true, []]]) {\n  for (const [a, b] of cases) {\n    if (run) {\n      REGISTRATION\n    }\n  }\n}\n",
+    ),
+    // A `var` binding is shared by every pass: the deferred `describe`
+    // callbacks all read the last row's `run`.
+    (
+        "var-binding-read-in-a-deferred-callback",
+        "for (var [a, b, run] of [['a', '/a', true], ['b', '/b', false]]) {\n  describe(`suite ${a}`, () => {\n    if (run) {\n      REGISTRATION\n    }\n  });\n}\n",
+    ),
+    // `forEach` is not the built-in, so the row values say nothing.
+    (
+        "inline-table-for-each-patched",
+        "Array.prototype.forEach = function () {};\n[['a', '/a', true]].forEach(([a, b, run]) => {\n  if (run) {\n    REGISTRATION\n  }\n});\n",
+    ),
     // Two flags: no single row is known to set both.
     (
         "two-flags-on-different-rows",
@@ -362,6 +384,15 @@ fn a_registration_before_the_exit_keeps_its_credit() -> Result<(), String> {
         )?,
         (true, true)
     );
+    // `break done` ends only the labeled block: the registration after it
+    // runs (review of #19085).
+    assert_eq!(
+        looped_registration(
+            "labeled-block-break",
+            "const rows = [['a', '/a']];\nfor (const [a, b] of rows) {\n  done: {\n    break done;\n  }\n  REGISTRATION\n}\n",
+        )?,
+        (true, true)
+    );
     // A `return` inside the test callback leaves only the callback, and a
     // `break` inside an inner loop leaves only that loop.
     assert_eq!(
@@ -371,6 +402,75 @@ fn a_registration_before_the_exit_keeps_its_credit() -> Result<(), String> {
         )?,
         (true, true)
     );
+    Ok(())
+}
+
+/// Shapes whose loop never runs its callback or whose table is emptied
+/// before it: no registration is credited and the owner is not `exposed`
+/// (review of #19085).
+const NEVER_CREDITED: [(&str, &str); 3] = [
+    // A generator callback's body runs only when the generator is stepped;
+    // `forEach` discards the generator object.
+    (
+        "generator-for-each-callback",
+        "const rows = [['a', '/a']];\nrows.forEach(function* ([a, b]) {\n  REGISTRATION\n});\n",
+    ),
+    // `forE\u0061ch` is `forEach`: the table-use pass must still run.
+    (
+        "escaped-for-each-after-emptying",
+        "const rows = [['a', '/a']];\nrows.length = 0;\nrows.forE\\u0061ch(([a, b]) => {\n  REGISTRATION\n});\n",
+    ),
+    // An object's own `includes` is not the array method: it can empty
+    // the object before the loop enumerates it.
+    (
+        "object-own-includes-empties-it",
+        "const group = {\n  x: [['a', '/a']],\n  includes(): boolean {\n    delete (this as any).x;\n    delete (this as any).includes;\n    return false;\n  },\n};\ngroup.includes();\nfor (const cases of Object.values(group)) {\n  const [[a, b]] = cases as string[][];\n  REGISTRATION\n}\n",
+    ),
+];
+
+/// Looped registrations of `body` indexed without a guard and with their
+/// assertion.
+fn credited_registrations(body: &str) -> usize {
+    extract_tests(Path::new("test/url.test.ts"), &source(body))
+        .iter()
+        .filter(|test| {
+            test.body_text.contains("withBase(a, '/')")
+                && test.conditional_registration.is_none()
+                && !test.assertions.is_empty()
+        })
+        .count()
+}
+
+#[test]
+fn a_loop_that_never_registers_is_never_credited() -> Result<(), String> {
+    for (label, body) in NEVER_CREDITED {
+        assert_eq!(credited_registrations(body), 0, "{label}");
+        let finding = finding(&format!("table-{label}"), body)?;
+        assert_ne!(
+            finding.class,
+            ExposureClass::Exposed,
+            "{label}: {:?}",
+            finding.evidence
+        );
+    }
+    // Controls: the same shapes credit the registration once the loop is
+    // known to run it.
+    for (label, body) in [
+        (
+            "arrow-for-each-callback",
+            "const rows = [['a', '/a']];\nrows.forEach(([a, b]) => {\n  REGISTRATION\n});\n",
+        ),
+        (
+            "escaped-for-each-unemptied",
+            "const rows = [['a', '/a']];\nrows.forE\\u0061ch(([a, b]) => {\n  REGISTRATION\n});\n",
+        ),
+        (
+            "array-includes-is-read-only",
+            "const rows = [['a', '/a']];\nrows.includes(rows[0]);\nfor (const [a, b] of rows) {\n  REGISTRATION\n}\n",
+        ),
+    ] {
+        assert_eq!(credited_registrations(body), 1, "{label}");
+    }
     Ok(())
 }
 
@@ -492,6 +592,30 @@ fn iteration_and_truthiness_follow_the_rows() {
     );
     assert_eq!(truthiness(&[Truthy, Unknown]), None);
     assert_eq!(truthiness(&[]), None);
+}
+
+#[test]
+fn a_labeled_jump_exits_only_past_its_own_label() -> Result<(), String> {
+    // Each statement of the loop body, in order: does it leave the list
+    // before the next statement runs? (review of #19085)
+    let text = "outer: for (const x of rows) {\n  inner: { break outer; }\n  done: { break done; }\n  again: for (const y of x) { continue again; }\n  skip: { if (x) continue outer; }\n  REGISTER;\n}\n";
+    let allocator = oxc_allocator::Allocator::default();
+    let parsed = oxc_parser::Parser::new(&allocator, text, oxc_span::SourceType::ts()).parse();
+    let Some(oxc_ast::ast::Statement::LabeledStatement(labeled)) = parsed.program.body.first()
+    else {
+        return Err("expected the labeled loop".to_string());
+    };
+    let oxc_ast::ast::Statement::ForOfStatement(for_of) = &labeled.body else {
+        return Err("expected a for...of under the label".to_string());
+    };
+    let oxc_ast::ast::Statement::BlockStatement(body) = &for_of.body else {
+        return Err("expected a block body".to_string());
+    };
+    assert_eq!(
+        body.body.iter().map(may_exit_early).collect::<Vec<_>>(),
+        vec![true, false, false, true, false]
+    );
+    Ok(())
 }
 
 fn uses(source: &str) -> (bool, bool) {

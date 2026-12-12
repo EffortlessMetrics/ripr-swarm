@@ -1,8 +1,8 @@
 //! Test extraction for the TypeScript preview adapter.
 
 use super::registration_tables::{
-    TableUses, TableValue, Truthiness, bind_pattern, condition_name, iterated, may_exit_early,
-    may_leave_loop, object_enumeration, table_value, truthiness,
+    Enumeration, TableUses, TableValue, Truthiness, bind_pattern, condition_name, iterated,
+    may_exit_early, may_leave_loop, object_enumeration, table_value, truthiness,
 };
 use super::*;
 
@@ -320,9 +320,11 @@ fn extract_tests_expanding_suite_factories(
                 source,
                 &imports,
             ),
-            // Only a file with a loop can iterate a table (#18939).
+            // Only a file with a loop can iterate a table (#18939). A
+            // backslash may spell `forEach` with an escape (`forE\u0061ch`).
             table_uses: if super::match_object_guard::whole_word_count(source, "for") > 0
                 || source.contains("forEach")
+                || source.contains('\\')
             {
                 TableUses::of_program(&ret.program)
             } else {
@@ -1405,6 +1407,7 @@ pub(crate) fn collect_tests_from_statements<'s, 'a>(
             // destructured from a table of namespace imports is that member
             // of each namespace (#13592).
             let loop_tables = scope.loop_tables(stmt);
+            let outer_tables = scope.narrow_to_rows_that_run(stmt);
             let members = scope
                 .implementation_tables
                 .loop_members(stmt, source.text(), |name| {
@@ -1446,6 +1449,9 @@ pub(crate) fn collect_tests_from_statements<'s, 'a>(
             scope.row_loop = inherited_row_loop;
             scope.admission.block_functions_are_lexical = inherited_strict;
             scope.tables.pop();
+            if let Some(outer_tables) = outer_tables {
+                scope.tables = outer_tables;
+            }
             scope.iterables.pop();
             scope.levels.pop();
             continue;
@@ -5289,6 +5295,13 @@ fn loop_body_from_statement<'a>(
                 return None;
             }
             let callback = call.arguments.first()?;
+            // A generator's body runs only when the generator is stepped,
+            // and `forEach` discards it (review of #19085).
+            if let oxc_ast::ast::Argument::FunctionExpression(function) = callback
+                && function.generator
+            {
+                return None;
+            }
             let body = function_body_statements_from_argument(callback)?;
             let bindings = argument_parameter_names(callback);
             if binds_registration_api(&bindings) {
@@ -5488,6 +5501,14 @@ impl TestScope {
         {
             return None;
         }
+        // An object's own `includes` or `toString` can change it.
+        if self.table_uses.methods_called(name)
+            && values
+                .iter()
+                .any(|value| matches!(value, TableValue::Object(_)))
+        {
+            return None;
+        }
         Some(values)
     }
 
@@ -5495,16 +5516,10 @@ impl TestScope {
     /// binds, when `iterable` is a literal, a name [`Self::table_values`]
     /// knows, or `Object.entries`/`keys`/`values` of either.
     fn iteration_values(&self, iterable: &Expression<'_>) -> Option<Vec<TableValue>> {
-        let (source, enumeration) = match runtime_expression(iterable) {
-            Expression::CallExpression(call) => {
-                let (enumeration, argument) = object_enumeration(call)?;
-                if !self.table_uses.object_is_global() {
-                    return None;
-                }
-                (runtime_expression(argument), Some(enumeration))
-            }
-            other => (other, None),
-        };
+        let (source, enumeration) = iteration_source(iterable)?;
+        if enumeration.is_some() && !self.table_uses.object_is_global() {
+            return None;
+        }
         let literal;
         let values = match source {
             Expression::Identifier(identifier) => self.table_values(identifier.name.as_str())?,
@@ -5519,6 +5534,69 @@ impl TestScope {
             items.extend(iterated(value, enumeration)?);
         }
         Some(items)
+    }
+
+    /// Review of #19085: a loop over a name with several values (one per
+    /// row of an enclosing loop) runs only on the rows whose value has items.
+    /// Inside it, each name that enclosing loop binds keeps only those rows'
+    /// values, so `if (run)` reads the `run` of a row that also has inner
+    /// rows; a name with several values bound anywhere else is withheld,
+    /// since which of its rows reach here is not tracked. Returns the tables
+    /// to restore once the body is walked; `None` when every row runs.
+    fn narrow_to_rows_that_run(
+        &mut self,
+        stmt: &Statement<'_>,
+    ) -> Option<Vec<Vec<(String, Vec<TableValue>)>>> {
+        let iterable = match stmt {
+            Statement::ForOfStatement(for_of) => &for_of.right,
+            Statement::ExpressionStatement(statement) => {
+                let Expression::CallExpression(call) = &statement.expression else {
+                    return None;
+                };
+                let Expression::StaticMemberExpression(member) = &call.callee else {
+                    return None;
+                };
+                if member.property.name.as_str() != "forEach" {
+                    return None;
+                }
+                &member.object
+            }
+            _ => return None,
+        };
+        let (source, enumeration) = iteration_source(iterable)?;
+        let Expression::Identifier(identifier) = source else {
+            return None;
+        };
+        let name = identifier.name.as_str();
+        let values = self.table_values(name)?;
+        let runs: Vec<bool> = values
+            .iter()
+            .map(|value| iterated(value, enumeration).is_some_and(|items| !items.is_empty()))
+            .collect();
+        if runs.iter().all(|runs| *runs) {
+            return None;
+        }
+        let depth = self
+            .levels
+            .iter()
+            .rposition(|level| level.iter().any(|(bound, _, _)| bound == name))?;
+        let outer = self.tables.clone();
+        for (level, tables) in self.tables.iter_mut().enumerate() {
+            if level == depth {
+                tables.retain(|(_, values)| values.len() == runs.len());
+                for (_, values) in tables.iter_mut() {
+                    *values = values
+                        .iter()
+                        .zip(&runs)
+                        .filter(|(_, runs)| **runs)
+                        .map(|(value, _)| value.clone())
+                        .collect();
+                }
+            } else {
+                tables.retain(|(_, values)| values.len() <= 1);
+            }
+        }
+        Some(outer)
     }
 
     /// A loop over literal table rows that has at least one row.
@@ -5536,8 +5614,12 @@ impl TestScope {
             Statement::ForOfStatement(for_of)
                 if !for_of.r#await && !may_leave_loop(&for_of.body) =>
             {
+                // A `var` binding is one variable shared by every pass, so a
+                // deferred callback (a `describe` body) reads the last row's
+                // value, not its own (review of #19085).
                 if let oxc_ast::ast::ForStatementLeft::VariableDeclaration(declaration) =
                     &for_of.left
+                    && declaration.kind != oxc_ast::ast::VariableDeclarationKind::Var
                     && let [declarator] = declaration.declarations.as_slice()
                     && let Some(items) = self.iteration_values(&for_of.right)
                 {
@@ -5570,6 +5652,20 @@ impl TestScope {
         let rows = truthiness(self.table_values(name)?)?;
         Some(if negated { rows.negated() } else { rows })
     }
+}
+
+/// The object a `for...of`/`.forEach` iterates (`x`, or the `x` of
+/// `Object.entries(x)`/`keys`/`values`) and which enumeration, if any.
+fn iteration_source<'b, 'a>(
+    iterable: &'b Expression<'a>,
+) -> Option<(&'b Expression<'a>, Option<Enumeration>)> {
+    Some(match runtime_expression(iterable) {
+        Expression::CallExpression(call) => {
+            let (enumeration, argument) = object_enumeration(call)?;
+            (runtime_expression(argument), Some(enumeration))
+        }
+        other => (other, None),
+    })
 }
 
 /// The pattern of a callback's first parameter, when it has no default.
@@ -5663,6 +5759,8 @@ fn known_literal(expression: &Expression<'_>, scope: &TestScope) -> Option<Itera
         .iter()
         .find(|(bound, _)| bound == name)
         .map(|(_, kind)| *kind)
+        // An object's own `includes` can empty it (review of #19085).
+        .filter(|kind| *kind != IterableLiteral::Object || !scope.table_uses.methods_called(name))
 }
 
 /// `for...of` / `.forEach` over a value known to yield at least one item: a

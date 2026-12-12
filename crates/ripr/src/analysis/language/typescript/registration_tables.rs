@@ -299,6 +299,11 @@ struct NameUse {
     /// The file may reach the container's elements some other way than by
     /// iterating it: a member read, a copying method, an alias.
     contents_reached: bool,
+    /// The file calls a method by name on it (`x.includes(...)`). The
+    /// method lists below describe the built-in array methods, so they say
+    /// nothing about an object literal, whose own `includes` can be any
+    /// function (review of #19085).
+    methods_called: bool,
 }
 
 /// Array methods that neither change the receiver nor hand out its elements.
@@ -419,6 +424,13 @@ impl TableUses {
                 .names
                 .get(name)
                 .is_none_or(|uses| !uses.container_touched)
+    }
+
+    /// The file calls a method by name on `name`. A table bound to an object
+    /// is then not known to stay as written: the listed methods are the
+    /// array built-ins, and an object can define its own under those names.
+    pub(crate) fn methods_called(&self, name: &str) -> bool {
+        self.names.get(name).is_some_and(|uses| uses.methods_called)
     }
 
     /// Stronger: the elements also stay as written. The name is declared
@@ -865,6 +877,7 @@ impl<'a> Visit<'a> for UseVisitor {
         {
             let method = member.property.name.as_str();
             let uses = self.entry(root.name.as_str());
+            uses.methods_called = true;
             if method == "forEach" {
                 uses.iterations += 1;
                 // A callback this pass cannot read, or one that also takes
@@ -1005,7 +1018,7 @@ impl<'a> Visit<'a> for UseVisitor {
 /// loop outside the statement. Function bodies are not entered, since a
 /// `return` there leaves only that function.
 pub(crate) fn may_exit_early(statement: &Statement<'_>) -> bool {
-    exits(statement, false, false)
+    exits(statement, false, false, &mut Vec::new())
 }
 
 /// Whether the body of a loop can end the loop before its last row: a
@@ -1057,47 +1070,69 @@ fn leaves(statement: &Statement<'_>, nested: bool) -> bool {
     }
 }
 
-fn exits(statement: &Statement<'_>, in_loop: bool, in_switch: bool) -> bool {
-    let any = |statements: &[Statement<'_>], in_loop: bool, in_switch: bool| {
+/// `labels` holds the labels of the statements being inspected: a labeled
+/// `break` or `continue` that targets one of them stays inside, so
+/// `done: { break done; }` lets the next statement run (review of #19085).
+fn exits<'s>(
+    statement: &'s Statement<'_>,
+    in_loop: bool,
+    in_switch: bool,
+    labels: &mut Vec<&'s str>,
+) -> bool {
+    fn any<'s>(
+        statements: &'s [Statement<'_>],
+        in_loop: bool,
+        in_switch: bool,
+        labels: &mut Vec<&'s str>,
+    ) -> bool {
         statements
             .iter()
-            .any(|statement| exits(statement, in_loop, in_switch))
-    };
+            .any(|statement| exits(statement, in_loop, in_switch, labels))
+    }
     match statement {
         Statement::ReturnStatement(_) => true,
-        Statement::ContinueStatement(statement) => statement.label.is_some() || !in_loop,
-        Statement::BreakStatement(statement) => {
-            statement.label.is_some() || !(in_loop || in_switch)
-        }
-        Statement::BlockStatement(block) => any(&block.body, in_loop, in_switch),
+        Statement::ContinueStatement(statement) => match &statement.label {
+            Some(label) => !labels.contains(&label.name.as_str()),
+            None => !in_loop,
+        },
+        Statement::BreakStatement(statement) => match &statement.label {
+            Some(label) => !labels.contains(&label.name.as_str()),
+            None => !(in_loop || in_switch),
+        },
+        Statement::BlockStatement(block) => any(&block.body, in_loop, in_switch, labels),
         Statement::IfStatement(statement) => {
-            exits(&statement.consequent, in_loop, in_switch)
+            exits(&statement.consequent, in_loop, in_switch, labels)
                 || statement
                     .alternate
                     .as_ref()
-                    .is_some_and(|alternate| exits(alternate, in_loop, in_switch))
+                    .is_some_and(|alternate| exits(alternate, in_loop, in_switch, labels))
         }
-        Statement::LabeledStatement(statement) => exits(&statement.body, in_loop, in_switch),
+        Statement::LabeledStatement(statement) => {
+            labels.push(statement.label.name.as_str());
+            let exits = exits(&statement.body, in_loop, in_switch, labels);
+            labels.pop();
+            exits
+        }
         Statement::TryStatement(statement) => {
-            any(&statement.block.body, in_loop, in_switch)
+            any(&statement.block.body, in_loop, in_switch, labels)
                 || statement
                     .handler
                     .as_ref()
-                    .is_some_and(|handler| any(&handler.body.body, in_loop, in_switch))
+                    .is_some_and(|handler| any(&handler.body.body, in_loop, in_switch, labels))
                 || statement
                     .finalizer
                     .as_ref()
-                    .is_some_and(|finalizer| any(&finalizer.body, in_loop, in_switch))
+                    .is_some_and(|finalizer| any(&finalizer.body, in_loop, in_switch, labels))
         }
-        Statement::ForStatement(statement) => exits(&statement.body, true, in_switch),
-        Statement::ForInStatement(statement) => exits(&statement.body, true, in_switch),
-        Statement::ForOfStatement(statement) => exits(&statement.body, true, in_switch),
-        Statement::WhileStatement(statement) => exits(&statement.body, true, in_switch),
-        Statement::DoWhileStatement(statement) => exits(&statement.body, true, in_switch),
+        Statement::ForStatement(statement) => exits(&statement.body, true, in_switch, labels),
+        Statement::ForInStatement(statement) => exits(&statement.body, true, in_switch, labels),
+        Statement::ForOfStatement(statement) => exits(&statement.body, true, in_switch, labels),
+        Statement::WhileStatement(statement) => exits(&statement.body, true, in_switch, labels),
+        Statement::DoWhileStatement(statement) => exits(&statement.body, true, in_switch, labels),
         Statement::SwitchStatement(statement) => statement
             .cases
             .iter()
-            .any(|case| any(&case.consequent, in_loop, true)),
+            .any(|case| any(&case.consequent, in_loop, true, labels)),
         _ => false,
     }
 }

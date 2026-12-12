@@ -312,6 +312,18 @@ need the values to be known:
   read, because which rows reached the arm is not tracked, so a second flag
   test or a loop over a per-row binding inside it is guarded again.
 
+Both readings take the values from the rows that reach the registration
+(review of #19085). A loop over a per-row binding runs only on the enclosing
+rows whose value has items, so inside it the other names of those rows keep
+only those rows' values, and a name with several values bound by any other
+loop is no longer read: `for (const [run, cases] of [[false, [row]], [true,
+[]]])` around `for (... of cases) { if (run) it(...) }` stays guarded, since no
+one row both sets `run` and has a case. A `for (var ...)` header binds no known
+values: a `var` is one variable for every pass, and a deferred `describe`
+callback reads it after the last pass. A `.forEach` whose callback is a
+generator is not walked, since `forEach` discards the generator without running
+its body.
+
 The literal says what runs only while the file leaves it as written. One pass
 over the file records how each name is used, and every use is unsafe unless
 listed (an allowlist). For the first-level reading of Rule 13 (the table is not
@@ -320,7 +332,12 @@ unrecognized method call, rebinding, alias, or use as an argument; reads of
 `.length`, index reads, `includes`/`indexOf`/`join`, `slice`/`concat`/`flat`/
 `at`, `push`/`unshift` (which only add), a spread (`[...rows]`), and
 `JSON.stringify(rows)`, `Array.from(rows)`, `Object.freeze(rows)` and
-`console.log(rows)` with that one argument are allowed. A callback method (`forEach`, `map`, `filter`,
+`console.log(rows)` with that one argument are allowed. The method rules name
+the array built-ins, so a table bound to an object, or a binding with an object
+among its values, is withheld once the file calls any method by name on it:
+an object literal can define its own `includes` (review of #19085). A file
+with a backslash anywhere runs the pass whatever its loops look like, since
+`rows.forE\u0061ch(...)` is `forEach`. A callback method (`forEach`, `map`, `filter`,
 `find`, `some`, `every`, `flatMap`, `reduce`, ...) is allowed only with a
 callback written in place that declares no parameter for the array the runtime
 passes last (at most element and index; accumulator, element and index for
@@ -356,8 +373,9 @@ The pass is scope-blind on purpose: a same-named local counts against the
 table.
 
 A statement that can leave its statement list early (a `return`, or a
-`continue`/`break` that targets an enclosing loop; nested function bodies are
-not entered) guards every later registration in that list with
+`continue`/`break` that targets an enclosing loop or a label outside the
+statement; nested function bodies are not entered, and `done: { break done; }`
+ends only its own block) guards every later registration in that list with
 `no earlier exit at <statement>`: `if (row.skip) continue;` may skip the
 registration on every pass. A registration written before the exit keeps the
 first-level credit of Rule 13, since the first pass reaches it. The row
