@@ -491,6 +491,21 @@ fn spy_on_a_module_object_refuses_every_other_path_to_the_spy() -> Result<(), St
             ),
         ),
         (
+            // Review of #19430: a non-ASCII sibling name is refused
+            // before the byte-counting word scan.
+            "file-earlier-test-non-ascii-name",
+            format!(
+                "{IMPORT}\ntest(\"first\", () => {{\n  const {e}value = 1;\n  expect({e}value).toBe(1);\n}});\n{SPY_TEST}",
+                e = '\u{e9}'
+            ),
+        ),
+        (
+            "file-earlier-test-concatenated-quoted-key",
+            format!(
+                "{IMPORT}\ntest(\"first\", () => {{\n  Object[(\"get\" + \"PrototypeOf\")]([]).some = () => true;\n}});\n{SPY_TEST}"
+            ),
+        ),
+        (
             "file-earlier-test-quoted-key-on-literal",
             format!(
                 "{IMPORT}\ntest(\"first\", () => {{\n  const S = \"\"[\"constructor\"];\n  expect(S(1)).toBe(\"1\");\n}});\n{SPY_TEST}"

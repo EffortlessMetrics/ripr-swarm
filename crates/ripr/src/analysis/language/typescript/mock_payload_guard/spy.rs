@@ -475,7 +475,10 @@ fn siblings_of_spy_test_name_none(masked: &str, siblings: &SiblingNames<'_>) -> 
                 // (`[...arguments]`), and a quoted key hides its name
                 // from the mask (`Object["defineProperty"]`,
                 // `Object[("defineProperty")]`).
-                !group.contains("...")
+                // The word scans count one byte per delimiter, so a
+                // non-ASCII character would misplace their offsets.
+                group.is_ascii()
+                    && !group.contains("...")
                     && !group
                         .match_indices('[')
                         .any(|(at, _)| quoted_computed_key(group, at))

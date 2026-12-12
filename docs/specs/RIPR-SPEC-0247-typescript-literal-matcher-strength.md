@@ -271,7 +271,8 @@ payload reads `mock_expectation` / strong when all of these hold:
   `defineProperty`, `setPrototypeOf`, `getPrototypeOf`,
   `getOwnPropertyDescriptor(s)` or `extend` even as a member, nor hold a
   spread (`...`) or a computed member key holding a string or template
-  (`x["k"]`, `x[("k")]`; an array literal such as `["a"]` is fine); it
+  (`x["k"]`, `x[("k")]`; an array literal such as `["a"]` is fine), nor
+  a non-ASCII character in code; it
   uses `jest`, `vi` and every other framework import (renamed or
   namespace ones included) only as `x.fn(`, and `expect` and imported
   `test` and `it` only as calls (each other route loads a live module instance
