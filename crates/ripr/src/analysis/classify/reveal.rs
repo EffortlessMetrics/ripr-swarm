@@ -1593,13 +1593,13 @@ impl TwinIndependence<'_> {
         let window = masked.get(..end).unwrap_or_default();
         // (position, right-hand side; None = unresolved)
         let mut events: Vec<(usize, Option<String>)> = Vec::new();
-        for (at, keyword) in window.match_indices("let ") {
-            if window[..at].chars().next_back().is_some_and(twin_ident) {
-                continue;
-            }
-            let rest = window[at + keyword.len()..].trim_start();
+        // `let` followed by any whitespace (`let\n d = ..`) starts a pattern.
+        for (at, rest) in twin_let_patterns(window) {
             let pattern = rest.split(['=', ';']).next().unwrap_or_default();
-            let simple = rest.strip_prefix("mut ").map_or(rest, str::trim_start);
+            let simple = rest
+                .strip_prefix("mut")
+                .filter(|after| after.starts_with(char::is_whitespace))
+                .map_or(rest, str::trim_start);
             if let Some(after) = simple.strip_prefix(binding)
                 && !after.starts_with(twin_ident)
             {
