@@ -6,7 +6,6 @@
 
 use crate::output::start_here_state::START_HERE_STALE_EVIDENCE;
 use serde_json::Value;
-use std::fs;
 use std::path::Path;
 
 pub(crate) const START_HERE_RIPR_VERSION_FIELD: &str = "ripr_version";
@@ -24,7 +23,9 @@ pub(crate) enum StartHereVersionFreshness {
 }
 
 pub(crate) fn start_here_json_version_freshness(json_path: &Path) -> StartHereVersionFreshness {
-    let Ok(text) = fs::read_to_string(json_path) else {
+    // `ripr doctor` reads this fixed checkout path; a FIFO there must read as
+    // unreadable, not block (#19025).
+    let Ok(text) = crate::bounded_input::read_repository_artifact(json_path) else {
         return StartHereVersionFreshness::Unreadable;
     };
     let Ok(packet) = serde_json::from_str::<Value>(&text) else {
