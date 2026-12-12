@@ -1209,6 +1209,17 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
    class. A method owner has no `alias` tokens: a class import alias is
    the class token again, so that branch no longer credits it (credit
    removed only).
+   The bound-receiver credit reads the method's return value, so two shapes
+   withhold it (#19409). A changed `self.<field>` store that no other line of
+   the owner reads, and an owner that does not `return self`, cannot reach the
+   returned value, so `self.total += amount * 2` before `return amount` is not
+   observed by `assert ledger.add(3) == 3`; a store the owner reads elsewhere
+   (`return self.total`) keeps the credit, and a test that reads the field
+   back is judged by the side-effect rule (17). A test that replaces the
+   method on an object, by assigning `<recv>.<method> = ...` or by a
+   `setattr`, `patch` or `monkeypatch` line naming the method as a string,
+   never runs the owner through that call, so the assertion earns no
+   bound-receiver credit (credit removed only).
 10. **Changed elements match whole literals.** For a dict or list literal
     change, a changed value is observed only when it appears in the
     assertion as a whole literal token: a number not adjacent to a digit,

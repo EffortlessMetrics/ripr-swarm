@@ -1,0 +1,3 @@
+<!-- section: Fixed -->
+
+- Python: an exact assertion on a method's return value, called on a receiver the test binds to the owner's class (inline or through a result local), no longer reads `exposed` when the changed line is a `self.<field>` store that no other line of the owner reads, so the returned value cannot carry it (`self.total += amount * 2` before `return amount`), or when the test replaces the method on the object before the call (`v.bump = lambda ...`, `setattr(v, "bump", ...)`, `patch.object(v, "bump", ...)`), so the owner never runs. A field store the owner's `return` reads, and a changed return expression, keep their credit (#19409).
