@@ -18,17 +18,17 @@ class = "shared-state"
 status = "fixed"
 issue = 11702
 first_seen = "2026-10-31"
-# #11299's ts-partial-summary-collapse-recurrence reports the same symptom
-# on src/calc.ts. Both PR revisions failed before #11338 landed at 12:27 UTC
-# on 2026-10-31. The two other #11299 failures have separate entries below.
+# The ts-partial-summary-collapse-recurrence reports from #11299 and the
+# main runs below all predate #11338 (2026-10-31 12:27 UTC). The other
+# two failures from #11299 have separate entries below.
 evidence = [
-    "run 41195638303 (main 3371ea49)",
-    "run 41190928102 (main 049bd0a6)",
-    "run 41188789260 (main 404a80d0)",
     "run 41146565122 (#11299, jobs 124372933286 and 124378398121, ecf9d40f7)",
     "run 41154350372 (#11299, job 124397950004, 8f57eda39)",
+    "run 41188789249 (main 404a80d0, job 124505573937)",
+    "run 41190928060 (main 049bd0a6, job 124508901422)",
+    "run 41195638310 (main 3371ea49, job 124521399355)",
 ]
-symptom = "parse_worker_failed limitation appears in an unrelated TypeScript test; the main coverage lane was red on 3 of 4 completed runs."
+symptom = "The summary assertion received parse_worker_failed for src/calc.ts in all six cited rust-coverage jobs."
 root_cause = "The #11132 fault injection keyed an armed panic by a relative path (src/calc.ts) that many tests shared. Under cargo test another test could hit that path and lose its parse worker. nextest runs one process per test. #11338 scoped the injection to the initiating thread and path. #11858 moved the summary test to synthetic gaps and unique paths."
 guard = "parse_worker_injection_is_scoped_to_the_arming_analysis"
 
