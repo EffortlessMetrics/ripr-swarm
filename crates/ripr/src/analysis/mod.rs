@@ -483,8 +483,9 @@ pub(crate) fn detect_python_test_frameworks(root: &Path) -> Vec<&'static str> {
 #[cfg(feature = "lang-typescript")]
 pub(crate) fn workspace_typescript_repo_readiness(root: &Path) -> Option<TypeScriptRepoReadiness> {
     use language::{
-        TsPackageConfidence, file_has_node_test_registration, is_test_file,
-        resolve_package_discovery, verify_command_for_test_file,
+        TsPackageConfidence, WorkspaceVitest, file_has_direct_vitest,
+        file_has_node_test_registration, is_test_file, resolve_package_discovery,
+        verify_command_for_test_file,
     };
 
     let files = workspace_preview_language_files(root)
@@ -511,6 +512,7 @@ pub(crate) fn workspace_typescript_repo_readiness(root: &Path) -> Option<TypeScr
     let mut runner_missing = 0usize;
     let mut package_manager_missing = 0usize;
     let mut discovery_cache = HashMap::new();
+    let workspace_vitest = WorkspaceVitest::discover(root);
 
     for file in &files {
         let file_is_test = is_test_file(file);
@@ -527,6 +529,16 @@ pub(crate) fn workspace_typescript_repo_readiness(root: &Path) -> Option<TypeScr
         if let Some(package_root) = discovery.package_root.as_ref() {
             package_roots.insert(display_readiness_path(package_root));
         }
+        let workspace_route =
+            workspace_vitest
+                .as_ref()
+                .filter(|_| file_is_test)
+                .and_then(|workspace| {
+                    workspace.route(discovery, file, root, || {
+                        file_has_direct_vitest(&root.join(file))
+                    })
+                });
+        let discovery = workspace_route.unwrap_or(discovery);
         best_confidence = max_ts_package_confidence(best_confidence, discovery.confidence);
         if file_is_test
             && verify_command_for_test_file(discovery, file, || {
