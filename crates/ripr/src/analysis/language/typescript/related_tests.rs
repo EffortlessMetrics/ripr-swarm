@@ -7142,9 +7142,11 @@ const MAX_GENERIC_TYPE_ARGUMENTS_LEN: usize = 512;
 /// of a call whose callee is the bare identifier `name`, the same standard
 /// `generic_owner_argument_list` applies to an observed expression. A list
 /// the scan cannot balance within the bound is no call (fail-closed). A
-/// list spread over several lines is no call either: the local-binding
-/// reader reads one initializer line, so its arguments would stay unread
-/// and a pinned boundary would read as a missing one (#18650 review).
+/// list spread over several lines is no call either: it was added when the
+/// local-binding reader read one initializer line, so its arguments would
+/// stay unread and a pinned boundary would read as a missing one (#18650
+/// review). That reader now reads a wrapped initializer whole (#19354); the
+/// one-line rule stays as this arm's own fail-closed bound.
 pub(crate) fn contains_generic_call_name(body_text: &str, name: &str) -> bool {
     if name.is_empty() {
         return false;
@@ -7166,9 +7168,7 @@ pub(crate) fn contains_generic_call_name(body_text: &str, name: &str) -> bool {
         };
         let end = idx + name.len() + open + close;
         // The whole call, name through the argument list's `)`, must sit on
-        // one line: the local-binding reader reads one initializer line, so
-        // a break before `(` or inside the arguments would relate a call
-        // whose arguments stay unread (#18650 review).
+        // one line (#18650 review; see the doc comment above).
         let rest = &body_text[end..];
         let gap = rest.len() - rest.trim_start_matches([' ', '\t']).len();
         if body_text[idx..end].contains('\n')

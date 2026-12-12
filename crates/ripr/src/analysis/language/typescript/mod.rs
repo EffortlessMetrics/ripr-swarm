@@ -172,6 +172,7 @@ mod literal_matcher_guard;
 mod local_constant;
 #[cfg(test)]
 mod local_constant_tests;
+mod local_initializer;
 mod lookup_table_guard;
 mod loop_bound_guard;
 mod match_object_guard;

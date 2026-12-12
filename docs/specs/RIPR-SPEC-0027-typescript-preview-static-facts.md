@@ -592,7 +592,11 @@ boundary without changing the guards (#4104 E):
   a nested helper's same-named `const`). A wrapper around the call, a
   derived value, a `let` reassigned after the call (plain or compound
   assignment, or an increment/decrement), or a twice-declared name stays
-  fail-closed.
+  fail-closed. This includes destructuring, loop writes and assignments
+  through a type assertion. Direct `eval` can also replace a mutable
+  result. A write to a different object's same-named property leaves
+  the binding intact. Comments inside a call do not change the input
+  that the assertion observes (#19354).
 - **Operand shapes the comparison parser previously rejected**: `?.`
   normalizes to member access and `??` reads as the nullish boundary
   comparison (quote-aware, so literal contents never normalize â€” and a

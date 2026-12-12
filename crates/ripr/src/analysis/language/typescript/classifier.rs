@@ -1658,7 +1658,7 @@ fn ts_effect_is_bare_identifier(text: &str) -> bool {
 /// ([`ts_test_local_is_mutated`]). None of those is affirmative evidence the
 /// local holds a foreign call's result.
 fn ts_effect_single_declaration_initializer(test: &TypeScriptTest, ident: &str) -> Option<String> {
-    let declaration = single_local_initializer(&test.body_text, ident)?;
+    let declaration = single_local_initializer(test, ident)?;
     if ts_test_local_is_mutated(test, ident) {
         return None;
     }
@@ -6992,10 +6992,7 @@ fn ts_observed_local_owner_call_arguments(
     // walk, so the resolver reuses its scope intervals instead of
     // re-deriving brace scoping.
     let scan = scan_body_lexical_facts(body_text, ident);
-    let init = single_local_initializer(body_text, ident)?;
-    if init.is_mutable && later_reassigns_ident(body_text, ident, init.value_start) {
-        return None;
-    }
+    let init = single_local_initializer(test, ident)?;
     // #7497: a local the test rewrites (`bo.adult = true`,
     // `Object.assign(bo, ...)`) or escapes to a non-assertion call
     // (`fix(bo)`) observes the test's own write rather than the owner call.
@@ -7010,7 +7007,7 @@ fn ts_observed_local_owner_call_arguments(
     {
         return None;
     }
-    let initializer = init.initializer;
+    let initializer = observed_without_comments(&init.initializer);
     let stripped = initializer
         .trim()
         .strip_prefix("await ")
@@ -7113,17 +7110,14 @@ fn assertion_observed_use_offsets(
 /// when the name is not declared exactly once through a single `=`.
 struct SingleLocalInitializer {
     initializer: String,
-    is_mutable: bool,
-    /// Byte offset where the initializer's value begins, so a reassignment
-    /// scan can start after the declaration's own `=`.
-    value_start: usize,
     /// Byte offset of the declared name token — the position whose enclosing
     /// brace scope decides lexical visibility (#4213 thread
     /// PRRT_kwDOSiSx0c6mUkkO).
     name_start: usize,
 }
 
-fn single_local_initializer(body: &str, ident: &str) -> Option<SingleLocalInitializer> {
+fn single_local_initializer(test: &TypeScriptTest, ident: &str) -> Option<SingleLocalInitializer> {
+    let body = test.body_text.as_str();
     let body_bytes = body.as_bytes();
     let mut declarations: Vec<SingleLocalInitializer> = Vec::new();
     let mut search_from = 0;
@@ -7155,7 +7149,7 @@ fn single_local_initializer(body: &str, ident: &str) -> Option<SingleLocalInitia
         if !is_const_decl && !is_mutable_decl {
             continue;
         }
-        let mutable = is_mutable_decl;
+
         let mut cursor = after;
         while cursor < body.len() && body_bytes[cursor].is_ascii_whitespace() {
             cursor += 1;
@@ -7169,14 +7163,10 @@ fn single_local_initializer(body: &str, ident: &str) -> Option<SingleLocalInitia
             continue;
         }
         let rhs_start = cursor + 1;
-        let rhs_end = body[rhs_start..]
-            .find([';', '\n'])
-            .map(|p| rhs_start + p)
-            .unwrap_or(body.len());
+        let rhs_end = super::local_initializer::initializer_end(test, abs)?;
+        let initializer = body.get(rhs_start..rhs_end)?.to_string();
         declarations.push(SingleLocalInitializer {
-            initializer: body[rhs_start..rhs_end].to_string(),
-            is_mutable: mutable,
-            value_start: rhs_start,
+            initializer,
             name_start: abs,
         });
     }
@@ -7194,66 +7184,6 @@ fn match_is_inside_comment(body: &str, abs: usize) -> bool {
     let line_start = body[..abs].rfind('\n').map(|idx| idx + 1).unwrap_or(0);
     let prefix = &body[line_start..abs];
     prefix.contains("//") || prefix.trim_start().starts_with('*')
-}
-
-/// `true` when the body mutates `ident` at or after byte offset `from` — a
-/// plain reassignment (`<ident> = ...`, single `=`), a compound assignment
-/// (`<ident> += ...`, `||=`, `**=`, ... — the same family the Rust
-/// `value_resolution::is_assignment_operator` guard rejects), or an
-/// increment/decrement touching the binding (`result++`, `--result`). A
-/// `let` initializer's value may no longer be the owner call by the time it
-/// is observed.
-fn later_reassigns_ident(body: &str, ident: &str, from: usize) -> bool {
-    fn is_ident_byte(b: u8) -> bool {
-        b.is_ascii_alphanumeric() || b == b'_' || b == b'$'
-    }
-    const COMPOUND_ASSIGNMENTS: [&str; 15] = [
-        "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "**=", "<<=", ">>=", ">>>=", "||=", "&&=",
-        "??=",
-    ];
-    let body_bytes = body.as_bytes();
-    let mut search_from = from;
-    while let Some(pos) = body[search_from..].find(ident) {
-        let abs = search_from + pos;
-        let before_ok = abs == 0 || !is_ident_byte(body_bytes[abs - 1]);
-        let after = abs + ident.len();
-        let after_ok = after >= body.len() || !is_ident_byte(body_bytes[after]);
-        search_from = after.max(abs + 1);
-        if !(before_ok && after_ok) {
-            continue;
-        }
-        // Prefix increment/decrement writes the binding (`--result`).
-        if body[..abs].trim_end().ends_with("++") || body[..abs].trim_end().ends_with("--") {
-            return true;
-        }
-        let mut cursor = after;
-        while cursor < body.len() && body_bytes[cursor].is_ascii_whitespace() {
-            cursor += 1;
-        }
-        let rest = &body[cursor.min(body.len())..];
-        let next = body_bytes.get(cursor + 1).copied();
-        let prev = if cursor > 0 {
-            Some(body_bytes[cursor - 1])
-        } else {
-            None
-        };
-        // Plain `<ident> = ...`: a single `=`, not `==`, `=>`, or the tail of
-        // `!=` / `<=` / `>=`.
-        let plain_assign = rest.starts_with('=')
-            && next != Some(b'=')
-            && next != Some(b'>')
-            && !matches!(prev, Some(b'!') | Some(b'<') | Some(b'>'));
-        // Postfix increment/decrement or a compound assignment also mutates
-        // the binding, so the initializer's value is no longer what the
-        // assertion observes.
-        let mutating_assign = COMPOUND_ASSIGNMENTS.iter().any(|op| rest.starts_with(op))
-            || rest.starts_with("++")
-            || rest.starts_with("--");
-        if plain_assign || mutating_assign {
-            return true;
-        }
-    }
-    false
 }
 
 /// #7497: `true` when the test body mutates or escapes the bare local
@@ -7494,9 +7424,8 @@ fn ts_test_local_is_mutated(test: &TypeScriptTest, ident: &str) -> bool {
         "??=",
     ];
     for &at in &occurrences {
-        // `++bo.x` / `--bo.x` rewrites the object (the same prefix
-        // heuristic `later_reassigns_ident` uses for the binding itself),
-        // and `delete bo.x` removes the field.
+        // `++bo.x` and `--bo.x` rewrite the object, and `delete bo.x`
+        // removes the field.
         let before = masked[..at].trim_end();
         if before.ends_with("++") || before.ends_with("--") {
             return true;
@@ -7578,7 +7507,9 @@ fn ts_test_local_is_mutated(test: &TypeScriptTest, ident: &str) -> bool {
         // chain is involved. Declarations (`const bo = ...`,
         // `function bo`, `type bo = ...`), comparisons (`==`), arrows
         // (`bo => ...`), and keys/labels/annotations are not writes.
-        if !chained {
+        // A same-named property such as `o.r = 1` never replaces a
+        // local `r`. Keep a spread/rest target on the conservative path.
+        if !chained && (!before.ends_with('.') || before.ends_with("...")) {
             let prev_word = masked[..at]
                 .trim_end()
                 .rsplit(|c: char| !is_ident_char(c))
@@ -8439,7 +8370,12 @@ pub(crate) fn balanced_call_arguments(inner: &str) -> Option<Vec<String>> {
                 if !last.is_empty() {
                     arguments.push(last.to_string());
                 }
-                return Some(arguments);
+                return Some(
+                    arguments
+                        .into_iter()
+                        .map(super::local_initializer::without_redundant_parentheses)
+                        .collect(),
+                );
             }
             ')' | ']' | '}' => {
                 if closers.pop()? != ch {
