@@ -2720,7 +2720,7 @@ pub(super) fn binding_target_for_construction(
 /// Counts direct assignments `name = ...` (whole-token target, not `==`, not an
 /// augmented assignment, not a substring of a longer identifier or an attribute
 /// like `self.name`) across the test body, so a reassigned binding is rejected.
-fn assignment_count(body_text: &str, name: &str) -> usize {
+pub(super) fn assignment_count(body_text: &str, name: &str) -> usize {
     body_text
         .lines()
         .filter(|line| {
