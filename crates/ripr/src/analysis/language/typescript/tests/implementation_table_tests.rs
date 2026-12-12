@@ -495,3 +495,62 @@ fn namespace_picks_refuse_a_replaced_or_unselected_implementation() -> Result<()
     }
     Ok(())
 }
+
+#[test]
+fn namespace_picks_relate_forwarded_values_without_oracle_credit() {
+    let owner = module_value_owner("alphabet");
+    let sources = std::collections::HashMap::from([
+        (
+            owner.file.clone(),
+            "export let alphabet = 'abc';".to_string(),
+        ),
+        (
+            PathBuf::from("src/node.ts"),
+            "import { alphabet } from './owners'; export { alphabet };".to_string(),
+        ),
+        (
+            PathBuf::from("src/other.ts"),
+            "export let alphabet = 'xyz';".to_string(),
+        ),
+    ]);
+    let files: Vec<_> = sources.keys().cloned().collect();
+    let index = ReExportIndex::build(&files, &sources, Path::new(""), None, |_| false);
+    for (label, module, body, expected) in [
+        ("direct", "owners", "expect(alphabet.length).toBe(3)", true),
+        ("forwarded", "node", "expect(alphabet.length).toBe(3)", true),
+        ("other", "other", "expect(alphabet.length).toBe(3)", false),
+        (
+            "shadow",
+            "node",
+            "let alphabet = 'xyz'; expect(alphabet.length).toBe(3)",
+            false,
+        ),
+        (
+            "property",
+            "node",
+            "expect(obj.alphabet.length).toBe(3)",
+            false,
+        ),
+        ("text", "node", "expect('alphabet').toContain('a')", false),
+    ] {
+        let tests = extract_tests(
+            Path::new("tests/values.test.ts"),
+            &format!(
+                "import * as impl from '../src/{module}'; let {{ alphabet }} = impl; test('length', () => {{ {body} }});"
+            ),
+        );
+        assert_eq!(tests.len(), 1, "{label}");
+        let relation_index = RelationIndex::build(&tests, &index);
+        let candidates =
+            related_test_candidates(&owner, &tests, None, &index, None, &relation_index);
+        assert_eq!(candidates.len(), usize::from(expected), "{label}");
+        for candidate in candidates {
+            assert_eq!(
+                candidate.relation,
+                TypeScriptRelationKind::ModuleValueUse,
+                "{label}"
+            );
+            assert!(!candidate.relation.uses_oracle(), "{label}");
+        }
+    }
+}

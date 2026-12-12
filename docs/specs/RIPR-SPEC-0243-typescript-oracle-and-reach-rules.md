@@ -2352,7 +2352,9 @@ as namespace member calls. Writes to the picked name, shadowing, opaque
 code, computed keys, defaults, rest and renamed bindings withhold this
 reading. A tagged loop also refuses a reassigned selector, a body that
 can skip iterations, or a test callback that reads the selector. A guarded
-sibling registration supplies no member credit.
+sibling registration supplies no member credit. A bare use of a selected
+module value, including one forwarded through a bounded re-export chain,
+relates as `ModuleValueUse` without oracle credit.
 
 A loop that runs one suite over a table of namespace imports calls each
 module's export (#13592, unjs/ohash `test/crypto.test.ts`). With
