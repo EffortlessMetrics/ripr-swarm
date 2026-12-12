@@ -807,6 +807,27 @@ witness it reduces to is the RIPR-SPEC-0027 boundary witness, so only a
 change to the witness rules (such as the owner-call spellings in state 2,
 #16452) moves a class.
 
+### Exact discriminator coverage (TypeScript)
+
+Each ordinary TypeScript candidate retains its owner path, complete assertion
+inventory, family selection and predicate activation together (#5504).
+The public row and the changed-sink check read that same selection. A strong
+assertion on a different surface cannot donate its observation to the selected
+one. Aggregate classification continues to consider all eligible assertions.
+
+For a concrete gap, the selected assertion can establish exact coverage of
+a returned literal, the changed field's literal, a built-in error class swap
+or a credited mock call's literal argument (#5529). A direct relational check,
+a broad throw check or an unchanged class check across a message edit can
+observe the surface without pinning its changed value. Only that latter
+coverage state carries a reference to the changed discriminator. A sibling
+field retains its other-sink result. Dynamic operands and unresolved targets
+cannot claim exact coverage. Predicates keep their own boundary activation,
+and TypeScript produces no match-arm discriminator.
+
+This internal evidence leaves the verdict, public miss vocabulary and
+finding-wide missing discriminators unchanged.
+
 ## Required Evidence
 
 - A unit test that a test whose assertions match nothing is listed as

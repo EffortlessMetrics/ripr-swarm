@@ -567,10 +567,13 @@ fn class_gate_withholds_every_row_miss() -> Result<(), String> {
                     unchanged_shorthand: None,
                     key_change: None,
                 },
-                boundary_fact: None,
+                discriminator: None,
+                error_facts: &ErrorChangeFacts::default(),
             },
-            &candidates,
-            &[TypeScriptPredicateActivation::NotApplicable],
+            &[row_evidence::RowEvidence::new(
+                candidates[0],
+                Some(&shape.family),
+            )],
             &mut rows,
         );
         rows.into_iter().map(|row| row.miss).collect::<Vec<_>>()
@@ -614,32 +617,62 @@ fn missing_input_without_a_boundary_fact_carries_no_support() -> Result<(), Stri
     let pin_facts = PinFacts::default();
     let mut rows = related_tests_for_candidates(&candidates, Some(&shape.family));
     assign_row_misses(
-        &TsRowMissContext {
+        &TsRowMissContext::for_test(
+            &shape,
+            RETURN_CHANGE.text,
+            &owner,
+            &mock_facts,
+            &pin_facts,
+            &Default::default(),
+            &ErrorChangeFacts::default(),
+        ),
+        &[row_evidence::RowEvidence {
+            activation: TypeScriptPredicateActivation::MissedBoundary,
+            ..row_evidence::RowEvidence::new(candidates[0], Some(&shape.family))
+        }],
+        &mut rows,
+    );
+    let [row] = rows.as_slice() else {
+        return Err(format!("expected one related test, got {rows:?}"));
+    };
+    assert_eq!(row.miss, Some(RelatedTestMiss::MissingInput));
+    assert!(row.miss_support.is_none());
+    Ok(())
+}
+
+impl<'a> TsRowMissContext<'a> {
+    /// The mapper and the discriminator tests start with the same empty
+    /// observation inputs. Each caller supplies only its own changed facts.
+    pub(super) fn for_test(
+        probe_shape: &'a TypeScriptProbeShape,
+        line_text: &'a str,
+        owner: &'a TypeScriptOwner,
+        mock_facts: &'a MockCallFacts,
+        pin_facts: &'a PinFacts,
+        push_facts: &'a super::push_argument_guard::PushArgumentFacts,
+        error_facts: &'a ErrorChangeFacts,
+    ) -> Self {
+        Self {
             class: &ExposureClass::WeaklyExposed,
             static_limited: false,
-            probe_shape: &shape,
-            line_text: RETURN_CHANGE.text,
-            owner: &owner,
+            probe_shape,
+            line_text,
+            owner,
             alias_map: None,
             workspace_root: None,
             credits: CreditFacts {
-                mock_facts: &mock_facts,
-                pin_facts: &pin_facts,
-                push_facts: &Default::default(),
+                mock_facts,
+                pin_facts,
+                push_facts,
                 changed_field: None,
                 changed_fields: &[],
                 unchanged_shorthand: None,
                 key_change: None,
             },
-            boundary_fact: None,
-        },
-        &candidates,
-        &[TypeScriptPredicateActivation::MissedBoundary],
-        &mut rows,
-    );
-    assert_eq!(rows[0].miss, Some(RelatedTestMiss::MissingInput));
-    assert!(rows[0].miss_support.is_none());
-    Ok(())
+            discriminator: None,
+            error_facts,
+        }
+    }
 }
 
 fn rejected_source(body: &str) -> String {

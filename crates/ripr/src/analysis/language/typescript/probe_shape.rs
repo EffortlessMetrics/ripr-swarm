@@ -1670,7 +1670,7 @@ fn operand_looks_like_call(value: &str) -> bool {
     value.contains('(') || value.contains(')')
 }
 
-fn typescript_call_parts(line_text: &str) -> Option<(String, String)> {
+pub(super) fn typescript_call_parts(line_text: &str) -> Option<(String, String)> {
     let mut text = line_text
         .trim()
         .strip_prefix("await ")
