@@ -4,7 +4,9 @@ id = "RIPR-SPEC-0028"
 tests = [
   "crates/ripr/tests/python_guarded_rebinding_boundary.rs::a_rebinding_no_call_takes_leaves_the_boundary_placeable",
   "crates/ripr/tests/python_guarded_rebinding_boundary.rs::a_rebinding_a_call_can_take_keeps_the_existing_reading",
+  "crates/ripr/tests/python_guarded_rebinding_boundary.rs::widening_equality_does_not_require_an_equal_input",
 ]
 code = [
+  "crates/ripr/src/analysis/language/python/boundary.rs",
   "crates/ripr/src/analysis/language/python/boundary/guarded_rebinding.rs",
 ]
