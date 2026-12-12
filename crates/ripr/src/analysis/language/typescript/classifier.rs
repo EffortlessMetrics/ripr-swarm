@@ -8806,11 +8806,18 @@ fn argument_pins_length(
             // A later initializer can reassign an earlier parameter before
             // the body runs. A Unicode escape can hide a write from the
             // body scanner, which compares the spelling of each name.
+            // For `str => ...` the first parentheses belong to the body.
+            // The sole bare parameter cannot have a default initializer.
+            let bare_arrow = owner.params.as_slice() == [base]
+                && source
+                    .split_once("=>")
+                    .is_some_and(|(head, _)| head.trim() == base);
             !source.contains("\\u")
                 && identifier_offsets(source, "arguments").is_empty()
                 && identifier_offsets(source, "eval").is_empty()
-                && super::guard_entry_guard::parameter_defaults(source, &owner.params)
-                    .is_some_and(|defaults| !defaults.contains(&true))
+                && (bare_arrow
+                    || super::guard_entry_guard::parameter_defaults(source, &owner.params)
+                        .is_some_and(|defaults| !defaults.contains(&true)))
                 && ts_parameter_is_stable(source, base)
         })
 }

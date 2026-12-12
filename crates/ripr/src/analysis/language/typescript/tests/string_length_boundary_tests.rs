@@ -9,13 +9,22 @@ fn length_finding(
     pad: &str,
     prefix: &str,
 ) -> Result<Finding, String> {
-    let root = ts_unique_tempdir(label)?;
     let added =
         format!("  if (typeof str !== 'string' || str.length === 0 || str.length >= {length}) {{");
     let source = format!(
         "export function parse(str: string, {pad}): number {{\n{prefix}\n{added}\n    throw new Error('invalid');\n  }}\n  return 1;\n}}\n"
     );
-    ts_write_file(&root.join("src/parse.ts"), &source)?;
+    analyze_length(label, arguments, &source, added)
+}
+
+fn analyze_length(
+    label: &str,
+    arguments: &str,
+    source: &str,
+    added: String,
+) -> Result<Finding, String> {
+    let root = ts_unique_tempdir(label)?;
+    ts_write_file(&root.join("src/parse.ts"), source)?;
     ts_write_file(
         &root.join("tests/parse.test.ts"),
         &format!(
@@ -102,6 +111,36 @@ fn only_the_stable_receiver_can_supply_a_literal_length() -> Result<(), String> 
             "{label}: {:?}",
             finding.missing
         );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_bare_arrow_parameter_does_not_borrow_parentheses_from_the_body() -> Result<(), String> {
+    for (label, args, header, prefix, expected) in [
+        ("plain", "'ab'", "str =>", "", ExposureClass::Exposed),
+        ("short", "'a'", "str =>", "", ExposureClass::WeaklyExposed),
+        (
+            "rebound",
+            "'ab'",
+            "str =>",
+            "  str = 'a';",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "arrow-default",
+            "'ab'",
+            "(str, pad = (str = 'a')) =>",
+            "",
+            ExposureClass::WeaklyExposed,
+        ),
+    ] {
+        let added = "  if (str.length >= 2) {";
+        let source = format!(
+            "export const parse = {header} {{\n{prefix}\n{added}\n    return 0;\n  }}\n  return 1;\n}};\n"
+        );
+        let finding = analyze_length(label, args, &source, added.to_string())?;
+        assert_eq!(finding.class, expected, "{label}: {:?}", finding.missing);
     }
     Ok(())
 }
