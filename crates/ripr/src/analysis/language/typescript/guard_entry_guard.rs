@@ -123,6 +123,68 @@ pub(crate) fn isolated_throw_after_return(
     })
 }
 
+/// An inline guard shares its line with the throw. Only the message may
+/// change, so the same condition must exclude the throw on both sides.
+/// The caller has checked the message diff and the unique throw site.
+pub(crate) fn inline_throw_guard(
+    source: &str,
+    start_line: usize,
+    line: usize,
+    changed: &str,
+    name: &str,
+    params: &[String],
+) -> Option<GuardCondition> {
+    if line.checked_sub(start_line) != Some(1) || source.contains('\r') {
+        return None;
+    }
+    let mut lines = source.lines().map(str::trim);
+    let header = lines.next()?;
+    let header = header.strip_prefix("export ").unwrap_or(header);
+    let (bindings, tail) = header
+        .strip_prefix(&format!("function {name}("))?
+        .split_once(')')?;
+    if !matches!(tail.trim(), "{" | ": number {")
+        || bindings.split(',').count() != params.len()
+        || lines.next()? != changed.trim()
+    {
+        return None;
+    }
+    for (binding, param) in bindings.split(',').zip(params) {
+        let binding = binding.trim();
+        if binding != param
+            && !binding
+                .split_once(':')
+                .is_some_and(|(p, t)| p.trim() == param && t.trim() == "number")
+        {
+            return None;
+        }
+    }
+    let (condition, statement) = changed
+        .trim()
+        .strip_prefix("if")?
+        .trim_start()
+        .strip_prefix('(')?
+        .split_once(')')?;
+    let (param, zero) = condition.split_once("===")?;
+    let message = statement
+        .trim()
+        .trim_end_matches(';')
+        .strip_prefix("throw new Error(")?
+        .strip_suffix(')')?;
+    if zero.trim() != "0"
+        || param.trim() == "undefined"
+        || !params.iter().any(|p| p == param.trim())
+        || !matches!(parse_literal(message), Some(Lit::Str(_)))
+    {
+        return None;
+    }
+    Some(GuardCondition {
+        text: condition.trim().to_owned(),
+        want: true,
+        ..GuardCondition::default()
+    })
+}
+
 /// The `if` / `else if` / `else` conditions enclosing the changed line, from
 /// the owner's own source, or `None` when the line is not exactly located or
 /// sits under no readable conditional arm. A first-level `if` before the line
