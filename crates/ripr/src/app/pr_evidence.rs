@@ -166,6 +166,14 @@ fn write_workspace_delta(
             Some(PR_EVIDENCE_GIT_DEADLINE),
         )
         .map_err(|err| format!("materialize {label} revision {revision}: {err}"))?;
+        // The materialized revision is the whole repository the snapshot may
+        // read (#19196). Without a `.git` entry, configuration discovery and
+        // Git walk on into the temporary directory's ancestors, so a
+        // `ripr.toml` or a repository above it would shape both snapshots.
+        // An empty `.git` file ends both walks here; pilot records the
+        // current change as unavailable, as it does outside a repository.
+        fs::write(tree.join(".git"), "")
+            .map_err(|err| format!("bound {label} snapshot tree: {err}"))?;
         let output = tree.with_file_name("pilot-output");
         pilot(&tree, &output).map_err(|err| format!("{label} snapshot failed: {err}; address the reported error and rerun `ripr pr-evidence --canonical-delta`"))?;
         let text = fs::read_to_string(output.join("repo-exposure.json"))
