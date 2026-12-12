@@ -39,21 +39,21 @@
         "infect": {"state":"yes","confidence":"medium","summary":"Reachable tests can plausibly activate this changed behavior"},
         "propagate": {"state":"unknown","confidence":"low","summary":"Propagation is not statically obvious from syntax-first analysis"},
         "observe": {"state":"yes","confidence":"medium","summary":"A related test observes a value or effect near the changed behavior"},
-        "discriminate": {"state":"yes","confidence":"medium","summary":"Strong oracle found: exact error variant assertion"}
+        "discriminate": {"state":"weak","confidence":"medium","summary":"Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)"}
        },
       "evidence_stages": [
         {"stage":"reach","state":"yes","confidence":"medium"},
         {"stage":"infect","state":"yes","confidence":"medium"},
         {"stage":"propagate","state":"unknown","confidence":"low"},
         {"stage":"observe","state":"yes","confidence":"medium"},
-        {"stage":"discriminate","state":"yes","confidence":"medium"}
+        {"stage":"discriminate","state":"weak","confidence":"medium"}
       ],
-      "evidence_path": ["reach yes: Related tests appear to reach pay: large_amounts_are_refused", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation unknown: Propagation is not statically obvious from syntax-first analysis", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator not established (propagation_unknown); related oracle: Strong oracle found: exact error variant assertion", "local flow reaches unknown sink: error value is built in a closure or async block, not returned by the owner; propagation unknown (line 10)", "related test tests/check.rs:4 large_amounts_are_refused uses strong exact error variant oracle: assert_eq!(pay(2000), Err(PayError::Code(8)));", "source assertion argument value 8 at line 5", "source enum variant value PayError::Code at line 5", "source function argument value amount = 2000 at line 5"],
+      "evidence_path": ["reach yes: Related tests appear to reach pay: large_amounts_are_refused", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation unknown: Propagation is not statically obvious from syntax-first analysis", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator weak: Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "local flow reaches unknown sink: error value is built in a closure or async block, not returned by the owner; propagation unknown (line 10)", "related test tests/check.rs:4 large_amounts_are_refused uses strong exact error variant oracle: assert_eq!(pay(2000), Err(PayError::Code(8)));", "source assertion argument value 8 at line 5", "source enum variant value PayError::Code at line 5", "source function argument value amount = 2000 at line 5"],
       "flow_sinks": [
         {"kind":"unknown","text":"error value is built in a closure or async block, not returned by the owner; propagation unknown","line":10}
       ],
-      "evidence": ["A related test observes a value or effect near the changed behavior", "Propagation is not statically obvious from syntax-first analysis", "Reachable tests can plausibly activate this changed behavior", "Related tests appear to reach pay: large_amounts_are_refused", "Strong oracle found: exact error variant assertion"],
-      "missing": ["No clear propagation path from changed behavior to an observable sink"],
+      "evidence": ["A related test observes a value or effect near the changed behavior", "Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "Propagation is not statically obvious from syntax-first analysis", "Reachable tests can plausibly activate this changed behavior", "Related tests appear to reach pay: large_amounts_are_refused"],
+      "missing": ["No clear propagation path from changed behavior to an observable sink", "No exact error variant discriminator was detected"],
       "assertion_texts": {
         "5": "assert_eq!(pay(2000), Err(PayError::Code(8)));"
       },
