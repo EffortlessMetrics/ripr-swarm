@@ -12,3 +12,16 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — typescript_only_elsewhere_in_file (2)
+
+Reason:
+RIPR-SPEC-0243: recovery kind verify_separately after #17714
+
+Command:
+`cargo xtask goldens bless typescript_only_elsewhere_in_file --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
