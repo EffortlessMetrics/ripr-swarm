@@ -1,0 +1,7 @@
+[[extend]]
+id = "RIPR-SPEC-0243"
+code = [
+  "crates/ripr/src/analysis/language/typescript/guard_entry_guard.rs",
+  "crates/ripr/src/analysis/language/typescript/classifier.rs",
+]
+tests = ["crates/ripr/src/analysis/language/typescript/tests/infection_tests.rs::an_inline_throw_message_requires_a_call_entering_the_same_guard"]
