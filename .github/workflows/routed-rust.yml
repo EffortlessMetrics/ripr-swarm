@@ -1147,6 +1147,8 @@ jobs:
             --test spec_template_contract \
             --test pr_readiness_workflow_contract \
             --test executable_frontdoor
+      - name: Check native queue group before docs precommit
+        uses: ./.github/actions/queue-group-current
       - name: Doc/spec gates (full precommit table)
         env:
           RIPR_POLICY_PREFLIGHT_RECEIPT: target/ripr/reports/policy-preflight.json

@@ -142,6 +142,10 @@ proof. The action has no qualification or cancellation authority: a withheld
 phase fails its job, preserving the required Result's refusal of incomplete
 proof. Work already running and diagnostic artifact retention are unchanged.
 
+The docs-only job uses the same check between the Markdown contract tests
+and the full precommit table. This costs at most one ref read per docs-only
+merge group.
+
 Each queue run also starts `cancel-superseded-queue-runs` (#17438), a job that
 checks out nothing and feeds no Result. It lists the other queued and
 in-progress `merge_group` runs of this workflow, every page of both lists, and
@@ -2629,7 +2633,10 @@ configure the workflow, so changing a mode never means editing the file:
 - `RIPR_SUMMARY_COMMENT` controls the one summary comment on the pull request
   conversation. `true` (the default) posts a short digest of the changed-behavior
   findings and updates that same comment on every push, so a reviewer sees the
-  result without opening the Actions run; `false` turns it off. A clean pull
+  result without opening the Actions run; `false` turns it off. Each row names
+  where the change is, the changed code with its function's short name, and
+  what the tests may miss: the missing check when RIPR has one, otherwise the
+  row's reason (#17807). A clean pull
   request gets no comment, and a comment left by an earlier push is updated to
   say the findings are gone. It is skipped for fork and Dependabot pull
   requests, whose token cannot write; those still get the job summary, check

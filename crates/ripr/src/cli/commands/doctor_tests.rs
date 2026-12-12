@@ -1,5 +1,8 @@
 use super::super::tests::{args, unique_command_test_dir};
 use super::*;
+use crate::process_owner::program_path::{
+    is_cwd_path_entry, path_command_candidates, path_command_in,
+};
 
 #[test]
 fn rust_scope_skip_reason_matches_only_non_rust_scope_reasons() {
