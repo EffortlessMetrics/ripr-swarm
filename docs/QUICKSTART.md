@@ -649,14 +649,21 @@ adds `python` or `typescript` when `init` detects that project (for example
 authoritative: a preview language it does not name is no longer auto-enabled.
 Add a language you start using later. Marker-based detection applies
 whenever no `enabled` list is set, so a `ripr.toml` that only tunes other
-settings keeps the detected languages. On a PR, read the summary comment it posts on the
-conversation (one comment, updated on every push; same-repository PRs only), then the job summary
-and the linked artifacts for the evidence and suggested test.
-The summary comment and the changed-line annotations list Rust findings. For
-changed Python, TypeScript or JavaScript files, read the job summary: it
-counts their findings and names the first one, and the full list is
-`ripr/pr/check.json` in the `ripr-reports` artifact (with code scanning on,
-each also appears as a code-scanning comment on its line).
+settings keeps the detected languages.
+
+On a PR, start with the job summary. The full list of changed-line
+findings is in `ripr/pr/check.json` in the `ripr-reports` artifact.
+For eligible findings, the workflow adds changed-line annotations and, by
+default, updates one summary comment on the conversation. Fork and
+Dependabot PRs skip the comment.
+
+A PR that changes only Python, TypeScript or JavaScript can get both
+[annotations and a summary comment](CI.md#pr-test-guidance-annotations).
+If the PR also changes Rust production code, the annotations and comment
+show Rust findings. Use the job summary and artifact for the other
+languages. With code scanning enabled, SARIF can also add comments on
+changed lines.
+
 The generated workflow is non-blocking by default; a policy gate is a separate,
 explicit adoption decision. It also uploads SARIF to the Security tab; that needs
 code scanning (free on public repositories, GitHub Code Security on private
