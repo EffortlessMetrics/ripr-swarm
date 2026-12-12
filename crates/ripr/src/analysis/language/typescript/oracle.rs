@@ -2142,6 +2142,11 @@ impl TypeScriptAssertionBindings {
     /// imported library, so crediting it would credit a local helper.
     pub(crate) fn without_shadowed(&self, is_shadowed: impl Fn(&str) -> bool) -> Self {
         Self {
+            vitest_for_context: self
+                .vitest_for_context
+                .as_ref()
+                .filter(|local| !is_shadowed(local))
+                .cloned(),
             assert_objects: self
                 .assert_objects
                 .iter()
