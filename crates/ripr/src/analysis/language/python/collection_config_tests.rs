@@ -886,6 +886,78 @@ fn single_inifile_collection_rules_are_unchanged() -> Result<(), String> {
     )
 }
 
+/// #17845 review: a condition-free `xfail` row runs as an ordinary case under
+/// `--runxfail`, so the cases that leave it out are not the input set. A
+/// project whose pytest configuration sets (or may set) that option keeps
+/// the table unread; without it the row stays out.
+#[test]
+fn runxfail_in_addopts_keeps_an_xfail_table_unread() -> Result<(), String> {
+    let test_file = "tests/test_calc.py";
+    let source = "import pytest\nfrom calc import price\n\n\n@pytest.mark.parametrize(\"n\", [1, pytest.param(70, marks=pytest.mark.xfail)])\ndef test_price(n):\n    assert price(n) == 2 * n\n";
+    let read = |label: &str,
+                config: Option<(&str, &str)>|
+     -> Result<Option<PythonParametrizeCasesView>, String> {
+        let root = scratch(label)?;
+        write(&root, test_file, source)?;
+        if let Some((path, text)) = config {
+            write(&root, path, text)?;
+        }
+        let mut tests = extract_source_facts(Path::new(test_file), source).tests;
+        apply_collection_config(&mut tests, &root);
+        let _ = std::fs::remove_dir_all(&root);
+        let [test] = tests.as_slice() else {
+            return Err(format!("{label}: expected one test, got {}", tests.len()));
+        };
+        Ok(test.parametrize.as_ref().map(|cases| {
+            (
+                cases
+                    .cases
+                    .iter()
+                    .filter_map(|case| case.get("n").cloned())
+                    .collect(),
+                cases.dropped_expected_failures,
+            )
+        }))
+    };
+    let kept: Option<PythonParametrizeCasesView> = Some((vec!["1".to_string()], true));
+    assert_eq!(read("xfail-no-config", None)?, kept);
+    assert_eq!(
+        read(
+            "xfail-plain-addopts",
+            Some(("pytest.ini", "[pytest]\naddopts = -q\n"))
+        )?,
+        kept
+    );
+    for (label, path, text) in [
+        (
+            "xfail-runxfail-ini",
+            "pytest.ini",
+            "[pytest]\naddopts = -q --runxfail\n",
+        ),
+        (
+            "xfail-runxfail-pyproject",
+            "pyproject.toml",
+            "[tool.pytest.ini_options]\naddopts = \"--runxfail\"\n",
+        ),
+        (
+            "xfail-runxfail-tests-dir",
+            "tests/pytest.ini",
+            "[pytest]\naddopts = --runxfail\n",
+        ),
+        // `-o` may rewrite `addopts`: not read whole, so treated as possible.
+        (
+            "xfail-override",
+            "pytest.ini",
+            "[pytest]\naddopts = -o xfail_strict=true\n",
+        ),
+    ] {
+        assert_eq!(read(label, Some((path, text)))?, None, "{label}");
+    }
+    Ok(())
+}
+
+type PythonParametrizeCasesView = (Vec<String>, bool);
+
 /// The editor server refreshes on exactly the files this pass reads: a name
 /// added here without the watcher list would leave the editor stale after an
 /// edit to it, and an extra watcher name would refresh for nothing.

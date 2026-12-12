@@ -782,7 +782,11 @@ wrong credits.
      a type with an `impl .. Trait for <type>` in the workspace. A trait
      method also needs its trait in scope: the test's file imports it by
      name from a workspace path (`crate`, `self`, `super`, a workspace
-     package, or its `::`-rooted form), or declares it. A byte-slice
+     package, or its `::`-rooted form), declares it, or globs the owner
+     crate's root (`use krate::*;`) while that trait is declared plain `pub`
+     at the top level of the root file and nowhere else in the workspace
+     (#17762); a private or `pub(crate)` root trait is not delivered. A
+     byte-slice
      receiver never credits a name `&[u8]` itself resolves (slice methods,
      prelude and `std::io` trait methods). A named receiver never credits
      a by-value prelude trait method name (`count`, `map`, `into`,
@@ -4355,13 +4359,17 @@ unmet condition keeps today's reading:
    which the two bodies fold to different values. An equivalent rewrite
    (`x * 3` to `3 * x`) has no such call and keeps today's reading: asking for
    a test that tells the versions apart would name one that cannot exist.
-5. The workspace does not rebind `assert`, `debug_assert`, `assert_eq` or
-   `assert_ne` (the #10386 parser-backed binding scan): both reasons read
-   assertion macros and comparison tokens by name, and a rebound `assert!`
-   may expand to an exact-value check its written relational tokens never
+5. The workspace does not rebind `assert`, `debug_assert`, `assert_eq`,
+   `assert_ne` or `matches` (the #10386 parser-backed binding scan). Both
+   reasons read assertion macros and comparison tokens by name, and a
+   rebound `assert!` may expand to an exact-value check its written relational tokens never
    show (`assert!(owner(3) > owner(1))` expanding to
    `assert_eq!(owner(3), 9)` distinguishes `2 * n` from `3 * n`), so a
-   workspace that may rebind any of them keeps today's reading.
+   workspace that may rebind any of them keeps today's reading. A
+   `#[macro_use] mod` that resolves to an indexed module imports the macro
+   definitions already checked there. An unrelated definition permits the
+   same-value reading. A replacement assertion, an unresolved module or an
+   opaque include still prevents it (#17911).
 
 The summary names the reason instead of one blanket wording (#10916): an
 equality-only reading says every related test calls the owner with literal
