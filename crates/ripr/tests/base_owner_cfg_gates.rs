@@ -296,25 +296,6 @@ macro_rules! rows {
     }};
 }
 
-/// The constant-path controls whose credited reading main's oracle stage
-/// (#16155/#16160) withholds: each has an `include!` with macro arguments in
-/// reach, so main leaves the test assertion's macro binding unestablished and
-/// classifies `static_unknown` with `rust_assertion_context_unestablished`,
-/// while this PR's propagation witness still credits the returned value.
-/// Exactly these rows, on exactly the constant path, must take that reading.
-const ORACLE_LIMITED: &[&str] = &[
-    "gated include through a user macro control",
-    "bare concat shadowed by a user macro control",
-    "bare concat shadowed by an import renamed to concat control",
-    "core concat under a crate renamed to core control",
-    "core concat under an import renamed to core control",
-    "cast to a type named core elsewhere",
-    "include of another file named across split literals",
-];
-
-/// The oracle stage's refusal of the test assertion, as main reports it.
-const ASSERTION_UNESTABLISHED: &str = "rust_assertion_context_unestablished";
-
 fn check(rows: Vec<Row>) -> Result<(), String> {
     let mut wrong = Vec::new();
     for (index, path) in [TailPath::Constant, TailPath::Unary]
@@ -324,29 +305,18 @@ fn check(rows: Vec<Row>) -> Result<(), String> {
         for row in &rows {
             let (class, finding) = (row.run)(path)?;
             let credited = finding.ripr.propagate.state == StageState::Yes;
-            let refused = format!("{finding:?}").contains(ASSERTION_UNESTABLISHED);
-            let listed = index == 0 && ORACLE_LIMITED.contains(&row.name.as_str());
             let right = match &row.want {
-                Want::Is(classes) => {
-                    let expected = &classes[index];
-                    let limited = listed
-                        && credited
-                        && refused
-                        && class == ExposureClass::StaticUnknown
-                        && (*expected == W || *expected == E);
-                    (limited || (!listed && class == *expected)) && credited != (class == PU)
-                }
+                Want::Is(classes) => class == classes[index] && credited != (class == PU),
                 Want::Like(baseline) => {
                     let (expected, base) = baseline(path)?;
-                    !listed
-                        && class == expected
+                    class == expected
                         && credited == (base.ripr.propagate.state == StageState::Yes)
                         && (index == 1 || (class != PU && credited))
                 }
             };
             if !right {
                 wrong.push(format!(
-                    "{path:?} {}: {class:?} listed={listed} assertion_unestablished={refused} {:?}",
+                    "{path:?} {}: {class:?} {:?}",
                     row.name, finding.ripr.propagate
                 ));
             }
