@@ -35,8 +35,18 @@ fn finding(
     changed_line: &str,
     owner: &str,
 ) -> Result<Finding, String> {
+    finding_in_module(label, JS, test_source, changed_line, owner)
+}
+
+fn finding_in_module(
+    label: &str,
+    module: &str,
+    test_source: &str,
+    changed_line: &str,
+    owner: &str,
+) -> Result<Finding, String> {
     let files: Files<'_> = vec![
-        ("src/crypto/js.ts", JS.to_string()),
+        ("src/crypto/js.ts", module.to_string()),
         ("src/crypto/node.ts", NODE.to_string()),
         ("test/crypto.test.ts", test_source.to_string()),
     ];
@@ -44,7 +54,7 @@ fn finding(
     for (path, source) in &files {
         ts_write_file(&root.join(path), source)?;
     }
-    let line = JS
+    let line = module
         .lines()
         .position(|line| line == changed_line)
         .map(|index| index + 1)
@@ -430,6 +440,76 @@ fn namespace_picks_follow_a_stable_import_or_both_literal_tags() -> Result<(), S
             direct.related_tests
         );
         assert_reached(label, &pad_finding(label, &source)?);
+    }
+    Ok(())
+}
+
+#[test]
+fn namespace_picks_check_loop_conditions_before_crediting_calls() -> Result<(), String> {
+    for (label, guard, reaches) in [
+        ("for-false", "for (; false;) { return; }", true),
+        ("for-member", "for (; !enabled;) { return; }", false),
+        ("for-no-test", "for (;;) { break; }", true),
+        ("while-false", "while (false) { return; }", true),
+        ("while-member", "while (!enabled) { return; }", false),
+        ("do-once", "do {} while (false);", true),
+        (
+            "do-member",
+            "let first = true; do { if (!first) return; first = false; } while (!enabled);",
+            false,
+        ),
+    ] {
+        let source = format!(
+            "{HEADER}for (const type of ['js', 'node']) {{\n  const {{ digest, enabled }} = type === 'js' ? cryptoJS : cryptoNode;\n  it(type, () => {{\n    {guard}\n    expect(digest('a')).toBe('a=');\n  }});\n}}"
+        );
+        let direct = finding(label, &source, DIGEST_LINE, "digest")?;
+        assert_eq!(
+            relation(&direct, crate::domain::RelationReason::ImportPathAffinity),
+            reaches,
+            "{label}: {:?}",
+            direct.related_tests
+        );
+        let helper = pad_finding(label, &source)?;
+        assert_eq!(
+            relation(&helper, crate::domain::RelationReason::HelperOwnerCall),
+            reaches,
+            "{label}: {:?}",
+            helper.related_tests
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn namespace_picks_require_the_called_declaration_to_be_exported() -> Result<(), String> {
+    let private = JS.replace("export function digest", "function digest");
+    let test = format!(
+        "{HEADER}const {{ digest }} = cryptoJS;\nit('digest', () => {{ expect(digest('a')).toBe('a='); }});"
+    );
+    for (label, export, reaches) in [
+        ("local", "export { digest };", true),
+        (
+            "renamed",
+            "function replacement(s: string) { return s + '='; }\nexport { replacement as digest };",
+            false,
+        ),
+        ("forwarded", "export { digest } from './node';", false),
+    ] {
+        let module = format!("{private}{export}\n");
+        let direct = finding_in_module(label, &module, &test, DIGEST_LINE, "digest")?;
+        assert_eq!(
+            relation(&direct, crate::domain::RelationReason::ImportPathAffinity),
+            reaches,
+            "{label}: {:?}",
+            direct.related_tests
+        );
+        let helper = finding_in_module(label, &module, &test, PAD_LINE, "pad")?;
+        assert_eq!(
+            relation(&helper, crate::domain::RelationReason::HelperOwnerCall),
+            reaches,
+            "{label}: {:?}",
+            helper.related_tests
+        );
     }
     Ok(())
 }

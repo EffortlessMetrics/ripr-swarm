@@ -2347,12 +2347,14 @@ binds the same-named export of `import * as cryptoJS` (#18985). The first
 statement of a file-level `for (let type of ['js', 'node'])` loop may
 instead select `type === 'js' ? cryptoJS : cryptoNode`. Both arms must
 run over the literal string list and both must name ES namespace imports.
-The resulting calls use the same imported-owner and module-entry rules
-as namespace member calls. Writes to the picked name, shadowing, opaque
+The selected export must resolve to the called declaration. A private
+function with the same name as a renamed or forwarded export gets no
+call credit. Writes to the picked name, shadowing, opaque
 code, computed keys, defaults, rest and renamed bindings withhold this
 reading. A tagged loop also refuses a reassigned selector, a body that
 can skip iterations, or a test callback that reads the selector or uses
-one selected member to guard another. A guarded sibling registration
+one selected member to guard another, including a loop condition that
+can return before the call. A guarded sibling registration
 supplies no member credit. A bare use of a selected
 module value, including one forwarded through a bounded re-export chain,
 relates as `ModuleValueUse` without oracle credit.

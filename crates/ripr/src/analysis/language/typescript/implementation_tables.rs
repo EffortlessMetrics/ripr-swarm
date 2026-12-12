@@ -561,6 +561,14 @@ fn picked_member_guards_registration(
                 AstKind::ConditionalExpression(node) => &node.test,
                 AstKind::LogicalExpression(node) => &node.left,
                 AstKind::SwitchStatement(node) => &node.discriminant,
+                AstKind::WhileStatement(node) => &node.test,
+                AstKind::DoWhileStatement(node) => &node.test,
+                AstKind::ForStatement(node) => {
+                    let Some(test) = &node.test else {
+                        return;
+                    };
+                    test
+                }
                 _ => return,
             };
             let span = condition.span();

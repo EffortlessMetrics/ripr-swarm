@@ -3423,6 +3423,16 @@ pub(crate) fn owner_call_relation(
     if !import_alias_owner_locals(test, owner, alias_map, workspace_root).is_empty() {
         return Some(TypeScriptRelationKind::ImportAliasOwnerCall);
     }
+    let calls_owner = |import: &TypeScriptImport| {
+        import_references_owner_call(
+            import,
+            test,
+            owner,
+            reexport_index,
+            alias_map,
+            workspace_root,
+        )
+    };
     // Named (or namespace) import of the owner from the owner's module with a
     // call through the import's local binding. The same identity guards as the
     // direct-call arm apply: a body-local declaration of the import's local
@@ -3447,14 +3457,14 @@ pub(crate) fn owner_call_relation(
         if default_object_second_binding(import, test, owner, alias_map, workspace_root) {
             return false;
         }
-        import_references_owner_call(import, test, owner)
+        calls_owner(import)
     }) {
         // A namespace import synthesized from `export * as ns from` reached
         // the owner through a re-export, so it discloses as one.
         let through_namespace_reexport = test.imports_in_file.iter().any(|import| {
             import.imported.as_deref() == Some(NAMESPACE_REEXPORT_IMPORTED)
                 && import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root)
-                && import_references_owner_call(import, test, owner)
+                && calls_owner(import)
         });
         return Some(if through_namespace_reexport {
             TypeScriptRelationKind::ReExportChainFollowed
@@ -7311,6 +7321,9 @@ fn import_references_owner_call(
     import: &TypeScriptImport,
     test: &TypeScriptTest,
     owner: &TypeScriptOwner,
+    reexport_index: &ReExportIndex,
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
 ) -> bool {
     let body_text = test.body_text.as_str();
     // RIPR-SPEC-0243 rule 19: `require()` of a CommonJS `module.exports =
@@ -7325,7 +7338,12 @@ fn import_references_owner_call(
         return !owner.commonjs_whole_function
             && (contains_member_call_name(body_text, &import.local, &owner.name)
                 || (destructured_namespace_binding(import, test, owner)
-                    && contains_call_name(body_text, &owner.name)));
+                    && contains_call_name(body_text, &owner.name)
+                    // A private digest can share its name with the public
+                    // `export { replacement as digest }` picked by the test.
+                    && reexport_index.direct_named_callable_export(
+                        owner, test, alias_map, workspace_root,
+                    )));
     }
     // RIPR-SPEC-0243 rule 5: a default import of a module whose `export
     // default { name }` object holds the owner reaches it as
