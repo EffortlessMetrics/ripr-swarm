@@ -492,6 +492,9 @@ fn owner_path_dynamic_import_destructure_alone_anchors_the_owner() -> Result<(),
 }
 
 /// A module mock of the owner still wins over the dynamic-import anchor.
+/// Regression guard: the mock gate runs before the relation arms, so this
+/// holds with or without the #6940 anchor; it fails if a later change lets
+/// the anchor run first.
 #[test]
 fn owner_path_mocked_owner_module_wins_over_dynamic_import() -> Result<(), String> {
     check(&Case {
