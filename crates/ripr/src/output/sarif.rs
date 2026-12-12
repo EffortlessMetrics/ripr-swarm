@@ -921,9 +921,9 @@ fn finding_result(
     suppressions: &[SuppressionEntry],
     today: &str,
 ) -> Option<Value> {
-    let severity = config
-        .severity_for_file(&finding.probe.location.file)
-        .for_exposure(&finding.class);
+    // The shared effective severity (#17756): an unconfirmed reach claim is
+    // a `note` result, the level the human report prints.
+    let severity = crate::output::finding_severity::effective_finding_severity(finding, config);
     let level = sarif_level(severity)?;
     let rule_id = finding_rule_id(&finding.class);
     // The location and fingerprints must not move with `--root` spelling:

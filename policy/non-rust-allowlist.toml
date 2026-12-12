@@ -551,6 +551,34 @@ reason = "Machine-readable capability and metrics metadata."
 covered_by = ["cargo xtask check-capabilities"]
 
 [[allow]]
+glob = "metrics/python-judged-pr-panel/replay/*.json"
+kind = "python_judged_panel_replay_evidence"
+owner = "ripr/evidence-quality"
+surface = "repo"
+classification = "metadata"
+reason = "Sanitized retained offline replay provenance for the current Python judged-panel rows; volatile host paths are symbolic placeholders, typed not_run rows remain non-results, and accepted judgment is never rewritten."
+covered_by = ["cargo xtask python-judged-panel replay --ripr-bin target/debug/ripr --out target/ripr/python-judged-panel", "cargo test -p xtask python_judged_panel_replay", "cargo xtask check-file-policy"]
+
+[[allow]]
+glob = "metrics/python-judged-pr-panel/adjudications/*.json"
+kind = "python_judged_panel_adjudication_evidence"
+owner = "ripr/evidence-quality"
+surface = "repo"
+classification = "metadata"
+reason = "Recorded two-role adjudication evidence for the replayable synthetic Python rows; disagreement on admitted quality axes remains disclosed rather than averaged."
+covered_by = ["cargo xtask python-judged-panel report --records metrics/python-judged-pr-panel/replay --adjudications metrics/python-judged-pr-panel/adjudications --out metrics/python-judged-pr-panel --check", "cargo xtask check-file-policy"]
+
+[[allow]]
+glob = "metrics/python-judged-pr-panel/report.json"
+kind = "python_judged_panel_report"
+owner = "ripr/evidence-quality"
+surface = "repo"
+classification = "generated"
+reason = "Byte-stable portable review projection of the retained offline Python replay and adjudication evidence; advisory only, with no support-tier, threshold, gate, or live-rerun claim."
+generated_by = "cargo xtask python-judged-panel report --records metrics/python-judged-pr-panel/replay --adjudications metrics/python-judged-pr-panel/adjudications --out metrics/python-judged-pr-panel"
+covered_by = ["cargo xtask python-judged-panel report --records metrics/python-judged-pr-panel/replay --adjudications metrics/python-judged-pr-panel/adjudications --out metrics/python-judged-pr-panel --check", "cargo xtask check-generated-clean", "cargo xtask check-file-policy"]
+
+[[allow]]
 glob = "metrics/rust-judged-behavior-panel/*.json"
 kind = "judged_panel_metadata"
 owner = "ripr/evidence-quality"
@@ -1085,6 +1113,15 @@ reason = "Pins the public check JSON evidence for direct dependent tests, a spec
 covered_by = ["cargo test -p ripr --test cross_crate_reach dependent_test_host_hint_yields_to_the_facade_witness", "cargo xtask check-file-policy"]
 
 [[allow]]
+glob = "crates/ripr/tests/fixtures/owner_call_ranking.json"
+kind = "json_fixture"
+owner = "analysis/related-tests"
+surface = "fixtures"
+classification = "fixture"
+reason = "Pins public repo-exposure related-test ordering for connected and redirected named callers."
+covered_by = ["cargo test -p ripr --test related_window_near_owner named_caller_orders_tied_repo_rows_ahead_of_unindexed_calls", "cargo xtask check-file-policy"]
+
+[[allow]]
 glob = "crates/ripr/tests/fixtures/causal-attribution/*.json"
 kind = "causal_attribution_fixture"
 owner = "analysis/causal-attribution"
@@ -1294,6 +1331,9 @@ owner = "ci"
 surface = "ci"
 classification = "tooling"
 reason = "#4988: pinned EM CI requires a Bash script path; minimal shim prepares workspace temp and delegates command ownership to Rust and existing Rust Gates."
+# The shim and result scripts run through `linux_shell_tests` (real Bash child
+# processes), so these stay Linux-only. `covered_by_linux` is distinct from
+# `covered_by_unix`, so macOS is not credited with them.
 covered_by = []
 covered_by_linux = ["cargo test -p xtask --example contabo_product_proof"]
 
@@ -1304,7 +1344,7 @@ owner = "ci"
 surface = "ci"
 classification = "tooling"
 reason = "#4988: EM CI requires a Bash result script; bounded jq policy consumes the centrally authenticated product import without Cargo bootstrap, another uploader or native-auth implementation."
-# The example executes the Linux/Bash contract. The result-policy target
+# The example's `linux_shell_tests` execute the Linux/Bash contract. The result-policy target
 # also retains static controls on macOS, so its Unix applicability is kept.
 covered_by = []
 covered_by_unix = ["cargo test -p xtask --test contabo_result_policy"]
@@ -1317,8 +1357,14 @@ owner = "ci"
 surface = "ci"
 classification = "metadata"
 reason = "#4988/#7164: exact source-owned product member declaration recognized by the reviewed central ripr-product transport; preserves native producer paths and bounded custody without authorizing arbitrary .ci files."
-covered_by = []
-covered_by_linux = ["cargo test -p xtask --example contabo_product_proof product_members_are_bound_to_actual_producer_paths"]
+# #18021: the member-to-producer binding and its wrong-path/identity control
+# live in the platform-neutral `tests` module, so they are selected on every
+# host. Only the real Bash/child-process cells (`linux_shell_tests`) stay
+# Linux-only, declared on the shell rows above.
+covered_by = [
+  "cargo test -p xtask --example contabo_product_proof product_members_are_bound_to_actual_producer_paths",
+  "cargo test -p xtask --example contabo_product_proof wrong_member_path_or_producer_identity_refuses",
+]
 
 [[allow]]
 glob = "benchmarks/stub_quality/cases/**/Cargo.toml"
