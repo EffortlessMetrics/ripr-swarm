@@ -366,6 +366,15 @@ exact reviewed head immediately before issuing it:
    28, 2026) is not on `main` yet, and the group composes it under yours: when
    one is queued, wait for it to land and compare again.
 
+   A wording PR avoids this for everyone else by adding an entry to the golden
+   wording migration table (`xtask/src/reports/fixtures/wording_migrations.rs`,
+   #19434) in the same commit as the wording change. `goldens check` then
+   accepts a human golden that still carries the entry's exact old text when
+   replacing it with the new text reproduces the output, so queued fixture PRs
+   with the old wording keep passing in either landing order. JSON surfaces
+   never migrate. A later sweep PR re-blesses the remaining old-wording goldens
+   and deletes the entry.
+
    If the commit is later than the run, do not enqueue. Dispatch the hosted
    formatting-only re-bless for the PR (`goldens-rebless.yml` on `main`, input
    `pr`), or merge `main` and re-bless locally. When that produces a new head,
