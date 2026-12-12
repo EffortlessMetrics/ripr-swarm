@@ -523,10 +523,12 @@ impl ModifyItems {
         {
             return None;
         }
-        let mut selectors = Vec::new();
+        let mut read = HookSelectors::default();
         for stmt in body {
-            statement_selectors(stmt, &mut selectors, 0);
+            read.statement(stmt, 0);
         }
+        // An unread selector leaves every test below the conftest affected.
+        let selectors = if read.unread { Vec::new() } else { read.found };
         Some(Self { selectors })
     }
 
@@ -604,92 +606,202 @@ fn ordinary_mark_literal(argument: &str) -> bool {
 /// Deepest statement or expression nesting read in a hook body.
 const MAX_HOOK_DEPTH: usize = 48;
 
-fn statement_selectors(stmt: &Stmt, found: &mut Vec<String>, depth: usize) {
-    if depth > MAX_HOOK_DEPTH {
-        return;
-    }
-    let (tests, bodies): (Vec<&Expr>, Vec<&[Stmt]>) = match stmt {
-        Stmt::If(node) => (vec![&node.test], vec![&node.body, &node.orelse]),
-        Stmt::While(node) => (vec![&node.test], vec![&node.body, &node.orelse]),
-        Stmt::For(node) => (vec![&node.iter], vec![&node.body, &node.orelse]),
-        Stmt::With(node) => (Vec::new(), vec![&node.body]),
-        Stmt::Try(node) => (Vec::new(), vec![&node.body, &node.orelse, &node.finalbody]),
-        Stmt::Expr(node) => (vec![&node.value], Vec::new()),
-        Stmt::Assign(node) => (vec![&node.value], Vec::new()),
-        Stmt::Return(node) => (node.value.iter().map(Box::as_ref).collect(), Vec::new()),
-        _ => (Vec::new(), Vec::new()),
-    };
-    for test in tests {
-        expression_selectors(test, found, depth + 1);
-    }
-    for body in bodies {
-        for inner in body {
-            statement_selectors(inner, found, depth + 1);
-        }
-    }
+/// What the hook body says about which items it singles out. `found` is
+/// trusted as the complete set only while `unread` stays false: a condition
+/// that is not about the item (`if sys.platform != "x":`, `"CI" in
+/// os.environ`), a comparison of the item with something other than string
+/// literals, or an item method this reader does not know (`.startswith(..)`)
+/// may gate a skip of any test (Graphite review on #18887).
+#[derive(Default)]
+struct HookSelectors {
+    found: Vec<String>,
+    unread: bool,
+    /// Names bound to an item: `for` and comprehension targets.
+    item_names: Vec<String>,
 }
 
-fn expression_selectors(expr: &Expr, found: &mut Vec<String>, depth: usize) {
-    if depth > MAX_HOOK_DEPTH {
-        return;
+impl HookSelectors {
+    fn statement(&mut self, stmt: &Stmt, depth: usize) {
+        if depth > MAX_HOOK_DEPTH {
+            self.unread = true;
+            return;
+        }
+        let (tests, bodies): (Vec<&Expr>, Vec<&[Stmt]>) = match stmt {
+            Stmt::If(node) => {
+                // A guard about the run, not the item, may gate a skip of
+                // every test; only one whose body just returns skips nothing
+                // (the `--runslow` recipe's `if config.getoption(..): return`).
+                let returns_only = node
+                    .body
+                    .iter()
+                    .all(|inner| matches!(inner, Stmt::Return(_)));
+                if !returns_only && !self.mentions_item(&node.test, depth + 1) {
+                    self.unread = true;
+                }
+                (vec![&node.test], vec![&node.body, &node.orelse])
+            }
+            Stmt::While(node) => (vec![&node.test], vec![&node.body, &node.orelse]),
+            Stmt::For(node) => {
+                self.bind_targets(&node.target);
+                (vec![&node.iter], vec![&node.body, &node.orelse])
+            }
+            Stmt::With(node) => (Vec::new(), vec![&node.body]),
+            Stmt::Try(node) => (Vec::new(), vec![&node.body, &node.orelse, &node.finalbody]),
+            Stmt::Expr(node) => (vec![&node.value], Vec::new()),
+            Stmt::Assign(node) => (vec![&node.value], Vec::new()),
+            Stmt::Return(node) => (node.value.iter().map(Box::as_ref).collect(), Vec::new()),
+            _ => (Vec::new(), Vec::new()),
+        };
+        for test in tests {
+            self.expression(test, depth + 1);
+        }
+        for body in bodies {
+            for inner in body {
+                self.statement(inner, depth + 1);
+            }
+        }
     }
-    match expr {
-        Expr::Compare(compare) => {
-            for side in std::iter::once(compare.left.as_ref()).chain(&compare.comparators) {
-                match string_constant(side) {
-                    Some(text) => found.push(text),
-                    None => expression_selectors(side, found, depth + 1),
+
+    fn bind_targets(&mut self, target: &Expr) {
+        match target {
+            Expr::Name(name) => self.item_names.push(name.id.to_string()),
+            Expr::Tuple(tuple) => {
+                for element in &tuple.elts {
+                    self.bind_targets(element);
                 }
             }
+            _ => {}
         }
-        Expr::Call(call) => {
-            let method = match call.func.as_ref() {
-                Expr::Attribute(attribute) => attribute.attr.as_str(),
-                _ => "",
-            };
-            if matches!(method, "get_closest_marker" | "iter_markers") {
-                found.extend(
-                    call.args
+    }
+
+    /// Whether `expr` reads a name bound to an item.
+    fn mentions_item(&self, expr: &Expr, depth: usize) -> bool {
+        if depth > MAX_HOOK_DEPTH {
+            return true;
+        }
+        let next = depth + 1;
+        match expr {
+            Expr::Name(name) => self.item_names.iter().any(|item| item == name.id.as_str()),
+            Expr::Attribute(node) => self.mentions_item(&node.value, next),
+            Expr::Subscript(node) => {
+                self.mentions_item(&node.value, next) || self.mentions_item(&node.slice, next)
+            }
+            Expr::Call(node) => {
+                self.mentions_item(&node.func, next)
+                    || node.args.iter().any(|arg| self.mentions_item(arg, next))
+            }
+            Expr::Compare(node) => std::iter::once(node.left.as_ref())
+                .chain(&node.comparators)
+                .any(|side| self.mentions_item(side, next)),
+            Expr::BoolOp(node) => node
+                .values
+                .iter()
+                .any(|value| self.mentions_item(value, next)),
+            Expr::UnaryOp(node) => self.mentions_item(&node.operand, next),
+            Expr::BinOp(node) => {
+                self.mentions_item(&node.left, next) || self.mentions_item(&node.right, next)
+            }
+            _ => false,
+        }
+    }
+
+    fn expression(&mut self, expr: &Expr, depth: usize) {
+        if depth > MAX_HOOK_DEPTH {
+            self.unread = true;
+            return;
+        }
+        let next = depth + 1;
+        match expr {
+            Expr::Compare(compare) => {
+                let sides: Vec<&Expr> = std::iter::once(compare.left.as_ref())
+                    .chain(&compare.comparators)
+                    .collect();
+                if !sides.iter().any(|side| self.mentions_item(side, next)) {
+                    // A comparison about the run, not the item.
+                    self.unread = true;
+                    return;
+                }
+                for side in sides {
+                    if self.mentions_item(side, next) {
+                        self.expression(side, next);
+                    } else if let Some(text) = string_constant(side) {
+                        self.found.push(text);
+                    } else if let Some(texts) = string_collection(side) {
+                        self.found.extend(texts);
+                    } else {
+                        self.unread = true;
+                    }
+                }
+            }
+            Expr::Call(call) => {
+                let method = match call.func.as_ref() {
+                    Expr::Attribute(attribute) => attribute.attr.as_str(),
+                    _ => "",
+                };
+                let on_item = match call.func.as_ref() {
+                    Expr::Attribute(attribute) => self.mentions_item(&attribute.value, next),
+                    _ => false,
+                };
+                if matches!(method, "get_closest_marker" | "iter_markers") {
+                    let arguments: Vec<&Expr> = call
+                        .args
                         .iter()
                         .chain(call.keywords.iter().map(|keyword| &keyword.value))
-                        .filter_map(string_constant),
-                );
+                        .collect();
+                    match arguments
+                        .iter()
+                        .map(|argument| string_constant(argument))
+                        .collect::<Option<Vec<_>>>()
+                    {
+                        Some(names) if !names.is_empty() => self.found.extend(names),
+                        _ => self.unread = true,
+                    }
+                } else if on_item && !matches!(method, "add_marker" | "applymarker") {
+                    // `item.name.startswith("x")` and the like select items
+                    // by a test this reader does not evaluate.
+                    self.unread = true;
+                }
+                self.expression(call.func.as_ref(), next);
+                for arg in &call.args {
+                    self.expression(arg, next);
+                }
             }
-            expression_selectors(call.func.as_ref(), found, depth + 1);
-            for arg in &call.args {
-                expression_selectors(arg, found, depth + 1);
+            Expr::Attribute(attribute) => self.expression(&attribute.value, next),
+            Expr::BoolOp(node) => {
+                for value in &node.values {
+                    self.expression(value, next);
+                }
+            }
+            Expr::UnaryOp(node) => self.expression(&node.operand, next),
+            Expr::ListComp(node) => self.comprehension(&node.elt, &node.generators, depth),
+            Expr::GeneratorExp(node) => self.comprehension(&node.elt, &node.generators, depth),
+            Expr::IfExp(node) => self.expression(&node.test, next),
+            _ => {}
+        }
+    }
+
+    fn comprehension(&mut self, element: &Expr, generators: &[ast::Comprehension], depth: usize) {
+        for generator in generators {
+            self.bind_targets(&generator.target);
+        }
+        self.expression(element, depth + 1);
+        for generator in generators {
+            for condition in &generator.ifs {
+                self.expression(condition, depth + 1);
             }
         }
-        Expr::Attribute(attribute) => expression_selectors(&attribute.value, found, depth + 1),
-        Expr::BoolOp(node) => {
-            for value in &node.values {
-                expression_selectors(value, found, depth + 1);
-            }
-        }
-        Expr::UnaryOp(node) => expression_selectors(&node.operand, found, depth + 1),
-        Expr::ListComp(node) => comprehension_selectors(&node.elt, &node.generators, found, depth),
-        Expr::GeneratorExp(node) => {
-            comprehension_selectors(&node.elt, &node.generators, found, depth);
-        }
-        Expr::IfExp(node) => {
-            expression_selectors(&node.test, found, depth + 1);
-        }
-        _ => {}
     }
 }
 
-fn comprehension_selectors(
-    element: &Expr,
-    generators: &[ast::Comprehension],
-    found: &mut Vec<String>,
-    depth: usize,
-) {
-    expression_selectors(element, found, depth + 1);
-    for generator in generators {
-        for condition in &generator.ifs {
-            expression_selectors(condition, found, depth + 1);
-        }
-    }
+/// The strings of a tuple, list or set literal that holds only strings.
+fn string_collection(expr: &Expr) -> Option<Vec<String>> {
+    let elements = match expr {
+        Expr::Tuple(node) => &node.elts,
+        Expr::List(node) => &node.elts,
+        Expr::Set(node) => &node.elts,
+        _ => return None,
+    };
+    elements.iter().map(string_constant).collect()
 }
 
 fn string_constant(expr: &Expr) -> Option<String> {

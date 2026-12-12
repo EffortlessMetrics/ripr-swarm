@@ -1765,7 +1765,9 @@ mutant calibrates the rule; ripr reports only the static shape.
     `pytest.mark.<name>` (a hoisted `OFF = pytest.mark.skip(..)`, a
     `getattr(pytest.mark, ..)`), controls the tests its compared string literals single
     out (a mark, or part of the test's name or path), or every test below
-    it when it names none; a hook that only reorders or adds ordinary marks
+    it when it names none or when a condition in it is not read (a guard
+    about the run rather than the item, an item compared with anything but
+    string literals, or an item method such as `startswith`); a hook that only reorders or adds ordinary marks
     changes nothing unless a `-m` expression reads the added mark, and a
     conftest that names the hook only in a comment has no hook (#17966). A `norecursedirs` entry with
     exactly one trailing `/` and no other `/` (`env/`) is read as the

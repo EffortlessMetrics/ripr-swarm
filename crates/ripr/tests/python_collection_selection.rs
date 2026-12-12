@@ -44,6 +44,9 @@ const HOISTED_SKIP_HOOK: &str = "import pytest\n\nOFF = pytest.mark.skip(reason=
 const COMPUTED_MARK_HOOK: &str = "import pytest\n\nKIND = \"sk\" + \"ip\"\n\n\ndef pytest_collection_modifyitems(items):\n    for item in items:\n        item.add_marker(getattr(pytest.mark, KIND)(reason=\"off\"))\n";
 const APPLYMARKER_HOOK: &str = "import pytest\n\nOFF = pytest.mark.skip(reason=\"off\")\n\n\ndef pytest_collection_modifyitems(items):\n    for item in items:\n        item.applymarker(OFF)\n";
 const SPACED_CALL_HOOK: &str = "import pytest\n\nOFF = pytest.mark.skip(reason=\"off\")\n\n\ndef pytest_collection_modifyitems(items):\n    for item in items:\n        item.add_marker (OFF)\n";
+const RUN_GUARDED_SKIP_HOOK: &str = "import sys\n\nimport pytest\n\n\ndef pytest_collection_modifyitems(items):\n    if sys.platform != \"plan9\":\n        for item in items:\n            item.add_marker(pytest.mark.skip(reason=\"off\"))\n";
+const PREFIX_SKIP_HOOK: &str = "import pytest\n\n\ndef pytest_collection_modifyitems(items):\n    for item in items:\n        if \"slow\" in item.keywords or item.name.startswith(\"test_p\"):\n            item.add_marker(pytest.mark.skip(reason=\"off\"))\n";
+const NAME_TUPLE_SKIP_HOOK: &str = "import pytest\n\n\ndef pytest_collection_modifyitems(items):\n    for item in items:\n        if item.name in (\"test_a\", \"test_b\"):\n            item.add_marker(pytest.mark.skip(reason=\"off\"))\n";
 const COMMENT_ONLY_HOOK: &str = "# pytest_collection_modifyitems is not used here; see docs.\nimport pytest\n\n\n@pytest.fixture\ndef unit():\n    return 1\n";
 
 /// One workspace: the `addopts` value, the test file, and a root conftest.
@@ -168,6 +171,15 @@ fn a_test_the_default_invocation_deselects_is_not_credited() -> Result<(), Strin
         case("computed-mark-hook", None, PLAIN, Some(COMPUTED_MARK_HOOK)),
         case("applymarker-hook", None, PLAIN, Some(APPLYMARKER_HOOK)),
         case("spaced-call-hook", None, PLAIN, Some(SPACED_CALL_HOOK)),
+        // A skip gated by a condition about the run, or by an item test this
+        // reader does not evaluate, may reach any test.
+        case(
+            "run-guarded-skip-hook",
+            None,
+            PLAIN,
+            Some(RUN_GUARDED_SKIP_HOOK),
+        ),
+        case("prefix-skip-hook", None, PLAIN, Some(PREFIX_SKIP_HOOK)),
         // The hook adds the mark `-m` deselects.
         case(
             "hook-mark-deselected",
@@ -220,6 +232,13 @@ fn a_test_the_default_invocation_selects_keeps_its_credit() -> Result<(), String
         case("keyword-module-name", Some("-k test_m"), PLAIN, None),
         case("runslow-hook-unmarked", None, PLAIN, Some(RUNSLOW_HOOK)),
         case("reorder-hook", None, PLAIN, Some(REORDER_HOOK)),
+        // A skip that names other tests in a literal tuple leaves this one.
+        case(
+            "name-tuple-skip-hook",
+            None,
+            PLAIN,
+            Some(NAME_TUPLE_SKIP_HOOK),
+        ),
         // A hook that only adds an ordinary mark deselects nothing when no
         // `-m` reads that mark.
         case("auto-mark-hook", None, PLAIN, Some(AUTO_MARK_HOOK)),
