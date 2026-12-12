@@ -1,8 +1,8 @@
 //! A changed fallback must reach the result of the same call that omits it
 //! (#5573, including the more-itertools nth example).
 
-use super::classify::{PythonNoBehaviorContext, classify_change_with_context};
-use super::owners_tests::{extract_owners, extract_tests};
+use super::super::super::owners_tests::{extract_owners, extract_tests};
+use super::super::{PythonNoBehaviorContext, classify_change_with_context};
 use crate::domain::{ExposureClass, StaticLimitKind};
 use std::path::Path;
 

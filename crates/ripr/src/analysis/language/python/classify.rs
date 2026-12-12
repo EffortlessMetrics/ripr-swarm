@@ -1,3 +1,5 @@
+mod conditional_default;
+
 #[cfg(test)]
 mod property_tests;
 
@@ -1315,7 +1317,7 @@ fn classify_change_for_owner_inner<'a>(
         {
             return None;
         }
-        super::conditional_default::fallback_limit(
+        conditional_default::fallback_limit(
             changed_defaults.as_deref()?,
             owner,
             owner_source?,

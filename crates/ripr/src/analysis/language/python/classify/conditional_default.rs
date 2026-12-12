@@ -2,19 +2,23 @@
 //! that both omits it and exhausts the sequence (#5573). Unreadable inputs
 //! cannot show a miss, so withhold exposure without generating a repair.
 
-use super::PythonOwner;
-use super::arm_activation::builtin_names_intact;
-use super::assertion_selection::{PythonAssertionFocus, select_relevant_assertion};
-use super::boundary::{
+#[cfg(test)]
+mod tests;
+
+use super::super::arm_activation::builtin_names_intact;
+use super::super::assertion_selection::{PythonAssertionFocus, select_relevant_assertion};
+use super::super::boundary::{
     CallRow, owner_call_names, owner_call_rows_for_candidate, unrebound_constants,
 };
-use super::no_behavior::ChangedDefaultParam;
-use super::range_activation::{
+use super::super::module_constants::ModuleBindingFacts;
+use super::super::no_behavior::ChangedDefaultParam;
+use super::super::range_activation::{
     direct_pin, owner_source_slice, plain_argument, valid_owner_call_with,
 };
-use super::related_tests::PythonRelatedCandidate;
-use super::source_facts::parse_module_result;
-use super::static_limits::PythonStaticLimit;
+use super::super::related_tests::PythonRelatedCandidate;
+use super::super::source_facts::parse_module_result;
+use super::super::static_limits::PythonStaticLimit;
+use super::super::{PythonOwner, expr_full_name};
 use crate::domain::{OracleStrength, StaticLimitKind};
 use rustpython_parser::ast::{self, Expr, Mod, Stmt};
 
@@ -62,7 +66,7 @@ pub(super) fn fallback_limit(
                     let (Expr::Call(call), Expr::Constant(_)) = (value, expected) else {
                         return None;
                     };
-                    let name = super::expr_full_name(&call.func)?;
+                    let name = expr_full_name(&call.func)?;
                     (owner_call_names(owner, candidate.test, false).contains(&name)
                         && valid_owner_call_with(owner, call, sequence_argument))
                     .then_some(())
@@ -120,7 +124,7 @@ impl Lookup<'_> {
                 && import.alias == "islice"
         }) && !owner.parameters.iter().any(|param| param.name == "islice")
             && matches!(parse_module_result(&owner.file, source), Ok(Mod::Module(module))
-                if super::module_constants::ModuleBindingFacts::of(source, &module.body)
+                if ModuleBindingFacts::of(source, &module.body)
                     .bound_once("islice"))
     }
 }
