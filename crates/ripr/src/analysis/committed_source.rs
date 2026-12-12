@@ -60,6 +60,10 @@ pub(crate) struct CommittedSourceOverlay {
     /// refuses for them instead of crediting a working-tree entry `HEAD` does
     /// not hold.
     snapshot_inputs: BTreeSet<String>,
+    #[cfg(any(test, feature = "lang-typescript"))]
+    /// A runner config in an ancestor shared by all tests under this root
+    /// differs from HEAD. Its name is outside the overlay's source namespace.
+    parent_snapshot_config_changed: bool,
 }
 
 #[derive(Debug, Default)]
@@ -198,6 +202,7 @@ impl CommittedSourceOverlay {
             ignored: IgnoredPaths::default(),
             untracked: BTreeSet::new(),
             snapshot_inputs: BTreeSet::new(),
+            parent_snapshot_config_changed: false,
             unsupported_head: BTreeSet::new(),
             entries: entries
                 .into_iter()
@@ -226,6 +231,9 @@ impl CommittedSourceOverlay {
         // (absolute, or escaping the root) is not one this overlay vouches
         // for.
         let directory = if directory.components().next().is_none() {
+            if self.parent_snapshot_config_changed {
+                return true;
+            }
             String::new()
         } else {
             let Some(directory) = normalized_key(directory) else {
@@ -357,7 +365,8 @@ pub(crate) fn ignored_authority_file_is_absent(root: &Path, relative: &Path) -> 
 
 /// `true` when the installed overlay for `root` records a snapshot input
 /// (RIPR-SPEC-0258) in `directory` that differs from `HEAD`, or `directory`
-/// sits in an ignored directory. Without an overlay the working tree matches
+/// sits in an ignored directory. The root also checks its ancestor runner configs.
+/// Without an overlay the working tree matches
 /// `HEAD` for every such file, so this is `false`.
 #[cfg(any(test, feature = "lang-typescript"))]
 pub(crate) fn snapshot_inputs_differ_in(root: &Path, directory: &Path) -> bool {
@@ -519,21 +528,30 @@ pub(crate) fn probe(
     // `None` is the caller's "no deadline" (`--git-timeout 0`), as for the
     // diff loader; output stays bounded either way.
     let deadline = git_timeout;
-    let status = git_bytes(
-        root,
-        &[
-            "status",
-            "--porcelain",
-            "-z",
-            "--untracked-files=all",
-            // Ignored files are listed too (an ignored directory as one
-            // `dir/` record): discovery does not apply `.gitignore`.
-            "--ignored=matching",
-            "--",
-            ".",
-        ],
-        deadline,
-    )?;
+    // A clean top-level checkout still takes only its usual status call.
+    let nested_prefix =
+        if !cfg!(any(test, feature = "lang-typescript")) || root.join(".git").exists() {
+            None
+        } else {
+            Some(repository_prefix(root, deadline)?)
+        };
+    let parent_specs = parent_snapshot_pathspecs(nested_prefix.as_deref().unwrap_or(""));
+    let mut args = Vec::new();
+    if !parent_specs.is_empty() {
+        // Our explicit glob pathspecs must work under GIT_LITERAL_PATHSPECS.
+        args.push("--no-literal-pathspecs");
+    }
+    args.extend([
+        "status",
+        "--porcelain",
+        "-z",
+        "--untracked-files=all",
+        "--ignored=matching",
+        "--",
+        ".",
+    ]);
+    args.extend(parent_specs.iter().map(String::as_str));
+    let status = git_bytes(root, &args, deadline)?;
     let records = parse_porcelain_z(&status)?;
     if records.dirty.is_empty()
         && records.ignored_files.is_empty()
@@ -542,16 +560,21 @@ pub(crate) fn probe(
     {
         return Ok(None);
     }
-    let prefix = String::from_utf8(git_bytes(root, &["rev-parse", "--show-prefix"], deadline)?)
-        .map_err(|_utf8_error| {
-            "committed-source probe: `git rev-parse --show-prefix` returned a non-UTF-8 prefix"
-                .to_string()
-        })?;
-    let prefix = prefix.trim_end_matches(['\n', '\r']);
+    let prefix = match nested_prefix {
+        Some(prefix) => prefix,
+        None => repository_prefix(root, deadline)?,
+    };
+    let parent_snapshot_config_changed = records.snapshot_inputs.iter().any(|name| {
+        !name.starts_with(&prefix)
+            && !name.ends_with(".snap")
+            && Path::new(name)
+                .parent()
+                .is_some_and(|dir| Path::new(&prefix).starts_with(dir))
+    });
     let below_root = |paths: Vec<String>| {
         paths
             .into_iter()
-            .filter_map(|path| path.strip_prefix(prefix).map(str::to_string))
+            .filter_map(|path| path.strip_prefix(prefix.as_str()).map(str::to_string))
             .filter(|path| !path.is_empty())
             .collect::<BTreeSet<_>>()
     };
@@ -573,6 +596,7 @@ pub(crate) fn probe(
         && ignored.files.is_empty()
         && ignored.directories.is_empty()
         && snapshot_inputs.is_empty()
+        && !parent_snapshot_config_changed
     {
         return Ok(None);
     }
@@ -625,7 +649,36 @@ pub(crate) fn probe(
         ignored,
         untracked,
         snapshot_inputs,
+        #[cfg(any(test, feature = "lang-typescript"))]
+        parent_snapshot_config_changed,
     }))
+}
+
+/// The deepest ancestor the TypeScript runner-config walk reads.
+pub(crate) const SNAPSHOT_PARENT_LIMIT: usize = 16;
+
+fn repository_prefix(root: &Path, deadline: Option<Duration>) -> Result<String, CoreError> {
+    let bytes = git_bytes(root, &["rev-parse", "--show-prefix"], deadline)?;
+    let prefix = String::from_utf8(bytes).map_err(|error| {
+        format!(
+            "committed-source probe: `git rev-parse --show-prefix` returned a non-UTF-8 prefix: {error}"
+        )
+    })?;
+    Ok(prefix.trim_end_matches(['\n', '\r']).to_owned())
+}
+
+/// Select immediate files, including deleted names absent from read_dir.
+/// The existing snapshot_input predicate decides which returned names count.
+fn parent_snapshot_pathspecs(prefix: &str) -> Vec<String> {
+    let mut specs = Vec::new();
+    let mut parent = String::new();
+    for _ in Path::new(prefix).components().take(SNAPSHOT_PARENT_LIMIT) {
+        parent.push_str("../");
+        specs.push(format!(":(literal){parent}package.json"));
+        specs.push(format!(":(glob){parent}*.config.*"));
+        specs.push(format!(":(glob){parent}vitest.workspace.*"));
+    }
+    specs
 }
 
 /// Untracked and gitignored files a language adapter routes, root-relative

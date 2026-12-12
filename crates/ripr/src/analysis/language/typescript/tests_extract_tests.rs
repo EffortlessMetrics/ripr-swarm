@@ -2546,3 +2546,48 @@ fn an_unused_closure_in_a_deno_callback_is_masked_for_reach() {
     assert_eq!(tests.len(), 1);
     assert!(tests[0].reach_body_text.is_none());
 }
+
+#[test]
+fn an_unindexed_vitest_registration_alias_in_a_wrapper_is_disclosed() {
+    let file = Path::new("test/wrapper.test.ts");
+    let source = r#"import { describe as suite, it as vIt } from 'vitest';
+const group = (name, define) => suite(name, () => {
+    const register = (label, body) => {
+        if (label === 'disabled') { vIt.skip(label, () => {}); return; }
+        vIt(label, () => body({ check: Boolean }));
+    };
+    define(register);
+});
+group('suite', it => { it('active', t => t.check(true)); });"#;
+    let tests = extract_tests(file, source);
+    assert!(tests.is_empty());
+    let gap = detect_partial_test_extraction(file, source, &tests);
+    assert_eq!(gap.as_ref().map(|gap| gap.sample_line), Some(5));
+    assert!(gap.is_some_and(|gap| gap.snippet.contains("vIt(label")));
+    for control in [
+        source.replace(
+            "it as vIt } from 'vitest'",
+            "} from 'vitest'; import { it as vIt } from './fake'",
+        ),
+        source.replace("vIt(label, () => body", "vIt.skip(label, () => body"),
+        source.replace(
+            "vIt(label, () => body",
+            "vIt(label, { skip: true }, () => body",
+        ),
+        source.replace(
+            "const register = (label, body)",
+            "const register = (label, body, vIt)",
+        ),
+        source.replace(
+            "vIt(label, () => body({ check: Boolean }));",
+            "vIt(() => label, false);",
+        ),
+        "import { it as vIt } from 'vitest'; vIt('indexed', () => {});".to_string(),
+    ] {
+        let tests = extract_tests(file, &control);
+        assert!(
+            detect_partial_test_extraction(file, &control, &tests).is_none(),
+            "{control}"
+        );
+    }
+}

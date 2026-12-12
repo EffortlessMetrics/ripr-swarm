@@ -54,3 +54,16 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_vitest_renamed_root_unentered_guard (6)
+
+Reason:
+RIPR-SPEC-0027: a TypeScript branch skipped by every related test input names the missing input in the safe next action and suggested assertion shape (#10705)
+
+Command:
+`cargo xtask goldens bless typescript_vitest_renamed_root_unentered_guard --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

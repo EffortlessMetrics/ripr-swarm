@@ -3236,26 +3236,10 @@ fn ts_input_class_literal_unreadable(argument: &str, target: &TsInputClassTarget
 /// the key, or an array literal shorter than the position. A spread, a
 /// computed key, an accessor, or a non-literal argument is unreadable.
 fn ts_input_class_slot_absent(argument: &str, target: &TsInputClassTarget) -> bool {
-    // An object literal inherits `Object.prototype`, so a missing own key
-    // with one of its names still reads a non-nullish value.
-    const OBJECT_PROTOTYPE_MEMBERS: [&str; 12] = [
-        "constructor",
-        "hasOwnProperty",
-        "isPrototypeOf",
-        "propertyIsEnumerable",
-        "toLocaleString",
-        "toString",
-        "valueOf",
-        "__proto__",
-        "__defineGetter__",
-        "__defineSetter__",
-        "__lookupGetter__",
-        "__lookupSetter__",
-    ];
     if target
         .field
         .as_deref()
-        .is_some_and(|field| OBJECT_PROTOTYPE_MEMBERS.contains(&field))
+        .is_some_and(|field| super::nullish_chain_guard::OBJECT_PROTOTYPE_MEMBERS.contains(&field))
     {
         return false;
     }
@@ -11801,10 +11785,10 @@ fn classify_resolved_owner_once(
         missing.push(limit.missing.clone());
     }
 
+    let weak = matches!(class, ExposureClass::WeaklyExposed);
     // #17779: a strictness flip whose guarded branch returns a compared
     // operand names no boundary input a test is known to tell apart.
-    let boundary_arm_operand = (matches!(class, ExposureClass::WeaklyExposed)
-        && context.single_line_replacement)
+    let boundary_arm_operand = (weak && context.single_line_replacement)
         .then_some(old_line_text)
         .flatten()
         .and_then(|old| ts_boundary_arm_returns_compared_operand(old, line_text))
@@ -11821,50 +11805,61 @@ fn classify_resolved_owner_once(
             returned, left, right,
         ));
     }
-    let missing_discriminators = if matches!(class, ExposureClass::WeaklyExposed)
+    let fallback_unknown = infection_unknown_class
+        && infection
+            .as_ref()
+            .is_some_and(|verdict| verdict.shape == "fallback_literal");
+    let mut missing_discriminators = Vec::new();
+    if (weak || fallback_unknown)
         && has_owner_call_evidence
         && static_limit.is_none()
         && boundary_arm_operand.is_none()
     {
-        let mut facts = typescript_missing_discriminators(
-            &probe_shape,
-            line,
-            boundary_text,
-            flow_sink.as_ref(),
-        );
-        // #17566: on a one-line object literal the line-text reader names the
-        // first field (`tag == 'div'`); when the old and new lines tell which
-        // single field changed, name that field instead.
-        if let (ProbeFamily::FieldConstruction, Some(field), false) = (
-            &probe_shape.family,
-            changed_field.as_ref(),
-            facts.is_empty(),
-        ) {
-            facts = vec![MissingDiscriminatorFact::equality_spelled(
-                format!("{} == {}", field.key, field.value),
-                typescript_missing_discriminator_reason(&probe_shape.family, line),
-                flow_sink.clone(),
-            )];
+        if weak {
+            missing_discriminators = typescript_missing_discriminators(
+                &probe_shape,
+                line,
+                boundary_text,
+                flow_sink.as_ref(),
+            );
+            // #17566: on a one-line object literal the line-text reader names the
+            // first field (`tag == 'div'`); when the old and new lines tell which
+            // single field changed, name that field instead.
+            if let (ProbeFamily::FieldConstruction, Some(field), false) = (
+                &probe_shape.family,
+                changed_field.as_ref(),
+                missing_discriminators.is_empty(),
+            ) {
+                missing_discriminators = vec![MissingDiscriminatorFact::equality_spelled(
+                    format!("{} == {}", field.key, field.value),
+                    typescript_missing_discriminator_reason(&probe_shape.family, line),
+                    flow_sink.clone(),
+                )];
+            }
         }
-        if facts.is_empty() {
-            let change = old_line_text
-                .and_then(|old| NullishChainChange::read(old, line_text, &owner.params));
-            facts.extend(change.and_then(|change| {
-                ts_unexercised_default_discriminator(
-                    owner,
-                    &change,
-                    line,
-                    related_candidates,
-                    alias_map,
-                    workspace_root,
-                    flow_sink.as_ref(),
-                )
-            }));
+        if missing_discriminators.is_empty()
+            && let Some(change) = old_line_text
+                .and_then(|old| NullishChainChange::read(old, line_text, &owner.params))
+            && let Some(fact) = ts_unexercised_default_discriminator(
+                owner,
+                &change,
+                line,
+                related_candidates,
+                alias_map,
+                workspace_root,
+                flow_sink.as_ref(),
+            )
+        {
+            // This reader observes strong whole-result assertions. Other calls
+            // may exercise the fallback, so its input guidance never changes
+            // the infection verdict.
+            if fallback_unknown && let Some(verdict) = &mut infection {
+                verdict.summary = fact.reason.clone();
+                missing = vec![fact.value.clone()];
+            }
+            missing_discriminators.push(fact);
         }
-        facts
-    } else {
-        Vec::new()
-    };
+    }
 
     let id_path: String = file
         .display()
@@ -11912,6 +11907,7 @@ fn classify_resolved_owner_once(
         static_limit.as_ref(),
         has_owner_call_evidence,
         &missing_discriminators,
+        missing_discriminators.first().filter(|_| fallback_unknown),
         observed_evidence_label(&related),
         private_member_unknown,
     );
@@ -12089,6 +12085,9 @@ fn classify_resolved_owner_once(
         match &class {
         ExposureClass::Exposed => {
             "TypeScript preview advisory: changed behavior is observed under a strong oracle; verify the assertion targets the changed boundary value.".to_string()
+        }
+        ExposureClass::InfectionUnknown if let Some(input) = missing_discriminators.first() => {
+            format!("To exercise the changed fallback, {}.", input.value)
         }
         ExposureClass::InfectionUnknown if infection.is_some() => {
             "TypeScript preview advisory: infection is not established for this edit shape, so no assertion is requested and no repair packet is emitted; show a test input that changes the behavior first.".to_string()
@@ -14394,16 +14393,28 @@ pub(crate) fn ts_unexercised_default_discriminator(
     flow_sink: Option<&FlowSinkFact>,
 ) -> Option<MissingDiscriminatorFact> {
     let (prop, default) = change.changed_default()?;
-    if !ts_nullish_operand_unreached(change, owner, candidates, alias_map, workspace_root) {
+    let body = masked_owner_body(owner.source_text.as_deref()?)?;
+    // A bare use can hand the object to an alias that writes the property.
+    let escapes = identifier_offsets(&body, &change.subject)
+        .into_iter()
+        .any(|at| {
+            let next = body[at + change.subject.len()..].trim_start();
+            !next.starts_with('.') && !next.starts_with("?.")
+        });
+    if escapes
+        || change.input("{}") != ChainInput::Differs
+        || !ts_nullish_operand_unreached(change, owner, candidates, alias_map, workspace_root)
+    {
         return None;
     }
     Some(MissingDiscriminatorFact {
         value: format!(
-            "call `{}` without `{prop}` and assert the result of the `{default}` default",
-            owner.name
+            "call `{}` with an object that omits `{prop}` for `{}` and check the `{default}` fallback",
+            owner.name, change.subject
         ),
         reason: format!(
-            "every call read under a strong assertion passes `{prop}`, so the changed default at line {line} is not exercised there"
+            "The calls to `{}` whose whole result ripr could read under a strong assertion supply a non-nullish `{prop}`, which skips the changed fallback at line {line} on those inputs.",
+            owner.name
         ),
         flow_sink: flow_sink.cloned(),
         shape: crate::domain::DiscriminatorShape::Other,

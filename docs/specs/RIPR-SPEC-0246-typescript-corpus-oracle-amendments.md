@@ -289,6 +289,18 @@ is a single literal default operand (`a ?? <literal>`) that every observed
 call leaves unreached, the missing check names a call of the owner without
 that property, asserting the result of the new default (#15357).
 
+For an `infection_unknown` literal fallback edit (#10705), the same bounded
+reader can name an object to try without upgrading the classification. If the
+strong whole-result calls it reads all supply a non-nullish property, the
+infection summary describes only those calls. Other calls can exercise the
+fallback. The missing input and preview card name the owner, the object
+parameter, the property to omit and the new fallback literal. The check
+digest and repair refusal use the same input guidance. The packet stays
+closed. An input with a missing or unreadable property, a parameter object
+that escapes or can be mutated, a property inherited from Object.prototype,
+or equal old and new literal values with different spellings cannot establish
+this guidance.
+
 **Rule 6. A `catch` arm no related test can reach needs a throwing call.**
 (Added 2026-10-22, #9437.) When the changed line is located exactly in the
 owner's source and sits inside a `catch` clause or the body of a function
