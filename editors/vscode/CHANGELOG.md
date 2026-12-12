@@ -70,6 +70,9 @@ shows through its diagnostics and commands, are in the
 
 ### Fixed
 
+- `ripr: Start Current Repair` says why it opened a related test when the spot
+  has no repair to start, and names that test
+  ([#18817](https://github.com/EffortlessMetrics/ripr-swarm/issues/18817)).
 - Status bar: every state now has its own words. Three first-action states
   all read `ripr: first action` and differed only by icon and background;
   they now read `ripr: first action ready`, `ripr: first action needs
