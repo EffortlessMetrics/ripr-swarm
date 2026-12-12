@@ -379,6 +379,8 @@ pub use ripr::config::CHECK_ARTIFACT_CONFIG_IDENTITY_VERSION
 pub use ripr::config::CheckInputExplicit
 pub use ripr::config::ConfigIdentityRole
 pub use ripr::config::ConfigSeverity
+pub use ripr::config::GoBuildContext
+pub use ripr::config::GoLanguageConfig
 pub use ripr::config::LspDiagnosticProfile
 pub use ripr::config::OraclePolicy
 pub use ripr::config::PerlConfig
@@ -573,3 +575,6 @@ pub mod ripr::analysis::go_package::selection
 pub struct ripr::analysis::go_package::selection::Limits
 pub struct ripr::analysis::go_package::selection::Selection
 pub trait ripr::analysis::go_package::selection::SourcePolicy
+
+# #6437: explicit non-executing Go command projection for source-bound requests.
+pub use ripr::analysis::go_command

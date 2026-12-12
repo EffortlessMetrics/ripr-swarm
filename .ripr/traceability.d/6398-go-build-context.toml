@@ -2,7 +2,7 @@
 id = "RIPR-SPEC-0414"
 tests = [
   "crates/ripr/src/analysis/language/go/dispatch_tests.rs::build_context_fixture_selects_exact_files_per_context",
-  "crates/ripr/src/analysis/language/go/build_context.rs::files_use_explicit_context_and_parser_confirmed_constraints",
+  "crates/ripr/src/analysis/language/go/build_context_tests.rs::files_use_explicit_context_and_parser_confirmed_constraints",
   "crates/ripr/src/analysis/language/go/build_expression_tests.rs::modern_and_legacy_agree_across_all_contexts",
-  "crates/ripr/src/config/go.rs::parsed_contexts_are_normalized_and_change_the_configuration_identity",
+  "crates/ripr/src/config/go_tests.rs::parsed_contexts_are_normalized_and_change_the_configuration_identity",
 ]

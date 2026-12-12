@@ -56,6 +56,22 @@ pub(in super::super) enum SelectorLimit {
     Parent,
 }
 
+impl SelectorLimit {
+    pub(in super::super) fn description(&self) -> &'static str {
+        match self {
+            Self::Computed => "computed_name",
+            Self::UnsupportedLiteral => "unsupported_literal",
+            Self::Empty => "empty_name",
+            Self::Slash => "slash_in_name",
+            Self::NumberedSuffix => "numbered_suffix",
+            Self::Duplicate => "duplicate_name",
+            Self::MayRepeat => "may_repeat",
+            Self::UnknownSibling => "unresolved_sibling",
+            Self::Parent => "unresolved_parent",
+        }
+    }
+}
+
 type Parent = Option<usize>;
 
 pub(super) fn collect(

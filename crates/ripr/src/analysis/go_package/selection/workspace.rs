@@ -3,18 +3,23 @@ use std::collections::BTreeMap;
 
 // Only root-relative literal members. Unsupported directives (including replace)
 // or malformed siblings withhold this workspace route. Standalone mode is independent.
+pub(super) struct Members {
+    pub(super) manifests: BTreeMap<String, String>,
+    pub(super) go_version: String,
+}
+
 pub(super) fn members(
     bytes: Option<&[u8]>,
     selected: &str,
     facts: &PackageFacts<'_>,
-) -> Result<BTreeMap<String, String>, SelectionError> {
+) -> Result<Members, SelectionError> {
     let err = SelectionError::Workspace;
     let text = bytes
         .and_then(|b| std::str::from_utf8(b).ok())
         .ok_or(SelectionError::Workspace)?;
     let mut members = BTreeMap::new();
     let mut block = false;
-    let mut version = false;
+    let mut version = None;
     let mut found = false;
     for line in text.lines() {
         let code = match line.split_once("//") {
@@ -29,8 +34,8 @@ pub(super) fn members(
             return Err(err);
         }
         let member = match (block, first, second) {
-            (false, "go", Some(v)) if !version && manifest::release_version(v) => {
-                version = true;
+            (false, "go", Some(v)) if version.is_none() && manifest::release_version(v) => {
+                version = Some(v);
                 continue;
             }
             (false, "use", Some("(")) => {
@@ -59,8 +64,14 @@ pub(super) fn members(
             return Err(err);
         }
     }
-    if found && version && !block {
-        Ok(members)
+    if found
+        && !block
+        && let Some(version) = version
+    {
+        Ok(Members {
+            manifests: members,
+            go_version: version.to_owned(),
+        })
     } else {
         Err(err)
     }

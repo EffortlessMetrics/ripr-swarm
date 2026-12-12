@@ -32,6 +32,8 @@ pub(crate) use input_facts::{
 };
 /// Portable, syntax-first Go package ownership from a selected snapshot.
 pub mod go_package;
+#[cfg(feature = "lang-go")]
+pub use language::go::command as go_command;
 pub(crate) mod language;
 pub(crate) mod language_outcome;
 pub(crate) mod new_test_target;
