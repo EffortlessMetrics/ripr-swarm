@@ -225,6 +225,13 @@ CR shifts nothing while each CRLF pair before the seam shifts the hashed
 coordinate by one. The stored raw offset keeps rendering, span geometry and
 placement indexed to the actual file bytes; only the ID reads the normalized
 coordinate.
+When two seams of one file, owner and kind start at the same origin (a
+one-line `a > 0 && b < 3` condition and its first comparison `a > 0`), the
+one with the shortest expression keeps the origin-only coordinate. Each
+enclosing seam hashes `origin+extent`, where the extent counts the
+non-whitespace characters of its expression, so both seams stay in the
+inventory with distinct IDs (#16996). A seam that shares no origin never uses
+the extended form, so its ID is unchanged.
 5. **Hash**: a deterministic hash (e.g. FxHash) of the concatenation of the
 above fields, encoded as a fixed-length lowercase hex string.
 
