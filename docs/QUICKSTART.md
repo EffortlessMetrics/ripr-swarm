@@ -83,7 +83,9 @@ Or install the published CLI with Cargo, which compiles from source:
 cargo install ripr
 ```
 
-Cargo requires Rust 1.95 or newer. Git must be available for the diff workflow.
+Cargo requires Rust 1.95 or newer and a C compiler (gcc or clang on Linux,
+the Xcode Command Line Tools on macOS, the MSVC Build Tools on Windows) for
+the allocator ripr links. Git must be available for the diff workflow.
 The editor installation below normally does not require Cargo.
 
 If Cargo refuses because ripr requires rustc 1.95, run `rustup update stable`.
@@ -159,12 +161,12 @@ To use this guide's development features, install the development build
 cargo install --locked --git https://github.com/EffortlessMetrics/ripr-swarm ripr
 ```
 
-If the Windows Git install reports `error: path too long` during checkout, run
-`git config --global core.longpaths true` and retry. This enables long paths
-for Git repositories used by your Windows account. Some files under `metrics/`
-can exceed the 260-character Windows path limit inside
-`%USERPROFILE%\.cargo\git\checkouts`; the packaged crate
-(`cargo install ripr`) does not include them.
+Repository paths are kept short enough for this checkout under
+`%USERPROFILE%\.cargo\git\checkouts` on Windows (see
+[Windows long paths](WINDOWS.md#long-paths)). If the install still reports
+`error: path too long`, for example with a `CARGO_HOME` deeper than the
+default, run `git config --global core.longpaths true` and retry. This enables
+long paths for Git repositories used by your Windows account.
 
 From a `ripr-swarm` checkout, `cargo install --path crates/ripr` does the same.
 Every source route compiles, and a cold build takes a while: on GitHub-hosted
@@ -650,6 +652,11 @@ whenever no `enabled` list is set, so a `ripr.toml` that only tunes other
 settings keeps the detected languages. On a PR, read the summary comment it posts on the
 conversation (one comment, updated on every push; same-repository PRs only), then the job summary
 and the linked artifacts for the evidence and suggested test.
+The summary comment and the changed-line annotations list Rust findings. For
+changed Python, TypeScript or JavaScript files, read the job summary: it
+counts their findings and names the first one, and the full list is
+`ripr/pr/check.json` in the `ripr-reports` artifact (with code scanning on,
+each also appears as a code-scanning comment on its line).
 The generated workflow is non-blocking by default; a policy gate is a separate,
 explicit adoption decision. It also uploads SARIF to the Security tab; that needs
 code scanning (free on public repositories, GitHub Code Security on private
@@ -834,7 +841,7 @@ line `ripr` prints. The common ones:
 
 | Symptom | Next step |
 | --- | --- |
-| Cargo installation fails. | Check the first Cargo error and `rustc --version` (Rust 1.95 or newer). Fix the reported build or download problem before retrying. |
+| Cargo installation fails. | Check the first Cargo error and `rustc --version` (Rust 1.95 or newer). A `cc` or `libmimalloc-sys` error means no C compiler was found; install one. Fix the reported build or download problem before retrying. |
 | ripr is installed, but repository setup fails. | Run `ripr doctor` and inspect its individual capability results. |
 | `check` sees no change after an edit. | Uncommitted tracked edits are included by default in this development build. Confirm the resolved base (`--base REF`). Untracked files stay out of the diff until `git add` or `git add -N`. Pass `--committed` to analyze committed history only. A published 0.10 install has no `--worktree` and reads committed history only: commit the edit (or pass a patch with `--diff PATH`), then run `ripr check --base REF`. |
 | The wrong base is selected. | Use `--base REF` with an existing reference in this repository. |

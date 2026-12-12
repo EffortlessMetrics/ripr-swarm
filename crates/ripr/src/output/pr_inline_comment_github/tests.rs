@@ -78,6 +78,81 @@ fn an_unsafe_plan_publishes_nothing_and_says_why() {
 }
 
 #[test]
+fn a_blocked_plan_with_nothing_publishable_still_says_not_safe() {
+    let plan = json!({
+        "summary": {"safe_to_publish": false, "publishable": 0, "skipped": 1, "blocked": 1},
+        "skipped": [{"skip_reason": "not_publishable"}],
+        "blocked": [{"blocked_reason": "fork_pull_request", "message": "fork"}]
+    });
+    let requests = publish_requests(&plan, "7", "abc");
+    assert!(requests.requests.is_empty());
+    assert_eq!(
+        requests.notes,
+        vec![
+            "RIPR inline comments were not published because the publish plan is not safe."
+                .to_string(),
+            "- fork_pull_request: fork".to_string(),
+        ]
+    );
+}
+
+#[test]
+fn an_all_skipped_plan_says_there_is_nothing_to_post() {
+    // #17809: nothing blocked and nothing publishable is not a safety
+    // problem; the note counts the skips by reason instead.
+    let skip = |reason: &str| json!({"skip_reason": reason});
+    let plan = json!({
+        "summary": {"safe_to_publish": false, "publishable": 0, "skipped": 4, "blocked": 0},
+        "skipped": [skip("not_publishable"), skip("summary_only"),
+                    skip("not_publishable"), skip("not_publishable")],
+        "blocked": []
+    });
+    let requests = publish_requests(&plan, "7", "abc");
+    assert!(requests.requests.is_empty());
+    assert_eq!(
+        requests.notes,
+        vec![
+            "No RIPR inline comments to post: 4 recommendations were skipped \
+             (3 not_publishable, 1 summary_only); see comment-publish-plan.md."
+                .to_string()
+        ]
+    );
+
+    let one = json!({
+        "summary": {"safe_to_publish": false, "publishable": 0},
+        "skipped": [{"skip_reason": "line\nbreak"}]
+    });
+    assert_eq!(
+        publish_requests(&one, "7", "abc").notes,
+        vec![
+            "No RIPR inline comments to post: 1 recommendation was skipped \
+             (1 line break); see comment-publish-plan.md."
+                .to_string()
+        ]
+    );
+
+    let empty = json!({"summary": {"safe_to_publish": false, "publishable": 0}});
+    assert_eq!(
+        publish_requests(&empty, "7", "abc").notes,
+        vec![
+            "No RIPR inline comments to post: the publish plan has no recommendations; \
+             see comment-publish-plan.md."
+                .to_string()
+        ]
+    );
+
+    // Publishable cards held back outside inline mode are still "not safe".
+    let held = json!({"summary": {"safe_to_publish": false, "publishable": 2}});
+    assert_eq!(
+        publish_requests(&held, "7", "abc").notes,
+        vec![
+            "RIPR inline comments were not published because the publish plan is not safe."
+                .to_string()
+        ]
+    );
+}
+
+#[test]
 fn updates_come_before_one_review_that_creates_the_new_cards() {
     let plan = json!({
         "summary": {"safe_to_publish": true, "publishable": 2, "summary_only": 1},
