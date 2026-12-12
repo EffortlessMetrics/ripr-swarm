@@ -70,12 +70,14 @@ path = ".ripr/suppressions.toml"
 # matching preview analysis automatically; this list is authoritative when
 # present. (A ripr built from source without its `lang-typescript` or
 # `lang-python` feature cannot analyze that language.)
+# ripr reads only ripr.toml; `[tool.ripr]` in pyproject.toml and a "ripr" key in
+# package.json are ignored.
 # Valid values: rust, typescript, javascript (alias for typescript), python, perl.
 # (`perl` consumes externally-produced `ripr-perl-facts-v1` packets and does
 # not parse Perl source directly. Pass --perl-facts <path> for an explicit
 # packet, or configure a managed [perl].producer and make its exporter
 # available. Without a packet or available exporter, Perl analysis is
-# unavailable. See Campaign 31 #1379 + Support Tiers.)
+# unavailable.)
 enabled = ["rust"]
 # Optional additive Rust generated-source globs. Built-in generated names and
 # directories remain excluded unless declared in handwritten_files. A pattern without `/` matches any filename;
@@ -85,6 +87,12 @@ enabled = ["rust"]
 # generated_file_patterns = ["*.gen.rs", "src/generated/**/*.rs"]
 # handwritten_files = ["tests/generated_workflow.rs"]
 # Exact paths exempt naming conventions only; patterns, headers and vendor markers win.
+
+# Optional Python adapter settings (preview). Requires "python" in `enabled`.
+#
+# [languages.python]
+# handwritten_files = ["src/pkg/generated_but_handwritten.py"]
+# excluded_file_patterns = ["build/**", "**/migrations/*.py"]
 
 # Optional Bun stable-byte UB advisory profile. Leave this commented unless the
 # repository wants TypeScript-family preview evidence for Bun Rust/FFI seams.
@@ -103,7 +111,7 @@ enabled = ["rust"]
 # [typescript]
 # resolve_tsconfig_paths = true  # default; set false to leave tsconfig `paths` aliases unresolved
 
-# Optional Perl adapter settings (fact-packet consumer, preview — see Campaign 31 #1379).
+# Optional Perl adapter settings (fact-packet consumer, preview).
 #
 # [perl]
 # producer = "perl-ripr-facts"  # canonical managed exporter; "perllsp"/"perl-lsp" are compatibility wrappers
