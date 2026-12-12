@@ -73,6 +73,7 @@ mod boundary_label_tests;
 mod boundary_selection;
 mod bounded_read;
 mod bun_bridge;
+mod call_argument_field;
 mod call_lexer;
 mod call_removal_guard;
 #[cfg(test)]
