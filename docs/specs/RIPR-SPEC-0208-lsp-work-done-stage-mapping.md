@@ -178,8 +178,8 @@ denominator honesty, and terminal state may not diverge.
   bridge, parity DTO oracle
 - `crates/ripr/src/lsp/progress.rs` — `report_stage` on the token registry
   (capability, phase, duplicate, and terminal guards)
-- `crates/ripr/src/lsp/backend.rs` — bridge + per-attempt drain task in
-  `run_refresh_request` (both bounded by `STAGE_DRAIN_BUDGET`)
+- `crates/ripr/src/lsp/backend/refresh_orchestrator/execution.rs` — stage bridge and
+  per-attempt drain task in `run_refresh_request` (both bounded by `STAGE_DRAIN_BUDGET`)
 - `crates/ripr/src/lsp/diagnostics.rs` — sink-bearing diagnostics entry
 - `crates/ripr/src/app/check.rs` — sink-bearing worktree entry point
 

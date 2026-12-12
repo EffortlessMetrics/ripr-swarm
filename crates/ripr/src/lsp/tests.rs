@@ -11076,11 +11076,17 @@ fn stale_refresh_does_not_rollback_after_root_authority_transition() -> Result<(
             cancellation: AnalysisCancellationToken::new(),
         };
 
-        if !backend.refresh_authority_is_unchanged(&request) {
+        if !backend
+            .refresh_execution_for_test()
+            .refresh_authority_is_unchanged(&request)
+        {
             return Err("expected request authority to match before transition".to_string());
         }
         backend.invalidate_workspace_root_for_test().await;
-        if backend.refresh_authority_is_unchanged(&request) {
+        if backend
+            .refresh_execution_for_test()
+            .refresh_authority_is_unchanged(&request)
+        {
             return Err("expected root transition to invalidate request authority".to_string());
         }
         Ok(())
@@ -19362,6 +19368,7 @@ fn typescript_preview_finding_publishes_in_both_profiles_despite_incomplete_pack
                 vec![finding],
             );
             let transaction = backend
+                .refresh_execution_for_test()
                 .prepare_refresh_transaction(workspace)
                 .ok_or_else(|| "expected the preview snapshot to prepare".to_string())?;
             let super::backend::RefreshTransaction { plan, snapshot, .. } = transaction;
@@ -19406,6 +19413,7 @@ fn typescript_preview_finding_publishes_in_both_profiles_despite_incomplete_pack
             let pending_analyzed = BTreeMap::new();
             let pending_entered = Vec::new();
             if backend
+                .refresh_execution_for_test()
                 .commit_refresh_snapshot(snapshot, &plan, &pending_analyzed, &pending_entered)
                 .is_none()
             {
@@ -20352,6 +20360,7 @@ fn oversized_diff_warning_snapshot_prepares_commits_and_publishes() -> Result<()
         }
 
         let transaction = backend
+            .refresh_execution_for_test()
             .prepare_refresh_transaction(diagnostics)
             .ok_or_else(|| "expected the oversized warning snapshot to prepare".to_string())?;
         let super::backend::RefreshTransaction { plan, snapshot, .. } = transaction;
@@ -20420,6 +20429,7 @@ fn oversized_diff_warning_snapshot_prepares_commits_and_publishes() -> Result<()
         let pending_analyzed = BTreeMap::new();
         let pending_entered = Vec::new();
         if backend
+            .refresh_execution_for_test()
             .commit_refresh_snapshot(snapshot, &plan, &pending_analyzed, &pending_entered)
             .is_none()
         {
@@ -20510,11 +20520,13 @@ fn seam_evidence_is_identity_bound_and_deferred_refresh_returns_typed_stale_resu
         let pending_analyzed = BTreeMap::new();
         let pending_entered = Vec::new();
         let transaction = backend
+            .refresh_execution_for_test()
             .prepare_refresh_transaction(full)
             .ok_or_else(|| "expected full refresh transaction".to_string())?;
         let super::backend::RefreshTransaction { plan, snapshot, .. } = transaction;
         assert!(
             backend
+                .refresh_execution_for_test()
                 .commit_refresh_snapshot(snapshot, &plan, &pending_analyzed, &pending_entered)
                 .is_some()
         );
@@ -20608,12 +20620,14 @@ fn seam_evidence_is_identity_bound_and_deferred_refresh_returns_typed_stale_resu
         deferred.snapshot.refresh.snapshot_id = Some("snapshot:deferred".to_string());
         deferred.snapshot.seams_deferred = true;
         let transaction = backend
+            .refresh_execution_for_test()
             .prepare_refresh_transaction(deferred)
             .ok_or_else(|| "expected deferred refresh transaction".to_string())?;
         let super::backend::RefreshTransaction { plan, snapshot, .. } = transaction;
         assert_eq!(plan.clear_uris, vec![uri]);
         assert!(
             backend
+                .refresh_execution_for_test()
                 .commit_refresh_snapshot(snapshot, &plan, &pending_analyzed, &pending_entered)
                 .is_some()
         );
@@ -21789,6 +21803,7 @@ fn refresh_transaction_does_not_replace_snapshot_before_commit() -> Result<(), S
     candidate_finding.id = "probe:pricing:99:predicate".to_string();
     candidate_finding.probe.id = ProbeId(candidate_finding.id.clone());
     let transaction = backend
+        .refresh_execution_for_test()
         .prepare_refresh_transaction(sample_workspace_diagnostics(
             PathBuf::from("/workspace"),
             uri,
@@ -21813,6 +21828,7 @@ fn refresh_transaction_does_not_replace_snapshot_before_commit() -> Result<(), S
         ..
     } = transaction;
     if backend
+        .refresh_execution_for_test()
         .commit_refresh_snapshot(snapshot, &plan, &pending_analyzed, &pending_entered)
         .is_none()
     {
@@ -28228,6 +28244,7 @@ async fn superseded_transaction_leaves_document_state_unadvanced() -> Result<(),
     // superseded: it never becomes latest_analysis. Document identities
     // must not advance with it.
     let transaction = backend
+        .refresh_execution_for_test()
         .prepare_refresh_transaction(quarantine_workspace_diagnostics(
             &fixture,
             QUARANTINE_TEXT_A_DIRTY,

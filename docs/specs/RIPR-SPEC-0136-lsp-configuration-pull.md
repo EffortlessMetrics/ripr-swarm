@@ -496,9 +496,9 @@ then the recorded outcome stays superseded (first-cancel-wins).
 - #1972 amendment: `crates/ripr-contract/src/cancellation.rs` — the
   `DeadlineExceeded` abort kind; `crates/ripr/src/lsp/config.rs` — the
   `refreshDeadlineMs` governed key (`DEFAULT_LSP_REFRESH_DEADLINE_MS`);
-  `crates/ripr/src/lsp/backend.rs` — deadline arming in
-  `run_refresh_request`, the named `cancellation_outcome` arm, and the
-  progress-end mapping; `crates/ripr/src/lsp/refresh_scheduler.rs` — the
+  `crates/ripr/src/lsp/backend/refresh_orchestrator/execution.rs` — deadline arming in
+  `run_refresh_request`; `crates/ripr/src/lsp/backend.rs` — the named
+  `cancellation_outcome` arm and the progress-end mapping; `crates/ripr/src/lsp/refresh_scheduler.rs` — the
   `DeadlineExceeded` attempt outcome;
   `crates/ripr/src/lsp/progress.rs` — the "analysis deadline exceeded" end
   message; `crates/ripr/src/analysis/language/rust/mod.rs`,
