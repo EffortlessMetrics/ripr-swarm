@@ -3317,6 +3317,38 @@ fn empty_delta_operator_change_does_not_credit_unchanged_input_operand() -> Resu
 }
 
 #[test]
+fn empty_delta_predicate_change_does_not_credit_a_parameter_named_token() -> Result<(), String> {
+    // #17434 (tomli `TOMLDecodeError.__init__`): `if pos >= len(doc):` ->
+    // `if pos >= len(doc) and doc:` has an empty token delta, so the
+    // control-flow fallback reads every line token. `doc` is an owner
+    // parameter: the test's local `doc` and the pass-through field `e.doc`
+    // (`self.doc = doc`) match it without observing which branch ran.
+    let source = "class DecodeError(ValueError):\n    def __init__(self, msg, doc, pos):\n        if pos >= len(doc) and doc:\n            where = \"end of document\"\n        else:\n            where = f\"column {pos + 1}\"\n        ValueError.__init__(self, f\"{msg} (at {where})\")\n        self.doc = doc\n        self.pos = pos\n";
+    let owners = extract_owners(Path::new("src/err.py"), source);
+    let tests = extract_tests(
+        Path::new("tests/test_err.py"),
+        "from src.err import DecodeError\n\n\ndef test_fields():\n    doc = \"v=1\"\n    e = DecodeError(\"bad\", doc, 1)\n    assert e.doc == doc\n    assert str(e) == \"bad (at column 2)\"\n",
+    );
+    let Some(finding) = classify_change_with_old(
+        Path::new("src/err.py"),
+        3,
+        "        if pos >= len(doc) and doc:",
+        Some("        if pos >= len(doc):"),
+        &owners,
+        &tests,
+    ) else {
+        return Err("changed predicate should classify".to_string());
+    };
+    assert_ne!(
+        finding.oracle_alignment.as_deref(),
+        Some("changed_sink_token"),
+        "a parameter name is an input operand, not the changed branch"
+    );
+    assert_ne!(finding.class, ExposureClass::Exposed);
+    Ok(())
+}
+
+#[test]
 fn empty_delta_operator_change_stays_exposed_when_oracle_observes_owner_output()
 -> Result<(), String> {
     // #1278 inverse control: the same operator change IS exposed when a strong
