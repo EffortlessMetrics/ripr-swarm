@@ -368,18 +368,19 @@ fn exits_without_asserting(statements: &[Stmt]) -> bool {
     statements.iter().any(exits_quietly) && !asserts_directly(statements)
 }
 
-/// An `assert`, an `.assert*(...)` call or an asserting `with` block among the
-/// branch's own statements. A bare helper call such as `print("skip")` does
+/// An `assert`, an `assert*(...)` or `.assert*(...)` call or an asserting
+/// `with` block among the branch's own statements. A bare helper call such as `print("skip")` does
 /// not count, so a logged skip stays a guard and the reading fails closed.
 fn asserts_directly(statements: &[Stmt]) -> bool {
     statements.iter().any(|statement| match statement {
         Stmt::Assert(_) => true,
         Stmt::Expr(expr) => matches!(
             expr.value.as_ref(),
-            Expr::Call(call) if matches!(
-                call.func.as_ref(),
-                Expr::Attribute(attribute) if attribute.attr.as_str().starts_with("assert")
-            )
+            Expr::Call(call) if match call.func.as_ref() {
+                Expr::Attribute(attribute) => attribute.attr.as_str().starts_with("assert"),
+                Expr::Name(name) => name.id.as_str().starts_with("assert"),
+                _ => false,
+            }
         ),
         Stmt::With(node) => node
             .items

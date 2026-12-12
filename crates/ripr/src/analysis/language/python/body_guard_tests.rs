@@ -297,6 +297,7 @@ fn honest_conditional_shapes_keep_their_credit() -> Result<(), String> {
         // The branch asserts before it leaves, so the code after it is its
         // implicit `else` and an assertion runs either way (review on #18189).
         "    if sys.platform == \"plan9\":\n        assert is_adult(18) is True\n        return\n    assert is_adult(18) is True",
+        "    if sys.platform == \"plan9\":\n        assert_adult(18)\n        return\n    assert is_adult(18) is True",
         "    if sys.platform == \"plan9\":\n        self_check = is_adult(18)\n        assert self_check is True\n        return\n    elif os.name == \"nt\":\n        assert is_adult(18) is True\n        return\n    assert is_adult(18) is True",
     ] {
         assert_eq!(
