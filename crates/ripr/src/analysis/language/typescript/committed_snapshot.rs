@@ -891,8 +891,7 @@ fn root_inherits_unread_keys(text: &str) -> bool {
 /// not read. A Jest config whose only such key is a plain inline `projects`
 /// array (#10139) does not: the walk reads that array itself.
 fn delegates_beyond_plain_projects(file_name: &str, text: &str) -> bool {
-    let jest = file_name.split(['.', '-', '_']).any(|part| part == "jest");
-    if config_admission::exported_config_is_unread(text, jest) {
+    if config_admission::exported_config_is_unread(text, file_name) {
         return true;
     }
     if let Some(rest) = file_name
