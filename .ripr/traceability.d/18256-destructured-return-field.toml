@@ -1,0 +1,9 @@
+[[extend]]
+id = "RIPR-SPEC-0243"
+code = [
+  "crates/ripr/src/analysis/language/typescript/destructured_result.rs",
+  "crates/ripr/src/analysis/language/typescript/classifier.rs",
+]
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/changed_field_tests.rs::a_destructured_return_field_can_pin_one_changed_literal",
+]
