@@ -678,8 +678,8 @@ jobs:
   # failed or cancelled merge-group runs stopped in `Repository policy preflight`,
   # 12 of them one PR's file-policy finding that every deeper composition
   # repeated while GitHub held the failed entry behind a running front. Refusing
-  # it here costs one ~11 minute hosted job per request instead. This is the
-  # same `xtask ci-policy` command; the queue run still repeats it on G, so it
+  # it here costs one hosted job per request instead. This is the same
+  # `xtask ci-policy` command; the queue run still repeats it in full on G, so it
   # proves nothing about G and grants no merge authority.
   admission-policy:
     name: Repository policy preflight for the admitted head
@@ -744,7 +744,16 @@ jobs:
           cargo fetch --locked --manifest-path fixtures/owner_return_pin_json_real_literal/input/Cargo.toml
           cargo fetch --locked --manifest-path crates/ripr/tests/fixtures/proptest_singleton/input/Cargo.toml
 
+      # Every path, declaration and architecture check runs. The test-valued
+      # covered_by build and listing (the nested ripr and xtask test builds,
+      # about 12 of a cold H job's 20 minutes on #17680) is deferred to G, which uses the existing
+      # rule: the Rust route's ci-policy enumerates in full, and the docs-only
+      # route's precommit skips only when no Rust source, manifest, workspace
+      # control file or policy/ path changed, so no listing can differ from the
+      # already-landed base. This run's report discloses it as not enumerated.
       - name: Repository policy preflight
+        env:
+          RIPR_CI_POLICY_COVERAGE: deferred-to-merge-queue
         run: cargo run --locked -p xtask -- ci-policy
 
   rust-github:
