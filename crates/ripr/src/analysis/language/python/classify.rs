@@ -1281,7 +1281,7 @@ fn classify_change_for_owner_inner<'a>(
     // Whether any oracle-eligible row projects a different assertion than the
     // pre-#5572 strength-only pick. Delegation stays fail-closed for such a
     // finding: its rows are not the rows the delegation rules were established on.
-    let selection_moved = related_candidates
+    let mut selection_moved = related_candidates
         .iter()
         .filter(|candidate| candidate.relation.uses_oracle())
         .any(|candidate| {
@@ -2550,6 +2550,19 @@ fn classify_change_for_owner_inner<'a>(
     } else {
         SinkAlignment::unknown(alignment.changed_sink.clone())
     };
+    // Resolve an exact-value tie using this row's own credit (#6910).
+    // Only the text can change: kind, strength and shape already agree,
+    // and the classifier has finished deciding class and stages.
+    if matches!(family, ProbeFamily::Predicate | ProbeFamily::ReturnValue)
+        && surfaced_alignment.observes()
+    {
+        for (row, state) in related.iter_mut().zip(&row_alignments) {
+            if let Some(winner) = &state.exact_tie_winner {
+                row.oracle = Some(winner.clone());
+                selection_moved = true;
+            }
+        }
+    }
     // Repair delegation stays fail-closed under family selection (#5572,
     // RIPR-SPEC-0224): a weakly exposed finding with a row that has no
     // family-relevant assertion, or whose row now shows a different assertion

@@ -640,7 +640,12 @@ changed line, not its strongest assertion overall (#5572):
    changed attribute or dict key is known, a sibling-field assertion ranks
    last), then the strongest, then a family-preferred shape, then a whole
    value over a `len(...)` aggregate, then shape, then the later source line,
-   then text. Extractor traversal order never decides.
+   then text. Extractor traversal order never decides. For a predicate or
+   return-value finding, resolve a tie between inline exact value
+   assertions using that row's own sink credit (#6910). If the selected
+   assertion passes no credit branch and the row credits a tied assertion,
+   show the latest such observer. RIPR-SPEC-0238 rule 4 still decides the
+   finding's observed sink, independently of that tie.
 3. The row, the `test_oracle` evidence, sink alignment, the error-path,
    boundary and changed-default gates, and test-side static limits all read
    that one selection. A strong assertion of another family never suppresses
