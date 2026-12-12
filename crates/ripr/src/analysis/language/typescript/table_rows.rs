@@ -22,7 +22,7 @@
 use super::*;
 
 /// Rows beyond this bound leave the table unresolved.
-const MAX_TABLE_ROWS: usize = 64;
+pub(super) const MAX_TABLE_ROWS: usize = 64;
 
 /// Lexer-independent ban on a statement list that holds dynamic-code routes
 /// (`eval`, `with`, a `\u` escape) anywhere, even in a string: such a list
