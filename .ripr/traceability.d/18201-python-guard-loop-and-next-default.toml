@@ -1,0 +1,25 @@
+# RIPR-SPEC-0260: a guard-body edit every loop-driven input leaves untaken reads weakly_exposed (#18201).
+[[extend]]
+id = "RIPR-SPEC-0260"
+tests = [
+  "crates/ripr/src/analysis/language/python/test_local_literal_tests.rs::a_loop_over_a_literal_display_reads_its_values",
+  "crates/ripr/src/analysis/language/python/test_local_literal_tests.rs::enumerate_reads_the_index_from_its_start_and_the_item",
+  "crates/ripr/src/analysis/language/python/test_local_literal_tests.rs::a_loop_name_that_is_rebound_or_unreadable_stays_unread",
+]
+fixtures = [
+  "fixtures/python_guard_body_loop_input",
+  "fixtures/python_guard_body_loop_negative_input",
+]
+
+# RIPR-SPEC-0028: a dropped `next` default no input exhausts reads weakly_exposed (#18201).
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/src/analysis/language/python/call_variant_tests.rs::a_dropped_next_default_is_one_call_variant",
+]
+fixtures = [
+  "fixtures/python_dropped_next_default",
+  "fixtures/python_dropped_next_default_exhausting",
+  "fixtures/python_dropped_next_default_tee_mismatch",
+  "fixtures/python_dropped_next_default_duplicates",
+]

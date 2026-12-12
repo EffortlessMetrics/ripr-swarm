@@ -1,0 +1,13 @@
+diff --git a/src/seq.py b/src/seq.py
+index 0000000..1111111 100644
+--- a/src/seq.py
++++ b/src/seq.py
+@@ -1,7 +1,7 @@
+ def nth(pool, index):
+     n = len(pool)
+     if index < 0:
+-        index += n
++        index = n
+     if not 0 <= index < n:
+         raise IndexError
+     return pool[index]

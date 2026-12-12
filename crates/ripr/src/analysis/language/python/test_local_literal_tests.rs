@@ -3,6 +3,7 @@
 //! finding `weakly_exposed`.
 
 use super::owners_tests::{extract_owners, extract_tests};
+use super::test_local_literal::test_loop_values;
 use super::*;
 use std::path::Path;
 
@@ -100,4 +101,62 @@ fn a_parameter_of_the_test_is_not_a_local_literal() -> Result<(), String> {
     let source = "from src.pricing import tier\n\n\ndef test_gold():\n    assert tier(80) == \"gold\"\n\n\ndef test_edge(s):\n    s = 50\n    assert tier(s) == \"basic\"\n";
     assert_eq!(class_with_test(source)?, ExposureClass::WeaklyExposed);
     Ok(())
+}
+
+fn loop_values(test_source: &str, name: &str, call: &str) -> Option<Vec<String>> {
+    let tests = extract_tests(Path::new("tests/test_seq.py"), test_source);
+    let test = tests.first()?;
+    let call_start = test.body_text.find(call)? + call.find('(')? + 1;
+    test_loop_values(test, name, call_start)
+}
+
+#[test]
+fn a_loop_over_a_literal_display_reads_its_values() {
+    let source =
+        "def test_each():\n    for i in [0, 3, -1]:\n        assert nth('abc', i) == 'a'\n";
+    assert_eq!(
+        loop_values(source, "i", "nth('abc', i)"),
+        Some(vec!["0".to_string(), "3".to_string(), "-1".to_string()])
+    );
+}
+
+#[test]
+fn enumerate_reads_the_index_from_its_start_and_the_item() {
+    let source = "def test_each():\n    for i, ch in enumerate('ab', 2):\n        assert nth('ab', i) == ch\n";
+    assert_eq!(
+        loop_values(source, "i", "nth('ab', i)"),
+        Some(vec!["2".to_string(), "3".to_string()])
+    );
+    assert_eq!(
+        loop_values(source, "ch", "nth('ab', i)"),
+        Some(vec!["'a'".to_string(), "'b'".to_string()])
+    );
+}
+
+#[test]
+fn a_loop_name_that_is_rebound_or_unreadable_stays_unread() {
+    let rebound = "def test_each():\n    for i in range(3):\n        i -= 5\n        assert nth('abc', i) == 'a'\n";
+    assert_eq!(loop_values(rebound, "i", "nth('abc', i)"), None);
+    let computed =
+        "def test_each():\n    for i in range(n):\n        assert nth('abc', i) == 'a'\n";
+    assert_eq!(loop_values(computed, "i", "nth('abc', i)"), None);
+    let outside =
+        "def test_each():\n    for i in range(3):\n        pass\n    assert nth('abc', i) == 'a'\n";
+    assert_eq!(loop_values(outside, "i", "nth('abc', i)"), None);
+}
+
+#[test]
+fn a_loop_target_whose_shape_does_not_split_the_element_stays_unread() {
+    // A tuple target unpacks each element, so position 0 is not the element.
+    let unpacked =
+        "def test_each():\n    for a, b in ['xy', 'zw']:\n        assert nth('abc', a) == b\n";
+    assert_eq!(loop_values(unpacked, "a", "nth('abc', a)"), None);
+    let string = "def test_each():\n    for a, b in 'ab':\n        assert nth('abc', a) == b\n";
+    assert_eq!(loop_values(string, "a", "nth('abc', a)"), None);
+    // A bare target over enumerate takes the whole `(index, item)` pair.
+    let pair = "def test_each():\n    for pair in enumerate('abc'):\n        assert nth('abc', pair) == 'a'\n";
+    assert_eq!(loop_values(pair, "pair", "nth('abc', pair)"), None);
+    // Three names cannot unpack an enumerate pair.
+    let triple = "def test_each():\n    for i, ch, x in enumerate('abc'):\n        assert nth('abc', i) == ch\n";
+    assert_eq!(loop_values(triple, "i", "nth('abc', i)"), None);
 }

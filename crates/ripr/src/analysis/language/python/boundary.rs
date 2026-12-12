@@ -312,7 +312,7 @@ pub(super) fn python_boundary_evidence(
         mut rows,
         gaps,
         unread_inputs,
-    } = strong_owner_call_rows_detail(owner, &constants, related_candidates, focus);
+    } = strong_owner_call_rows_detail(owner, &constants, related_candidates, focus, false);
     // A once-bound `local = len(param)` takes the length of the literal string
     // each call passes, so the comparison against it is readable (#11103).
     let mut derived_locals: Vec<String> = Vec::new();
@@ -1953,7 +1953,12 @@ type BoundArguments = (
     BTreeMap<String, Vec<String>>,
     BTreeMap<String, Vec<String>>,
     bool,
+    LoopArguments,
 );
+
+/// Owner parameters whose argument is a test `for`-loop name over a closed
+/// literal sequence, with the values it takes (#18201).
+type LoopArguments = Vec<(String, Vec<String>)>;
 
 /// The element literals and dict key literals one call binds, by parameter.
 type ArgumentDisplays<'a> = (
@@ -2001,7 +2006,22 @@ pub(super) fn strong_owner_call_rows_with_gaps(
     related_candidates: &[PythonRelatedCandidate<'_>],
     focus: &PythonAssertionFocus,
 ) -> (Vec<CallRow>, bool) {
-    let detail = strong_owner_call_rows_detail(owner, constants, related_candidates, focus);
+    let detail = strong_owner_call_rows_detail(owner, constants, related_candidates, focus, false);
+    (detail.rows, detail.gaps)
+}
+
+/// [`strong_owner_call_rows_with_gaps`] that also expands an owner argument
+/// naming a test `for` loop over a closed literal sequence into one row per
+/// value (#18201). The expanded rows are a superset of the inputs the loop
+/// runs, so it serves only a rule that proves EVERY input misses a guard;
+/// the credit-side readers keep the unexpanded rows.
+pub(super) fn strong_owner_call_rows_expanding_loops(
+    owner: &PythonOwner,
+    constants: &[PythonModuleConstant],
+    related_candidates: &[PythonRelatedCandidate<'_>],
+    focus: &PythonAssertionFocus,
+) -> (Vec<CallRow>, bool) {
+    let detail = strong_owner_call_rows_detail(owner, constants, related_candidates, focus, true);
     (detail.rows, detail.gaps)
 }
 
@@ -2021,6 +2041,7 @@ fn strong_owner_call_rows_detail(
     constants: &[PythonModuleConstant],
     related_candidates: &[PythonRelatedCandidate<'_>],
     focus: &PythonAssertionFocus,
+    expand_loops: bool,
 ) -> StrongOwnerCallRows {
     let (method_call, skip) = match owner.owner_kind {
         Some(OwnerKind::Method) => (true, 1),
@@ -2060,7 +2081,7 @@ fn strong_owner_call_rows_detail(
             continue;
         }
         let (candidate_rows, candidate_gaps, candidate_unread) =
-            candidate_call_rows(owner, constants, candidate, method_call, skip);
+            candidate_call_rows(owner, constants, candidate, method_call, skip, expand_loops);
         rows.extend(candidate_rows);
         gaps |= candidate_gaps;
         unread_inputs |= candidate_unread;
@@ -2084,7 +2105,7 @@ pub(super) fn owner_call_rows_for_candidate(
     if owner.owner_kind != Some(OwnerKind::Function) || !candidate.relation.uses_oracle() {
         return None;
     }
-    let (rows, gaps, _) = candidate_call_rows(owner, constants, candidate, false, 0);
+    let (rows, gaps, _) = candidate_call_rows(owner, constants, candidate, false, 0, false);
     (!gaps && !rows.is_empty()).then_some(rows)
 }
 
@@ -2097,6 +2118,7 @@ fn candidate_call_rows(
     candidate: &PythonRelatedCandidate<'_>,
     method_call: bool,
     skip: usize,
+    expand_loops: bool,
 ) -> (Vec<CallRow>, bool, bool) {
     let mut rows = Vec::new();
     let mut gaps = false;
@@ -2119,20 +2141,33 @@ fn candidate_call_rows(
                 // the call's position in it (#10707).
                 let call_start = std::ptr::eq(*text, candidate.test.body_text.as_str())
                     .then(|| arglist.as_ptr().addr() - text.as_ptr().addr());
-                let Some((bindings, case_arguments, elements, dict_keys, unread_name)) =
-                    bind_call_arguments(
-                        owner,
-                        constants,
-                        candidate.test,
-                        skip,
-                        arglist,
-                        call_start,
-                    )
+                let Some((
+                    bindings,
+                    case_arguments,
+                    elements,
+                    dict_keys,
+                    mut unread_name,
+                    loop_arguments,
+                )) = bind_call_arguments(
+                    owner,
+                    constants,
+                    candidate.test,
+                    skip,
+                    arglist,
+                    call_start,
+                    expand_loops,
+                )
                 else {
                     gaps = true;
                     unbound = true;
                     continue;
                 };
+                let binding_sets = expand_loop_bindings(
+                    &bindings,
+                    &loop_arguments,
+                    !case_arguments.is_empty(),
+                    &mut unread_name,
+                );
                 unbound |= unread_name;
                 candidate_rows += 1;
                 let line = first_line + text[..offset].matches('\n').count();
@@ -2164,20 +2199,66 @@ fn candidate_call_rows(
                             )
                         }));
                     }
-                    _ => rows.push(CallRow {
+                    _ => rows.extend(binding_sets.into_iter().map(|bindings| CallRow {
                         file: candidate.test.file.clone(),
                         line,
-                        text,
+                        text: text.clone(),
                         bindings,
-                        elements,
-                        dict_keys,
-                    }),
+                        elements: elements.clone(),
+                        dict_keys: dict_keys.clone(),
+                    })),
                 }
             }
         }
     }
     gaps |= candidate_rows == 0;
     (rows, gaps, unbound)
+}
+
+/// The most call rows one call expands to across loop-driven arguments.
+const LOOP_ROW_LIMIT: usize = 256;
+
+/// One binding set per combination of loop-driven argument values (#18201).
+/// Without loop arguments this is the call's own bindings. A loop argument
+/// beside a parametrize pairing, or a product past [`LOOP_ROW_LIMIT`], is
+/// not expanded and the argument stays unread.
+fn expand_loop_bindings(
+    bindings: &BTreeMap<String, Binding>,
+    loop_arguments: &LoopArguments,
+    has_case_arguments: bool,
+    unread: &mut bool,
+) -> Vec<BTreeMap<String, Binding>> {
+    let mut sets = vec![bindings.clone()];
+    if loop_arguments.is_empty() {
+        return sets;
+    }
+    let product: usize = loop_arguments
+        .iter()
+        .try_fold(1usize, |total, (_, values)| total.checked_mul(values.len()))
+        .unwrap_or(usize::MAX);
+    if has_case_arguments || product > LOOP_ROW_LIMIT {
+        *unread = true;
+        return sets;
+    }
+    for (parameter, values) in loop_arguments {
+        sets = sets
+            .into_iter()
+            .flat_map(|set| {
+                values.iter().map(move |value| {
+                    let mut expanded = set.clone();
+                    expanded.insert(
+                        parameter.clone(),
+                        Binding {
+                            value: value.clone(),
+                            from_default: false,
+                        },
+                    );
+                    expanded
+                })
+            })
+            .collect();
+    }
+    sets
 }
 
 /// The owner's own name plus any `from M import owner as alias` alias and
@@ -2284,6 +2365,7 @@ fn bind_call_arguments(
     skip: usize,
     arglist: &str,
     call_start: Option<usize>,
+    expand_loops: bool,
 ) -> Option<BoundArguments> {
     let positional: Vec<&str> = owner
         .parameters
@@ -2298,6 +2380,7 @@ fn bind_call_arguments(
     let mut dict_keys = BTreeMap::new();
     let mut case_arguments = Vec::new();
     let mut unread_name = false;
+    let mut loop_arguments = Vec::new();
     let mut position = 0usize;
     for segment in split_top_level_args(arglist) {
         let segment = segment.trim();
@@ -2378,6 +2461,12 @@ fn bind_call_arguments(
             && !case_name_may_be_rebound(&test.body_text, value)
         {
             case_arguments.push((name, value.to_string()));
+        } else if let Some(values) = expand_loops
+            .then_some(call_start)
+            .flatten()
+            .and_then(|start| super::test_local_literal::test_loop_values(test, value, start))
+        {
+            loop_arguments.push((name, values));
         } else if is_bare_name(value) {
             unread_name = true;
         }
@@ -2396,7 +2485,14 @@ fn bind_call_arguments(
             );
         }
     }
-    Some((bindings, case_arguments, elements, dict_keys, unread_name))
+    Some((
+        bindings,
+        case_arguments,
+        elements,
+        dict_keys,
+        unread_name,
+        loop_arguments,
+    ))
 }
 
 /// A bare (optionally dotted) name such as `quantity` or `cases.LOW`: test

@@ -2154,12 +2154,17 @@ fn python_repair_card_corpus_pins_alignment_inventory() -> Result<(), String> {
     // reader no longer drops the call, so no boundary input is named and
     // neither finding carries a card. Both findings stay `weakly_exposed`
     // with their evidence, two fewer orthogonal cards.
+    // #18201: `python_guard_body_loop_input` keeps a guard-body edit every
+    // loop-driven input leaves untaken weakly exposed, and
+    // `python_dropped_next_default` does the same for a dropped `next`
+    // default no input exhausts; each card names its missing input and stays
+    // direct-aligned, two more direct cards. Both controls stay `exposed`.
     if direct_through_module != 1 {
         return Err(format!(
             "corpus inventory drift: direct_through_module={direct_through_module}"
         ));
     }
-    if (direct, no_strong, orthogonal, family_selection) != (45, 37, 49, 5) {
+    if (direct, no_strong, orthogonal, family_selection) != (48, 37, 49, 5) {
         return Err(format!(
             "corpus inventory drift: direct={direct}, unknown={no_strong}, orthogonal={orthogonal}, family_selection={family_selection}"
         ));

@@ -25,7 +25,7 @@ use super::PythonOwner;
 use super::assertion_selection::PythonAssertionFocus;
 use super::boundary::{
     CallRow, canonical_decimal, literals_equal, resolve_operand, simple_comparison_operands,
-    strong_owner_call_rows_with_gaps, unrebound_constants,
+    strong_owner_call_rows_expanding_loops, strong_owner_call_rows_with_gaps, unrebound_constants,
 };
 use super::discriminators::python_string_literal_value;
 use super::module_constants::PythonModuleConstant;
@@ -173,7 +173,7 @@ fn guarded_arm_gap(
     let readable_chains = readable_whole(&else_chains);
     let constants = unrebound_constants(owner, related_candidates);
     let (rows, gaps) =
-        strong_owner_call_rows_with_gaps(owner, &constants, related_candidates, focus);
+        strong_owner_call_rows_expanding_loops(owner, &constants, related_candidates, focus);
     if rows.is_empty() {
         // No strong related test binds a readable literal input, so static
         // evidence cannot see reachability either way; the existing oracle

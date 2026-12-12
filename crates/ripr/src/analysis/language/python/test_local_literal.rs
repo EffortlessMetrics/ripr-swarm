@@ -252,3 +252,218 @@ fn body_never_binds(test: &PythonTest, name: &str) -> bool {
     };
     module_fold(&mut uses, &module.body).is_ok()
 }
+
+/// The most values a loop-driven input expands to; a longer sequence stays
+/// unread rather than growing the call-row set.
+const LOOP_VALUE_LIMIT: usize = 64;
+
+/// The literal values `name` takes at the call whose argument list starts at
+/// `call_start` when `name` is the target of one enclosing `for` loop over a
+/// closed literal sequence: a list/tuple/set display of scalar literals, a
+/// string literal, `range(<ints>)`, or `enumerate(<such sequence>[, <int>])`
+/// under a two-name target (#18201). The values are a superset of what the
+/// call sees (the body may skip iterations), which is the safe direction for
+/// a rule that proves every input misses a guard. Fails closed: any other
+/// binding of `name` anywhere in the test, a call outside the loop body, an
+/// `async for`, an unreadable sequence, a shadowed `range`/`enumerate`, or an
+/// empty or oversized sequence keeps the input unread.
+pub(super) fn test_loop_values(
+    test: &PythonTest,
+    name: &str,
+    call_start: usize,
+) -> Option<Vec<String>> {
+    if !is_simple_python_identifier(name) {
+        return None;
+    }
+    let module = parse_module_result(&test.file, &test.body_text).ok()?;
+    let ast::Mod::Module(module) = &module else {
+        return None;
+    };
+    let [Stmt::FunctionDef(function)] = module.body.as_slice() else {
+        return None;
+    };
+    if arguments_name(&function.args, name) {
+        return None;
+    }
+    let looped = find_for(&function.body, name)?;
+    let (target_start, position, tuple_len) = loop_target(&looped.target, name)?;
+    let body_start = usize::from(looped.body.first()?.range().start());
+    let body_end = usize::from(looped.body.last()?.range().end());
+    if !(body_start..body_end).contains(&call_start) {
+        return None;
+    }
+    let mut uses = LocalUses {
+        name,
+        binding_start: target_start,
+        binding_seen: false,
+    };
+    module_fold(&mut uses, &module.body).ok()?;
+    if !uses.binding_seen
+        || ["range", "enumerate"].iter().any(|builtin| {
+            test.imports.iter().any(|import| import.alias == *builtin)
+                || !body_never_binds(test, builtin)
+        })
+        || test.constant_rebinding.module_opaque
+    {
+        return None;
+    }
+    let values = loop_sequence(test, &looped.iter, position, tuple_len)?;
+    (!values.is_empty() && values.len() <= LOOP_VALUE_LIMIT).then_some(values)
+}
+
+/// The one `for` statement (not `async`) whose target binds `name`, searching
+/// loop, `if`, `while` and `with` bodies.
+fn find_for<'a>(body: &'a [Stmt], name: &str) -> Option<&'a ast::StmtFor> {
+    body.iter().find_map(|statement| match statement {
+        Stmt::For(looped) => loop_target(&looped.target, name)
+            .map(|_| looped)
+            .or_else(|| find_for(&looped.body, name)),
+        Stmt::If(branch) => find_for(&branch.body, name),
+        Stmt::While(looped) => find_for(&looped.body, name),
+        Stmt::With(with) => find_for(&with.body, name),
+        _ => None,
+    })
+}
+
+/// Where in a loop target `name` is stored: the byte offset of its store, its
+/// position (0 for a bare target, the tuple index otherwise) and the tuple's
+/// length (`None` for a bare target).
+fn loop_target(target: &Expr, name: &str) -> Option<(usize, usize, Option<usize>)> {
+    match target {
+        Expr::Name(bound) if bound.id.as_str() == name => {
+            Some((usize::from(bound.range.start()), 0, None))
+        }
+        Expr::Tuple(tuple) => tuple.elts.iter().enumerate().find_map(|(index, element)| {
+            let Expr::Name(bound) = element else {
+                return None;
+            };
+            (bound.id.as_str() == name).then_some((
+                usize::from(bound.range.start()),
+                index,
+                Some(tuple.elts.len()),
+            ))
+        }),
+        _ => None,
+    }
+}
+
+/// The values the target at `position` takes over `iter`.
+fn loop_sequence(
+    test: &PythonTest,
+    iter: &Expr,
+    position: usize,
+    tuple_len: Option<usize>,
+) -> Option<Vec<String>> {
+    if let Expr::Call(call) = iter
+        && matches!(call.func.as_ref(), Expr::Name(func) if func.id.as_str() == "enumerate")
+    {
+        // Only `for i, item in enumerate(..)` splits the pair; a bare target
+        // takes the whole `(index, item)` tuple.
+        if tuple_len != Some(2)
+            || !call.keywords.is_empty()
+            || !(1..=2).contains(&call.args.len())
+            || position > 1
+        {
+            return None;
+        }
+        let start = match call.args.get(1) {
+            Some(start) => source_integer(test, start)?,
+            None => 0,
+        };
+        let items = plain_sequence(test, &call.args[0])?;
+        return if position == 0 {
+            (0..items.len())
+                .map(|offset| Some(start.checked_add(i64::try_from(offset).ok()?)?.to_string()))
+                .collect()
+        } else {
+            Some(items)
+        };
+    }
+    // A bare target reads the element itself; a tuple target unpacks it.
+    if tuple_len.is_some() || position != 0 {
+        return None;
+    }
+    plain_sequence(test, iter)
+}
+
+fn plain_sequence(test: &PythonTest, iter: &Expr) -> Option<Vec<String>> {
+    match iter {
+        Expr::Constant(constant) => match &constant.value {
+            ast::Constant::Str(text) => {
+                if text.chars().count() > LOOP_VALUE_LIMIT {
+                    return None;
+                }
+                text.chars()
+                    .map(|ch| {
+                        (ch.is_ascii_alphanumeric() || ch == ' ' || ch == '_')
+                            .then(|| format!("'{ch}'"))
+                    })
+                    .collect()
+            }
+            _ => None,
+        },
+        Expr::List(list) => display_values(test, &list.elts),
+        Expr::Tuple(tuple) => display_values(test, &tuple.elts),
+        Expr::Set(set) => display_values(test, &set.elts),
+        Expr::Call(call) => {
+            if !matches!(call.func.as_ref(), Expr::Name(func) if func.id.as_str() == "range")
+                || !call.keywords.is_empty()
+                || !(1..=3).contains(&call.args.len())
+            {
+                return None;
+            }
+            let numbers: Vec<i64> = call
+                .args
+                .iter()
+                .map(|argument| source_integer(test, argument))
+                .collect::<Option<_>>()?;
+            let (start, stop, step) = match numbers.as_slice() {
+                [stop] => (0, *stop, 1),
+                [start, stop] => (*start, *stop, 1),
+                [start, stop, step] => (*start, *stop, *step),
+                _ => return None,
+            };
+            if step == 0 {
+                return None;
+            }
+            let mut values = Vec::new();
+            let mut current = start;
+            while (step > 0 && current < stop) || (step < 0 && current > stop) {
+                if values.len() >= LOOP_VALUE_LIMIT {
+                    return None;
+                }
+                values.push(current.to_string());
+                current = current.checked_add(step)?;
+            }
+            Some(values)
+        }
+        _ => None,
+    }
+}
+
+fn display_values(test: &PythonTest, elements: &[Expr]) -> Option<Vec<String>> {
+    if elements.len() > LOOP_VALUE_LIMIT {
+        return None;
+    }
+    elements
+        .iter()
+        .map(|element| {
+            let text = test
+                .body_text
+                .get(usize::from(element.range().start())..usize::from(element.range().end()))?;
+            literal_value(text)
+        })
+        .collect()
+}
+
+/// An integer literal spelled as plain decimal digits with an optional `-`.
+fn source_integer(test: &PythonTest, expr: &Expr) -> Option<i64> {
+    let text = test
+        .body_text
+        .get(usize::from(expr.range().start())..usize::from(expr.range().end()))?;
+    let text = text.trim();
+    let digits = text.strip_prefix('-').unwrap_or(text);
+    (!digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit()))
+        .then(|| text.parse().ok())
+        .flatten()
+}
