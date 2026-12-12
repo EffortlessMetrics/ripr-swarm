@@ -16,9 +16,17 @@
 //! `sinon.spy(ns, 'owner')`, a two-argument `mock.method` in a file with no
 //! `mockImplementation`) records nothing and still relates.
 //!
-//! Not modeled: `Object.assign(ns, { owner: fake })`, a replacement made by
-//! a helper in another file, and a restore that returns the real function
-//! before a sibling test calls it (that sibling loses its relation).
+//! `Object.assign(ns, { owner: fake })` writes the same members (#17990):
+//! each key of an object-literal source is recorded on the target, and a
+//! source that is not an object literal (or holds a spread or a computed
+//! key) may write any member. A write to the module table
+//! (`require.cache[...] = ...`) or to the loader (`Module.prototype.require
+//! = ...`) can hand a later `require` any substitute module, so either one
+//! replaces every member of every object.
+//!
+//! Not modeled: a replacement made by a helper in another file, and a
+//! restore that returns the real function before a sibling test calls it
+//! (that sibling loses its relation).
 
 use super::related_tests::{
     awaited_import_binding_before, has_member_call_boundary, is_javascript_identifier_char,
@@ -58,9 +66,16 @@ const MAX_ARGUMENT_BYTES: usize = 8192;
 /// `mock.method` with an implementation argument (or with none when the file
 /// mentions `mockImplementation`; an object-literal third argument is Node's
 /// options bag and replaces nothing), and a `spyOn` whose value is fabricated
-/// anywhere in the file. A match on a comment line is not read.
+/// anywhere in the file. An `Object.assign` whose target is rooted at an
+/// identifier records the keys its sources write, and a module-table or
+/// loader write records [`FUNCTION_REPLACEMENT_ANY`] (#17990). A match on a
+/// comment line is not read.
 pub(crate) fn replaced_function_member_names(source: &str) -> Vec<String> {
     let mut names = std::collections::BTreeSet::new();
+    record_object_assign_writes(source, &mut names);
+    if writes_module_table_or_loader(source) {
+        names.insert(FUNCTION_REPLACEMENT_ANY.to_string());
+    }
     let file_reimplements_mocks = source.contains("mockImplementation");
     for word in [
         "stub",
@@ -171,6 +186,110 @@ pub(crate) fn owner_function_replaced_in_file(
             }
         }
     })
+}
+
+/// Record the members each `Object.assign(target, source, ...)` writes on a
+/// target rooted at an identifier (#17990). A target that is not (`{}`, a
+/// call result) builds a new value or is not an imported module object, so it
+/// records nothing: `Object.assign({}, defaults, options)` is ordinary code.
+fn record_object_assign_writes(source: &str, names: &mut std::collections::BTreeSet<String>) {
+    const CALL: &str = "Object.assign";
+    for (idx, _) in source.match_indices(CALL) {
+        let before = source[..idx].chars().next_back();
+        if before.is_some_and(|ch| is_javascript_identifier_char(ch) || ch == '.')
+            || in_comment_line(source, idx)
+        {
+            continue;
+        }
+        let Some(inner) = source[idx + CALL.len()..].trim_start().strip_prefix('(') else {
+            continue;
+        };
+        let Some(end) = super::classifier::balanced_close_offset(inner) else {
+            continue;
+        };
+        let arguments = if end > MAX_ARGUMENT_BYTES {
+            Vec::new()
+        } else {
+            top_level_arguments(&inner[..end])
+        };
+        let Some(target) = arguments.first().copied().and_then(root_identifier) else {
+            continue;
+        };
+        for written in arguments.iter().skip(1) {
+            match object_literal_keys(written) {
+                Some(keys) => {
+                    for key in keys {
+                        names.insert(replacement_entry(Some(target), Some(key)));
+                    }
+                }
+                None => {
+                    names.insert(replacement_entry(Some(target), None));
+                }
+            }
+        }
+    }
+}
+
+/// The keys of an object literal's top-level properties: `a` for `a: 1`,
+/// `a` (shorthand), `a() {}`, `async a() {}` and `'a': 1`. `None` when
+/// `argument` is not an object literal or holds a spread or a computed key,
+/// whose names are not readable from the text.
+fn object_literal_keys(argument: &str) -> Option<Vec<&str>> {
+    let inner = argument.trim().strip_prefix('{')?.strip_suffix('}')?;
+    let mut keys = Vec::new();
+    for property in top_level_arguments(inner) {
+        if property.starts_with("...") || property.starts_with('[') {
+            return None;
+        }
+        if let Some(quoted) = property
+            .split_once(':')
+            .and_then(|(key, _)| plain_string_literal(key.trim()))
+        {
+            keys.push(quoted);
+            continue;
+        }
+        let head = property.split([':', '(']).next().unwrap_or(property).trim();
+        let key = head.split_whitespace().next_back()?;
+        let key = key.trim_start_matches('*');
+        if key.is_empty() || !key.chars().all(is_javascript_identifier_char) {
+            return None;
+        }
+        keys.push(key);
+    }
+    Some(keys)
+}
+
+/// `true` when the file assigns an entry of the CommonJS module table
+/// (`require.cache[key] = ...`) or replaces the loader
+/// (`Module.prototype.require = ...`). A `delete require.cache[key]` only
+/// forces a fresh load of the real module and is not a write.
+fn writes_module_table_or_loader(source: &str) -> bool {
+    const TABLE: &str = "require.cache[";
+    let table_write = source.match_indices(TABLE).any(|(idx, _)| {
+        if in_comment_line(source, idx) {
+            return false;
+        }
+        let rest = &source[idx + TABLE.len()..];
+        let mut depth = 1usize;
+        for (offset, ch) in rest.char_indices() {
+            match ch {
+                '[' => depth += 1,
+                ']' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return assignment_follows(&rest[offset + 1..]);
+                    }
+                }
+                _ => {}
+            }
+        }
+        false
+    });
+    const LOADER: &str = ".prototype.require";
+    table_write
+        || source.match_indices(LOADER).any(|(idx, _)| {
+            !in_comment_line(source, idx) && assignment_follows(&source[idx + LOADER.len()..])
+        })
 }
 
 /// `true` when the line holding `idx` is a comment up to `idx`: it starts

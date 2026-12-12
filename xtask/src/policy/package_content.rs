@@ -22,7 +22,7 @@
 //! (a `#[cfg(test)] mod bool_oracle_tests;` ships its
 //! `bool_oracle_tests/*.rs` children past a basename-only rule), except
 //! children of a verified directory-owning production module's own directory
-//! (`related_tests/**`, `owners_tests/**` under their allowlisted
+//! (`related_tests/**`, `owners_tests/**`, `doctest_tests/**` under their allowlisted
 //! `*_tests.rs` files), which are production submodules. The waiver applies
 //! only when the triggering `*_tests` directory component is exactly that
 //! owned directory: a nested `*_tests/` or `tests/` descendant inside it is
@@ -95,6 +95,7 @@ const PRODUCTION_ALLOWLIST: &[(&str, &str, &str)] = &[
 /// allowlisted modules are file-only and derive no directory waiver.
 const PRODUCTION_DIRECTORY_ALLOWLIST: &[(&str, &str)] = &[
     ("ripr", "src/analysis/classify/related_tests"),
+    ("ripr", "src/analysis/language/python/doctest_tests"),
     ("ripr", "src/analysis/language/python/owners_tests"),
     ("ripr", "src/analysis/language/python/related_tests"),
     ("ripr", "src/analysis/language/typescript/related_tests"),
@@ -605,11 +606,12 @@ src/analysis/test_grip_evidence/related_tests/visibility.rs
             // File-only allowlisted modules own no directory waiver.
             "src/analysis/facts/macro_generated_tests/clean.rs",
             "src/analysis/facts/parameterized_tests/clean.rs",
-            "src/analysis/language/python/doctest_tests/clean.rs",
+            "src/analysis/executable_tests/clean.rs",
+            "src/analysis/language/python/doctest_tests/evil_tests/clean.rs",
             // Backslash spellings of the same probes.
             "src\\analysis\\classify\\related_tests\\evil_tests\\clean.rs",
             "src\\analysis\\facts\\macro_generated_tests\\clean.rs",
-            "src\\analysis\\language\\python\\doctest_tests\\clean.rs",
+            "src\\analysis\\executable_tests\\clean.rs",
         ] {
             let violations = package_content_violations("ripr", path);
             assert_eq!(violations.len(), 1, "{path} must flag: {violations:?}");
@@ -618,6 +620,7 @@ src/analysis/test_grip_evidence/related_tests/visibility.rs
         // each verified directory-owning module remain unflagged.
         for path in [
             "src/analysis/classify/related_tests/clean.rs",
+            "src/analysis/language/python/doctest_tests/glob.rs",
             "src/analysis/language/python/owners_tests/clean.rs",
             "src/analysis/language/python/related_tests/clean.rs",
             "src/analysis/language/typescript/related_tests/default_spy_modules.rs",
