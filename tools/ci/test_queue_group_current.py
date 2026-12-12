@@ -496,6 +496,217 @@ class QueueGroupCurrent(unittest.TestCase):
         self.assertNotIn("actions: write", text)
 
 
+
+SWEEP_STEP = "Cancel runs whose native queue ref is gone"
+
+
+def sweep_script():
+    step = named_step(".github/workflows/routed-rust.yml", SWEEP_STEP)
+    lines = []
+    for line in step.split("        run: |\n", 1)[1].splitlines(True):
+        if line.strip() and not line.startswith(" " * 10):
+            break
+        lines.append(line[10:])
+    return "".join(lines)
+
+
+class SupersededSweep(unittest.TestCase):
+    """#17438: execute the routed sweep's real Bash against a fixture gh."""
+
+    OWN = 900
+
+    OWN_REF = "refs/heads/gh-readonly-queue/main/pr-9-" + "b" * 40
+    OWN_SHA = "9" * 40
+
+    def sweep(self, runs, refs, refs_fail=(), runs_fail=(), cancel_fail=(), own=True,
+              diagnostic_404=(), two_frames=()):
+        """Fixture gh: paged run lists and exact single-ref reads, as the step calls them.
+
+        refs rows are (ref, sha) or (ref, raw response object) for malformed answers.
+        refs_fail names branches whose exact read fails with a non-404 error, and
+        runs_fail names (status, page) pairs whose run-list read fails."""
+        refs = [*refs, (self.OWN_REF, self.OWN_SHA)] if own else refs
+        root = Path(tempfile.mkdtemp(prefix="sweep-", dir=SUITE))
+        (root / "bin").mkdir()
+        old = "2026-12-08T10:00:00Z"
+        rows = ["\t".join(map(str, row if len(row) == 4 else (*row, old))) for row in runs]
+        (root / "runs.json").write_text(json.dumps(rows))
+        (root / "refs.json").write_text(json.dumps(
+            {ref.removeprefix("refs/heads/"): sha for ref, sha in refs}))
+        (root / "spec.json").write_text(json.dumps({
+            "refs_fail": list(refs_fail), "runs_fail": [list(x) for x in runs_fail],
+            "diagnostic_404": list(diagnostic_404), "two_frames": list(two_frames),
+            "cancel_fail": [str(x) for x in cancel_fail]}))
+        (root / "gh.py").write_text(r"""
+import json, re, sys
+from pathlib import Path
+root = Path(sys.argv[1]); args = sys.argv[2:]
+spec = json.loads((root / "spec.json").read_text())
+if args[:2] == ["run", "cancel"]:
+    if args[2] in spec["cancel_fail"]:
+        sys.exit(1)
+    with open(root / "cancelled", "a") as out:
+        out.write(args[2] + "\n")
+    sys.exit(0)
+path = args[1]
+m = re.search(r"/runs\?.*status=(queued|in_progress).*&page=([0-9]+)$", path)
+if m:
+    status, page = m.group(1), int(m.group(2))
+    if [status, page] in spec["runs_fail"]:
+        print("gh: Server Error (HTTP 502)", file=sys.stderr); sys.exit(1)
+    rows = json.loads((root / "runs.json").read_text()) if status == "in_progress" else []
+    chunk = rows[(page - 1) * 100:page * 100]
+    print(len(chunk)); print("\n".join(chunk)); sys.exit(0)
+m = re.fullmatch(r"repos/[^/]+/[^/]+/git/ref/heads/(.+)", args[2]) if path == "--include" else None
+if m:
+    branch = m.group(1)
+    refs = json.loads((root / "refs.json").read_text())
+    def frame(status, body, code):
+        sys.stdout.write("HTTP/2.0 " + status + "\r\nContent-Type: application/json\r\n\r\n" + body)
+        sys.exit(code)
+    if branch in spec["refs_fail"]:
+        frame("502 Bad Gateway", '{"message":"Server Error"}', 1)
+    if branch in spec["diagnostic_404"]:
+        print("gh: Not Found (HTTP 404)", file=sys.stderr); sys.exit(1)
+    if branch in spec["two_frames"]:
+        sys.stdout.write("HTTP/2.0 404 Not Found\r\n\r\n{}\nHTTP/2.0 404 Not Found\r\n\r\n{}")
+        sys.exit(1)
+    if branch not in refs:
+        frame("404 Not Found", '{"message":"Not Found","status":"404"}', 1)
+    value = refs[branch]
+    if not isinstance(value, dict):
+        value = {"ref": "refs/heads/" + branch, "object": {"type": "commit", "sha": value}}
+    frame("200 OK", json.dumps(value), 0)
+sys.exit(9)
+""")
+        stub = root / "bin" / "gh"
+        stub.write_text(f'#!/usr/bin/env bash\nexec python3 -I "{root}/gh.py" "{root}" "$@"\n')
+        stub.chmod(0o755)
+        env = dict(os.environ, PATH=f"{root / 'bin'}:{os.environ['PATH']}", GH_TOKEN="t",
+                   RUN_ID=str(self.OWN), REPO=REPOSITORY, OWN_REF=self.OWN_REF, OWN_SHA=self.OWN_SHA)
+        result = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", sweep_script()], env=env,
+                                capture_output=True, text=True, timeout=60)
+        cancelled = (root / "cancelled").read_text().split() if (root / "cancelled").exists() else []
+        return result, sorted(map(int, cancelled))
+
+    @staticmethod
+    def branch(pr, base="b"):
+        return f"gh-readonly-queue/main/pr-{pr}-" + base * 40
+
+    def test_only_runs_whose_exact_ref_is_gone_or_moved_are_cancelled(self):
+        live, gone, moved = self.branch(1), self.branch(2), self.branch(3)
+        runs = [(101, live, "1" * 40), (102, gone, "2" * 40), (103, moved, "3" * 40),
+                (self.OWN, self.branch(9), "9" * 40)]
+        refs = [("refs/heads/" + live, "1" * 40), ("refs/heads/" + moved, "4" * 40)]
+        result, cancelled = self.sweep(runs, refs)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual([102, 103], cancelled)
+        self.assertIn("superseded_queue_runs_cancelled=2", result.stdout)
+
+    def test_a_run_younger_than_two_minutes_is_not_judged(self):
+        import datetime
+        fresh = (datetime.datetime.now(datetime.timezone.utc)
+                 - datetime.timedelta(seconds=30)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        runs = [(102, self.branch(2), "2" * 40, fresh), (103, self.branch(3), "3" * 40),
+                (104, self.branch(4), "4" * 40, "not-a-time")]
+        result, cancelled = self.sweep(runs, [])
+        self.assertEqual((0, [103]), (result.returncode, cancelled), result.stderr)
+
+    def test_never_cancels_its_own_run_even_when_its_ref_is_gone(self):
+        result, cancelled = self.sweep([(self.OWN, self.branch(9), "9" * 40)], [])
+        self.assertEqual((0, []), (result.returncode, cancelled), result.stderr)
+
+    def test_prefix_neighbour_does_not_keep_or_cancel_a_run(self):
+        short = "gh-readonly-queue/main/pr-1-" + "b" * 40
+        refs = [("refs/heads/" + short + "x", "1" * 40), ("refs/heads/" + short, "1" * 40)]
+        result, cancelled = self.sweep([(101, short, "1" * 40)], refs)
+        self.assertEqual((0, []), (result.returncode, cancelled), result.stderr)
+
+    def test_unreadable_runs_or_refs_cancel_nothing_and_succeed(self):
+        runs = [(102, self.branch(2), "2" * 40)]
+        for kwargs in ({"runs_fail": [("queued", 1)]}, {"runs_fail": [("in_progress", 1)]},
+                       {"refs_fail": [self.branch(2)]},
+                       {"refs_fail": [self.OWN_REF.removeprefix("refs/heads/")]}):
+            with self.subTest(**kwargs):
+                result, cancelled = self.sweep(runs, [], **kwargs)
+                self.assertEqual((0, []), (result.returncode, cancelled), result.stderr)
+
+    def test_only_a_confirmed_404_or_moved_exact_ref_is_staleness(self):
+        live, gone, moved = self.branch(1), self.branch(2), self.branch(3)
+        odd = {name: self.branch(n) for n, name in enumerate(
+            ("broken", "diagnostic", "frames", "no_sha", "bad_sha", "upper_sha", "tag",
+             "wrong_ref", "array", "no_object"), start=10)}
+        runs = [(101, live, "1" * 40), (102, gone, "2" * 40), (103, moved, "3" * 40),
+                *((200 + i, branch, "5" * 40) for i, branch in enumerate(odd.values()))]
+        refs = [("refs/heads/" + live, "1" * 40), ("refs/heads/" + moved, "4" * 40)]
+        raw = {
+            "no_sha": {"ref": "refs/heads/" + odd["no_sha"], "object": {"type": "commit"}},
+            "bad_sha": {"ref": "refs/heads/" + odd["bad_sha"], "object": {"type": "commit", "sha": "6" * 39}},
+            "upper_sha": {"ref": "refs/heads/" + odd["upper_sha"], "object": {"type": "commit", "sha": "A" * 40}},
+            "tag": {"ref": "refs/heads/" + odd["tag"], "object": {"type": "tag", "sha": "6" * 40}},
+            "wrong_ref": {"ref": "refs/heads/" + live, "object": {"type": "commit", "sha": "6" * 40}},
+            "array": [{"ref": "refs/heads/" + odd["array"], "object": {"type": "commit", "sha": "6" * 40}}],
+            "no_object": {"ref": "refs/heads/" + odd["no_object"]},
+        }
+        refs += [("refs/heads/" + odd[name], value) for name, value in raw.items()]
+        # Only the confirmed 404 and the exact ref at another commit are stale;
+        # every failed, ambiguous or malformed answer leaves its run alone.
+        result, cancelled = self.sweep(runs, refs, refs_fail=[odd["broken"]],
+                                       diagnostic_404=[odd["diagnostic"]], two_frames=[odd["frames"]])
+        self.assertEqual((0, [102, 103]), (result.returncode, cancelled), result.stderr)
+        script = sweep_script()
+        self.assertNotIn("matching-refs", script)
+        self.assertIn('gh api --include "repos/$REPO/git/ref/heads/$1"', script)
+
+    def test_own_ref_must_read_back_exactly_before_any_cancel(self):
+        runs = [(102, self.branch(2), "2" * 40)]
+        own = self.OWN_REF.removeprefix("refs/heads/")
+        for name, kwargs in (
+            ("absent", {"own": False}),
+            ("failed", {"refs_fail": [own]}),
+            ("diagnostic", {"diagnostic_404": [own]}),
+            ("wrong ref", {"own": False, "refs": [(self.OWN_REF, {
+                "ref": "refs/heads/" + self.branch(7), "object": {"type": "commit", "sha": self.OWN_SHA}})]}),
+            ("moved", {"own": False, "refs": [(self.OWN_REF, "8" * 40)]}),
+        ):
+            with self.subTest(name):
+                refs = kwargs.pop("refs", [])
+                result, cancelled = self.sweep(runs, refs, **kwargs)
+                self.assertEqual((0, []), (result.returncode, cancelled), result.stderr)
+
+    def test_every_page_of_the_run_lists_is_judged_or_none_is(self):
+        live = [(1000 + n, self.branch(1000 + n), "1" * 40) for n in range(140)]
+        refs = [("refs/heads/" + branch, sha) for _, branch, sha in live]
+        runs = [*live, (2000, self.branch(2000), "2" * 40)]
+        # The stale run sits on the second page of in-progress runs.
+        result, cancelled = self.sweep(runs, refs)
+        self.assertEqual((0, [2000]), (result.returncode, cancelled), result.stderr)
+        # A failed second page cancels nothing, even what the first page showed stale.
+        stale_first = [(2001, self.branch(2001), "2" * 40), *runs]
+        result, cancelled = self.sweep(stale_first, refs, runs_fail=[("in_progress", 2)])
+        self.assertEqual((0, []), (result.returncode, cancelled), result.stderr)
+
+    def test_non_queue_or_malformed_rows_are_ignored(self):
+        runs = [(104, "main", "4" * 40), (105, "gh-readonly-queue/main/pr-0-" + "b" * 40, "5" * 40),
+                (106, self.branch(6), "not-a-sha")]
+        result, cancelled = self.sweep(runs, [])
+        self.assertEqual((0, []), (result.returncode, cancelled), result.stderr)
+
+    def test_a_refused_cancel_does_not_fail_the_job(self):
+        runs = [(102, self.branch(2), "2" * 40), (103, self.branch(3), "3" * 40)]
+        result, cancelled = self.sweep(runs, [], cancel_fail=(102,))
+        self.assertEqual((0, [103]), (result.returncode, cancelled), result.stderr)
+
+    def test_job_is_queue_only_and_runs_no_candidate_code(self):
+        text = (ROOT / ".github/workflows/routed-rust.yml").read_text()
+        job = text.split("\n  cancel-superseded-queue-runs:\n", 1)[1].split("\n\n  # ", 1)[0]
+        self.assertIn("    if: ${{ github.event_name == 'merge_group' }}\n", job)
+        for forbidden in ("checkout", "cargo", "uses:", "needs:", "always()"):
+            self.assertNotIn(forbidden, job)
+        result_job = text.split("\n  result:\n", 1)[1]
+        self.assertNotIn("cancel-superseded-queue-runs", result_job.split("\n    steps:", 1)[0])
+
+
 if __name__ == "__main__":
     print("queue currentness fixtures:", SUITE, flush=True)
     program = unittest.main(exit=False)

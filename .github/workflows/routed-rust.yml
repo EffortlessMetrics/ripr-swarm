@@ -851,6 +851,101 @@ jobs:
           REPO: ${{ github.repository }}
         run: gh run cancel "$RUN_ID" --repo "$REPO"
 
+  # #17438: a queue edit (an ejection, removal or reorder ahead) rebuilds every
+  # later composition under new native refs, but the old runs keep their Rust
+  # runners until their next exact-ref guard step (#17183): 3 to 20 minutes of
+  # three hosted jobs per superseded run. Each new queue run cancels the other
+  # in-progress queue runs of this workflow whose exact native ref is now
+  # absent or names a different commit; that is the guard's own `superseded`
+  # fact, read once from a ref collection that must also show this run's own
+  # live ref. Any unreadable, malformed or ambiguous answer cancels nothing. It never cancels its own run or one
+  # younger than two minutes, whose ref may still be propagating. It runs no
+  # candidate code and feeds no Result; a superseded run's Result is already
+  # moot because its composition is no longer queued. The workflow forbids
+  # `continue-on-error`, so the sweep body runs in a subshell whose failure is
+  # reported as a notice: an unexpected error cancels nothing and the job still
+  # succeeds.
+  cancel-superseded-queue-runs:
+    name: Cancel superseded merge-group runs
+    if: ${{ github.event_name == 'merge_group' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - name: Cancel runs whose native queue ref is gone
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.run_id }}
+          REPO: ${{ github.repository }}
+          OWN_REF: ${{ github.event.merge_group.head_ref }}
+          OWN_SHA: ${{ github.event.merge_group.head_sha }}
+        run: |
+          (
+          set -u
+          # Every page of both run lists; a failed or unparseable page cancels nothing.
+          runs=""
+          for status in queued in_progress; do
+            page=1
+            while :; do
+              batch=$(gh api "repos/$REPO/actions/workflows/routed-rust.yml/runs?event=merge_group&status=$status&per_page=100&page=$page" \
+                --jq '(.workflow_runs | length), (.workflow_runs[] | [.id, .head_branch, .head_sha, .created_at] | @tsv)') ||
+                { echo "::notice::run list unavailable; cancelling nothing"; exit 0; }
+              count=$(printf '%s\n' "$batch" | head -n 1)
+              [[ "$count" =~ ^[0-9]+$ ]] || { echo "::notice::run list unreadable; cancelling nothing"; exit 0; }
+              runs+=$(printf '%s\n' "$batch" | tail -n +2)$'\n'
+              [ "$count" -eq 100 ] || break
+              page=$((page + 1))
+              [ "$page" -le 10 ] || { echo "::notice::run list too long; cancelling nothing"; exit 0; }
+            done
+          done
+          # One exact-ref read per judged run, from the framed response itself:
+          # the commit SHA only when the body names exactly that ref and a commit
+          # object, `absent` only when the response's own status is 404, and
+          # indeterminate (status 1) for anything else, including diagnostics,
+          # transport failures and several frames.
+          exact_ref() {
+            local out status body
+            out=$(gh api --include "repos/$REPO/git/ref/heads/$1" 2>/dev/null) || true
+            [ "$(printf '%s\n' "$out" | grep -c '^HTTP/')" -eq 1 ] || return 1
+            status=$(printf '%s\n' "$out" | head -n 1 | tr -d '\r')
+            [[ "$status" =~ ^HTTP/[0-9.]+\ ([0-9]{3})( |$) ]] || return 1
+            case "${BASH_REMATCH[1]}" in
+              404) printf 'absent\n' ;;
+              200)
+                body=$(printf '%s\n' "$out" | sed '1,/^\r\{0,1\}$/d')
+                printf '%s' "$body" | jq -er --arg ref "refs/heads/$1" '
+                  select(type == "object" and .ref == $ref and (.object | type) == "object"
+                    and .object.type == "commit" and (.object.sha | type) == "string"
+                    and (.object.sha | test("^[0-9a-f]{40}$"))) | .object.sha' ;;
+              *) return 1 ;;
+            esac
+          }
+          # This run's own live ref must read back exactly before any 404 is
+          # believed for another run.
+          own=$(exact_ref "${OWN_REF#refs/heads/}") && [ "$own" = "$OWN_SHA" ] ||
+            { echo "::notice::own queue ref not observed; cancelling nothing"; exit 0; }
+          cancelled=0
+          now=$(date -u +%s)
+          while IFS=$'\t' read -r id branch sha created; do
+            [ -n "$id" ] && [ "$id" != "$RUN_ID" ] || continue
+            # A just-created sibling's ref may not be readable yet; only a run
+            # at least two minutes old is judged. Later queue runs sweep the rest.
+            started=$(date -u -d "$created" +%s 2>/dev/null) || continue
+            [ $((now - started)) -ge 120 ] || continue
+            [[ "$branch" =~ ^gh-readonly-queue/main/pr-[1-9][0-9]*-[0-9a-f]{40}$ ]] || continue
+            [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || continue
+            state=$(exact_ref "$branch") || continue
+            [ "$state" != "$sha" ] || continue
+            if gh run cancel "$id" --repo "$REPO" >/dev/null 2>&1; then
+              cancelled=$((cancelled + 1))
+              echo "cancelled superseded queue run $id ($branch at $sha)"
+            fi
+          done <<< "$runs"
+          echo "superseded_queue_runs_cancelled=$cancelled"
+          ) || echo "::notice::superseded-run sweep stopped early; cancelling nothing further"
+
   # #12252: the extension e2e is a job of this run, so the Result reads it as a
   # `needs` result bound to this run id and request, with no cross-workflow
   # correlation. PR selection uses the admitted head; queue selection uses the
