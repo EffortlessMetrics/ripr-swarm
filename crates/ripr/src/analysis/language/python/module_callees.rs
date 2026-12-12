@@ -42,6 +42,60 @@ pub(super) fn bare_callees(owner_text: &str, parameters: &[PythonParameter]) -> 
     })
 }
 
+/// Sorted, de-duplicated `receiver.name` spellings `owner_text` calls as
+/// `receiver.name(` (#17854). The receiver is one bare name: not itself an
+/// attribute (`a.b.name(`), not a parameter (`self`, `cls` and any other),
+/// and not a name the text binds, so it can only be a module-level binding
+/// such as an imported module. The call site is read like a bare call's:
+/// outside comments, strings and docstrings.
+pub(super) fn attribute_callees(owner_text: &str, parameters: &[PythonParameter]) -> Vec<String> {
+    let mut callees: Vec<String> = Vec::new();
+    for (open, _) in owner_text.match_indices('(') {
+        let prefix = &owner_text[..open];
+        let Some(name_start) = identifier_start(prefix) else {
+            continue;
+        };
+        let Some(receiver_end) = prefix[..name_start].strip_suffix('.').map(str::len) else {
+            continue;
+        };
+        let Some(receiver_start) = identifier_start(&prefix[..receiver_end]) else {
+            continue;
+        };
+        let receiver = &prefix[receiver_start..receiver_end];
+        let name = &prefix[name_start..];
+        if receiver.chars().next().is_none_or(|ch| ch.is_ascii_digit())
+            || name.chars().next().is_none_or(|ch| ch.is_ascii_digit())
+            || parameters
+                .iter()
+                .any(|parameter| parameter.name == receiver)
+            || !is_bare_call_site(owner_text, receiver_start)
+            || text_binds_name(owner_text, receiver)
+        {
+            continue;
+        }
+        let spelled = format!("{receiver}.{name}");
+        if callees.contains(&spelled) {
+            continue;
+        }
+        callees.push(spelled);
+        if callees.len() >= MAX_CALLEES {
+            break;
+        }
+    }
+    callees.sort();
+    callees
+}
+
+/// Byte offset where the identifier that ends `prefix` starts.
+fn identifier_start(prefix: &str) -> Option<usize> {
+    prefix
+        .char_indices()
+        .rev()
+        .take_while(|(_, ch)| is_python_identifier_char(*ch))
+        .last()
+        .map(|(index, _)| index)
+}
+
 /// The bare `name(` calls of a routed handler's own scope, and among them
 /// the ones it awaits.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]

@@ -643,6 +643,11 @@ fn owner_from_function(
     } else {
         Vec::new()
     };
+    let module_attribute_callees = if transparent_decorators || click_command || routed_handler {
+        super::module_callees::attribute_callees(&callee_text, &parameters)
+    } else {
+        Vec::new()
+    };
     // `module_callees` keeps its over-approximation for the relations that
     // already read it. The route-helper relation claims the handler calls the
     // helper itself, so it reads the handler's own scope only (#14150 review).
@@ -687,6 +692,7 @@ fn owner_from_function(
         module_callees,
         route_scope_callees,
         route_scope_awaited_callees,
+        module_attribute_callees,
         class_path: context.class_context.unwrap_or_default().to_string(),
         term_facts,
         class_facts: super::related_tests::PythonClassFacts {
@@ -835,6 +841,7 @@ fn owner_from_class(
         module_callees: Vec::new(),
         route_scope_callees: Vec::new(),
         route_scope_awaited_callees: Vec::new(),
+        module_attribute_callees: Vec::new(),
         class_path: String::new(),
         term_facts: Default::default(),
         class_facts: Default::default(),
@@ -885,6 +892,7 @@ pub(super) fn module_owner(
         module_callees: Vec::new(),
         route_scope_callees: Vec::new(),
         route_scope_awaited_callees: Vec::new(),
+        module_attribute_callees: Vec::new(),
         class_path: String::new(),
         term_facts: Default::default(),
         class_facts: Default::default(),

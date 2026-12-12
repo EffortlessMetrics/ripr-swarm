@@ -1091,10 +1091,66 @@ pub(super) fn cross_module_callers<'o>(
         .iter()
         .filter(|caller| {
             top_level_function(caller)
-                && cross_module_owner_binding(caller, owner, owners)
-                    .is_some_and(|local| caller.module_callees.iter().any(|callee| callee == local))
+                && (cross_module_owner_binding(caller, owner, owners).is_some_and(|local| {
+                    caller.module_callees.iter().any(|callee| callee == local)
+                }) || cross_module_attribute_binding(caller, owner, owners)
+                    .is_some_and(|spelled| caller.module_attribute_callees.contains(&spelled)))
         })
         .collect()
+}
+
+/// The `module.owner` spelling a function of another module calls the owner
+/// by, when its file binds the owner's module to exactly one local name
+/// (#17854): `from pkg import matrix`, `import matrix` or `import pkg.matrix
+/// as m`, where the whole dotted module is one of the owner's module paths
+/// under the provenance rules of [`import_source_module_matches_owner`]. A
+/// package re-export is not followed. No edge when another import
+/// binds the same local, when a module-level statement may rebind it, or
+/// when the caller's file defines a top-level `def` or `class` of that name.
+/// A dotted receiver (`pkg.matrix.delta(`) makes no edge.
+fn cross_module_attribute_binding(
+    caller: &PythonOwner,
+    owner: &PythonOwner,
+    owners: &[PythonOwner],
+) -> Option<String> {
+    if caller.file == owner.file {
+        return None;
+    }
+    let modules = owner_import_modules_for(owner, &caller.file);
+    let mut bindings = caller.imports.iter().filter(|import| {
+        // The whole dotted module the import binds: `pkg.matrix` for both
+        // `from pkg import matrix` and `import pkg.matrix as m`.
+        let module = if import.source_module.is_empty() {
+            import.imported.clone()
+        } else {
+            format!("{}.{}", import.source_module, import.imported)
+        };
+        modules.contains(&module) && module_name_identifies_owner_for(owner, &module, &caller.file)
+    });
+    let import = bindings.next()?;
+    if bindings.next().is_some() {
+        return None;
+    }
+    let local = import.alias.as_str();
+    let rebound = local.contains('.')
+        || caller
+            .imports
+            .iter()
+            .filter(|other| other.alias == local)
+            .count()
+            != 1
+        || caller
+            .class_facts
+            .module_rebound_names
+            .iter()
+            .any(|name| name == "*" || name == local)
+        || owners.iter().any(|other| {
+            other.file == caller.file
+                && other.name == local
+                && other.class_path.is_empty()
+                && other.qualified_name == other.name
+        });
+    (!rebound).then(|| format!("{local}.{}", owner.name))
 }
 
 /// More functions of other modules call the owner than
