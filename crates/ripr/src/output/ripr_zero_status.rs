@@ -8,7 +8,7 @@ use super::gate::{
     incomplete_analysis_outcome_kind,
 };
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 const SCHEMA_VERSION: &str = "0.1";
 const REPORT_KIND: &str = "ripr_zero_status";
@@ -691,6 +691,11 @@ fn parse_delta(path: &str, text: Result<String, String>) -> DeltaParse {
     }
     if discloses_malformed_excluded_languages(&value) {
         malformed_disclosures.push("analysis_scope.excluded_languages");
+    }
+    if let Some(counts) = value.pointer("/analysis_scope/diff_review_file_counts")
+        && !diff_review_counts_match_exclusions(counts, &disclosed_excluded_languages(&value))
+    {
+        malformed_disclosures.push("analysis_scope.diff_review_file_counts");
     }
     if let Some(limitations) = value.get("run_limitations").and_then(Value::as_array)
         && limitations.iter().any(|entry| {
@@ -1936,6 +1941,30 @@ fn usize_path(value: &Value, path: &[&str]) -> usize {
         .and_then(Value::as_u64)
         .and_then(|value| usize::try_from(value).ok())
         .unwrap_or(0)
+}
+
+// New guidance emits the breakdown only when it observed unsupported files.
+// Old guidance may disclose exclusions without a breakdown.
+fn diff_review_counts_match_exclusions(counts: &Value, exclusions: &[String]) -> bool {
+    let Some(rows) = counts.as_object() else {
+        return false;
+    };
+    let mut unsupported = BTreeSet::new();
+    for (language, row) in rows {
+        let (Some(reviewed), Some(excluded)) = (
+            row["reviewed_changed_production_files"].as_u64(),
+            row["unsupported_changed_files"].as_u64(),
+        ) else {
+            return false;
+        };
+        if language.trim().is_empty() || (reviewed == 0 && excluded == 0) {
+            return false;
+        }
+        if excluded > 0 {
+            unsupported.insert(language.as_str());
+        }
+    }
+    !unsupported.is_empty() && unsupported == exclusions.iter().map(String::as_str).collect()
 }
 
 /// A delta count that must be a valid nonnegative integer: `None` when the

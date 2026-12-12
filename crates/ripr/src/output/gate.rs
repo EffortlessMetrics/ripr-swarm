@@ -302,11 +302,15 @@ pub(crate) fn build_gate_decision_report(
                     &gap_ledger_refusal,
                     gap_ledger_owner_opt_outs.as_ref(),
                 );
-                // The ledger owns coverage; only review-comments knows which changed files
-                // its parser declined. Preserve malformed disclosures for the existing warning.
-                // #17231: the same holds for changed files absent from the
-                // working tree the review read; the ledger cannot see them either.
-                for key in ["parser_declined_files", "absent_changed_files"] {
+                // The ledger owns its coverage. The accompanying diff guidance owns
+                // its own changed-file measurements and exclusions. Preserve even
+                // malformed disclosures so downstream consumers can fail closed.
+                for key in [
+                    "parser_declined_files",
+                    "absent_changed_files",
+                    "excluded_languages",
+                    "diff_review_file_counts",
+                ] {
                     if let Some(disclosed) = pr_guidance
                         .get("analysis_scope")
                         .and_then(|scope| scope.get(key))
@@ -2274,9 +2278,6 @@ pub(crate) fn discloses_malformed_excluded_languages(value: &Value) -> bool {
     let Some(member) = value.pointer("/analysis_scope/excluded_languages") else {
         return false;
     };
-    if member.is_null() {
-        return false;
-    }
     let Some(rows) = member.as_array() else {
         return true;
     };

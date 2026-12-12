@@ -851,7 +851,14 @@ fn review_comments_with_admission(
                 && !analysis::is_ripr_artifact_path_under(&file.path, &artifact_roots)
         }),
         "diff_scoped_changed_files",
-    );
+    )
+    .map(|(child, files)| {
+        let row = ripr_contract::analysis::language_outcome::LanguageCompletenessRow::from_outcome(
+            child.mode, &child,
+        );
+        (row, files)
+    })
+    .collect();
     let owner_files = changed_lines
         .iter()
         .map(|line| line.file.clone())
@@ -1122,14 +1129,7 @@ fn review_comments_with_admission(
             &scoped_inventory,
         );
     analysis_scope.budget_stopped_seams = budget_stopped_seams.unwrap_or(0);
-    analysis_scope.excluded_languages = excluded_languages
-        .iter()
-        .map(|child| {
-            ripr_contract::analysis::language_outcome::LanguageCompletenessRow::from_outcome(
-                child.mode, child,
-            )
-        })
-        .collect();
+    analysis_scope.excluded_languages = excluded_languages;
     let analysis_outcome = load_review_comments_analysis_outcome(
         options.check_output.as_deref(),
         &input.root,

@@ -998,16 +998,20 @@ fn unanalyzed_source_files<'a>(
     (by_language, paths)
 }
 
-/// Canonical diff outcomes for changed languages without an adapter.
+/// Canonical outcomes and their measured file counts for changed languages without an adapter.
 pub(crate) fn unsupported_diff_outcomes<'a>(
     files: impl Iterator<Item = &'a diff::ChangedFile> + Clone,
     scope: &str,
-) -> Vec<LanguageAnalysisOutcomeV1> {
+) -> impl Iterator<Item = (LanguageAnalysisOutcomeV1, usize)> {
     unanalyzed_source_files(files)
         .0
         .into_iter()
-        .map(|(language, count)| LanguageAnalysisOutcomeV1::unsupported(language, count, scope))
-        .collect()
+        .map(move |(language, count)| {
+            (
+                LanguageAnalysisOutcomeV1::unsupported(language, count, scope),
+                count,
+            )
+        })
 }
 
 /// The typed limitation for changed source files in languages no ripr adapter
@@ -1932,10 +1936,10 @@ fn run_pipeline_for_diff_text_with_language_config(
     let scope_label = diff_scope_label(partial_scope.as_ref());
     if let Some(limitation) = unanalyzed_source_language_limitation(&analysis_changed_files)? {
         limitations.push(limitation);
-        diff_outcomes.extend(unsupported_diff_outcomes(
-            analysis_changed_files.iter(),
-            &scope_label,
-        ));
+        diff_outcomes.extend(
+            unsupported_diff_outcomes(analysis_changed_files.iter(), &scope_label)
+                .map(|(outcome, _)| outcome),
+        );
     }
     // Otherwise the full diff is dispatched as before.
     let preview_changed_files: &[diff::ChangedFile] =

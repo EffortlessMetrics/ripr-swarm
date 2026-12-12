@@ -3055,6 +3055,8 @@ tests = [
   "crates/ripr/src/output/ripr_zero_status/tests.rs::ripr_zero_status_uses_gap_ledger_targets_when_supplied",
   "crates/ripr/src/output/ripr_zero_status/tests.rs::ripr_zero_status_prefers_evidence_record_repair_context",
   "crates/ripr/src/output/ripr_zero_status/tests.rs::ripr_zero_status_reports_achieved_when_no_visible_debt_remains",
+  "crates/ripr/src/output/ripr_zero_status/tests.rs::ripr_zero_status_refuses_a_malformed_excluded_language_list",
+  "crates/ripr/tests/check_guidance_parity.rs::ripr_zero_never_certifies_changed_source_excluded_from_analysis",
   "crates/ripr/src/output/ripr_zero_status/tests.rs::ripr_zero_status_reports_incomplete_when_delta_is_missing",
   "crates/ripr/src/output/ripr_zero_status/tests.rs::ripr_zero_status_reports_unknown_for_a_content_free_delta",
   "crates/ripr/src/output/ripr_zero_status/tests.rs::ripr_zero_status_reports_unknown_for_a_partial_delta_section",

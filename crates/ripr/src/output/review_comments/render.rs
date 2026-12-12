@@ -722,9 +722,31 @@ pub(super) fn analysis_scope_json(scope: &ReviewCommentsAnalysisScope) -> Value 
             scope
                 .excluded_languages
                 .iter()
-                .map(|row| row.to_json_value())
+                .map(|(row, _)| row.to_json_value())
                 .collect::<Vec<_>>()
         );
+        // Only the changed production files admitted to Rust seam extraction are
+        // reviewed here. Immediate callers and gap-ledger anchors are different scopes.
+        let mut counts = serde_json::Map::new();
+        if !scope.changed_production_files.is_empty() {
+            counts.insert(
+                "rust".into(),
+                json!({
+                    "reviewed_changed_production_files": scope.changed_production_files.len(),
+                    "unsupported_changed_files": 0,
+                }),
+            );
+        }
+        for (row, changed_files) in &scope.excluded_languages {
+            counts.insert(
+                row.label.clone(),
+                json!({
+                    "reviewed_changed_production_files": 0,
+                    "unsupported_changed_files": changed_files,
+                }),
+            );
+        }
+        value["diff_review_file_counts"] = Value::Object(counts);
     }
     if !scope.parser_declined_files.is_empty() {
         value["parser_declined_files"] = json!(scope.parser_declined_files);
