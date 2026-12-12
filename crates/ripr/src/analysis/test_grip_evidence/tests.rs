@@ -3,6 +3,7 @@ mod associated_import_affinity;
 mod boolean_owner_pin;
 mod boundary_input_limit;
 mod enclosing_arm;
+mod enclosing_if;
 mod framework_snapshot;
 mod module_extraction;
 pub(super) mod panic_marker;

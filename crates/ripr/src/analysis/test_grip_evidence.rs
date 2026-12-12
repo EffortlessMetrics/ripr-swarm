@@ -1413,6 +1413,14 @@ fn evidence_for_seam_with_context<'a>(
         &mut activate,
         &mut missing_discriminators,
     );
+    weaken_seam_in_unentered_if(
+        seam,
+        &related,
+        owner_fn,
+        context,
+        &mut activate,
+        &mut missing_discriminators,
+    );
     let pin_syntax = context.pin_syntax();
     let refuse = refuses_other_function_oracle(
         seam,
@@ -3176,6 +3184,14 @@ pub(crate) fn compact_evidence_for_seam(
         &mut activate,
         &mut missing_discriminators,
     );
+    weaken_seam_in_unentered_if(
+        seam,
+        &every_related,
+        owner_fn,
+        context,
+        &mut activate,
+        &mut missing_discriminators,
+    );
     if activate.state == StageState::Yes {
         // #11870: the weak-read start is asked over every test that runs the
         // owner, not the rank-limited slice.
@@ -3905,6 +3921,60 @@ fn weaken_seam_in_unselected_arm(
     );
 }
 
+/// #18636: the `if` twin of [`weaken_seam_in_unselected_arm`]. A seam on a
+/// line inside an `if` block runs only when the owner's condition selects
+/// that block, so it takes the block's entry reading instead of the owner
+/// call's activation. When every related test that names the owner passes,
+/// in every call, a literal that leaves the block unentered
+/// ([`super::classify::repo_seam_enclosing_if_unentered`]), activation reads
+/// unknown, with no missing value named: a value read from a call that skips
+/// the block is no repair for this seam. Any input the reading cannot
+/// resolve, or one call that enters the block, keeps the activation as it
+/// was. Both the full and compact paths call this after the enclosing-arm
+/// reading, so the pairing guard's [`BeforeArmActivation`] snapshot covers
+/// both downgrades.
+fn weaken_seam_in_unentered_if(
+    seam: &RepoSeam,
+    related: &[&TestSummary],
+    owner_fn: Option<&FunctionSummary>,
+    context: &CompactGripContext<'_>,
+    activate: &mut StageEvidence,
+    missing: &mut Vec<MissingDiscriminatorFact>,
+) {
+    if activate.state != StageState::Yes {
+        return;
+    }
+    let Some(owner) = owner_fn else {
+        return;
+    };
+    let Some(unentered) = super::classify::repo_seam_enclosing_if_unentered(
+        seam.file(),
+        seam.display_line(),
+        owner,
+        related,
+        context.index,
+    ) else {
+        return;
+    };
+    missing.clear();
+    *activate = StageEvidence::new(
+        StageState::Unknown,
+        Confidence::Low,
+        format!(
+            "{ENCLOSING_IF_UNENTERED_REASON_PREFIX} `{}` of `{}`: no related test input is read as entering it; observed `{}` values: {}",
+            unentered.block,
+            owner.name,
+            unentered.parameter,
+            unentered
+                .inputs
+                .iter()
+                .map(|input| format!("`{input}`"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    );
+}
+
 /// Activation as it stood before the enclosing-arm downgrade, which the
 /// same-test boundary pairing guard reads. The full and compact paths share
 /// this one rule (#16907).
@@ -3943,6 +4013,10 @@ impl BeforeArmActivation {
 /// Opens the activation reason of a seam inside a `match` arm that no
 /// related test input is read as selecting (#15401).
 pub(crate) const ENCLOSING_ARM_UNREAD_REASON_PREFIX: &str = "Seam sits inside a match arm";
+
+/// Opens the activation reason of a seam inside an `if` block that every
+/// related test's owner call input leaves unentered (#18636).
+pub(crate) const ENCLOSING_IF_UNENTERED_REASON_PREFIX: &str = "Seam sits inside an if branch";
 
 /// Opens the activation reason of a `match_arm` seam whose related tests
 /// call the owner with no input read as selecting the arm (#15359).

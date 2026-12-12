@@ -104,8 +104,8 @@ pub(in crate::analysis) use activation::{
     owner_plain_written_value, owner_receiver_borrow, owner_writes_field_only_at_probe,
     predicate_line_bool_guards, pushed_collection_compared_whole, pushed_literal_path,
     repo_seam_arm_direct_selections, repo_seam_arm_selected, repo_seam_enclosing_arms_selected,
-    repo_seam_owner_named_by_a_test, repo_seam_unselected_arm, signature_parameters,
-    test_binds_owner_type,
+    repo_seam_enclosing_if_unentered, repo_seam_owner_named_by_a_test, repo_seam_unselected_arm,
+    signature_parameters, test_binds_owner_type,
 };
 pub(in crate::analysis) use arm_selection::{
     ArmSelector, error_path_arm_probe, match_arm_selection_witness_linkage,

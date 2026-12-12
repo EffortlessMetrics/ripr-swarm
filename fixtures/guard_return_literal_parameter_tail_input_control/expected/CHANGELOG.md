@@ -34,3 +34,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — guard_return_literal_parameter_tail_input_control (4)
+
+Reason:
+RIPR-SPEC-0005: #18636 repo seam view reads a seam inside an if block every related call leaves unentered as activation unknown; the repair-start refusal now also names the missing entering input (the check finding itself is unchanged)
+
+Command:
+`cargo xtask goldens bless guard_return_literal_parameter_tail_input_control --reason "..."`
+
+Updated:
+- `expected/human.txt`
