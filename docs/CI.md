@@ -1368,6 +1368,10 @@ restore errors remain infrastructure failures.
 Required Rust qualification runs `cargo xtask ci-policy` before product proof.
 It owns dependency, process and network checks once, retaining their original
 diagnostics and failure propagation; the summary reports the grouped outcome.
+Its other policy gates run before `check-file-policy`, whose
+test-valued `covered_by` enumeration builds the `ripr` and xtask test binaries
+(about 11 minutes hosted), so a cheap gate failure ejects a queue entry before
+that build (#17438). Local `precommit` keeps file policy first.
 Promotion honesty remains separate. `goldens check-with-fixtures` evaluates once
 and produces both required reports. The [product-gate plan](ci/PRODUCT_GATE_PLAN.md)
 defines these obligations. Docs-only qualification uses local `precommit`;
@@ -1926,6 +1930,14 @@ workflow sources at M. Result owns applicability; hosted two-shard and docs-only
 layouts are supported. Ambiguous, missing, stale, unreadable, incomplete or
 unsupported evidence is **unknown**, fails the monitor and cannot open or heal
 the tracker. G≠M is unknown. A failed unlanded G does not diagnose current main.
+
+A GitHub HTTP 5xx or 429, or a read timeout, is retried inside the same 120 s
+read budget, and the log names only the HTTP status. A fault that outlasts the
+retries stays unknown and fails the monitor. When main has moved past the
+scheduled commit (`main_moved`, unlike an unreadable ref), the subject is
+superseded: the judge posts a notice and passes, the verdict stays unknown, and
+the next run reads the new main. A failed tracker search warns and leaves the
+tracker alone; the judge step already carries a red verdict (#17171).
 
 Green records prior qualification, not fresh execution. Red records an
 authenticated qualification failure, possibly infrastructure rather than product.

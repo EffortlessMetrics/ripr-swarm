@@ -102,12 +102,13 @@ id = "workflow-publish-interruption-terminal-retention"
 test = "ripr::workflow_publish_interruption after_terminated_at_terminal_retention_stays_unknown"
 lane = "Ripr Rust Small tests on GitHub Hosted (shard 3 of 4)"
 class = "baseline-race"
-status = "open"
+status = "fixed"
 issue = 12791
 first_seen = "2026-11-03"
-evidence = ["run 41623401829 (PR #12768 head 5db78cd8, passed on re-request)"]
+evidence = ["run 41623401829 (PR #12768 head 5db78cd8, passed on re-request)", "PR #12842 (squash 64b0b7c9)", "PR #13552 (squash ba8c5aa6)"]
 symptom = "ripr agent repair --phase after refused with attempt_incomparable because the before-phase baseline was recorded ambiguous, on a change that cannot reach the test."
-root_cause = "Not established: a before-phase baseline race versus a real intermittent defect. #12842 (merged, titled for #12791) accepts the destination-plus-staging-name pair an interrupted writer leaves, which is a candidate cause of the ambiguous baseline; no post-fix recurrence check is recorded, so the issue is still open and this row stays open until one is."
+root_cause = "write_bytes_atomic links the staging name into place before removing it; a writer stopped in that window left a two-link inode that the edit cage read as an escaping hard link, so later before-phase captures were ambiguous. #12842 accepts that staged-publication pair and #13552 limits the rule to the attempt store. No repeated-run count of the test on main is recorded."
+guard = "staged_publication_pair_left_by_an_interrupted_writer_is_not_ambiguous"
 
 [[flake]]
 id = "vscode-seam-hover-timeout"
@@ -150,26 +151,28 @@ id = "twin-check-deep-chain-growth"
 test = "analysis::probes::error_return_boundary_tests::twin_check_stays_fast_on_deep_chains_that_share_a_start"
 lane = "Rust-only feature lane"
 class = "wall-clock-growth"
-status = "open"
+status = "fixed"
 issue = 11238
 timing_dependent = false
 first_seen = "2026-10-30"
-evidence = ["run 41107186754 (PR #11130)", "run 44715080418 (job 136217086545)"]
+evidence = ["run 41107186754 (PR #11130)", "run 44715080418 (job 136217086545)", "PR #15647 (squash a9caf9c4)"]
 symptom = "deep shared-start chains: growth exceeded 3x plus 10ms: 123 ms -> 421 ms, on a PR that does not touch the probe code."
-root_cause = "The guard compared elapsed batches, including fixture setup. On the November 20 retry the retained baseline produced 3.38x, while the two retry samples gave 2.38x. The shared-start guard now bounds sort-key reads, group visits and suffix characters for both fixtures."
+root_cause = "The guard compared elapsed batches, including fixture setup. On the November 20 retry the retained baseline produced 3.38x, while the two retry samples gave 2.38x. #15647 replaced the timing with bounds on sort-key reads, group visits and suffix characters for both fixtures; the test measures no time."
+guard = "twin_check_stays_fast_on_deep_chains_that_share_a_start"
 
 [[flake]]
 id = "added-run-start-growth"
 test = "analysis::diff::model::tests::added_run_start_on_a_long_run_is_bounded"
 lane = "Ripr Rust Small tests (native merge queue)"
 class = "wall-clock-growth"
-status = "open"
+status = "fixed"
 issue = 11623
 timing_dependent = false
 first_seen = "2026-10-31"
-evidence = ["run 41196820723 (job 124530816935)", "run 41202084504 (job 124545969623)", "run 46507661002 (job 142163060279, unchanged model and timing-helper blobs)"]
+evidence = ["run 41196820723 (job 124530816935)", "run 41202084504 (job 124545969623)", "run 46507661002 (job 142163060279, unchanged model and timing-helper blobs)", "PR #16757 (squash 267c0ac0)"]
 symptom = "The measured growth ratio exceeded the wall-clock bound on changes that did not touch the diff model."
-root_cause = "The on-runner elapsed-time ratio could fail on the same ordered-map implementation. The guard now measures producer visits and indexed lookup calls while preserving the long-run and boundary assertions."
+root_cause = "The on-runner elapsed-time ratio could fail on the same ordered-map implementation under shard contention. #16757 replaced the wall-clock ratio with counted producer visits and indexed lookup calls, keeping the long-run and boundary assertions, so runner scheduling cannot change the result."
+guard = "added_run_start_on_a_long_run_is_bounded"
 
 [[flake]]
 id = "ts-binding-names-wall-clock-bound"
@@ -190,13 +193,14 @@ id = "rust-only-routing-timeout-windows"
 test = "repo-policy rust_only_routing::timeout_terminates_shell_descendants"
 lane = "repo-policy tests"
 class = "wall-clock-bound"
-status = "open"
+status = "fixed"
 issue = 10593
 timing_dependent = true
 first_seen = "2026-10-26"
-evidence = ["#10593 repro description (no run id recorded)"]
+evidence = ["#10593 repro description (no run id recorded)", "PR #13420 (squash 2a96d2f4)"]
 symptom = "Elapsed-window gates (3 s, 5 s) can fail on a slow runner with no code change."
-root_cause = "The witness expires on its own after 8 s, so elapsed time is the oracle. Redesign so witness liveness is the oracle with an independent containment cap."
+root_cause = "Elapsed time was the oracle because the witness expired on its own after 8 s. #13420 makes descendant liveness the oracle: a re-executed single-test subprocess adopts and reaps the fixture descendants, and primary-only-signaling mutants fail the liveness assertion."
+guard = "timeout_terminates_shell_descendants"
 
 [[flake]]
 id = "windows-policy-checker-facade-margin"
@@ -216,12 +220,13 @@ id = "cli-interrupt-sigint-raise-kills-binary"
 test = "cli::interrupt::tests::first_sigint_requests_cancellation_then_arms_native_termination"
 lane = "Rust-only feature lane (cargo test, tests are threads of one process)"
 class = "shared-state"
-status = "open"
+status = "fixed"
 issue = 10318
 first_seen = "2026-10-25"
-evidence = ["run 40183426980 (job 121139094492, PR #9934)"]
+evidence = ["run 40183426980 (job 121139094492, PR #9934)", "PR #9979 (squash 5a15a9ce)", "PR #12911 (squash 84de251a)"]
 symptom = "The ripr lib test binary died with signal 2 and every remaining lib test was lost."
-root_cause = "Read from source, not reproduced: raise(SIGINT) on the shared test process can reach a disposition that terminates it when another test arms native termination."
+root_cause = "Signal registration and native raises in the interrupt tests ran on the shared lib test process. #9979 moved them into exact-filtered, identity-checked child processes and #12911 covered an inherited ignored SIGINT there, so a raise can no longer reach the shared binary."
+guard = "isolated_child_inherited_ignored_sigint_takes_native_death"
 
 [[flake]]
 id = "windows-help-workspace-rejects-changed-contents"
@@ -240,12 +245,13 @@ id = "windows-policy-all-leaf-error"
 test = "xtask::policy_all policy_all_reports_two_independent_violations_and_runs_later_leaves"
 lane = "Windows Advisory Shards"
 class = "transient-git"
-status = "open"
+status = "fixed"
 issue = 12045
 first_seen = "2026-11-01"
-evidence = ["run 41269607301 (#11961, head 798cfb154)"]
+evidence = ["run 41269607301 (#11961, head 798cfb154)", "PR #12074 (squash e7c306d8)", "PR #12301 (squash e69bdb13)"]
 symptom = "Panicked at xtask/tests/policy_all.rs:129 with 'leaf error changed: check-executable-files'; passed on the same code in runs 41258971406 and 41269154308."
-root_cause = "Not established: a transient git failure under runner load is a hypothesis. #11999 prints the stderr so the next occurrence names the cause."
+root_cause = "The Windows driver printed a relocation notice into the leaf's stderr, so the aggregate-versus-leaf comparison differed. #12074 filters the notice and #12301 pins the filter with unit tests; it was not a transient git failure."
+guard = "policy_all_leaf_compare_ignores_driver_relocation_notice"
 
 [[flake]]
 id = "windows-capture-output-pipe-descendants"
@@ -276,12 +282,13 @@ id = "cache-export-relative-root-enoent"
 test = "cli::commands::cache_command::tests::export_preserves_relative_analysis_root_identity"
 lane = "Rust-only feature lane"
 class = "shared-state"
-status = "open"
+status = "fixed"
 issue = 12989
 first_seen = "2026-11-04"
-evidence = ["run 41820189616 (job 126541132053, PR #12962 head ce72f78b)"]
+evidence = ["run 41820189616 (job 126541132053, PR #12962 head ce72f78b)", "PR #13188 (squash 59f69da3)"]
 symptom = "Error: \"inspect export root: No such file or directory (os error 2)\" on a PR unrelated to the change."
-root_cause = "Suspected, unverified: the test uses a relative analysis root, so it may depend on the process-wide current directory or shared temp state and race with parallel tests. Not the Windows input-witness refusal tracked by #12421."
+root_cause = "Other tests chdir under testing::cwd_lock while this test read the cwd and used a relative root without holding the lock, so the root could vanish mid-test. #13188 makes the test hold the cwd lock for its whole body."
+guard = "export_preserves_relative_analysis_root_identity"
 
 [[flake]]
 id = "lsp-did-save-retries-windows-load"
@@ -345,3 +352,77 @@ evidence = ["run 44367316085 (#15122 composition)", "run 44394089976 (#15147 on 
 symptom = "Error: \"public wording must stay unchanged: workspace analysis failed: the working-tree diff from `HEAD` cannot start: ...\" instead of the DeadlineExceeded cancellation."
 root_cause = "After #15122, a refresh whose token was already cancelled still built git commands: the filter-pin listing observed the cancellation and was mapped to a refused pin, so the real merge-base ran with an unknown option and exited 129 at once. Whether the collector saw that exit before checking the token depended on timing, and when the exit won it was classified as a repository error. Fixed by #15150: a call made after cancellation spawns no git process and returns the cancellation."
 guard = "a_cancelled_analysis_spawns_no_git_call_and_reports_the_cancellation"
+
+[[flake]]
+id = "harness-registry-helper-guard-lost-subject"
+test = "analysis::facts::harness_registry::tests::helper_trial_terminal_guard_literal_brace_keeps_wildcard_twin"
+lane = "Ripr Rust Small tests on GitHub Hosted (shard 4 of 4)"
+class = "shared-state"
+status = "open"
+issue = 14269
+first_seen = "2026-11-11"
+evidence = ["run 42988798763 (job 130432839447, PR #14121 merge 271e1bf8)"]
+symptom = "Two helper_trial_terminal_guard tests failed 17 ms apart with \"guard-boundary control lost its one registered subject\"; the same head and base passed 90 minutes earlier."
+root_cause = "Not established. The fixture directory name had no pid or counter; it is now created exclusively under a pid and sequence (temp_dir_collision_never_claims_or_removes_existing_root), and the assertion prints the subjects it found, so a recurrence names whether zero or two subjects registered. No recurrence check is recorded."
+
+[[flake]]
+id = "python-source-fact-extraction-growth"
+test = "analysis::language::python::python_tests::source_fact_extraction_stays_linear_on_a_large_module"
+lane = "linux-nextest-shards (shard 3) and macOS advisory"
+class = "wall-clock-growth"
+status = "open"
+issue = 15483
+timing_dependent = true
+first_seen = "2026-11-29"
+evidence = ["run 46235940730 (job 141270412047, macOS, 33e06a6d)", "run 47608026467 (job 145951021303, df58e9b9)"]
+symptom = "python extraction: growth exceeded 3x plus 2ms after remeasure; the first pair missed its bound by 0.75 ms and 29 ms."
+root_cause = "The extraction work was mildly superlinear (#17211: the first-mention line lookup counts newlines from byte 0 per parameter), leaving about 11% headroom against a 3x wall-clock factor on loaded runners. #15483's twin-check half is the fixed twin-check-deep-chain-growth row."
+
+[[flake]]
+id = "windows-progress-shadowed-eprintln-slot-race"
+test = "cli::progress::tests::shadowed_eprintln_finishes_the_open_tty_row_through_the_active_sink"
+lane = "native Windows lib tests (developer host)"
+class = "shared-state"
+status = "open"
+issue = 16463
+first_seen = "2026-11-27"
+evidence = ["PR #16421 head 38bd6919 native-Windows lane, 2026-11-27"]
+symptom = "The shadowed eprintln notice was missing from the captured buffer; try_emit_notice found no active sink and fell back to real stderr."
+root_cause = "The shadow routes through the process-global ACTIVE_STDERR_SINK slot; a concurrent test installing or dropping its own guard between this test's install and its eprintln steals or clears the slot. PR #18368 serializes the slot in lib tests."
+
+[[flake]]
+id = "vscode-cancel-active-tree-esrch"
+test = "vscode Genuine fixture producer process boundary: cancel-active-tree terminates an owned descendant that ignores SIGTERM and inherits pipes"
+lane = "vscode extension e2e (Merge-ready request)"
+class = "process-lifecycle"
+status = "open"
+issue = 14673
+first_seen = "2026-11-14"
+evidence = ["run 43565545020 (PR #14656 head 3f3243cc)"]
+symptom = "Error: ESRCH: no such process, read, on a PR that touched only workflows and a changelog fragment."
+root_cause = "A procfs read after a successful native probe raced the descendant's exit. #14680 (squash 52a457bd) reads ESRCH after the probe as a stopped process and pins it in the TypeScript test Fixture producer process observation; the issue stays open on GitHub, so this row does too."
+
+[[flake]]
+id = "hostile-repos-memory-guard-fixed-wall"
+test = "ripr::hostile_repos package_over_the_narrowing_threshold_runs_until_the_memory_guard"
+lane = "native Windows e2e (developer host, five concurrent cargo lanes)"
+class = "wall-clock-bound"
+status = "open"
+issue = 16395
+timing_dependent = true
+first_seen = "2026-11-27"
+evidence = ["PR #16242 native-Windows review rerun (25 passed, 1 failed, 305.88 s)"]
+symptom = "ripr [\"check\"] exceeded 120s and was terminated; the analysis itself returned no wrong result."
+root_cause = "A fixed 120 s wall bounds a spawned ripr check whose purpose is to reach the memory guard; under parallel cargo load on the host the analysis legitimately needs longer."
+
+[[flake]]
+id = "windows-terminate-tree-unrelated-same-name"
+test = "process_owner::tests::terminate_tree_leaves_unrelated_processes_alive"
+lane = "native Windows lib tests (developer host, two parallel lanes)"
+class = "process-lifecycle"
+status = "open"
+issue = 6947
+first_seen = "2026-10-07"
+evidence = ["#6947 full-suite attribution run on c4c2a1a8 (8879 passed, 9 failed; no run id)"]
+symptom = "terminate_tree terminated an unrelated same-name process, once under the full parallel suite; passed in isolation."
+root_cause = "Not established; needs a quiet-machine rerun. The other three tests in #6947 were platform path spellings, not flakes."

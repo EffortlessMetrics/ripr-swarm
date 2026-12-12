@@ -3585,6 +3585,96 @@ fn reuse_treats_bom_only_changed_file_as_current() -> Result<(), String> {
     Ok(())
 }
 
+/// #18343: the repair route classifies only the seams one owner holds. Those
+/// entries equal their whole-file entries, the other owners' seams get no
+/// evidence pass, and the returned count is the whole file's.
+#[test]
+fn filtered_in_file_classification_matches_the_whole_file_for_kept_seams() -> Result<(), String> {
+    let root = make_tempdir("filtered-in-file")?;
+    write_file(
+        &root.join("Cargo.toml"),
+        "[package]\nname = \"filtered18343\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )?;
+    write_file(
+        &root.join("src/lib.rs"),
+        "pub fn discount(total: i32) -> i32 {\n    if total >= 100 { total / 10 } else { 0 }\n}\n\npub fn fee(total: i32) -> i32 {\n    if total > 5 { total + 1 } else { total }\n}\n\npub fn waived(total: i32) -> bool {\n    total == 0\n}\n",
+    )?;
+    write_file(
+        &root.join("tests/it.rs"),
+        "use filtered18343::{discount, fee, waived};\n\n#[test]\nfn integration() {\n    assert_eq!(discount(50), 0);\n    assert_eq!(fee(6), 7);\n    assert!(waived(0));\n}\n",
+    )?;
+    let config = RiprConfig::default();
+    let lib = PathBuf::from("src/lib.rs");
+    let evidence = vec![PathBuf::from("tests/it.rs")];
+    let whole =
+        classify_seams_in_file_with_shared_index(&root, &config, &lib, &evidence, &mut None)?;
+    let owners = whole
+        .iter()
+        .map(|entry| entry.seam.owner().to_string())
+        .collect::<BTreeSet<_>>();
+    let Some(kept_owner) = owners.iter().find(|owner| owner.ends_with("fee")).cloned() else {
+        return Err(format!(
+            "the fixture must hold a `fee` seam, got owners {owners:?}"
+        ));
+    };
+    if owners.len() < 2 {
+        return Err(format!(
+            "the fixture must hold several owners, got {owners:?}"
+        ));
+    }
+    let entry_text = |entries: &[ClassifiedSeam]| {
+        entries
+            .iter()
+            .map(|entry| format!("{entry:?}"))
+            .collect::<Vec<_>>()
+    };
+    let whole_kept = whole
+        .iter()
+        .filter(|entry| entry.seam.owner() == kept_owner)
+        .collect::<Vec<_>>();
+    let before =
+        crate::analysis::test_grip_evidence::EVIDENCE_SEAMS_EVALUATED.with(std::cell::Cell::get);
+    let (kept, seams_in_file) = classify_seams_in_file_with_shared_index_where(
+        &root,
+        &config,
+        &lib,
+        &evidence,
+        &mut None,
+        &|seams| {
+            seams
+                .iter()
+                .map(|seam| seam.owner() == kept_owner)
+                .collect()
+        },
+    )?;
+    let evaluated = crate::analysis::test_grip_evidence::EVIDENCE_SEAMS_EVALUATED
+        .with(std::cell::Cell::get)
+        - before;
+    let _ = std::fs::remove_dir_all(&root);
+    if seams_in_file != whole.len() {
+        return Err(format!(
+            "the count must be the whole file's: {seams_in_file} vs {}",
+            whole.len()
+        ));
+    }
+    if kept.is_empty() || evaluated != kept.len() || kept.len() >= whole.len() {
+        return Err(format!(
+            "only the kept owner's seams get evidence: evaluated {evaluated}, kept {}, whole {}",
+            kept.len(),
+            whole.len()
+        ));
+    }
+    if entry_text(&kept)
+        != whole_kept
+            .iter()
+            .map(|entry| format!("{entry:?}"))
+            .collect::<Vec<_>>()
+    {
+        return Err("kept entries must equal their whole-file entries".into());
+    }
+    Ok(())
+}
+
 /// #8547: one shared bounded seam index serves both check routes:
 /// classification populates it once, and the seam-shape consumer
 /// reuses it instead of building a second index, with results
@@ -5961,11 +6051,16 @@ fn no_impact_permission_only_change_declines_missing_mapping() -> Result<(), Str
     // chmod bumps ctime, so the stat witness no longer matches the
     // stored mapping even though the bytes are identical: the fast
     // path must decline rather than pair the key with a corpus no
-    // stored fingerprint witnesses (issue #3848).
+    // stored fingerprint witnesses (issue #3848). Whether the real
+    // chmod moves the real ctime depends on filesystem granularity
+    // (#18023), so the movement is injected into the witness instead.
     let source = root.join("src/lib.rs");
     std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o000))
         .map_err(|err| format!("revoke source permissions: {err}"))?;
-    let outcome = try_no_impact_fast_path(&root, &config, &changed, &[]);
+    let outcome = {
+        let _ctime_moved = crate::analysis::seam_cache::ctime_skew_tests::apply(1);
+        try_no_impact_fast_path(&root, &config, &changed, &[])
+    };
     // Restore before asserting so the temp dir cleans up.
     std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o644))
         .map_err(|err| format!("restore source permissions: {err}"))?;
@@ -5982,6 +6077,33 @@ fn no_impact_permission_only_change_declines_missing_mapping() -> Result<(), Str
             "permission-only change must decline, not error: {error}"
         )),
     }?;
+    let _ = std::fs::remove_dir_all(&root);
+    Ok(())
+}
+
+/// Negative control for the permission-only test: with an unmoved witness the
+/// same warm corpus takes the fast path, so the decline above is caused by the
+/// injected ctime movement alone. A fast path that accepted a moved ctime would
+/// fail the declining test; one that declined an unmoved witness fails here.
+#[cfg(unix)]
+#[test]
+fn no_impact_unmoved_ctime_witness_takes_fast_path_control() -> Result<(), String> {
+    let _seam_limit_mutators = hold_seam_limit_mutators();
+    let root = make_tempdir("no-impact-ctime-control")?;
+    no_impact_layout(&root)?;
+    let config = RiprConfig::default();
+    let changed = vec![PathBuf::from("docs/notes.md")];
+    workspace_cache_key_at_with_config(&root, &config)?;
+    let outcome = try_no_impact_fast_path(&root, &config, &changed, &[])?;
+    match outcome {
+        NoImpactOutcome::Fast(_) => {}
+        NoImpactOutcome::Declined(reason) => {
+            return Err(format!(
+                "unmoved witness must take the fast path, got fallback {}",
+                reason.as_str()
+            ));
+        }
+    }
     let _ = std::fs::remove_dir_all(&root);
     Ok(())
 }

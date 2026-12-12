@@ -3039,13 +3039,20 @@ fn build_probe(
     // #9080: no value or effect assertion observes a memory-ordering swap, so
     // a call whose only edit is an atomic `Ordering` variant has no honest
     // value/effect family; it stays an explicit unknown.
-    let family = if matches!(family, ProbeFamily::CallDeletion | ProbeFamily::SideEffect)
-        && before
+    // A value family (a returned `x.compare_exchange(..).is_ok()`) is demoted
+    // only when each changed variant is an argument of an atomic operation:
+    // an `Ordering` that is itself the value can be asserted exactly.
+    let ordering_only = |rule: fn(&str, &str) -> bool| {
+        before
             .as_deref()
             .zip(after.as_deref())
-            .is_some_and(|(before, after)| {
-                super::path_only_argument::only_atomic_ordering_differs(before, after)
-            }) {
+            .is_some_and(|(before, after)| rule(before, after))
+    };
+    let family = if (matches!(family, ProbeFamily::CallDeletion | ProbeFamily::SideEffect)
+        && ordering_only(super::path_only_argument::only_atomic_ordering_differs))
+        || (family != ProbeFamily::StaticUnknown
+            && ordering_only(super::path_only_argument::only_atomic_operation_ordering_differs))
+    {
         ProbeFamily::StaticUnknown
     } else {
         family
