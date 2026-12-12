@@ -217,9 +217,12 @@ edit keeps the value's type:
   `q * 4`; not a `BigInt` literal), or apart from one operator among `-`, `*`, `/`, `%`, `**` swapped for
   another of them, or one comparison operator among `<`, `<=`, `>`, `>=`,
   `==`, `!=`, `===`, `!==` swapped for another of them. `+` does not
-  qualify: it also concatenates strings. A number or a quoted literal
-  alone between `[` and `]` does not qualify either: it selects another
-  element or property, whose type the line does not show; or
+  qualify because it also concatenates strings. A number or quoted literal
+  between `[` and `]` or as the sole argument to `.at(...)` (#19087) can
+  select an element of another type. For example, `row.at(0)` and
+  `row.at(1)` on `[8080, "8080"]` both pass a loose comparison with
+  `8080`. The line comparison excludes both forms of indexing,
+  including a negative position in `.at(...)`, or
 - the literal is a number and the observed expression ends in `.length`,
   `.size`, `.callCount()` or `.callCount`, a count that is a number
   whatever the edit does.

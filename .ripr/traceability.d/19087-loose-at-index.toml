@@ -1,0 +1,8 @@
+[[extend]]
+id = "RIPR-SPEC-0247"
+tests = [
+  "crates/ripr/tests/javascript_loose_literal_type_change.rs::a_loose_literal_cannot_distinguish_elements_selected_by_at",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/loose_literal_guard.rs::is_index",
+]

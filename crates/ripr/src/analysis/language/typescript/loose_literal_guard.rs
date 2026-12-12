@@ -191,8 +191,8 @@ fn literal_type(expected: Option<&str>) -> Option<&'static str> {
 /// operator swapped for another, or one comparison operator swapped for
 /// another. Each such edit leaves the type of every expression on the line
 /// as it was. A literal used as an index (`row[0]` against `row[1]`,
-/// `row["id"]` against `row["qty"]`) selects another element, whose type the
-/// line does not show, so it does not qualify; nor does a `BigInt` literal.
+/// `row.at(0)` against `row.at(1)`, or a quoted key) may select another
+/// element of unknown type. Neither that edit nor a `BigInt` literal qualifies.
 pub(crate) fn ts_edit_keeps_value_types(old: &str, new: &str) -> bool {
     let old_masked = ts_mask_literals_and_comments(old.trim());
     let new_masked = ts_mask_literals_and_comments(new.trim());
@@ -212,7 +212,7 @@ pub(crate) fn ts_edit_keeps_value_types(old: &str, new: &str) -> bool {
     let numbers_only = differing.iter().all(|&index| {
         is_plain_number(old_tokens[index])
             && is_plain_number(new_tokens[index])
-            && !is_index(&old_tokens, index)
+            && !is_index(&old_tokens[..index], &old_tokens[index + 1..])
     });
     let one_operator = |operators: &[&str]| {
         differing.len() == 1
@@ -227,19 +227,37 @@ fn is_plain_number(token: &str) -> bool {
     token.starts_with(|c: char| c.is_ascii_digit()) && !token.ends_with('n')
 }
 
-/// `true` when the token at `index` is alone between `[` and `]`.
-fn is_index(tokens: &[&str], index: usize) -> bool {
-    index > 0 && tokens[index - 1] == "[" && tokens.get(index + 1) == Some(&"]")
+/// The literal between these slices selects an element by key or by
+/// position. In `[8080, "8080"].at(n)` the two positions compare equal
+/// under `==`, but have different types (#19087). Check the method name
+/// and the argument boundaries so a nearby number keeps its own evidence.
+fn is_index(mut before: &[&str], mut after: &[&str]) -> bool {
+    if before.ends_with(&["["]) && after.starts_with(&["]"]) {
+        return true;
+    }
+    loop {
+        // A signed position may be counted from the end of the array.
+        if let [prefix @ .., "-" | "+"] = before {
+            before = prefix;
+        }
+        if before.ends_with(&[".", "at", "("]) || before.ends_with(&[".", "at", "?", ".", "("]) {
+            return after.starts_with(&[")"]) || after.starts_with(&[",", ")"]);
+        }
+        let ([prefix @ .., "("], [")", suffix @ ..]) = (before, after) else {
+            return false;
+        };
+        before = prefix;
+        after = suffix;
+    }
 }
 
-/// `true` when a quoted literal stands alone between `[` and `]`: a property
-/// read by key, or a one-element array. Masked literals keep their quotes
-/// and lose their text, so the tokens are `[`, quote, quote, `]`.
+/// Masked literals keep their quotes and lose their text, so a quoted
+/// index has two adjacent quote tokens in the same position as a number.
 fn has_quoted_index(tokens: &[&str]) -> bool {
     let quote = |token: &str| matches!(token, "'" | "\"" | "`");
-    tokens
-        .windows(4)
-        .any(|window| window[0] == "[" && quote(window[1]) && quote(window[2]) && window[3] == "]")
+    tokens.windows(2).enumerate().any(|(index, window)| {
+        quote(window[0]) && quote(window[1]) && is_index(&tokens[..index], &tokens[index + 2..])
+    })
 }
 
 /// Masked code split into words (identifiers, keywords, number literals),
