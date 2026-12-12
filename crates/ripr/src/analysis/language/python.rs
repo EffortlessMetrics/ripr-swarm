@@ -372,6 +372,7 @@ mod hypothesis;
 mod imported_raise_class_tests;
 mod method_result_local;
 mod module_constants;
+mod module_parse;
 mod nested_result;
 mod no_behavior;
 mod oracles;

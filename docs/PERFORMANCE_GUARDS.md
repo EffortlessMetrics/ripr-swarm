@@ -118,7 +118,8 @@ atomics at each language's shared parse entry (`analysis/work_counts.rs`):
   `rust_syntax_parses`, the edition parses those calls ran;
 - `typescript_parse_jobs`: `parse_on_worker` calls past the nesting budget,
   and `typescript_parse_workers_started`, large-stack worker threads started;
-- `python_module_parses`: full-module parses through the shared Python parser.
+- `python_module_parses`: calls that miss (or, over its per-text cap, bypass)
+  the per-thread Python module parse memo and reach the parser.
 
 It fails when a bounded count is over its ceiling or under its floor, when a
 count for another language is not zero, or when the line is missing, repeated
@@ -130,7 +131,7 @@ or malformed.
 | Rust | `rust_syntax_parses` | 153 | 75 | 191 |
 | TypeScript | `typescript_parse_jobs` | 66 | 30 | 82 |
 | TypeScript | `typescript_parse_workers_started` | 1-3 | 1 | 6 |
-| Python | `python_module_parses` | 123 | 60 | 154 |
+| Python | `python_module_parses` | 52 | 26 | 65 |
 
 Measured on 2026-12-08 (Linux x86_64, dev profile, cold cache): identical
 counts in every run and with 1, 2 or 4 CPUs, except that TypeScript starts one
@@ -138,13 +139,15 @@ parse worker on one CPU and three on more, because fact prefetch adds calling
 threads. The test points `RIPR_CACHE_DIR` into its fresh workspace, since a
 warm cache skips parses. Negative experiments, all red: with the Rust parse memo bypassed the Rust
 subject made 441 file parses; with a new TypeScript worker per parse (the
-pre-#17053 shape) it started 66 workers; with each Python module parsed twice
-it made 246 parses.
+pre-#17053 shape) it started 66 workers; with the Python module parse memo
+bypassed (the pre-#17677 shape) it made 123 parses.
 
 The Rust count is far above one per file because the classifier also parses
 test bodies, owner bodies and rewritten snippets as files. The Python count is
-mostly repeated parses of the same two files: Python has no module-parse memo.
-Both are recorded as they are; a change that adds a memo lowers the bounds.
+each distinct text once per thread: the two source files and the empty
+`shop/__init__.py` on each of two threads plus
+46 snippets (range headers, test bodies, assertions). Both are recorded as they
+are; a change that removes more parses lowers the bounds.
 
 Limits:
 
