@@ -48,7 +48,7 @@
 //! every numeric literal suffix kept. Floats fold (as exact decimals) only
 //! for that equality; a float tail is never an admitted change.
 
-use crate::analysis::diff::{ChangedFile, ModuleDeclarations};
+use crate::analysis::diff::{ChangedFile, ModuleDeclarations, OwnerChanges};
 use crate::analysis::facts::FunctionSummary;
 use crate::analysis::rust_index::{RustIndex, find_file_facts};
 use crate::domain::{FlowSinkFact, FlowSinkKind, Probe, ProbeFamily};
@@ -92,7 +92,7 @@ impl ConstantTailChange {
 pub(in crate::analysis) fn constant_tail_change(
     probe: &Probe,
     owner: &FunctionSummary,
-    changed: &ChangedFile,
+    changed: &OwnerChanges<'_>,
     index: &RustIndex,
     modules: &ModuleDeclarations,
     base_may_rebind_vec: bool,
@@ -105,23 +105,18 @@ pub(in crate::analysis) fn constant_tail_change(
     {
         return None;
     }
-    let facts = find_file_facts(index, &owner.file)?;
-    let new_source: &str = facts.source.as_ref();
-    // The cheap reading of the owner's own lines runs first; most probes
-    // stop here, before any whole-file parse.
-    let owner_text = new_source
-        .lines()
-        .collect::<Vec<_>>()
-        .get(owner.start_line.checked_sub(1)?..owner.end_line)?
-        .join("\n");
+    // Read the owner's lines before attempting a whole-file parse.
+    let owner_text = changed
+        .current
+        .as_ref()?
+        .owner_text(owner.start_line, owner.end_line)?;
     whole_body_constant_tail(&owner_text)?;
 
     // Identity of the base-side item is the shared owner's question; this
     // claim reads only the two item texts it verified.
     let base = crate::analysis::diff::verified_base_owner(
-        new_source,
-        &owner.file,
         changed,
+        &owner.file,
         modules,
         &owner.name,
         owner.start_line,
@@ -213,8 +208,7 @@ impl DeletedGuardAgreement {
 pub(in crate::analysis) fn deleted_guard_agreement(
     probe: &Probe,
     owner: &FunctionSummary,
-    changed: &ChangedFile,
-    index: &RustIndex,
+    changed: &OwnerChanges<'_>,
     modules: &ModuleDeclarations,
 ) -> Option<DeletedGuardAgreement> {
     if probe.family != ProbeFamily::ReturnValue
@@ -230,12 +224,9 @@ pub(in crate::analysis) fn deleted_guard_agreement(
     if !before.contains("return") {
         return None;
     }
-    let facts = find_file_facts(index, &owner.file)?;
-    let new_source: &str = facts.source.as_ref();
     let base = crate::analysis::diff::verified_base_owner(
-        new_source,
-        &owner.file,
         changed,
+        &owner.file,
         modules,
         &owner.name,
         owner.start_line,
@@ -252,7 +243,7 @@ pub(in crate::analysis) fn deleted_guard_agreement(
     // also merge whitespace inside string literals, so a second deleted guard
     // returning `"a  b"` could borrow the first guard's `"a b"` agreement.
     if guard_text.trim() != before.trim()
-        || !changed.removed_lines.iter().any(|line| {
+        || !changed.file.removed_lines.iter().any(|line| {
             line.line == guard_line
                 && line.new_side_line == probe.location.line
                 && line.text.trim() == before.trim()

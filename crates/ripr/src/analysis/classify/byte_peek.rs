@@ -6,7 +6,7 @@ use super::context::ProbeContext;
 use super::gap_admission::is_ignored;
 use super::owner_pin::{OwnerPinSyntax, builtin_type_unshadowed, targeted_free_call_reaches_owner};
 use super::reveal::assertion_comparison_operands;
-use crate::analysis::diff::{ChangedFile, ModuleDeclarations, verified_base_owner};
+use crate::analysis::diff::{ModuleDeclarations, OwnerChanges, verified_base_owner};
 use crate::analysis::facts::{OracleFact, TestSummary};
 use crate::analysis::syntax::{parse_clean_source_file, source_binds_value_name};
 use crate::domain::{OracleKind, OracleStrength, ProbeFamily, RelationReason};
@@ -21,7 +21,7 @@ pub(in crate::analysis) struct BytePeekChange {
 
 pub(in crate::analysis) fn byte_peek_change(
     context: &ProbeContext<'_>,
-    changed: &ChangedFile,
+    changed: &OwnerChanges<'_>,
     modules: &ModuleDeclarations,
     syntax: &OwnerPinSyntax,
 ) -> Option<BytePeekChange> {
@@ -31,8 +31,8 @@ pub(in crate::analysis) fn byte_peek_change(
         ProbeFamily::Predicate | ProbeFamily::ReturnValue
     ) || !probe.expression.contains(".get(1)")
         || !context.workspace_complete
-        || changed.added_lines.len() != 1
-        || changed.removed_lines.len() != 1
+        || changed.file.added_lines.len() != 1
+        || changed.file.removed_lines.len() != 1
         || context.related_tests.is_empty()
     {
         return None;
@@ -94,9 +94,8 @@ pub(in crate::analysis) fn byte_peek_change(
     }
     let file = &context.index.files().get(&owner.file)?.source;
     let base = verified_base_owner(
-        file,
-        &owner.file,
         changed,
+        &owner.file,
         modules,
         &owner.name,
         owner.start_line,

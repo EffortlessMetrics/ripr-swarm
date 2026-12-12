@@ -572,3 +572,53 @@ fn code_tokens_handle_unicode_and_escapes() {
         "throw new Error(`x`);"
     ));
 }
+
+/// Exercise production seeding, including the check for a modeled replacement
+/// of a removed bare literal (#14325). Rebuilding all pairs inside either
+/// line loop makes even a small version of #17226 exceed this work bound.
+#[test]
+fn changed_constant_seeding_builds_a_bounded_number_of_pair_maps() -> Result<(), String> {
+    use crate::analysis::rust_index::{RustIndex, summarize_file};
+    use crate::domain::ProbeFamily;
+    for count in [16usize, 64] {
+        let mut source = String::new();
+        let mut diff = String::from("--- a/src/lib.rs\n+++ b/src/lib.rs\n");
+        for i in 0..count {
+            let line = 3 * i + 2;
+            source.push_str(&format!("pub fn f{i}() -> u8 {{\n    1\n}}\n"));
+            diff.push_str(&format!("@@ -{line} +{line} @@\n-    0\n+    1\n"));
+        }
+        let files = crate::analysis::diff::parse_unified_diff(&diff);
+        let [file] = files.as_slice() else {
+            return Err("expected one patch".into());
+        };
+        let mut index = RustIndex::default();
+        index.insert_file(
+            file.path.clone(),
+            summarize_file(file.path.clone(), source),
+            true,
+        );
+        PAIRING_PASSES.set(0);
+        let probes = crate::analysis::probes::probes_for_file_with_relations(
+            std::path::Path::new("workspace"),
+            file,
+            &index,
+            &[],
+        );
+        let passes = PAIRING_PASSES.get();
+        assert_eq!(probes.len(), count);
+        for (i, seeded) in probes.iter().enumerate() {
+            assert_eq!(seeded.probe.family, ProbeFamily::ReturnValue);
+            assert_eq!(seeded.probe.location.line, 3 * i + 2);
+            assert_eq!(seeded.probe.before.as_deref(), Some("0"));
+            assert_eq!(seeded.probe.expression, "1");
+        }
+        // One positional map here. Independent whole-file readers (identifier
+        // renames and Self respellings) may each also read the pairing once.
+        assert!(
+            (1..=3).contains(&passes),
+            "{passes} pair maps for {count} changes"
+        );
+    }
+    Ok(())
+}

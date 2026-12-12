@@ -1,0 +1,20 @@
+# Keep base-owner identity and old-line pairing while sharing file work (#17226).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/src/analysis/diff/base_owner/tests.rs::many_changed_tails_read_each_file_side_once",
+  "crates/ripr/src/analysis/diff/base_owner/tests.rs::one_path_does_not_share_a_base_or_a_failed_reconstruction_between_patches",
+  "crates/ripr/src/analysis/diff/base_owner/tests.rs::shifted_origins_and_nested_names_keep_exact_item_extents",
+  "crates/ripr/src/analysis/diff/base_owner/tests.rs::an_added_doc_comment_on_the_enclosing_function_refuses_the_nested_owner",
+  "crates/ripr/src/analysis/diff/base_owner/tests.rs::a_second_function_in_the_same_old_span_refuses_the_owner",
+  "crates/ripr/src/analysis/diff/base_owner/tests.rs::sole_replacement_requires_one_exact_pair_even_with_identical_old_text",
+  "crates/ripr/src/analysis/diff/model/tests.rs::changed_constant_seeding_builds_a_bounded_number_of_pair_maps",
+]
+code = [
+  "crates/ripr/src/analysis/diff/base_owner/identity.rs",
+  "crates/ripr/src/analysis/diff/base_owner/lookup.rs",
+  "crates/ripr/src/analysis/classifier.rs",
+  "crates/ripr/src/analysis/classify/constant_tail_change.rs",
+  "crates/ripr/src/analysis/probes/diff.rs",
+  "crates/ripr/src/analysis/language/rust/mod.rs",
+]

@@ -102,6 +102,7 @@ pub(crate) fn probes_for_file_with_relations(
         index,
         changed_nodes: &changed_nodes,
         added_run_starts: &added_run_starts,
+        counterparts: &counterparts,
         entirely_removed_function_old_lines: &entirely_removed_function_old_lines,
     };
     // A positional replacement, or a rewrapped block, that is only an
@@ -181,7 +182,7 @@ pub(crate) fn probes_for_file_with_relations(
         .enumerate()
         .map(|(index, line)| (line.line, index))
         .collect::<std::collections::BTreeMap<_, _>>();
-    for (new_side_line, removed) in changed.replacement_counterparts() {
+    for (&new_side_line, &removed) in &counterparts {
         let (Some(&added_index), Some(&removed_index)) =
             (added_at.get(&new_side_line), removed_at.get(&removed.line))
         else {
@@ -298,7 +299,7 @@ pub(crate) fn probes_for_file_with_relations(
             &facts.source,
             old_source,
         );
-        for (&new_side_line, removed) in &changed.replacement_counterparts() {
+        for (&new_side_line, removed) in &counterparts {
             if !respelled.added.contains(&new_side_line)
                 || !respelled.removed.contains(&removed.line)
                 || added_position.contains(&new_side_line)
@@ -521,7 +522,7 @@ pub(crate) fn probes_for_file_with_relations(
             .and_then(|map| map.owner_of_line(added.new_side_line))
         {
             if added_macro_seeded.insert((definition.name.clone(), definition.start_line)) {
-                let before = removed_before(added.new_side_line, text, changed, &added_run_starts);
+                let before = removed_before(added.new_side_line, text, &build_context);
                 probes.push(SeededProbe::from_probe(build_probe(
                     &build_context,
                     added,
@@ -556,7 +557,7 @@ pub(crate) fn probes_for_file_with_relations(
             // Same logical declaration change: the retained probe carries this
             // line's new text and its old counterpart so no edited parameter
             // loses its evidence.
-            let counterpart = replaced_line_counterpart(added.new_side_line, changed);
+            let counterpart = replaced_line_counterpart(added.new_side_line, &counterparts);
             let probe = &mut probes[carrier].probe;
             append_signature_text(&mut probe.after, text);
             if let Some(counterpart) = counterpart.as_deref() {
@@ -585,14 +586,7 @@ pub(crate) fn probes_for_file_with_relations(
                 // An out-of-order closing line may precede that opening seed.
                 let before = previous
                     .and_then(|position| probes[position].probe.before.clone())
-                    .or_else(|| {
-                        changed
-                            .added_lines
-                            .iter()
-                            .any(|line| line.new_side_line == subject.line)
-                            .then(|| replaced_line_counterpart(subject.line, changed))
-                            .flatten()
-                    });
+                    .or_else(|| replaced_line_counterpart(subject.line, &counterparts));
                 // No old complete expression is invented from a closing fragment.
                 // Removed-side evidence retains its own original diff coordinate.
                 let mut probe = build_probe(
@@ -722,7 +716,7 @@ pub(crate) fn probes_for_file_with_relations(
             // (`true == false` inside `return !false == false;`) lies inside
             // the same unchanged value and is dropped too.
             let equal_constant_line = canonical_shapes.iter().any(&equal_constant_return);
-            if let Some(removed) = changed.replaced_line_counterpart(added.new_side_line)
+            if let Some(removed) = counterparts.get(&added.new_side_line)
                 && equal_constant_line
             {
                 equal_constant_counterparts.push(removed.line);
@@ -755,7 +749,7 @@ pub(crate) fn probes_for_file_with_relations(
             };
             // The positional counterpart's old-side line, not its text: an
             // identical arm deleted elsewhere in the file keeps its probe.
-            if let Some(removed) = changed.replaced_line_counterpart(added.new_side_line)
+            if let Some(removed) = counterparts.get(&added.new_side_line)
                 && canonical_shapes.iter().any(&guard_only_arm)
             {
                 guard_edit_counterparts.push(removed.line);
@@ -880,8 +874,7 @@ pub(crate) fn probes_for_file_with_relations(
                     &shape.family,
                     shape.start_line,
                     &canonical_text,
-                    changed,
-                    &added_run_starts,
+                    &build_context,
                     &mut guard_edit_counterparts,
                 );
                 // #5312 (widening #6995): a canonical shape's `after` is the
@@ -996,8 +989,7 @@ pub(crate) fn probes_for_file_with_relations(
                     &shape.family,
                     added.new_side_line,
                     text,
-                    changed,
-                    &added_run_starts,
+                    &build_context,
                     &mut guard_edit_counterparts,
                 )
                 .map(|line| arm_before(&shape.family, line, changed, old_source));
@@ -1097,8 +1089,7 @@ pub(crate) fn probes_for_file_with_relations(
                 &family,
                 added.new_side_line,
                 text,
-                changed,
-                &added_run_starts,
+                &build_context,
                 &mut guard_edit_counterparts,
             )
             .map(|line| arm_before(&family, line, changed, old_source));
@@ -1183,8 +1174,8 @@ pub(crate) fn probes_for_file_with_relations(
             .collect();
     }
 
-    let represented_short_lines = represented_short_replacements(changed, &probes);
-    let represented_value_lines = represented_value_replacements(changed, &probes);
+    let represented_short_lines = represented_short_replacements(changed, &counterparts, &probes);
+    let represented_value_lines = represented_value_replacements(&counterparts, &probes);
     for (removed_index, removed) in changed.removed_lines.iter().enumerate() {
         if crate::analysis::cancellation::checkpoint().is_err() {
             break;
@@ -1318,7 +1309,7 @@ pub(crate) fn probes_for_file_with_relations(
             // file keeps its own probe.
             if family == ProbeFamily::StaticUnknown
                 && let Some(literal) = bare_literal_body(text)
-                && replaced_literal_is_paired(removed, text, literal, changed, &probes)
+                && replaced_literal_is_paired(removed, text, literal, &counterparts, &probes)
             {
                 continue;
             }
@@ -1372,16 +1363,14 @@ fn replaced_literal_is_paired(
     removed: &ChangedLine,
     text: &str,
     literal: &str,
-    changed: &ChangedFile,
+    counterparts: &std::collections::BTreeMap<usize, &ChangedLine>,
     probes: &[SeededProbe],
 ) -> bool {
-    changed.added_lines.iter().any(|added| {
-        changed
-            .replaced_line_counterpart(added.new_side_line)
-            .is_some_and(|counterpart| counterpart.line == removed.line)
+    counterparts.iter().any(|(&new_side_line, counterpart)| {
+        counterpart.line == removed.line
             && probes.iter().any(|seeded| {
                 seeded.probe.family != ProbeFamily::StaticUnknown
-                    && seeded.probe.location.line == added.new_side_line
+                    && seeded.probe.location.line == new_side_line
                     && seeded
                         .probe
                         .before
@@ -1408,10 +1397,9 @@ pub(super) fn names_an_edit(text: &str) -> bool {
 /// (`*state = 1; x * 5`, a `;` before its end) is never included: the value
 /// probe models only the returned expression, not the other statement.
 fn represented_value_replacements(
-    changed: &ChangedFile,
+    counterparts: &BTreeMap<usize, &ChangedLine>,
     probes: &[SeededProbe],
 ) -> std::collections::BTreeSet<usize> {
-    let counterparts = changed.replacement_counterparts();
     probes
         .iter()
         .filter(|seeded| {
@@ -2973,6 +2961,7 @@ struct ProbeBuildContext<'a> {
     index: &'a RustIndex,
     changed_nodes: &'a [SyntaxNodeFact],
     added_run_starts: &'a std::collections::BTreeMap<usize, usize>,
+    counterparts: &'a BTreeMap<usize, &'a ChangedLine>,
     entirely_removed_function_old_lines: &'a BTreeSet<usize>,
 }
 
@@ -3272,9 +3261,9 @@ fn has_matching_added_line(
 /// edits on that line. Uneven blocks and unrepresented families stay historical.
 fn represented_short_replacements(
     changed: &ChangedFile,
+    counterparts: &BTreeMap<usize, &ChangedLine>,
     probes: &[SeededProbe],
 ) -> std::collections::BTreeSet<(usize, &'static str)> {
-    let counterparts = changed.replacement_counterparts();
     let added_at = changed
         .added_lines
         .iter()
@@ -3392,9 +3381,12 @@ fn sorted_code_characters(text: &str) -> Vec<char> {
 /// as proof that a field was left unchanged, and a guessed pairing (such as
 /// the first removed line sharing a type name with every added line) would
 /// turn that proof against the edited field.
-fn replaced_line_counterpart(added_new_side_line: usize, changed: &ChangedFile) -> Option<String> {
-    changed
-        .replaced_line_counterpart(added_new_side_line)
+fn replaced_line_counterpart(
+    added_new_side_line: usize,
+    counterparts: &BTreeMap<usize, &ChangedLine>,
+) -> Option<String> {
+    counterparts
+        .get(&added_new_side_line)
         .map(|line| line.text.trim().to_string())
 }
 
@@ -3525,11 +3517,16 @@ fn shape_outside_edit(added_line: &str, shape_text: &str, removed_line: &str) ->
 fn removed_before(
     added_new_side_line: usize,
     added: &str,
-    changed: &ChangedFile,
-    added_run_starts: &std::collections::BTreeMap<usize, usize>,
+    context: &ProbeBuildContext<'_>,
 ) -> Option<String> {
-    replaced_line_counterpart(added_new_side_line, changed)
-        .or_else(|| nearby_removed_line(added_new_side_line, added, changed, added_run_starts))
+    replaced_line_counterpart(added_new_side_line, context.counterparts).or_else(|| {
+        nearby_removed_line(
+            added_new_side_line,
+            added,
+            context.changed,
+            context.added_run_starts,
+        )
+    })
 }
 
 /// A probe's `before` text for its family. A predicate whose old side
@@ -3545,18 +3542,20 @@ fn family_before(
     family: &ProbeFamily,
     added_new_side_line: usize,
     added: &str,
-    changed: &ChangedFile,
-    added_run_starts: &std::collections::BTreeMap<usize, usize>,
+    context: &ProbeBuildContext<'_>,
     represented: &mut Vec<usize>,
 ) -> Option<String> {
     if *family == ProbeFamily::Predicate
-        && let Some((block, chain_lines)) =
-            removed_connective_block(added_new_side_line, changed, added_run_starts)
+        && let Some((block, chain_lines)) = removed_connective_block(
+            added_new_side_line,
+            context.changed,
+            context.added_run_starts,
+        )
     {
         represented.extend(chain_lines);
         return Some(block);
     }
-    removed_before(added_new_side_line, added, changed, added_run_starts)
+    removed_before(added_new_side_line, added, context)
 }
 
 /// The whole old side of a replacement block whose removed lines continue
