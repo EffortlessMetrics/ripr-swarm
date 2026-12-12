@@ -362,6 +362,29 @@ suite('VS Code test host setup', () => {
     assertFailure('host download blocked by test network policy');
   });
 
+  test('final host logging does not expand nested download errors or proxy credentials', async () => {
+    const failure = new AggregateError([new Error('private connection details')],
+      'failed via https://user:secret@proxy.invalid');
+    runtime.downloadVSCode = async () => { throw failure; };
+    const logged: unknown[][] = [];
+    const descriptor = Object.getOwnPropertyDescriptor(console, 'error');
+    assert.ok(descriptor);
+    Object.defineProperty(console, 'error', { configurable: true, value: (...args: unknown[]) => logged.push(args) });
+    try { await main(runtime); }
+    finally { Object.defineProperty(console, 'error', descriptor); }
+
+    assert.deepStrictEqual(exits, [1]);
+    const detail = logged.find(args => args[0] === 'Failed to run tests:')?.[1];
+    assert.ok(typeof detail === 'string' && detail.includes('AggregateError'));
+    const retained = fs.readFileSync(path.join(artifactRoot, 'vscode-test-host-diagnostics', 'retention.json'), 'utf8');
+    for (const text of [detail, retained]) {
+      assert.ok(text.includes('proxy.invalid') && text.includes('[redacted-userinfo]'));
+      assert.ok(!text.includes('user:secret') && !text.includes('private connection details'));
+    }
+    assert.deepStrictEqual(producerCalls, []);
+    assert.deepStrictEqual(hostCalls, []);
+  });
+
   test('a native host prerequisite failure invokes zero producers and editor suites', async () => {
     Object.assign(runtime, { verifyHostPrerequisites: async () => {
       events.push('native-prerequisite');
