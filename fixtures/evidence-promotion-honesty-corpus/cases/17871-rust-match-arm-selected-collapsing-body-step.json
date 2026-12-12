@@ -1,0 +1,25 @@
+{
+  "id": "rust_match_arm_selected_collapsing_body_step_stays_weak",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/match_arm_selected_collapsing_body_step_control",
+  "vector": "selected_arm_with_the_edit_inside_a_value_collapsing_step_of_the_arm_body",
+  "control": "must_stay_weakly_exposed",
+  "probe_family": "match_arm",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    }
+  ]
+}

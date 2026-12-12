@@ -63,9 +63,11 @@ mod shared_macro_scan;
 pub(super) mod short_circuit;
 mod tuple_receiver;
 mod unseen_member;
+mod value_collapse;
 pub(in crate::analysis) use fallible_check::{FallibleCheckReceipt, fallible_check_receipt};
 use shared_macro_scan::ScanPart;
 pub(in crate::analysis) use shared_macro_scan::SharedMacroScans;
+pub(in crate::analysis::classify) use value_collapse::changed_part_may_collapse;
 
 use super::super::rust_index::{FunctionSummary, OracleFact, RustIndex, TestSummary};
 use super::call_identity::{CallTarget, ConstantTable, OwnerCallIdentity};
@@ -6099,6 +6101,20 @@ impl OwnerReturnPin {
                 .get(&owner.file)
                 .is_none_or(|facts| source_binds_value_name(&facts.source, name))
         }) {
+            return None;
+        }
+        // #17872: a value-collapsing call around the changed part of the
+        // tail can return one value for both versions at the pinned input.
+        if matches!(
+            path,
+            ReturnPathGate::Any | ReturnPathGate::FallbackReceiver(_)
+        ) && probe.family == ProbeFamily::ReturnValue
+            && value_collapse::change_may_collapse_unproven(
+                owner,
+                &probe.expression,
+                probe.before.as_deref(),
+            )
+        {
             return None;
         }
         if matches!(path, ReturnPathGate::ClosedGuardReturn { .. })

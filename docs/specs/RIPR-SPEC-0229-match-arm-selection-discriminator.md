@@ -540,6 +540,20 @@ implies but does not spell out:
   call on the closing brace, or `let x = match ..;` followed by anything but
   the bare `x`) can remap the arm's result, so no assertion confirms that
   arm (#12143). A bare `let`-then-return and a tail `match` do not remap.
+- A diff that changes only the arm's one-line body, in a part the arm does
+  not evaluate on every run (a branch of `A => if strict { 10 } else { 21 }`,
+  a closure, a short-circuit operand, a skipping combinator), is read the
+  same way (#17871): the input shows the arm ran, not that the changed part
+  did, so no assertion confirms that arm. A body edit the arm always
+  evaluates (`A => bonus + 11`) keeps its reading. Which branch a call takes
+  is not evaluated, so a call that does take the changed branch is also left
+  unconfirmed.
+- The same holds when the changed part of the one-line body sits inside a
+  value-collapsing step (`A => cap.min(10)` to `cap.min(11)`; the steps are
+  those of RIPR-SPEC-0197, #17872): a small `cap` returns `cap` on both
+  versions, so no assertion confirms that arm (#17871). The arm is not
+  evaluated, so a call that does separate the versions is also left
+  unconfirmed. A rewrite of the whole body keeps its reading.
 - the read macros (`assert_eq!`, `println!`, `dbg!`, ...) are trusted by
   name, so the unselected arm is not named when the workspace defines,
   imports or may glob in another macro under a name that the owner, a
@@ -643,6 +657,9 @@ the diff changes `None => 1` to `None => 0`.
 
 - `fixtures/match_arm_result_method_tail_not_credited`,
   `fixtures/match_arm_let_bound_returned_bare_credited` (#12143)
+- `fixtures/match_arm_selected_untaken_inner_branch_control`,
+  `fixtures/match_arm_selected_whole_body_edit_credited`,
+  `fixtures/match_arm_selected_collapsing_body_step_control` (#17871)
 - `fixtures/match_arm_blind` (example 1, with the arm added rather than
   changed; the expected result is the same)
 - `fixtures/match_arm_selected_credit` (example 2, with the arm added)
