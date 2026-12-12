@@ -128,6 +128,7 @@ map is:
 | `ripr agent receipt` (published as `schemas/ripr/agent-receipt.schema.json`) | `schema_version` | `0.5` |
 | `ripr agent verify` | `schema_version` | `0.3` |
 | `ripr agent repair --seam-id <id> --phase before --json` and `ripr repair --json` (#11584) start stdout (`agent-packet.schema.json#/$defs/repair_start`) | `schema_version` | `0.5` |
+| `ripr agent repair --gap-id <id> --phase before --json` gap-bound start stdout (`agent-gap-packet.schema.json#/$defs/gap_repair_start`; #17044) | `schema_version` | `0.5` |
 | `ripr agent repair --phase after --json` and `ripr continue --json` (#11584) success stdout | `schema_version` | `0.1` |
 | `ripr agent repair --phase after --json` and `ripr continue --json` refusal stdout (`repair_after_refusal`) | `schema_version` | `0.2` |
 | `ripr agent repair --phase after --json` and `ripr continue --json` failure stdout (`repair_after_failure`; #6033) | `schema_version` | `0.4` |
@@ -192,9 +193,10 @@ records that distinction.
 | `schemas/ripr/agent-brief-refusal.schema.json` | `0.2` | `crates/ripr/src/output/agent_brief.rs`; the refusal envelope `ripr agent brief --json` writes when it cannot produce a brief, keyed with the brief's version |
 | `schemas/ripr/context.schema.json` | `1.1` | `crates/ripr/src/output/json/context_packet.rs` (`CONTEXT_PACKET_VERSION_CONTRACT`, pinned under the packet's top-level `version` key); the one-finding packet (`ripr context --json`) |
 | `schemas/ripr/agent-packet.schema.json` | `0.5` | `crates/ripr/src/app.rs` (`AGENT_SEAM_PACKET_SCHEMA_VERSION`); the one-seam packet document (`ripr agent packet --seam-id <id> --json`); the `--gap-ledger` document has its own schema |
-| `schemas/ripr/agent-packet.schema.json#/$defs/repair_start` | `0.5` | `crates/ripr/src/app.rs` (`AGENT_SEAM_PACKET_SCHEMA_VERSION`); the start stdout of `ripr repair --json` and `ripr agent repair --seam-id <id> --phase before --json` (packet envelope, prepared `next`, `repair_attempt`; #17038); the gap-bound `--gap-id` start is not covered. `#/$defs/repair_saved_packet` covers the saved `agent-packet.json` (`target/ripr/workflow/` and the attempt's `artifacts/`), which has the prepared `next` and no `repair_attempt` |
+| `schemas/ripr/agent-packet.schema.json#/$defs/repair_start` | `0.5` | `crates/ripr/src/app.rs` (`AGENT_SEAM_PACKET_SCHEMA_VERSION`); the start stdout of `ripr repair --json` and `ripr agent repair --seam-id <id> --phase before --json` (packet envelope, prepared `next`, `repair_attempt`; #17038); the gap-bound `--gap-id` start is the separate `agent-gap-packet.schema.json#/$defs/gap_repair_start`. `#/$defs/repair_saved_packet` covers the saved `agent-packet.json` (`target/ripr/workflow/` and the attempt's `artifacts/`), which has the prepared `next` and no `repair_attempt` |
 | `schemas/ripr/agent-seam-packets.schema.json` | `0.5` | `crates/ripr/src/app.rs` (`AGENT_SEAM_PACKET_SCHEMA_VERSION`); the repository-wide packet document (`ripr check --format agent-seam-packets-json`), sharing the packet definitions of `agent-packet.schema.json` |
 | `schemas/ripr/agent-gap-packet.schema.json` | `0.5` | `crates/ripr/src/app.rs` (`AGENT_SEAM_PACKET_SCHEMA_VERSION`); the GapRecord-backed packet document (`ripr agent packet --gap-ledger <path> --gap-id <id> --json`), advisory or blocked |
+| `schemas/ripr/agent-gap-packet.schema.json#/$defs/gap_repair_start` | `0.5` | `crates/ripr/src/app.rs` (`AGENT_SEAM_PACKET_SCHEMA_VERSION`); the start stdout of `ripr agent repair --gap-id <id> --phase before --json` (the GapRecord packet envelope with `seam_id`, plus `repair_attempt` whose `packet_path` names `target/ripr/workflow/gap-repair-packet.json`; #17044) |
 | `schemas/ripr/agent-packet-refusal.schema.json` | `0.5` | `crates/ripr/src/app.rs`; the refusal envelope `ripr agent packet --json` writes when it cannot produce a seam packet, keyed with the packet's version |
 | `schemas/ripr/context-refusal.schema.json` | `1.1` | `crates/ripr/src/cli/commands/context.rs` operational refusal, including an unusable root or check artifact |
 | `schemas/ripr/doctor.schema.json` | `0.4` | `crates/ripr/src/output/doctor.rs`; doctor environment report (#5214) |
@@ -18291,9 +18293,17 @@ not a `write_targeted_test`. The saved `agent-packet.json` of the attempt
 real bytes and both saved files. The gap-bound start (`ripr agent repair
 --gap-id <id> --phase before --json`) prints the gap packet envelope with the
 same `repair_attempt` block, and its `packet_path` names the gap packet
-artifact; that document is not covered by this definition (#17044), and
-`test_runner_cache_guidance`, which only that route emits, is declared here
-only so the shared block's shape stays written down.
+artifact. That document is published separately as
+[`schemas/ripr/agent-gap-packet.schema.json#/$defs/gap_repair_start`](../schemas/ripr/agent-gap-packet.schema.json)
+(#17044): it has no `status`, `source_currentness`, `assignment` or `next`,
+its packet carries `seam_id` (the canonical gap id), and its `repair_attempt`
+(`#/$defs/gap_repair_attempt`) requires a `packet_path` ending in
+`target/ripr/workflow/gap-repair-packet.json`.
+`test_runner_cache_guidance`, which only that route emits (for a TypeScript or
+JavaScript test target), is declared there as well as in the shared block.
+`crates/ripr/tests/repair_start_gap_json_schema.rs` validates the real bytes of
+a Python and a TypeScript gap-bound start and pins the documents the schema
+rejects.
 
 The `ripr check --format agent-seam-packets-json` document is published as
 [`schemas/ripr/agent-seam-packets.schema.json`](../schemas/ripr/agent-seam-packets.schema.json),
@@ -18963,8 +18973,9 @@ Field contract:
   --phase after` command to run after the focused test edit, including
   the authorization placeholder suffix for trust-bound attempts and
   ` --test-result FILE` for an attempt that follows a new-test proposal), and
-  `packet_path` (the root-resolved workflow packet path the document was
-  rendered from, ending in `target/ripr/workflow/agent-packet.json`).
+  `packet_path` (the root-resolved packet path the document was rendered
+  from: `target/ripr/workflow/agent-packet.json` for the seam route and
+  `target/ripr/workflow/gap-repair-packet.json` for the gap-bound `--gap-id` route).
   `baseline_ambiguous` is an additive member present only when `true`
   (#7204): the captured edit-cage baseline recorded `ambiguous: true`, so
   the after phase can refuse the attempt as `Incomparable` with an empty
