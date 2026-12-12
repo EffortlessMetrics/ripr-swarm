@@ -42,7 +42,7 @@
         "side": "RIGHT",
         "mode": "exact_seam_line"
       },
-      "body": "### ripr gap: missing boundary assertion\n\nChanged behavior:\n`amount == threshold_a`\n\nWhy this matters:\nA related test reaches this code, but no equality-boundary assertion was found.\n\nRepair route:\nadd boundary assertion\n\nRepair:\nAdd one focused boundary assertion for `amount == threshold_a`.\n\nVerify:\n`ripr agent verify`",
+      "body": "### ripr gap: missing boundary assertion\n\nWhy this matters:\nA related test reaches this code, but no equality-boundary assertion was found.\n\nRepair route:\nadd boundary assertion\n\nRepair:\nAdd one focused boundary assertion for `amount == threshold_a`.\n\nVerify:\n`ripr agent verify`",
       "existing_comment_id": null,
       "skip_reason": null,
       "blocked_reason": null
@@ -60,7 +60,7 @@
         "side": "RIGHT",
         "mode": "exact_seam_line"
       },
-      "body": "### ripr gap: missing boundary assertion\n\nChanged behavior:\n`amount == threshold_b`\n\nWhy this matters:\nA related test reaches this code, but no equality-boundary assertion was found.\n\nRepair route:\nadd boundary assertion\n\nRepair:\nAdd one focused boundary assertion for `amount == threshold_b`.\n\nVerify:\n`ripr agent verify`",
+      "body": "### ripr gap: missing boundary assertion\n\nWhy this matters:\nA related test reaches this code, but no equality-boundary assertion was found.\n\nRepair route:\nadd boundary assertion\n\nRepair:\nAdd one focused boundary assertion for `amount == threshold_b`.\n\nVerify:\n`ripr agent verify`",
       "existing_comment_id": null,
       "skip_reason": null,
       "blocked_reason": null
@@ -78,7 +78,7 @@
         "side": "RIGHT",
         "mode": "exact_seam_line"
       },
-      "body": "### ripr gap: missing boundary assertion\n\nChanged behavior:\n`amount == threshold_c`\n\nWhy this matters:\nA related test reaches this code, but no equality-boundary assertion was found.\n\nRepair route:\nadd boundary assertion\n\nRepair:\nAdd one focused boundary assertion for `amount == threshold_c`.\n\nVerify:\n`ripr agent verify`",
+      "body": "### ripr gap: missing boundary assertion\n\nWhy this matters:\nA related test reaches this code, but no equality-boundary assertion was found.\n\nRepair route:\nadd boundary assertion\n\nRepair:\nAdd one focused boundary assertion for `amount == threshold_c`.\n\nVerify:\n`ripr agent verify`",
       "existing_comment_id": null,
       "skip_reason": null,
       "blocked_reason": null
