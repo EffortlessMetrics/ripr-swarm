@@ -2148,7 +2148,7 @@ pub(crate) fn contains_jsx_like_return(slice: &str) -> bool {
 pub(crate) fn extract_imports_from_statements(
     statements: &[Statement<'_>],
 ) -> Vec<TypeScriptImport> {
-    extract_imports_from_statements_inner(statements, true, true).0
+    extract_imports_from_statements_inner(statements, true, RequireScope::WholeFile).0
 }
 
 /// Imports for a TEST file (#7507): `export { x } from './y'` re-exports are
@@ -2166,13 +2166,31 @@ pub(crate) fn extract_imports_for_test_file(
 pub(super) fn imports_and_plain_require_local(
     statements: &[Statement<'_>],
 ) -> (Vec<TypeScriptImport>, Option<String>) {
-    extract_imports_from_statements_inner(statements, false, true)
+    extract_imports_from_statements_inner(statements, false, RequireScope::WholeFile)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RequireScope {
+    WholeFile,
+    DirectDeclaration,
+}
+
+/// The registration caller has already checked the file's loader. Direct
+/// bindings can come from this declaration alone. Namespace picks always
+/// come from the whole-file read, even in a multi-declarator declaration.
+pub(super) fn direct_declaration_imports(statement: &Statement<'_>) -> Vec<TypeScriptImport> {
+    extract_imports_from_statements_inner(
+        std::slice::from_ref(statement),
+        false,
+        RequireScope::DirectDeclaration,
+    )
+    .0
 }
 
 fn extract_imports_from_statements_inner(
     statements: &[Statement<'_>],
     include_reexports: bool,
-    resolve_require_scope: bool,
+    require_scope: RequireScope,
 ) -> (Vec<TypeScriptImport>, Option<String>) {
     let mut plain_require_local = None;
     let mut out: Vec<TypeScriptImport> = Vec::new();
@@ -2187,23 +2205,15 @@ fn extract_imports_from_statements_inner(
     super::tests_extract::collect_registration_scope_names(statements, &mut top_level_names, false);
     // ES imports hoist, so the loader predicate sees all of them whatever their
     // position relative to `const require = createRequire(...)`.
-    // `resolve_require_scope` is false only for the single-import-declaration
-    // slices collected below: they hold no `require()` call, and re-deriving
-    // the scope from them would recurse on `import require from "./b"`
-    // without end (#10724).
+    // In a direct declaration the caller has checked the ambient loader,
+    // or is collecting ESM imports to perform the check itself (#10724).
+    let whole_file = require_scope == RequireScope::WholeFile;
     let require_is_ambient =
-        !resolve_require_scope || !top_level_names.iter().any(|name| name == "require") || {
+        !whole_file || !top_level_names.iter().any(|name| name == "require") || {
             let es_imports: Vec<TypeScriptImport> = statements
                 .iter()
                 .filter(|statement| matches!(statement, Statement::ImportDeclaration(_)))
-                .flat_map(|statement| {
-                    extract_imports_from_statements_inner(
-                        std::slice::from_ref(statement),
-                        false,
-                        false,
-                    )
-                    .0
-                })
+                .flat_map(direct_declaration_imports)
                 .collect();
             super::admission::program_require_is_known(statements, &es_imports, false)
         };
@@ -2319,9 +2329,10 @@ fn extract_imports_from_statements_inner(
             if !require_is_ambient {
                 continue;
             }
-            if !mutated_names
-                .get_or_insert_with(|| member_mutations(statements))
-                .contains(name)
+            if whole_file
+                && !mutated_names
+                    .get_or_insert_with(|| member_mutations(statements))
+                    .contains(name)
             {
                 namespaces.insert(name.to_string(), source_str.clone());
             }
@@ -2413,7 +2424,8 @@ fn extract_imports_from_statements_inner(
                     // A namespace whose members the file replaces
                     // (`lib.f = stub`) no longer holds the module's export
                     // there, so members read off it are not imports.
-                    if !mutable
+                    if whole_file
+                        && !mutable
                         && !mutated_names
                             .get_or_insert_with(|| member_mutations(statements))
                             .contains(name)
