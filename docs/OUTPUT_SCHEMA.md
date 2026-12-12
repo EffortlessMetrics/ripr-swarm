@@ -504,6 +504,15 @@ omitted bytes instead of embedding in the card. The card carries
 unavailable item counts, sorted omission classes), and a
 `complete_evidence_digest` binding the semantic card id with the routed
 families' content digests.
+A reference writes only the fields that state something (#17485): `route`
+is present exactly when the family has one, `unavailable_reason` exactly when
+it does not, `omitted_bytes` when it is above zero, and `detail_digest` when
+the family has content. A reader treats an absent `route` or
+`unavailable_reason` as `null`, an absent `omitted_bytes` as `0`, and an
+absent `detail_digest` as the sha256 of the serialized `null`
+(`74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b`), so the
+card value and `repair_card_id` are the same as before; the schema stays
+`repair_card.v1`.
 Stale, malformed, wrong-root, missing and unavailable evidence states stay
 visible on the references; the card never upgrades them and never lets
 budgeting change readiness, target selection or actionability. The
@@ -3245,7 +3254,10 @@ The evidence-first fields are additive in schema `0.2`:
   gap-bound agent packets carry the raw `verify_command` with `verify_cwd`,
   and their prose, copyable verification, queue rows, `agent status` and
   gap-ledger review-comment guidance show it as `(cd -- <dir> && <command>)`.
-  On Windows the route stays root-relative and no `verify_cwd` is emitted.
+  On Windows the route stays root-relative and no `verify_cwd` is emitted;
+  a route that would have moved into a nested project is then at most
+  `medium`, because run from the root pytest may not import that project's
+  package (#14230).
   In raw `ripr check` output, `receipt.command` may still be `null` because the
   renderer does not know where the caller will save before/after check
   snapshots. Raw check cards include `receipt.guidance`, and pilot projections
@@ -4483,8 +4495,9 @@ in `owner_opt_outs.seam_ids` or its recorded `owner` in `owner_opt_outs.owners`.
 The owner match is what covers an inserted attribute line: a seam id hashes the
 seam's byte offset, so inserting `#[mutants::skip]` gives the owner's seams new
 ids on the withheld side, and the other snapshot's old ids are matched by owner.
-Same-named owners (cfg-gated twins) are told apart by a `#L<start_line>` owner
-suffix, which the inserted line moves as well. Every withheld owner is
+Same-named owners (cfg-gated twins) are told apart by a 1-based source-order
+`#<n>` owner suffix (`#L<start_line>` before #18075). An edit above the twins
+does not move it, but adding or removing a twin renumbers it. Every withheld owner is
 therefore also matched by its base key (the suffix removed when present): every
 seam on either side whose owner has the same base key is excluded too. An
 unsuffixed withheld owner reaches suffixed seams on the other side, which covers
@@ -5442,6 +5455,12 @@ Configured severity maps into SARIF as:
 | `info` | emit `level: "note"` |
 | `note` | emit `level: "note"` |
 | `off` | omit the result |
+
+A finding result uses the same effective severity as human output: a
+configured `warning` on base-side evidence, or on a `weakly_exposed` or
+`reachable_unrevealed` finding whose reach is not established (reach not
+`yes`, or callee-only), emits `level: "note"` and `properties.severity:
+"note"` (#17756). Seam results are unchanged.
 
 SARIF v1 does not emit `level: "error"`. CI blocking is a separate opt-in
 policy decision, not a property of the static SARIF renderer.
@@ -6575,8 +6594,9 @@ Field contract:
   - `category: "language_scope_unsupported"` in the same `limitations[]`
     (with `run_status: "limited_seam_evidence"`) names an unchanged Rust
     directory or file the repo walk could not read (permissions) and skipped
-    instead of aborting (#13624): it carries the same fields, with `scope:
-    "path"` (not `"pass_wide"`) and the skipped `path`.
+    instead of aborting (#13624). A portable name yields `scope: "path"` and
+    the skipped `path`. When the name cannot be represented, the limitation
+    has `scope: "pass_wide"` and omits `path`.
     Tests or owners in that path are not part of the evidence, so the run is
     never `complete`. An unreadable scan root is still an error. `repo-seams-*`
     has no limitation channel and still refuses.
@@ -7062,9 +7082,19 @@ Field contract:
 - `inputs.mutation_calibration` - optional imported calibration report path;
   `null` when not provided. The file must be `ripr calibrate cargo-mutants`
   JSON: a string `schema_version` of `0.1`, `0.2` or `0.3` and a `metrics`
-  (or legacy `summary`) object. Any other file is refused with the
+  (or legacy `summary`) object that carries at least one calibration total
+  (`mutants_total`, `matched_total`, `static_seams_total`,
+  `static_without_runtime_total`, `ambiguous_file_line_total` or
+  `unmatched_mutants_total`), so a gate decision's `summary` or an
+  evidence-health report's `metrics` does not pass.
+  Any other file is refused with the
   regenerate command instead of reporting `calibration.status: "loaded"`
-  (#16527).
+  (#16527). Gate evaluation warns and ignores a calibration with an incompatible
+  shape, leaving its input content hash unset. Policy readiness reports
+  `config_error`. Policy operations records a malformed input and blocks
+  calibrated-gate promotion. The PR review front panel records a
+  `malformed_input` warning and reports `calibration.mutation` as
+  `not_available` (#16890).
 - `inputs.generation` - present on bounded xtask fallback artifacts. It records
   `phase` (`evidence_health_build` or `evidence_health_generation`), bounded
   command, `status` (`fail`, `timeout`, `pass_incomplete`, or `runner_error`),
@@ -13586,7 +13616,7 @@ JSON shape:
     }
   ],
   "warnings": [
-    "5 baseline entries are missing review metadata"
+    "5 baseline entries are missing review metadata; set owner and review_after (YYYY-MM-DD) under each entry's `review` object in the baseline file (docs/BASELINE_LEDGER_WORKFLOW.md#review-metadata)"
   ],
   "limits_note": "Read-only advisory RIPR Zero status over existing static RIPR artifacts; gate-decision remains the pass/fail authority."
 }
@@ -19734,7 +19764,9 @@ stdout and suppresses the human terminal. Packet files are still written under
       },
       "related_test_present": true,
       "suggested_assertion_present": true,
-      "targeted_test_brief": "Target seam:\n- src/lib.rs:2\n..."
+      "targeted_test_brief": "Target seam:\n- src/lib.rs:2\n...",
+      "repair_eligible": true,
+      "repair_ineligibility": null
     }
   ],
   "python_first_use": null,
@@ -20122,6 +20154,30 @@ Field contract:
 - `top_actionable_seams[].targeted_test_brief` — human-readable work order
   derived from the same fields as the agent seam packet. Placeholders are
   intentional; RIPR does not invent expected values.
+- `top_actionable_seams[].repair_eligible` and
+  `top_actionable_seams[].repair_ineligibility` — additive (#11977). Whether
+  pilot offers a `ripr agent repair` start for this row, read from the same
+  gate as the ranking's route preference and `next.repair_command`: the
+  fail-closed repair-packet flip plus a test target the edit cage can route.
+  `repair_eligible: true` carries `repair_ineligibility: null`. Otherwise
+  `repair_ineligibility` is `{"reason": <token>, "missing_evidence": [...]}`,
+  where `reason` is the first failing gate: `route_not_ready` (the producer's
+  route readiness did not reach ready; `missing_evidence` lists what it still
+  needs, in the producer's own readiness strings),
+  `cross_language_oracle_visibility_unresolved`,
+  `cross_language_test_target_unresolved`, `class_not_headline_eligible`,
+  `named_static_limitation`, or `no_editable_test_target` (the flip holds, but
+  the recommended test is neither a test surface nor the gap's governed inline
+  test module). `missing_evidence` is empty for every reason but
+  `route_not_ready`. Do not run `ripr agent repair` for a row that reads
+  `false`: the start refuses it, and the work is a test written by hand. A
+  row that reads `true` states the gap's own eligibility, not the working
+  tree's: uncommitted files can still hold the start, which
+  `next.repair_start_premise` reports for the top row. `true` is not a
+  promise that the start is admitted either: configuration that turns the
+  class or file off, an unresolved workspace identity or an unresolved
+  proposed test target can still make `ripr agent repair` refuse, and the
+  start's own refusal is the authority.
 - `python_first_use` — `null` when Python preview first-use projection was not
   collected for this pilot run. When present, it reports the Python preview
   status (`ready`, `no_python_findings`, `no_repair_cards`, or
