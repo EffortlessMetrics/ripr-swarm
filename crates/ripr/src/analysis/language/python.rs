@@ -294,6 +294,12 @@ mod python_identity_review_controls;
 /// batch is folded, bounding how many unfolded fact sets are alive at once.
 const FACT_EXTRACTION_BATCH_FILES: usize = 256;
 
+// New modules: declare a helper as a child of the module that uses it
+// (`mod patch_scope;` in `bool_oracle.rs`, file `bool_oracle/patch_scope.rs`)
+// and a module's unit tests as its own `#[cfg(test)] mod tests;`. Insertions
+// here from independent PRs keep landing in the same alphabetical gap and the
+// merge queue ejects one of them (#19099). Add a line here only for a module
+// several siblings import through this file.
 mod approx_band;
 mod arm_activation;
 mod bool_oracle;
@@ -362,6 +368,7 @@ mod exception_variant_tests;
 mod hypothesis;
 #[cfg(test)]
 mod imported_raise_class_tests;
+mod method_result_local;
 mod module_constants;
 mod nested_result;
 mod no_behavior;
@@ -373,6 +380,7 @@ mod package_aliases;
 mod param_fixtures;
 mod parametrize;
 mod parse_budget;
+mod plain_case_bases;
 mod positional_only_marker;
 mod probe_shape;
 mod property_read;
@@ -1809,6 +1817,13 @@ impl PythonAdapter {
                 }
             }
         }
+        // Before every reader of the test list: a class that no runner
+        // collects contributes no test (#17880).
+        plain_case_bases::drop_tests_of_plain_case_base_classes(
+            &mut all_tests,
+            &workspace_read.sources,
+            &options.root,
+        );
         fixtures::attach_fixture_defs(&mut all_tests, &fixture_defs_by_file);
         helper_assertions::apply_helper_assertions(&mut all_tests, &helper_modules_by_file);
         // `from . import X` where the test package's `__init__.py` binds `X`
@@ -2746,6 +2761,10 @@ impl PythonAdapter {
     }
 }
 
+// New tests: put them in the tested module's own `#[cfg(test)] mod tests;`
+// (file `<module>/tests.rs`), not in a new entry here. Entries appended to
+// this list from independent PRs collide in the merge queue (#19099).
+
 #[cfg(test)]
 mod parse_budget_limitation_tests;
 
@@ -2823,6 +2842,8 @@ mod literal_fixture_tests;
 #[cfg(test)]
 mod param_fixture_tests;
 
+#[cfg(test)]
+mod dunder_class_method_relation_tests;
 #[cfg(test)]
 mod dunder_entry_tests;
 #[cfg(test)]
