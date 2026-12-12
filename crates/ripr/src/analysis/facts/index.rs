@@ -157,6 +157,12 @@ pub struct RustIndex {
     /// composition pass; transient like `execution_module_parents`, and
     /// cleared on any membership change so a stale verdict cannot linger.
     pub(crate) cfg_kani_module_files: BTreeSet<PathBuf>,
+    /// #18314: some parsed out-of-line `mod name;` (default or literal
+    /// `#[path]`) names a child file the index does not hold (an unindexed
+    /// symlink or hidden-directory module, a missing file). Files that child
+    /// mounts get no module edge and would look orphaned. Set by the
+    /// composition pass; transient like `execution_module_parents`.
+    pub(crate) unresolved_module_declaration: bool,
     /// Files whose tests composition withheld because every execution root
     /// is a target `cargo test` does not run (#14962: `[lib] test = false`
     /// and kin, from cargo metadata). Transient like
@@ -671,6 +677,7 @@ impl RustIndex {
     /// equal names, coordinates and bodies never collapse two occurrences.
     pub fn insert_file(&mut self, path: PathBuf, facts: FileFacts, flat: bool) {
         self.execution_module_parents = None;
+        self.unresolved_module_declaration = false;
         self.cfg_kani_module_files.clear();
         self.cargo_test_skipped_files.clear();
         self.call_identity_memos.clear();
@@ -773,6 +780,7 @@ impl RustIndex {
         };
         self.call_identity_memos.clear();
         self.execution_module_parents = None;
+        self.unresolved_module_declaration = false;
         self.cfg_kani_module_files.clear();
         self.cargo_test_skipped_files.clear();
         // Purge the flat memberships too: `finalize` keeps every record a

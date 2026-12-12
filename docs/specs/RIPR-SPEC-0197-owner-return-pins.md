@@ -4655,3 +4655,44 @@ constant tail, which the same diff may also have changed; that change has
 its own probe. A deleted guard whose remaining tail returns a different constant
 (`vec![9]`) keeps its credit. The fixture is
 `fixtures/rust_deleted_guard_same_value`.
+
+### An undeclared `src/` file is no possible owner (#18314)
+
+A `.rs` file under a crate's `src/` that no `mod` declaration or `#[path]`
+attribute mounts, and that is not a Cargo target root (a recognized or
+manifest-declared root, `src/bin/*`, `build.rs`, an example, bench or test),
+is compiled into no crate. Its execution context is just itself, so
+`TargetRoots::roots` answers no placement. The two scans that read "no
+placement" as "may be compiled into any crate" (`may_belong`, which feeds the
+macro-hiding and root-rebinding scans, and the library export summary of
+`library_may_export_other`) now skip such a file, so a stray or empty file
+no longer withholds a cross-crate type-path pin's credit.
+
+The skip fails closed. Every case below keeps the file a possible owner:
+placement disabled for the workspace (an unresolved or dynamic `include!`,
+a `#[path]` the index cannot resolve, a lexical-fallback file, an unindexed
+member that may mount it), a file an unindexed member mounts, an `include!`
+fragment or parent, any `include!` the include pass could not place (one
+nested in an inline module or fn body), any parsed `mod name;` or literal
+`#[path]` whose child file the index does not hold (a module under a directory
+discovery skips, such as `node_modules`, or a symlink, that may mount
+further files), and any file in the
+workspace holding an inner
+`#![path]`, a `cfg_attr(.., path = ..)`, or a `mod name;` the module index
+did not parse (the file holds more lexical `mod name;` than parsed module
+declarations, as inside a `cfg_if!`, an external `items!` or a `macro_rules!`
+body; a workspace-wide fallback, not per file). A file a `mod`, a `#[path]` or a nested
+`mod a { mod b; }` mounts has a module edge and keeps its root, so a mounted
+file that declares the owner's name still withholds credit. Tests:
+`crates/ripr/tests/orphan_src_file_owner_pin.rs`.
+
+Known limit: a macro that mounts files without spelling `mod name;` in the
+source ripr reads (an external `x::mods!(zz)`, or a directory-mounting proc
+macro such as `automod::dir!`) is not detected, so a file it mounts reads as
+an orphan. A nested inline `mod a { mod b; }` anywhere in the workspace
+counts as an unparsed lexical `mod name;` and turns the skip off for the
+whole workspace, as does any `mod name;` whose file does not exist (a
+platform-gated module missing from this checkout): a recall loss, never a
+false credit. A file whose nearest package manifest does not read or parse
+also stays a possible owner, since its `[lib] path` and target entries are
+unknown.
