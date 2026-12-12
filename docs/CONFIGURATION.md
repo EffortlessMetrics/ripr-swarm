@@ -1677,6 +1677,8 @@ static_unknown = "note"
 weakly_gripped = "warning"
 opaque = "info"
 
+# `crate` must name a Cargo package in your workspace; `ripr config validate`
+# rejects a name that matches none.
 [[overrides]]
 crate = "xtask"
 severity.findings.weakly_exposed = "note"

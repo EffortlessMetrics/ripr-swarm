@@ -239,6 +239,10 @@ Start with three to five low-risk repositories that already use GitHub Actions,
 have enough PR traffic to test the setup, do not have unusual fork workflows,
 and are not release-critical that week.
 
+Steps 2 to 6 used the mention workflow (`droid.yml`), which is retired and no
+longer in this repository, so `@droid review` and `@droid security` comments do
+nothing today. Only step 7 can still be run.
+
 After merging each pilot rollout:
 
 1. Open or reuse one same-repo PR.
