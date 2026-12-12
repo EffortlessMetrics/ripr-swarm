@@ -100,6 +100,7 @@ mod dropped_term_guard;
 mod effect_evidence;
 mod effect_owner_result;
 mod effect_profile;
+mod effect_program;
 mod effect_resolution;
 mod effect_vitest;
 mod enum_member_guard;
@@ -1489,6 +1490,8 @@ impl TypeScriptAdapter {
             // when a normalized-path collision or extraction quirk inverts
             // the group (#10024 review).
             let changed_norm = normalized_path(&changed.path);
+            let added_line_numbers: std::collections::HashSet<_> =
+                changed.added_lines.iter().map(|added| added.line).collect();
             // #10021 (memoization half): the four per-owner `all_tests` scans
             // in the classifier depend on the owner, never on the changed
             // line. Key them by the owner's index within this changed file's
@@ -1697,6 +1700,16 @@ impl TypeScriptAdapter {
                                 (changed.added_lines.as_slice(), changed.removed_lines.as_slice()),
                                 ([added], [removed]) if added.line == removed.new_side_line
                             );
+                            context.whole_owner_added = changed.removed_lines.is_empty()
+                                && (owner.start_line..owner.source_start_line())
+                                    .all(|line| added_line_numbers.contains(&line))
+                                && owner.source_text.as_ref().is_some_and(|source| {
+                                    source.lines().enumerate().all(|(offset, text)| {
+                                        text.trim().is_empty()
+                                            || added_line_numbers
+                                                .contains(&(owner.source_start_line() + offset))
+                                    })
+                                });
                             context
                                 .removed_throw_candidates
                                 .clone_from(&removed_throw_candidates);

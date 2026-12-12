@@ -37,6 +37,68 @@ enum Val {
 
 type Env = Vec<(String, Val)>;
 
+/// Evaluate a bounded primitive expression on one call's concrete inputs.
+/// Unlike callers that admit selected built-ins with whole-file provenance,
+/// this entry point refuses every call expression. Effect payload evaluation
+/// can therefore reuse the numeric/coercion rules without assuming that a
+/// `Math`, `String` or `JSON` binding names a global.
+pub(crate) fn evaluate_literal_expression(
+    file: &Path,
+    expression: &str,
+    params: &[String],
+    arguments: &[String],
+) -> Option<String> {
+    if params.len() != arguments.len()
+        || params.len() > 16
+        || expression.len() > 8192
+        || arguments.iter().any(|argument| argument.len() > 8192)
+    {
+        return None;
+    }
+    let expression = expression.to_owned();
+    let params = params.to_vec();
+    let arguments = arguments.to_vec();
+    let source = format!("{expression}\n{}", arguments.join("\n"));
+    parse_on_worker(file, &source, move |file, _, allocator| {
+        let expression = parse_expression(file, allocator, &expression)?;
+        if expression_has_call(&expression.expression) {
+            return None;
+        }
+        let mut env = Vec::with_capacity(params.len());
+        for (parameter, argument) in params.into_iter().zip(arguments) {
+            let argument = parse_expression(file, allocator, &argument)?;
+            if expression_has_call(&argument.expression) {
+                return None;
+            }
+            let value = evaluate(&argument.expression, &Vec::new(), 0)?;
+            if matches!(&value, Val::Num(value) if !value.is_finite()) {
+                return None;
+            }
+            env.push((parameter, value));
+        }
+        match evaluate(&expression.expression, &env, 0)? {
+            Val::Num(number) if number.is_finite() => serde_json::to_string(&number).ok(),
+            Val::Str(text) => serde_json::to_string(&text).ok(),
+            Val::Bool(flag) => Some(flag.to_string()),
+            Val::Num(_) => None,
+        }
+    })
+    .ok()
+    .flatten()
+}
+
+fn expression_has_call(expression: &Expression<'_>) -> bool {
+    struct Calls(bool);
+    impl<'a> oxc_ast_visit::Visit<'a> for Calls {
+        fn visit_call_expression(&mut self, _call: &oxc_ast::ast::CallExpression<'a>) {
+            self.0 = true;
+        }
+    }
+    let mut calls = Calls(false);
+    oxc_ast_visit::Visit::visit_expression(&mut calls, expression);
+    calls.0
+}
+
 /// `Some(true)` when the old and new `return` expressions evaluate to the
 /// same value for the literal `arguments` bound to `params` AND are not
 /// equivalent everywhere: some nearby probe input (each numeric argument

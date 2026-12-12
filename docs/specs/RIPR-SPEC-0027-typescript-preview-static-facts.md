@@ -1016,9 +1016,9 @@ and nested layer tester bindings use the registration scope's identity fences.
 Skipped registrations are inactive. Property generation, expected-failure
 inversion, and unproved layer setup never donate assertion credit.
 
-Registration does not establish that an Effect program executes. Until an
-execution model supplies that evidence, enhanced callbacks retain zero extracted
-assertions and a named `typescript_effect_execution_unresolved` limitation.
+Registration does not establish that an Effect program executes. Enhanced
+callbacks retain zero extracted assertions; execution without an admitted
+assertion cannot establish a completed assertion witness.
 An independent ordinary exact assertion can still establish exposure.
 
 The limitation reads stable Effect 3.22.4+/3.x or 4.2.1+/4.x declarations and
@@ -1027,3 +1027,24 @@ TypeScript path remaps, and Vite/Vitest aliases withhold package identity.
 Source-fact cache reuse cannot hide a changed manifest or runner configuration.
 Human output retains the named limitation and its recommendation; unresolved
 execution does not request a replacement assertion.
+
+## Explicit Effect execution
+
+Ordinary tests can observe function owners through imported `Effect.runSync`
+or an awaited `Effect.runPromise`. The bounded interpreter follows literal
+arguments into each invocation, its completed payload, and that invocation's
+exact assertion. Constructing a program or returning it from an ordinary test
+does not execute it. Ordinary runners require a qualified Effect declaration,
+but do not require `@effect/vitest`.
+
+Exposure requires the old and new completed values to differ under the same
+assertion and invocation, and the whole test outcome to differ. Two failing
+versions do not establish a discriminator. A discarded boundary invocation
+cannot donate its payload to an assertion on another call; its infection is
+still retained separately from observation. The selected public row and oracle
+metadata identify the assertion that supplied the witness.
+
+Only a proved single replacement reconstructs an existing owner's prior
+source. An insertion into an existing owner cannot borrow current-value credit
+from the new-owner rule. Shadowed APIs, unknown inputs and unresolved completion
+retain named static limitations.

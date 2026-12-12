@@ -146,6 +146,41 @@ fn the_strongest_family_relevant_row_wins_and_ties_keep_the_first_listed() {
 }
 
 #[test]
+fn an_effect_payload_witness_owns_the_preview_and_verification_test() {
+    let mut subject = finding(
+        vec![
+            row_in(
+                "tests/wrapper.test.ts",
+                "a-wrapper",
+                5,
+                OracleKind::ExactValue,
+                OracleStrength::Strong,
+            ),
+            row_in(
+                "tests/payload.test.ts",
+                "z-payload",
+                9,
+                OracleKind::ExactValue,
+                OracleStrength::Strong,
+            ),
+        ],
+        &[
+            "typescript_effect_execution: observed",
+            "related_test_observer: tests/payload.test.ts:9",
+            "typescript_oracle_evidence_ref: tests/payload.test.ts:10",
+        ],
+    );
+    subject.class = ExposureClass::Exposed;
+    assert_eq!(selected(&subject), Some("z-payload"));
+    assert_eq!(headline(&subject), Some(("z-payload", 9)));
+
+    // A stale or removed producer witness must not silently select the other
+    // test and make a verification command appear to check the same proof.
+    subject.related_tests.pop();
+    assert_eq!(selected(&subject), None);
+}
+
+#[test]
 fn rows_without_a_usable_oracle_are_not_family_relevant() {
     // No oracle at all, and an oracle ripr knows nothing about, are skipped;
     // an unknown kind with a graded strength still counts.

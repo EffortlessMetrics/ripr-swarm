@@ -10192,6 +10192,9 @@ pub(crate) struct OwnerLineContext<'a> {
     /// Whole-file one-for-one replacement established by the diff-owning driver.
     /// A per-line old counterpart alone cannot rule out other removed calls.
     pub(crate) single_line_replacement: bool,
+    /// Every nonblank line of the owner is new and this file removes no code.
+    /// Unpaired lines inside an existing owner do not establish a new owner.
+    pub(crate) whole_owner_added: bool,
     /// Trimmed removed lines of the changed file that could have thrown the
     /// old side's error (#13827, [`removed_line_may_throw`]). The message pin
     /// needs every one of them to be the changed throw's own paired old line:
@@ -10243,6 +10246,7 @@ pub(crate) fn owner_line_context<'a>(
         named_limitations_from_ownership,
         named_limitations_from_spy,
         single_line_replacement: false,
+        whole_owner_added: false,
         removed_throw_candidates: Vec::new(),
         cross_module_fan_in_limited: false,
     }
@@ -11734,9 +11738,9 @@ fn classify_resolved_owner_once(
             });
         }
     }
-    // Enhanced registration establishes a test identity, not an execution
-    // witness. Its empty assertion set cannot lend credit to this ladder;
-    // retain an independent ordinary witness, otherwise disclose the limit.
+    // Effect programs are values until executed. Resolve their execution and
+    // payload oracle before deriving actionability or any public projection.
+    // Import-resolved Effect APIs have their own bounded semantic authority.
     // Keep every unrelated static limit, especially mocks and dynamic dispatch.
     let effect_import_limit = static_limit.as_ref().is_some_and(|limit| {
         limit.kind == StaticLimitKind::MissingImportGraph
@@ -11744,10 +11748,20 @@ fn classify_resolved_owner_once(
                 import.source == "effect" || import.source.starts_with("effect/")
             })
     });
-    let effect_evidence = if !matches!(verdict.class, ExposureClass::Exposed)
-        && (static_limit.is_none() || effect_import_limit)
-    {
-        super::effect_evidence::assess(owner, related_candidates, alias_map, workspace_root)
+    let effect_evidence = if static_limit.is_none() || effect_import_limit {
+        super::effect_evidence::assess(
+            owner,
+            related_candidates,
+            super::effect_evidence::EffectLineChange {
+                line,
+                after: line_text,
+                before: old_line_text,
+                single_line_replacement: context.single_line_replacement,
+                whole_owner_added: context.whole_owner_added,
+            },
+            alias_map,
+            workspace_root,
+        )
     } else {
         None
     };
@@ -11947,6 +11961,9 @@ fn classify_resolved_owner_once(
         &predicate_activations,
         &mut related,
     );
+    if let Some(effect) = &effect_evidence {
+        effect.project_rows(&mut related, related_candidates);
+    }
 
     let related_count = related.len();
     let reach_summary = effect_evidence.as_ref().map_or_else(
@@ -12242,6 +12259,12 @@ fn classify_resolved_owner_once(
     );
 
     let mut evidence = vec![format!("owner: {}", owner.name)];
+    if let Some(headline) = effect_evidence
+        .as_ref()
+        .and_then(|effect| effect.headline(&related))
+    {
+        evidence.push(headline);
+    }
     // The activation already pairs a live assertion and the boundary input in
     // this test. An assertion-site reference alone has no such implication.
     if related.len() > 1
@@ -12359,7 +12382,11 @@ fn classify_resolved_owner_once(
     // ADDITIVE: oracle_kind, oracle_strength, static_limit_kind, and
     // repair_packet_ready are unchanged. These lines surface the structured
     // metadata needed for a future repair packet.
-    evidence.extend(oracle_metadata_lines);
+    if let Some(effect) = &effect_evidence {
+        evidence.extend(effect.oracle_metadata(related_candidates));
+    } else {
+        evidence.extend(oracle_metadata_lines);
+    }
     evidence.extend(actionability.evidence(typescript_raw_evidence_ref(
         file,
         line,

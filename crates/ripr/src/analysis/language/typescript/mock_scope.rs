@@ -91,6 +91,7 @@ fn with_candidates<'a>(
         named_limitations_from_ownership: context.named_limitations_from_ownership.clone(),
         named_limitations_from_spy: context.named_limitations_from_spy.clone(),
         single_line_replacement: context.single_line_replacement,
+        whole_owner_added: context.whole_owner_added,
         removed_throw_candidates: context.removed_throw_candidates.clone(),
         cross_module_fan_in_limited: context.cross_module_fan_in_limited,
     }
