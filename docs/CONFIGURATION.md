@@ -409,7 +409,7 @@ that needs the tuning.
 | `RIPR_PYTHON_MAX_WORKSPACE_FILES` | `4000` | Maximum `.py` files discovered in one diff-mode Python walk; exceeding it produces a named limitation, and changed `.py` files are kept past it (the byte budgets still apply). Sized so a Django-sized workspace (about 2,900 files) completes in diff mode; separate from the repo-mode `RIPR_MAX_REPO_INDEX_FILES` working set. Invalid or zero values use the default bound. |
 | `RIPR_PYTHON_MAX_FILE_READ_BYTES` | `16777216` (16 MiB) | Maximum bytes accepted from one Python source file; an oversized file is refused with a named limitation. Invalid or zero values use the default bound. |
 | `RIPR_PYTHON_MAX_WORKSPACE_READ_BYTES` | `67108864` (64 MiB) | Aggregate Python source-read budget per analysis run. Invalid or zero values use the default bound. |
-| `RIPR_TS_MAX_WORKSPACE_FILES` | `20000` | Maximum candidate TypeScript/JavaScript source files (routed extensions minus the generated-name family) counted during workspace discovery. Directories, assets and generated files do not consume it, but a total-entry backstop of 5 times this value (100,000 by default) still stops a walk over a huge non-source tree. Entries are visited in sorted-name order. Exceeding either bound stops discovery and discloses a truncated workspace; it does not establish a complete analysis. Invalid or zero values use the default bound. |
+| `RIPR_TS_MAX_WORKSPACE_FILES` | `20000` | Maximum candidate TypeScript/JavaScript source files (routed extensions minus the generated-name family) counted during workspace discovery. Directories, assets and generated files do not consume it, but a total-entry backstop of 5 times this value (100,000 by default) still stops a walk over a huge non-source tree. A diff visits directories on changed source paths first, then the immediate child directories of the containing directories below the workspace root. Each directory’s files are processed in sorted-name order. Exceeding either bound stops discovery and discloses a truncated workspace; it does not establish a complete analysis. Invalid or zero values use the default bound. |
 | `RIPR_TS_MAX_FILE_READ_BYTES` | `16777216` (16 MiB) | Maximum bytes accepted from one TypeScript/JavaScript source file. An oversized file produces the named `file_read_capped` limitation. The per-run disclosure of refused files is bounded to a stable-sorted sample of 8 paths plus one summary entry carrying the true refused count (#5022); every oversized file is still refused. Invalid or zero values use the default bound. |
 | `RIPR_TS_MAX_WORKSPACE_READ_BYTES` | `67108864` (64 MiB) | Aggregate TypeScript/JavaScript source-read budget per analysis run. Exhaustion produces the named `workspace_read_budget_exhausted` limitation, folded into the same bounded sampled disclosure as `file_read_capped`. Invalid or zero values use the default bound. |
 | `RIPR_NO_IMPACT_FAST_PATH` | eligible when unset | Set exactly `0` to disable the warm no-impact fast path and force the conservative scoped path. Other values leave the fast path eligible; eligibility still depends on current input and cache identity. |
@@ -1400,9 +1400,13 @@ cannot be `off`.
 `warning` is the only stronger level. `info` and `note` render the same way
 everywhere a level is shown: a GitHub `notice` annotation, a SARIF `note`
 result and an LSP Information diagnostic. The configured word itself is still
-printed in human output and JSON `severity`; human output shows a configured
-`warning` as `note` for base-side evidence or an unconfirmed test link. In
-`ripr agent brief` seam ordering, `info` sorts ahead of `note`.
+printed in human output and JSON `severity`. A configured `warning` is shown
+at note level for base-side evidence or an unconfirmed test link (a
+`weakly_exposed` or `reachable_unrevealed` finding whose reach is not
+established): `note` in human output, a GitHub `notice` annotation and a SARIF
+`note` result, so CI does not report an analyzer limit as a test gap
+(#17756). JSON `severity` keeps the configured word. In `ripr agent brief`
+seam ordering, `info` sorts ahead of `note`.
 
 | Key | Default |
 | --- | --- |

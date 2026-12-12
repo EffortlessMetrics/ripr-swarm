@@ -1469,6 +1469,9 @@ tests = [
   "crates/ripr/tests/cli_smoke.rs::doctor_runs_repo_local_perl_exporter_with_opt_in",
   "crates/ripr/tests/cli_smoke.rs::doctor_runs_perl_exporter_outside_root_via_relative_path",
   "crates/ripr/tests/cli_smoke.rs::doctor_refuses_perl_exporter_symlinked_into_root",
+  "crates/ripr/tests/cli_smoke.rs::check_never_runs_a_perl_exporter_committed_inside_the_root",
+  "crates/ripr/src/process_owner/program_path/tests.rs::a_path_hit_inside_the_root_is_refused_and_one_outside_runs",
+  "crates/ripr/src/process_owner/program_path/tests.rs::a_path_entry_linked_into_the_root_is_judged_by_its_real_location",
   "crates/ripr/src/cli/commands/doctor_tests.rs::doctor_enable_tip_keeps_already_enabled_languages",
   "crates/ripr/src/cli/commands/doctor_tests.rs::doctor_enable_tip_maps_javascript_to_the_typescript_entry",
   "crates/ripr/src/cli/commands/doctor_tests.rs::doctor_first_command_has_no_enable_step_for_rust_only",
@@ -9194,6 +9197,7 @@ id = "RIPR-SPEC-0090"
 name = "all-no-path aggregate disclosure"
 spec = "docs/specs/RIPR-SPEC-0090-all-no-path-disclosure.md"
 tests = [
+  "crates/ripr/tests/agent_unreferenced_owner_gap.rs::first_test_guidance_requires_an_empty_complete_rust_index",
   "crates/ripr/src/output/human/tests.rs::render_emits_all_no_path_disclosure_when_all_findings_are_no_path",
   "crates/ripr/src/output/human/tests.rs::render_emits_all_no_path_disclosure_for_infection_unknown_findings",
   "crates/ripr/src/output/human/tests.rs::render_omits_all_no_path_disclosure_when_exposed_finding_exists",
@@ -21271,6 +21275,8 @@ id = "RIPR-SPEC-0240"
 name = "Unknown, not a gap"
 spec = "docs/specs/RIPR-SPEC-0240-unknown-not-a-gap.md"
 tests = [
+  "crates/ripr-contract/src/domain/guard_refusal/tests.rs::value_guard_firing_at_the_expected_value_is_recognized",
+  "crates/ripr/tests/value_guard_limit.rs::equal_expected_guard_note_says_it_returns_only_at_the_expected_value",
   "crates/ripr/tests/refusal_note_owner_identity.rs::a_same_named_associated_function_does_not_front_for_the_owner",
   "crates/ripr/tests/refusal_note_owner_identity.rs::a_receiver_call_of_the_same_name_does_not_front_for_the_owner",
   "crates/ripr/tests/refusal_note_owner_identity.rs::a_real_conditional_owner_call_still_outranks_the_limit_refusal",

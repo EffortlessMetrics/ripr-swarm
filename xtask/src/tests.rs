@@ -8387,6 +8387,26 @@ fn workflow_trigger_keys(workflow: &str) -> Option<Vec<&str>> {
 }
 
 #[test]
+fn first_run_install_covers_cargo_install_on_the_shipped_platform_matrix() -> Result<(), String> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let workflow = std::fs::read_to_string(root.join(".github/workflows/first-run-install.yml"))
+        .map_err(|error| format!("failed to read first-run-install.yml: {error}"))?;
+    for needle in [
+        "os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, macos-15-intel, windows-latest]",
+        "runs-on: ${{ matrix.os }}",
+        "cargo xtask first-run --install-published",
+        "name: first-run-install-${{ matrix.os }}",
+    ] {
+        if !workflow.contains(needle) {
+            return Err(format!(
+                "first-run-install.yml must keep the Cargo-install first-run matrix cell `{needle}`"
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn release_workflows_publish_only_by_explicit_dispatch() -> Result<(), String> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let read = |name: &str| {
