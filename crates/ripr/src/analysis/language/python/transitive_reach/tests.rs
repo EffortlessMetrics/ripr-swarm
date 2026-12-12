@@ -582,6 +582,11 @@ fn assert_value_reference_limitation(finding: &Finding, referrer: &str) {
     );
     assert!(
         finding
+            .stop_reasons
+            .contains(&StopReason::TransitiveReachUnresolved)
+    );
+    assert!(
+        finding
             .evidence
             .iter()
             .any(|line| line == PYTHON_VALUE_REFERENCE_MESSAGE)
@@ -773,5 +778,87 @@ fn same_named_function_in_another_module_is_not_the_owner() -> Result<(), String
     let finding = classify_change(file, 2, line_text, &owners, &tests)
         .ok_or_else(|| "fixture must produce a finding".to_string())?;
     assert_silent(&finding);
+    Ok(())
+}
+
+#[test]
+fn iterated_dispatch_tables_name_the_value_reference() -> Result<(), String> {
+    for body in [
+        "for f in TABLE:\n        f(v)",
+        "return [f(v) for f in TABLE]",
+        "return next(f(v) for f in TABLE)",
+        // Only the first iterable resolves in the outer scope.
+        "return [TABLE(v) for TABLE in TABLE]",
+    ] {
+        let holder = format!("TABLE = [target]\n\ndef holder(v):\n    {body}\n");
+        assert_value_reference_limitation(&holder_finding(&holder)?, "holder");
+    }
+    Ok(())
+}
+
+#[test]
+fn stored_callbacks_and_defaults_name_the_value_reference() -> Result<(), String> {
+    for holder in [
+        "def holder(v):\n    t = {}\n    t['k'] = target\n    return t['k'](v)\n",
+        "def holder(obj):\n    obj.handler = target\n    return obj.handler(1)\n",
+        "def holder(self):\n    self.fn: object = target\n    return self.fn(1)\n",
+        "def holder(obj):\n    setattr(obj, 'h', target)\n    return obj.h(1)\n",
+        "def holder(v, f=target):\n    return f(v)\n",
+        "def holder(v, *, f=target):\n    return f(v)\n",
+        "def holder(v, target=target):\n    return target(v)\n",
+        "def holder(v, f=target):\n    target = len\n    return f(v)\n",
+    ] {
+        assert_value_reference_limitation(&holder_finding(holder)?, "holder");
+    }
+    Ok(())
+}
+
+#[test]
+fn literal_setattr_disclosure_preserves_namespace_guards() -> Result<(), String> {
+    for holder in [
+        "def holder(obj):\n    setattr(obj, obj.key, target)\n",
+        "def holder(obj):\n    setattr(obj, 'target', target)\n",
+        "def holder(obj):\n    setattr(obj, 'h', target)\n    exec(obj.code)\n",
+        "def holder(obj):\n    setattr(obj, 'h', target)\n    setattr(obj, obj.key, target)\n",
+        "target = len\n\ndef holder(obj):\n    setattr(obj, 'h', target)\n",
+        "def holder(obj, target):\n    setattr(obj, 'h', target)\n",
+        "from other import *\n\ndef holder(obj):\n    setattr(obj, 'h', target)\n",
+    ] {
+        assert_silent(&holder_finding(holder)?);
+    }
+    Ok(())
+}
+
+#[test]
+fn called_alias_chains_and_conditional_callees_name_the_value_reference() -> Result<(), String> {
+    for holder in [
+        "def holder(v):\n    a = target\n    b = a\n    return b(v)\n",
+        "def holder(v):\n    a = target\n    b = a\n    a = b\n    return b(v)\n",
+        "def holder(v):\n    a = target\n    b = a\n    return b\n",
+        "def holder(v):\n    return (f := target)(v)\n",
+        "def holder(v):\n    if (f := target):\n        return f(v)\n",
+        "def holder(v):\n    return (target if v else None)(v)\n",
+    ] {
+        assert_value_reference_limitation(&holder_finding(holder)?, "holder");
+    }
+    Ok(())
+}
+
+#[test]
+fn shadowed_aliases_and_unused_chains_stay_silent() -> Result<(), String> {
+    for holder in [
+        "def holder(v):\n    a = target\n    b = a\n    return v\n",
+        "def holder(v):\n    a = target\n    return (lambda a: a(v))(len)\n",
+        "def holder(v):\n    a = target\n    return [a(v) for a in v]\n",
+        "def holder(v):\n    a = target\n    return [a for a in v]\n",
+        "def holder(v):\n    if (f := target):\n        return v\n",
+        "def holder(v, target):\n    v.fn = target\n",
+        "def holder(v):\n    target[1] = v\n",
+        "def holder(v):\n    target.values = v\n",
+        "TABLE = [target]\n\ndef holder(TABLE):\n    return [f(1) for f in TABLE]\n",
+        "TABLE = [target]\n\ndef holder(v):\n    return [f(1) for TABLE in v for f in TABLE]\n",
+    ] {
+        assert_silent(&holder_finding(holder)?);
+    }
     Ok(())
 }

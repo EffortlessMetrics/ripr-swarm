@@ -654,7 +654,7 @@ fn owner_from_function(
     } else {
         (Vec::new(), Vec::new())
     };
-    let value_refs = super::module_callees::own_scope_value_refs(body, &parameters);
+    let value_refs = super::module_callees::own_scope_value_refs(body, args);
     PythonOwner {
         name: name.to_string(),
         qualified_name,

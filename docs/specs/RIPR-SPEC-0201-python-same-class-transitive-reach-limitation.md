@@ -102,6 +102,20 @@ without order, so it over-approximates). A comparison or `is` operand, an
 attribute base (`name.__name__`), an arithmetic operand, an unused assignment
 and a name bound by a `lambda` or comprehension parameter inside it are not
 escapes.
+
+A loop or comprehension that iterates a module table also lets its entries
+escape (#19110). The first iterable in a comprehension resolves in the outer
+scope. Later iterables and the body see the comprehension's bindings. Storing
+a value into an attribute or subscript, selecting a conditional callee and
+supplying a parameter default also count. Defaults resolve in the defining
+scope, before the function binds its own parameters. A call or escaping use
+can refer to a chain of simple aliases, including an assignment expression.
+Each alias is followed at most once. Shadowed uses leave outer aliases unused.
+For this disclosure, `setattr(obj, "field", callback)` counts as an attribute
+store when the written field is known and the callback remains uniquely bound.
+A dynamic field or another opaque namespace writer keeps the binding unresolved.
+The ordinary credit checks continue to treat `setattr` as a dynamic writer.
+
 The referrer must be reached by a test: the test relates to the referrer
 directly, reaches it through the weak caller relation (`helper_owner_call`), or
 the referrer is a method that satisfies the same-class trigger above.
