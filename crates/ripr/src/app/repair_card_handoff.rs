@@ -1224,19 +1224,75 @@ fn producer_gap_names_seam(gap: &FindingCanonicalGap, seam: &RepoSeam, probe_lin
     if gap.file != seam_file {
         return false;
     }
-    let owner = seam.owner();
-    let owner_matches = gap.owner == owner
-        || owner
-            .strip_prefix(seam_file.as_str())
-            .and_then(|tail| tail.strip_prefix("::"))
-            == Some(gap.owner.as_str());
-    if !owner_matches {
+    if !gap_owner_names_seam_owner(gap, seam, &seam_file) {
         return false;
     }
     if crate::analysis::seam_kind_for_probe_family(&gap.probe_kind) != Some(seam.kind()) {
         return false;
     }
     probe_line_names_seam(probe_line, seam)
+}
+
+/// The owner half of every seam-to-finding join above: the gap's owner is
+/// the seam's owner, bare or under the seam's stable file path. Both joins
+/// ([`gap_names_seam`]'s exact owner and [`producer_gap_names_seam`]) need it,
+/// so a seam this refuses can never bind a finding with this gap.
+fn gap_owner_names_seam_owner(gap: &FindingCanonicalGap, seam: &RepoSeam, seam_file: &str) -> bool {
+    let owner = seam.owner();
+    gap.owner == owner
+        || owner
+            .strip_prefix(seam_file)
+            .and_then(|tail| tail.strip_prefix("::"))
+            == Some(gap.owner.as_str())
+}
+
+/// Whether `seam` could be bound to a finding whose canonical gap is `gap`
+/// by [`finding_for_seam`] or named by the location joins
+/// ([`finding_names_seam_by_location`], [`seams_tied_on_finding_line`]):
+/// every one of them requires the gap's owner on the seam. The file is left
+/// unchecked (the exact-id join does not read it), so this never refuses a
+/// seam a join could accept. A caller may classify just the seams some
+/// finding's gap names this way (#18343).
+pub(crate) fn seam_may_name_gap(gap: &FindingCanonicalGap, seam: &RepoSeam) -> bool {
+    let seam_file = crate::analysis::stable_path_text(seam.file());
+    gap_owner_names_seam_owner(gap, seam, &seam_file)
+}
+
+/// The seams of the selected finding's file whose classification
+/// `repair_route_lookup` (`ripr check`'s repair-start line) can read, as one flag per seam (#18343).
+///
+/// The route reads a seam's entry only when `gap` (the selected finding's
+/// canonical gap) names it: every join that binds a seam to that finding or
+/// names one for it requires that (`seam_may_name_gap`). Binding such a seam
+/// also asks every other finding whether it claims the seam, and a finding
+/// claims it only when its own gap names it; that finding's claim then
+/// compares the seam with each sibling its gap names. So the kept seams are
+/// those `gap` names plus those named by any finding's gap that also names
+/// one of them. Every other seam's entry is never read.
+pub(crate) fn seams_a_finding_join_reads(
+    gap: &FindingCanonicalGap,
+    findings: &[crate::domain::Finding],
+    seams: &[RepoSeam],
+) -> Vec<bool> {
+    let named: Vec<bool> = seams
+        .iter()
+        .map(|seam| seam_may_name_gap(gap, seam))
+        .collect();
+    let competing: Vec<&FindingCanonicalGap> = findings
+        .iter()
+        .filter_map(|finding| finding.canonical_gap.as_ref())
+        .filter(|other| {
+            seams
+                .iter()
+                .zip(&named)
+                .any(|(seam, named)| *named && seam_may_name_gap(other, seam))
+        })
+        .collect();
+    seams
+        .iter()
+        .zip(named)
+        .map(|(seam, named)| named || competing.iter().any(|other| seam_may_name_gap(other, seam)))
+        .collect()
 }
 
 /// Whether a 1-based probe line falls on the seam: inside its parser span
