@@ -98,7 +98,7 @@ fn given_a_module_import_then_the_module_qualified_call_is_the_edge() -> Result<
         "from wscore import core as pricing\n\n\ndef checkout(price):\n    return pricing.discount(price)\n",
     ] {
         let finding = finding_with(&[("app/app.py", wrapper)], CHECKOUT_TEST_PY)?;
-        assert_cross_module_unknown(&finding, "checkout (app/app.py)");
+        assert_cross_module_unknown(&finding, "checkout (app/app.py)", "");
     }
     Ok(())
 }
