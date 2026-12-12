@@ -23,6 +23,7 @@ pub(crate) use doctests::SYNTHETIC_NAME as DOCTEST_FUNCTION_NAME;
 pub(crate) use doctests::owner_gate_atoms;
 pub(crate) use doctests::test_gate_is_default_enabled;
 pub(crate) use execution_context::ExecutionContext;
+pub(in crate::analysis) use role_composition::resolve_relative as resolve_relative_module_path;
 pub(crate) use role_composition::unindexed_files_in_skipped_targets;
 pub(crate) mod cfg_predicates;
 pub(crate) mod drop_in;

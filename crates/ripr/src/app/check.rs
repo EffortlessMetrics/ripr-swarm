@@ -15,6 +15,7 @@ use crate::output::human::terminal_safe;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+mod cache_store_note;
 pub(crate) mod options_builder;
 mod output_builder;
 
@@ -547,6 +548,24 @@ fn check_with_progress_and_origins_run(
                 eprintln!("{}", terminal_safe(line));
             }
         }
+    }
+
+    // #17615: `-v` lists each store failure above; the default screen gets
+    // one line so a read-only checkout learns why every run is cold.
+    if !crate::stderr_diagnostics()
+        && progress.reports_to_user()
+        && let Some(note) = cache_store_note::cache_store_failure_note(
+            &crate::analysis::seam_cache::cache_base_dir(&options.root),
+            analysis.rust_consumed_sources.file_fact_cache.as_ref(),
+            &analysis
+                .preview_fact_caches
+                .iter()
+                .map(|(_, stats)| stats)
+                .collect::<Vec<_>>(),
+        )
+        && cache_store_note::first_in_process()
+    {
+        crate::analysis::emit_disclosure(terminal_safe(note));
     }
 
     progress.emit(AnalysisProgressStage::BuildingOutput);
