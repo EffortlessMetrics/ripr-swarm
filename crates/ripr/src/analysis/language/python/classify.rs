@@ -472,9 +472,10 @@ pub(super) struct OldGuardView<'a> {
 /// Classify a change at a resolved owner.
 ///
 /// A non-substituting related test is credited independently of mock-patched
-/// siblings (#13633): the finding is first read with the siblings set aside,
-/// and kept only when that reading is `exposed`. Any weaker reading falls back
-/// to the full read, where the siblings still keep their `mocked_module` limit.
+/// siblings (#13633) and of property-based siblings (#17646): the finding is
+/// first read with the siblings set aside, and kept only when that reading is
+/// `exposed`. Any weaker reading falls back to the full read, where the
+/// siblings still keep their `mocked_module` or `property_based_test` limit.
 #[allow(
     clippy::too_many_arguments,
     reason = "resolved owner inputs plus explicit run-local origin context"
@@ -724,12 +725,13 @@ fn classify_change_for_owner_inner<'a>(
         })
         .collect();
     if let Some(dropped) = set_aside_mock_siblings {
-        *dropped = super::callee_patch::drop_substituting_siblings(
+        *dropped = super::callee_patch::drop_limited_siblings(
             &mut related_candidates,
             owner,
             owner_source.unwrap_or(""),
             old_line_text,
             line_text,
+            &focus,
         );
     }
     // A module-level constant edit has no callable owner. A test whose
