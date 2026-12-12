@@ -305,6 +305,7 @@ mod class_attr_pin;
 mod class_attr_reader;
 mod classify;
 mod coarse_projection;
+mod conditional_default;
 mod conditional_defs;
 mod conditional_expression;
 mod dataclass_default;
@@ -2716,6 +2717,9 @@ mod guard_atoms_tests;
 
 #[cfg(test)]
 mod guarded_statement_tests;
+
+#[cfg(test)]
+mod conditional_default_tests;
 
 #[cfg(test)]
 mod conditional_expression_tests;
