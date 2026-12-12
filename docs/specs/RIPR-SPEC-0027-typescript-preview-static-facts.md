@@ -610,9 +610,12 @@ boundary without changing the guards (#4104 E):
   `const r = (pick<number>(2))`. The bounded scan and the parser must
   agree on where the value arguments start. The parser must confirm
   that the whole initializer calls the owner. Existing import, shadow
-  and boundary checks still apply. In a generic call with one argument,
-  `2 as number` reads as `2` when the parser confirms the assertion
-  directly wraps a decimal integer within JavaScript's safe range.
+  and boundary checks still apply.
+- **Numeric input to an observed local call** (#19354). Both `pick(2 as
+  number)` and `pick<number>(2 as number)` supply the same boundary
+  input as `pick(2)`. The parser must confirm the whole initializer is a
+  direct call with one argument. The assertion must wrap a decimal
+  integer within JavaScript's safe range.
   This rule does not evaluate expressions or convert strings to numbers.
 - **Operand shapes the comparison parser previously rejected**: `?.`
   normalizes to member access and `??` reads as the nullish boundary

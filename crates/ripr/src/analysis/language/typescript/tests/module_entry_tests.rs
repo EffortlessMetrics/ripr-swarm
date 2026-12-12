@@ -1333,3 +1333,43 @@ fn split_number_prefix_only_observes_the_whole_literal_call() -> Result<(), Stri
     }
     Ok(())
 }
+
+// #19354. Erasing a number assertion cannot depend on explicit type arguments.
+#[test]
+fn ordinary_local_reads_only_an_integer_asserted_as_number() -> Result<(), String> {
+    for (label, call) in [
+        ("ordinary", "pick(2 as number)"),
+        ("lines", "pick(\n ((2) as number),\n )"),
+        ("grouped", "(pick(2 /*a*/ as /*b*/ number))"),
+    ] {
+        let body = format!("const r = {call}; expect(r).toBe(0);");
+        let finding = pick_finding(label, &body)?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::Exposed,
+            "{label}: {:?}",
+            finding.evidence
+        );
+        assert!(
+            finding.activation.missing_discriminators.is_empty(),
+            "{label}"
+        );
+    }
+    for (label, call) in [
+        ("off-boundary", "pick(1 as number)"),
+        ("coercion", "pick('2' as number)"),
+        ("computed", "pick((1 + 1) as number)"),
+        ("sequence", "pick((2, 1) as number)"),
+        ("second", "pick(1, 2 as number)"),
+        ("transformed", "pick(2 as number)\n * 0"),
+        ("reassigned", "pick(2 as number); r = 0"),
+    ] {
+        let body = format!("let r = {call}; expect(r).toBe(0);");
+        assert_ne!(
+            pick_finding(label, &body)?.class,
+            ExposureClass::Exposed,
+            "{label}"
+        );
+    }
+    Ok(())
+}
