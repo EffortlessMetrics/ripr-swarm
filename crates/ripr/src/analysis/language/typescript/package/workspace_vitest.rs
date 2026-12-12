@@ -186,6 +186,8 @@ pub(crate) fn direct_vitest_lines(source: &str, tests: &[TypeScriptTest]) -> BTr
             }
             let line = lines.get(test.line.checked_sub(1)?)?.trim_start();
             let (name, _) = line.split_once('(')?;
+            // Whitespace is harmless. Keep modifiers such as test.only out of the root fallback.
+            let name = name.trim_end();
             (matches!(name, "it" | "test")
                 && imports.iter().any(|i| {
                     i.source == "vitest" && i.local == name && i.imported.as_deref() == Some(name)

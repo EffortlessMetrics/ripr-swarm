@@ -240,8 +240,13 @@ fn npm_workspace(member_test: &str, members: &str) -> Result<Subject, std::io::E
 #[test]
 fn member_with_direct_vitest_registration_uses_root_runner_and_root_relative_file()
 -> Result<(), Box<dyn std::error::Error>> {
-    for members in [r#"["packages/*"]"#, r#"["packages/a"]"#] {
-        let subject = npm_workspace(MEMBER_TEST, members)?;
+    let spaced = MEMBER_TEST.replace("test(", "test \t(");
+    for (members, test) in [
+        (r#"["packages/*"]"#, MEMBER_TEST),
+        (r#"["packages/a"]"#, MEMBER_TEST),
+        (r#"["packages/a"]"#, spaced.as_str()),
+    ] {
+        let subject = npm_workspace(test, members)?;
         let output = subject.check_json()?;
         assert!(output.contains("typescript_package_root: ."), "{output}");
         assert!(output.contains("typescript_verify_command: npx --no-install vitest run packages/a/test/size.test.js"), "{output}");
@@ -255,7 +260,9 @@ fn member_with_direct_vitest_registration_uses_root_runner_and_root_relative_fil
 fn member_without_compatible_workspace_evidence_preserves_the_missing_command()
 -> Result<(), Box<dyn std::error::Error>> {
     let wildcard = r#"["packages/*"]"#;
+    let focused = MEMBER_TEST.replace("test(", "test.only(");
     for (label, members, test, override_file) in [
+        ("focused suite", wildcard, focused.as_str(), None),
         ("unlisted", r#"["packages/b"]"#, MEMBER_TEST, None),
         (
             "exclusion",
