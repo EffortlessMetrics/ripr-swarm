@@ -159,6 +159,13 @@ pub(crate) enum TypeScriptMethodKind {
     /// `Class.NAME = ...` of the same file replaces (#16314, RIPR-SPEC-0243
     /// rule 29): calls reach the assigned value, so it relates to no test.
     ReplacedByAssignment,
+    /// An instance method, getter or setter of a class whose file writes to a
+    /// prototype in a form that names no single statement ripr reads
+    /// (`Object.assign(Class.prototype, {...})`, a computed key,
+    /// `Object.getPrototypeOf(...)[k] = ...`, a write through an alias of a
+    /// prototype; #19460, RIPR-SPEC-0243 rule 29): a call may reach the
+    /// written value, so it relates to no test.
+    PrototypeWritten,
 }
 
 impl TypeScriptOwner {

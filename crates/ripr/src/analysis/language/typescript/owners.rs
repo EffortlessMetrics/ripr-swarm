@@ -55,6 +55,7 @@ pub(crate) fn owners_from_program(
     // value, so a duplicated object key still reads as two assignments.
     let mut owners = Vec::new();
     let replaced = super::overwritten_methods::top_level_replaced_members(&program.body);
+    let prototype_writes = source_prototype_member_writes(program);
     for (index, stmt) in program.body.iter().enumerate() {
         let named_class = commonjs_named_class_export(stmt).map(|(property, _)| property);
         let commonjs = matches!(stmt, Statement::ExpressionStatement(_));
@@ -64,6 +65,7 @@ pub(crate) fn owners_from_program(
                 .into_iter()
                 .map(|mut owner| {
                     mark_replaced_by_assignment(&mut owner, declared_class, &replaced);
+                    mark_prototype_written(&mut owner, &prototype_writes);
                     owner
                 })
                 .enumerate()
@@ -1897,6 +1899,50 @@ fn mark_replaced_by_assignment(
         && replaced.contains(&(class_name.to_string(), owner.name.clone(), is_static))
     {
         owner.method_kind = TypeScriptMethodKind::ReplacedByAssignment;
+    }
+}
+
+/// The prototype member writes of the file outside its comments (#19460);
+/// see `prototype_write_guard::source_prototype_member_writes`. Strings stay
+/// readable because a member key can be one (`p['total'] = ...`).
+fn source_prototype_member_writes(
+    program: &oxc_ast::ast::Program<'_>,
+) -> super::prototype_write_guard::PrototypeWrites {
+    let source = program.source_text;
+    if !source.contains("rototype") && !source.contains("__proto__") {
+        return super::prototype_write_guard::PrototypeWrites::default();
+    }
+    let comments: Vec<std::ops::Range<usize>> = program
+        .comments
+        .iter()
+        .map(|comment| comment.span.start as usize..comment.span.end as usize)
+        .collect();
+    let visible = super::tests_extract::blank_ranges(source, &comments);
+    super::prototype_write_guard::source_prototype_member_writes(&visible)
+}
+
+/// Marks an instance method, getter or setter of a class
+/// [`TypeScriptMethodKind::PrototypeWritten`] when its file writes to a
+/// prototype without a statement rule 29 reads (#19460): every such member
+/// for a write that names none, the named one otherwise. The scan does not
+/// tell which class a prototype belongs to, so a write to another
+/// constructor's prototype in the same file also withholds. A method another
+/// rule already made unreachable keeps that cause.
+fn mark_prototype_written(
+    owner: &mut TypeScriptOwner,
+    writes: &super::prototype_write_guard::PrototypeWrites,
+) {
+    if owner.owner_kind == OwnerKind::Method
+        && owner.class_name.is_some()
+        && matches!(
+            owner.method_kind,
+            TypeScriptMethodKind::Ordinary
+                | TypeScriptMethodKind::Getter
+                | TypeScriptMethodKind::Setter
+        )
+        && (writes.dynamic || writes.named.contains(&owner.name))
+    {
+        owner.method_kind = TypeScriptMethodKind::PrototypeWritten;
     }
 }
 
