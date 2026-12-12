@@ -3,13 +3,14 @@ use super::coarse_projection::{element_only_change, owner_call_only_in_coarse_pr
 use super::effect_alignment::{
     ChangedEffect, EffectReads, calls_owner_through_module, expected_computed_through_owner,
 };
+use super::method_result_local::{assertion_runs_after_bind, oracle_reads_result_local};
 use super::owners_tests::collect_imports_from_statements;
 use super::probe_shape::classify_probe_shape;
 use super::related_tests::TestLookup;
 use super::related_tests::{
     exception_body_calls, exception_body_observes_token, oracle_operand_calls,
     oracle_operand_names, oracle_operand_protocol_entry, owner_method_bound_locals,
-    owner_module_callees, owner_result_locals, setup_bound_receivers,
+    owner_method_result_locals, owner_module_callees, owner_result_locals, setup_bound_receivers,
 };
 use super::source_facts::parse_module_result;
 use super::wrapped_call::owner_call_only_inside_opaque_wrapper;
@@ -198,7 +199,15 @@ pub(super) fn classify_sink_alignment(
     related: &[RelatedTest],
     all_tests: &[PythonTest],
 ) -> SinkAlignment {
-    classify_sink_alignment_with_old(owner, line_text, None, related, all_tests, false, None)
+    classify_sink_alignment_with_old(
+        owner,
+        line_text,
+        None,
+        related,
+        all_tests,
+        false,
+        AlignmentSite::default(),
+    )
 }
 
 /// Whether a strong related-test oracle actually observes the changed behavior's
@@ -797,6 +806,15 @@ pub(super) fn oracle_is_pure_len_aggregate(oracle: &str, changed_literals: &str)
 /// caller that aligns many rows separately does not rebuild it per row. The
 /// index covers every test, not one owner, so a run shares one across all of
 /// its owners and only the alias tokens are per owner.
+/// What the owner source says about the changed line beyond its text: the
+/// enclosing literal pair, and the keys and attributes it writes into the
+/// owner's result (#17865).
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct AlignmentSite<'a> {
+    pub(super) literal_pair: Option<&'a (String, String)>,
+    pub(super) result_selectors: Option<&'a [String]>,
+}
+
 pub(super) struct AlignmentPrep<'a> {
     lookup: Rc<TestLookup<'a>>,
     alias_tokens: Vec<String>,
@@ -881,7 +899,7 @@ pub(super) fn classify_sink_alignment_with_old(
     related: &[RelatedTest],
     all_tests: &[PythonTest],
     guard_entered: bool,
-    literal_pair: Option<&(String, String)>,
+    site: AlignmentSite<'_>,
 ) -> SinkAlignment {
     let prep = AlignmentPrep::new(owner, all_tests);
     classify_sink_alignment_prepared(
@@ -891,7 +909,7 @@ pub(super) fn classify_sink_alignment_with_old(
         related,
         &prep,
         guard_entered,
-        literal_pair,
+        site,
     )
 }
 
@@ -903,7 +921,7 @@ pub(in crate::analysis::language::python) fn row_sink_alignments_prepared(
     related: &[RelatedTest],
     prep: &AlignmentPrep<'_>,
     guard_entered: bool,
-    literal_pair: Option<&(String, String)>,
+    site: AlignmentSite<'_>,
 ) -> Vec<PythonRowSinkAlignment> {
     sink_alignment_and_rows(
         owner,
@@ -912,7 +930,7 @@ pub(in crate::analysis::language::python) fn row_sink_alignments_prepared(
         related,
         prep,
         guard_entered,
-        literal_pair,
+        site,
     )
     .1
 }
@@ -1138,7 +1156,7 @@ pub(super) fn classify_sink_alignment_prepared(
     related: &[RelatedTest],
     prep: &AlignmentPrep<'_>,
     guard_entered: bool,
-    literal_pair: Option<&(String, String)>,
+    site: AlignmentSite<'_>,
 ) -> SinkAlignment {
     sink_alignment_and_rows(
         owner,
@@ -1147,7 +1165,7 @@ pub(super) fn classify_sink_alignment_prepared(
         related,
         prep,
         guard_entered,
-        literal_pair,
+        site,
     )
     .0
 }
@@ -1159,7 +1177,7 @@ pub(super) fn sink_alignment_and_rows(
     related: &[RelatedTest],
     prep: &AlignmentPrep<'_>,
     guard_entered: bool,
-    literal_pair: Option<&(String, String)>,
+    site: AlignmentSite<'_>,
 ) -> (SinkAlignment, Vec<PythonRowSinkAlignment>) {
     // Whether the changed line is genuinely a control-flow construct gates the
     // empty-token-delta fallback below: only a control-flow change may credit
@@ -1170,6 +1188,10 @@ pub(super) fn sink_alignment_and_rows(
     // (`total = base - bonus`), which would wrongly keep the operand fallback and
     // re-introduce the false-`exposed`. Value/effect changes are observed via the
     // owner call, not an input operand.
+    let AlignmentSite {
+        literal_pair,
+        result_selectors,
+    } = site;
     let changed_line_is_control_flow = is_control_flow_change_line(line_text);
     // `changed_sink` describes the changed line; deduped, joined for display.
     let change_tokens = significant_change_tokens(line_text);
@@ -1444,6 +1466,29 @@ pub(super) fn sink_alignment_and_rows(
             test_lookup,
         )
     });
+    // The assertion compares a local the test bound once to the method's
+    // result on a bound receiver (`response = View().m(r)`, then
+    // `response["K"] == expected`), as the inline call would (#17650). It
+    // reads the whole local or a key or attribute the change writes, the
+    // local is not changed in place, and the assertion runs whenever the
+    // bind does (#17865).
+    let method_result_local_observed = |unit: &AlignmentUnit<'_>| match (
+        unit.test,
+        owner_class_token.as_ref(),
+        method_name_token.as_ref(),
+    ) {
+        (Some(test), Some(class), Some(method)) => {
+            matches!(unit.kind, OracleKind::ExactValue)
+                && owner_method_result_locals(test, owner, class, method)
+                    .iter()
+                    .any(|local| {
+                        oracle_operand_names(&unit.text, local)
+                            && oracle_reads_result_local(&unit.text, local, result_selectors)
+                            && assertion_runs_after_bind(test, local, unit.line)
+                    })
+        }
+        _ => false,
+    };
     // The relation above reads the whole test body; the assertion itself must
     // not call the method only on some other receiver (#8247).
     let asserts_foreign_receiver = |unit: &AlignmentUnit<'_>| match (
@@ -1764,9 +1809,10 @@ pub(super) fn sink_alignment_and_rows(
             "direct",
             "strong_oracle_observes_owner_method_on_bound_receiver",
             &|unit| {
-                method_name_token
+                (method_name_token
                     .as_ref()
                     .is_some_and(|token| observes(unit, std::slice::from_ref(token)))
+                    || method_result_local_observed(unit))
                     && binds_method_receiver(unit)
                     && !asserts_foreign_receiver(unit)
                     && result_gates_ok(unit)

@@ -43,6 +43,8 @@
 //! either direction; the verdict stays with the existing oracle rules and the
 //! finding carries a named `boundary_activation: unresolved` limitation.
 
+pub(super) mod splat_length;
+
 use super::assertion_selection::{PythonAssertionFocus, select_relevant_assertion};
 use super::discriminators::{is_literal_python_model_field_value, python_string_literal_value};
 use super::guard_activation::{name_rebound_in_owner, owner_binding_lines};
@@ -153,6 +155,8 @@ pub(super) enum BoundaryActivation {
     /// so the finding fails closed; no repair target is named because the
     /// unread input may already sit on the boundary.
     UnreadInput,
+    /// A starred pytest table cannot settle the selected return.
+    UnplacedSplat,
 }
 
 /// Boundary activation evidence for one changed relational predicate.
@@ -329,10 +333,18 @@ pub(super) fn python_boundary_evidence(
     let mut derived_locals: Vec<String> = Vec::new();
     if let (Some((left, right)), Some(source)) = (&operands, owner_source) {
         for operand in [left, right] {
-            if static_operand(operand, &constants).is_none()
-                && let Some(parameter) = len_local_parameter(source, owner, operand, line_text)
+            if static_operand(operand, &constants).is_some() {
+                continue;
+            }
+            if let Some(parameter) = len_local_parameter(source, owner, operand, line_text)
                 && derive_len_local(&mut rows, operand, &parameter)
             {
+                derived_locals.push(operand.clone());
+            } else if let Some((parameter, steps)) =
+                derived_numeric_local::parameter(source, owner, operand, line_text)
+                && derived_numeric_local::derive(&mut rows, operand, &parameter, &steps)
+            {
+                // #17746: `n = abs(float(value))` or a plain `n = value`.
                 derived_locals.push(operand.clone());
             }
         }
@@ -2971,6 +2983,7 @@ fn test_body_after_header(text: &str) -> Option<&str> {
 }
 
 mod constructor_rows;
+mod derived_numeric_local;
 
 pub(in crate::analysis::language::python) use constructor_rows::construction_runs_owner;
 
