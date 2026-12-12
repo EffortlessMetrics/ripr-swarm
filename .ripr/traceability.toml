@@ -8931,6 +8931,9 @@ tests = [
   "xtask/src/reports/eval_sweep_check.rs::python_eval_sweep::present_null_receipt_identities_fail_while_absent_discloses_incomplete",
   "xtask/src/reports/eval_sweep_check.rs::python_eval_sweep::run_status_split_pins_which_statuses_count_as_run",
   "xtask/src/reports/eval_sweep_refresh.rs",
+  "xtask/src/reports/eval_sweep_refresh/python_eval_sweep_refresh/source_replay.rs::exact_preimage_uses_private_postimage_and_existing_postimage_uses_pin",
+  "xtask/src/reports/eval_sweep_refresh/python_eval_sweep_refresh/source_replay.rs::replay_refuses_shifted_mixed_and_inconsistent_source_evidence",
+  "xtask/src/reports/eval_sweep_refresh/python_eval_sweep_refresh/source_replay.rs::replay_refuses_oversized_inputs_and_symlinked_source",
   "xtask/src/reports/eval_sweep_refresh.rs::python_eval_sweep_refresh::refuses_without_managed_authorization",
   "xtask/src/reports/eval_sweep_refresh.rs::python_eval_sweep_refresh::full_route_refuses_before_any_filesystem_work",
   "xtask/src/reports/eval_sweep_refresh.rs::python_eval_sweep_refresh::authorized_route_requires_explicit_binary_and_out",
@@ -8991,6 +8994,7 @@ code = [
   "xtask/src/reports/eval_sweep.rs",
   "xtask/src/reports/eval_sweep_check.rs",
   "xtask/src/reports/eval_sweep_refresh.rs",
+  "xtask/src/reports/eval_sweep_refresh/replay.rs",
   "xtask/src/reports/eval_sweep_refresh/admission.rs",
   "xtask/src/reports/eval_sweep_report.rs"
 ]
