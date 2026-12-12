@@ -16,7 +16,7 @@ use super::{
 };
 use crate::analysis::cancellation;
 use crate::analysis::committed_source;
-use crate::analysis::diff_scope_filter::{DiffIntake, DiffScopeFilter};
+use crate::analysis::diff_scope_filter::{DiffIntake, DiffScopeFilter, LetterCaseMisses};
 
 use crate::analysis::diff_intake_disclosure::{
     BINARY_SOURCE_RECOVERY, LFS_POINTER_SOURCE_RECOVERY, binary_rendered_source_paths,
@@ -239,7 +239,7 @@ fn uncompiled_configured_limitation(
         AnalysisRecovery::new(
             AnalysisRecoveryKind::EnableLanguage,
             format!(
-                "Rebuild ripr with Cargo feature `{feature}` to analyze these files, as the inherited ripr.toml enables {}, and re-run the analysis.",
+                "Rebuild ripr with Cargo feature `{feature}` to analyze these files, as ripr.toml or project detection selects {} for this run, and re-run the analysis.",
                 language.as_str()
             ),
         )?,
@@ -425,16 +425,19 @@ pub(crate) fn run_diff_pipeline_with_oracle_policy_and_rust_config(
                 })
             })
         });
+        let from_head = loaded.effective_base.is_some();
         let result = committed_source::with_overlay(overlay.clone(), || {
-            run_pipeline_for_diff_text_with_language_config(
-                options,
-                oracle_policy,
-                languages,
-                rust_config,
-                language_config,
-                intake,
-                &loaded.text,
-            )
+            super::linguist_attributes::with_attributes_from_head(from_head, || {
+                run_pipeline_for_diff_text_with_language_config(
+                    options,
+                    oracle_policy,
+                    languages,
+                    rust_config,
+                    language_config,
+                    intake,
+                    &loaded.text,
+                )
+            })
         });
         let analyzed_revisions = match probes {
             Some(handle) => handle.join().ok(),
@@ -850,7 +853,7 @@ fn non_source_disclosure_message(changed_files: &[diff::ChangedFile]) -> Option<
         let languages = unanalyzed.into_iter().collect::<Vec<_>>().join(", ");
         return Some(format!(
             "ripr: diff changed source in languages ripr does not analyze ({languages}); \
-             no analyzable Rust, TypeScript, Python, or Perl files found. Those changes were \
+             no analyzable Rust, TypeScript/JavaScript or Python files found. Those changes were \
              not analyzed, so this empty result is not a clean pass."
         ));
     }
@@ -911,7 +914,7 @@ fn non_source_disclosure_message(changed_files: &[diff::ChangedFile]) -> Option<
     );
     Some(format!(
         "ripr: diff contained {non_source_count} non-source file(s) ({summary}); \
-         no analyzable Rust, TypeScript, Python, or Perl files found. {verdict}"
+         no analyzable Rust, TypeScript/JavaScript or Python files found. {verdict}"
     ))
 }
 
@@ -1053,7 +1056,7 @@ fn unanalyzed_source_language_limitation(
             AnalysisLimitationKind::LanguageScopeUnsupported,
             AnalysisStage::LanguageAdapter,
             AnalysisRecovery::new(
-                AnalysisRecoveryKind::InspectFailure,
+                AnalysisRecoveryKind::VerifySeparately,
                 format!(
                     "Not analyzed ({languages}): {listed}. ripr analyzes Rust, plus \
                      TypeScript/JavaScript and Python as previews; review these changes with \
@@ -1253,10 +1256,18 @@ impl OutOfScopeFiles {
 /// #9277: a scope that leaves no changed file in play is a usage error, not
 /// a clean result. The refusal names the flags and the files they removed so
 /// the operator can see which pattern missed.
-fn scope_matched_nothing_error(scope: &DiffScopeFilter, files: &OutOfScopeFiles) -> String {
+fn scope_matched_nothing_error(
+    scope: &DiffScopeFilter,
+    files: &OutOfScopeFiles,
+    letter_case_note: Option<&str>,
+) -> String {
+    // #17936: a pattern in the wrong letter case names the file it missed.
+    let letter_case = letter_case_note
+        .map(|note| format!(" {note}."))
+        .unwrap_or_default();
     format!(
         "scope_filter_matched_nothing: `{}` left none of the {} changed file(s) in scope ({}); \
-         analysis was not run and this is not a clean result. Repair route: patterns are \
+         analysis was not run and this is not a clean result.{letter_case} Repair route: patterns are \
          repository-relative (`src/lib.rs`, `crates/api`, `src/**/*.rs`); fix the pattern \
          or drop --path/--exclude to analyze the whole diff.",
         scope.flags(),
@@ -1528,8 +1539,13 @@ fn run_pipeline_for_diff_text_with_language_config(
     let diff_scope = intake.scope;
     // #9331: the scope is applied as each section's path registers, so the
     // parse-time file bound measures only what was asked for.
-    let mut parsed_diff =
-        diff::parse_unified_diff_bounded_scoped(diff_text, |path| diff_scope.admits(path))?;
+    // #17936: the same pass records patterns that miss a file only by
+    // letter case, for the refusal or the stderr note below.
+    let letter_case_misses = LetterCaseMisses::default();
+    let mut parsed_diff = diff::parse_unified_diff_bounded_scoped(diff_text, |path| {
+        letter_case_misses.observe(diff_scope, path);
+        diff_scope.admits(path)
+    })?;
     // A root file can acquire a different integer binding through another
     // target. The reversal proof needs the same contexts on both revisions.
     let single_file_patch = parsed_diff.changed_files.len() == 1
@@ -1626,8 +1642,26 @@ fn run_pipeline_for_diff_text_with_language_config(
         && lfs_pointer_sources.is_empty()
         && !refused_in_scope
     {
-        return Err(scope_matched_nothing_error(diff_scope, &out_of_scope));
+        return Err(scope_matched_nothing_error(
+            diff_scope,
+            &out_of_scope,
+            letter_case_misses.note().as_deref(),
+        ));
     }
+    // #17936: the run goes on, so a pattern that missed by letter case alone
+    // (an `--exclude` that removed nothing) would otherwise have no signal.
+    if let Some(note) = letter_case_misses.note() {
+        disclose!("{}", terminal_safe(format!("ripr: warning: {note}")));
+    }
+    // Files the repository marks `linguist-generated`/`linguist-vendored`
+    // in .gitattributes are requested scope, like `--exclude`: named in a
+    // scope note, never analyzed, never counted as skipped coverage.
+    let linguist = super::linguist_attributes::partition_linguist_marked(
+        &options.root,
+        changed_files,
+        options.git_timeout,
+    )?;
+    let changed_files = linguist.kept;
     // #10796: the scoped intake completed — publish the adapter-facing scoped
     // file count and the out-of-scope count. These are intake quantities, not
     // raw Git path counts and not adapter result counts.
@@ -1658,7 +1692,7 @@ fn run_pipeline_for_diff_text_with_language_config(
                 AnalysisLimitationKind::LanguageScopeUnsupported,
                 AnalysisStage::DiffParse,
                 AnalysisRecovery::new(
-                    AnalysisRecoveryKind::InspectFailure,
+                    AnalysisRecoveryKind::EditSource,
                     LFS_POINTER_SOURCE_RECOVERY,
                 )?,
             )
@@ -1666,6 +1700,8 @@ fn run_pipeline_for_diff_text_with_language_config(
             .with_detail(lfs_pointer_source_detail(&lfs_pointer_sources))?,
         );
     }
+    limitations.extend(linguist.note);
+    configured_exclusions.extend(linguist.exclusions);
     let mut harness_projections: Vec<crate::analysis::harness_projection::TestHarnessProjection> =
         Vec::new();
     let deleted_file_count = parsed_diff.deleted_file_count;
@@ -2224,7 +2260,8 @@ fn run_pipeline_for_diff_text_with_language_config(
             &scope_label,
         ));
     }
-    // #16130: an inherited `ripr.toml` asked for these languages, and this
+    // #16130/#17502: an inherited `ripr.toml` asked for these languages, or
+    // a `ripr.toml` without a language list kept detected Python, and this
     // binary lacks their adapters. Unlike the silent no-config case above,
     // the run was configured to read these files, so it names them in a
     // public limitation and does not read as complete over them.
@@ -2348,6 +2385,23 @@ fn run_pipeline_for_diff_text_with_language_config(
     }
 
     emit_submodule_disclosure(submodule_file_count, |message| disclose!("{message}"));
+    // #17816: ripr never examines a submodule's working tree (#15101), so an
+    // edit made inside one leaves a Git-backed run with nothing to analyze.
+    // Only that empty case pays for the index read that names them.
+    if findings.is_empty()
+        && options.diff_file.is_none()
+        && submodule_file_count == 0
+        && rust_changed_files == 0
+        && changed_files_by_language
+            .iter()
+            .all(|(_, count)| *count == 0)
+        && let Some(message) = crate::analysis::submodule_worktree_note::unread_submodule_note(
+            &options.root,
+            options.git_timeout,
+        )
+    {
+        disclose!("{message}");
+    }
     if let Some(message) = symlink_disclosure_message(symlink_file_count) {
         disclose!("{message}");
     }
@@ -2412,6 +2466,19 @@ fn run_pipeline_for_diff_text_with_language_config(
         );
     }
 
+    // An empty `--diff` input parses to nothing and needs no limitation, but
+    // a zero-item result must still say nothing was read: the input may come
+    // from a producer that wrote nothing (#17359).
+    if findings.is_empty()
+        && diff_text.trim().is_empty()
+        && let Some(diff_file) = options.diff_file.as_deref()
+    {
+        disclose!(
+            "{}",
+            empty_diff_input_disclosure(diff_file == std::path::Path::new("-"))
+        );
+    }
+
     // Disclose a truncated diff stream (#4375): at least one file section
     // parsed a textual header but no hunk body, so the producer stream ended
     // mid-diff (a CI `git diff` producer that died after the header block).
@@ -2428,10 +2495,22 @@ fn run_pipeline_for_diff_text_with_language_config(
     }
 
     // Rename metadata can register a binary file without any text hunks.
-    // That path must retain the same non-text refusal as an unrenamed blob.
-    let non_text_only = !copied_lines_read && has_only_non_text_changes(diff_text);
+    // That path must retain the same non-text refusal as an unrenamed blob
+    // (#8831): a binary section carries changed bytes ripr did not read.
+    // A diff whose only sections are file-mode changes carries no changed
+    // byte at all, so it is an empty analysis scope, not unsupported input:
+    // refusing it made the pre-commit hook block a `chmod +x src/lib.rs`
+    // commit with exit 2 (#17359). The stderr disclosure above still says
+    // nothing was analyzed.
+    let non_text_shape = if copied_lines_read {
+        None
+    } else {
+        non_text_only_shape(diff_text)
+    };
+    let binary_only = non_text_shape == Some(NonTextShape::CarriesBinary);
+    let mode_only = non_text_shape == Some(NonTextShape::ModeOnly);
     if !diff_text.trim().is_empty()
-        && ((changed_files.is_empty() && renamed_file_count == 0) || non_text_only)
+        && ((changed_files.is_empty() && renamed_file_count == 0 && !mode_only) || binary_only)
         && own_artifact_files.is_empty()
         && deleted_file_count == 0
         && submodule_file_count == 0
@@ -2439,10 +2518,9 @@ fn run_pipeline_for_diff_text_with_language_config(
         && !parser_refused_named_files
     {
         // The schema token stays `malformed_diff` (a new limitation kind is a
-        // schema change); a well-formed diff with only binary or mode changes
-        // gets its own wording so the recovery does not tell the reader to
-        // fix a valid diff.
-        let (recovery, detail) = if non_text_only {
+        // schema change); a well-formed binary diff gets its own wording so
+        // the recovery does not tell the reader to fix a valid diff.
+        let (recovery, detail) = if binary_only {
             (
                 "Run the analysis on a diff that includes the source changes; binary and file-mode changes are not analyzed.",
                 NON_TEXT_ONLY_DETAIL,
@@ -2547,10 +2625,7 @@ fn run_pipeline_for_diff_text_with_language_config(
             AnalysisLimitation::new(
                 AnalysisLimitationKind::LanguageScopeUnsupported,
                 AnalysisStage::DiffParse,
-                AnalysisRecovery::new(
-                    AnalysisRecoveryKind::InspectFailure,
-                    BINARY_SOURCE_RECOVERY,
-                )?,
+                AnalysisRecovery::new(AnalysisRecoveryKind::EditSource, BINARY_SOURCE_RECOVERY)?,
             )
             .with_affected_items(binary_sources.len() as u64)?
             .with_detail(binary_source_detail(&binary_sources))?,
@@ -2796,13 +2871,7 @@ fn limitations_from_language_runs(
                 .reason
                 .clone()
                 .unwrap_or_else(|| format!("{} adapter did not complete.", run.language));
-            let recovery_detail = match run.status {
-                LanguageRunStatus::Failed => {
-                    "Fix the failing Perl facts exporter named in the detail (exit status, \
-                     timeout, or spawn error) and re-run the analysis."
-                }
-                _ => "Inspect the adapter result and re-run the analysis.",
-            };
+            let recovery_detail = failed_run_recovery_detail(run, &detail);
             Ok(Some(
                 AnalysisLimitation::new(
                     kind,
@@ -2814,6 +2883,29 @@ fn limitations_from_language_runs(
         })
         .collect::<Result<Vec<_>, String>>()
         .map(|items| items.into_iter().flatten().collect())
+}
+
+/// Recovery text for a language run that did not complete (#17960).
+///
+/// The exporter wording belongs to a failed `perl` run only (#6828): it is the
+/// one language whose facts come from a configured external producer. An
+/// adapter that stopped on an internal error (#11132) is a ripr defect, not
+/// something in the user's project, and any other failed run gets neutral
+/// wording instead of advice about a language the project may not contain.
+fn failed_run_recovery_detail(run: &LanguageRun, reason: &str) -> &'static str {
+    if run.status != LanguageRunStatus::Failed {
+        return "Inspect the adapter result and re-run the analysis.";
+    }
+    if reason.starts_with(ADAPTER_PANIC_REASON_PREFIX) {
+        return "This is an internal ripr error, not a problem in your project. Re-run the \
+                analysis; if it repeats, report the `ripr: internal error` text printed on \
+                stderr. Findings for other languages are unaffected.";
+    }
+    if run.language == "perl" {
+        return "Fix the failing Perl facts exporter named in the detail (exit status, \
+                timeout, or spawn error) and re-run the analysis.";
+    }
+    "Inspect the failure named in the detail and re-run the analysis."
 }
 
 fn bounded_language_run_detail(language: &str, reason: &str) -> String {
@@ -3930,16 +4022,35 @@ use crate::analysis_outcome::NON_TEXT_ONLY_DETAIL;
 /// analyzes. Any other section (a bare or truncated header, a lone mode line,
 /// a malformed binary sentinel) keeps the generic malformed-diff wording.
 fn has_only_non_text_changes(diff_text: &str) -> bool {
+    non_text_only_shape(diff_text).is_some()
+}
+
+/// What a diff of only complete binary or mode-change sections carries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NonTextShape {
+    /// At least one section changes binary bytes.
+    CarriesBinary,
+    /// Every section only changes a file mode; no byte changed (#17359).
+    ModeOnly,
+}
+
+/// The shape of a diff whose every git file section is a complete binary or
+/// mode-change section with no `@@` hunk, or `None` for any other diff.
+fn non_text_only_shape(diff_text: &str) -> Option<NonTextShape> {
     let mut sections = 0usize;
     let mut section: Option<NonTextSection> = None;
     let mut all_ok = true;
+    let mut binary = false;
     for line in diff_text.lines() {
         let line = line.trim_end_matches('\r');
         if line.starts_with("@@") {
-            return false;
+            return None;
         }
         if line.starts_with("diff --git ") {
-            all_ok &= section.is_none_or(|section| section.is_complete());
+            if let Some(done) = section {
+                all_ok &= done.is_complete();
+                binary |= done.carries_binary();
+            }
             section = Some(NonTextSection::default());
             sections += 1;
             continue;
@@ -3948,8 +4059,15 @@ fn has_only_non_text_changes(diff_text: &str) -> bool {
             section.read(line);
         }
     }
-    all_ok &= section.is_none_or(|section| section.is_complete());
-    sections > 0 && all_ok
+    if let Some(done) = section {
+        all_ok &= done.is_complete();
+        binary |= done.carries_binary();
+    }
+    (sections > 0 && all_ok).then_some(if binary {
+        NonTextShape::CarriesBinary
+    } else {
+        NonTextShape::ModeOnly
+    })
 }
 
 /// What one `diff --git` section has shown of a non-text change (#15862).
@@ -3974,6 +4092,11 @@ impl NonTextSection {
             return;
         }
         self.patch = self.patch.after(line);
+    }
+
+    /// A binary sentinel or a started binary patch: the section changes bytes.
+    fn carries_binary(self) -> bool {
+        self.sentinel || self.patch != BinaryPatchState::Absent
     }
 
     /// A started binary patch must be complete, whatever mode lines precede
@@ -4063,6 +4186,19 @@ fn is_binary_sentinel(line: &str) -> bool {
 /// a diff and refused named content, so the input is not garbage.
 pub(crate) fn names_parsed_file_limitation(limitation: &AnalysisLimitation) -> bool {
     limitation.producer_stage == AnalysisStage::DiffParse && limitation.path.is_some()
+}
+
+/// Stderr note for an empty `--diff` input (#17359).
+fn empty_diff_input_disclosure(from_stdin: bool) -> &'static str {
+    if from_stdin {
+        "ripr: the diff piped on stdin is empty, so nothing was analyzed. \
+         This empty result says nothing about whether changed behavior is tested; \
+         check that the command producing the diff wrote one."
+    } else {
+        "ripr: the --diff file is empty, so nothing was analyzed. \
+         This empty result says nothing about whether changed behavior is tested; \
+         check that the --diff path points to the diff you meant."
+    }
 }
 
 /// Stderr note for a non-empty diff that parsed to zero changed files.
