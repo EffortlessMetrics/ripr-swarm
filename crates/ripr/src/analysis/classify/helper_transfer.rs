@@ -310,12 +310,28 @@ pub(crate) fn uniqueness_refusal_callee(chain: &HelperChain) -> Option<&str> {
 /// `op`), bind that hop the same way extras bind wrappers: a qualified
 /// sibling (`B::parse`) is not the hop. Bare unresolved `parse(` still
 /// enters (#7268 / #7080).
+#[cfg(test)]
 pub(crate) fn ambiguous_helper_entry_called_by_tests<'a>(
     chain: &'a HelperChain,
     index: &'a RustIndex,
 ) -> Option<&'a str> {
+    ambiguous_helper_entry_called_by_tests_of(chain, index, None)
+}
+
+/// [`ambiguous_helper_entry_called_by_tests`] for a chain resolved from
+/// `owner`, the changed function. When the uniqueness stop is the owner's
+/// own name (no hop was resolved), a test call spelled through another
+/// same-named function's self type does not enter: `ByteSize::kb(..)` is
+/// never the free `fn kb`, so a test suite that calls only the associated
+/// function leaves the free one with no test path instead of an identity
+/// unknown (#18921).
+pub(crate) fn ambiguous_helper_entry_called_by_tests_of<'a>(
+    chain: &'a HelperChain,
+    index: &'a RustIndex,
+    owner: Option<&FunctionSummary>,
+) -> Option<&'a str> {
     let stop_name = uniqueness_refusal_callee(chain)?;
-    if tests_enter_uniqueness_stop(chain, index, stop_name) {
+    if tests_enter_uniqueness_stop(chain, index, stop_name, owner) {
         return Some(stop_name);
     }
     let mut extras: Vec<&str> = direct_callers(stop_name, index)
@@ -341,13 +357,51 @@ fn uniqueness_stop_hop<'a>(chain: &'a HelperChain, stop_name: &str) -> Option<&'
         .map(|hop| &hop.caller)
 }
 
-fn tests_enter_uniqueness_stop(chain: &HelperChain, index: &RustIndex, stop_name: &str) -> bool {
+fn tests_enter_uniqueness_stop(
+    chain: &HelperChain,
+    index: &RustIndex,
+    stop_name: &str,
+    owner: Option<&FunctionSummary>,
+) -> bool {
     match uniqueness_stop_hop(chain, stop_name) {
         Some(function) => {
             tests_call_function(index, function) || tests_call_unresolved_name(index, stop_name)
         }
-        None => tests_call_name(index, stop_name),
+        // With no hop resolved, the stop is the chain's own root. When that
+        // root is the changed owner, a call spelled through a sibling's own
+        // type (`ByteSize::kb` beside a free `kb`) is not the owner (#18921).
+        None => match owner.filter(|owner| chain.hops.is_empty() && owner.name == stop_name) {
+            Some(owner) => tests_call_matching(index, stop_name, |kind| {
+                kind_is_workspace_entry(index, stop_name, kind)
+                    && !kind_names_a_sibling_type(index, owner, kind)
+            }),
+            None => tests_call_name(index, stop_name),
+        },
     }
+}
+
+/// `T::name(` where `T` is the self type of another workspace `name` and
+/// cannot be `owner`'s. Only that positive identification removes an entry:
+/// a qualifier that is no impl's self type (a module path such as
+/// `units::kb`, a type alias, a renamed import) stays whatever
+/// [`kind_is_workspace_entry`] made of it, so the owner-bound rule never
+/// turns an unresolved qualifier into "no test calls the owner" (#18921).
+fn kind_names_a_sibling_type(
+    index: &RustIndex,
+    owner: &FunctionSummary,
+    kind: &NamedEntryKind,
+) -> bool {
+    let NamedEntryKind::TypePath(self_type) = kind else {
+        return false;
+    };
+    !owner.impl_context.may_be_target_of_type_path(self_type)
+        && index.functions().iter().any(|function| {
+            function.name == owner.name
+                && matches!(
+                    &function.impl_context,
+                    FunctionImplContext::Impl { self_type: own } if own == self_type
+                )
+        })
 }
 
 fn tests_call_name(index: &RustIndex, name: &str) -> bool {
@@ -953,7 +1007,10 @@ pub(crate) fn call_sites(
         // under the bare callee name, and name identity is not callee
         // identity. Only a direct free-function call site may bind.
         if is_direct_call_site(&call.text, callee_name) {
-            let arguments = split_call_arguments_text(&call.text, callee_name)?;
+            let arguments = direct_call_paren(&call.text, callee_name).and_then(|name_start| {
+                // `direct_call_paren` is where the callee name starts.
+                call_arguments(caller, call, name_start + callee_name.len())
+            })?;
             sites.push((call.text.to_string(), arguments));
             continue;
         }
@@ -979,7 +1036,7 @@ pub(crate) fn call_sites(
         {
             continue;
         }
-        let arguments = split_call_arguments_at_paren(&call.text, paren)?;
+        let arguments = call_arguments(caller, call, paren)?;
         sites.push((call.text.to_string(), arguments));
     }
     (!sites.is_empty()).then_some(sites)
@@ -1065,12 +1122,71 @@ pub(crate) fn split_call_arguments_text(text: &str, callee_name: &str) -> Option
     None
 }
 
-/// Split the argument texts of the call whose argument list opens at
-/// byte `open_paren` in `text` (the method-call form of
-/// [`split_call_arguments_text`]).
-fn split_call_arguments_at_paren(text: &str, open_paren: usize) -> Option<Vec<String>> {
-    let after = &text[open_paren + 1..];
-    let mut arguments = Vec::new();
+/// The argument texts of `call`, whose argument list opens at byte `paren`
+/// of its recorded source line. A call fact carries only that line, so an
+/// argument list rustfmt wrapped over several lines (`self.unit(\n 1,\n)`)
+/// is completed from the caller's body, the same way the one-line spelling
+/// reads (#18009). The line must be the body's own line at `call.line`.
+pub(super) fn call_arguments(
+    caller: &FunctionSummary,
+    call: &crate::analysis::facts::CallFact,
+    paren: usize,
+) -> Option<Vec<String>> {
+    if let Some(arguments) = split_masked_call_arguments(&call.text, paren) {
+        return Some(arguments);
+    }
+    let index = call.line.checked_sub(caller.start_line)?;
+    let mut lines = caller.body.lines().skip(index);
+    if lines.next()?.trim() != call.text.trim() {
+        return None;
+    }
+    let mut text = call.text.to_string();
+    for line in lines.take(MAX_CALL_ARGUMENT_LINES) {
+        text.push('\n');
+        text.push_str(line);
+        if let Some(arguments) = split_masked_call_arguments(&text, paren) {
+            return Some(arguments);
+        }
+    }
+    None
+}
+
+/// Bound on how many following lines complete a wrapped argument list. A
+/// list that is still open after this many lines fails closed: the call is
+/// not a call site, so the chain stops rather than binding truncated text.
+const MAX_CALL_ARGUMENT_LINES: usize = 64;
+
+/// The argument texts of the list opening at `open_paren`. The list
+/// structure is found on the comment- and string-masked text (offsets are
+/// preserved), so a `)` or `,` inside a comment or literal cannot close or
+/// split the list early. The argument texts are sliced from the original; a
+/// span holding only comment lines (a comment after a trailing comma) is not
+/// an argument.
+fn split_masked_call_arguments(text: &str, open_paren: usize) -> Option<Vec<String>> {
+    let masked = crate::analysis::language::mask_rust_comments_and_strings(text);
+    let spans = argument_spans(&masked, open_paren)?;
+    let uncommented = crate::analysis::language::mask_rust_comments(text);
+    Some(
+        spans
+            .into_iter()
+            .filter_map(|(start, end)| {
+                // Read the argument back with only its comments blanked:
+                // a literal stays verbatim, a deref (`*a`) is code, and a
+                // span holding only a comment is dropped as empty.
+                let argument = uncommented.get(start..end)?.trim();
+                (!argument.is_empty()).then(|| argument.to_string())
+            })
+            .collect(),
+    )
+}
+
+/// Byte ranges of the argument texts of the call whose list opens at
+/// `open_paren` (the method-call form of [`split_call_arguments_text`]),
+/// quote- and nesting-aware; `None` when the list never closes.
+fn argument_spans(text: &str, open_paren: usize) -> Option<Vec<(usize, usize)>> {
+    let base = open_paren + 1;
+    let after = &text[base..];
+    let mut spans = Vec::new();
     let mut depth = 0usize;
     let mut literal: Option<char> = None;
     let mut escaped = false;
@@ -1091,19 +1207,13 @@ fn split_call_arguments_at_paren(text: &str, open_paren: usize) -> Option<Vec<St
             '(' | '[' => depth += 1,
             ')' | ']' => {
                 if depth == 0 {
-                    let last = after[start..at].trim();
-                    if !last.is_empty() {
-                        arguments.push(last.to_string());
-                    }
-                    return Some(arguments);
+                    spans.push((base + start, base + at));
+                    return Some(spans);
                 }
                 depth -= 1;
             }
             ',' if depth == 0 => {
-                let argument = after[start..at].trim();
-                if !argument.is_empty() {
-                    arguments.push(argument.to_string());
-                }
+                spans.push((base + start, base + at));
                 start = at + 1;
             }
             _ => {}

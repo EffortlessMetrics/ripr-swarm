@@ -287,8 +287,8 @@ is rejected, as is a duplicate `(path, function)` and any unknown field. A
 `finding_id` hashes the parsed expression, so editing a suppressed function
 changes it; the function selector ignores `finding_id` and keeps matching. It
 is exact and fails closed: another file, another function in the same file, a
-missing owner, or an owner the producer disambiguated with a `#L<line>` suffix
-(duplicate owners) never matches. Expired entries still do not apply.
+missing owner, or an owner the producer disambiguated with a `#<n>` suffix
+(duplicate owners; `#L<line>` before #18075) never matches. Expired entries still do not apply.
 
 **Stale id warning and suppression health (#14129).** An unmatched
 `finding_id` entry that is not a known ripr 0.10 id keeps its "did not match
