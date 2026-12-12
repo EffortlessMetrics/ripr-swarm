@@ -3400,7 +3400,7 @@ pub(crate) fn owner_call_relation(
                 })
         })
     };
-    if (contains_call_name(&test.body_text, &owner.name) || observes_generic_call())
+    if (contains_test_call_name(test, &owner.name) || observes_generic_call())
         && !owner_name_shadowed_by_unrelated_import(test, owner, alias_map, workspace_root)
         // Shadow guard (#4102): a test body that declares its own
         // `function <owner>(...)` / `const <owner> = ...` (or a destructured
@@ -6943,8 +6943,130 @@ pub(crate) fn contains_call_name(body_text: &str, call_name: &str) -> bool {
 
 /// Call or JSX render of a bare identifier from the test's own file.
 fn contains_call_or_jsx_name(test: &TypeScriptTest, name: &str) -> bool {
-    contains_call_name(&test.body_text, name)
+    contains_test_call_name(test, name)
         || super::jsx_render::contains_jsx_element_name(&test.file, &test.body_text, name)
+}
+
+/// A bare call of `name` in the test body, including a call with explicit
+/// type arguments (`create<State>()(...)`, #6655) in a TypeScript test file.
+pub(crate) fn contains_test_call_name(test: &TypeScriptTest, name: &str) -> bool {
+    contains_call_name(&test.body_text, name)
+        || (is_typescript_syntax_file(&test.file)
+            && contains_generic_call_name(&test.body_text, name))
+}
+
+/// `.ts` / `.tsx` / `.mts` / `.cts`: files TypeScript parses, where
+/// `name<T>(x)` is a generic call. In a JavaScript file the same text is two
+/// comparisons, so it never counts as a call there.
+fn is_typescript_syntax_file(file: &Path) -> bool {
+    matches!(
+        file.extension().and_then(|ext| ext.to_str()),
+        Some("ts" | "tsx" | "mts" | "cts")
+    )
+}
+
+/// Longest type-argument list followed for a generic call (bytes).
+const MAX_GENERIC_TYPE_ARGUMENTS_LEN: usize = 512;
+
+/// `name<...>(` with the same call boundary, comment and string guards as
+/// [`contains_call_name`]. The type-argument list is located by bracket
+/// balance and then confirmed by the TypeScript parser as the type arguments
+/// of a call whose callee is the bare identifier `name`, the same standard
+/// `generic_owner_argument_list` applies to an observed expression. A list
+/// the scan cannot balance within the bound is no call (fail-closed). A
+/// list spread over several lines is no call either: the local-binding
+/// reader reads one initializer line, so its arguments would stay unread
+/// and a pinned boundary would read as a missing one (#18650 review).
+pub(crate) fn contains_generic_call_name(body_text: &str, name: &str) -> bool {
+    if name.is_empty() {
+        return false;
+    }
+    body_text.match_indices(name).any(|(idx, _)| {
+        let after = &body_text[idx + name.len()..];
+        let Some(open) = after.find(|ch: char| !ch.is_whitespace()) else {
+            return false;
+        };
+        if !after[open..].starts_with('<')
+            || !has_call_boundary(body_text, idx)
+            || line_prefix_looks_like_comment_or_string(body_text, idx)
+            || inside_block_comment(body_text, idx)
+        {
+            return false;
+        }
+        let Some(close) = type_argument_list_end(&after[open..]) else {
+            return false;
+        };
+        let end = idx + name.len() + open + close;
+        // The whole call, name through the argument list's `)`, must sit on
+        // one line: the local-binding reader reads one initializer line, so
+        // a break before `(` or inside the arguments would relate a call
+        // whose arguments stay unread (#18650 review).
+        let rest = &body_text[end..];
+        let gap = rest.len() - rest.trim_start_matches([' ', '\t']).len();
+        if body_text[idx..end].contains('\n')
+            || !rest[gap..].starts_with('(')
+            || !argument_list_closes_on_line(&rest[gap..])
+        {
+            return false;
+        }
+        let candidate = format!("{}()", &body_text[idx..end]);
+        let allocator = oxc_allocator::Allocator::default();
+        let Ok(Expression::CallExpression(call)) =
+            oxc_parser::Parser::new(&allocator, &candidate, oxc_span::SourceType::ts())
+                .parse_expression()
+        else {
+            return false;
+        };
+        call.type_arguments.is_some()
+            && matches!(&call.callee, Expression::Identifier(id) if id.name == name)
+    })
+}
+
+/// Whether the argument list opening `text` closes before the line ends.
+fn argument_list_closes_on_line(text: &str) -> bool {
+    let mut depth = 0usize;
+    for ch in text.chars() {
+        match ch {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => {
+                let Some(next) = depth.checked_sub(1) else {
+                    return false;
+                };
+                depth = next;
+                if depth == 0 {
+                    return true;
+                }
+            }
+            '\n' => return false,
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Byte length of the leading `<...>` list in `text` (through its closing
+/// `>`), by bracket balance. `=>` inside a function type does not close it.
+fn type_argument_list_end(text: &str) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut previous = '\0';
+    for (offset, ch) in text.char_indices() {
+        if offset > MAX_GENERIC_TYPE_ARGUMENTS_LEN {
+            return None;
+        }
+        match ch {
+            '<' | '(' | '[' | '{' => depth += 1,
+            '>' if previous == '=' => {}
+            '>' | ')' | ']' | '}' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return (ch == '>').then_some(offset + 1);
+                }
+            }
+            _ => {}
+        }
+        previous = ch;
+    }
+    None
 }
 
 fn has_call_boundary(body_text: &str, idx: usize) -> bool {
