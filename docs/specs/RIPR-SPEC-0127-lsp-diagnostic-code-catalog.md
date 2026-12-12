@@ -346,7 +346,7 @@ test-sufficiency claim.
   covers production constructors for pending, overflow, and unsupported
   markers: they keep their existing wire recovery ids and resolve to the
   catalog metadata for those families.
-- `analysis_pending_tests.rs::analysis_pending_marker_names_a_running_attempt_instead_of_asking_to_start_one`
+- `crates/ripr/src/lsp/backend/delivery_selection_parity_tests/analysis_pending_tests.rs::analysis_pending_marker_names_a_running_attempt_instead_of_asking_to_start_one`
   pins the pull marker's `analysis_running` route while an attempt is queued
   or running and the return to `save_or_refresh` after a failed state with no
   recorded failure;
@@ -361,17 +361,17 @@ test-sufficiency claim.
   pins `analysis_running` on a push save that retries a failed attempt; and
   `analysis_pending_tests.rs::analysis_pending_blocked_routes_win_over_a_running_attempt`
   pins blocked routes over a running attempt (#14447).
-- `lsp/tests.rs::hover_without_evidence_states_are_distinct_and_static` and
+- `crates/ripr/src/lsp/tests.rs::hover_without_evidence_states_are_distinct_and_static` and
   the two `backend.rs::pull_disclosure_dedup_tests::no_evidence_hover_*` tests pin the in-progress
   and clean-workspace hover states against their discriminating negatives
   (idle session, snapshot without `no_changed_lines`).
 - The existing LSP diagnostic unit tests continue to pass unchanged, pinning
   the byte-identical emitted code strings for known kinds.
-- `lsp/tests.rs::out_of_root_document_names_the_root_instead_of_save_then_refresh`
+- `crates/ripr/src/lsp/tests.rs::out_of_root_document_names_the_root_instead_of_save_then_refresh`
   pins the `outside_analyzed_root` pull marker, result id and workspace-status
   reason for a file outside the root, against an in-root never-saved file
   that keeps `save_then_refresh` (#15462).
-- `lsp/tests.rs::non_file_document_keeps_save_then_refresh_outside_a_root`
+- `crates/ripr/src/lsp/tests.rs::non_file_document_keeps_save_then_refresh_outside_a_root`
   pins that a buffer with no admitted file path (an `untitled:` document)
   keeps `no_analyzed_saved_content` while a root is set, and that no root
   keeps the stored reason (#15462).

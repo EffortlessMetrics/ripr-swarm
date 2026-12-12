@@ -3151,7 +3151,7 @@ strong assertions is retained.
   `property_read` relation and its Decision 10 credit, applied by
   `static_limits.rs` (L5) and `classify.rs`, pinned by
   `property_read_tests.rs` and `py-spec0233-ex30-property`.
-- `oracles.rs` (`is_property_compare`: idempotence and loop-variable identity
+- `crates/ripr/src/analysis/language/python/oracles.rs` (`is_property_compare`: idempotence and loop-variable identity
   checks, rule 25), pinned by `property_assertion_tests.rs` and the
   `py-grid-*-property` corpus cases.
 - `crates/ripr/src/analysis/language/python/package_aliases.rs`: rule 33,
