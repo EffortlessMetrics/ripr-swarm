@@ -139,6 +139,7 @@ analysis latency, runtime mutation outcomes, test adequacy, or correctness.
 | --- | --- |
 | `crates/ripr/src/lsp/diagnostics.rs` | identity, canonicalization, normalized digest |
 | `crates/ripr/src/lsp/backend.rs` | per-URI refresh comparison and telemetry |
+| `crates/ripr/src/lsp/backend/refresh_orchestrator.rs` | accepted refresh attempts, pending handoff and cancellation on drop |
 | `crates/ripr/src/lsp/tests.rs` | publication-plan regression coverage |
 | `fixtures/boundary_gap/expected/lsp-diagnostics.json` | wire-shape fixture |
 
