@@ -1879,6 +1879,7 @@ impl ReExportIndex {
             && self.star_edges.is_empty()
             && self.import_forwards.is_empty()
             && self.commonjs_forwards.is_empty()
+            && self.namespace_exports.is_empty()
         {
             return;
         }
@@ -1935,11 +1936,38 @@ impl ReExportIndex {
             };
             let barrel = self.canonical_module(&module);
             for (local, member) in test.namespace_member_calls_in_file() {
-                if *local != import.local || member == "default" || replaced(member) {
+                if *local != import.local {
+                    continue;
+                }
+                // A dotted member is a call through `export * as ns` links
+                // (`z.core.util.fn()`, #18086): every link but the last must
+                // resolve to a namespace re-export, the last is the export.
+                let segments: Vec<&str> = member.split('.').collect();
+                let Some((last, links)) = segments.split_last() else {
+                    continue;
+                };
+                if segments
+                    .iter()
+                    .any(|segment| *segment == "default" || segment.is_empty() || replaced(segment))
+                {
+                    continue;
+                }
+                let mut from = module.clone();
+                let mut broken = false;
+                for link in links {
+                    match self.resolve_namespace_export(&from, link, 0, &mut Vec::new(), &mocked) {
+                        Some(next) => from = next,
+                        None => {
+                            broken = true;
+                            break;
+                        }
+                    }
+                }
+                if broken {
                     continue;
                 }
                 let ExportResolution::Found(target_module, target_name) =
-                    self.resolve_export(&module, member, 0, &mut Vec::new(), &mocked)
+                    self.resolve_export(&from, last, 0, &mut Vec::new(), &mocked)
                 else {
                     continue;
                 };
@@ -2347,6 +2375,47 @@ pub(crate) fn barrel_namespace_receivers(
         }
     }
     receivers
+}
+
+/// `(local, path)` for each call the test makes through `export * as ns`
+/// links of an ES namespace import of a barrel (`z.core.util.fn()`, #18086)
+/// whose chain resolves to `owner`'s own export: `path` is the dotted
+/// `core.util.fn`. The final segment must be spelled like the owner.
+pub(crate) fn barrel_namespace_chain_calls(
+    test: &TypeScriptTest,
+    owner: &TypeScriptOwner,
+) -> Vec<(String, String)> {
+    if test.barrel_namespace_members_in_file.is_empty() {
+        return Vec::new();
+    }
+    let owner_module = normalized_module_path(&owner.file);
+    test.barrel_namespace_members_in_file
+        .iter()
+        .filter(|member| {
+            member
+                .member
+                .rsplit_once('.')
+                .is_some_and(|(_, last)| last == owner.name)
+                && lands_on_owner(&member.module, &member.name, &owner_module, owner)
+        })
+        .map(|member| (member.local.clone(), member.member.clone()))
+        .collect()
+}
+
+/// Whether `body` calls `local.<path>(` with plain `.` links and a call
+/// boundary before `local` (not a comment or string); optional-chain and
+/// non-null spellings between links stay unrelated (fail closed).
+fn contains_namespace_chain_call(body: &str, local: &str, path: &str) -> bool {
+    if !is_safe_javascript_identifier(local) || !path.split('.').all(is_safe_javascript_identifier)
+    {
+        return false;
+    }
+    let needle = format!("{local}.{path}(");
+    body.match_indices(needle.as_str()).any(|(idx, _)| {
+        has_member_call_boundary(body, idx)
+            && !line_prefix_looks_like_comment_or_string(body, idx)
+            && !inside_block_comment(body, idx)
+    })
 }
 
 /// Whether the test body replaces or spies on a member of the `require()`
@@ -3532,6 +3601,17 @@ pub(crate) fn owner_call_relation(
             && !local_identifier_declared_in_test_body(&test.body_text, local)
             && !enclosing_scope_shadows(test, local)
     }) {
+        return Some(TypeScriptRelationKind::ReExportChainFollowed);
+    }
+    // A call through `export * as ns` links, `z.core.util.owner(...)` (#18086).
+    if barrel_namespace_chain_calls(test, owner)
+        .iter()
+        .any(|(local, path)| {
+            contains_namespace_chain_call(&test.body_text, local, path)
+                && !local_identifier_declared_in_test_body(&test.body_text, local)
+                && !enclosing_scope_shadows(test, local)
+        })
+    {
         return Some(TypeScriptRelationKind::ReExportChainFollowed);
     }
     // CommonJS barrel reached through a `require()` namespace (#15284).

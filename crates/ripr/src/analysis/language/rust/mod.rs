@@ -2962,6 +2962,7 @@ impl RustAdapter {
             workspace::split_unreadable_unchanged_files(&options.root, rust_files, &changed_paths);
         unreadable_unchanged_paths.extend(unreadable_files);
         unreadable_unchanged_paths.sort();
+        let discovered_rust_file_count = rust_files.len();
         let analyzable_rust_files = rust_files
             .into_iter()
             .filter(|path| !generated_sources.contains(path))
@@ -3368,6 +3369,24 @@ impl RustAdapter {
             analyzable_rust_files.len(),
             !unreadable_unchanged_paths.is_empty(),
         );
+        // A runnable test can be missing from the index when a harness or cfg
+        // is unsupported. Offer a first test only when the files themselves
+        // also give no reason to look for an existing one.
+        let first_rust_test = workspace_index_complete
+            && index.tests().is_empty()
+            && options.test_harnesses.is_empty()
+            && discovered_rust_file_count == analyzable_rust_files.len()
+            && index.non_utf8_sources.is_empty()
+            && index.include_limitations.is_empty()
+            && analyzable_rust_files.iter().all(|path| {
+                workspace::seeds_repo_seams(path, &source_role_context)
+                    && !rust_index::path_may_hold_unindexed_rust_tests(path)
+                    && index.files().get(path).is_some_and(|file| {
+                        !file.used_lexical_fallback
+                            && file.unresolved_property_macros.is_empty()
+                            && !rust_index::mentions_rust_test_marker(&file.source)
+                    })
+            });
         let index_file_set: std::collections::BTreeSet<&PathBuf> = index_files.iter().collect();
         // #5316: instant (and any run with unchanged tests excluded) must not
         // emit definite `no_static_path` without searching omitted test files.
@@ -4047,6 +4066,17 @@ impl RustAdapter {
                 }
                 if let Some(edges) = &dependency_edges {
                     edges.disclose_dependent_test_host(&mut finding, &changed.path);
+                }
+                if first_rust_test
+                    && finding.class == crate::domain::ExposureClass::NoStaticPath
+                    && finding.static_limit_kind.is_none()
+                    && finding.is_candidate_actionable()
+                    && finding.probe.owner.is_some()
+                    && finding.recommended_next_step.as_deref()
+                        == Some(crate::domain::NO_STATIC_PATH_NEXT_STEP)
+                {
+                    finding.recommended_next_step =
+                        Some(crate::domain::NO_INDEXED_RUST_TESTS_NEXT_STEP.to_string());
                 }
                 push_retained_finding(&mut findings, finding);
             }

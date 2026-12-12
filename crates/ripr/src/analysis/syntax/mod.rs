@@ -42,7 +42,7 @@ pub(crate) use owner_pin::{
     AssertionContextRefusal, HelperLoan, MacroBindingCandidates, MacroBindingKind,
     MacroBindingSite, OwnerPinAssertions, TRUSTED_MACRO_NAMES, attribute_settles_test_outcome,
     constant_table_call_column, constant_table_column, constant_table_column_around,
-    direct_literal_call_column, empty_local_macro_invocation_ranges,
+    direct_literal_call_column, eager_doctest_let_macros, empty_local_macro_invocation_ranges,
     empty_macro_binding_ambiguities, err_return_guard_key, literal_root_macro_exports,
     local_empty_macro_names, macro_binding_scan, macro_call_is_statement, node_has_macro_escape,
     opaque_row_names, owner_pin_assertions, owner_pin_assertions_with_default_features,
