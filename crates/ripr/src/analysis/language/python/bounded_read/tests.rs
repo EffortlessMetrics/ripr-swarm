@@ -110,7 +110,13 @@ fn non_utf8_file_is_an_io_failure_not_a_size_limit() -> Result<(), String> {
     let Err(err) = &outcome else {
         return Err(format!("decode failure must fail, got {outcome:?}"));
     };
-    assert!(matches!(err, CappedReadError::Io(_)), "got {err:?}");
+    assert!(
+        matches!(
+            err,
+            CappedReadError::Read(SourceReadFailure::Encoding { declared: None, .. })
+        ),
+        "got {err:?}"
+    );
     assert!(err.reason().contains("decode"));
     Ok(())
 }
@@ -409,4 +415,95 @@ fn committed_history_overlay_supplies_head_bytes_under_the_same_caps() {
         outcome.limits
     );
     assert!(outcome.io_failures.is_empty(), "{:?}", outcome.io_failures);
+}
+
+#[test]
+fn python_source_encoding_follows_the_first_two_physical_lines() -> Result<(), String> {
+    let cases: &[(&[u8], Option<&str>)] = &[
+        (b"# -*- coding: latin-1 -*-\n# caf\xe9", Some("latin-1")),
+        (
+            b"#!/usr/bin/python\r\n # coding=iso-8859-1\r\n#\xff",
+            Some("iso-8859-1"),
+        ),
+        (
+            b"# caf\xe9\r# malformed coding: @ then coding: latin1\r#\xff",
+            Some("latin1"),
+        ),
+        (b"# coding: utf-8\n# coding: latin-1\n#\xff", Some("utf-8")),
+        (b"x = 1\n# coding: latin-1\n#\xff", None),
+        (b"# first\n\n# coding: latin-1\n#\xff", None),
+        (b"x = '# coding: latin-1'\n#\xff", None),
+        (b"# CODING: latin-1\n#\xff", None),
+    ];
+    for (source, expected) in cases {
+        let result = committed_source_capped(source.to_vec(), 256, 256);
+        assert!(
+            matches!(result, Err(CappedReadError::Read(SourceReadFailure::Encoding { ref declared, .. })) if declared.as_deref() == *expected),
+            "{source:?}: {result:?}"
+        );
+    }
+    let mut long_cookie = format!("# coding: {}\n#", "e".repeat(1024)).into_bytes();
+    long_cookie.push(0xff);
+    let long_error = committed_source_capped(long_cookie, 2048, 2048)
+        .err()
+        .ok_or_else(|| "expected a source encoding error".to_string())?;
+    assert!(long_error.reason().len() < 512);
+    // The same bytes C3 A9 produce two characters in Latin-1 and one in
+    // UTF-8. Only the UTF-8 declaration can use the existing diff reader.
+    let ambiguous = b"# coding: ISO_8859_1\ns = '\xc3\xa9'\n";
+    let Err(_) = committed_source_capped(ambiguous.to_vec(), 256, 256) else {
+        return Err("a Latin-1 declaration over non-ASCII bytes decoded".to_string());
+    };
+    // CPython reads each of these as Latin-1: its codec lookup treats `.`
+    // like `_`, and its tokenizer accepts `iso-latin-1`.
+    for name in [
+        "iso.8859.1",
+        "ISO.8859.1",
+        "iso8859.1",
+        "ISO8859.1",
+        "iso.8859.1.1987",
+        "iso.ir.100",
+        "iso-latin-1",
+        "ISO-LATIN-1",
+    ] {
+        let mut source = format!("# coding: {name}\ns = '").into_bytes();
+        source.extend_from_slice(b"\xc3\xa9'\n");
+        let Err(_) = committed_source_capped(source, 256, 256) else {
+            return Err(format!("`{name}` over non-ASCII bytes decoded as UTF-8"));
+        };
+    }
+    committed_source_capped(b"# coding: utf-8\ns = '\xc3\xa9'\n".to_vec(), 256, 256)
+        .map_err(|error| format!("utf-8 declaration refused: {error:?}"))?;
+    committed_source_capped(b"# coding: latin-1\ns = 2\n".to_vec(), 256, 256)
+        .map_err(|error| format!("ASCII Latin-1 source refused: {error:?}"))?;
+    Ok(())
+}
+
+#[test]
+fn python_encoding_disclosure_bounds_samples_and_counts_other_skips() -> Result<(), String> {
+    use crate::analysis::language::read_limit_disclosure::MAX_READ_LIMIT_SAMPLE_PATHS;
+    let dir = TempDir::new("encoding-sample");
+    let mut files = Vec::new();
+    for index in 0..MAX_READ_LIMIT_SAMPLE_PATHS + 2 {
+        let name = format!("test_{index:02}.py");
+        dir.write(&name, b"# coding: latin-1\n# caf\xe9\n");
+        files.push(PathBuf::from(name));
+    }
+    dir.write("anonymous.py", b"# \xff\xfe");
+    files.push(PathBuf::from("anonymous.py"));
+    files.push(PathBuf::from("missing.py"));
+    let read = read_workspace_sources_capped(&dir.0, &files, 512, 4096);
+    let limitations = read.read_failure_limitations(&[])?;
+    assert_eq!(limitations.len(), MAX_READ_LIMIT_SAMPLE_PATHS + 2);
+    assert_eq!(
+        limitations.iter().filter(|row| row.path.is_some()).count(),
+        MAX_READ_LIMIT_SAMPLE_PATHS
+    );
+    assert!(limitations.iter().any(|row| row.path.is_none()
+        && row.affected_items == Some(3)
+        && row.recovery.detail.contains("re-encode")));
+    assert!(limitations.iter().any(|row| row.path.is_none()
+        && row.affected_items == Some(1)
+        && row.recovery.detail.contains("readable regular files")));
+    Ok(())
 }
