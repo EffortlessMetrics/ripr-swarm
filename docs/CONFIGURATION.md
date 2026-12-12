@@ -909,13 +909,13 @@ from the command palette; see the note after the table):
 
 These are not configured directly. They are surfaced through the command
 palette and from LSP code actions when diagnostics carry the required
-finding or seam data. Nine commands appear in the command palette:
-`ripr.restartServer`, `ripr.refreshDiagnostics`, `ripr.selectWorkspaceRoot`,
-`ripr.showOutput`, `ripr.showStatus`, `ripr.diagnoseSetup`,
-`ripr.openSettings`, `ripr.startOrContinueRepair` and
-`ripr.copyRepairPacketAtCursor`. The rest are hidden from it
-(`commandPalette` `when: "false"` in `editors/vscode/package.json`) and are
-reached from ripr code actions and other ripr surfaces; the
+finding or seam data. The command palette lists the commands that
+`editors/vscode/package.json` does not hide with a `commandPalette`
+`when: "false"` entry, among them `ripr.restartServer`,
+`ripr.refreshDiagnostics`, `ripr.selectWorkspaceRoot`, `ripr.showOutput`,
+`ripr.showStatus`, `ripr.diagnoseSetup`, `ripr.openSettings`,
+`ripr.startOrContinueRepair` and `ripr.copyRepairPacketAtCursor`. The hidden
+ones are reached from ripr code actions and other ripr surfaces; the
 payload-bound ones, such as `ripr.copySuggestedAssertion` and
 `ripr.openRelatedTest`, only work on a diagnostic's payload (#8586). Repair actions such as
 `ripr.copyAgentRepairCommand` require a repair-eligible seam; listing a
