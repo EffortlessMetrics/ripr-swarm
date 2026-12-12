@@ -62,6 +62,9 @@ fn direct_callee_wrappers_preserve_reach_and_observation() -> Result<(), String>
         "(<T>f)(1)",
         "(((f satisfies T)!) as T)(1)",
         "(f /* café */ as\n T) (1)",
+        "(f) /* (fake) */ (1)",
+        "(f as T) // ignored\n (1)",
+        "(() => { return (f as\n T)(1); })()",
     ] {
         let finding = check("f", &format!("expect({expression}).toBe(3);"))?;
         assert_eq!(finding.class, ExposureClass::Exposed, "{expression}");
@@ -98,6 +101,14 @@ fn values_and_indirect_callees_do_not_become_direct_calls() -> Result<(), String
         "const f = (n: number) => n + 2; expect((f as T)(1)).toBe(3);",
     )?;
     assert_eq!(shadow.class, ExposureClass::NoStaticPath);
+    for declaration in [
+        "type I = { [(f as T)(1)]: number };",
+        "interface I { [(f as T)(1)]: number }",
+        "declare class I { [(f as T)(1)]: number; }",
+    ] {
+        let finding = check("f", &format!("{declaration} expect(0).toBe(3);"))?;
+        assert_eq!(finding.class, ExposureClass::NoStaticPath, "{declaration}");
+    }
     Ok(())
 }
 

@@ -1,7 +1,7 @@
 //! Direct calls through parentheses and erased TypeScript syntax (#19168).
 
 use super::runtime_expression;
-use oxc_ast::ast::{CallExpression, Expression, Program};
+use oxc_ast::ast::{CallExpression, Comment, Declaration, Expression, Program};
 use oxc_ast_visit::{Visit, walk};
 use oxc_span::GetSpan;
 use std::borrow::Cow;
@@ -11,26 +11,56 @@ use std::borrow::Cow;
 pub(super) fn direct_call_source<'s>(program: &Program<'_>, source: &'s str) -> Cow<'s, str> {
     // Avoid a second walk for files without a possible wrapped callee.
     if !source
-        .match_indices('(')
-        .any(|(at, _)| source[..at].trim_end().ends_with([')', '!']))
+        .match_indices([')', '!'])
+        .any(|(at, _)| source[at + 1..].trim_start().starts_with(['(', '/']))
     {
         return Cow::Borrowed(source);
     }
     let mut calls = Calls {
         source,
         text: Cow::Borrowed(source),
+        comments: &program.comments,
     };
     calls.visit_program(program);
     calls.text
 }
 
-struct Calls<'s> {
+struct Calls<'s, 'a> {
     source: &'s str,
     text: Cow<'s, str>,
+    comments: &'a [Comment],
 }
 
-impl<'a> Visit<'a> for Calls<'_> {
-    // Computed property names in a type literal do not execute.
+impl Calls<'_, '_> {
+    /// Skip only parser-confirmed comments between the callee and arguments.
+    fn open_paren(&self, end: usize, call_end: usize) -> Option<usize> {
+        let mut after = self.source.get(end..call_end)?.trim_start();
+        if after.starts_with('/') {
+            let first = self
+                .comments
+                .partition_point(|c| (c.span.start as usize) < end);
+            for comment in &self.comments[first..] {
+                if comment.span.start as usize != call_end - after.len() {
+                    break;
+                }
+                after = self
+                    .source
+                    .get(comment.span.end as usize..call_end)?
+                    .trim_start();
+            }
+        }
+        after.starts_with('(').then_some(call_end - after.len())
+    }
+}
+
+impl<'a> Visit<'a> for Calls<'_, '_> {
+    // Computed keys inside erased types and ambient declarations do not run.
+    fn visit_declaration(&mut self, declaration: &Declaration<'a>) {
+        if !declaration.is_type() && !declaration.declare() {
+            walk::walk_declaration(self, declaration);
+        }
+    }
+
     fn visit_ts_type(&mut self, _: &oxc_ast::ast::TSType<'a>) {}
 
     fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
@@ -42,21 +72,22 @@ impl<'a> Visit<'a> for Calls<'_> {
             let span = call.callee.span();
             let start = span.start as usize;
             let end = span.end as usize;
-            let after = self.source[end..call.span.end as usize].trim_start();
-            if after.starts_with('(') {
-                let open = call.span.end as usize - after.len();
+            if let Some(open) = self.open_paren(end, call.span.end as usize) {
                 let spelling = &self.source[name.span.start as usize..name.span.end as usize];
-                // Right-align the identifier against the argument list. Keep
-                // byte offsets outside the wrapper and the original line count
-                // even with multiline types or multibyte comments.
-                let mut replacement: String = self.source[start..open]
+                // Keep "name(" together on the first line. Some readers
+                // reparse the body, and a newline after `return` would end
+                // the statement. Preserve every argument's line and offset.
+                let breaks: String = self.source[start..open]
                     .chars()
                     .filter(|ch| matches!(ch, '\n' | '\r'))
                     .collect();
-                let spaces = open - start - spelling.len() - replacement.len();
+                let spaces = open - start - spelling.len() - breaks.len();
+                let mut replacement = String::with_capacity(open + 1 - start);
                 replacement.extend(std::iter::repeat_n(' ', spaces));
                 replacement.push_str(spelling);
-                self.text.to_mut().replace_range(start..open, &replacement);
+                replacement.push('(');
+                replacement.push_str(&breaks);
+                self.text.to_mut().replace_range(start..=open, &replacement);
             }
         }
         walk::walk_call_expression(self, call);
