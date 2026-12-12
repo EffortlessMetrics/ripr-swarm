@@ -168,6 +168,19 @@ fn exclusions_are_weak_only_when_the_comparison_succeeds() {
         assert_eq!(read(observed, "false"), EXACT, "{observed}");
     }
     assert_eq!(read("new Set([get(1)]).has(2)", "false"), RELATIONAL);
+    assert_eq!(read("get(1) !== false", "true"), RELATIONAL);
+    assert_eq!(read("(get(1) > 0) !== true", "false"), RELATIONAL);
+    assert_eq!(read("false !== (get(1) > 0)", "true"), RELATIONAL);
+    assert_eq!(read("true !== Boolean(get(1))", "false"), SMOKE);
+    for observed in [
+        "(get(1) === 2) !== false",
+        "false !== (get(1) === 2)",
+        "(get(1) !== 2) !== true",
+        "!(get(1) === 2) !== true",
+        "Boolean(get(1) === 2) !== false",
+    ] {
+        assert_eq!(read(observed, "true"), EXACT, "{observed}");
+    }
 }
 
 #[test]

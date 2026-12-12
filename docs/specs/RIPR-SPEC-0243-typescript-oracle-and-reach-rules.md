@@ -812,8 +812,9 @@ For a fixed boolean expectation, regrade these actual expressions.
   negation, `Boolean` or this conditional because `!(get(x) === 2)`
   can discriminate 2.
 - Follow an already projected value through `&& true`, `|| false` and
-  strict equality to another fixed boolean, accounting for polarity.
-  Stop after eight nested projection steps. A second dynamic operand
+  a comparison to another fixed boolean, accounting for polarity.
+  In particular, `(get(x) === 2) !== false` still pins 2. Stop after
+  eight nested projection steps. A second dynamic operand
   could carry independent exact evidence and keeps the current grade.
 - A structural assertion on two singleton arrays or two single-property
   objects with the same static key compares the elements or values.

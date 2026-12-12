@@ -178,7 +178,7 @@ fn fixed_boolean(expr: &Expression<'_>) -> Option<bool> {
 }
 
 /// A Boolean wrapper around an exact comparison keeps that comparison.
-fn truthiness(operand: &Expression<'_>) -> Option<Projection> {
+fn wraps_equality(operand: &Expression<'_>) -> bool {
     let mut operand = operand.get_inner_expression();
     loop {
         match operand {
@@ -186,15 +186,19 @@ fn truthiness(operand: &Expression<'_>) -> Option<Projection> {
                 operand = u.argument.get_inner_expression();
             }
             Expression::CallExpression(call) if global_name(&call.callee) == Some("Boolean") => {
-                operand = single_argument(call)?;
+                let Some(value) = call.arguments.first().and_then(Argument::as_expression) else {
+                    return false;
+                };
+                operand = value.get_inner_expression();
             }
             _ => break,
         }
     }
-    if matches!(operand, Expression::BinaryExpression(b) if b.operator.is_equality()) {
-        return None;
-    }
-    Some(Projection::Truthiness)
+    matches!(operand, Expression::BinaryExpression(b) if b.operator.is_equality())
+}
+
+fn truthiness(operand: &Expression<'_>) -> Option<Projection> {
+    (!wraps_equality(operand)).then_some(Projection::Truthiness)
 }
 
 fn projection(expr: &Expression<'_>, want: bool, depth: u8) -> Option<Projection> {
@@ -208,24 +212,28 @@ fn projection(expr: &Expression<'_>, want: bool, depth: u8) -> Option<Projection
             if op.is_compare() || op.is_relational() {
                 return Some(Projection::Relational);
             }
-            if matches!(
+            let unequal = matches!(
                 op,
                 BinaryOperator::Inequality | BinaryOperator::StrictInequality
-            ) && want
-            {
-                // A successful exclusion rules out one value. An unsuccessful
-                // one can pin it exactly, as in (get(x) !== 2) === false.
-                return Some(Projection::Relational);
-            }
-            if op == BinaryOperator::StrictEquality {
+            );
+            if unequal || op == BinaryOperator::StrictEquality {
                 for (side, other) in [(&binary.left, &binary.right), (&binary.right, &binary.left)]
                 {
-                    if let Some(b) = fixed_boolean(other) {
-                        return projection(side, want == b, depth + 1);
+                    let Some(b) = fixed_boolean(other) else {
+                        continue;
+                    };
+                    // An outer inequality can affirm an exact comparison:
+                    // (get(x) === 2) !== false still pins 2.
+                    let inner_want = if unequal { want != b } else { want == b };
+                    let inner = projection(side, inner_want, depth + 1);
+                    if !unequal || inner.is_some() || wraps_equality(side) {
+                        return inner;
                     }
                 }
             }
-            None
+            // For a value of unknown type, success only excludes one value.
+            // A failed exclusion can pin it, as in (get(x) !== 2) === false.
+            (unequal && want).then_some(Projection::Relational)
         }
         Expression::UnaryExpression(u) if u.operator == UnaryOperator::LogicalNot => {
             truthiness(&u.argument)
