@@ -585,7 +585,7 @@ pub(crate) fn render_human_triage(
                         );
                     } else {
                         out.push_str(
-                            "  Safe next action: preview-language evidence is advisory; the repair packet is blocked by the named static limitation, not by missing fields; resolve the limitation and rerun preview evidence before acting\n",
+                            "  Safe next action: preview-language evidence is advisory; a named analysis limit, not a missing field, keeps this finding from a repair packet; follow the Next step below by hand, then rerun `ripr check`\n",
                         );
                     }
                 }

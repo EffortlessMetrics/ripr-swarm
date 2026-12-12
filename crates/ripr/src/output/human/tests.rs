@@ -5003,7 +5003,7 @@ fn preview_limited_safe_action_names_limitation_block_when_no_fields_missing() {
 
     assert!(rendered.contains("State: preview language, advisory only"));
     assert!(rendered.contains(
-        "  Safe next action: preview-language evidence is advisory; the repair packet is blocked by the named static limitation, not by missing fields; resolve the limitation and rerun preview evidence before acting\n"
+        "  Safe next action: preview-language evidence is advisory; a named analysis limit, not a missing field, keeps this finding from a repair packet; follow the Next step below by hand, then rerun `ripr check`\n"
     ));
     assert!(!rendered.contains("complete the missing repair-packet fields before acting"));
     assert!(!rendered.contains("the repair packet is complete but remains advisory"));
@@ -5048,7 +5048,7 @@ fn preview_limited_safe_action_uses_closed_packet_line_without_static_limit_kind
         ),
         "{rendered}"
     );
-    assert!(!rendered.contains("blocked by the named static limitation"));
+    assert!(!rendered.contains("a named analysis limit, not a missing field"));
     assert!(!rendered.contains("complete the missing repair-packet fields"));
 }
 
