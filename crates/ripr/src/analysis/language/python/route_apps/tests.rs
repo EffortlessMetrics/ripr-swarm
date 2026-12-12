@@ -38,8 +38,10 @@ fn relation(
     let mut owners = Vec::new();
     let mut facts_by_file = BTreeMap::new();
     let mut fixture_defs: BTreeMap<PathBuf, Vec<_>> = BTreeMap::new();
+    let mut side_by_file = BTreeMap::new();
     for (path, source) in files {
         let facts = extract_source_facts(Path::new(path), source);
+        side_by_file.insert(PathBuf::from(path), fixtures::side_effects_of(&facts));
         if path.starts_with("tests/") {
             fixture_defs.insert(PathBuf::from(path), facts.fixtures);
             continue;
@@ -48,8 +50,15 @@ fn relation(
         facts_by_file.insert(PathBuf::from(path), facts.route_apps);
     }
     apply_route_app_aliases(&mut owners, &facts_by_file);
-    let mut tests = extract_source_facts(Path::new("tests/test_route.py"), test).tests;
+    let test_facts = extract_source_facts(Path::new("tests/test_route.py"), test);
+    side_by_file.insert(
+        PathBuf::from("tests/test_route.py"),
+        fixtures::side_effects_of(&test_facts),
+    );
+    let mut tests = test_facts.tests;
     fixtures::attach_fixture_defs(&mut tests, &fixture_defs);
+    // Every conftest the workspace holds is in `files`; none is unreadable.
+    fixtures::mark_isolated_fixture_defs(&mut tests, &fixture_defs, &side_by_file, |_| false);
     let owner = owners
         .iter()
         .find(|candidate| candidate.name == owner)
@@ -91,6 +100,34 @@ fn a_client_fixture_over_the_factory_is_identified() -> Result<(), String> {
         ("tests/conftest.py", parameter),
     ];
     assert_eq!(relation(&files, "reports", test)?, UNIDENTIFIED);
+    Ok(())
+}
+
+#[test]
+fn a_factory_client_another_fixture_can_rebind_is_unidentified() -> Result<(), String> {
+    // #19407: rebinding the factory changes the application the client
+    // builds, as rebinding an application name does (#19385).
+    let conftest = "import pytest\nfrom fastapi.testclient import TestClient\n\nfrom app import reports\nfrom app.reports import build_app\n\n\n@pytest.fixture\ndef client():\n    return TestClient(build_app())\n";
+    let test =
+        "def test_route(client):\n    assert client.get(\"/reports\").json() == {\"rows\": 4}\n";
+    let files = [("app/reports.py", REPORTS), ("tests/conftest.py", conftest)];
+    assert_eq!(relation(&files, "reports", test)?, IDENTIFIED);
+    // An autouse fixture that patches the factory.
+    let autouse = format!(
+        "{conftest}\n\n@pytest.fixture(autouse=True)\ndef fake_factory(monkeypatch):\n    monkeypatch.setattr(reports, \"build_app\", lambda: None)\n"
+    );
+    let files = [("app/reports.py", REPORTS), ("tests/conftest.py", &autouse)];
+    assert_eq!(relation(&files, "reports", test)?, UNIDENTIFIED);
+    // The same fixture runs only when requested without autouse...
+    let requested_only = autouse.replace("(autouse=True)", "");
+    let files = [
+        ("app/reports.py", REPORTS),
+        ("tests/conftest.py", &requested_only),
+    ];
+    assert_eq!(relation(&files, "reports", test)?, IDENTIFIED);
+    // ...and a test that requests it gets the patched factory.
+    let requests = "def test_route(client, fake_factory):\n    assert client.get(\"/reports\").json() == {\"rows\": 4}\n";
+    assert_eq!(relation(&files, "reports", requests)?, UNIDENTIFIED);
     Ok(())
 }
 
