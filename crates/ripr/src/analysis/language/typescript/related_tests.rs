@@ -2162,7 +2162,12 @@ impl ReExportIndex {
         if classes.is_empty()
             || (self.entries.is_empty()
                 && self.star_edges.is_empty()
-                && self.import_forwards.is_empty())
+                && self.import_forwards.is_empty()
+                && !classes.default_modules.iter().any(|(module, name)| {
+                    self.local_exports
+                        .get(module)
+                        .is_some_and(|exports| exports.contains(name))
+                }))
         {
             return;
         }
@@ -2176,7 +2181,7 @@ impl ReExportIndex {
                     let imports =
                         self.with_class_barrel_imports(test, classes, alias_map, workspace_root)?;
                     for (before, after) in test.imports_in_file.iter().zip(&imports) {
-                        if before != after {
+                        if before.source != after.source {
                             locals.insert((normalized_path(&test.file), after.local.clone()));
                         }
                     }
@@ -2254,7 +2259,8 @@ impl ReExportIndex {
     /// the chain or at its end, a mock the test cannot resolve, an ambiguous,
     /// cyclic or over-deep chain, a name that resolves to anything that is
     /// not a class declaration the owners index knows, and namespace or
-    /// unresolved imports all leave the import as written.
+    /// unresolved imports all leave the import as written. A named binding
+    /// of the default class itself is canonicalized in place (#18991).
     pub(crate) fn with_class_barrel_imports(
         &self,
         test: &TypeScriptTest,
@@ -2285,15 +2291,26 @@ impl ReExportIndex {
                         else {
                             return None;
                         };
-                        // A direct import of the declaring module (or an own
-                        // rename export) is not a barrel hop.
-                        if target_module == module || mocked(&target_module) {
+                        if mocked(&target_module) {
                             return None;
                         }
-                        let imported_as = if target_name == "default" {
+                        // `export default class C {}` followed by `export { C }`
+                        // exposes the same class twice. Only the exact local
+                        // export qualifies: `export { Other as C }` does not.
+                        let dual_export = classes.default_modules.get(&target_module)
+                            == Some(&target_name)
+                            && self
+                                .local_exports
+                                .get(&target_module)
+                                .is_some_and(|exports| exports.contains(&target_name));
+                        if target_module == module {
+                            return dual_export
+                                .then(|| (import.source.clone(), "default".to_string()));
+                        }
+                        let imported_as = if target_name == "default" || dual_export {
                             classes
                                 .default_modules
-                                .contains(&target_module)
+                                .contains_key(&target_module)
                                 .then(|| "default".to_string())
                         } else {
                             classes
@@ -2301,13 +2318,16 @@ impl ReExportIndex {
                                 .contains(&(target_module.clone(), target_name.clone()))
                                 .then_some(target_name)
                         }?;
-                        Some((target_module, imported_as))
+                        Some((
+                            relative_module_specifier(&test.file, &target_module),
+                            imported_as,
+                        ))
                     });
                 match target {
-                    Some((target_module, imported_as)) => {
+                    Some((source, imported_as)) => {
                         changed = true;
                         TypeScriptImport {
-                            source: relative_module_specifier(&test.file, &target_module),
+                            source,
                             imported: Some(imported_as),
                             local: import.local.clone(),
                             namespace: false,
@@ -2429,7 +2449,7 @@ fn body_declares_class(body_text: &str, name: &str) -> bool {
 #[derive(Debug, Default)]
 pub(crate) struct ExportedClasses {
     named: HashSet<(String, String)>,
-    default_modules: HashSet<String>,
+    default_modules: HashMap<String, String>,
 }
 
 impl ExportedClasses {
@@ -2441,7 +2461,9 @@ impl ExportedClasses {
             };
             let module = normalized_module_path(&owner.file);
             if owner.class_default_export {
-                classes.default_modules.insert(module.clone());
+                classes
+                    .default_modules
+                    .insert(module.clone(), class_name.to_string());
             }
             classes.named.insert((module, class_name.to_string()));
         }
@@ -5174,9 +5196,12 @@ pub(crate) fn class_method_owner_call_relation(
     if class_names.is_empty() {
         return false;
     }
+    // In `obj. /* comment */ Alias.method()`, Alias is a property, not the
+    // imported class. Mask the comment before checking the receiver boundary.
+    let masked = classifier::ts_mask_literals_and_comments(&test.body_text);
     class_names
         .iter()
-        .any(|class_name| contains_member_call_name(&test.body_text, class_name, &owner.name))
+        .any(|class_name| contains_member_call_name(&masked, class_name, &owner.name))
 }
 
 /// `true` when a binding outside the test body but inside the file-level
@@ -5211,30 +5236,31 @@ pub(crate) fn class_names_for_class_method_owner(
     // whole-module `require` binds, under any local name; a named binding
     // reads a static property of it, not the class (#16252).
     let commonjs_whole_class = owner.class_default_export && owner.commonjs_default_export;
+    // For `export default class C`, C is a local declaration name. A
+    // separate named export C can even refer to another class (#18991).
+    let exported = if owner.class_default_export {
+        "default"
+    } else {
+        class_name
+    };
     for import in &test.imports_in_file {
         if import.namespace != commonjs_whole_class
+            || import.imported.as_deref() != Some(exported)
             || !import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root)
         {
             continue;
         }
-        if commonjs_whole_class {
-            if import.imported.as_deref() == Some("default")
-                && !test.written_locals_in_file.contains(&import.local)
-                && !test.imports_in_file.iter().any(|other| {
+        if owner.class_default_export
+            && (test.written_locals_in_file.contains(&import.local)
+                || test.imports_in_file.iter().any(|other| {
                     other.local == import.local
                         && (other.imported != import.imported
                             || other.namespace != import.namespace)
-                })
-                && !local_identifier_declared_in_test_body(&test.body_text, &import.local)
-                && !body_declares_class_named(&test.body_text, &import.local)
-                && !enclosing_scope_shadows(test, &import.local)
-            {
-                push_unique_string(&mut names, import.local.clone());
-            }
+                }))
+        {
             continue;
         }
-        if import.imported.as_deref() == Some(class_name)
-            && !local_identifier_declared_in_test_body(&test.body_text, &import.local)
+        if !local_identifier_declared_in_test_body(&test.body_text, &import.local)
             && !body_declares_class_named(&test.body_text, &import.local)
             && !enclosing_scope_shadows(test, &import.local)
         {
@@ -8080,8 +8106,10 @@ pub(crate) fn contains_member_call_name(
     .iter()
     .any(|needle| {
         body_text.match_indices(needle.as_str()).any(|(idx, _)| {
-            has_member_call_boundary(body_text, idx)
-                && !line_prefix_looks_like_comment_or_string(body_text, idx)
+            let prefix = body_text[..idx].trim_end();
+            let root = prefix.ends_with("...")
+                || (has_member_call_boundary(body_text, idx) && !prefix.ends_with('.'));
+            root && !line_prefix_looks_like_comment_or_string(body_text, idx)
                 && !inside_block_comment(body_text, idx)
         })
     })

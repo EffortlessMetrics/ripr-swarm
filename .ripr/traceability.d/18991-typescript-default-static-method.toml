@@ -1,0 +1,8 @@
+[[extend]]
+id = "RIPR-SPEC-0243"
+code = ["crates/ripr/src/analysis/language/typescript/related_tests.rs"]
+tests = [
+  "crates/ripr/tests/typescript_default_static_method.rs::static_method_follows_the_export_under_its_local_name",
+  "crates/ripr/tests/typescript_default_static_method.rs::a_different_binding_cannot_stand_in_for_the_default_class",
+  "crates/ripr/tests/typescript_default_static_method.rs::spread_is_not_a_property_access",
+]
