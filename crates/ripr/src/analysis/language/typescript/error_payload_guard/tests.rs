@@ -868,3 +868,90 @@ fn a_message_object_gets_no_credit_when_another_site_throws_the_pinned_message()
         ));
     }
 }
+
+#[test]
+fn a_class_only_change_is_pinned_by_a_class_check_and_not_by_a_message_check() {
+    use TypeScriptErrorPayloadKind as Kind;
+    // #17989: only the built-in class differs, so both versions carry the
+    // same message for the same call.
+    let facts = ErrorChangeFacts::read(
+        Some(r#"throw new RangeError("negative value");"#),
+        r#"throw new TypeError("negative value");"#,
+    );
+    assert!(facts.builtin_class_only);
+    assert!(!facts.message_only);
+    let credits = |kind, expected: &str| error_payload_credits(&payload(kind, expected), &facts);
+    assert!(!credits(Kind::ThrowsLiteral, r#""negative value""#));
+    assert!(!credits(Kind::RejectsThrowLiteral, r#""negative value""#));
+    assert!(!credits(Kind::ThrowsRegex, "/^negative value$/"));
+    assert!(!credits(
+        Kind::ThrowsObject,
+        r#"{ message: "negative value" }"#
+    ));
+    assert!(!credits(
+        Kind::RejectsMatchObject,
+        r#"{ message: "negative value" }"#
+    ));
+    assert!(!credits(
+        Kind::AssertThrowsObject,
+        r#"{ message: "negative value" }"#
+    ));
+    assert!(!credits(Kind::AssertThrowsRegex, "/^negative value$/"));
+    assert!(!credits(
+        Kind::AssertThrowsRegex,
+        r"/^\w+: negative value$/"
+    ));
+    // A payload that names the class is on one side only.
+    assert!(credits(Kind::ThrowsClass, "RangeError"));
+    assert!(credits(
+        Kind::RejectsMatchObject,
+        r#"{ name: "RangeError", message: "negative value" }"#
+    ));
+    assert!(credits(
+        Kind::AssertThrowsObject,
+        r#"{ name: "RangeError", message: "negative value" }"#
+    ));
+    assert!(credits(
+        Kind::AssertThrowsRegex,
+        "/^RangeError: negative value$/"
+    ));
+    assert!(credits(
+        Kind::AssertThrowsRegex,
+        r"/^RangeError: \w+ value$/"
+    ));
+}
+
+#[test]
+fn a_class_only_change_needs_the_same_other_tokens_and_built_in_classes() {
+    let read = |old: &str, new: &str| ErrorChangeFacts::read(Some(old), new).builtin_class_only;
+    assert!(read(
+        r#"if (a) throw new RangeError("x");"#,
+        r#"if (a) throw new TypeError("x");"#
+    ));
+    assert!(read(
+        "throw new RangeError(msg);",
+        "throw new TypeError(msg);"
+    ));
+    // The message changes too.
+    assert!(!read(
+        r#"throw new RangeError("x");"#,
+        r#"throw new TypeError("y");"#
+    ));
+    // The same class.
+    assert!(!read(
+        r#"throw new RangeError("x");"#,
+        r#"throw new RangeError("x");"#
+    ));
+    // A user class may build its own message.
+    assert!(!read(
+        r#"throw new InputError("x");"#,
+        r#"throw new TypeError("x");"#
+    ));
+    // The guard before the throw changes too.
+    assert!(!read(
+        r#"if (a) throw new RangeError("x");"#,
+        r#"if (b) throw new TypeError("x");"#
+    ));
+    // A pure addition has no old side.
+    assert!(!ErrorChangeFacts::read(None, r#"throw new TypeError("x");"#).builtin_class_only);
+}

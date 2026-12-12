@@ -1,0 +1,335 @@
+//! A changed literal argument of a call to a short-circuiting local closure
+//! (#18096).
+//!
+//! `permitted("medication")` to `permitted("note")` where the owner defines
+//! `def permitted(name): return user is None or user.has_perm(name)` changes
+//! the result only for a call whose `user` lets the argument be read. A strong
+//! exact-value assertion whose every call leaves `user` at `None` passes
+//! before and after the edit, so reach plus a strong oracle does not
+//! discriminate it.
+//!
+//! The rule reads one shape: the edit changes one scalar literal that is the
+//! sole argument of `name(<literal>)`; `name` is the owner's one nested
+//! `def name(p): return <guard> or|and ...`; `<guard>` is `Z`, `not Z`,
+//! `Z is None` or `Z is not None` over an owner parameter `Z` that the owner
+//! never rebinds and `p` never appears in; and every strong related call
+//! binds `Z` to a literal that settles the connective (`or` on a true guard,
+//! `and` on a false one), so the argument is never read. Any other callee
+//! shape, a guard the calls leave open, an unreadable binding, or no call at
+//! all, leaves the verdict to the other rules.
+
+use super::PythonOwner;
+use super::assertion_selection::PythonAssertionFocus;
+use super::boundary::{literal_value, strong_owner_call_values};
+use super::discriminators::python_string_literal_value;
+use super::module_constants::closure_owner_scope_names;
+use super::related_tests::PythonRelatedCandidate;
+use super::term_activation::PythonTermEvidence;
+use crate::domain::{OwnerKind, ValueContext};
+use crate::value_origins::LocatedValueFact as ValueFact;
+use rustpython_parser::ast::{self, Expr, Mod, Stmt};
+use rustpython_parser::{Mode, Tok, lexer::lex};
+
+type Token = (Tok, String);
+
+/// The closure called by the changed line, and the argument edit.
+struct ChangedClosureCall {
+    callee: String,
+    old: String,
+    new: String,
+}
+
+/// How the closure's first operand reads the free variable.
+enum GuardShape {
+    Truthy,
+    Falsy,
+    IsNone,
+    IsNotNone,
+}
+
+/// The settled connective of a closure body.
+struct ClosureGuard {
+    free: String,
+    shape: GuardShape,
+    /// `or` returns at a true guard; `and` at a false one.
+    settles_when: bool,
+    operand: String,
+}
+
+/// Inactive-argument evidence for a changed line, or None when the change is
+/// not the supported shape or any strong related call leaves the guard open.
+pub(super) fn python_inactive_closure_argument_evidence(
+    old_line: &str,
+    new_line: &str,
+    owner: &PythonOwner,
+    owner_source: &str,
+    related_candidates: &[PythonRelatedCandidate<'_>],
+    focus: &PythonAssertionFocus,
+) -> Option<PythonTermEvidence> {
+    if !matches!(
+        owner.owner_kind,
+        Some(OwnerKind::Function | OwnerKind::Method | OwnerKind::ClassMethod)
+    ) {
+        return None;
+    }
+    let call = changed_closure_call(old_line, new_line)?;
+    let guard = closure_guard(owner, owner_source, &call.callee)?;
+    let rows = strong_owner_call_values(owner, related_candidates, focus)?;
+    if rows.is_empty() {
+        return None;
+    }
+    let mut observed_values = Vec::new();
+    for row in &rows {
+        let value = row.values.get(&guard.free)?;
+        if guard_value(&guard.shape, value)? != guard.settles_when {
+            return None;
+        }
+        observed_values.push(ValueFact {
+            file: Some(row.file.clone()),
+            line: row.line,
+            text: row.text.clone(),
+            value: format!("{} = {value}", guard.free),
+            context: ValueContext::FunctionArgument,
+        });
+    }
+    crate::analysis::classify::sort_value_facts(&mut observed_values);
+    let discriminator = if guard.settles_when {
+        format!("not ({})", guard.operand)
+    } else {
+        guard.operand.clone()
+    };
+    Some(PythonTermEvidence {
+        reason: format!(
+            "static evidence settles `{callee}` on `{operand}` in every strong related test call ({free} is bound to a value that returns before the argument is read), so `{callee}({old})` and `{callee}({new})` give those calls the same result",
+            callee = call.callee,
+            operand = guard.operand,
+            free = guard.free,
+            old = call.old,
+            new = call.new,
+        ),
+        infection: format!(
+            "Related tests reach the changed call, but every strong related test call settles `{}` before it reads its argument.",
+            call.callee
+        ),
+        discriminator,
+        observed_values,
+    })
+}
+
+/// The one literal argument both lines pass to a `name(...)` call, as spelled.
+fn changed_closure_call(old_line: &str, new_line: &str) -> Option<ChangedClosureCall> {
+    let indent = |line: &str| line.len() - line.trim_start().len();
+    if old_line.get(..indent(old_line)) != new_line.get(..indent(new_line)) {
+        return None;
+    }
+    let old = spellings(old_line)?;
+    let new = spellings(new_line)?;
+    if old.len() != new.len() {
+        return None;
+    }
+    let differing: Vec<usize> = (0..new.len())
+        .filter(|&i| old[i].0 != new[i].0 || old[i].1 != new[i].1)
+        .collect();
+    let [i] = differing.as_slice() else {
+        return None;
+    };
+    let i = *i;
+    let scalar = |tok: &Tok| {
+        matches!(
+            tok,
+            Tok::Int { .. } | Tok::Float { .. } | Tok::None | Tok::True | Tok::False
+        ) || matches!(tok, Tok::String { kind, .. } if !kind.is_any_fstring())
+    };
+    let at = |offset: isize| new.get(i.checked_add_signed(offset)?);
+    let attribute = matches!(at(-3), Some((Tok::Dot, _)));
+    let callee = match (at(-2), at(-1), at(1)) {
+        (Some((Tok::Name { .. }, name)), Some((Tok::Lpar, _)), Some((Tok::Rpar, _)))
+            if !attribute && scalar(&old[i].0) && scalar(&new[i].0) =>
+        {
+            name.clone()
+        }
+        _ => return None,
+    };
+    // Two spellings of one value (`1000`, `1_000`) are no change.
+    let unseparated = |text: &str| literal_value(text).unwrap_or_else(|| text.to_string());
+    if unseparated(&old[i].1) == unseparated(&new[i].1) {
+        return None;
+    }
+    Some(ChangedClosureCall {
+        callee,
+        old: old[i].1.clone(),
+        new: new[i].1.clone(),
+    })
+}
+
+fn spellings(line: &str) -> Option<Vec<Token>> {
+    let text = line.trim();
+    let mut tokens = Vec::new();
+    let mut code_end = 0usize;
+    for result in lex(text, Mode::Module) {
+        let (tok, range) = result.ok()?;
+        if tok == Tok::Newline {
+            continue;
+        }
+        let (start, end) = (usize::from(range.start()), usize::from(range.end()));
+        code_end = code_end.max(end);
+        tokens.push((tok, text.get(start..end)?.to_string()));
+    }
+    text.get(code_end..)
+        .is_some_and(|rest| rest.trim().is_empty())
+        .then_some(tokens)
+}
+
+/// The closure `callee` as the owner's one top-level `def` of that name, when
+/// its body is one `return <guard> or|and ...` over an owner parameter.
+fn closure_guard(owner: &PythonOwner, owner_source: &str, callee: &str) -> Option<ClosureGuard> {
+    let lines: Vec<&str> = owner_source
+        .lines()
+        .skip(owner.start_line.checked_sub(1)?)
+        .take(owner.end_line.checked_sub(owner.start_line)? + 1)
+        .collect();
+    let indent = lines
+        .first()
+        .map(|line| line.len() - line.trim_start().len())?;
+    let text: String = lines
+        .iter()
+        .map(|line| line.get(indent..).unwrap_or_default())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let Ok(Mod::Module(module)) =
+        super::source_facts::parse_module_result(std::path::Path::new("<owner>"), &text)
+    else {
+        return None;
+    };
+    let [Stmt::FunctionDef(function)] = module.body.as_slice() else {
+        return None;
+    };
+    // The callee name and the guarded variable are each bound once in the
+    // owner's scope: the nested `def` and the owner's parameter.
+    let names = closure_owner_scope_names(&function.args, &function.body, &text)?;
+    if names.iter().filter(|name| name.as_str() == callee).count() != 1
+        || owner
+            .parameters
+            .iter()
+            .any(|parameter| parameter.name == callee)
+    {
+        return None;
+    }
+    let closure = function.body.iter().find_map(|statement| match statement {
+        Stmt::FunctionDef(inner) if inner.name.as_str() == callee => Some(inner),
+        _ => None,
+    })?;
+    let args = closure.args.as_ref();
+    let [argument] = args.args.as_slice() else {
+        return None;
+    };
+    if !args.posonlyargs.is_empty()
+        || !args.kwonlyargs.is_empty()
+        || args.vararg.is_some()
+        || args.kwarg.is_some()
+        || !closure.decorator_list.is_empty()
+    {
+        return None;
+    }
+    let [Stmt::Return(returned)] = closure.body.as_slice() else {
+        return None;
+    };
+    let Some(Expr::BoolOp(operation)) = returned.value.as_deref() else {
+        return None;
+    };
+    let settles_when = match operation.op {
+        ast::BoolOp::Or => true,
+        ast::BoolOp::And => false,
+    };
+    let (free, shape, operand) = guard_operand(operation.values.first()?)?;
+    let parameter = argument.def.arg.as_str();
+    if free == parameter
+        || !owner
+            .parameters
+            .iter()
+            .any(|candidate| candidate.name == free)
+        || names.iter().filter(|name| name.as_str() == free).count() != 1
+    {
+        return None;
+    }
+    Some(ClosureGuard {
+        free,
+        shape,
+        settles_when,
+        operand,
+    })
+}
+
+fn guard_operand(expression: &Expr) -> Option<(String, GuardShape, String)> {
+    match expression {
+        Expr::Name(name) => {
+            let id = name.id.to_string();
+            Some((id.clone(), GuardShape::Truthy, id))
+        }
+        Expr::UnaryOp(unary) if matches!(unary.op, ast::UnaryOp::Not) => {
+            let Expr::Name(name) = unary.operand.as_ref() else {
+                return None;
+            };
+            let id = name.id.to_string();
+            Some((id.clone(), GuardShape::Falsy, format!("not {id}")))
+        }
+        Expr::Compare(compare) => {
+            let Expr::Name(name) = compare.left.as_ref() else {
+                return None;
+            };
+            let ([op], [Expr::Constant(constant)]) =
+                (compare.ops.as_slice(), compare.comparators.as_slice())
+            else {
+                return None;
+            };
+            if !matches!(constant.value, ast::Constant::None) {
+                return None;
+            }
+            let id = name.id.to_string();
+            match op {
+                ast::CmpOp::Is => Some((id.clone(), GuardShape::IsNone, format!("{id} is None"))),
+                ast::CmpOp::IsNot => Some((
+                    id.clone(),
+                    GuardShape::IsNotNone,
+                    format!("{id} is not None"),
+                )),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// The guard's truth value for a bound literal; None when the value is not a
+/// literal this reader can judge.
+fn guard_value(shape: &GuardShape, value: &str) -> Option<bool> {
+    let is_none = match value.trim() {
+        "None" => Some(true),
+        text if text == "True"
+            || text == "False"
+            || python_string_literal_value(text).is_some()
+            || literal_value(text).is_some() =>
+        {
+            Some(false)
+        }
+        _ => None,
+    }?;
+    let truthy = match value.trim() {
+        "None" | "False" => false,
+        "True" => true,
+        text => match python_string_literal_value(text) {
+            Some(string) => !string.is_empty(),
+            None => text
+                .replace('_', "")
+                .parse::<f64>()
+                .map(|number| number != 0.0)
+                .ok()?,
+        },
+    };
+    Some(match shape {
+        GuardShape::Truthy => truthy,
+        GuardShape::Falsy => !truthy,
+        GuardShape::IsNone => is_none,
+        GuardShape::IsNotNone => !is_none,
+    })
+}
