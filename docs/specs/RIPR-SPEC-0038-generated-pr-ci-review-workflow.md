@@ -100,7 +100,9 @@ the one remote ref that holds it, then the `Run ripr check` step runs with it:
   merge base with it; a full checkout runs no `--depth` or `--deepen`, and a
   failed fetch warns and leaves the repair message to `ripr check`;
 - restores ripr's analysis cache under `runner.temp` (`RIPR_CACHE_DIR`) with a
-  commit-pinned `actions/cache` when the `cache` input is `true` (default);
+  commit-pinned `actions/cache/restore` when the `cache` input is `true`
+  (default), and after a completed check saves it with `actions/cache/save`
+  only when the check wrote a cache file and the restore was not an exact hit;
 - writes the report to a fresh per-invocation file (output `report`) and the job
   log, a text report also to the job summary, and the exit status to output
   `exit-code`; `ripr check` exit codes are unchanged, so findings stay advisory;
