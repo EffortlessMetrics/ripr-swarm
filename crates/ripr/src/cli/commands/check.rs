@@ -1161,6 +1161,18 @@ fn check_inner(
             // `help_request` already consumed `--all` alongside `--help`; here
             // it has no `--help` to widen, so it is still an unknown argument.
             "--all" => return Err(unknown_argument("check", "--all")),
+            // #17342: `ripr check help` is a help request in the wrong order,
+            // not a path; as a scope it only failed later with
+            // scope_filter_matched_nothing. `--path help` still scopes to a
+            // path of that name.
+            "help" => {
+                return Err(
+                    "`help` after `ripr check` is not a path. For check's help, run \
+                            `ripr help check`; to limit the run to a path named `help`, pass \
+                            `--path help`."
+                        .into(),
+                );
+            }
             // #14307: a bare argument is a `--path` scope, like `git diff
             // PATH`; it shares --path's matching and fail-closed refusal.
             path if !path.is_empty() && !path.starts_with('-') => {
@@ -1708,7 +1720,7 @@ fn check_inner(
         // Post-subject-config snapshot: the candidate tree's config won.
         envelope_input = input.clone();
     }
-    for warning in &config.deprecation_warnings {
+    for warning in &config.load_warnings {
         eprintln!("ripr: warning: {warning}");
     }
     if let Some(custody) = fanout_custody.as_mut() {
@@ -2261,6 +2273,29 @@ fn check_inner(
                 err,
             )
         })?;
+    }
+    // #17771: say where a configured base came from. Only when the run
+    // actually used `analysis.base_ref` (no explicit --base/--diff and the
+    // resolved base is the configured ref); stderr only, so stdout and
+    // machine formats are unchanged.
+    if !quiet
+        && !base_explicitly_provided
+        && !input_diff_file_is_some
+        && candidate_tree.is_none()
+        && !format.is_repo_scope()
+        && let Some(base) = output.base.as_deref()
+        && crate::config::configured_base_ref(&limited_check_input.root)
+            .ok()
+            .flatten()
+            .as_deref()
+            == Some(base)
+    {
+        eprintln!(
+            "{}",
+            terminal_safe(format!(
+                "ripr: base `{base}` (from analysis.base_ref in ripr.toml). Pass `--base <ref>` to compare against another ref."
+            ))
+        );
     }
     // RIPR-SPEC-0083: disclose when no scope was provided and the result is empty.
     // #4012: gate on what was actually analyzed, not on what was typed. A

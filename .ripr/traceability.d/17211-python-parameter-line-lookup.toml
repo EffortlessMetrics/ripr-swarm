@@ -1,0 +1,4 @@
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = ["crates/ripr/src/analysis/language/python/python_tests.rs::source_fact_extraction_stays_linear_on_a_large_module"]
+code = ["crates/ripr/src/analysis/language/python/term_activation.rs"]
