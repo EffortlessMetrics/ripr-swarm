@@ -2618,9 +2618,11 @@ configure the workflow, so changing a mode never means editing the file:
   result without opening the Actions run; `false` turns it off. Each row names
   where the change is, the changed code with its function's short name, and
   what the tests may miss: the missing check when RIPR has one, otherwise the
-  row's reason (#17807). A clean pull
-  request gets no comment, and a comment left by an earlier push is updated to
-  say the findings are gone. It is skipped for fork and Dependabot pull
+  row's reason (#17807). A pull request with nothing to look at on its changed
+  lines gets no comment, and a comment left by an earlier push is updated to
+  say the findings are gone. Spots in unchanged code near the change never
+  post a comment on their own; when the comment is shown they are one line
+  after the findings (#17806). It is skipped for fork and Dependabot pull
   requests, whose token cannot write; those still get the job summary, check
   annotations and SARIF. Only the comment `github-actions[bot]` posted is ever
   updated. When `RIPR_GATE_MODE` lets the gate fail the job (any value other

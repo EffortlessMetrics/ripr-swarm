@@ -446,12 +446,105 @@ fn changed_line_limitation_survives_off_line_context_and_a_bounded_report() -> R
     let body = body_for(&g, &GateState::default())?;
     assert!(body.contains("Changed-line findings requiring manual review: 1"));
     assert!(body.contains("no_static_path in is_stable"));
-    assert!(body.contains("Repository context outside the changed lines: 1"));
+    assert!(body.contains("RIPR also noted 1 spot in unchanged code near this change"));
     assert!(!body.contains("hidden by policy") && !body.contains("…and"));
     let mut capped = guidance(vec![]);
     capped["analysis_scope"] = json!({"cap_omitted_seams":2});
     let body = body_for(&capped, &GateState::default())?;
-    assert!(body.contains("reported subset") && !body.contains("found no weak-evidence"));
+    assert!(body.contains("may be incomplete") && !body.contains("found no weak-evidence"));
+    Ok(())
+}
+
+/// #17806: context rows (unchanged code near the change) and a cap that
+/// those rows filled do not make a comment appear; a cap that may have
+/// dropped a changed-line seam, or a document that does not say, still
+/// discloses an incomplete list.
+#[test]
+fn context_and_a_context_filled_cap_post_no_comment() -> Result<(), String> {
+    let context_row = json!({"summary_reason": "no_safe_changed_line_placement"});
+    let mut context_only = guidance(vec![]);
+    context_only["summary_only"] = json!([context_row.clone(), context_row.clone()]);
+    context_only["summary"] = json!({"summary_only": 2});
+    context_only["analysis_scope"] = json!({"cap_omitted_seams": 8,
+        "cap_omitted_seams_may_include_changed_lines": false});
+    let state = GateState::default();
+    assert_eq!(
+        summary_request(&context_only, &json!([]), "7", "abcdef0123", RUN, &state),
+        None
+    );
+
+    // An earlier comment is corrected to the clean text, context last.
+    let earlier = json!([[{"id": 5, "user": {"login": "github-actions[bot]", "type": "Bot"},
+        "body": "<!-- ripr:summary -->\nold"}]]);
+    let request = summary_request(&context_only, &earlier, "7", "abcdef0123", RUN, &state)
+        .ok_or("expected an update")?;
+    let body = request.payload["body"].as_str().ok_or("body")?;
+    assert!(
+        body.contains("found no weak-evidence spots on the changed lines"),
+        "{body}"
+    );
+    assert!(
+        body.contains("RIPR also noted 2 spots in unchanged code near this change; they are in the full report."),
+        "{body}"
+    );
+    assert!(!body.contains("may be incomplete"), "{body}");
+
+    // A cap that may have dropped a changed-line seam, or a producer that
+    // does not say, keeps the incomplete-list disclosure.
+    for scope in [
+        json!({"cap_omitted_seams": 8, "cap_omitted_seams_may_include_changed_lines": true}),
+        json!({"cap_omitted_seams": 8}),
+    ] {
+        let mut capped = context_only.clone();
+        capped["analysis_scope"] = scope.clone();
+        let body = body_for(&capped, &state)?;
+        assert!(body.contains("may be incomplete"), "{scope}: {body}");
+        assert!(!body.contains("found no weak-evidence"), "{scope}: {body}");
+    }
+    Ok(())
+}
+
+/// #17806 with #17884: context rows do not hide changed preview-language
+/// files. Together they still start no comment, and an earlier comment is
+/// corrected to the not-clean preview note with the context line last.
+#[test]
+fn context_with_unlisted_preview_files_is_never_called_clean() -> Result<(), String> {
+    let mut g = guidance(vec![]);
+    g["summary_only"] = json!([{"summary_reason": "no_safe_changed_line_placement"}]);
+    g["summary"] = json!({"summary_only": 1});
+    g["warnings"] = json!([{
+        "kind": "other",
+        "message": "preview_language_findings_not_projected: findings for the changed preview-language files (app.py) are not projected",
+    }]);
+    let state = GateState::default();
+    assert_eq!(
+        summary_request(&g, &json!([]), "7", "ab", RUN, &state),
+        None
+    );
+    let earlier = json!([[{"id": 5, "user": {"login": "github-actions[bot]", "type": "Bot"},
+        "body": "<!-- ripr:summary -->\nold"}]]);
+    let request =
+        summary_request(&g, &earlier, "7", "ab", RUN, &state).ok_or("expected an update")?;
+    let body = request.payload["body"].as_str().ok_or("body")?;
+    assert!(!body.contains("found no weak-evidence"), "{body}");
+    let preview = body.find("not a clean result for them").ok_or(body)?;
+    let context = body
+        .find("RIPR also noted 1 spot in unchanged code")
+        .ok_or("context")?;
+    assert!(preview < context, "{body}");
+    Ok(())
+}
+
+#[test]
+fn context_follows_the_changed_line_table() -> Result<(), String> {
+    let mut g = guidance(vec![row("src/lib.rs", 2)]);
+    g["summary_only"] = json!([{"summary_reason": "no_safe_changed_line_placement"}]);
+    let body = body_for(&g, &GateState::default())?;
+    let table = body.find("| Where |").ok_or("table")?;
+    let context = body
+        .find("RIPR also noted 1 spot in unchanged code")
+        .ok_or("context")?;
+    assert!(table < context, "{body}");
     Ok(())
 }
 

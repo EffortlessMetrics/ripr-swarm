@@ -82,6 +82,8 @@ pub(super) fn headline_lines(report: &Value, check: Option<&Value>) -> Vec<Strin
     if digest.preview_unlisted {
         lines.extend(preview_lines(check));
     }
+    // Unchanged-code context comes last: it is not about this change (#17806).
+    lines.extend(digest.context_note());
     lines
 }
 

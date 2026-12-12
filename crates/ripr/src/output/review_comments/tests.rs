@@ -3897,3 +3897,30 @@ fn working_set_card_projects_first_related_test_oracle_when_no_strong() -> Resul
     assert!(saw_card, "expected at least one working-set card");
     Ok(())
 }
+
+/// #17806: the cap can hide a changed-line seam only when the last seam it
+/// kept is itself on a changed line (or a retention overflow happened).
+#[test]
+fn cap_omission_names_whether_a_changed_line_seam_can_be_missing() {
+    let seams = vec![classified(10), classified(20)];
+    let mut on_changed = selection(&seams);
+    on_changed.omitted_by_cap = 3;
+    assert!(cap_may_omit_changed_line_seams(&on_changed));
+
+    let mut context_last = selection(&seams);
+    context_last.omitted_by_cap = 3;
+    if let Some(last) = context_last.top_seams.last_mut() {
+        last.why_now.reason = AgentBriefWhyNowReason::SameFileSeam;
+    }
+    assert!(!cap_may_omit_changed_line_seams(&context_last));
+
+    // Discriminating alternates: a retention overflow or nothing kept stays
+    // conservative.
+    let mut overflow = context_last;
+    overflow
+        .warnings
+        .push(crate::app::agent_brief::RETENTION_OVERFLOW_WARNING.to_string());
+    assert!(cap_may_omit_changed_line_seams(&overflow));
+    let empty: Vec<ClassifiedSeam> = Vec::new();
+    assert!(cap_may_omit_changed_line_seams(&selection(&empty)));
+}
