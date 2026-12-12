@@ -110,19 +110,30 @@ fn object_each_spread_preserves_rows_without_claiming_a_missed_boundary() -> Res
 }
 
 #[test]
-fn spread_on_another_call_keeps_the_fixed_argument_explanation() -> Result<(), String> {
-    let table = object_each_source(
-        "(t) => {\n  expect(other(...xs)).toBe(7);\n  expect(quotedTitle(t.input)).toBe(t.out);\n}",
-    )
-    .replace("1000", "998")
-    .replace("gold", "silver");
-    let finding = quoted_title_finding("unrelated-spread", &table)?;
-    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
-    assert!(
-        finding
-            .missing
-            .iter()
-            .any(|note| note.contains("inputs on one side"))
-    );
+fn spreads_outside_the_first_argument_keep_the_fixed_input_explanation() -> Result<(), String> {
+    for (label, statements) in [
+        (
+            "unrelated",
+            "expect(other(...xs)).toBe(7); expect(quotedTitle(t.input)).toBe(t.out);",
+        ),
+        (
+            "trailing",
+            "expect(quotedTitle(t.input, ...xs)).toBe(t.out);",
+        ),
+    ] {
+        let table = object_each_source(&format!("(t) => {{\n  {statements}\n}}"))
+            .replace("1000", "998")
+            .replace("gold", "silver");
+        let finding = quoted_title_finding(label, &table)?;
+        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{label}");
+        assert!(
+            finding
+                .missing
+                .iter()
+                .any(|note| note.contains("inputs on one side")),
+            "{label}: {:?}",
+            finding.missing
+        );
+    }
     Ok(())
 }

@@ -7554,10 +7554,10 @@ fn assertion_is_self_comparing(assertion: &TypeScriptAssertion, observed: &str) 
     normalize(expected) == normalize(observed)
 }
 
-/// A spread leaves argument positions unknown even after a literal table
-/// row has been substituted. Only an assertion on the owner call itself
-/// supports naming this limitation (#11256).
-fn ts_observes_spread_call(
+/// A leading spread leaves every argument position unknown, even after
+/// table row substitution. A later spread preserves the fixed prefix and
+/// may have no bearing on the changed comparison (#11256).
+fn ts_observes_leading_spread_call(
     candidate: &TypeScriptRelatedCandidate<'_>,
     owner: &TypeScriptOwner,
     alias_map: Option<&TsAliasMap>,
@@ -7576,7 +7576,7 @@ fn ts_observes_spread_call(
         assertion.oracle_strength.rank() >= OracleStrength::Strong.rank()
             && ts_oracle_kind_matches_seam(&assertion.oracle_kind, &ProbeFamily::Predicate)
             && ts_observed_owner_call_arguments(test, assertion, &names, owner, &receivers)
-                .is_some_and(|args| args.iter().any(|arg| starts_with_spread(arg)))
+                .is_some_and(|args| args.first().is_some_and(|arg| starts_with_spread(arg)))
     })
 }
 
@@ -11297,7 +11297,7 @@ fn classify_resolved_owner_once(
             .zip(&predicate_activations)
             .any(|(candidate, activation)| {
                 *activation == TypeScriptPredicateActivation::Unresolved
-                    && ts_observes_spread_call(candidate, owner, alias_map, workspace_root)
+                    && ts_observes_leading_spread_call(candidate, owner, alias_map, workspace_root)
             }) {
         Some(format!(
             "A strong assertion observes a call to `{}` with spread arguments. ripr cannot determine whether those inputs exercise the changed predicate boundary `{left} == {right}`.",

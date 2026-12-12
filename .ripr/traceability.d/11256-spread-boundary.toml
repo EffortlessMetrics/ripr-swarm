@@ -3,7 +3,7 @@ id = "RIPR-SPEC-0027"
 code = ["crates/ripr/src/analysis/language/typescript/classifier.rs"]
 tests = [
   "crates/ripr/src/analysis/language/typescript/tests/object_row_callback_comment_tests.rs::object_each_spread_preserves_rows_without_claiming_a_missed_boundary",
-  "crates/ripr/src/analysis/language/typescript/tests/object_row_callback_comment_tests.rs::spread_on_another_call_keeps_the_fixed_argument_explanation",
+  "crates/ripr/src/analysis/language/typescript/tests/object_row_callback_comment_tests.rs::spreads_outside_the_first_argument_keep_the_fixed_input_explanation",
 ]
 
 [[extend]]
