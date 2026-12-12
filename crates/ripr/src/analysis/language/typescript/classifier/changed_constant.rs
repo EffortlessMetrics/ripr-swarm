@@ -95,8 +95,19 @@ pub(crate) fn typescript_changed_constant(
     let old_line = old_line?;
     let new_text = typescript_changed_boundary_text(file, family, Some(old_line), new_line);
     let old_text = typescript_changed_boundary_text(file, family, Some(new_line), old_line);
-    let new = comparison_operands(&new_text)?;
-    let old = comparison_operands(&old_text)?;
+    let (Some(new), Some(old)) = (
+        comparison_operands(&new_text),
+        comparison_operands(&old_text),
+    ) else {
+        // The changed-comparison selection refused the edit (a second token
+        // changed too, or the changed token is one it does not select). Read
+        // the whole lines only to withhold: a constant change found here is
+        // never named, since the selection could not confirm it is the only
+        // edit to the boundary.
+        let new = comparison_operands(new_line)?;
+        let old = comparison_operands(old_line)?;
+        return changed_constant_between(old, new).map(|_| TsChangedConstant::Underived);
+    };
     let (change, old_constant, new_constant) = changed_constant_between(old, new)?;
     // The rest of the line must be unchanged: `if (x > 5) return true;` to
     // `if (x > 4) return false;` also changes the arm, so the input between
@@ -255,11 +266,25 @@ fn changed_constant_kind(
 fn is_constant_literal(operand: &str) -> bool {
     let operand = operand.trim();
     ordered_number(operand).is_some()
+        || is_number_literal_form(operand)
         || matches!(operand, "true" | "false" | "null" | "undefined")
         || (operand.len() >= 2
             && ['"', '\'', '`']
                 .iter()
                 .any(|quote| operand.starts_with(*quote) && operand.ends_with(*quote)))
+}
+
+/// Any number literal spelling, optionally negated: an identifier never
+/// starts with a digit, so a leading digit (or `.digit`) is a number. Hex,
+/// octal, binary, exponent and bigint forms are constants the reader does
+/// not order, so their change withholds the boundary.
+fn is_number_literal_form(operand: &str) -> bool {
+    let digits = operand.strip_prefix('-').map_or(operand, str::trim_start);
+    let digits = digits.strip_prefix('.').unwrap_or(digits);
+    digits.starts_with(|ch: char| ch.is_ascii_digit())
+        && digits
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '.' | '+' | '-'))
 }
 
 /// An unsigned decimal integer literal (`5`, `1_000`) as its value.
