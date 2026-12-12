@@ -5,6 +5,15 @@ use crate::reports::verdict_corpus::{CORPUS_DIR, refuse_any_expected_out};
 const FILES: [&str; 2] = ["inventory.json", "inventory.md"];
 
 pub(super) fn reports(out: &Path, json: &[u8], markdown: &str) -> Checked<()> {
+    with_install(out, json, markdown, |from, to| fs::rename(from, to))
+}
+
+pub(super) fn with_install(
+    out: &Path,
+    json: &[u8],
+    markdown: &str,
+    mut install: impl FnMut(&Path, &Path) -> std::io::Result<()>,
+) -> Checked<()> {
     refuse_any_expected_out(out, Path::new(CORPUS_DIR))?;
     fs::create_dir_all(out).map_err(|e| format!("create {}: {e}", out.display()))?;
     // A fixed exclusive stage also prevents simultaneous inventory writers.
@@ -33,7 +42,7 @@ pub(super) fn reports(out: &Path, json: &[u8], markdown: &str) -> Checked<()> {
             }
         }
         for name in FILES {
-            fs::rename(stage.join(name), out.join(name))?;
+            install(&stage.join(name), &out.join(name))?;
             installed.push(name);
         }
         Ok(())

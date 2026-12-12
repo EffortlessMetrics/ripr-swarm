@@ -23,6 +23,7 @@ enum Disposition {
     ReuseDirectly,
     AdaptAsLanguagePack,
     RetainAsLinkedRuntimeEvidence,
+    RetainAsHistorical,
     RetainAsOutputContractOnly,
     RequiresIndependentJudgment,
     OutOfScopeWithReason,

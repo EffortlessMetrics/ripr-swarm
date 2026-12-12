@@ -2,34 +2,66 @@
 use serde_json::Value;
 use std::{
     fs,
-    path::Path,
+    path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
 
 #[path = "common/xtask_bin.rs"]
 mod xtask_bin;
 
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn create(label: &str) -> Result<Self, String> {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|e| e.to_string())?
+            .as_nanos();
+        let out = std::env::temp_dir().join(format!(
+            "ripr-inventory-{label}-{}-{nonce}",
+            std::process::id()
+        ));
+        fs::create_dir(&out).map_err(|e| e.to_string())?;
+        Ok(Self(out))
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn inventory_output_cleanup_survives_a_missing_report() -> Result<(), String> {
+    fn read_missing(scratch: Scratch) -> std::io::Result<Vec<u8>> {
+        fs::read(scratch.0.join("inventory.md"))
+    }
+    let scratch = Scratch::create("cleanup")?;
+    let path = scratch.0.clone();
+    if read_missing(scratch).is_ok() || path.try_exists().map_err(|e| e.to_string())? {
+        return Err("a failed report read left output behind".into());
+    }
+    Ok(())
+}
+
 #[test]
 fn retained_owners_keep_truth_output_runtime_and_approximations_separate() -> Result<(), String> {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .ok_or("missing workspace root")?;
-    let nonce = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|e| e.to_string())?
-        .as_nanos();
-    let out = std::env::temp_dir().join(format!("ripr-inventory-{}-{nonce}", std::process::id()));
+    let scratch = Scratch::create("owners")?;
+    let out = &scratch.0;
     let generated = xtask_bin::output(|cmd| {
         cmd.current_dir(repo)
             .args(["verdict-corpus", "inventory", "--out"])
-            .arg(&out);
+            .arg(out);
     })?;
     if !generated.status.success() {
         return Err(String::from_utf8_lossy(&generated.stderr).into());
     }
     let bytes = fs::read(out.join("inventory.json")).map_err(|e| e.to_string())?;
     let md = fs::read_to_string(out.join("inventory.md")).map_err(|e| e.to_string())?;
-    fs::remove_dir_all(&out).map_err(|e| e.to_string())?;
     let doc: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
     if doc["schema_version"] != 1 {
         return Err("missing inventory schema version".into());

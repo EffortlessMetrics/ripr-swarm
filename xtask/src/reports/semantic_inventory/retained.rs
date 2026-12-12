@@ -278,7 +278,15 @@ fn python_bundles(c: &mut Collector<'_>) -> Checked<()> {
     Ok(())
 }
 
-pub(super) fn verify_edit(edit: &Value, receipt: &Value, id: &str, path: &str) -> Checked<()> {
+pub(super) fn mutation_receipt(
+    edit: &Value,
+    receipt: &Value,
+    id: &str,
+    plan: &str,
+    file: &str,
+    language: &str,
+) -> Checked<Artifact> {
+    let mut differences = Vec::new();
     for key in [
         "subject",
         "file",
@@ -287,18 +295,42 @@ pub(super) fn verify_edit(edit: &Value, receipt: &Value, id: &str, path: &str) -
         "original",
         "mutated",
     ] {
-        let planned = field(edit, key, path)?;
-        // Both calibration producers strip indentation from the two snippets.
+        let planned = field(edit, key, plan)?;
+        // Both producers strip indentation from the two receipt snippets.
         let expected = if matches!(key, "original" | "mutated") {
             planned.trim()
         } else {
             planned
         };
-        if field(receipt, key, path)? != expected {
-            return Err(format!("mutant {id} has stale {key} in {path}"));
+        if field(receipt, key, file)? != expected {
+            differences.push(key);
         }
     }
-    Ok(())
+    let mut row = Artifact::new(
+        file,
+        id,
+        &format!("{plan}#{id}"),
+        language,
+        "mutation_receipt",
+        "historical_runtime",
+        Disposition::RetainAsLinkedRuntimeEvidence,
+    );
+    if !differences.is_empty() {
+        row.source = row.artifact_id.clone();
+        row.disposition = Disposition::RetainAsHistorical;
+        row.limitation = format!(
+            "Unlinked historical receipt. The edit in {plan}#{id} differs in {}. Its outcome applies only to the recorded edit.",
+            differences.join(", ")
+        );
+    }
+    row.runtime_evidence_authority = field(receipt, "runtime_outcome", file)?.into();
+    row.product_output_authority = receipt["ripr_classification"]
+        .as_str()
+        .unwrap_or(UNKNOWN)
+        .into();
+    row.concept_families
+        .push(field(receipt, "operator_family", file)?.into());
+    Ok(row)
 }
 
 fn calibration(c: &mut Collector<'_>) -> Checked<()> {
@@ -333,24 +365,7 @@ fn calibration(c: &mut Collector<'_>) -> Checked<()> {
             let edit = planned
                 .get(id)
                 .ok_or_else(|| format!("unknown planned mutant {id} in {file}"))?;
-            verify_edit(edit, item, id, &file)?;
-            let mut row = Artifact::new(
-                &file,
-                id,
-                &format!("{plan}#{id}"),
-                language,
-                "mutation_receipt",
-                "historical_runtime",
-                Disposition::RetainAsLinkedRuntimeEvidence,
-            );
-            row.runtime_evidence_authority = field(item, "runtime_outcome", &file)?.into();
-            row.product_output_authority = item["ripr_classification"]
-                .as_str()
-                .unwrap_or(UNKNOWN)
-                .into();
-            row.concept_families
-                .push(field(item, "operator_family", &file)?.into());
-            c.add(row)?;
+            c.add(mutation_receipt(edit, item, id, &plan, &file, language)?)?;
         }
     }
     Ok(())

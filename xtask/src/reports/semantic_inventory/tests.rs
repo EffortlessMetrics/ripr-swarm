@@ -153,10 +153,27 @@ fn dangling_components_and_nested_subject_links_are_rejected_before_loading() ->
 }
 
 #[test]
-fn a_reused_mutant_id_cannot_bind_a_different_edit() -> Checked<()> {
-    let edit = serde_json::json!({"subject":"pkg","file":"src","operator_family":"comparison","mutator":"flip","original":"  x > 0","mutated":"  x < 0"});
-    let receipt = serde_json::json!({"subject":"pkg","file":"src","operator_family":"comparison","mutator":"flip","original":"x > 0","mutated":"x < 0"});
-    retained::verify_edit(&edit, &receipt, "id", "receipt")?;
+fn a_reused_mutant_id_preserves_the_receipt_without_rebinding_it() -> Checked<()> {
+    let edit = serde_json::json!({
+        "subject":"pkg", "file":"src", "operator_family":"comparison",
+        "mutator":"flip", "original":"  x > 0", "mutated":"  x < 0"
+    });
+    let receipt = serde_json::json!({
+        "subject":"pkg", "file":"src", "operator_family":"comparison",
+        "mutator":"flip", "original":"x > 0", "mutated":"x < 0",
+        "runtime_outcome":"caught", "ripr_classification":"exposed"
+    });
+    let classify =
+        |item: &Value| retained::mutation_receipt(&edit, item, "id", "plan", "receipt", "python");
+    let matched = classify(&receipt)?;
+    if matched.source != "plan#id"
+        || !matches!(
+            matched.disposition,
+            Disposition::RetainAsLinkedRuntimeEvidence
+        )
+    {
+        return Err("unchanged calibration edit lost its receipt".into());
+    }
     for key in [
         "subject",
         "file",
@@ -167,8 +184,15 @@ fn a_reused_mutant_id_cannot_bind_a_different_edit() -> Checked<()> {
     ] {
         let mut changed = receipt.clone();
         *changed.get_mut(key).ok_or("missing test key")? = Value::from("different");
-        if retained::verify_edit(&edit, &changed, "id", "receipt").is_ok() {
-            return Err(format!("ignored stale {key}"));
+        let row = classify(&changed)?;
+        if row.source != "receipt#id"
+            || !matches!(row.disposition, Disposition::RetainAsHistorical)
+            || !row.limitation.contains(key)
+            || row.runtime_evidence_authority != "caught"
+            || row.product_output_authority != "exposed"
+            || row.truth_authority != UNKNOWN
+        {
+            return Err(format!("lost the unlinked historical outcome for {key}"));
         }
     }
     Ok(())
@@ -194,6 +218,30 @@ fn failed_refresh_restores_prior_json_and_cleans_staging() -> Checked<()> {
         || fs::read(out.join("inventory.md")).map_err(|e| e.to_string())? != b"refreshed"
     {
         return Err("refresh published stale content".into());
+    }
+    Ok(())
+}
+
+#[test]
+fn second_install_failure_restores_both_reports_after_new_json_was_visible() -> Checked<()> {
+    let scratch = Scratch::create()?;
+    let out = &scratch.0;
+    publish::reports(out, b"prior json", "prior markdown")?;
+    let mut saw_json = false;
+    let result = publish::with_install(out, b"new json", "new markdown", |staged, final_path| {
+        if final_path.ends_with("inventory.md") {
+            saw_json = fs::read(out.join("inventory.json"))? == b"new json";
+            fs::remove_file(staged)?;
+        }
+        fs::rename(staged, final_path)
+    });
+    if result.is_ok()
+        || !saw_json
+        || fs::read(out.join("inventory.json")).map_err(|e| e.to_string())? != b"prior json"
+        || fs::read(out.join("inventory.md")).map_err(|e| e.to_string())? != b"prior markdown"
+        || out.join(".inventory-stage").exists()
+    {
+        return Err("partial install did not restore the prior pair".into());
     }
     Ok(())
 }

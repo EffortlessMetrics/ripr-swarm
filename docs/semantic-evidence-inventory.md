@@ -13,6 +13,8 @@ A verdict label, labeling-time observation and retained mutation run each get th
 
 The inventory covers ordinary and manifest-only fixture families, evidence-promotion controls, verdict corpora and their accepted false or missed-credit allowances, Rust and Python panels, runtime calibration, Bun and Perl evidence, real-repository manifests and retained bundles. Language-adapter modules with a declared `#[test]` function are candidates for individual review. Discovery skips examples in comments and strings. It does not expand macros, evaluate build conditions or run tests. A source path in historical free text can refer to an external checkout, a prior scratch run or a proposed case. Such a citation alone cannot establish a present repository artifact.
 
+A reused mutant ID links a receipt to its plan only when the subject, file, operator, mutator and both edit snippets agree. A different edit leaves an unlinked historical receipt with its original outcome and the mismatched fields.
+
 Regenerate after the evidence changes. Review source rows and limitations when selecting a case for migration. Existing fixture files, judgments, support declarations and runtime receipts retain their own authority. [Inventory acceptance](https://github.com/EffortlessMetrics/ripr-swarm/issues/6312)
 
 ## External Perl language facts
