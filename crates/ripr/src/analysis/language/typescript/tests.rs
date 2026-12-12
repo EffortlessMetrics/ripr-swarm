@@ -23456,6 +23456,7 @@ mod runner_test_include_tests;
 mod scope_receiver_tests;
 mod spec0243_owner_tests;
 mod spy_module_object_tests;
+mod string_length_boundary_tests;
 mod string_write_scan_tests;
 mod suite_factory_tests;
 mod table_case_tests;
