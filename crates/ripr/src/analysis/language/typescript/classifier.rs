@@ -1675,6 +1675,7 @@ fn ts_effect_observed_may_reach_changed_statement(
         binding,
         line_text,
         source.as_deref(),
+        &test.body_text,
     )
 }
 

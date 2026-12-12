@@ -329,3 +329,32 @@ fn an_arrow_helper_above_the_last_line_is_read_from_its_own_initializer() -> Res
     }
     Ok(())
 }
+
+#[test]
+fn a_method_the_test_replaces_keeps_the_side_channel_reading() -> Result<(), String> {
+    // #18766 queue look-ahead (cli_smoke typescript_effect_aliases): the test
+    // replaces `console.log` with code that writes `captured`, so deleting
+    // `console.log('x')` is observed even though `console` is a builtin.
+    let old =
+        "export function process(n: number): number {\n  console.log('x');\n  return n * 2;\n}\n";
+    let new = old.replace("  console.log('x');\n", "  ;\n");
+    let patched = |setup: &str| {
+        format!(
+            "import {{ vi }} from 'vitest';\nimport {{ process }} from '../src/m';\ntest('p', () => {{\n  let captured = '';\n  {setup}\n  process(2);\n  expect(captured).toBe('x');\n}});"
+        )
+    };
+    for setup in [
+        "console.log = (v: string) => { captured = v; };",
+        "vi.spyOn(console, 'log').mockImplementation((v: string) => { captured = v; });",
+    ] {
+        assert_eq!(class(old, &new, &patched(setup))?, "exposed", "{setup}");
+    }
+    // Control: replacing a different method does not observe the deletion.
+    let setup = "console.warn = (v: string) => { captured = v; };";
+    assert_eq!(
+        class(old, &new, &patched(setup))?,
+        "weakly_exposed",
+        "{setup}"
+    );
+    Ok(())
+}

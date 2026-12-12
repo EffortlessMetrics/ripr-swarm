@@ -13,7 +13,7 @@
 //! named by the changed statement, when a callee the changed statement
 //! invokes (resolved in the owner's file, up to a few levels) names it, or
 //! when anything cannot be resolved (an imported, inherited or ambiguous
-//! callee, a test-built instance read whole, a spy or mock call record, an
+//! callee, a method the test replaces with its own code, a test-built instance read whole, a spy or mock call record, an
 //! unreadable file).
 
 use super::classifier::ts_mask_literals_and_comments;
@@ -591,10 +591,42 @@ fn receiver_may_run_test_code(receiver: &str, method: &str, source: &str) -> boo
     true
 }
 
+/// `true` when the test replaces `receiver.method` with its own code: an
+/// assignment (`console.log = (..) => ..`) or a spy/stub/mock on that method
+/// (`vi.spyOn(console, 'log')`, `mock.method(sink, "write", ..)`). That code
+/// can write any state the test reads, so the call cannot be ruled out.
+fn test_replaces_method(test_body: &str, receiver: &str, method: &str) -> bool {
+    let squash = |text: &str| -> String { text.chars().filter(|c| !c.is_whitespace()).collect() };
+    let receiver = squash(receiver);
+    if receiver.is_empty() {
+        return false;
+    }
+    let masked = squash(&ts_mask_literals_and_comments(test_body));
+    let assigned = format!("{receiver}.{method}=");
+    let assigns = masked.match_indices(&assigned).any(|(at, _)| {
+        let before_ok = at == 0
+            || !masked[..at]
+                .chars()
+                .next_back()
+                .is_some_and(|c| ident_char(c) || c == '.');
+        let after = masked.as_bytes().get(at + assigned.len());
+        before_ok && after != Some(&b'=')
+    });
+    let raw = squash(test_body);
+    assigns
+        || [
+            format!("({receiver},'{method}'"),
+            format!("({receiver},\"{method}\""),
+        ]
+        .iter()
+        .any(|pattern| raw.contains(pattern.as_str()))
+}
+
 /// `true` when `call` may write the asserted path.
 fn call_reaches(
     call: &Call,
     source: &str,
+    test_body: &str,
     segments: &[String],
     visited: &mut BTreeSet<String>,
     depth: usize,
@@ -616,7 +648,10 @@ fn call_reaches(
         // resolved by name: it reaches the state only through its receiver
         // or arguments (checked above).
         Some("this" | "super") => declaration_bodies(source, &call.name),
-        Some(receiver) => return receiver_may_run_test_code(receiver, &call.name, source),
+        Some(receiver) => {
+            return test_replaces_method(test_body, receiver, &call.name)
+                || receiver_may_run_test_code(receiver, &call.name, source);
+        }
         None if call.is_new => return false,
         None => {
             let bodies = declaration_bodies(source, &call.name);
@@ -648,7 +683,7 @@ fn call_reaches(
     }
     callees(body)
         .iter()
-        .any(|inner| call_reaches(inner, source, segments, visited, depth + 1))
+        .any(|inner| call_reaches(inner, source, test_body, segments, visited, depth + 1))
 }
 
 /// `true` when the observed state may be written by the changed statement.
@@ -658,6 +693,7 @@ pub(super) fn observed_may_reach_changed_statement(
     root_binding: ObservedRoot,
     changed_line: &str,
     owner_file_source: Option<&str>,
+    test_body: &str,
 ) -> bool {
     if root_binding == ObservedRoot::Double {
         return true;
@@ -680,5 +716,5 @@ pub(super) fn observed_may_reach_changed_statement(
     let mut visited = BTreeSet::new();
     callees(&changed)
         .iter()
-        .any(|call| call_reaches(call, &masked_source, &segments, &mut visited, 0))
+        .any(|call| call_reaches(call, &masked_source, test_body, &segments, &mut visited, 0))
 }
