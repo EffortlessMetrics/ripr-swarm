@@ -513,3 +513,25 @@ fn published_context_schema_rejects_documents_it_forbids() -> Result<(), String>
     }
     Ok(())
 }
+
+/// A removed-code packet carries `base_line` (#18014); the schema declares it
+/// as a positive integer and still refuses a line below one.
+#[test]
+fn published_context_schema_admits_base_line_of_removed_code() -> Result<(), String> {
+    let schema = published_schema::read(CONTEXT_SCHEMA)?;
+    let packets = fixture_packets()?;
+    let removed = packets
+        .iter()
+        .find(|(_, packet)| packet["source_currentness"] == "base_deleted")
+        .map(|(_, packet)| packet.clone())
+        .ok_or("no packet is base_deleted")?;
+    let mut with_line = removed.clone();
+    with_line["base_line"] = json!(3);
+    conforms(&with_line, &schema, "a removed-code packet with base_line")?;
+    let mut below_one = removed;
+    below_one["base_line"] = json!(0);
+    match conforms(&below_one, &schema, "a base_line of zero") {
+        Ok(()) => Err("the schema accepted a base_line of zero".to_string()),
+        Err(_) => Ok(()),
+    }
+}

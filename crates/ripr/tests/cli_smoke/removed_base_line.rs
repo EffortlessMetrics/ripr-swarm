@@ -122,11 +122,12 @@ fn rust_removed_statements_report_their_old_lines() -> Result<(), Box<dyn std::e
     })
 }
 
-/// Two removed lines with the same text cannot be told apart from the probe,
-/// so the old line is withheld and the row says which position it prints.
+/// Two removed lines with the same text each name their own old line by hunk
+/// position (#18014); the unit control keeps the withholding where the
+/// position does not determine the pairing.
 #[cfg(feature = "lang-rust")]
 #[test]
-fn rust_identical_removed_statements_withhold_the_old_line()
+fn rust_identical_removed_statements_name_their_own_old_lines()
 -> Result<(), Box<dyn std::error::Error>> {
     let (report, human, full) = check(&Scenario {
         label: "removed-base-line-rust-twins",
@@ -145,19 +146,22 @@ fn rust_identical_removed_statements_withhold_the_old_line()
     })?;
     let findings = report["findings"].as_array().ok_or("missing findings")?;
     assert!(!findings.is_empty(), "{report}");
+    let mut lines = Vec::new();
     for finding in findings {
         assert_eq!(finding["source_currentness"], "base_deleted", "{finding}");
-        assert!(finding.get("base_line").is_none(), "{finding}");
+        lines.push(finding["base_line"].as_u64());
     }
-    assert!(human.contains("(current line "), "{human}");
-    assert!(!human.contains("(old line "), "{human}");
+    lines.sort_unstable();
+    lines.dedup();
+    assert_eq!(lines, vec![Some(2), Some(3)], "{report}");
+    assert!(human.contains("(old line 2)"), "{human}");
+    assert!(human.contains("(old line 3)"), "{human}");
     assert!(
         full.contains(
-            "  source:  base_deleted \u{2014} base-side evidence, not a candidate edit target\n"
+            "  source:  base_deleted \u{2014} base-side evidence, not a candidate edit target (old line 2)\n"
         ),
         "{full}"
     );
-    assert!(!full.contains("old line"), "{full}");
     Ok(())
 }
 
@@ -210,4 +214,177 @@ fn typescript_removed_statements_report_their_old_lines() -> Result<(), Box<dyn 
         diff: "diff --git a/src/total.ts b/src/total.ts\n--- a/src/total.ts\n+++ b/src/total.ts\n@@ -0,0 +1,2 @@\n+// shifted\n+// twice\n@@ -2,2 +3,0 @@\n-  log.push(values.length);\n-  log.push(values.length * 2);\n",
         removed: ["log.push(values.length);", "log.push(values.length * 2);"],
     })
+}
+
+/// #18014: the context packet of a removed-code finding carries the same
+/// `base_line` as check JSON and leaves `probe.line` at the current-file
+/// position; a candidate-current finding's packet has no `base_line` key.
+#[cfg(feature = "lang-rust")]
+#[test]
+fn rust_context_packet_carries_the_old_line_of_removed_code()
+-> Result<(), Box<dyn std::error::Error>> {
+    let root = unique_external_workspace("removed-base-line-context")?;
+    let _cleanup = FixtureCleanup(&root);
+    std::fs::create_dir_all(root.join("src"))?;
+    std::fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname = \"removed_base_line\"\nversion = \"0.0.0\"\nedition = \"2024\"\n",
+    )?;
+    std::fs::write(
+        root.join("src/lib.rs"),
+        "// shifted\n// twice\npub fn settle(total: i32, log: &mut Vec<i32>) -> i32 {\n    total + 1\n}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn settles() {\n        let mut log = Vec::new();\n        assert_eq!(super::settle(1, &mut log), 2);\n    }\n}\n",
+    )?;
+    std::fs::write(
+        root.join("change.diff"),
+        "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -0,0 +1,2 @@\n+// shifted\n+// twice\n@@ -2,2 +3,0 @@\n-    log.push(total);\n-    log.push(total * 2);\n",
+    )?;
+    let check = run_command(
+        env!("CARGO_BIN_EXE_ripr"),
+        Some(&root),
+        &["check", "--root", ".", "--diff", "change.diff", "--json"],
+    )?;
+    assert!(check.status.success(), "{check:?}");
+    let report: Value = serde_json::from_slice(&check.stdout)?;
+    let findings = report["findings"].as_array().ok_or("missing findings")?;
+    assert!(!findings.is_empty(), "{report}");
+    let mut seen = Vec::new();
+    for finding in findings {
+        let id = finding["id"].as_str().ok_or("missing id")?;
+        let output = run_command(
+            env!("CARGO_BIN_EXE_ripr"),
+            Some(&root),
+            &[
+                "context",
+                "--root",
+                ".",
+                "--diff",
+                "change.diff",
+                "--at",
+                id,
+            ],
+        )?;
+        assert!(output.status.success(), "{output:?}");
+        let packet: Value = serde_json::from_slice(&output.stdout)?;
+        assert_eq!(packet["source_currentness"], "base_deleted", "{packet}");
+        assert_eq!(packet["probe"]["line"], 4, "{packet}");
+        assert_eq!(packet["base_line"], finding["base_line"], "{packet}");
+        seen.push(packet["base_line"].as_u64().ok_or("missing base_line")?);
+    }
+    seen.sort_unstable();
+    seen.dedup();
+    assert_eq!(seen, vec![2, 3]);
+    Ok(())
+}
+
+/// Control for #18014: the packet of a candidate-current finding keeps the
+/// ordinary shape, with no `base_line` key.
+#[cfg(feature = "lang-rust")]
+#[test]
+fn rust_context_packet_of_added_code_has_no_base_line() -> Result<(), Box<dyn std::error::Error>> {
+    let root = unique_external_workspace("removed-base-line-context-control")?;
+    let _cleanup = FixtureCleanup(&root);
+    std::fs::create_dir_all(root.join("src"))?;
+    std::fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname = \"removed_base_line\"\nversion = \"0.0.0\"\nedition = \"2024\"\n",
+    )?;
+    std::fs::write(
+        root.join("src/lib.rs"),
+        "pub fn settle(total: i32) -> i32 {\n    total + 1\n}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn settles() {\n        assert_eq!(super::settle(1), 2);\n    }\n}\n",
+    )?;
+    std::fs::write(
+        root.join("change.diff"),
+        "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -2,1 +2,1 @@\n-    total + 2\n+    total + 1\n",
+    )?;
+    let check = run_command(
+        env!("CARGO_BIN_EXE_ripr"),
+        Some(&root),
+        &["check", "--root", ".", "--diff", "change.diff", "--json"],
+    )?;
+    assert!(check.status.success(), "{check:?}");
+    let report: Value = serde_json::from_slice(&check.stdout)?;
+    let findings = report["findings"].as_array().ok_or("missing findings")?;
+    assert!(!findings.is_empty(), "{report}");
+    for finding in findings {
+        let id = finding["id"].as_str().ok_or("missing id")?;
+        let output = run_command(
+            env!("CARGO_BIN_EXE_ripr"),
+            Some(&root),
+            &[
+                "context",
+                "--root",
+                ".",
+                "--diff",
+                "change.diff",
+                "--at",
+                id,
+            ],
+        )?;
+        assert!(output.status.success(), "{output:?}");
+        let packet: Value = serde_json::from_slice(&output.stdout)?;
+        assert_eq!(
+            packet["source_currentness"], "candidate_current",
+            "{packet}"
+        );
+        assert!(packet.get("base_line").is_none(), "{packet}");
+    }
+    Ok(())
+}
+
+/// #18014: two identical removed lines in one run each report their own old
+/// line by hunk position; the third, distinct line keeps its own, and no
+/// identical line shares a `base_line` with its twin.
+#[cfg(feature = "lang-rust")]
+#[test]
+fn rust_identical_removed_lines_each_report_their_own_old_line()
+-> Result<(), Box<dyn std::error::Error>> {
+    let root = unique_external_workspace("removed-base-line-identical")?;
+    let _cleanup = FixtureCleanup(&root);
+    std::fs::create_dir_all(root.join("src"))?;
+    std::fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname = \"removed_base_line\"\nversion = \"0.0.0\"\nedition = \"2024\"\n",
+    )?;
+    std::fs::write(
+        root.join("src/lib.rs"),
+        "// shifted\n// twice\npub fn settle(total: i32, log: &mut Vec<i32>) -> i32 {\n    total + 1\n}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn settles() {\n        let mut log = Vec::new();\n        assert_eq!(super::settle(1, &mut log), 2);\n    }\n}\n",
+    )?;
+    std::fs::write(
+        root.join("change.diff"),
+        "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -0,0 +1,2 @@\n+// shifted\n+// twice\n@@ -2,3 +3,0 @@\n-    log.push(total);\n-    log.push(total);\n-    log.push(total * 2);\n",
+    )?;
+    let check = run_command(
+        env!("CARGO_BIN_EXE_ripr"),
+        Some(&root),
+        &["check", "--root", ".", "--diff", "change.diff", "--json"],
+    )?;
+    assert!(check.status.success(), "{check:?}");
+    let report: Value = serde_json::from_slice(&check.stdout)?;
+    let findings = report["findings"].as_array().ok_or("missing findings")?;
+    // Group by probe family: each family's twins must take lines 2 and 3,
+    // whatever order the findings arrive in.
+    let mut identical: std::collections::BTreeMap<String, Vec<Option<u64>>> =
+        std::collections::BTreeMap::new();
+    let mut distinct = Vec::new();
+    for finding in findings {
+        let line = finding["base_line"].as_u64();
+        match finding["probe"]["expression"].as_str() {
+            Some("log.push(total);") => {
+                let family = finding["probe"]["family"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_string();
+                identical.entry(family).or_default().push(line);
+            }
+            Some("log.push(total * 2);") => distinct.push(line),
+            other => return Err(format!("unexpected finding {other:?}: {finding}").into()),
+        }
+    }
+    assert!(!identical.is_empty(), "{report}");
+    for (family, lines) in &mut identical {
+        lines.sort_unstable();
+        assert_eq!(lines, &vec![Some(2), Some(3)], "{family}: {report}");
+    }
+    assert!(distinct.iter().all(|line| *line == Some(4)), "{distinct:?}");
+    Ok(())
 }
