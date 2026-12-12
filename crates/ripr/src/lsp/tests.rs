@@ -33448,7 +33448,14 @@ fn framed_lsp_component_degradation_is_typed_logged_and_recovers() -> Result<(),
             return Err(format!("unexpected causal_projection outcome: {causal}"));
         }
         let recovery = causal["recovery"].as_str().unwrap_or("");
-        if !recovery.contains("ripr check") {
+        let detail = causal["message"].as_str().unwrap_or("");
+        if !detail.contains("`ripr pr-evidence --canonical-delta`")
+            || !recovery.contains("`ripr pr-evidence --canonical-delta`")
+            || !recovery.contains(
+                "remove `target/ripr/pr/canonical-delta.json` to omit the causal projection",
+            )
+            || recovery.contains("ripr check")
+        {
             return Err(format!(
                 "the degraded outcome must name a concrete recovery route: {causal}"
             ));

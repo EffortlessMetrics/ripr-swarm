@@ -61,6 +61,48 @@ fn missing_artifact_is_optional_context() -> Result<(), String> {
     Ok(())
 }
 
+#[test]
+fn invalid_artifact_names_the_producer_and_optional_file() -> Result<(), Box<dyn std::error::Error>>
+{
+    let root = tempfile::tempdir()?;
+    let dir = root.path().join("target/ripr/pr");
+    fs::create_dir_all(&dir)?;
+    let path = dir.join("canonical-delta.json");
+    for (input, reason) in [
+        ("{", "parse canonical delta failed"),
+        ("{}", "canonical delta missing schema_version"),
+        (r#"{"schema_version":"9"}"#, "this ripr reads `0.1`"),
+    ] {
+        fs::write(&path, input)?;
+        let (artifact, warning) = CausalDeltaArtifact::load_optional(root.path());
+        assert!(artifact.is_none());
+        let warning = warning.ok_or("expected a warning for an invalid artifact")?;
+        assert!(warning.contains(reason), "{warning}");
+        assert!(
+            warning.contains("In the ripr source repository"),
+            "{warning}"
+        );
+        assert!(warning.contains("`cargo xtask ripr-pr`"), "{warning}");
+        assert!(
+            warning.contains("`ripr pr-evidence --canonical-delta`"),
+            "{warning}"
+        );
+        assert!(!warning.contains("ripr check"), "{warning}");
+        assert!(
+            warning.contains(
+                "To omit the causal projection, remove `target/ripr/pr/canonical-delta.json`"
+            ),
+            "{warning}"
+        );
+    }
+    fs::remove_file(path)?;
+    assert_eq!(
+        CausalDeltaArtifact::load_optional(root.path()),
+        (None, None)
+    );
+    Ok(())
+}
+
 /// The producer (`xtask ripr-pr`) withholds a snapshot that repeats a gap
 /// id (#12727); this keeps the consumer's matching refusal in force, so
 /// neither side can admit what the other rejects.

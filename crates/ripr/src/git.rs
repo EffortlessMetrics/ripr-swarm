@@ -819,6 +819,20 @@ fn with_submodule_pointers_only<'a>(args: &[&'a str]) -> Vec<&'a str> {
     }
 }
 
+const REPOSITORY_SELECTORS: [&str; 4] = [
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_COMMON_DIR",
+    "GIT_INDEX_FILE",
+];
+
+/// The first inherited override that can redirect a directory-scoped Git probe.
+pub(crate) fn inherited_repository_selector() -> Option<&'static str> {
+    REPOSITORY_SELECTORS
+        .into_iter()
+        .find(|name| std::env::var_os(name).is_some())
+}
+
 /// The work-tree top level Git discovers from `dir` itself, canonicalized.
 ///
 /// Inherited repository selectors (`GIT_DIR`, `GIT_WORK_TREE`,
@@ -831,11 +845,9 @@ pub(crate) fn discovered_work_tree_toplevel(dir: &Path, timeout: Duration) -> Op
     let args = ["rev-parse", "--show-toplevel"];
     let (mut command, timeout) = git_command_within(dir, &args, Some(timeout));
     let timeout = timeout.unwrap_or(Duration::ZERO);
-    command
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE")
-        .env_remove("GIT_COMMON_DIR")
-        .env_remove("GIT_INDEX_FILE");
+    for name in REPOSITORY_SELECTORS {
+        command.env_remove(name);
+    }
     let describe = format!("git top-level probe in {}", dir.display());
     let output = collect_output_with_deadline_and_limit(command, timeout, 64 * 1024, &describe)
         .ok()
