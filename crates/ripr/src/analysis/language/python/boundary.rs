@@ -165,7 +165,10 @@ pub(super) struct PythonBoundaryEvidence {
     pub(super) activation: BoundaryActivation,
     /// Literal owner calls at the edited boundary. Keys retain the source statement
     /// so a separate observation in the same test cannot inherit activation.
-    pub(super) observed_calls: std::collections::BTreeSet<(std::path::PathBuf, usize, String)>,
+    /// None records an ambiguous source line, distinct from an adapter that
+    /// supplies no locations at all.
+    pub(super) observed_calls:
+        std::collections::BTreeSet<(std::path::PathBuf, usize, Option<String>)>,
     /// The equality discriminator that pins the changed boundary
     /// (`qty == item.on_hand`), named only when both operands are simple
     /// names or literals.
@@ -180,18 +183,50 @@ pub(super) struct PythonBoundaryEvidence {
 impl PythonBoundaryEvidence {
     fn assertion_is_witnessed(
         &self,
-        file: &std::path::Path,
+        owner: &PythonOwner,
+        test: &PythonTest,
         assertion: &super::PythonAssertion,
     ) -> bool {
-        self.observed_calls.contains(&(
-            file.to_owned(),
-            assertion.line,
-            assertion.text.trim().to_string(),
-        ))
+        use super::related_tests::{oracle_operand_names, owner_result_locals};
+        use super::truthiness_swap::strip_trailing_comment;
+
+        self.observed_calls.iter().any(|(file, line, statement)| {
+            let Some(statement) = statement else {
+                return false;
+            };
+            if *file != test.file || *line < test.line || *line > assertion.line {
+                return false;
+            }
+            // Call rows retain the first physical line. The assertion can
+            // span lines and does not include a trailing comment.
+            if *line == assertion.line {
+                return assertion.text.trim() == statement
+                    || assertion.text.lines().next().is_some_and(|first| {
+                        strip_trailing_comment(first).trim()
+                            == strip_trailing_comment(statement).trim()
+                    });
+            }
+            // An earlier call can supply the compared value through a local
+            // only if this very assignment bound it once (#4567).
+            let Some((target, _)) = statement.split_once('=') else {
+                return false;
+            };
+            let local = target.trim();
+            super::static_limits::is_simple_python_identifier(local)
+                && oracle_operand_names(&assertion.text, local)
+                && owner_result_locals(
+                    test,
+                    &owner_module_callees(test, owner),
+                    owner.decorators.iter().any(|name| name == "async_def"),
+                )
+                .iter()
+                .any(|name| name == local)
+        })
     }
 
     pub(super) fn headline_observers(
         &self,
+        owner: &PythonOwner,
         rows: &[crate::domain::RelatedTest],
         alignments: &[super::sink_alignment::PythonRowSinkAlignment],
         candidates: &[PythonRelatedCandidate<'_>],
@@ -219,7 +254,7 @@ impl PythonBoundaryEvidence {
                     && test.line == row.line
                     && test.assertions.iter().any(|assertion| {
                         assertion.text == credit.text
-                            && self.assertion_is_witnessed(&row.file, assertion)
+                            && self.assertion_is_witnessed(owner, test, assertion)
                     })
             });
             if matched {
@@ -526,12 +561,13 @@ pub(super) fn python_boundary_evidence(
         *call_counts.entry((&row.file, row.line)).or_insert(0usize) += 1;
     }
     let mut record_observed = |row: &CallRow| {
-        if call_counts.get(&(&row.file, row.line)) == Some(&1) {
+        let statement = (call_counts.get(&(&row.file, row.line)) == Some(&1)).then(|| {
             let statement = row
                 .expansion
                 .map_or(row.text.as_str(), |case| &row.text[..case.statement_len]);
-            observed_calls.insert((row.file.clone(), row.line, statement.trim().to_string()));
-        }
+            statement.trim().to_string()
+        });
+        observed_calls.insert((row.file.clone(), row.line, statement));
     };
     let mut observed_new = false;
     let mut observed_old = false;

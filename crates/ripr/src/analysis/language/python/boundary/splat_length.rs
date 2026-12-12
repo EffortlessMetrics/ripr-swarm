@@ -126,7 +126,7 @@ pub(in crate::analysis::language::python) fn evidence(
                     evidence.observed_calls.insert((
                         candidate.test.file.clone(),
                         assertion.line,
-                        assertion.text.trim().to_string(),
+                        Some(assertion.text.trim().to_string()),
                     ));
                     evidence.observed_values.push(ValueFact {
                         file: Some(candidate.test.file.clone()),

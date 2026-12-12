@@ -2999,6 +2999,7 @@ fn classify_change_for_owner_inner<'a>(
     if matches!(class, ExposureClass::Exposed) {
         if let Some(boundary) = &boundary {
             evidence.extend(boundary.headline_observers(
+                owner,
                 &related,
                 &row_alignments,
                 &related_candidates,

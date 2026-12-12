@@ -287,6 +287,12 @@ fn python_parameter_cases_preserve_one_call_without_borrowing_another() -> Resul
     for (inputs, assertion, expected) in [
         ("10, 20", "assert eligible(n) == True", Some("test_target")),
         ("20, 10", "assert eligible(n) == True", Some("test_target")),
+        (
+            "10, 20",
+            "assert eligible(\n        n\n    ) == True",
+            Some("test_target"),
+        ),
+        ("10, 20", "eligible(n); assert eligible(20) == True", None),
         ("10, 10", "assert eligible(n) == True", Some("test_target")),
         (
             "10, 20",
@@ -320,6 +326,27 @@ fn python_parameter_cases_preserve_one_call_without_borrowing_another() -> Resul
 fn python_single_boundary_test_must_assert_on_the_call() -> Result<(), String> {
     for (body, expected) in [
         ("assert eligible(10) == True", Some("test_split")),
+        (
+            "result = eligible(10)\n    assert result == True",
+            Some("test_split"),
+        ),
+        (
+            "assert eligible(\n        10\n    ) == True",
+            Some("test_split"),
+        ),
+        (
+            "assert eligible(10) == True  # boundary",
+            Some("test_split"),
+        ),
+        ("eligible(10); assert eligible(20) == True", None),
+        (
+            "eligible(10); eligible(15)\n    assert eligible(20) == True",
+            None,
+        ),
+        (
+            "eligible(10)\n    result = eligible(20)\n    assert result == True",
+            None,
+        ),
         ("eligible(10)\n    assert eligible(20) == True", None),
     ] {
         let finding = python_boundary_finding(&format!("def test_split():\n    {body}\n"), None)?;

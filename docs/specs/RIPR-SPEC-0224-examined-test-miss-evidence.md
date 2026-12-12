@@ -435,8 +435,9 @@ not yet satisfy all of it, and these gaps are tracked rather than claimed away:
   navigation retain their own eligibility and ranking. The TypeScript repair
   preview can still identify a place to add the missing assertion when no
   existing assertion supplies a headline.
-  For a modeled Python predicate, the credited assertion must contain the
-  located call at the edited boundary (#17225). Parameter cases from a
+  For a modeled Python predicate, the credited assertion must observe the
+  located call at the edited boundary directly or through a once-bound
+  result local (#17225). Parameter cases from a
   single source call share its original statement, even when the boundary
   value appears in a later case. Multiple calls on one line remain ambiguous.
   A lone test that discards the located boundary call and asserts on a
