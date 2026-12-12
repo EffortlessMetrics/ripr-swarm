@@ -1256,6 +1256,30 @@ fn unconfirmed_receipt_reason(attempt: &AgentStatusRepairAttempt) -> String {
     }
 }
 
+/// The refusal for a gap whose attempts ended with it still open, naming the
+/// test an ended attempt's issued receipt says it edited (#17339): the
+/// remaining by-hand work is that test, not an existing related test the
+/// edit cage forbids changing.
+fn with_edited_test(
+    mut refusal: RepairStartRefusal,
+    ended: &[&AgentStatusRepairAttempt],
+) -> RepairStartRefusal {
+    if let Some((edited, attempt)) = ended
+        .iter()
+        .filter(|attempt| attempt.disposition == "gap_open")
+        .find_map(|attempt| match &attempt.receipt {
+            AgentStatusAttemptReceipt::Issued { reading, .. } => {
+                reading.test_changed.clone().map(|edited| (edited, attempt))
+            }
+            _ => None,
+        })
+    {
+        refusal.edited_test = Some(edited);
+        refusal.recheck_base = attempt.gap_base.clone();
+    }
+    refusal
+}
+
 /// The warning that replaces a refused repair-start command (#8766).
 fn repair_start_withheld_warning(
     root_display: &str,
@@ -1518,7 +1542,7 @@ fn select_next_command(
                 warnings.push(repair_start_withheld_warning(
                     root_display,
                     seam_id,
-                    &refusal,
+                    &with_edited_test(refusal, &ended),
                     store.locator,
                 ));
                 return ended.iter().find_map(|attempt| {
@@ -1553,7 +1577,7 @@ fn select_next_command(
                     Some(refusal) => warnings.push(repair_start_withheld_warning(
                         root_display,
                         seam_id,
-                        &refusal,
+                        &with_edited_test(refusal, &ended),
                         store.locator,
                     )),
                     None => seams.push((seam_id, ended)),
@@ -3293,8 +3317,15 @@ pub(crate) fn selected_attempt_status_reading(
     // #8766: a restart is recommended only when the shared repair gate
     // admits the seam; otherwise status names the by-hand work instead.
     let restart_withheld = if restart_recommended_for(status_class, &view) {
-        gate.check(&manifest.seam_id)
-            .map(|refusal| repair_start_withheld_note(command_root, &manifest.seam_id, &refusal))
+        // #17339: the same edited-test reading the inventory path uses, so
+        // `status --attempt` and MCP name the test this attempt added.
+        gate.check(&manifest.seam_id).map(|refusal| {
+            repair_start_withheld_note(
+                command_root,
+                &manifest.seam_id,
+                &with_edited_test(refusal, &[&view]),
+            )
+        })
     } else {
         None
     };

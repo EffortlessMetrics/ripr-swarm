@@ -559,23 +559,62 @@ fn unbound_item_refusal(item: &GapItem, producers: &SnapshotCardProducers) -> At
             "read the item's evidence with ripr_get_gap, or run `ripr agent card` in the repository",
         )
     };
+    // A seam the agent policy omits refuses as `policy_omitted`, in the
+    // CLI's words, whether or not the gate admits it.
+    let omitted_failure = |seam_id: &str| {
+        producers
+            .candidate_seams
+            .iter()
+            .find(|entry| entry.seam.id().as_str() == seam_id)
+            .and_then(|entry| {
+                policy.omission_reason_for_class(entry.class, Some(entry.seam.file()))
+            })
+            .map(|reason| policy_omitted_failure(seam_id, &reason, item.is_closed_gap()))
+    };
     match resolve_repair_subject_in(
         &producers.candidate_seams,
         policy,
         &item.finding_id,
         crate::app::task_first::RefusalRoot::implicit(None),
     ) {
-        RepairSubjectOutcome::Seam(seam_id) | RepairSubjectOutcome::Ineligible { seam_id, .. } => {
-            producers
-                .candidate_seams
-                .iter()
-                .find(|entry| entry.seam.id().as_str() == seam_id)
-                .and_then(|entry| {
-                    policy.omission_reason_for_class(entry.class, Some(entry.seam.file()))
-                })
-                .map_or_else(unbound, |reason| {
-                    policy_omitted_failure(&seam_id, &reason, item.is_closed_gap())
-                })
+        RepairSubjectOutcome::Seam(seam_id) => omitted_failure(&seam_id).unwrap_or_else(unbound),
+        RepairSubjectOutcome::Ineligible {
+            seam_id,
+            reason,
+            kind,
+        } => {
+            if let Some(failure) = omitted_failure(&seam_id) {
+                return failure;
+            }
+            // An already-gripped seam the policy still lists is a closed gap,
+            // not a test to write (`seam_already_gripped` on the list).
+            // Closed only when the ITEM's own finding is `exposed` (the same
+            // typed check `policy_omitted_failure` uses): a weaker finding on
+            // a gripped seam is still open and keeps the gate wording below.
+            if matches!(kind, crate::app::task_first::RefusalKind::AlreadyGripped)
+                && item.is_closed_gap()
+            {
+                return AttemptFailure::new(
+                    AgentCardRefusalKind::SeamNotFound.as_str(),
+                    format!(
+                        "agent card: canonical item {} resolves to seam `{seam_id}`, which existing tests already check, so there is no repair card to read and nothing to repair: {reason}",
+                        item.canonical_id
+                    ),
+                    "none: the gap is closed; ripr_refresh only after further edits",
+                );
+            }
+            // The shared gate names one seam and refuses it. Say so in the
+            // gate's own words, as `ripr agent card` and ripr_prepare_repair
+            // do for the same item, instead of a bare "no seam binds" that
+            // contradicts the list's `seam_gate_refused` row (#18039).
+            AttemptFailure::new(
+                AgentCardRefusalKind::SeamNotFound.as_str(),
+                format!(
+                    "agent card: canonical item {} resolves to seam `{seam_id}`, which is not repair-eligible, so there is no repair card to read: {reason}",
+                    item.canonical_id
+                ),
+                GATE_REFUSED_CARD_RECOVERY,
+            )
         }
         // #16996: the item came from the current snapshot (`require_item`
         // resolved it before binding), so its id is never stale here: an id
@@ -604,9 +643,43 @@ fn unbound_item_refusal(item: &GapItem, producers: &SnapshotCardProducers) -> At
                 IN_SNAPSHOT_SEAM_NOT_FOUND_RECOVERY,
             )
         }
-        RepairSubjectOutcome::Ambiguous { .. } => unbound(),
+        // Several seams name the item and the card never picks one; the
+        // canonical-id card read cannot choose a seam either, so name the
+        // candidates as `ripr agent card` does and route to the manual
+        // route (#18039).
+        RepairSubjectOutcome::Ambiguous {
+            seam_ids,
+            descriptions,
+        } => {
+            const MAX_LISTED: usize = 8;
+            // Each description already leads with its seam id.
+            let mut listed: Vec<String> = descriptions.clone();
+            listed.sort_unstable();
+            listed.truncate(MAX_LISTED);
+            if seam_ids.len() > MAX_LISTED {
+                listed.push(format!("and {} more", seam_ids.len() - MAX_LISTED));
+            }
+            AttemptFailure::new(
+                AgentCardRefusalKind::SeamNotFound.as_str(),
+                format!(
+                    "agent card: canonical item {} names {} seams and the card never picks one, so there is no repair card to read: {}",
+                    item.canonical_id,
+                    seam_ids.len(),
+                    listed.join(", ")
+                ),
+                AMBIGUOUS_CARD_RECOVERY,
+            )
+        }
     }
 }
+
+/// The recovery for a card read of an item the shared repair gate names one
+/// seam for and refuses (#18039): the same manual route `ripr_prepare_repair`
+/// gives the item (`write_test_by_hand`).
+const GATE_REFUSED_CARD_RECOVERY: &str = "read the item's evidence with ripr_get_gap (its `missing` and `recommended_next_step`), add or tighten the test by hand, then re-check with ripr_refresh using source worktree; the shared repair gate refuses this seam, so calling ripr_get_repair_card or ripr_prepare_repair again changes nothing";
+
+/// The recovery for a card read of an item several seams name (#18039).
+const AMBIGUOUS_CARD_RECOVERY: &str = "read the item's evidence with ripr_get_gap (its `missing` and `recommended_next_step`), add or tighten the test by hand, then re-check with ripr_refresh using source worktree; for one candidate's card, the CLI's agent card command takes --seam-id with a seam named above. Calling ripr_get_repair_card again with this id changes nothing";
 
 /// The recovery for a `seam_not_found` card refusal of an item the current
 /// snapshot holds but no seam resolves (#16996): the manual route

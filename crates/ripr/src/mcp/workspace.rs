@@ -2327,8 +2327,8 @@ pub(crate) fn refresh_document(session: &WorkspaceSession) -> Value {
             .map(|snapshot| tag_source(json!({ "snapshot_id": snapshot.snapshot_id }), snapshot)),
         "claim_boundary": "One bounded static analysis attempt over the workspace diff. The server never edits source, executes verification or mutation commands, or loads project-local provider configuration.",
         "limitations": [
-            "an attempt runs to a terminal state; MCP cancellation of the request does not roll back a running attempt and never manufactures a snapshot",
-            "a cancelled refresh attempt still commits as a completed snapshot when it finishes; only transport teardown abandons an attempt before it commits",
+            "an attempt runs to a terminal state and never manufactures a snapshot; a client cancellation of the running refresh, or stdin EOF during it, aborts the analysis through the bounded cancellation a termination signal uses",
+            "a cancelled refresh attempt settles as a failed attempt (analysis cancelled) that commits nothing and keeps the last-known-good snapshot; a following ripr_workspace_status reports it",
         ],
     });
     // Top-level currentness so an agent need not parse `scope`: `true` only
@@ -2538,11 +2538,39 @@ pub(crate) fn mcp_git_timeout() -> Result<Option<std::time::Duration>, String> {
 /// config file is loaded, and a config-less root keeps built-in defaults
 /// (with the zero-config marker-based language auto-enable), so a
 /// Python-enabled workspace analyzes identically over MCP and CLI.
+#[cfg(test)]
 pub(crate) fn run_check(
     root: &Path,
     root_identity: Option<&str>,
     base: Option<&str>,
     source: RefreshSource,
+) -> Result<Snapshot, AttemptFailure> {
+    run_check_cancellable(root, root_identity, base, source, None)
+}
+
+/// The token one MCP refresh attempt runs under: it observes the server's
+/// termination-signal flag where one is installed, and the transport cancels
+/// it directly for `notifications/cancelled` and stdin EOF (#18022).
+pub(crate) fn new_attempt_token() -> crate::analysis::cancellation::AnalysisCancellationToken {
+    #[cfg(unix)]
+    if let Some(interrupted) = crate::cli::interrupt::server_interrupt_flag() {
+        return crate::analysis::cancellation::AnalysisCancellationToken::with_server_interrupt(
+            interrupted,
+        );
+    }
+    crate::analysis::cancellation::AnalysisCancellationToken::new()
+}
+
+/// [`run_check`] under a caller-owned cancellation token. A token cancelled
+/// before or during the attempt aborts it through the bounded cancellation a
+/// termination signal uses, and a cancel recorded by the terminal boundary
+/// refuses an otherwise successful result: a cancelled attempt never commits.
+pub(crate) fn run_check_cancellable(
+    root: &Path,
+    root_identity: Option<&str>,
+    base: Option<&str>,
+    source: RefreshSource,
+    explicit_token: Option<&crate::analysis::cancellation::AnalysisCancellationToken>,
 ) -> Result<Snapshot, AttemptFailure> {
     // Config refusal is a terminal attempt too: install its context before
     // loading configuration so a pending signal cannot poison later retries.
@@ -2648,29 +2676,51 @@ pub(crate) fn run_check(
         super::repair_card::bind_snapshot_card_producers(root, inventory, &mut snapshot)?;
         Ok(snapshot)
     };
+    use crate::analysis::cancellation::{
+        self, AnalysisAbortKind, AnalysisCancellation, AnalysisCancellationToken,
+    };
     #[cfg(unix)]
-    if let Some(interrupted) = crate::cli::interrupt::server_interrupt_flag() {
-        use crate::analysis::cancellation::{
-            self, AnalysisAbortKind, AnalysisCancellation, AnalysisCancellationToken,
-        };
-        let token = AnalysisCancellationToken::with_server_interrupt(interrupted.clone());
-        let result = cancellation::with_token(&token, attempt);
-        // This exchange is the terminal boundary. A signal observed even after
-        // the final child/checkpoint refuses success; a later signal remains
-        // pending for the next attempt. Preserve a prior diagnostic on errors.
-        return crate::cli::interrupt::settle_server_attempt(&interrupted, result, || {
-            check_failure(
-                &AnalysisCancellation {
-                    kind: AnalysisAbortKind::Cancelled,
-                }
-                .into(),
-                root,
-                base,
-                source,
-            )
-        });
+    let interrupted = crate::cli::interrupt::server_interrupt_flag();
+    #[cfg(unix)]
+    let own_token = match (explicit_token, &interrupted) {
+        (None, Some(interrupted)) => Some(AnalysisCancellationToken::with_server_interrupt(
+            interrupted.clone(),
+        )),
+        _ => None,
+    };
+    #[cfg(not(unix))]
+    let own_token: Option<AnalysisCancellationToken> = None;
+    let Some(token) = explicit_token.or(own_token.as_ref()) else {
+        return attempt();
+    };
+    let result = cancellation::with_token(token, attempt);
+    let cancelled = || {
+        check_failure(
+            &AnalysisCancellation {
+                kind: AnalysisAbortKind::Cancelled,
+            }
+            .into(),
+            root,
+            base,
+            source,
+        )
+    };
+    // This exchange is the terminal boundary. A signal observed even after
+    // the final child/checkpoint refuses success; a later signal remains
+    // pending for the next attempt. Preserve a prior diagnostic on errors.
+    #[cfg(unix)]
+    let result = match &interrupted {
+        Some(interrupted) => {
+            crate::cli::interrupt::settle_server_attempt(interrupted, result, cancelled)
+        }
+        None => result,
+    };
+    // A cancel the transport recorded after the last checkpoint also refuses
+    // success (#18022): the client asked for the attempt not to commit.
+    match (result, token.abort_kind()) {
+        (Ok(_), Some(AnalysisAbortKind::Cancelled)) => Err(cancelled()),
+        (result, _) => result,
     }
-    attempt()
 }
 
 /// The saved tracked-worktree refresh (#7357): the shared worktree check
