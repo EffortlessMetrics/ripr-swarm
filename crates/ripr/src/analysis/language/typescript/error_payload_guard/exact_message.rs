@@ -129,8 +129,13 @@ pub(super) fn exact_message_payload_credits(text: &str, facts: &ErrorChangeFacts
     // ...`) keeps the existing reading. A built-in class swap (#17989) never
     // does: both versions carry the same message, so only a class check can
     // credit it.
+    // Only a swap of the thrown built-in class goes to the class check. A
+    // rewrite that keeps the class and the message (`"a b"` to `"a " +
+    // "b"`) keeps the existing reading: the payload's message still pins
+    // the line's mutants (verdict corpus `nodetest-charge-rejects-message`).
+    let class_differs = matches!(classes, (Some(old), Some(new)) if old != new);
     if !facts.builtin_class_only
-        && (!facts.throw_prefix_unchanged || !thrown_message_unchanged(facts))
+        && (!facts.throw_prefix_unchanged || !thrown_message_unchanged(facts) || !class_differs)
     {
         return true;
     }

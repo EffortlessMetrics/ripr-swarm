@@ -159,3 +159,14 @@ fn a_builtin_class_only_swap_never_credits_a_payload_without_a_class_check() {
         new
     ));
 }
+
+/// A same-class rewrite that keeps the thrown message (`"a b"` to `"a " +
+/// "b"`) keeps the existing reading for a `{ message }` payload, which still
+/// pins the line's mutants (verdict corpus `nodetest-charge-rejects-message`).
+#[test]
+fn a_same_class_message_rewrite_keeps_the_message_payload_reading() {
+    let old = "throw new Error(\"charge must be positive\");";
+    let new = "throw new Error(\"charge must be \" + \"positive\");";
+    assert!(credits("{ message: 'charge must be positive' }", old, new));
+    assert!(credits("new Error('charge must be positive')", old, new));
+}
