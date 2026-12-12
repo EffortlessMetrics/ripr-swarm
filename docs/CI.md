@@ -142,6 +142,10 @@ proof. The action has no qualification or cancellation authority: a withheld
 phase fails its job, preserving the required Result's refusal of incomplete
 proof. Work already running and diagnostic artifact retention are unchanged.
 
+The docs-only job uses the same check between the Markdown contract tests
+and the full precommit table. This costs at most one ref read per docs-only
+merge group.
+
 The checks precede gate setup, repository policy, Clippy, verdict corpora and
 PR evidence, each shard's build and tests, and shard 2's post-test Rust-only
 Clippy. Ordinary test failure still reaches that lint; an earlier guard's
@@ -796,6 +800,7 @@ and single-platform CI was the root cause enabling both.
   lines, so the difference is what the lint passes cost on a run that
   finished. A lost runner reaches neither report. The scratch route is
   unchanged.
+- **`Focused Tests`** (`focused-tests.yml`, manual `workflow_dispatch` only) builds the workspace packages named in its `packages` input and runs `cargo nextest run --profile ci -E <filter>` on one hosted runner with the shards' swap headroom and a read-only shard cache. It is the pre-enqueue way to run `ripr` lib and integration tests that do not build in a 15 GB session container ([Focused tests before enqueue](MERGE_FLOW.md#focused-tests-before-enqueue), #17438). It is advisory development evidence, not wired to pull requests, never saves a cache, and does not replace `Ripr Rust Small Result`.
 - **`Linux Nextest Shards`** (`linux-nextest-shards.yml`, manual `workflow_dispatch` only) runs the required Rust test step as four `cargo nextest --partition count:N/4` jobs on hosted 4-core runners and reports each shard's build and run seconds and JUnit test count and checks the four partitions are a disjoint cover of the workspace test list, so the wall-clock of a sharded step can be measured (#10341; the hosted required route now shards, see `Rust Test Shards`). It is advisory, not wired to pull requests, and does not replace `Ripr Rust Small Result`.
 - **`Windows Advisory Shards`** (`windows-advisory-shards.yml`, manual `workflow_dispatch` only) runs the same workspace tests as four `cargo nextest --partition count:N/4` jobs plus a doctest job, each with its own log artifact and failure summary, so a Windows test failure is attributable to a shard without a 75-minute single step (#9272). The four tests that need a real directory deny ACL are excluded from those bash partitions and run in a `shell: pwsh` step of shard 1 (20-minute step timeout, own `acl.log` and `acl.status`), because Git for Windows bash enables backup and restore privileges that bypass the deny. Each shard records `JOB_START` at the first step and the nextest watchdog fires at `min(44 min, time left before the 80-minute job cap minus an 8-minute summarize/upload reserve)`, writing a SLOW/TIMEOUT/FAIL heartbeat so a hang that would otherwise be cancelled at the job cap still leaves a named in-flight test, a status, and an `always()` artifact; the shard-1 real-ACL step is skipped once the watchdog fired so it cannot spend that reserve (#12338). It is advisory and does not replace the nightly lane.
 - **`Windows Watchdog Qualification`** (`windows-watchdog-qualification.yml`, manual `workflow_dispatch` only) extracts the shard workflow's shipped test step, shortens only its timer to 12 seconds and runs it against a native fixture process tree in three cells: mapped, a primary-only-kill mutation that must fail the descendant check, and forced-missing mapping. It checks root identity, primary reaping, descendant termination, an unowned sentinel and uploaded receipts. It qualifies only the shortened bound (#9272).
@@ -2610,7 +2615,10 @@ configure the workflow, so changing a mode never means editing the file:
 - `RIPR_SUMMARY_COMMENT` controls the one summary comment on the pull request
   conversation. `true` (the default) posts a short digest of the changed-behavior
   findings and updates that same comment on every push, so a reviewer sees the
-  result without opening the Actions run; `false` turns it off. A clean pull
+  result without opening the Actions run; `false` turns it off. Each row names
+  where the change is, the changed code with its function's short name, and
+  what the tests may miss: the missing check when RIPR has one, otherwise the
+  row's reason (#17807). A clean pull
   request gets no comment, and a comment left by an earlier push is updated to
   say the findings are gone. It is skipped for fork and Dependabot pull
   requests, whose token cannot write; those still get the job summary, check
