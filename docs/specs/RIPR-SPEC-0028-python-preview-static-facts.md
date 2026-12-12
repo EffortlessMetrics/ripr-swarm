@@ -2446,6 +2446,27 @@ Tests: `connective_swap_tests.rs::agreeing_operands_do_not_expose_an_and_or_swap
 `connective_swap_tests.rs::an_if_condition_with_a_module_constant_reads_agreeing_calls`,
 `connective_swap_tests.rs::only_a_lone_connective_swap_between_simple_operands_is_read`.
 
+A one-line `return`, `if`, `elif` or `while` condition that is one chain of a
+single top-level connective, where the edit rewrites exactly one operand or
+adds or drops exactly one (#18855, #18856), changes the result only for a call
+that activates that operand. When every strong related call either lets an
+unchanged operand to its left decide the chain (truthy under `or`, falsy under
+`and`), so the edited operand is never evaluated, or gives the old and the new
+chain the same truth value (an added `and not gnu` under `gnu=False`), the
+edit reads `weakly_exposed` and the missing discriminator names the inputs
+that activate the operand. Operands are read as the connective-swap rule reads
+them, plus `<parameter>.startswith("lit")` and `<parameter>.endswith("lit")`
+on a plain string argument. Under `return`, equal truth counts as an equal
+result only when every operand is a comparison, a `not` or such an affix test.
+The rule only withholds: a mixed chain, a conditional expression, an operand
+it cannot read on the way, or no resolved call at all, leaves the reading to
+the other rules.
+
+Tests: `crates/ripr/tests/python_operand_activation.rs::an_operand_edit_is_noticed_only_by_a_call_that_activates_it`.
+Fixtures: `python_operand_or_never_evaluated`, `python_operand_and_added_true`
+(both stay `weakly_exposed`) and the credited control
+`python_operand_and_added_false`.
+
 A one-line edit whose only change picks another `strip`, `lstrip` or `rstrip`
 on a parameter with no arguments, or another literal digit count in
 `round(<parameter>, <int>)` (a negative count rounds to tens and coarser; the

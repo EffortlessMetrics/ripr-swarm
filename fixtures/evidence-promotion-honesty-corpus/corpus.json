@@ -507,6 +507,48 @@
       ]
     },
     {
+      "id": "python_operand_or_never_evaluated",
+      "language": "python",
+      "tier": "pure",
+      "source_fixture": "fixtures/python_operand_or_never_evaluated",
+      "vector": "edited_or_operand_never_evaluated",
+      "probe_family": "return_value",
+      "assertions": [
+        {"type": "must_not_report_clean"},
+        {"type": "expected_finding_count", "count": 1},
+        {"type": "must_not_promote"},
+        {"type": "expected_class", "class": "weakly_exposed"}
+      ]
+    },
+    {
+      "id": "python_operand_and_added_true",
+      "language": "python",
+      "tier": "pure",
+      "source_fixture": "fixtures/python_operand_and_added_true",
+      "vector": "added_conjunct_true_at_input",
+      "probe_family": "predicate",
+      "assertions": [
+        {"type": "must_not_report_clean"},
+        {"type": "expected_finding_count", "count": 1},
+        {"type": "must_not_promote"},
+        {"type": "expected_class", "class": "weakly_exposed"}
+      ]
+    },
+    {
+      "id": "python_operand_and_added_false",
+      "language": "python",
+      "tier": "pure",
+      "source_fixture": "fixtures/python_operand_and_added_false",
+      "vector": "added_conjunct_false_at_input",
+      "control": "must_stay_exposed",
+      "probe_family": "predicate",
+      "assertions": [
+        {"type": "expected_finding_count", "count": 1},
+        {"type": "must_promote"},
+        {"type": "expected_class", "class": "exposed"}
+      ]
+    },
+    {
       "id": "python_boundary_named_constant_rows",
       "language": "python",
       "tier": "pure",

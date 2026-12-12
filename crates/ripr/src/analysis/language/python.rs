@@ -366,6 +366,7 @@ mod method_result_local;
 mod module_constants;
 mod nested_result;
 mod no_behavior;
+mod operand_activation;
 mod oracles;
 mod owner_exact;
 mod owner_result_field;
