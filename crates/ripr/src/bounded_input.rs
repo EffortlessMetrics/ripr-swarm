@@ -195,13 +195,15 @@ pub(crate) fn read_repository_artifact_with_limit(
 /// block `ripr check` forever on `open` (#17443).
 pub(crate) fn read_repository_file_bytes(path: impl AsRef<Path>) -> std::io::Result<Vec<u8>> {
     let path = path.as_ref();
-    if !std::fs::metadata(path)?.is_file() {
+    let metadata = std::fs::metadata(path)?;
+    if !metadata.is_file() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
             "is not a regular file; ripr reads repository files only from regular files",
         ));
     }
-    read_with_limit(path, MAX_CLI_INPUT_BYTES)
+    let file = open_within_limit(path, MAX_CLI_INPUT_BYTES)?;
+    read_reader_with_size_hint(file, MAX_CLI_INPUT_BYTES, metadata.len())
 }
 
 /// Decode bytes that open with a UTF-16 byte-order mark. The outer `None`
@@ -360,8 +362,33 @@ pub(crate) fn read_reader_to_string_with_limit(
 }
 
 pub(crate) fn read_reader_with_limit(reader: impl Read, limit: u64) -> std::io::Result<Vec<u8>> {
+    read_reader_with_size_hint(reader, limit, 0)
+}
+
+fn read_reader_with_size_hint(
+    reader: impl Read,
+    limit: u64,
+    hint: u64,
+) -> std::io::Result<Vec<u8>> {
+    let mut reader = reader.take(read_cap(limit));
     let mut bytes = Vec::new();
-    reader.take(read_cap(limit)).read_to_end(&mut bytes)?;
+    // A geometrically grown Vec can double again just to probe EOF on a
+    // 256 MiB event (#19236). Use an in-budget file size only after a real
+    // prefix, leaving room for the probe. The outer take owns the hard cap
+    // even if the file has changed since metadata was read.
+    const PREFIX: u64 = 64 * 1024;
+    if hint > PREFIX && hint <= limit {
+        reader.by_ref().take(PREFIX).read_to_end(&mut bytes)?;
+        if (bytes.len() as u64) < PREFIX {
+            return Ok(bytes);
+        }
+        if let Ok(additional) = usize::try_from(hint - PREFIX + 1) {
+            bytes
+                .try_reserve_exact(additional)
+                .map_err(std::io::Error::other)?;
+        }
+    }
+    reader.read_to_end(&mut bytes)?;
     if exceeds_limit(bytes.len(), limit) {
         return Err(oversize_error(limit));
     }

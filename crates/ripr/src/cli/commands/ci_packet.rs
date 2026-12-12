@@ -232,12 +232,26 @@ impl CiSettings {
         let event = if event_path.is_empty() {
             Ok(Value::Null)
         } else {
-            fs::read(&event_path)
-                .map_err(|err| format!("cannot read GITHUB_EVENT_PATH {event_path}: {err}; run inside a GitHub Actions pull_request job, or unset GITHUB_EVENT_PATH"))
-                .and_then(|bytes| {
-                    serde_json::from_slice::<Value>(&bytes)
-                        .map_err(|err| format!("GITHUB_EVENT_PATH {event_path} is not JSON: {err}; point GITHUB_EVENT_PATH at the event payload file GitHub Actions provides"))
-                })
+            match crate::bounded_input::read_repository_file_bytes(&event_path) {
+                Ok(bytes) => serde_json::from_slice(&bytes).map_err(|err| {
+                    format!("GITHUB_EVENT_PATH {event_path} is not JSON: {err}; point GITHUB_EVENT_PATH at the event payload file GitHub Actions provides")
+                }),
+                Err(err) => {
+                    let message = format!(
+                        "cannot read GITHUB_EVENT_PATH {event_path}: {err}; run inside a GitHub Actions pull_request job, or unset GITHUB_EVENT_PATH"
+                    );
+                    // The byte reader refuses a non-file or oversize input before
+                    // any packet step. Ordinary I/O and JSON errors still belong
+                    // to the advisory label capture, which can be skipped.
+                    if matches!(
+                        err.kind(),
+                        std::io::ErrorKind::InvalidInput | std::io::ErrorKind::InvalidData
+                    ) {
+                        return Err(message);
+                    }
+                    Err(message)
+                }
+            }
         };
         let mut settings = Self::from_event(event.as_ref().unwrap_or(&Value::Null));
         if let Err(err) = event {
