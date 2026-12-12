@@ -36,6 +36,7 @@ pub mod refusal_remedy;
 pub mod resource_dependency;
 pub mod summary;
 pub mod support;
+pub mod test_activation;
 pub mod test_candidate_set;
 pub mod test_evidence_identity;
 pub mod test_evidence_summary;
