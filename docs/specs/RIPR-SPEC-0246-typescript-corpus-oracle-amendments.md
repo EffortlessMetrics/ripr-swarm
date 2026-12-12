@@ -817,3 +817,23 @@ and the rejected alternative.
 
 - `typescript_corpus_amendment_mismatch`: acceptance examples whose
   observed reading differs from this spec. Target: zero.
+
+### Query getter string inputs (#13726)
+
+A getter that builds native `URLSearchParams` from a receiver field may append
+array items individually and serialize other non-string values. Replacing only
+its `typeof value === "string"` selector with `true` reads `infection_unknown`
+when the related tests show literal construction and direct property assertions,
+and the simple string entries observed on the receiver account for the complete
+expected query string. The constructor's runtime values at the type check
+remain unresolved. RIPR does not infer a stable map or an untaken branch from
+field types, a partial matcher or the relative position of two assertions.
+
+The bounded reader examines the complete callback. It accepts an additional
+equality between a zero-argument instance call and a property of the same
+receiver only when the unique class method simply returns that property.
+An opaque, replaced or decorated method keeps the previous verdict.
+A computed access, a write,
+an accessor, an unrecognized observer or setup, and the opposite mutation keep
+their earlier verdicts. An additional test that assigns an object value and
+checks its serialized form also preserves the existing exposure.

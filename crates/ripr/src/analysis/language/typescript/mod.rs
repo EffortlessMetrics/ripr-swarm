@@ -141,6 +141,7 @@ mod focused_registration;
 mod free_function_whole_call_tests;
 mod function_replacement;
 mod gap_reach;
+mod getter_query_guard;
 mod guard_entry_guard;
 mod helper_inline;
 #[cfg(test)]
