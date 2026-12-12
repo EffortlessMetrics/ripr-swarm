@@ -65,12 +65,15 @@ mod assertion_selection_tests;
 mod boundary_arm_guard;
 mod boundary_input;
 #[cfg(test)]
+mod boundary_input_one_line_tests;
+#[cfg(test)]
 mod boundary_input_tests;
 #[cfg(test)]
 mod boundary_label_tests;
 mod boundary_selection;
 mod bounded_read;
 mod bun_bridge;
+mod call_argument_field;
 mod call_lexer;
 mod call_removal_guard;
 #[cfg(test)]
@@ -171,6 +174,7 @@ mod nested_owner_call;
 #[cfg(test)]
 mod new_declaration_tests;
 mod nullish_chain_guard;
+mod object_member_replacement;
 mod object_rows;
 mod omitted_default_flow;
 #[cfg(test)]
@@ -246,6 +250,9 @@ mod whole_owner_value;
 // Declared here, not in `tests.rs`, so #7813/#7815 do not collide with #8476.
 mod assertion_helper;
 mod boolean_pin_guard;
+mod boolean_projection_guard;
+#[cfg(test)]
+mod boolean_projection_guard_tests;
 mod close_to_guard;
 mod implementation_tables;
 #[cfg(test)]
@@ -289,6 +296,7 @@ pub(crate) use assertion_selection::{
     TypeScriptAssertionSelection, row_projection_move, select_family_relevant_assertion,
 };
 pub(crate) use boolean_pin_guard::*;
+pub(crate) use boolean_projection_guard::*;
 pub(crate) use boundary_arm_guard::*;
 pub(crate) use boundary_input::*;
 pub(crate) use boundary_selection::{

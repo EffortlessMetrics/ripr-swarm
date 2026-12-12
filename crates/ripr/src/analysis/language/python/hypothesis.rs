@@ -251,7 +251,10 @@ pub(super) fn example_cases(
             _ => None,
         })
         .collect();
-    (!cases.is_empty()).then_some(PythonParametrizeCases { cases })
+    (!cases.is_empty()).then_some(PythonParametrizeCases {
+        cases,
+        dropped_expected_failures: false,
+    })
 }
 
 fn example_row(
