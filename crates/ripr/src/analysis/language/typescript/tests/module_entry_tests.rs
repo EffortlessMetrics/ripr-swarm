@@ -688,11 +688,54 @@ fn generic_owner_call_bound_to_a_local_reads_like_the_plain_call() -> Result<(),
     Ok(())
 }
 
-/// Type arguments spread over several lines are no call for the relation
-/// arm (#18650 round 2). The finding keeps main's reading, with no
-/// owner-call relation and no ready packet. The local-binding reader now
-/// reads a wrapped initializer whole (#19354), but the generic relation arm
-/// still requires the call on one line.
+// #19354. The relation and the boundary reader use the same wrapped inputs.
+#[test]
+fn wrapped_generic_local_preserves_the_pinned_input() -> Result<(), String> {
+    for (label, body) in [
+        (
+            "ts-18650-break-inside-arguments",
+            "const r = pick<number>(\n    2\n  );\n  expect(r).toBe(0);",
+        ),
+        (
+            "ts-19354-wrapped-constant",
+            "const b = 2; const r = pick<Array<number>>(\n ((b)),\n ); expect(r).toBe(0);",
+        ),
+        (
+            "ts-19354-wrapped-comment",
+            "const r = pick<() => number>(\n /*;*/ 2,\n ); expect(r).toBe(0);",
+        ),
+        (
+            "ts-19354-wrapped-unmodified-let",
+            "let r = pick<number>(\n 2,\n ); expect(r).toBe(0);",
+        ),
+    ] {
+        let finding = pick_finding(label, body)?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::Exposed,
+            "{label}: {:?}",
+            finding.evidence
+        );
+        assert!(
+            finding.related_tests.iter().any(|test| {
+                test.relation_reason == Some(crate::domain::RelationReason::DirectOwnerCall)
+            }),
+            "{label}: {:?}",
+            finding.related_tests
+        );
+        assert!(
+            !finding
+                .evidence
+                .iter()
+                .any(|line| line.contains("repair_packet_ready: true")),
+            "{label}"
+        );
+    }
+    Ok(())
+}
+
+// Preserve #18650's exclusions outside the value argument list. An opaque
+// input or a local that no longer holds the call also stays uncredited.
 #[test]
 fn multi_line_generic_call_bound_to_a_local_starts_no_repair() -> Result<(), String> {
     for (label, body) in [
@@ -700,15 +743,53 @@ fn multi_line_generic_call_bound_to_a_local_starts_no_repair() -> Result<(), Str
             "ts-18650-multi-line-type-arguments",
             "const r = pick<\n    number\n  >(2);\n  expect(r).toBe(0);",
         ),
-        // A break between the type arguments and `(`, or inside the
-        // argument list, leaves the argument off the initializer line too.
         (
             "ts-18650-break-before-paren",
             "const r = pick<number>\n  (2);\n  expect(r).toBe(0);",
         ),
         (
-            "ts-18650-break-inside-arguments",
-            "const r = pick<number>(\n    2\n  );\n  expect(r).toBe(0);",
+            "ts-19354-multi-line-both",
+            "const r = pick<\n number\n >(\n 2\n ); expect(r).toBe(0);",
+        ),
+        (
+            "ts-19354-wrap-before-open",
+            "const r = pick<number>\n (\n 2\n ); expect(r).toBe(0);",
+        ),
+        (
+            "ts-19354-wrapped-opaque",
+            "const r = pick<number>(\n Number(2)\n ); expect(r).toBe(0);",
+        ),
+        (
+            "ts-19354-wrapped-comma",
+            "const r = pick<number>(\n (9,2)\n ); expect(r).toBe(0);",
+        ),
+        (
+            "ts-19354-wrapped-multiply",
+            "const r = pick<number>(\n 2\n )\n * 0; expect(r).toBe(0);",
+        ),
+        (
+            "ts-19354-wrapped-overwritten",
+            "let r = pick<number>(\n 2\n ); [r] = [0]; expect(r).toBe(0);",
+        ),
+        (
+            "ts-19354-wrapped-write",
+            "let r = pick<number>(\n 2\n ); (r as number) = 0; expect(r).toBe(0);",
+        ),
+        (
+            "ts-19354-wrapped-shadow",
+            "const r = pick<number>(\n 2\n ); { const {r} = {r:0}; expect(r).toBe(0); }",
+        ),
+        (
+            "ts-19354-wrapped-loop",
+            "const r = pick<number>(\n 2\n ); for(const r of [0]) { expect(r).toBe(0); }",
+        ),
+        (
+            "ts-19354-wrapped-decoy",
+            "const r = 0; /* pick<number>(\n 2\n ) */ expect(r).toBe(0);",
+        ),
+        (
+            "ts-19354-wrapped-comparison",
+            "const r = pick.length < 1 && 3 > (\n 2\n ); expect(r).toBe(false);",
         ),
     ] {
         assert_multi_line_starts_no_repair(label, body)?;

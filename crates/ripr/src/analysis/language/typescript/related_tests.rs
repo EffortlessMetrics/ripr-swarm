@@ -3400,7 +3400,9 @@ pub(crate) fn owner_call_relation(
                 })
         })
     };
-    if (contains_test_call_name(test, &owner.name) || observes_generic_call())
+    if (contains_test_call_name(test, &owner.name)
+        || observes_generic_call()
+        || observes_wrapped_generic_local(test, owner, alias_map, workspace_root))
         && !owner_name_shadowed_by_unrelated_import(test, owner, alias_map, workspace_root)
         // Shadow guard (#4102): a test body that declares its own
         // `function <owner>(...)` / `const <owner> = ...` (or a destructured
@@ -6945,6 +6947,75 @@ fn is_typescript_syntax_file(file: &Path) -> bool {
         file.extension().and_then(|ext| ext.to_str()),
         Some("ts" | "tsx" | "mts" | "cts")
     )
+}
+
+/// The general call scan deliberately skips wrapped generics (#18650).
+/// One observed local can establish a narrower relation now that its
+/// entire initializer is available (#19354). Require the first input to
+/// be an integer the boundary reader can actually use.
+fn observes_wrapped_generic_local(
+    test: &TypeScriptTest,
+    owner: &TypeScriptOwner,
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+) -> bool {
+    if !is_typescript_syntax_file(&test.file)
+        || !test
+            .body_text
+            .match_indices(owner.name.as_str())
+            .any(|(i, _)| {
+                test.body_text[i + owner.name.len()..]
+                    .trim_start()
+                    .starts_with('<')
+            })
+    {
+        return false;
+    }
+    test.assertions.iter().any(|assertion| {
+        let Some(initializer) = super::classifier::observed_local_initializer(test, assertion)
+        else {
+            return false;
+        };
+        let Some(first) = wrapped_generic_input(initializer.trim(), &owner.name) else {
+            return false;
+        };
+        super::classifier::substitute_constant_arguments(
+            vec![first],
+            test,
+            owner,
+            alias_map,
+            workspace_root,
+        )
+        .first()
+        .and_then(|input| super::boundary_input::integer_literal(input))
+        .is_some()
+    })
+}
+
+fn wrapped_generic_input(value: &str, name: &str) -> Option<String> {
+    // The name, types and opening parenthesis must still share one line.
+    // Use the existing bounded type scan before parsing the whole call.
+    let types = value.strip_prefix(name)?.trim_start();
+    if !types.starts_with('<') {
+        return None;
+    }
+    let end = type_argument_list_end(types)?;
+    let list = types.get(end..)?.trim_start_matches([' ', '\t']);
+    if !list.starts_with('(')
+        || !list.contains('\n')
+        || value[..value.len() - list.len()].contains('\n')
+    {
+        return None;
+    }
+    let call = super::whole_owner_value::observed_without_comments(value);
+    let args = super::classifier::generic_owner_argument_list(&call, name)?;
+    // A '>' inside a type literal must not end the type scan early.
+    if args.len() != list.len() {
+        return None;
+    }
+    super::classifier::balanced_call_arguments(args.strip_prefix('(')?)?
+        .into_iter()
+        .next()
 }
 
 /// Longest type-argument list followed for a generic call (bytes).
