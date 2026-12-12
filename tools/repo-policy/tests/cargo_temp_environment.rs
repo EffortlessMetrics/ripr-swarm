@@ -15,6 +15,12 @@ const PROBE: &str = r#"pub fn observe(kind: &str) -> Result<(), Box<dyn std::err
     let stage = std::env::var("RIPR_TEMP_PROBE_STAGE")?;
     let receipts = std::path::PathBuf::from(std::env::var_os("RIPR_TEMP_PROBE_RECEIPTS")
         .ok_or("missing fixture receipt root")?);
+    // The unprepared control leaves every directory as the caller left it.
+    // The build script stays out of it so only the executable touches them.
+    let prepare = std::env::var_os("RIPR_TEMP_PROBE_UNPREPARED").is_none();
+    if !prepare && kind == "build" {
+        return Ok(());
+    }
     let mut observed = format!("stage={stage}\nkind={kind}\n");
     for name in ["TEMP", "TMP", "TMPDIR"] {
         let path = std::path::PathBuf::from(std::env::var_os(name)
@@ -23,8 +29,15 @@ const PROBE: &str = r#"pub fn observe(kind: &str) -> Result<(), Box<dyn std::err
         // The bootstrap already compiled this script. Creating the observed
         // path lets the old force=true policy reach the behavioral oracle
         // instead of failing first because its checkout target is absent.
-        std::fs::create_dir_all(&path)?;
-        std::fs::write(path.join(format!("{stage}-{kind}-{name}.tmp")), name)?;
+        if prepare {
+            std::fs::create_dir_all(&path)?;
+        }
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path.join(format!("{stage}-{kind}-{name}.tmp")))
+            .and_then(|mut file| std::io::Write::write_all(&mut file, name.as_bytes()))
+            .map_err(|error| format!("{name} temp write failed: {error}"))?;
     }
     observed.push_str(&format!("temp_dir={}\n", std::env::temp_dir().display()));
     std::fs::write(receipts.join(format!("{stage}-{kind}.txt")), observed)?;
@@ -101,6 +114,18 @@ impl Fixture {
     }
 
     fn cargo(&self, stage: &str, supplied: bool, bootstrap: bool) -> Result<Output, String> {
+        self.cargo_with(stage, [supplied; 3], bootstrap, false)
+    }
+
+    /// `supplied` selects, per variable, a prepared caller directory or an
+    /// absent variable. `unprepared` stops the child creating what it opens.
+    fn cargo_with(
+        &self,
+        stage: &str,
+        supplied: [bool; 3],
+        bootstrap: bool,
+        unprepared: bool,
+    ) -> Result<Output, String> {
         let target = self.owned.join("cargo output");
         let intermediates = self.owned.join("cargo intermediates");
         // Use the same bounded native process-group owner as worktree_binding.
@@ -136,7 +161,12 @@ impl Fixture {
         ] {
             command.env_remove(name);
         }
-        for (name, path) in TEMP_NAMES.iter().zip(&self.supplied) {
+        if unprepared {
+            command.env("RIPR_TEMP_PROBE_UNPREPARED", "1");
+        } else {
+            command.env_remove("RIPR_TEMP_PROBE_UNPREPARED");
+        }
+        for ((name, path), supplied) in TEMP_NAMES.iter().zip(&self.supplied).zip(supplied) {
             if supplied {
                 command.env(name, path);
             } else {
@@ -257,5 +287,49 @@ fn absent_temp_variables_use_the_prepared_checkout_fallback() -> Result<(), Stri
         &output,
         &std::array::from_fn(|_| fallback.clone()),
     )?;
+    Ok(())
+}
+
+/// Cargo fills an absent variable with the checkout fallback path but does
+/// not create it. A child that opens a file there without creating the
+/// directory fails for that variable alone; caller-prepared directories keep
+/// working, and preparing the fallback repairs it (#13964).
+#[test]
+fn an_unprepared_fallback_fails_only_the_absent_variable() -> Result<(), String> {
+    let fixture = Fixture::new("policy-cargo-unprepared-fallback")?;
+    let fallback = fixture.checkout.join("target");
+    let bootstrap = fixture.cargo("bootstrap", true, true)?;
+    fixture.verify("bootstrap", &bootstrap, &fixture.supplied)?;
+
+    let partial = fixture.cargo_with("partial", [true, true, false], false, true)?;
+    let stderr = String::from_utf8_lossy(&partial.stderr);
+    assert!(
+        !partial.status.success() && stderr.contains("TMPDIR temp write failed"),
+        "an absent TMPDIR must select the missing checkout fallback:\n{stderr}"
+    );
+    for (name, path) in TEMP_NAMES.iter().zip(&fixture.supplied).take(2) {
+        assert_eq!(
+            fs::read_to_string(path.join(format!("partial-runtime-{name}.tmp")))
+                .map_err(|e| format!("caller-prepared {name} was not used: {e}"))?,
+            *name
+        );
+    }
+    assert!(
+        !fallback.exists(),
+        "neither Cargo nor the child may create the fallback"
+    );
+
+    fs::create_dir(&fallback).map_err(|e| e.to_string())?;
+    let repaired = fixture.cargo_with("repaired", [true, true, false], false, true)?;
+    assert!(
+        repaired.status.success(),
+        "a prepared fallback must repair the same child:\n{}",
+        String::from_utf8_lossy(&repaired.stderr)
+    );
+    assert_eq!(
+        fs::read_to_string(fallback.join("repaired-runtime-TMPDIR.tmp"))
+            .map_err(|e| e.to_string())?,
+        "TMPDIR"
+    );
     Ok(())
 }

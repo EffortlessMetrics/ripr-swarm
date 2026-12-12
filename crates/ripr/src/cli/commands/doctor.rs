@@ -3895,6 +3895,33 @@ fn is_workspace_relative_value(dir: &str) -> bool {
 /// are not reported — an over-broad match would warn on workspaces the
 /// failure cannot hit, and a missing directory is only a defect while it is
 /// the linker's temp directory.
+/// Whether an inherited temp path names the configured workspace directory.
+///
+/// This preflight describes the local workspace compiler, which Cargo runs
+/// at the workspace root wherever doctor itself was invoked, so a relative
+/// inherited path resolves from `root`; an absolute one keeps its own base.
+/// The configured directory is usually absent when this matters, so the
+/// comparison resolves each containing directory on disk and compares the
+/// final names. That follows `child/../target` and a link into the
+/// workspace. A spelling whose containing directory cannot be resolved
+/// selects nothing here.
+fn selects_workspace_directory(root: &Path, inherited: &Path, dir: &str) -> bool {
+    fn located(path: &Path) -> Option<PathBuf> {
+        if let Ok(resolved) = std::fs::canonicalize(path) {
+            return Some(resolved);
+        }
+        let name = path.file_name()?;
+        Some(std::fs::canonicalize(path.parent()?).ok()?.join(name))
+    }
+    if inherited.as_os_str().is_empty() {
+        return false;
+    }
+    match (located(&root.join(inherited)), located(&root.join(dir))) {
+        (Some(selected), Some(configured)) => selected == configured,
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 fn linker_temp_redirect(config_text: &str) -> Option<LinkerTempRedirect> {
     linker_temp_redirect_with_env(config_text, Path::new("."), |_| None)
@@ -3939,11 +3966,8 @@ fn linker_temp_redirect_with_env(
         // path makes the workspace-relative default irrelevant. An empty
         // supplied value is invalid, but does not select this fallback.
         if !forced
-            && environment_value(var).is_some_and(|path| {
-                let selected = std::path::absolute(path).ok();
-                let configured = std::path::absolute(root.join(dir)).ok();
-                selected.is_none() || selected != configured
-            })
+            && environment_value(var)
+                .is_some_and(|path| !selects_workspace_directory(root, &path, dir))
         {
             continue;
         }

@@ -52,6 +52,14 @@ function resetEditorSetupEvidence(artifactRoot = path.resolve(process.env.RIPR_T
   return { publishedReceipt, failureLog };
 }
 
+// Windows resolves \scratch and /scratch on the current drive, so the
+// directory they name changes with the caller's working directory. Only a
+// drive or UNC root names the same directory for Cargo and for this report.
+function fullyQualified(value, platform) {
+  const api = platform === 'win32' ? path.win32 : path;
+  return api.isAbsolute(value) && (api.sep === '/' || api.parse(value).root.length > 1);
+}
+
 function collectDeveloperSetup(options = {}) {
   const root = path.resolve(options.root ?? path.join(__dirname, '../../..'));
   const env = options.env ?? process.env;
@@ -96,7 +104,7 @@ function collectDeveloperSetup(options = {}) {
       if (match[2] === 'false' && env[name] !== undefined) {
         const selected = env[name];
         if (typeof selected !== 'string' || selected.length === 0 || selected.length >= MAX_TEXT
-          || /[\x00-\x1f\x7f]/.test(selected) || !path.isAbsolute(selected)) {
+          || /[\x00-\x1f\x7f]/.test(selected) || !fullyQualified(selected, platform)) {
           throw new Error(`${name} must name an absolute, non-empty temporary directory without control characters (under ${MAX_TEXT} characters); set it to a prepared owned directory or unset it to use the Cargo fallback.`);
         }
         return { variable: name, path: selected };

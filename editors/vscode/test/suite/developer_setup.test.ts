@@ -227,6 +227,26 @@ suite('Developer setup capability boundary', function () {
     }
   });
 
+  test('Windows temporary paths must name their drive or share', () => {
+    const names = ['TEMP', 'TMP', 'TMPDIR'];
+    fs.writeFileSync(path.join(root, '.cargo/config.toml'), names
+      .map(name => name + ' = { value = "target", relative = true, force = false }\n').join(''));
+    const windows = (env: NodeJS.ProcessEnv) =>
+      diagnostic.collectDeveloperSetup({ root, env, platform: 'win32', nodeVersion: '25.1.0' });
+    // A rooted path without a drive follows the caller's current drive.
+    for (const value of ['\\scratch', '/scratch', 'D:scratch']) {
+      const check = windows({ TMP: value }).checks.find(item => item.check_id === 'source_requirements');
+      assert.strictEqual(check?.status, 'fail', JSON.stringify(value));
+      assert.ok(String(check?.observed_fact).includes('TMP must name an absolute, non-empty temporary directory'));
+    }
+    for (const value of ['D:\\owned temp', 'D:/owned temp', '\\\\server\\share\\owned temp']) {
+      const report = windows({ TMP: value });
+      assert.strictEqual(report.checks.find(item => item.check_id === 'source_requirements')?.status,
+        'pass', JSON.stringify(value));
+      assert.deepStrictEqual(report.requirements.linker_temp[1], { variable: 'TMP', path: value });
+    }
+  });
+
   test('human guidance preserves every instruction alongside its command', () => {
     const report = collect({ DISPLAY: ':321' });
     const human = diagnostic.renderDeveloperSetup(report);

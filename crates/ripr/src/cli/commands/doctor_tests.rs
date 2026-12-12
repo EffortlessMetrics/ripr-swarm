@@ -2951,8 +2951,7 @@ fn linker_temp_redirect_advisory_names_the_missing_dir_and_repair() -> Result<()
         "a root with spaces must get a quoted repair argument: {spaced}"
     );
     assert!(
-        absent
-            .contains("exported TEMP/TMP/TMPDIR cannot override these entries (force = true)"),
+        absent.contains("exported TEMP/TMP/TMPDIR cannot override these entries (force = true)"),
         "{absent}"
     );
     assert_eq!(present, None);
@@ -3097,8 +3096,7 @@ fn mcp_config_verdict_accepts_what_init_writes_and_names_each_problem() -> Resul
 #[test]
 fn linker_temp_advisory_uses_effective_environment_overrides() -> Result<(), String> {
     let root = unique_command_test_dir("linker-temp-environment");
-    std::fs::create_dir_all(root.join(".cargo"))
-        .map_err(|err| format!("create .cargo: {err}"))?;
+    std::fs::create_dir_all(root.join(".cargo")).map_err(|err| format!("create .cargo: {err}"))?;
     let fallback = REPO_SHAPED_CARGO_CONFIG.replace("force = true", "force = false");
     let cwd = std::env::current_dir().map_err(|err| format!("read cwd: {err}"))?;
     let default_root =
@@ -3106,8 +3104,7 @@ fn linker_temp_advisory_uses_effective_environment_overrides() -> Result<(), Str
     std::fs::write(root.join(".cargo/config.toml"), &fallback)
         .map_err(|err| format!("write config: {err}"))?;
     let absent = linker_temp_redirect_advisory_with_env(&root, |_| None);
-    let same_path =
-        linker_temp_redirect_advisory_with_env(&root, |_| Some(root.join("target")));
+    let same_path = linker_temp_redirect_advisory_with_env(&root, |_| Some(root.join("target")));
     let overridden =
         linker_temp_redirect_advisory_with_env(&root, |_| Some(root.join("managed-temp")));
     let partial = linker_temp_redirect_advisory_with_env(&root, |name| {
@@ -3122,8 +3119,7 @@ fn linker_temp_advisory_uses_effective_environment_overrides() -> Result<(), Str
          TMP = { value = \"unused\", relative = true, force = false }\n",
     )
     .map_err(|err| format!("write mixed config: {err}"))?;
-    let forced =
-        linker_temp_redirect_advisory_with_env(&root, |_| Some(root.join("managed-temp")));
+    let forced = linker_temp_redirect_advisory_with_env(&root, |_| Some(root.join("managed-temp")));
     std::fs::remove_dir_all(&root).map_err(|err| format!("remove root: {err}"))?;
 
     assert!(
@@ -3166,11 +3162,99 @@ fn linker_temp_advisory_uses_effective_environment_overrides() -> Result<(), Str
     Ok(())
 }
 
+/// The local workspace compiler runs at the workspace root, so an inherited
+/// relative temp path selects a directory under `--root`, not under the
+/// directory doctor was invoked from (#13964, review 5830592377).
+#[test]
+fn linker_temp_advisory_resolves_inherited_paths_from_the_workspace() -> Result<(), String> {
+    let root = unique_command_test_dir("linker-temp-workspace-base");
+    std::fs::create_dir_all(root.join(".cargo")).map_err(|err| format!("create .cargo: {err}"))?;
+    std::fs::create_dir_all(root.join("child")).map_err(|err| format!("create child: {err}"))?;
+    std::fs::write(
+        root.join(".cargo/config.toml"),
+        "[env]\nTMP = { value = \"target\", relative = true, force = false }\n",
+    )
+    .map_err(|err| format!("write config: {err}"))?;
+    let cwd = std::env::current_dir().map_err(|err| format!("read cwd: {err}"))?;
+    assert_ne!(
+        cwd, root,
+        "the control needs a caller outside the workspace"
+    );
+    let advisory = |tmp: PathBuf| {
+        linker_temp_redirect_advisory_with_env(&root, |name| (name == "TMP").then(|| tmp.clone()))
+    };
+    let selecting = [
+        "target",
+        "./target",
+        "target/",
+        "target/.",
+        "child/../target",
+    ]
+    .map(|spelling| (spelling, advisory(PathBuf::from(spelling))));
+    let elsewhere = [
+        PathBuf::from("other"),
+        PathBuf::from("child/../other"),
+        PathBuf::from("missing/../target"),
+        PathBuf::from(""),
+        cwd.join("target"),
+    ]
+    .map(|path| (path.clone(), advisory(path)));
+    std::fs::remove_dir_all(&root).map_err(|err| format!("remove root: {err}"))?;
+
+    for (spelling, text) in selecting {
+        assert!(
+            text.as_deref()
+                .is_some_and(|text| text.contains("(TMP)") && text.contains("LNK1104")),
+            "inherited TMP={spelling} selects the missing workspace target: {text:?}"
+        );
+    }
+    for (path, text) in elsewhere {
+        assert_eq!(
+            text,
+            None,
+            "inherited TMP={} does not select the workspace target",
+            path.display()
+        );
+    }
+    Ok(())
+}
+
+/// A link into the workspace names the same directory as the fallback.
+#[cfg(unix)]
+#[test]
+fn linker_temp_advisory_follows_a_link_into_the_workspace() -> Result<(), String> {
+    let base = unique_command_test_dir("linker-temp-workspace-alias");
+    let root = base.join("package");
+    std::fs::create_dir_all(root.join(".cargo")).map_err(|err| format!("create .cargo: {err}"))?;
+    std::fs::write(
+        root.join(".cargo/config.toml"),
+        "[env]\nTMP = { value = \"target\", relative = true, force = false }\n",
+    )
+    .map_err(|err| format!("write config: {err}"))?;
+    std::os::unix::fs::symlink(&root, base.join("package alias"))
+        .map_err(|err| format!("link alias: {err}"))?;
+    let advisory = |tmp: PathBuf| {
+        linker_temp_redirect_advisory_with_env(&root, |name| (name == "TMP").then(|| tmp.clone()))
+    };
+    let relative = advisory(PathBuf::from("../package alias/target"));
+    let absolute = advisory(base.join("package alias/target"));
+    let sibling = advisory(base.join("target"));
+    std::fs::remove_dir_all(&base).map_err(|err| format!("remove base: {err}"))?;
+
+    for text in [relative, absolute] {
+        assert!(
+            text.as_deref().is_some_and(|text| text.contains("(TMP)")),
+            "an alias of the workspace selects its missing target: {text:?}"
+        );
+    }
+    assert_eq!(sibling, None, "a sibling target is a different directory");
+    Ok(())
+}
+
 #[test]
 fn linker_temp_advisory_attributes_msvc_only_to_the_missing_tmp_path() -> Result<(), String> {
     let root = unique_command_test_dir("linker-temp-attribution");
-    std::fs::create_dir_all(root.join(".cargo"))
-        .map_err(|err| format!("create .cargo: {err}"))?;
+    std::fs::create_dir_all(root.join(".cargo")).map_err(|err| format!("create .cargo: {err}"))?;
     std::fs::write(
         root.join(".cargo/config.toml"),
         "[env]\nTMP = { value = \"linker-temp\", relative = true }\n\
