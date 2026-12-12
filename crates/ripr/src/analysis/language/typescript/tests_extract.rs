@@ -130,6 +130,51 @@ pub(crate) fn try_extract_tests_with_expansion(
     file: &Path,
     source: &str,
 ) -> Result<Extraction, String> {
+    // #17557: a test's inline `require("<literal>").member` becomes a
+    // file-level namespace binding appended after the last line, so the
+    // ordinary import reader links it. No line moves.
+    let hoisted = if source.contains("require(") {
+        match parse_on_worker(file, source, move |file, source, allocator| {
+            let ret = Parser::new(allocator, source, source_type_for(file)).parse();
+            if !ret.errors.is_empty() {
+                return None;
+            }
+            let hoisted = super::inline_require::hoist_inline_requires(&ret.program, source)?;
+            // A rewrite that fails to parse degrades to the original source.
+            Parser::new(allocator, &hoisted, source_type_for(file))
+                .parse()
+                .errors
+                .is_empty()
+                .then_some(hoisted)
+        }) {
+            Err(reason) if super::parse::is_worker_failure(&reason) => return Err(reason),
+            Ok(hoisted) => hoisted,
+            Err(_) => None,
+        }
+    } else {
+        None
+    };
+    let Some(hoisted) = hoisted else {
+        return try_extract_tests_without_hoisting(file, source);
+    };
+    let mut extraction = try_extract_tests_without_hoisting(file, &hoisted)?;
+    if extraction.0.is_empty() {
+        return try_extract_tests_without_hoisting(file, source);
+    }
+    keep_offsets_within_original_prefix(&mut extraction.0, source, &hoisted);
+    // The tests' `body_text` is cut from the rewritten source, so the
+    // whole-file passes must walk that source, as after helper inlining.
+    if extraction.2.is_none() {
+        extraction.2 = Some(super::suite_factory::SuiteFactoryExpansion {
+            source: hoisted,
+            call_lines: Vec::new(),
+            covered: Vec::new(),
+        });
+    }
+    Ok(extraction)
+}
+
+fn try_extract_tests_without_hoisting(file: &Path, source: &str) -> Result<Extraction, String> {
     // RIPR-SPEC-0243 decision 19: a same-file assertion helper's call is
     // replaced by its assertion, on the same line, before extraction. One pass
     // only, so self-referential or mutually recursive helpers cannot loop.
@@ -5787,6 +5832,38 @@ impl UnextractedTestFinder<'_> {
         self.undefined_bound == 0
     }
 
+    /// A bare generic `test<T>(...)`/`it<T>(...)` whose name a relative import
+    /// binds (`import { test } from '..'`) and whose first argument is a
+    /// function, not a title: superstruct's `test/typings/*.ts` type checks
+    /// call a local no-op `test<T>((x) => ...)` helper that no runner collects
+    /// (#18335). It is not a registration the extractor dropped, so it must
+    /// not mark the whole run partial. A runner import, a global `test`, a
+    /// re-export-only spelling, a member callee (`test.each`), a titled call,
+    /// a call without type arguments and a name a parameter rebinds all keep
+    /// the disclosure. The type arguments are what separate a type-level check
+    /// from a relative module that re-exports a title-optional runner:
+    /// node:test's title-less `test(fn)` takes none, and an AVA call spelled
+    /// `test<[]>(fn)` is rare enough to accept as the residual, so that shape
+    /// stays disclosed without reading the other module, which the per-file
+    /// fact cache forbids.
+    fn title_less_call_of_local_helper(&self, call: &oxc_ast::ast::CallExpression<'_>) -> bool {
+        let Expression::Identifier(callee) = &call.callee else {
+            return false;
+        };
+        if call.type_arguments.is_none() {
+            return false;
+        }
+        let title_less = matches!(
+            call.arguments.first(),
+            Some(Argument::ArrowFunctionExpression(_) | Argument::FunctionExpression(_))
+        );
+        title_less
+            && !self.callee_is_parameter(&call.callee)
+            && self
+                .admission
+                .name_bound_only_by_relative_import(callee.name.as_str())
+    }
+
     fn call_is_active_declaration(
         &self,
         call: &oxc_ast::ast::CallExpression<'_>,
@@ -6171,6 +6248,7 @@ impl UnextractedTestFinder<'_> {
                 return;
             }
             if !self.extracted_starts.contains(&(call.span.start as usize))
+                && !self.title_less_call_of_local_helper(call)
                 && (self.call_is_active_declaration(call, TestDeclarationRoot::Test)
                     || self.call_is_active_each_declaration(call, TestDeclarationRoot::Test)
                     || self.call_is_active_for_declaration(call, TestDeclarationRoot::Test))

@@ -11,10 +11,12 @@ Linked issues:
 - #1168
 - #6695 (`ok_or(Variant)?` propagation, Part C)
 - #6904 (ReturnExpr enclosure: skip closure / async / nested-fn returns)
+- #18664 (`Err(..)` payload shape independent of the error type's name)
 
 Linked PRs:
 
 - #6786
+- #18690
 
 Support-tier impact:
 
@@ -292,6 +294,21 @@ failure into a value (`unwrap_or*`, `ok()`, `map_err`) is read as before.
 The rule is text-only over the masked assertion and can only withhold credit,
 which removes repair candidates' false strong grips and never adds one.
 Fixture: `ok-assertion-failure-seam` in the evidence-promotion honesty corpus.
+
+### Part F — the `Err(..)` payload is read whatever its type is named (#18664)
+
+A call that is the only argument of an `Err(..)` construction (`Err(E::Code(8))`,
+`Result::Err(..)`, `Err::<T, E>(..)`) gets its own `error_path` probe shape,
+read from the parsed call rather than its text. Before, only a payload whose
+text contained `Error::` got that shape, so a multi-line
+`return Err(\n    E::Code(8),\n);` payload edit was judged on the raw line
+(`E::Code(8),`, plus an extra `return_value` row) when the enum was named `E`,
+`Oops` or `Failure`, and on the payload call when it was named `PayError`. The
+same source now classifies the same way under every name: an exact pin that
+goes red on the edit reads `exposed`, and `is_err()` or a sibling-variant pin
+stays below it. The argument of an `Ok(..)` payload, of a two-argument call,
+of a callee merely ending in `Err` (`MyErr(..)`) and of another enum's `Err`
+variant (`Outcome::Err(..)`) gets no payload shape of its own.
 
 ## Non-Goals
 

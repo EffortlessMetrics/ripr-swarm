@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- TypeScript/JavaScript: a test that asserts the changed function's result through a value it builds itself (a copied local, `let result; result = f()`, `f() as T`, `[f()]`, `{ v: f() }.v`, `result + 0`, a destructured element, a local arrow) no longer reads as observing a changed side effect inside `f`. It now reads `weakly_exposed`, the same as `expect(f()).toBe(..)`, instead of `exposed` (#17882).

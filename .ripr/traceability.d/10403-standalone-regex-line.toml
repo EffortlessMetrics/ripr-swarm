@@ -1,0 +1,7 @@
+[[extend]]
+id = "RIPR-SPEC-0085"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/deleted_lines_tests.rs::an_edited_standalone_regex_stays_on_its_candidate_owner",
+  "crates/ripr/src/analysis/language/typescript/deleted_lines/code_only_regex_tests.rs::a_standalone_regex_keeps_a_token_while_comments_stay_empty",
+]
+code = ["crates/ripr/src/analysis/language/typescript/deleted_lines.rs"]
