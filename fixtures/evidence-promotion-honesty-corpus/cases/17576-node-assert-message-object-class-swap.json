@@ -1,0 +1,26 @@
+{
+  "id": "typescript_node_assert_message_object_class_swap",
+  "language": "javascript",
+  "tier": "pure",
+  "source_fixture": "fixtures/typescript_node_assert_message_object_class_swap",
+  "vector": "a_message_only_payload_does_not_separate_a_class_swap",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "must_not_claim_no_tests_found"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    }
+  ]
+}
