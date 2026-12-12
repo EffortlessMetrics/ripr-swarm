@@ -1,0 +1,6 @@
+[project]
+name="pkg"
+version="0"
+
+[tool.pytest.ini_options]
+addopts = "--doctest-glob=docs/*.rst"

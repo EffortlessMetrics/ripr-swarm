@@ -485,6 +485,23 @@ fn enabled_languages(config: &Result<RiprConfig, String>) -> Vec<LanguageId> {
         .unwrap_or_default()
 }
 
+/// Names a project file whose ripr settings ripr never reads, so the user is
+/// told why their config is ignored. ripr reads `ripr.toml` only.
+fn ignored_config_source(root: &Path) -> Option<&'static str> {
+    let pyproject = std::fs::read_to_string(root.join("pyproject.toml")).unwrap_or_default();
+    if pyproject.lines().any(|line| {
+        let line = line.trim();
+        line.starts_with("[tool.ripr]") || line.starts_with("[tool.ripr.")
+    }) {
+        return Some("pyproject.toml [tool.ripr]");
+    }
+    let package = std::fs::read_to_string(root.join("package.json")).unwrap_or_default();
+    let has_key = serde_json::from_str::<serde_json::Value>(&package)
+        .ok()
+        .is_some_and(|value| value.get("ripr").is_some_and(|ripr| !ripr.is_null()));
+    has_key.then_some("package.json \"ripr\" key")
+}
+
 fn check_named<'a>(
     report: &'a output::doctor::DoctorReport,
     name: &str,
@@ -708,7 +725,7 @@ fn render_doctor_human_screen(screen: DoctorHumanScreen<'_>) -> Vec<String> {
         }
     }
     if let Ok(loaded) = config {
-        for warning in &loaded.deprecation_warnings {
+        for warning in &loaded.load_warnings {
             lines.push(compact_tilde_line(warning));
         }
     }
@@ -826,7 +843,17 @@ fn render_doctor_human_screen(screen: DoctorHumanScreen<'_>) -> Vec<String> {
                         defaults.lsp_seam_diagnostics
                     ));
                 }
-                None => workspace.push("Config: not found; using built-in defaults".to_string()),
+                None => {
+                    workspace.push("Config: not found; using built-in defaults".to_string());
+                    if let Some(source) = ignored_config_source(root) {
+                        lines.push(format!(
+                            "- Hint: ripr reads only {CONFIG_FILE_NAME}; {source} is ignored."
+                        ));
+                        lines.push(format!(
+                            "- Move the settings into {CONFIG_FILE_NAME} (`ripr init` writes one)."
+                        ));
+                    }
+                }
             }
         } else {
             lines.push(format!("! Config: invalid {CONFIG_FILE_NAME}"));

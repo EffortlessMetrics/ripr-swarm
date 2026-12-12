@@ -1,0 +1,118 @@
+{
+  "analysis_outcome": {
+    "analysis_complete": false,
+    "outcome": {
+      "claim_boundary": "Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim.",
+      "counts": {
+        "candidate_line_count": 0,
+        "changed_file_count": 3,
+        "changed_line_count": 3,
+        "finding_count": 0,
+        "probe_count": 0
+      },
+      "identity": {
+        "base_revision": "HEAD",
+        "config_identity": null,
+        "git_candidate_subject": null,
+        "input_identity": "sha256:d6d58884347abda4baf34b3223a07b4e4d23a91cec3b372b2e4c7e436f3bc71e",
+        "repository_identity": null,
+        "root_identity": null,
+        "snapshot_identity": null
+      },
+      "kind": "partial_with_limitations",
+      "limitations": [
+        {
+          "affected_items": 3,
+          "bounded_detail": "3 changed file(s) in languages ripr does not analyze (Go: 1, Kotlin: 1, Ruby: 1) were not analyzed: Main.kt, app.rb, main.go",
+          "kind": "language_scope_unsupported",
+          "path": null,
+          "producer_stage": "language_adapter",
+          "recovery": {
+            "detail": "Not analyzed (Go: 1, Kotlin: 1, Ruby: 1): Main.kt, app.rb, main.go. ripr analyzes Rust, plus TypeScript/JavaScript and Python as previews; review these changes with their own tests.",
+            "kind": "inspect_failure"
+          }
+        }
+      ],
+      "schema_version": "0.1"
+    },
+    "semantic_digest": "sha256:afe8db703cc2d47142dcf85aa6099f0920771f30f447ae16fbe4641bfd01c0e9"
+  },
+  "analysis_outcome_error": null,
+  "analysis_outcome_status": "incomplete",
+  "inputs": {
+    "after": "target/ripr/workflow/after.repo-exposure.json",
+    "agent_verify_json": "target/ripr/workflow/agent-verify.json",
+    "before": "target/ripr/workflow/before.repo-exposure.json"
+  },
+  "provenance": {
+    "after_artifact": {
+      "path": "target/ripr/workflow/after.repo-exposure.json",
+      "sha256": "sha256:022cd19d596da72588ad375ae7a5d168399e75480e63c8326735aa33839a8aac"
+    },
+    "after_class": "strongly_gripped",
+    "before_artifact": {
+      "path": "target/ripr/workflow/before.repo-exposure.json",
+      "sha256": "sha256:4acca80274bed195964b87f02bdd169243a92695268471741584f44994655985"
+    },
+    "before_class": "weakly_gripped",
+    "command_template_version": "0.1",
+    "config_fingerprint": null,
+    "generated_at": "unix_ms:1796821950998",
+    "limits": {
+      "runtime_adequacy_claim": false,
+      "runtime_mutation_execution": false,
+      "static_artifact_relationship": true
+    },
+    "movement": "improved",
+    "repo_root": ".",
+    "ripr_version": "0.11.0",
+    "seam_id": "67f9714ba37b3967",
+    "verify_artifact": {
+      "path": "target/ripr/workflow/agent-verify.json",
+      "sha256": "sha256:21ceef67bac737f5e02f6a1f736dc1f879f85566e361e43e854d75695968a11a"
+    },
+    "workflow_artifact": null
+  },
+  "schema_version": "0.5",
+  "seam": {
+    "after": "strongly_gripped",
+    "before": "weakly_gripped",
+    "change": "improved",
+    "evidence_delta": [
+      "grip class moved from weakly_gripped to strongly_gripped",
+      "reach evidence stayed yes; only its summary changed",
+      "activate evidence stayed yes; only its summary changed",
+      "discriminate evidence moved from weak to yes",
+      "missing discriminator no longer reported: threshold (equality boundary) (observed values do not include the equality-boundary case for this predicate)",
+      "new observed value: 100",
+      "stronger related oracle visible: weak -> strong",
+      "related test count increased by 1"
+    ],
+    "file": "src/lib.rs",
+    "grip_class": null,
+    "guidance_note": null,
+    "line": 2,
+    "seam_id": "67f9714ba37b3967",
+    "seam_kind": "predicate_boundary"
+  },
+  "status": "incomplete",
+  "summary": {
+    "next_action": {
+      "kind": "improved",
+      "recommended_action": "This receipt is not review evidence because its status is `incomplete` (the analysis outcome is not complete; see `analysis_outcome`); do not include it in review. Resolve what kept the analysis from completing, then rerun agent verify and agent receipt; in the repair loop, start a new attempt with `ripr agent repair --seam-id <seam-id> --phase before` and run the after-phase command it prints.",
+      "summary": "Static grip improved."
+    },
+    "next_recommendation": "This receipt is not review evidence because its status is `incomplete` (the analysis outcome is not complete; see `analysis_outcome`); do not include it in review. Resolve what kept the analysis from completing, then rerun agent verify and agent receipt; in the repair loop, start a new attempt with `ripr agent repair --seam-id <seam-id> --phase before` and run the after-phase command it prints.",
+    "receipt_state": "receipt_movement_improved",
+    "remaining_gap": "No remaining static gap is named by this receipt; inspect the current seam packet if review needs final assertion detail."
+  },
+  "test_changed": null,
+  "tool": "ripr",
+  "verification": {
+    "commands_run": [],
+    "non_claims": [
+      "static_only_assurance"
+    ],
+    "status": "verification_not_run"
+  }
+}
