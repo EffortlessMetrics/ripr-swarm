@@ -1789,7 +1789,11 @@ check listing can omit older suites, and an older attempt in the same suite
 can retain its Result. An unreadable or ambiguous read defers the head. When
 preparing a re-apply notice, the watchdog finishes its comment census and final
 eligibility read before publishing the verdict or writing on that head
-(#15577). Mergeability is read once per head and never retried
+(#15577). The sweep stops starting heads after a time budget
+(`WATCHDOG_BUDGET_SECONDS`, default 420 s, under the 10-minute job cap). It
+reports the unreached heads in its totals and a `Partial sweep` warning, and
+it rotates its start by run number so successive sweeps cover different heads
+(#18642). Mergeability is read once per head and never retried
 in-sweep (#14636): `mergeable_state` is not resolved for heads in the merge
 queue, which read `unknown` on repeated polls, and the former in-sweep retry
 spent 10 s of sleep per queued head, which alone exceeded the job cap once most
