@@ -555,3 +555,48 @@ fn a_reassigned_factory_lends_no_returned_references() {
     assert!(reassigned.contains("build = () => (text: string) => text;"));
     assert!(entries(&reassigned, "helper").is_empty());
 }
+
+#[test]
+fn computed_year_constant_has_only_indirect_reach() -> Result<(), String> {
+    let source = "const d = 86400000;\nconst y = d * 365;\nconst mo = y / 12;\nexport function parse(unit: string) {\n  switch (unit) { case 'y': return 1 * y; default: return 0; }\n}\n";
+    let test = "import { parse } from '../src/parse';\nit('year', () => { expect(parse('y')).toBe(31557600000); });\n";
+    assert_eq!(closure_entry_names(source, "y"), ["parse"]);
+    let check = |label: &str, text: &str| {
+        finding_at(
+            label,
+            &reviver_files(text, test),
+            "src/parse.ts",
+            "const y = d * 365;",
+            "y",
+        )
+    };
+    let related = check("year-constant", source)?;
+    assert!(relates_through_entry(&related));
+    assert_eq!(related.class, ExposureClass::StaticUnknown);
+    let unlinked = check("year-only-in-string", &source.replace("1 * y", "1 * d"))?;
+    assert_eq!(unlinked.class, ExposureClass::NoStaticPath);
+    Ok(())
+}
+
+#[test]
+fn arithmetic_constant_entries_respect_binding_and_module_guards() {
+    for op in ["*", "/", "-", "%", "**"] {
+        let code =
+            format!("const y = 3 {op} 2;\nexport function parse(n: number) {{ return n * y; }}\n");
+        assert_eq!(closure_entry_names(&code, "y"), ["parse"], "{op}");
+        for (label, source) in [
+            (
+                "parameter",
+                code.replace("n: number", "n: number, y: number"),
+            ),
+            ("local", code.replace("return", "const y = 2; return")),
+            ("property", code.replace("n * y", "n * other.y")),
+            ("type", code.replace("n * y", "n as typeof y")),
+            ("assigned", code.replace("const y", "let y") + "y = 1;\n"),
+            ("export", format!("export {code}")),
+            ("dynamic", format!("{code}eval(data);\n")),
+        ] {
+            assert!(entries(&source, "y").is_empty(), "{label}: {op}");
+        }
+    }
+}
