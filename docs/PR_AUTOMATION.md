@@ -1028,8 +1028,8 @@ state files. It writes `target/ripr/reports/local-context.md` and
 
 `check-supply-chain` runs `cargo deny check advisories licenses bans sources`
 using `deny.toml` and writes `target/ripr/reports/supply-chain.md`. It is a
-local and CI security preflight; duplicate dependency findings are warnings
-until the dependency graph baseline is stable.
+local and CI security preflight; a crate built at two versions fails unless
+it is in the reasoned `[bans] skip` baseline in `deny.toml` (#17933).
 
 `ci-fast` is the current non-mutating local and CI check lane. It runs the Rust
 checks plus the existing policy checks for static language, panic-family usage,
