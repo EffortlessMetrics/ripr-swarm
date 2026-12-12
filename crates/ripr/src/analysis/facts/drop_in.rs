@@ -388,8 +388,6 @@ fn manifests(root: &Path, directory: &Path, krate: &str) -> Option<Vec<toml::Tab
         if config_mentions(dir, krate) {
             return None;
         }
-        // Bounded and regular-file only: a hostile checkout can plant a FIFO
-        // or a link to a device as a member manifest (#17514).
         match crate::bounded_input::read_metadata_toml(dir.join("Cargo.toml")) {
             Ok(text) => match text.parse::<toml::Table>() {
                 Ok(manifest) => manifests.push(manifest),
@@ -512,9 +510,7 @@ pub(super) fn patches(manifest: &toml::Table, krate: &str) -> bool {
 /// A `.cargo/config` that can substitute a package without naming it in a
 /// way ripr resolves: a `paths` override, a `[patch]` or `[source]` table,
 /// an `include` of another config, or any mention of the crate. An
-/// unreadable or unparsable config fails closed too, and so does one that is
-/// not a regular file or exceeds the metadata TOML cap: a FIFO blocked the
-/// read and a link to `/dev/zero` grew it without bound (#17514).
+/// unreadable or unparsable config fails closed too.
 pub(super) fn config_mentions(directory: &Path, krate: &str) -> bool {
     let hyphenated = krate.replace('_', "-");
     ["config.toml", "config"].iter().any(|name| {

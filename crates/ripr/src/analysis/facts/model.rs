@@ -490,7 +490,7 @@ enum PackageIdentity {
 
 fn resolve_package_identity(root: &Path, relative: &Path) -> PackageIdentity {
     resolve_package_identity_with_reader(root, relative, |path| {
-        crate::analysis::committed_source::read_worktree_source(path)
+        crate::bounded_input::read_repository_file_bytes(path)
     })
 }
 

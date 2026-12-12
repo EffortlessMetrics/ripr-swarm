@@ -869,7 +869,7 @@ impl WorkspaceMountScan {
             // The walk keeps any non-directory named `*.rs` or `Cargo.toml`,
             // a FIFO or device included: read regular files only, bounded
             // (#17514).
-            let bytes = crate::analysis::committed_source::read_worktree_source(&path).ok()?;
+            let bytes = crate::bounded_input::read_repository_file_bytes(&path).ok()?;
             let text = String::from_utf8(bytes).ok()?;
             let manifest = path.ends_with("Cargo.toml");
             sources.push((relative(&path), text, manifest));
@@ -1827,7 +1827,7 @@ fn directory_of(file: &Path) -> PathBuf {
 
 /// Resolves a `#[path]` literal against a base directory, rejecting absolute
 /// targets and repository escapes the same way the include pass does.
-fn resolve_relative(base: &Path, literal: &str) -> Option<PathBuf> {
+pub(in crate::analysis) fn resolve_relative(base: &Path, literal: &str) -> Option<PathBuf> {
     if Path::new(literal).is_absolute() {
         return None;
     }

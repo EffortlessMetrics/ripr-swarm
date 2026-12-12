@@ -227,8 +227,6 @@ pub(super) fn read_workspace_rust(root: &Path) -> Option<Vec<(PathBuf, String)>>
     }
     let scanned = files.iter().map(|(path, _)| root.join(path)).collect();
     for manifest in manifests {
-        // Any entry named `Cargo.toml` is collected above, a FIFO or device
-        // included: read it bounded and regular-file only (#17514).
         let text = crate::bounded_input::read_metadata_toml(&manifest).ok()?;
         if !crate::analysis::workspace::manifest_targets_scanned(
             &text,
