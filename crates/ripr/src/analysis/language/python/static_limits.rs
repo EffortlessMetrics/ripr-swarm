@@ -2165,7 +2165,12 @@ pub(super) fn heuristic_only_relation_limit(
             ),
         });
     }
+    // A test that reaches a function reading the changed table (#16975) is
+    // reach evidence, so the name-proximity abstention does not apply.
     if owner.qualified_name == "<module>"
+        && !related_candidates
+            .iter()
+            .any(|candidate| candidate.relation == PythonRelationKind::HelperOwnerCall)
         && related_candidates
             .iter()
             .any(|candidate| test_imports_owner_module(candidate.test, owner))

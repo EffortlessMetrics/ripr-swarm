@@ -700,6 +700,43 @@ fn classify_change_for_owner_inner<'a>(
             None => cross_module_callers_exceed_cap(owner, owners),
         };
     related_candidates.extend(helper_callers.iter().map(|helper| helper.candidate));
+    // #16975: an edit inside a module-level data table is reached through the
+    // same-file functions that read the table, as reach only.
+    if let Some(source) = owner_source.filter(|_| owner.is_module_owner()) {
+        let mut local_tables = super::table_readers::TableReaderMemo::default();
+        let tables = match related.as_deref_mut() {
+            Some(memo) => memo.table_readers(),
+            None => &mut local_tables,
+        };
+        let readers =
+            super::table_readers::table_readers(tables, owner, line, source, owners, all_tests);
+        if !readers.is_empty() {
+            let reached =
+                super::table_readers::table_reader_candidates(
+                    &readers,
+                    &mut |reader| match related.as_deref_mut() {
+                        Some(memo) => (
+                            memo.candidates(reader, all_tests),
+                            memo.helper_candidates(reader, owners, all_tests),
+                        ),
+                        None => (
+                            related_test_candidates(reader, all_tests),
+                            helper_owner_call_candidates(reader, owners, all_tests),
+                        ),
+                    },
+                );
+            for candidate in reached {
+                match related_candidates
+                    .iter_mut()
+                    .find(|existing| std::ptr::eq(existing.test, candidate.test))
+                {
+                    Some(existing) if existing.relation.uses_oracle() => {}
+                    Some(existing) => existing.relation = candidate.relation,
+                    None => related_candidates.push(candidate),
+                }
+            }
+        }
+    }
     for candidate in &mut related_candidates {
         if failed
             .iter()
