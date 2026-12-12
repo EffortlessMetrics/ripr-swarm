@@ -14130,6 +14130,8 @@ fn an_integer_projection_that_keeps_the_value_pins() {
     // result below a `.min` bound (above a `.max` bound) is the call's own
     // value, and `* 1` / `+ 0` keep every value.
     for body in [
+        "assert_eq!(crate::weight(4).min(100), 12, \"{}\", format!(\"detail\"));",
+        "assert_eq!(12, crate::weight(4) * 1, \"{:?}\", vec![0]);",
         "assert_eq!(crate::weight(4).min(100), 12);",
         "assert_eq!(12, crate::weight(4).min(1_000));",
         "assert_eq!(crate::weight(4)\n            .min(100), 12);",
@@ -14220,6 +14222,7 @@ fn a_one_element_vec_indexed_at_zero_pins_the_owner() {
         "assert_eq!(vec![crate::weight(4),][0], 12);",
         "assert_eq!(vec![\n            crate::weight(4),\n        ][0], 12);",
         "assert_eq!(vec![crate::weight(4)][0], 12, \"first\");",
+        "assert_eq!(vec![crate::weight(4)][0], 12, \"{}\", format!(\"detail\"));",
         // A `;` inside a string argument is not the repeat separator.
         "assert_eq!(vec![crate::weight(\"a;b\".len() as u32)][0], 9);",
         // A `vec!` in the expected value or message leaves the bare call.
@@ -14230,6 +14233,13 @@ fn a_one_element_vec_indexed_at_zero_pins_the_owner() {
         assert_eq!(path_admitted(&lib, "x * 3", None), [body], "{body}");
     }
     for body in [
+        // A failure-only owner call cannot supply either compared operand.
+        "assert_eq!(vec![12][0], 12, \"{}\", format!(\"{}\", crate::weight(4)));",
+        // Formatting an opaque diagnostic can run arbitrary user code.
+        "assert_eq!(vec![crate::weight(4)][0], 12, \"{}\", format!(\"{}\", diagnostic()));",
+        "assert_eq!(vec![crate::weight(4)][0], 12, \"{}\", format!(\"{detail}\"));",
+        // A failing comparison can leave the test through its message.
+        "assert_eq!(vec![crate::weight(4)][0], 12, \"{}\", { return; 0 });",
         // Another element, index, repeat form or projection.
         "assert_eq!(vec![crate::weight(4), 1][0], 12);",
         "assert_eq!(vec![1, crate::weight(4)][1], 12);",
