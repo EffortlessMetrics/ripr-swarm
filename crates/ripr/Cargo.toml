@@ -105,6 +105,8 @@ name = "ripr"
 path = "src/main.rs"
 
 [dependencies]
+# Authenticate Cargo version requirements before crediting a doctest dependency.
+semver = "1"
 # ADR 0027 (#8382/#12726): internal contract crate, published in lockstep with
 # `ripr` (same workspace version, exact requirement). It owns the domain DTOs
 # re-exported at `ripr::domain`; it is not a separate public API.
