@@ -32,4 +32,5 @@ fixtures = [
   "fixtures/typescript_rtl_screen_query_sibling_component",
   "fixtures/typescript_rtl_screen_query_helper_arm",
   "fixtures/typescript_rtl_screen_query_prop_write",
+  "fixtures/typescript_rtl_screen_query_character_reference",
 ]

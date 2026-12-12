@@ -3380,8 +3380,9 @@ keys); do not take the next number.
   `typescript_rtl_screen_query_other_arm`,
   `typescript_rtl_screen_query_aria_label_name`,
   `typescript_rtl_screen_query_sibling_component`,
-  `typescript_rtl_screen_query_helper_arm` and
-  `typescript_rtl_screen_query_prop_write` (each `weakly_exposed`,
+  `typescript_rtl_screen_query_helper_arm`,
+  `typescript_rtl_screen_query_prop_write` and
+  `typescript_rtl_screen_query_character_reference` (each `weakly_exposed`,
   honesty corpus `must_not_promote`).
 - #17497 (changed join separator): for a synchronous function returning only
   `words.join("-")` or `words.join(joiner ?? "-")` on a `string[]` or
