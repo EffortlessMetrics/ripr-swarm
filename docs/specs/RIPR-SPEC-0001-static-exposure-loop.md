@@ -583,7 +583,14 @@ owner-named test, but must not name tests linked only by
 `weak_token_substring`. When every related test is a name-token match, the
 summary reads that tests share only a name token without listing names. That
 filter applies only to the reach evidence summary; related-test rows and
-other evidence paths may still name token-linked tests (#8387).
+other evidence paths may still name token-linked tests (#8387). One exception
+applies in a diff run: a related test whose span contains a line the diff adds
+or changes is named first in that look-text whatever links it, because the
+author wrote it for this change. The reach state and confidence are unchanged.
+In the related-test rows, when no row has an established relation (every row
+is a same-file, same-module, owner-named or name-token link), such a
+diff-touched test leads the whole list rather than only its own confidence
+tier; confidences, credit and lists with any reach-bearing row are unchanged.
 When a `weakly_exposed` finding has weak reach and every related row is a
 canonical proximity relation, its next step asks the reader to inspect existing
 tests, doctests and examples before changing assertions. Proximity does not
@@ -794,8 +801,27 @@ index, block or `?`, as in `name.len() + 10`, `{ x } + 1` or `parse(s)? - 1`)
 or repeats an array element (`&[b'f'; 16]`, whose `16` is a length) yields no
 input value. A table-row or builder line is split at top-level commas with
 full `()`/`[]`/`{}` depth, and a char or byte literal such as `','` or `b'('`
-is one value, never a delimiter, so `(',', true)` passes `','`. Below the
-line itself, only a constructor or variant whose last path segment is
+is one value, never a delimiter, so `(',', true)` passes `','`. An escaped
+char literal (`'\n'`, `'\x41'`, `'\u{2C}'`) closes where the shared
+char-literal reader closes it and is exactly one value: no digit inside the
+escape is read as an input (#17997). A line holding `[(` is a table row only
+when nothing computes around that array: `normalize(&[(10, true)])` hands its
+rows to a lowercase call, so its `10` is not a row, while `for (n, ok) in
+[(10, true)]`, `vec![(10, true)]`, `Some([(10, true)])` and a std collection
+constructor (`HashMap::from([(10, true)])`) stay rows. A row array beneath an
+opaque call (`check_all(&[(2, true)])`, or the multi-line `check_all(&[` form)
+is neither credited nor dropped silently: when no owner input matches the
+boundary the changed boundary is unresolved, not a weak gap, because the call
+may forward the rows to the owner. A line with one dirty `[(` is rejected as a
+whole, and the abstain is conservative: a test whose rows truly miss the
+boundary also reads unresolved. A callee spelled with non-ASCII identifier
+characters (`café(10)`) is a call like any other. A builder call whose argument list is still open at the end of a line
+(`.amount(base` then `+ 10)`) is not read line by line: it leaves the changed
+boundary unresolved, not a weak gap, under the same condition as a deep line.
+That condition also holds when the owner is passed as a path
+(`rows.into_iter().all(score)`), whose rows no call argument shows. A nested
+continuation (`.amount(helper(` then `10))`) is a known limit: the line-at-a-time reader does not detect it. Below
+the line itself, only a constructor or variant whose last path segment is
 UpperCamel (`Some(10)`, `Token::Num(5)`, `Case { n: 1 }`), `vec![..]`, or a
 bare tuple or array passes its contents through; a method call
 (`x.min(10)`, `10.min(x)`), a lowercase function or macro call, an index, or

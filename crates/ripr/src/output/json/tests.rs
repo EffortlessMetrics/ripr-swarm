@@ -402,6 +402,12 @@ fn render_emits_analysis_scope_block_for_partial_scope_run() -> Result<(), Strin
             serde_json::json!("limited_partial_scope"),
             "run_status",
         ),
+        // #17796: the partial-selection budget is language-neutral.
+        (
+            &scope["basis"],
+            serde_json::json!("partial_diff_budget"),
+            "basis",
+        ),
         (
             &scope["downstream_consumable"],
             serde_json::json!(false),

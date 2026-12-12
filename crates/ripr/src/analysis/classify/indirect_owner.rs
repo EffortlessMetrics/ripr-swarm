@@ -239,15 +239,30 @@ fn generated_owner(finding: &Finding, index: &RustIndex) -> Option<(String, Form
     if !rest.starts_with(['(', '[', '{']) {
         return None;
     }
-    let related = finding
-        .related_tests
-        .iter()
-        .find(|related| related.relation_reason == Some(RelationReason::DirectOwnerCall))
-        .or_else(|| finding.related_tests.first())?;
+    let related = generated_owner_row(&finding.related_tests)?;
     let test = index.tests().iter().find(|test| {
         test.name == related.name && test.file == related.file && test.start_line == related.line
     })?;
     Some((label(test), Form::Generated))
+}
+
+/// The related row the generated-owner withholding names as reaching the
+/// macro-generated owner: the direct owner call, else the first row whose
+/// relation is not made only by a name or path token. A name-only relation
+/// never carries reach (RIPR-SPEC-0001), and the diff-touched lift in the
+/// reveal ordering (#8387) can put such a row first. Only when every row is
+/// name-only does the first row stay the fallback, as before.
+fn generated_owner_row(related: &[RelatedTest]) -> Option<&RelatedTest> {
+    related
+        .iter()
+        .find(|row| row.relation_reason == Some(RelationReason::DirectOwnerCall))
+        .or_else(|| {
+            related.iter().find(|row| {
+                !row.relation_reason
+                    .is_some_and(super::reveal::is_name_only_relation)
+            })
+        })
+        .or_else(|| related.first())
 }
 
 fn is_ident(text: &str) -> bool {

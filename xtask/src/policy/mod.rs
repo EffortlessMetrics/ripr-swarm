@@ -26,6 +26,7 @@ mod network;
 mod no_panic;
 mod package_content;
 mod packaged_readme;
+mod path_length;
 mod process;
 mod product_copy;
 pub(crate) mod proof_packs;

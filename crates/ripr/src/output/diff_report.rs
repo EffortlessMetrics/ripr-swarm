@@ -389,11 +389,18 @@ fn render_diff_report_human_unescaped(report: &DiffReport) -> String {
         report.summary.changed_files, report.summary.changed_seams
     ));
     out.push_str(&format!(
-        "full repo context: {} ({})\n",
+        "full repo context: {} ({}); only the changed files were analyzed. For whole-repository context run `{}`.\n",
         report.runtime_status.full_repo_context.state,
-        report.runtime_status.full_repo_context.limitation_category
+        report.runtime_status.full_repo_context.limitation_category,
+        report.runtime_status.full_repo_context.repair_route
     ));
-    out.push_str(&format!("receipt path: {}\n\n", report.receipt.path));
+    // `ripr diff` never writes a receipt (`receipt.state` is always
+    // `not_written`); printing the reserved path alone read as a file the
+    // run had produced. JSON keeps the path for scripts.
+    out.push_str(&format!(
+        "receipt: {} (`ripr diff` writes no receipt file)\n\n",
+        report.receipt.state.replace('_', " ")
+    ));
 
     out.push_str("Changed files\n");
     if report.changed_files.is_empty() {

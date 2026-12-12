@@ -69,7 +69,7 @@
   "analysis_scope": {
     "scope": "diff",
     "run_status": "limited_partial_scope",
-    "basis": "rust_partial_diff_budget",
+    "basis": "partial_diff_budget",
     "downstream_consumable": false,
     "gate_eligibility": "ineligible",
     "limitation": "limited_partial_scope",

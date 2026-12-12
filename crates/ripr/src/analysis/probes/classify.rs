@@ -185,7 +185,16 @@ pub(crate) struct ParserProbeShape<'a> {
     /// (`Some(x)` before `None`), when the arm shares its line with the
     /// unchanged condition. A text cut cannot place it when the new arm's
     /// text repeats on the line (`{ None } else { None }`).
-    pub(crate) removed_arm: Option<String>,
+    pub(crate) removed_arm: Option<RemovedArm>,
+}
+
+/// #15274: the old text of a changed one-line tail `if` arm, and (#17463) the
+/// new arm's 1-based character column on its line, so a classifier can tell
+/// which arm changed when the new arm's text repeats on the line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RemovedArm {
+    pub(crate) text: String,
+    pub(crate) column: usize,
 }
 
 pub(crate) fn parser_probe_shapes_for_changed_line<'a>(
@@ -348,12 +357,8 @@ pub(crate) fn parser_probe_shapes_for_changed_line_against<'a>(
         // They share a family, but their source identities are not interchangeable.
         selected.push((declaration, None));
     }
-    // #15274: a one-line tail `if` whose condition is unchanged and whose arm
-    // value changed (`{ Some(x) } else { None }` to `{ None } else { None }`)
-    // changed the returned value, not the predicate. Probe the changed arms as
-    // the rustfmt layout with each arm on its own line already does, and drop
-    // the condition's predicate, which would ask for a boundary the edit
-    // never moved.
+    // Probe the changed arm just as when rustfmt places it on its own line.
+    // A condition changed by the same edit keeps its separate predicate.
     if let Some(removed) = removed_text
         && inline_tail_if_line_candidate(changed_text)
         && inline_tail_if_line_candidate(removed)
@@ -362,13 +367,17 @@ pub(crate) fn parser_probe_shapes_for_changed_line_against<'a>(
         selected.retain(|(shape, _)| {
             let inside = edit.if_range.contains(&shape.start_byte);
             !(inside
-                && matches!(
-                    shape.family,
-                    ProbeFamily::Predicate | ProbeFamily::ReturnValue
-                ))
+                && (shape.family == ProbeFamily::ReturnValue
+                    || !edit.condition_changed && shape.family == ProbeFamily::Predicate))
         });
         for arm in edit.changed_arms {
             let Some(text) = facts.source.get(arm.range.clone()) else {
+                continue;
+            };
+            let Some(column) = source_line_byte_range(&facts.source, line)
+                .and_then(|range| facts.source.get(range.start..arm.range.start))
+                .map(|prefix| prefix.chars().count() + 1)
+            else {
                 continue;
             };
             selected.push((
@@ -380,7 +389,10 @@ pub(crate) fn parser_probe_shapes_for_changed_line_against<'a>(
                     standalone_call: true,
                     unsafe_boundary: None,
                     unsafe_interior: false,
-                    removed_arm: Some(arm.removed),
+                    removed_arm: Some(RemovedArm {
+                        text: arm.removed,
+                        column,
+                    }),
                 },
                 None,
             ));
@@ -397,10 +409,12 @@ pub(crate) fn parser_probe_shapes_for_changed_line_against<'a>(
 }
 
 /// #15274: the cheap line-local gate checked on the diff's own line text
-/// before any file lookup: the line must start with `if ` and hold `else`.
-/// An ordinary replacement never pays for the line-offset scan or tree walk.
+/// before any file lookup. The expression may occupy the whole function's
+/// body on its declaration line.
 fn inline_tail_if_line_candidate(line_text: &str) -> bool {
-    line_text.trim_start().starts_with("if ") && line_text.contains("else")
+    let line = line_text.trim_start();
+    line.contains("else")
+        && (line.starts_with("if ") || (line.contains("fn ") && line.contains("if ")))
 }
 
 /// #15274: one arm of a one-line tail `if` whose value the edit changed.
@@ -414,13 +428,16 @@ struct ChangedInlineArm {
 struct InlineTailIfArmEdit {
     /// The whole `if` expression's byte range in the file.
     if_range: Range<usize>,
+    /// Whether the same replaced line also changes the `if` condition.
+    condition_changed: bool,
     changed_arms: Vec<ChangedInlineArm>,
 }
 
 /// #15274: when `line` holds the whole `if`/`else` that is the tail of a
-/// function returning a value, the line around the `if` is unchanged, the
-/// condition text is unchanged, and exactly one arm value differs from the
-/// paired `removed` line, that arm.
+/// function returning a value, the line around the `if` is unchanged, and
+/// exactly one arm value differs from the paired `removed` line, that arm.
+/// A condition edit on the same line is recorded separately so its predicate
+/// probe survives alongside the arm probe (#17440 item 12).
 ///
 /// Fails closed: both versions must parse as one `if` with a plain `else`
 /// block (no `else if`), every arm block must hold only its value, and every
@@ -439,18 +456,16 @@ fn inline_tail_if_arm_edit(
     }
     let parse = last_file_parse(source)?;
     let root = parse.tree();
-    // Start from the line's own covering node and climb to the innermost
-    // enclosing function, so each edit reads only its own ancestors instead of
-    // walking every function before it in the file.
-    let line_text_range = ra_ap_syntax::TextRange::new(
-        ra_ap_syntax::TextSize::try_from(line_range.start).ok()?,
-        ra_ap_syntax::TextSize::try_from(line_range.end).ok()?,
-    );
-    let covering = match root.syntax().covering_element(line_text_range) {
-        ra_ap_syntax::NodeOrToken::Node(node) => node,
-        ra_ap_syntax::NodeOrToken::Token(token) => token.parent()?,
-    };
-    let function = covering.ancestors().find_map(ast::Fn::cast)?;
+    // Start at the first non-whitespace token. A whole-line owner can have
+    // trailing trivia outside its function node.
+    let offset = line_range
+        .start
+        .checked_add(changed_line.len() - changed_line.trim_start().len())?;
+    let first = root
+        .syntax()
+        .token_at_offset(ra_ap_syntax::TextSize::try_from(offset).ok()?)
+        .right_biased()?;
+    let function = first.parent()?.ancestors().find_map(ast::Fn::cast)?;
     let returns_value = function
         .ret_type()
         .and_then(|ret| ret.ty())
@@ -475,22 +490,20 @@ fn inline_tail_if_arm_edit(
     };
     let prefix = source.get(line_range.start..if_range.start)?;
     let suffix = source.get(if_range.end..line_range.end)?;
-    // The `if` is alone on its line: indentation before it, at most a `//`
-    // comment after it. A statement before it (`let _ = b; if ..`) or the
-    // signature and closing brace around it are other readers' lines, and the
-    // canonical-text and owner-pin readers would not see the arm on its own.
+    // On a declaration line, the entire owner must fit on that line and
+    // its body must consist solely of the tail. The paired line must
+    // preserve the exact prefix and suffix below, including the signature.
     let suffix_rest = suffix.trim();
-    if !prefix.trim().is_empty() || !(suffix_rest.is_empty() || suffix_rest.starts_with("//")) {
-        return None;
-    }
-    // A macro anywhere in the `if` can read the edit's position (`column!()`
-    // in the unchanged arm moves when the changed arm's width does), so the
-    // unchanged arm may change value too.
-    if tail_if
-        .syntax()
-        .descendants()
-        .any(|node| ast::MacroCall::can_cast(node.kind()))
-    {
+    let standalone =
+        prefix.trim().is_empty() && (suffix_rest.is_empty() || suffix_rest.starts_with("//"));
+    let owner_range = function.syntax().text_range();
+    let whole_owner = usize::from(owner_range.start()) == offset
+        && usize::from(owner_range.end()) <= line_range.end
+        && function.body()?.stmt_list()?.statements().next().is_none()
+        && suffix_rest
+            .strip_prefix('}')
+            .is_some_and(|rest| rest.trim().is_empty() || rest.trim_start().starts_with("//"));
+    if !standalone && !whole_owner {
         return None;
     }
     // The paired removed line may arrive with or without its indentation.
@@ -524,14 +537,22 @@ fn inline_tail_if_arm_edit(
     let ast::Expr::IfExpr(old_if) = old_if else {
         return None;
     };
+    // A macro anywhere in the `if` can read the edit's position (`column!()`
+    // in the unchanged arm moves when the changed arm's width does), so the
+    // unchanged arm may change value too.
+    if [&tail_if, &old_if].into_iter().any(|expr| {
+        expr.syntax()
+            .descendants()
+            .any(|node| ast::MacroCall::can_cast(node.kind()))
+    }) {
+        return None;
+    }
     let condition_text = |if_expr: &ast::IfExpr| {
         if_expr
             .condition()
             .map(|condition| condition.syntax().text().to_string())
     };
-    if condition_text(&tail_if)? != condition_text(&old_if)? {
-        return None;
-    }
+    let condition_changed = condition_text(&tail_if)? != condition_text(&old_if)?;
     let new_arms = inline_arm_values(&tail_if)?;
     let old_arms = inline_arm_values(&old_if)?;
     let mut changed_arms = Vec::new();
@@ -556,6 +577,7 @@ fn inline_tail_if_arm_edit(
     // inverted decision, which the condition's predicate judges.
     (changed_arms.len() == 1).then_some(InlineTailIfArmEdit {
         if_range,
+        condition_changed,
         changed_arms,
     })
 }
