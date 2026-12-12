@@ -9,7 +9,19 @@ const RELATIONAL: (OracleKind, OracleStrength) =
     (OracleKind::RelationalCheck, OracleStrength::Weak);
 
 fn read(observed: &str, expected: &str) -> (OracleKind, OracleStrength) {
-    demote_boolean_projection(EXACT, Some(observed), Some(expected))
+    let allocator = Allocator::default();
+    let actual = Parser::new(&allocator, observed, SourceType::ts()).parse_expression();
+    assert!(actual.is_ok());
+    let expected = Parser::new(&allocator, expected, SourceType::ts()).parse_expression();
+    assert!(expected.is_ok());
+    demote_boolean_projection(
+        EXACT,
+        actual.as_ref().ok(),
+        expected.as_ref().ok(),
+        &[],
+        "toBe",
+        false,
+    )
 }
 
 #[test]
@@ -26,6 +38,19 @@ fn truthiness_projections_read_smoke() {
         "isNaN(get(1))",
         "isFinite(get(1))",
         "Boolean (get(1))",
+        "window.Boolean(get(1))",
+        "globalThis.isNaN(get(1))",
+        "Boolean?.(get(1))",
+        "Number['isInteger'](get(1))",
+        "Number.isSafeInteger(get(1))",
+        "Object.hasOwn(get(1), 'k')",
+        "String(get(1)).startsWith('2')",
+        "String(get(1)).includes('>')",
+        "/^[0-9]+$/.test(String(get(1)))",
+        "get(1) ? true : false",
+        "!!get(1) || false",
+        "Boolean(get(1)) && Boolean(2)",
+        "Boolean(get(1)) === true",
     ] {
         assert_eq!(read(observed, "true"), SMOKE, "{observed}");
         assert_eq!(read(observed, "false"), SMOKE, "{observed}");
@@ -45,6 +70,10 @@ fn relational_projections_read_relational() {
         "get<number>(1) > 0",
         "get(1) + 1 > 0",
         "get(1) >> 1 > 0",
+        "get(1) > 0 && true",
+        "get(1) > 0 === true",
+        "[get(1)].some(v => v > 0)",
+        "[get(1)].every(v => v > 0)",
     ] {
         assert_eq!(read(observed, "true"), RELATIONAL, "{observed}");
     }
@@ -56,10 +85,11 @@ fn other_actual_sides_keep_the_exact_grade() {
         "get(1)",
         "isReady()",
         "get(1) === 1",
-        "get(1) !== 1",
         "!(get(1) === 2)",
         "!!(get(1) !== 2)",
         "Boolean(get(1) === 2)",
+        "!Boolean(get(1) === 2)",
+        "Boolean(Boolean(get(1) === 2))",
         "Boolean (get(1) == 2)",
         "get(1) == 1",
         "get(1) > 0 && ok",
@@ -82,6 +112,14 @@ fn other_actual_sides_keep_the_exact_grade() {
         "x?.y",
         "typeof get(1)",
         "Math.sign(get(1))",
+        "new Set([get(1)]).has(2)",
+        "get(1) === 2 ? true : false",
+        "Boolean(get(1)) && get(1) === 2",
+        "(get(1) === 2) === true",
+        "obj.Boolean(get(1))",
+        "obj[method](get(1))",
+        "[get(1)].some(v => v === 2)",
+        "/^2$/.test(String(get(1)))",
     ] {
         assert_eq!(read(observed, "true"), EXACT, "{observed}");
     }
@@ -92,13 +130,140 @@ fn only_a_boolean_literal_expected_and_an_exact_grade_are_demoted() {
     assert_eq!(read("Boolean(get(1))", "1"), EXACT);
     assert_eq!(read("Boolean(get(1))", "'true'"), EXACT);
     assert_eq!(read("Boolean(get(1))", "truthy"), EXACT);
+    let allocator = Allocator::default();
+    let actual = Parser::new(&allocator, "Boolean(get(1))", SourceType::ts()).parse_expression();
+    assert!(actual.is_ok());
+    let expected = Parser::new(&allocator, "true", SourceType::ts()).parse_expression();
+    assert!(expected.is_ok());
     assert_eq!(
-        demote_boolean_projection(RELATIONAL, Some("Boolean(get(1))"), Some("true")),
+        demote_boolean_projection(
+            RELATIONAL,
+            actual.as_ref().ok(),
+            expected.as_ref().ok(),
+            &[],
+            "toBe",
+            false
+        ),
         RELATIONAL
     );
-    assert_eq!(demote_boolean_projection(EXACT, None, Some("true")), EXACT);
     assert_eq!(
-        demote_boolean_projection(EXACT, Some("Boolean(get(1))"), None),
+        demote_boolean_projection(EXACT, None, expected.as_ref().ok(), &[], "toBe", false),
         EXACT
     );
+    assert_eq!(
+        demote_boolean_projection(EXACT, actual.as_ref().ok(), None, &[], "toBe", false),
+        EXACT
+    );
+}
+
+#[test]
+fn exclusions_are_weak_only_when_the_comparison_succeeds() {
+    for observed in [
+        "get(1) !== 1",
+        "get(1) != null",
+        "get(1) !== undefined",
+        "1 !== get(1)",
+    ] {
+        assert_eq!(read(observed, "true"), RELATIONAL, "{observed}");
+        assert_eq!(read(observed, "false"), EXACT, "{observed}");
+    }
+    assert_eq!(read("new Set([get(1)]).has(2)", "false"), RELATIONAL);
+    assert_eq!(read("get(1) !== false", "true"), RELATIONAL);
+    assert_eq!(read("(get(1) > 0) !== true", "false"), RELATIONAL);
+    assert_eq!(read("false !== (get(1) > 0)", "true"), RELATIONAL);
+    assert_eq!(read("true !== Boolean(get(1))", "false"), SMOKE);
+    for observed in [
+        "(get(1) === 2) !== false",
+        "false !== (get(1) === 2)",
+        "(get(1) !== 2) !== true",
+        "!(get(1) === 2) !== true",
+        "Boolean(get(1) === 2) !== false",
+        "new Set([get(1)]).has(2) !== false",
+        "[get(1)].some(v => v === 2) !== false",
+        "(get(1) === 2 ? true : false) !== false",
+        "/^2$/.test(String(get(1))) !== false",
+    ] {
+        assert_eq!(read(observed, "true"), EXACT, "{observed}");
+    }
+}
+
+#[test]
+fn boolean_expectations_require_a_fixed_boolean() {
+    for expected in [
+        "(true)",
+        "!0",
+        "!!1",
+        "Boolean(true)",
+        "!false",
+        "true as boolean",
+    ] {
+        assert_eq!(read("get(1) > 0", expected), RELATIONAL, "{expected}");
+    }
+    for expected in [
+        "Boolean(flag)",
+        "flag as boolean",
+        "1 as unknown as boolean",
+    ] {
+        assert_eq!(read("get(1) > 0", expected), EXACT, "{expected}");
+    }
+}
+
+#[test]
+fn projections_resolve_only_direct_const_bindings_in_the_callback() -> Result<(), String> {
+    for (body, expected) in [
+        (
+            "const ok: boolean = get(1) > 0; return expect(ok).toBe(true);",
+            RELATIONAL,
+        ),
+        (
+            "const ok = Boolean(\nget(1)\n)\nexpect(ok).toBe(true)",
+            SMOKE,
+        ),
+        (
+            "const ok = get(1) > 0; { const ok = get(1) === 2; expect(ok).toBe(true); }",
+            EXACT,
+        ),
+        (
+            "let ok = get(1) > 0; ok = get(1) === 2; expect(ok).toBe(true);",
+            EXACT,
+        ),
+        ("expect(ok).toBe(true); const ok = get(1) > 0;", EXACT),
+        (
+            "const ok = get(1) > 0; const alias = ok; expect(alias).toBe(true);",
+            EXACT,
+        ),
+        (
+            "const yes = true; { const yes = flag; expect(get(1) > 0).toBe(yes); }",
+            EXACT,
+        ),
+        (
+            "const ok = get(1) > 0; await expect(Promise.resolve(ok)).resolves.toBe(true);",
+            RELATIONAL,
+        ),
+        (
+            "await expect(helper(get(1) > 0)).resolves.toBe(true);",
+            EXACT,
+        ),
+        (
+            "await expect(Promise.resolve(get(1) === 2)).resolves.toBe(true);",
+            EXACT,
+        ),
+    ] {
+        let source = format!(
+            "import {{ expect, test }} from 'vitest';\ntest('check', async () => {{ {body} }});"
+        );
+        let tests = extract_tests(Path::new("test/get.test.ts"), &source);
+        let [test] = tests.as_slice() else {
+            return Err(format!("expected one test for {body}"));
+        };
+        let [assertion] = test.assertions.as_slice() else {
+            return Err(format!("expected one assertion for {body}"));
+        };
+        assert_eq!(
+            (&assertion.oracle_kind, &assertion.oracle_strength),
+            (&expected.0, &expected.1),
+            "{body}"
+        );
+    }
+    Ok(())
 }

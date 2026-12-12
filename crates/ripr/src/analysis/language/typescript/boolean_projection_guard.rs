@@ -1,242 +1,324 @@
-//! RIPR-SPEC-0243 rule 9b: a boolean projection compared with `true` or
-//! `false` is not an exact check on the owner's value (#18871).
-//!
-//! `assert.strictEqual(Boolean(get(x)), true)` and
-//! `assert.strictEqual(get(x) > 0, true)` pass for every truthy or positive
-//! value the owner can return, so a change from `v` to `v + 1` passes on both
-//! sides of the diff. The expected `true` / `false` pins the projection, not
-//! the owner value, so the assertion must not read `exact_value` / strong.
-//! It reads as the matcher the projection is equivalent to: truthiness
-//! (`smoke_only`) for `Boolean(..)`, `!..` and the `Number.is*` / `Array.isArray`
-//! predicates, and a relational check (`relational_check`) for `<`, `<=`,
-//! `>`, `>=`, `in` and `instanceof`.
-//!
-//! A top-level equality (`get(x) === 1`) is an exact comparison and keeps its
-//! grade, as does a bare owner call and every actual side this guard does not
-//! name. A top-level `&&`, `||`, `??`, `?:`, comma, assignment, arrow or
-//! bitwise operator also keeps the grade: the guard names only the listed
-//! shapes.
+//! RIPR-SPEC-0243 rule 9b (#18871, #19028). Equality pins a projection
+//! such as `get(x) > 0` or `Boolean(get(x))` without pinning the value of
+//! `get(x)`. Read the same expression through the parser's operands in
+//! every assertion library. Leave the original evidence and offsets intact.
 
 use super::*;
+use oxc_ast::ast::{
+    BinaryOperator, CallExpression, ChainElement, LogicalOperator, PropertyKind, UnaryOperator,
+    VariableDeclarationKind,
+};
 
-/// Calls whose result is a boolean about their argument, not the argument.
-const PREDICATE_CALLS: [&str; 7] = [
-    "Boolean",
-    "Number.isInteger",
-    "Number.isFinite",
-    "Number.isNaN",
-    "Array.isArray",
-    "isNaN",
-    "isFinite",
-];
-
-/// How an actual side projects the owner value onto a boolean.
-#[derive(Clone, Copy, PartialEq, Eq)]
 enum Projection {
-    /// Truthiness-equivalent: `Boolean(x)`, `!x`, `Number.isInteger(x)`.
     Truthiness,
-    /// Relational: `x > 0`, `k in x`, `x instanceof C`.
     Relational,
+    /// A known boolean that can still pin the value. Comparing it with
+    /// `false` using `!==` affirms it, unlike excluding one unknown value.
+    Preserve,
 }
 
-/// The grade an exact assertion reads as once its actual side is a boolean
-/// projection compared with a `true` / `false` literal; unchanged otherwise.
+/// Return the original grade unless the entire comparison checks only
+/// a boolean projection. A single exact sibling can discriminate the edit.
 pub(crate) fn demote_boolean_projection(
     grade: (OracleKind, OracleStrength),
-    observed: Option<&str>,
-    expected: Option<&str>,
+    observed: Option<&Expression<'_>>,
+    expected: Option<&Expression<'_>>,
+    statements: &[Statement<'_>],
+    matcher: &str,
+    resolves: bool,
 ) -> (OracleKind, OracleStrength) {
-    if !matches!(grade.0, OracleKind::ExactValue)
-        || !matches!(expected.map(str::trim), Some("true" | "false"))
-    {
+    if grade.0 != OracleKind::ExactValue {
         return grade;
     }
-    match observed.and_then(boolean_projection) {
+    let Some(actual) = observed else { return grade };
+    let actual = if resolves {
+        // Only unwrap a direct Promise.resolve. A helper can transform
+        // its input arbitrarily before fulfilling the promise.
+        promise_value(actual).unwrap_or(actual)
+    } else {
+        actual
+    };
+    let structural = matches!(
+        matcher,
+        "toEqual" | "toStrictEqual" | "deepEqual" | "deepStrictEqual"
+    );
+    let (actual, expected) = match (
+        actual.get_inner_expression(),
+        expected.map(Expression::get_inner_expression),
+    ) {
+        (Expression::ArrayExpression(a), Some(Expression::ArrayExpression(e))) if structural => {
+            let ([a], [e]) = (a.elements.as_slice(), e.elements.as_slice()) else {
+                return grade;
+            };
+            let (Some(a), Some(e)) = (a.as_expression(), e.as_expression()) else {
+                return grade;
+            };
+            (a, Some(e))
+        }
+        (Expression::ObjectExpression(a), Some(Expression::ObjectExpression(e))) if structural => {
+            let ([ObjectPropertyKind::ObjectProperty(a)], [ObjectPropertyKind::ObjectProperty(e)]) =
+                (a.properties.as_slice(), e.properties.as_slice())
+            else {
+                return grade;
+            };
+            let Some(key) = a.key.static_name() else {
+                return grade;
+            };
+            if key == "__proto__"
+                || e.key.static_name().as_deref() != Some(key.as_ref())
+                || [a, e]
+                    .iter()
+                    .any(|p| p.computed || p.method || p.kind != PropertyKind::Init)
+            {
+                return grade;
+            }
+            (&a.value, Some(&e.value))
+        }
+        pair => pair,
+    };
+    let want = match (matcher, expected) {
+        ("toBeTrue", None) => Some(true),
+        ("toBeFalse", None) => Some(false),
+        (_, Some(value)) => fixed_boolean(initializer(value, statements)),
+        _ => None,
+    };
+    match want.and_then(|want| projection(initializer(actual, statements), want, 0)) {
         Some(Projection::Truthiness) => (OracleKind::SmokeOnly, OracleStrength::Smoke),
         Some(Projection::Relational) => (OracleKind::RelationalCheck, OracleStrength::Weak),
-        None => grade,
+        Some(Projection::Preserve) | None => grade,
     }
 }
 
-fn boolean_projection(observed: &str) -> Option<Projection> {
-    let masked = ts_mask_literals_and_comments(observed);
-    let code = strip_outer_parens(masked.trim());
-    let scan = scan_top_level(code)?;
-    if scan.relational {
-        return Some(Projection::Relational);
-    }
-    if code.starts_with('!') {
-        // `!(get(x) === 2)` negates an exact comparison and stays exact.
-        let operand = strip_outer_parens(code.trim_start_matches('!').trim());
-        return (!has_top_level_equality(operand)).then_some(Projection::Truthiness);
-    }
-    // `Boolean(get(x) === 2)` wraps an exact comparison and stays exact.
-    if let Some(argument) = single_call_argument(code, "Boolean")
-        && has_top_level_equality(argument)
-    {
-        return None;
-    }
-    PREDICATE_CALLS
-        .iter()
-        .any(|name| single_call_argument(code, name).is_some())
-        .then_some(Projection::Truthiness)
-}
-
-/// `true` when `code` holds `==`, `===`, `!=` or `!==` at nesting depth zero.
-fn has_top_level_equality(code: &str) -> bool {
-    let bytes = code.as_bytes();
-    let mut depth = 0usize;
-    for (index, byte) in bytes.iter().enumerate() {
-        match byte {
-            b'(' | b'[' | b'{' => depth += 1,
-            b')' | b']' | b'}' => depth = depth.saturating_sub(1),
-            b'=' | b'!' if depth == 0 && bytes.get(index + 1) == Some(&b'=') => return true,
-            _ => {}
+/// A top-level const in this very callback, before the assertion. The
+/// assertion context clears the slice when descending into a nested scope.
+fn initializer<'s, 'a>(
+    expr: &'s Expression<'a>,
+    statements: &'s [Statement<'a>],
+) -> &'s Expression<'a> {
+    let Expression::Identifier(id) = expr.get_inner_expression() else {
+        return expr;
+    };
+    for stmt in statements {
+        let Statement::VariableDeclaration(decl) = stmt else {
+            continue;
+        };
+        if decl.span.end > id.span.start {
+            break;
         }
-    }
-    false
-}
-
-/// `text` without wrapping `( .. )` pairs that enclose all of it.
-fn strip_outer_parens(mut text: &str) -> &str {
-    while text.starts_with('(') && closing_paren(text, 0) == Some(text.len().saturating_sub(1)) {
-        match text.get(1..text.len().saturating_sub(1)) {
-            Some(inner) => text = inner.trim(),
-            None => break,
+        if decl.declare || decl.kind != VariableDeclarationKind::Const {
+            continue;
         }
-    }
-    text
-}
-
-/// Index of the `)` matching the `(` at `open`.
-fn closing_paren(text: &str, open: usize) -> Option<usize> {
-    let mut depth = 0usize;
-    for (index, byte) in text.bytes().enumerate().skip(open) {
-        match byte {
-            b'(' | b'[' | b'{' => depth += 1,
-            b')' | b']' | b'}' => {
-                depth = depth.checked_sub(1)?;
-                if depth == 0 {
-                    return Some(index);
-                }
+        for item in &decl.declarations {
+            if let BindingPattern::BindingIdentifier(binding) = &item.id
+                && binding.name == id.name
+                && let Some(init) = &item.init
+            {
+                return init;
             }
-            _ => {}
         }
+    }
+    expr
+}
+
+fn single_argument<'s, 'a>(call: &'s CallExpression<'a>) -> Option<&'s Expression<'a>> {
+    let [arg] = call.arguments.as_slice() else {
+        return None;
+    };
+    arg.as_expression().map(Expression::get_inner_expression)
+}
+
+fn promise_value<'s, 'a>(expr: &'s Expression<'a>) -> Option<&'s Expression<'a>> {
+    let Expression::CallExpression(call) = expr.get_inner_expression() else {
+        return None;
+    };
+    let member = call.callee.as_member_expression()?;
+    if member.static_property_name()? == "resolve" && is_name(member.object(), "Promise") {
+        return single_argument(call);
     }
     None
 }
 
-/// The argument text when `code` is exactly one call `name(..)` whose
-/// parentheses close at its end (spaces may precede the `(`).
-fn single_call_argument<'a>(code: &'a str, name: &str) -> Option<&'a str> {
-    let rest = code.strip_prefix(name)?.trim_start();
-    if !rest.starts_with('(') {
-        return None;
+fn is_name(expr: &Expression<'_>, name: &str) -> bool {
+    matches!(expr.get_inner_expression(), Expression::Identifier(id) if id.name == name)
+}
+
+/// Accept only a builtin name or an explicit global qualification.
+/// The rule is syntactic, like the original Boolean and Number predicates.
+fn global_name<'s>(expr: &'s Expression<'_>) -> Option<&'s str> {
+    let expr = expr.get_inner_expression();
+    if let Expression::Identifier(id) = expr {
+        return Some(id.name.as_str());
     }
-    let close = closing_paren(rest, 0)?;
-    (close + 1 == rest.len())
-        .then(|| rest.get(1..close))
-        .flatten()
+    let member = expr.as_member_expression()?;
+    if is_name(member.object(), "window") || is_name(member.object(), "globalThis") {
+        member.static_property_name()
+    } else {
+        None
+    }
 }
 
-struct TopLevel {
-    relational: bool,
-}
-
-fn is_ident_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'$'
-}
-
-/// The operators at nesting depth zero, or `None` when one of them makes the
-/// whole expression something other than a listed projection (equality,
-/// logical, ternary, comma, assignment, arrow, bitwise).
-fn scan_top_level(code: &str) -> Option<TopLevel> {
-    let bytes = code.as_bytes();
-    let at = |index: usize| bytes.get(index).copied().unwrap_or(b' ');
-    let mut depth = 0usize;
-    let mut relational = false;
-    let mut index = 0usize;
-    while index < bytes.len() {
-        let byte = at(index);
-        let next = at(index + 1);
-        match byte {
-            b'(' | b'[' | b'{' => depth += 1,
-            b')' | b']' | b'}' => depth = depth.saturating_sub(1),
-            _ if depth > 0 => {}
-            b'=' => return None,
-            b'!' if next == b'=' => return None,
-            b'&' | b'|' | b'^' | b',' | b'?' | b':' => {
-                // `?.` is optional chaining, not a ternary.
-                if byte == b'?' && next == b'.' && !at(index + 2).is_ascii_digit() {
-                    index += 1;
-                } else {
-                    return None;
-                }
+/// Do not infer booleans from arbitrary truthy expected arguments.
+/// Each spelling below produces a boolean even under strict equality.
+fn fixed_boolean(expr: &Expression<'_>) -> Option<bool> {
+    let mut expr = expr.get_inner_expression();
+    let mut invert = false;
+    let mut coerced = false;
+    loop {
+        match expr {
+            Expression::BooleanLiteral(b) => return Some(b.value ^ invert),
+            Expression::UnaryExpression(u) if u.operator == UnaryOperator::LogicalNot => {
+                invert = !invert;
+                expr = u.argument.get_inner_expression();
             }
-            b'<' if next == b'<' => index += 1,
-            b'>' if next == b'>' => {
-                index += 1;
-                if at(index + 1) == b'>' {
-                    index += 1;
-                }
+            Expression::CallExpression(call) if global_name(&call.callee) == Some("Boolean") => {
+                expr = single_argument(call)?;
             }
-            b'<' => match generic_argument_end(bytes, index) {
-                Some(end) => index = end,
-                None => {
-                    relational = true;
-                    index += usize::from(next == b'=');
-                }
-            },
-            b'>' => {
-                relational = true;
-                index += usize::from(next == b'=');
-            }
-            b'i' => {
-                let word_end = (index..bytes.len())
-                    .find(|&at_index| !is_ident_byte(at(at_index)))
-                    .unwrap_or(bytes.len());
-                let before = index.checked_sub(1).map_or(b' ', at);
-                let standalone = !(is_ident_byte(before) || before == b'.');
-                if standalone && matches!(code.get(index..word_end), Some("in" | "instanceof")) {
-                    relational = true;
-                }
-                index = word_end.saturating_sub(1);
-            }
-            _ if is_ident_byte(byte) => {
-                let word_end = (index..bytes.len())
-                    .find(|&at_index| !is_ident_byte(at(at_index)))
-                    .unwrap_or(bytes.len());
-                index = word_end.saturating_sub(1);
-            }
-            _ => {}
+            _ if coerced => return constant_condition_value(expr).map(|b| b ^ invert),
+            _ => return None,
         }
-        index += 1;
+        coerced = true;
     }
-    Some(TopLevel { relational })
 }
 
-/// The index of the `>` closing a type-argument list opened by the `<` at
-/// `open` when it directly follows an identifier and is followed by a call
-/// (`get<number>(x)`); `None` means the `<` is a comparison.
-fn generic_argument_end(bytes: &[u8], open: usize) -> Option<usize> {
-    let previous = open.checked_sub(1).and_then(|index| bytes.get(index))?;
-    if !is_ident_byte(*previous) {
-        return None;
-    }
-    let mut depth = 0usize;
-    for (index, byte) in bytes.iter().enumerate().skip(open) {
-        match byte {
-            b'<' => depth += 1,
-            b'>' => {
-                depth = depth.checked_sub(1)?;
-                if depth == 0 {
-                    let after = bytes.get(index + 1..)?.iter().find(|b| **b != b' ')?;
-                    return (*after == b'(').then_some(index);
-                }
+/// A Boolean wrapper around an exact comparison keeps that comparison.
+fn truthiness(operand: &Expression<'_>) -> Projection {
+    let mut operand = operand.get_inner_expression();
+    loop {
+        match operand {
+            Expression::UnaryExpression(u) if u.operator == UnaryOperator::LogicalNot => {
+                operand = u.argument.get_inner_expression();
             }
-            b'(' | b')' | b'=' | b';' => return None,
-            _ => {}
+            Expression::CallExpression(call) if global_name(&call.callee) == Some("Boolean") => {
+                let Some(value) = call.arguments.first().and_then(Argument::as_expression) else {
+                    return Projection::Truthiness;
+                };
+                operand = value.get_inner_expression();
+            }
+            _ => break,
         }
     }
-    None
+    if matches!(operand, Expression::BinaryExpression(b) if b.operator.is_equality()) {
+        Projection::Preserve
+    } else {
+        Projection::Truthiness
+    }
+}
+
+fn projection(expr: &Expression<'_>, want: bool, depth: u8) -> Option<Projection> {
+    // Only inspect a bounded number of nested boolean wrappers.
+    if depth >= 8 {
+        return None;
+    }
+    match expr.get_inner_expression() {
+        Expression::BinaryExpression(binary) => {
+            let op = binary.operator;
+            if op.is_compare() || op.is_relational() {
+                return Some(Projection::Relational);
+            }
+            let unequal = matches!(
+                op,
+                BinaryOperator::Inequality | BinaryOperator::StrictInequality
+            );
+            if unequal || op == BinaryOperator::StrictEquality {
+                for (side, other) in [(&binary.left, &binary.right), (&binary.right, &binary.left)]
+                {
+                    let Some(b) = fixed_boolean(other) else {
+                        continue;
+                    };
+                    // An outer inequality can affirm an exact comparison:
+                    // (get(x) === 2) !== false still pins 2.
+                    let inner_want = if unequal { want != b } else { want == b };
+                    if let Some(inner) = projection(side, inner_want, depth + 1) {
+                        return Some(inner);
+                    }
+                }
+            }
+            // For a value of unknown type, success only excludes one value.
+            // A failed exclusion can pin it, as in (get(x) !== 2) === false.
+            if unequal && want {
+                Some(Projection::Relational)
+            } else {
+                op.is_equality().then_some(Projection::Preserve)
+            }
+        }
+        Expression::UnaryExpression(u) if u.operator == UnaryOperator::LogicalNot => {
+            Some(truthiness(&u.argument))
+        }
+        Expression::LogicalExpression(logical) => {
+            let identity = match logical.operator {
+                LogicalOperator::And => true,
+                LogicalOperator::Or => false,
+                _ => return None,
+            };
+            if fixed_boolean(&logical.right) != Some(identity) {
+                return None;
+            }
+            projection(&logical.left, want, depth + 1)
+        }
+        Expression::ConditionalExpression(cond)
+            if fixed_boolean(&cond.consequent)? != fixed_boolean(&cond.alternate)? =>
+        {
+            Some(truthiness(&cond.test))
+        }
+        Expression::CallExpression(call) => predicate(call, want, depth),
+        Expression::ChainExpression(chain) => match &chain.expression {
+            ChainElement::CallExpression(call) => predicate(call, want, depth),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn predicate(call: &CallExpression<'_>, want: bool, depth: u8) -> Option<Projection> {
+    match global_name(&call.callee) {
+        Some("Boolean") => {
+            // Boolean reads only its first argument.
+            return Some(truthiness(call.arguments.first()?.as_expression()?));
+        }
+        Some("isNaN" | "isFinite") => return Some(Projection::Truthiness),
+        _ => {}
+    }
+    let member = call.callee.as_member_expression()?;
+    let method = member.static_property_name()?;
+    let object = member.object().get_inner_expression();
+    match (global_name(object), method) {
+        (Some("Number"), "isInteger" | "isSafeInteger" | "isFinite" | "isNaN")
+        | (Some("Array"), "isArray")
+        | (Some("Object"), "hasOwn") => return Some(Projection::Truthiness),
+        _ => {}
+    }
+    match (object, method) {
+        (Expression::CallExpression(string), "startsWith" | "includes")
+            if global_name(&string.callee) == Some("String") =>
+        {
+            Some(Projection::Truthiness)
+        }
+        (Expression::RegExpLiteral(regex), "test") => {
+            if super::error_payload_guard::plain_anchored_regex_text(regex.raw?.as_str()).is_some()
+            {
+                Some(Projection::Preserve)
+            } else {
+                Some(Projection::Truthiness)
+            }
+        }
+        (Expression::NewExpression(set), "has") if global_name(&set.callee) == Some("Set") => {
+            Some(if want {
+                Projection::Preserve
+            } else {
+                Projection::Relational
+            })
+        }
+        (Expression::ArrayExpression(_), "some" | "every") => {
+            if let Some(Expression::ArrowFunctionExpression(callback)) = single_argument(call)
+                && callback.expression
+                && !callback.r#async
+                && let [Statement::ExpressionStatement(stmt)] = callback.body.statements.as_slice()
+                && let Some(kind) = projection(&stmt.expression, want, depth + 1)
+            {
+                return Some(kind);
+            }
+            Some(Projection::Preserve)
+        }
+        _ => None,
+    }
 }
