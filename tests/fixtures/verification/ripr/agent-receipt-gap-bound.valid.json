@@ -1,0 +1,144 @@
+{
+  "analysis_outcome": {
+    "analysis_complete": true,
+    "outcome": {
+      "claim_boundary": "Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim.",
+      "counts": {
+        "candidate_line_count": 1,
+        "changed_file_count": 2,
+        "changed_line_count": 8,
+        "finding_count": 1,
+        "probe_count": 1
+      },
+      "identity": {
+        "base_revision": "212be06628e05a9ebf826054caf1e50a7d492cee",
+        "config_identity": "fnv1a64:48d84ea994c8821b",
+        "git_candidate_subject": null,
+        "input_identity": "sha256:86c939ed1e6a225318a5ea4b363c5d1493fc377747006756668cc2915211920b",
+        "repository_identity": null,
+        "root_identity": null,
+        "snapshot_identity": null
+      },
+      "kind": "complete_with_findings",
+      "limitations": [],
+      "schema_version": "0.1"
+    },
+    "semantic_digest": "sha256:81cea4a900e8a4a8573fde73326a2a74575ad68271f982bf2d66a596427dcae9"
+  },
+  "analysis_outcome_error": null,
+  "analysis_outcome_status": "complete",
+  "bound_gap": {
+    "after_classification": "exposed",
+    "before_classification": "weakly_exposed",
+    "closed": true,
+    "file": "src/pricing.ts",
+    "gap_id": "gap:typescript:typescript_preview:e1a31a24",
+    "line": 5
+  },
+  "inputs": {
+    "after": "/workspace/repo/target/ripr/workflow/after.check-findings.json",
+    "agent_verify_json": "/workspace/repo/target/ripr/workflow/agent-verify.json",
+    "before": "/workspace/repo/target/ripr/repair-attempts/repair-attempt-782a832c2654edc8496aa726/artifacts/before.check-findings.json"
+  },
+  "provenance": {
+    "after_artifact": {
+      "path": "/workspace/repo/target/ripr/workflow/after.check-findings.json",
+      "sha256": "sha256:920feac1ab4aa683cb73a39a132b1b0270c5f584cc140a52cb4b5679c048d24d"
+    },
+    "after_class": "strongly_gripped",
+    "before_artifact": {
+      "path": "/workspace/repo/target/ripr/repair-attempts/repair-attempt-782a832c2654edc8496aa726/artifacts/before.check-findings.json",
+      "sha256": "sha256:505266902a354b8815963f79f9e2da7a038acd6813619b66d592e59d105fbd43"
+    },
+    "before_class": "weakly_gripped",
+    "command_template_version": "0.1",
+    "config_fingerprint": "fnv1a64:48d84ea994c8821b",
+    "generated_at": "unix_ms:1796821981340",
+    "limits": {
+      "runtime_adequacy_claim": false,
+      "runtime_mutation_execution": false,
+      "static_artifact_relationship": true
+    },
+    "movement": "improved",
+    "repo_root": "/workspace/repo",
+    "ripr_version": "0.11.0",
+    "seam_id": "gap:typescript:typescript_preview:e1a31a24",
+    "verify_artifact": {
+      "path": "/workspace/repo/target/ripr/workflow/agent-verify.json",
+      "sha256": "sha256:c22db1d72d57673f10373b86655eb11377b5c2824b9f944587af383a395a1dc1"
+    },
+    "workflow_artifact": null
+  },
+  "repair_attempt": {
+    "after_head": "7dbd5bf19c1976cd652f99b5a8e806a1b62fffa3",
+    "attempt_id": "repair-attempt-782a832c2654edc8496aa726",
+    "before_head": "28c46394f5cdc89496d97fc0f44d65e565cfd915",
+    "current": true,
+    "delta_sha256": "sha256:d5c18ac4cb16fe0427fb8139a6fa37e94749711b2c819f5df963ce1ec4f52350",
+    "edit_cage_verdict": {
+      "changed_paths": [
+        "target/ripr/cache/typescript-file-facts/18/57c29a297753baf5.json",
+        "target/ripr/cache/typescript-file-facts/18/cd0ce922f4276080.json",
+        "target/ripr/repair-attempts/repair-attempt-782a832c2654edc8496aa726/artifacts/attempt-baseline.json",
+        "target/ripr/repair-attempts/repair-attempt-782a832c2654edc8496aa726/artifacts/before.check-findings.json",
+        "target/ripr/repair-attempts/repair-attempt-782a832c2654edc8496aa726/artifacts/gap-repair-packet.json",
+        "target/ripr/repair-attempts/repair-attempt-782a832c2654edc8496aa726/attempt.json",
+        "target/ripr/repair-attempts/repair-attempt-782a832c2654edc8496aa726/before-commitment.sha256",
+        "target/ripr/workflow/after.check-findings.json",
+        "target/ripr/workflow/agent-verify.json",
+        "target/ripr/workflow/analysis-outcome.json",
+        "target/ripr/workflow/attempt-baseline.json",
+        "test/pricing.test.ts"
+      ],
+      "status": "compliant",
+      "violations": []
+    },
+    "gap_binding": {
+      "base": "HEAD~1",
+      "base_commit": "212be06628e05a9ebf826054caf1e50a7d492cee"
+    },
+    "manifest": "/workspace/repo/target/ripr/repair-attempts/repair-attempt-782a832c2654edc8496aa726/attempt.json",
+    "packet_sha256": "sha256:3da1a9dc249360679eb15932e3ebc4a91c5e79c0c130977232eb51be2de58760",
+    "seam_id": "gap:typescript:typescript_preview:e1a31a24"
+  },
+  "schema_version": "0.5",
+  "seam": {
+    "after": "strongly_gripped",
+    "before": "weakly_gripped",
+    "change": "improved",
+    "evidence_delta": [
+      "grip class moved from weakly_gripped to strongly_gripped",
+      "reach evidence stayed yes; only its summary changed",
+      "observe evidence moved from weak to yes",
+      "discriminate evidence moved from weak to yes",
+      "missing discriminator no longer reported: subtotal == DISCOUNT_THRESHOLD (changed TypeScript equality-boundary at line 5 lacks a concrete preview discriminator)",
+      "related test count increased by 1"
+    ],
+    "file": "src/pricing.ts",
+    "grip_class": null,
+    "guidance_note": null,
+    "line": 5,
+    "seam_id": "gap:typescript:typescript_preview:e1a31a24",
+    "seam_kind": "predicate"
+  },
+  "status": "advisory",
+  "summary": {
+    "next_action": {
+      "kind": "improved",
+      "recommended_action": "Run the focused test and keep it only if it passes; ripr did not run it. Then include this receipt in review.",
+      "summary": "Static grip improved."
+    },
+    "next_recommendation": "Run the focused test with the project's test command and keep it only if it passes; ripr compared static evidence and did not run it. Then attach this receipt with the agent verify JSON.",
+    "receipt_state": "receipt_movement_improved",
+    "remaining_gap": "No remaining static gap is named by this receipt; inspect the current seam packet if review needs final assertion detail."
+  },
+  "test_changed": "test/pricing.test.ts",
+  "tool": "ripr",
+  "verification": {
+    "commands_run": [],
+    "non_claims": [
+      "static_only_assurance"
+    ],
+    "status": "verification_not_run"
+  }
+}

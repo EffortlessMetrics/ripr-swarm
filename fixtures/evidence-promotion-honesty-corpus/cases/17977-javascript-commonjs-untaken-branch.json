@@ -1,0 +1,24 @@
+{
+  "id": "javascript_commonjs_untaken_branch",
+  "language": "javascript",
+  "tier": "pure",
+  "source_fixture": "fixtures/javascript_commonjs_untaken_branch",
+  "vector": "commonjs_require_bindings_do_not_disable_untaken_branch_reader",
+  "probe_family": "return_value",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "reachable_unrevealed"
+    }
+  ]
+}
