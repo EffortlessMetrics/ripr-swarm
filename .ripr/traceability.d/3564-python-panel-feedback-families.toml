@@ -1,0 +1,8 @@
+[[extend]]
+id = "RIPR-SPEC-0092"
+tests = [
+  "xtask/src/python_judged_panel_feedback/tests.rs::family_proposals_do_not_overwrite_legacy_cases_with_dotted_ids",
+  "xtask/src/python_judged_panel_feedback/tests.rs::feedback_stages_each_confirmed_family_without_changing_the_selected_denominator",
+  "xtask/src/python_judged_panel_feedback/tests.rs::feedback_distinguishes_a_promoted_limitation_from_imprecise_language_or_incomplete_evidence",
+]
+fixtures = ["fixtures/python-judged-pr-panel"]
