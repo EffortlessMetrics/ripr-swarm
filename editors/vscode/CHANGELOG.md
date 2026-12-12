@@ -62,7 +62,7 @@ shows through its diagnostics and commands, are in the
   setup problem still leads. `ripr: Show Main Analysis Limit` opens with a
   plain sentence and what to do, and keeps the raw server fields under
   Details ([#17414](https://github.com/EffortlessMetrics/ripr-swarm/issues/17414)).
-- The Command Palette shows nine primary commands (such as Show Status,
+- The Command Palette shows ten primary commands (such as Show Status,
   Diagnose Setup, Start or Continue Repair and Copy Repair Packet at Cursor).
   About 20 copy and specialised commands, including the First PR, Copy Top
   and repair-attempt commands, are hidden from it but stay registered, so
@@ -81,6 +81,14 @@ shows through its diagnostics and commands, are in the
   attention` and `ripr: no repair needed`. `ripr: circuit open` is now
   `ripr: server stopped`, and the output line says automatic restarts are
   paused ([#17835](https://github.com/EffortlessMetrics/ripr-swarm/issues/17835)).
+
+- `ripr: Show Main Analysis Limit` is back in the Command Palette. Limited-run
+  status text tells you to run it, and #17161 had hidden it, so that next step
+  led nowhere. The repair cockpit's next step now names
+  `ripr: Start or Continue Repair` instead of the hidden Start Current Repair
+  and Copy Current Repair Packet commands. A manifest test fails if status
+  text names a palette-hidden command
+  ([#17414](https://github.com/EffortlessMetrics/ripr-swarm/issues/17414)).
 
 - On Windows, the copy actions for agent loop commands accept the server's
   Windows console quoting (`--base "HEAD~1"`, a root path with spaces). They

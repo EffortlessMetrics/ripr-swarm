@@ -3767,7 +3767,7 @@ function repairFirstStatusLines(
     lines.push(`Related test or target: ${queue.relatedTest ?? queue.sourceFile ?? 'not_available'}`);
     lines.push(`Verify command: ${queue.verifyCommand ?? 'not_available'}`);
     lines.push(`Receipt state: ${receiptStateForRepairFirst(context.setupStatus.receipt, firstAction, queue)}`);
-    lines.push('Next safe command: run ripr: Start Current Repair, or ripr: Copy Current Repair Packet.');
+    lines.push('Next safe command: run ripr: Start or Continue Repair.');
   } else {
     lines.push('Top repair item: not_available');
     lines.push('Related test or target: not_available');

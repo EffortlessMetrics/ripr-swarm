@@ -545,10 +545,6 @@
           "when": "false"
         },
         {
-          "command": "ripr.showTopLimitation",
-          "when": "false"
-        },
-        {
           "command": "ripr.showReceiptStatus",
           "when": "false"
         },
