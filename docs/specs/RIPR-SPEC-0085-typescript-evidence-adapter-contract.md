@@ -234,10 +234,15 @@ t.equal / t.deepEqual              -> exact_value
 
 #### Execution-context (`t.*`) assertion shapes
 
-The bounded node-tap profile (#9187) admits only a named `test` export,
-including `require('tap').test`, destructured `{ test }`, and named ESM
-imports. Namespace/default imports and other tap exports remain assertion
-packages. Jest-style registration chains are not tap registrations.
+The bounded node-tap profile (#9187) admits the named `test` export from
+`require('tap').test`, destructured `{ test }`, and named ESM imports. A
+default or namespace ESM import also registers through a direct `.test(...)`
+call while the runner object is used only for those calls. The bounded
+reader withholds registration when the object is passed elsewhere, its
+method is replaced or its name is shadowed. Multiple registrations also need
+callbacks with bounded uses of their contexts. A subtest can use its parent
+to replace the runner before a later call. Another Tap import can expose
+the same runner. Jest-style registration chains are outside this profile.
 An inline callback may supply two-argument `equal` / `strictEqual` evidence
 only when its context is used solely for those calls and completion: a
 synchronous callback needs one final `t.end()`, while an async callback can

@@ -676,7 +676,7 @@ fn note_unevaluated_agent_brief_seams(selection: &mut AgentBriefSelection<'_>, u
 /// empty-scope warning is replaced; a brief that shows seams, or a scope
 /// with Rust or other changed code, keeps its wording. The #13571 sibling
 /// branch below covers the opposite case — Python code whose adapter is
-/// not enabled at all — where a config change is exactly the fix.
+/// disabled in config — where enabling it requires a Python-capable build.
 ///
 /// The route's `check` replays the brief's own input: a saved patch through
 /// `--diff` (resolved by the brief's diff path owner), a base through
@@ -710,7 +710,7 @@ fn route_preview_only_empty_brief(
     // #13571: when the preview predicate stays empty because Python is not
     // enabled at all (a flat-layout repo with no marker and no `ripr.toml`),
     // the generic "under the current config" line is misleading in the
-    // other direction: a config change is exactly what would help, and
+    // other direction: Python needs to be enabled in a capable binary, and
     // `ripr check` analyzed none of the change. Name that enable step
     // before the `check` route, mirroring `agent_status`'s
     // disabled-language wording; never claim no config change adds a seam.
@@ -759,8 +759,12 @@ fn route_preview_only_empty_brief(
             app::task_first::preview_seam_route(root, input, &languages)
         );
     } else {
+        let build_step = crate::domain::LanguageId::Python
+            .unavailable_adapter_notice()
+            .map(|notice| format!("{notice} Then "))
+            .unwrap_or_default();
         *warning = format!(
-            "No seams matched the requested scope (source: {}): the changed code is Python, but Python is not enabled in ripr.toml [languages], so ripr did not analyze it; add \"python\" to `[languages] enabled` in ripr.toml, then run `{}` {}.",
+            "No seams matched the requested scope (source: {}): the changed code is Python, but Python is not enabled in ripr.toml [languages], so ripr did not analyze it; {build_step}add \"python\" to `[languages] enabled` in ripr.toml, then run `{}` {}.",
             working_set.source.as_str(),
             app::task_first::preview_check_command(root, input),
             app::task_first::preview_check_findings(input)
