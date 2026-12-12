@@ -236,8 +236,11 @@ and [`crates/ripr/src/app.rs`](../crates/ripr/src/app.rs).
 Optional. Writes a repo-local `ripr.toml` at the selected workspace root that
 materializes the built-in defaults as repo policy so a team can review, commit,
 and tune them. `ripr.toml` is not required — missing config uses the same
-defaults. `[languages] enabled` starts at `["rust"]` and adds each Python or
-TypeScript project that `ripr init` detects. That includes TypeScript source
+defaults. `[languages] enabled` lists the languages `ripr init` detects: `rust` first
+when the repository has Rust, then each Python or TypeScript project found. A
+repository with no Rust gets only what was detected (for example
+`["typescript"]`), and one where nothing is detected keeps `["rust"]`. Detection
+includes TypeScript source
 directly inside a child directory such as `web/`. `ripr doctor` uses a looser
 check (a bare `package.json`, `.d.ts` files, or JavaScript also count), so it
 can still suggest TypeScript after `init`; enable it by hand if that fits.
