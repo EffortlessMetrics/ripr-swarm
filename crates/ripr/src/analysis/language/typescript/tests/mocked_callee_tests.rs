@@ -236,7 +236,7 @@ fn spec0243_rule8_reads_every_exposing_test_file() -> Result<(), String> {
     assert_evidence_lacks(&finding, "static_limit mocked_module");
     assert_evidence_contains(
         &finding,
-        "typescript_mock_scope: exposed by related test file(s) that mock no module",
+        "typescript_mock_scope: exposed by related test file(s) that declare no local module mock",
     );
 
     let also_mocked = test_file(
