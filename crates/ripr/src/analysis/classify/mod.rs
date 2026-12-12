@@ -107,6 +107,9 @@ pub(in crate::analysis) use activation::{
     repo_seam_owner_named_by_a_test, repo_seam_unselected_arm, signature_parameters,
     test_binds_owner_type,
 };
+pub(in crate::analysis) use activation::{
+    mounts_path_module, owner_named_outside_related_tests, tests_may_reach_owner_unread,
+};
 pub(in crate::analysis) use arm_selection::{
     ArmSelector, error_path_arm_probe, match_arm_selection_witness_linkage,
     match_arm_selection_witness_schema_version, unresolved_parameter_field_selector,

@@ -223,6 +223,16 @@ counterpart for side effects.
    the infection stage reads `Yes` for these families otherwise. A mutable or
    rebound parameter and a compound guard keep `exposed`.
 
+## Amendment (#18328): a neighbour test that never names the owner
+
+A related test linked only by file or name whose body and attributes never
+spell the owner is skipped by the unentered-guard reading, since every
+mention of the owner already sits in a related test and no helper the test
+calls reaches it (`may_reach_owner_unread`). A test that spells the owner,
+a macro-generated test, and every test while any indexed source mounts a
+`#[path]` module are still read. At least one test must still be read, or
+no fact is emitted.
+
 ## Test Mapping
 
 - `crates/ripr/tests/guarded_side_effect_unentered.rs` covers acceptance
