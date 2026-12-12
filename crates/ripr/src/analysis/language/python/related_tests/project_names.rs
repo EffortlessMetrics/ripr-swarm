@@ -111,6 +111,11 @@ pub(in crate::analysis::language::python) struct ProjectNameIndex {
     /// project-relative name another file also answers to is never taken as
     /// an installed package name.
     files_by_repo_name: BTreeMap<String, Vec<PathBuf>>,
+    /// Every file by the last two segments of its repository-relative dotted
+    /// path, to find a file whose path ends with an installed package name
+    /// under a directory [`owner_module_paths`] does not treat as an import
+    /// root (#17879).
+    files_by_name_tail: BTreeMap<String, Vec<(PathBuf, String)>>,
     installable_cache: BTreeMap<PathBuf, bool>,
 }
 
@@ -124,6 +129,7 @@ impl ProjectNameIndex {
             files_by_module: BTreeMap::new(),
             init_files: BTreeMap::new(),
             files_by_repo_name: BTreeMap::new(),
+            files_by_name_tail: BTreeMap::new(),
             installable_cache: BTreeMap::new(),
         };
         for file in source_files {
@@ -133,6 +139,15 @@ impl ProjectNameIndex {
                     .entry(name)
                     .or_default()
                     .push(file.clone());
+            }
+            if let Some(full) = owner_module_paths(file).into_iter().next()
+                && let Some(tail) = name_tail(&full)
+            {
+                index
+                    .files_by_name_tail
+                    .entry(tail.to_string())
+                    .or_default()
+                    .push((file.clone(), full));
             }
             if file.file_name().and_then(|name| name.to_str()) == Some("__init__.py")
                 && let Some(full) = owner_module_paths(file).into_iter().next()
@@ -174,6 +189,13 @@ impl ProjectNameIndex {
     /// of an installable project, that no other workspace file produces under
     /// any root. A test in another project that imports it loads this file
     /// once the owner's project is installed; nothing else answers to it.
+    ///
+    /// "Any root" includes a directory only a test run puts on `sys.path`
+    /// (#17879): a pytest `pythonpath` entry, a `conftest.py` that inserts a
+    /// vendor directory, or `PYTHONPATH`. Such a directory is named in
+    /// configuration or computed at run time, so every other file whose
+    /// path ends with the name (`svc/b/lib/liba/mathx.py`) counts as a file
+    /// that may answer to it, wherever it sits.
     fn installed_package_name(
         &mut self,
         file: &Path,
@@ -190,7 +212,17 @@ impl ProjectNameIndex {
             .files_by_repo_name
             .get(module)
             .is_none_or(|files| files.iter().all(|other| normalized_path(other) == file));
+        let dotted_tail = format!(".{module}");
+        let no_file_ends_with_name = name_tail(module)
+            .and_then(|tail| self.files_by_name_tail.get(tail))
+            .is_none_or(|files| {
+                files.iter().all(|(other, full)| {
+                    normalized_path(other) == file
+                        || !(full == module || full.ends_with(&dotted_tail))
+                })
+            });
         unique
+            && no_file_ends_with_name
             && *self
                 .installable_cache
                 .entry(root.to_path_buf())
@@ -200,6 +232,13 @@ impl ProjectNameIndex {
                         .any(|marker| is_present(&root.join(marker)))
                 })
     }
+}
+
+/// The last two segments of a dotted name, or `None` for a bare name.
+fn name_tail(dotted: &str) -> Option<&str> {
+    let last = dotted.rfind('.')?;
+    let start = dotted[..last].rfind('.').map_or(0, |dot| dot + 1);
+    dotted.get(start..)
 }
 
 /// Applies project-relative names to `owners` from a prebuilt index.

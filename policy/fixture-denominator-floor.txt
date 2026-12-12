@@ -332,6 +332,8 @@ case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_guarded_write
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_guarded_write_receiver_rebound
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_guarded_write_same_line_mask
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_guarded_write_unicode_rebound
+case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_installed_package_path_rival_weak
+case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_installed_package_unique_name_exposed
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_module_backslash_return
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_module_continuation_return
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_module_generator_test
@@ -1801,6 +1803,8 @@ golden fixtures/python_guarded_write_receiver_rebound/expected human-full.txt hu
 golden fixtures/python_guarded_write_same_line_mask/expected human-full.txt human.txt
 golden fixtures/python_guarded_write_unicode_rebound/expected human-full.txt human.txt
 golden fixtures/python_infinity_seeded_selector_integer_pin_no_exposed_credit/expected human-full.txt human.txt
+golden fixtures/python_installed_package_path_rival_weak/expected human-full.txt human.txt
+golden fixtures/python_installed_package_unique_name_exposed/expected human-full.txt human.txt
 golden fixtures/python_len_local_boundary_repair_gap/expected human.txt
 golden fixtures/python_literal_value_inside_longer_number/expected human-full.txt human.txt
 golden fixtures/python_local_callable_binding/expected human.txt

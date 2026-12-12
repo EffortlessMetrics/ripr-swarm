@@ -515,7 +515,11 @@ project-relative name of an installable project (`pyproject.toml`, `setup.py`
 or `setup.cfg`; a `pytest.ini` or `tox.ini` only configures a test run) that no
 other workspace file yields under any import root is the name the project is
 installed under (`liba.mathx` for `libs/a/liba/mathx.py`), so it identifies
-the owner from a test of any project, as a src-layout name does (#17534). A
+the owner from a test of any project, as a src-layout name does (#17534).
+Another workspace file whose path ends with the name
+(`libs/b/lib/liba/mathx.py`) withholds this: a test run can put any directory
+on `sys.path` ahead of the install (a pytest `pythonpath` entry, a
+`conftest.py` path insert), so that file may be the one loaded (#17879). A
 bare one-segment name (`core`) keeps the project-root gate. In diff checks, a
 test in a rival project that imports the owner's name from that project's own
 module of a shared name (`from common.util import norm` in `libs/b`, where

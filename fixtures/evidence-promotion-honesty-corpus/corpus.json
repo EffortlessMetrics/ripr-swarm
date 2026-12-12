@@ -1020,6 +1020,34 @@
       ]
     },
     {
+      "id": "python_installed_package_path_rival_weak",
+      "language": "python",
+      "tier": "pure",
+      "source_fixture": "fixtures/python_installed_package_path_rival_weak",
+      "vector": "installed_package_name_with_same_named_file_under_another_directory_does_not_promote",
+      "probe_family": "predicate",
+      "assertions": [
+        {"type": "must_not_report_clean"},
+        {"type": "expected_finding_count", "count": 1},
+        {"type": "must_not_promote"},
+        {"type": "expected_class", "class": "weakly_exposed"}
+      ]
+    },
+    {
+      "id": "python_installed_package_unique_name_exposed",
+      "language": "python",
+      "tier": "pure",
+      "source_fixture": "fixtures/python_installed_package_unique_name_exposed",
+      "vector": "installed_package_name_no_other_file_ends_with_keeps_credit",
+      "control": "must_stay_exposed",
+      "probe_family": "predicate",
+      "assertions": [
+        {"type": "expected_finding_count", "count": 1},
+        {"type": "must_promote"},
+        {"type": "expected_class", "class": "exposed"}
+      ]
+    },
+    {
       "id": "python_membership_removed_member",
       "language": "python",
       "tier": "pure",
