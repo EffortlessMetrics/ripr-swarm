@@ -1229,10 +1229,11 @@ struct ReplayRecord {
     /// FIX fwt5i: replayed subjects are the retained-rendition head, not
     /// a verified upstream checkout; absent for not_run records.
     reconstruction: Option<ReconstructionDisclosure>,
-    /// fx3kS: the materialized head contains only diff-derived files —
-    /// the tests behind accepted judgments are not materialized — so
-    /// downstream adjudication must treat candidate results as
-    /// source-only, never as current judgment reruns.
+    /// fx3kS: the materialized head contains only diff-derived files.
+    /// Tests are present only when the retained diff itself carries them;
+    /// the full upstream checkout and test suite are not materialized, so
+    /// downstream adjudication must treat candidate results as source-only,
+    /// never as current judgment reruns.
     source_only_candidates: bool,
     authority_boundary: &'static str,
     accepted_judgment_modified: bool,
@@ -1579,8 +1580,8 @@ fn summarize(
                 replayed += 1;
                 match &record.comparison {
                     ComparisonRecord::Available(data) => {
-                        let mismatches = describe_mismatches(&data.mismatches);
-                        if !mismatches.is_empty() {
+                        let has_mismatches = !data.mismatches.is_empty();
+                        if has_mismatches {
                             mismatched += 1;
                         }
                         let candidate = data
@@ -1592,10 +1593,10 @@ fn summarize(
                             record.case_id,
                             outcome_kind(outcome),
                             analysis_kind(outcome),
-                            if mismatches.is_empty() {
-                                String::new()
+                            if has_mismatches {
+                                format!(" mismatches={}", describe_mismatches(&data.mismatches))
                             } else {
-                                format!(" mismatches=[{mismatches}]")
+                                String::new()
                             }
                         ));
                     }
@@ -1662,9 +1663,10 @@ mod tests {
 
     // Fully-covered synthetic diffs (hunks start at line 1), plus a
     // tenacity-style partial diff whose hunks start at line 88.
-    const BOUNDARY_FLIP_BODY: &str = "--- a/pricing.py\n+++ b/pricing.py\n@@ -1,4 +1,4 @@\n def apply_discount(amount, threshold):\n-    if amount >= threshold:\n+    if amount > threshold:\n         return amount * 0.9\n     return amount\n";
-    const DIRECT_ASSERTION_BODY: &str = "--- a/pricing.py\n+++ b/pricing.py\n@@ -1,4 +1,4 @@\n def apply_discount(amount, threshold):\n     if amount >= threshold:\n-        return amount * 0.9\n+        return amount * 0.85\n     return amount\n";
-    const DECORATOR_BODY: &str = "--- a/routes.py\n+++ b/routes.py\n@@ -1,3 +1,3 @@\n @app.route(\"/checkout\", methods=[\"POST\"])\n def checkout(order):\n-    return {\"total\": order.subtotal}\n+    return {\"total\": order.subtotal, \"tax\": order.subtotal * 0.2}\n";
+    const BOUNDARY_FLIP_BODY: &str = "--- a/pricing.py\n+++ b/pricing.py\n@@ -1,4 +1,4 @@\n def apply_discount(amount, threshold):\n-    if amount >= threshold:\n+    if amount > threshold:\n         return amount * 0.9\n     return amount\n--- /dev/null\n+++ b/tests/test_pricing.py\n@@ -0,0 +1,4 @@\n+from pricing import apply_discount\n+\n+def test_apply_discount_smoke():\n+    assert apply_discount(101, 100) == 90.9\n";
+    const DIRECT_ASSERTION_BODY: &str = "--- a/pricing.py\n+++ b/pricing.py\n@@ -1,4 +1,4 @@\n def apply_discount(amount, threshold):\n-    if amount >= threshold:\n+    if amount > threshold:\n         return amount * 0.9\n     return amount\n--- /dev/null\n+++ b/tests/test_pricing.py\n@@ -0,0 +1,4 @@\n+from pricing import apply_discount\n+\n+def test_apply_discount_boundary():\n+    assert apply_discount(100, 100) == 90\n";
+    const DIRECT_ASSERTION_WITHOUT_CONTEXT_BODY: &str = "--- a/pricing.py\n+++ b/pricing.py\n@@ -1,4 +1,4 @@\n def apply_discount(amount, threshold):\n     if amount >= threshold:\n-        return amount * 0.9\n+        return amount * 0.85\n     return amount\n";
+    const DECORATOR_BODY: &str = "--- a/routes.py\n+++ b/routes.py\n@@ -1,3 +1,3 @@\n @app.route(\"/checkout\", methods=[\"POST\"])\n def checkout(order):\n-    return {\"total\": order.subtotal}\n+    return {\"total\": order.subtotal, \"tax\": order.subtotal * 0.2}\n--- /dev/null\n+++ b/tests/test_routes.py\n@@ -0,0 +1,3 @@\n+def test_checkout_tax(client):\n+    response = client.post(\"/checkout\", json={\"subtotal\": 100})\n+    assert response.json[\"tax\"] == 20\n";
     const PARTIAL_BODY: &str = "--- a/tenacity/stop.py\n+++ b/tenacity/stop.py\n@@ -88,4 +88,4 @@ class stop_after_attempt(stop_base):\n         self.max_attempt_number = max_attempt_number\n\n     def __call__(self, retry_state: \"RetryCallState\") -> bool:\n-        return retry_state.attempt_number >= self.max_attempt_number\n+        return retry_state.attempt_number > self.max_attempt_number\n";
     const JUDGED_BODY: &str = "--- a/judged.py\n+++ b/judged.py\n@@ -1,3 +1,3 @@\n def judged_owner(value):\n-    if value >= 10:\n+    if value > 10:\n         return \"high\"\n";
 
@@ -1780,7 +1782,7 @@ mod tests {
                 direction: "should_stay_quiet",
                 diff_path: &quiet,
                 target: "pricing.py",
-                anchor_line: 3,
+                anchor_line: 2,
                 owner: "apply_discount",
                 expected: "exposed",
             }),
@@ -2150,6 +2152,7 @@ mod tests {
 
         if summary.replayed != 3
             || summary.not_run != 1
+            || summary.mismatched != 0
             || summary.bounded_out != 0
             || summary.comparison_unavailable != 0
         {
@@ -2165,6 +2168,16 @@ mod tests {
         if summary.case_lines.len() != 4 || !summary.case_lines.iter().is_sorted() {
             return Err("summary case lines must cover every case in sorted order".to_string());
         }
+        if summary
+            .case_lines
+            .iter()
+            .any(|line| line.contains(" mismatches="))
+        {
+            return Err(format!(
+                "empty mismatch vectors must not render as mismatches: {:?}",
+                summary.case_lines
+            ));
+        }
         Ok(())
     }
 
@@ -2178,6 +2191,7 @@ mod tests {
         write_envelopes(&fixture, &envelopes)?;
         let seed_bytes =
             fs::read(fixture.panel_file("replay-seed.json")).map_err(|error| error.to_string())?;
+        fixture.write_diff("replay-quiet", DIRECT_ASSERTION_WITHOUT_CONTEXT_BODY)?;
         let (summary, records_dir) = replay(&fixture, &envelopes, None)?;
         let after_bytes =
             fs::read(fixture.panel_file("replay-seed.json")).map_err(|error| error.to_string())?;
@@ -2186,6 +2200,16 @@ mod tests {
         }
         if summary.mismatched == 0 {
             return Err("expected at least one typed mismatch".to_string());
+        }
+        let quiet_line = summary
+            .case_lines
+            .iter()
+            .find(|line| line.starts_with("- replay-quiet-row "))
+            .ok_or("summary lost the quiet-row line")?;
+        if !quiet_line.contains(" mismatches=[{") || quiet_line.contains("mismatches=[[") {
+            return Err(format!(
+                "typed mismatch rendering lost or double-wrapped the payload: {quiet_line}"
+            ));
         }
         let record = read_record(&records_dir, "replay-quiet-row")?;
         if record["row_kind"] != json!("seed") {

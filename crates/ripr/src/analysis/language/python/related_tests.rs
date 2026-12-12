@@ -19,6 +19,8 @@ mod bound_receiver_tests;
 #[cfg(test)]
 mod hidden_code_scan_tests;
 #[cfg(test)]
+mod method_result_local_tests;
+#[cfg(test)]
 mod verify_command_tests;
 
 mod dunder_entries;
@@ -2890,6 +2892,78 @@ pub(super) fn owner_result_locals(
     }
     locals.sort();
     locals.dedup();
+    locals
+}
+
+/// Locals a test binds once to the whole result of the owner method called on
+/// a receiver bound to the owner's class (#17650): `response =
+/// View().patch_cache_headers(r)`, `total = cart.total()` with `cart =
+/// Cart(...)` assigned once, a setup-hook receiver, or `Cls.method(...)` on
+/// the class itself. The method-owner counterpart of [`owner_result_locals`]:
+/// an assertion operand naming such a local observes the method's output as
+/// the inline call would.
+pub(super) fn owner_method_result_locals(
+    test: &PythonTest,
+    owner: &PythonOwner,
+    class: &str,
+    method: &str,
+) -> Vec<String> {
+    let body = test.body_text.as_str();
+    let class_locals = owner_class_locals(test, owner, class);
+    let mut receivers = owner_method_bound_locals(test, owner, class, method);
+    receivers.extend(setup_bound_receivers(test, owner, class, method));
+    let needle = format!(".{method}(");
+    let bound_receiver = |receiver: &str| {
+        let receiver = receiver.trim();
+        if receivers.iter().any(|bound| bound == receiver)
+            || class_locals.iter().any(|local| local == receiver)
+        {
+            return true;
+        }
+        // `Cls(...)` exactly: the callee is a class local and its call spans
+        // the whole receiver.
+        receiver.ends_with(')')
+            && inline_construct_callee(receiver).is_some_and(|callee| {
+                class_locals.iter().any(|local| local == callee)
+                    && receiver.starts_with(callee)
+                    && super::no_behavior::matching_call_paren(receiver, callee.len())
+                        .is_some_and(|close| close + 1 == receiver.len())
+            })
+    };
+    let mut locals = Vec::new();
+    let mut line_start = 0usize;
+    for line in body.split_inclusive('\n') {
+        let start = line_start;
+        line_start += line.len();
+        let Some(eq) = line.find('=') else {
+            continue;
+        };
+        let target = line[..eq].trim();
+        let raw_value = &line[eq + 1..];
+        let value_start = start + eq + 1 + (raw_value.len() - raw_value.trim_start().len());
+        let value = raw_value.trim();
+        if value.starts_with('=') || !super::static_limits::is_simple_python_identifier(target) {
+            continue;
+        }
+        // The whole value is one `<receiver>.method(...)` call.
+        let whole_call = value.rmatch_indices(&needle).any(|(dot, _)| {
+            let open = value_start + dot + needle.len() - 1;
+            super::no_behavior::matching_call_paren(body, open)
+                .is_some_and(|close| close + 1 == value_start + value.len())
+                && bound_receiver(&value[..dot])
+        });
+        if whole_call
+            && !python_text_hides_code(body, start + (line.len() - line.trim_start().len()))
+            && bracket_depth_at(body, start) == 0
+            && assignment_count(body, target) == 1
+            && !binds_other_than_assignment(test, target)
+            && !super::method_result_local::result_local_mutated(body, target)
+            && !test.fixtures.iter().any(|fixture| fixture == target)
+            && !locals.iter().any(|local| local == target)
+        {
+            locals.push(target.to_string());
+        }
+    }
     locals
 }
 

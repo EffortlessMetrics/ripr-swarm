@@ -2390,12 +2390,59 @@ fn why_line_falls_back_to_class_label_when_no_summary_or_missing_discriminator()
             new_test_target: None,
         },
         seam,
-        class: SeamGripClass::Ungripped,
+        class: SeamGripClass::Opaque,
     };
     assert_eq!(
         super::render::why_line(&entry),
-        "ungripped static seam evidence"
+        format!("{} static seam evidence", SeamGripClass::Opaque.as_str())
     );
+}
+
+/// #17340: pilot printed the producer's `Strongest oracle for seam kind
+/// `field_construction` is `strong` (kind-match true)` record as its "why",
+/// beside "tests only loosely check this". Every pilot surface now says what
+/// the related tests miss, and an unreached seam never reads "a related test
+/// checks this".
+#[test]
+fn pilot_why_reads_the_strongest_oracle_summary_in_plain_words() {
+    let raw = "Strongest oracle for seam kind `predicate_boundary` is `strong` (kind-match true)";
+    let mut entry = classified_with(
+        SeamGripClass::WeaklyGripped,
+        "src/pricing.rs",
+        88,
+        Vec::new(),
+        vec![related_test()],
+    );
+    entry.evidence.discriminate = StageEvidence::new(StageState::Weak, Confidence::Medium, raw);
+    let plain = "related tests have strong assertions, but ripr found none that checks this comparison itself";
+    assert_eq!(super::render::why_line(&entry), plain);
+    let artifacts = pilot_artifacts();
+    let terminal = render_pilot_terminal(std::slice::from_ref(&entry), pilot_context(&artifacts));
+    assert!(
+        terminal.contains(&format!(
+            "why it matters: ripr's reading of the code: {plain}\n"
+        )),
+        "{terminal}"
+    );
+    let md = render_pilot_summary_md(std::slice::from_ref(&entry), pilot_context(&artifacts));
+    assert!(md.contains(&format!("- Why it matters: {plain}\n")), "{md}");
+    // The "why" lines never carry the raw record. (The detailed work order,
+    // shared with editor code actions, keeps it as its evidence line.)
+    let why_lines = terminal.lines().chain(md.lines()).filter(|line| {
+        line.contains("why it matters")
+            || line.contains("Why it matters:")
+            || line.contains("- Why:")
+    });
+    for line in why_lines {
+        assert!(!line.contains("kind-match"), "{line}");
+        assert!(!line.contains("Strongest oracle"), "{line}");
+    }
+
+    // The same record on a seam no test reaches names the missing call.
+    entry.class = SeamGripClass::Ungripped;
+    let why = super::render::why_line(&entry);
+    assert!(why.starts_with("no test is seen calling `"), "{why}");
+    assert!(!why.contains("checks this"), "{why}");
 }
 
 /// A route-ready seam related to one test per file in `test_files` (#3906).
