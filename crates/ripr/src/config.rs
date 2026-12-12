@@ -17,6 +17,7 @@ use std::path::{Component, Path, PathBuf};
 
 mod deprecation;
 mod diagnostic;
+mod inert_sections;
 pub(crate) mod language_detection;
 mod model;
 #[cfg(test)]
@@ -232,19 +233,19 @@ max_related_tests = 5
 path = ".ripr/suppressions.toml"
 
 [languages]
-# Per RIPR-SPEC-0026, only `rust` is enabled by default; `ripr init` also adds
-# a detected Python or TypeScript project. Add `typescript` or
-# `python` to opt into preview adapters when the ripr binary was built with
-# the matching Cargo feature (`lang-typescript` or `lang-python`). When this
-# file is absent, Python or TypeScript project markers can enable the matching
-# preview analysis automatically for the detected repository root; this
-# explicit list remains authoritative when present.
+# Only `rust` is enabled by default; `ripr init` also adds a detected Python or
+# TypeScript project. Add `typescript` or `python` to opt into those preview
+# adapters. When this file is absent, Python or TypeScript project markers can
+# enable the matching preview analysis automatically for the detected
+# repository root; this explicit list remains authoritative when present.
+# ripr reads only ripr.toml; `[tool.ripr]` in pyproject.toml and a "ripr" key in
+# package.json are ignored.
 # Valid values: rust, typescript, javascript (alias for typescript), python, perl.
 # (`perl` consumes externally-produced `ripr-perl-facts-v1` packets and does
 # not parse Perl source directly. Pass --perl-facts <path> for an explicit
 # packet, or configure a managed [perl].producer and make its exporter
 # available. Without a packet or available exporter, Perl analysis is
-# unavailable. See Campaign 31 #1379 + Support Tiers.)
+# unavailable.)
 enabled = ["rust"]
 # Optional additive Rust generated-source globs. Built-in generated names and
 # directories remain excluded unless declared in handwritten_files. A pattern without `/` matches any filename;
@@ -254,6 +255,12 @@ enabled = ["rust"]
 # generated_file_patterns = ["*.gen.rs", "src/generated/**/*.rs"]
 # handwritten_files = ["tests/generated_workflow.rs"]
 # Exact paths exempt naming conventions only; patterns, headers and vendor markers win.
+
+# Optional Python adapter settings (preview). Requires "python" in `enabled`.
+#
+# [languages.python]
+# handwritten_files = ["src/pkg/generated_but_handwritten.py"]
+# excluded_file_patterns = ["build/**", "**/migrations/*.py"]
 
 # Optional Bun stable-byte UB advisory profile. Leave this commented unless the
 # repository wants TypeScript-family preview evidence for Bun Rust/FFI seams.
@@ -267,12 +274,12 @@ enabled = ["rust"]
 # bridge_hints = "ripr.bun.bridge.toml"
 
 # Optional TypeScript adapter settings (preview). Requires
-# enabled = ["typescript"] in [languages] and the `lang-typescript` Cargo feature.
+# enabled = ["typescript"] in [languages].
 #
 # [typescript]
 # resolve_tsconfig_paths = true  # default; set false to leave tsconfig `paths` aliases unresolved
 
-# Optional Perl adapter settings (fact-packet consumer, preview — see Campaign 31 #1379).
+# Optional Perl adapter settings (fact-packet consumer, preview).
 #
 # [perl]
 # producer = "perl-ripr-facts"  # canonical managed exporter; "perllsp"/"perl-lsp" are compatibility wrappers
@@ -1044,9 +1051,20 @@ fn parse_config_diagnostic_with(
             crate::bounded_input::MAX_METADATA_TOML_BYTES / (1024 * 1024)
         ))));
     }
-    let (raw, warnings) = keys.deserialize(text)?;
+    let (raw, mut warnings) = keys.deserialize(text)?;
+    let sections = inert_sections::LanguageSections::of(&raw);
     let mut config = RiprConfig::from_raw(raw, text, uncompiled)?;
-    config.deprecation_warnings = warnings;
+    if config.languages_enabled_explicit {
+        let languages = &config.languages;
+        let listed: Vec<LanguageId> = languages
+            .enabled
+            .iter()
+            .chain(&languages.uncompiled_configured)
+            .copied()
+            .collect();
+        warnings.extend(sections.warnings(&listed));
+    }
+    config.load_warnings = warnings;
     Ok(config)
 }
 
@@ -1627,10 +1645,12 @@ fn parse_languages_enabled(
             other => {
                 return Err(format!(
                     "languages.enabled lists unknown language `{other}`; valid values are rust, typescript, javascript (alias for typescript), python, perl (Perl consumes externally-produced fact packets; use --perl-facts <path> or a configured managed [perl].producer){}",
-                    near_value_hint(
-                        other,
-                        &["rust", "typescript", "javascript", "python", "perl"]
-                    )
+                    suggest::language_abbreviation(other)
+                        .map(|name| format!(" ({})", suggest::suggestion_line(name)))
+                        .unwrap_or_else(|| near_value_hint(
+                            other,
+                            &["rust", "typescript", "javascript", "python", "perl"]
+                        ))
                 ));
             }
         };
@@ -2358,13 +2378,7 @@ fn assign_severity(
 /// `perl_lsp` is one edit from both `perllsp` and `perl-lsp`, and the distance
 /// tie would otherwise go to whichever is listed first.
 fn near_value_hint(value: &str, accepted: &[&'static str]) -> String {
-    let normalized = value.trim().to_ascii_lowercase();
-    let hyphenated = normalized.replace(['_', ' '], "-");
-    accepted
-        .iter()
-        .copied()
-        .find(|candidate| *candidate == hyphenated)
-        .or_else(|| suggest::did_you_mean(&normalized, accepted))
+    suggest::near_value(value, accepted)
         .map(|nearest| format!(" ({})", suggest::suggestion_line(nearest)))
         .unwrap_or_default()
 }

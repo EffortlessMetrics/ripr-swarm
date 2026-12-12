@@ -26,6 +26,66 @@ fn evidence(lines: &[&str]) -> Vec<String> {
     lines.iter().map(ToString::to_string).collect()
 }
 
+/// A Python finding carrying only the evidence lines under test. Built here,
+/// not borrowed from an output-layer fixture: analysis must not depend on
+/// output, even in tests (`check-architecture`).
+fn python_finding(evidence: Vec<String>) -> Finding {
+    use crate::domain::{
+        ActivationEvidence, Confidence, DeltaKind, ExposureClass, Probe, ProbeFamily, ProbeId,
+        RevealEvidence, RiprEvidence, SourceLocation, StageEvidence, StageState,
+    };
+    let stage = || StageEvidence::new(StageState::Unknown, Confidence::Low, "unknown");
+    Finding {
+        analysis_scope: crate::domain::AnalysisScope::Diff,
+        confidence_basis: Vec::new(),
+        id: "probe:svc_a_x.py:1:predicate".to_string(),
+        canonical_gap: None,
+        probe: Probe {
+            before_condition: None,
+            id: ProbeId("probe:svc_a_x.py:1:predicate".to_string()),
+            location: SourceLocation::new("svc/a/x.py", 1, 1),
+            owner: None,
+            family: ProbeFamily::Predicate,
+            delta: DeltaKind::Control,
+            before: None,
+            after: None,
+            expression: String::new(),
+            expected_sinks: Vec::new(),
+            required_oracles: Vec::new(),
+        },
+        class: ExposureClass::WeaklyExposed,
+        ripr: RiprEvidence {
+            reach: stage(),
+            infect: stage(),
+            propagate: stage(),
+            reveal: RevealEvidence {
+                observe: stage(),
+                discriminate: stage(),
+            },
+        },
+        confidence: 0.4,
+        evidence,
+        missing: Vec::new(),
+        flow_sinks: Vec::new(),
+        activation: ActivationEvidence::default(),
+        stop_reasons: Vec::new(),
+        related_tests_matched_total: None,
+        related_tests: Vec::new(),
+        recommended_next_step: None,
+        language: Some(LanguageId::Python),
+        language_status: None,
+        owner_kind: None,
+        static_limit_kind: None,
+        changed_sink: None,
+        observed_sink: None,
+        oracle_alignment: None,
+        alignment_reason: None,
+        superseded_alignment_reason: None,
+        source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
+        base_line: None,
+    }
+}
+
 const ROUTE: [&str; 4] = [
     "suggested_verify_command: python -m pytest tests/test_a.py::test_total",
     "suggested_verify_command_confidence: high",
@@ -253,6 +313,35 @@ fn root_with_dot_venv_selects_its_interpreter_from_static_facts() -> std::io::Re
     Ok(())
 }
 
+#[test]
+fn windows_project_venv_caps_only_the_suggested_path_pytest_route() -> std::io::Result<()> {
+    for name in [".venv", "venv"] {
+        let root = TempRoot::new(&format!("windows-confidence-{name}"))?;
+        let bin = root.path().join(name).join("Scripts");
+        std::fs::create_dir_all(&bin)?;
+        let mut lines = evidence(&ROUTE);
+        PytestVerifyInterpreter::windows_at(root.path()).rewrite_evidence(&mut lines, &[]);
+        assert_eq!(lines, ROUTE);
+
+        std::fs::write(bin.join("python.exe"), "")?;
+        let decision = PytestVerifyInterpreter::windows_at(root.path());
+        let mut expected = evidence(&ROUTE);
+        expected[1] = format!("{CONFIDENCE}medium");
+        decision.rewrite_evidence(&mut lines, &[]);
+        assert_eq!(lines, expected);
+        lines[1] = format!("{CONFIDENCE}low");
+        decision.rewrite_evidence(&mut lines, &[]);
+        assert_eq!(lines[1], format!("{CONFIDENCE}low"));
+
+        let mut unittest = evidence(&ROUTE);
+        unittest[0] = format!("{SUGGESTED}python -m unittest tests.test_a");
+        let original = unittest.clone();
+        decision.rewrite_evidence(&mut unittest, &[]);
+        assert_eq!(unittest, original);
+    }
+    Ok(())
+}
+
 #[cfg(windows)]
 #[test]
 fn windows_keeps_path_python_even_with_a_venv_layout() -> std::io::Result<()> {
@@ -262,6 +351,69 @@ fn windows_keeps_path_python_even_with_a_venv_layout() -> std::io::Result<()> {
     let mut lines = evidence(&ROUTE);
     PytestVerifyInterpreter::at(dir.path()).rewrite_evidence(&mut lines, &[]);
     assert_eq!(lines, ROUTE);
+    Ok(())
+}
+
+/// #14230: the nested-project decision reads the same checkout on every
+/// platform. POSIX moves the route into the project; Windows keeps the
+/// root-relative route, which may not import the project's package, so it is
+/// not `high` there. A root-level project keeps `high` on both.
+#[test]
+fn windows_keeps_a_nested_project_route_at_the_root_below_high() -> std::io::Result<()> {
+    let dir = TempRoot::new("nested-windows")?;
+    std::fs::create_dir_all(dir.path().join("svc/a/tests"))?;
+    std::fs::write(
+        dir.path().join("svc/a/pyproject.toml"),
+        "[project]\nname = \"a\"\n",
+    )?;
+    let nested_route = [
+        "suggested_test_file: svc/a/tests/test_x.py",
+        "suggested_test_node_id: svc/a/tests/test_x.py::test_price",
+        "suggested_verify_command: python -m pytest svc/a/tests/test_x.py::test_price",
+        "suggested_verify_command_confidence: high",
+    ];
+    let run = |windows: bool, lines: &[&str]| {
+        let mut findings = vec![python_finding(evidence(lines))];
+        apply_at_on(dir.path(), &mut findings, windows);
+        findings.remove(0).evidence
+    };
+
+    let posix = run(false, &nested_route);
+    assert!(
+        posix.contains(&"suggested_verify_cwd: svc/a".to_string()),
+        "{posix:?}"
+    );
+    assert!(posix.contains(&format!(
+        "suggested_verify_command: {}",
+        crate::domain::python_pytest_verify_display("tests/test_x.py", "test_price", false)
+            .unwrap_or_default()
+    )));
+    assert!(posix.contains(&"suggested_verify_command_confidence: high".to_string()));
+
+    let windows = run(true, &nested_route);
+    assert!(
+        !windows.iter().any(|line| line.starts_with(VERIFY_CWD)),
+        "{windows:?}"
+    );
+    assert!(windows.contains(
+        &"suggested_verify_command: python -m pytest svc/a/tests/test_x.py::test_price".to_string()
+    ));
+    assert!(
+        windows.contains(&"suggested_verify_command_confidence: medium".to_string()),
+        "{windows:?}"
+    );
+
+    // No nested project: Windows keeps the root route at its confidence.
+    let root_route = [
+        "suggested_test_file: tests/test_x.py",
+        "suggested_test_node_id: tests/test_x.py::test_price",
+        "suggested_verify_command: python -m pytest tests/test_x.py::test_price",
+        "suggested_verify_command_confidence: high",
+    ];
+    assert_eq!(run(true, &root_route), run(false, &root_route));
+    assert!(
+        run(true, &root_route).contains(&"suggested_verify_command_confidence: high".to_string())
+    );
     Ok(())
 }
 
