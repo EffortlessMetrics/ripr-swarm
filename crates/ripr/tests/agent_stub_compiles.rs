@@ -1667,6 +1667,92 @@ fn write_keeps_a_crlf_owner_file_crlf() -> Result<(), String> {
     Ok(())
 }
 
+/// #17162: an appended `existing_integration_file` stub (and the separator
+/// before it) takes the integration file's line ending. A CRLF file, with or
+/// without a final newline, gains no lone LF; an LF file stays LF.
+#[test]
+fn write_keeps_an_existing_integration_file_line_endings() -> Result<(), String> {
+    const OWNER: &str = "pub fn price(amount: u32, limit: u32) -> u32 {\n    if amount >= limit { amount - 10 } else { amount }\n}\n";
+    const BODY: &str =
+        "use stub_existing::price;\n\n#[test]\nfn price_runs() {\n    let _ = price(1, 2);\n}\n";
+    let cases = [
+        ("crlf", true, true),
+        ("crlf_no_final_newline", true, false),
+        ("lf", false, true),
+        ("lf_no_final_newline", false, false),
+    ];
+    for (label, crlf, final_newline) in cases {
+        let mut existing = if crlf {
+            BODY.replace('\n', "\r\n")
+        } else {
+            BODY.to_string()
+        };
+        if !final_newline {
+            existing.truncate(existing.trim_end().len());
+        }
+        let scratch = Scratch::new()?;
+        let root = scratch.directory.clone();
+        std::fs::write(
+            root.join("Cargo.toml"),
+            "[package]\nname = \"stub_existing\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[workspace]\n",
+        )
+        .map_err(|error| error.to_string())?;
+        std::fs::write(root.join("src/lib.rs"), OWNER).map_err(|error| error.to_string())?;
+        std::fs::create_dir(root.join("tests")).map_err(|error| error.to_string())?;
+        std::fs::write(root.join("tests/price.rs"), &existing)
+            .map_err(|error| error.to_string())?;
+        let output = run_bounded(
+            ripr_stub_write(&root, "src/lib.rs:2"),
+            &root,
+            "stub",
+            Duration::from_mins(2),
+        )?;
+        let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+        assert!(
+            output.status.success(),
+            "{label}: {stdout}{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let document: serde_json::Value = serde_json::from_str(&stdout)
+            .map_err(|error| format!("{label}: stub JSON: {error}: {stdout}"))?;
+        assert_eq!(
+            document["placement"]["kind"], "existing_integration_file",
+            "{label}: precondition: the stub must append to the existing file: {stdout}"
+        );
+        let written =
+            std::fs::read(root.join("tests/price.rs")).map_err(|error| error.to_string())?;
+        assert!(
+            written.starts_with(existing.as_bytes()) && written.len() > existing.len(),
+            "{label}: stub was not appended: {}",
+            String::from_utf8_lossy(&written)
+        );
+        let lone_lf = written
+            .iter()
+            .enumerate()
+            .filter(|(index, byte)| **byte == b'\n' && (*index == 0 || written[index - 1] != b'\r'))
+            .count();
+        let expected_lone = if crlf {
+            0
+        } else {
+            written.iter().filter(|b| **b == b'\n').count()
+        };
+        assert_eq!(
+            lone_lf,
+            expected_lone,
+            "{label}: mixed line endings in {}",
+            String::from_utf8_lossy(&written)
+        );
+        assert_eq!(
+            written.contains(&b'\r'),
+            crlf,
+            "{label}: line ending family changed: {}",
+            String::from_utf8_lossy(&written)
+        );
+        scratch.cleanup()?;
+    }
+    Ok(())
+}
+
 /// #6689 items 1–2: refusal hints keep the requested family and never route
 /// the caller to a nearer seam of another family.
 const KIND_REFUSAL_SOURCE: &str = "pub fn plain(n: u8) -> u8 {\n    if n > 3 { n } else { 0 }\n}\n\npub fn fallible(input: &str) -> Result<u8, E> {\n    if input.is_empty() {\n        return Err(E::Bad);\n    }\n    Ok(1)\n}\n\n#[derive(Debug, PartialEq)]\npub enum E { Bad }\n";
@@ -2089,7 +2175,7 @@ fn limited_journey_public_api_helper_boundary_stays_limited() -> Result<(), Stri
         .collect::<Vec<_>>()
         .join(" ");
     assert!(
-        text.contains("Tests cannot close this static-analysis limitation"),
+        text.contains("Tests through the public API cannot close this static-analysis limitation"),
         "{text}"
     );
     assert!(text.contains("entry `outer` -> owner `inner`"), "{text}");
@@ -2139,7 +2225,8 @@ fn limited_journey_public_api_helper_boundary_stays_limited() -> Result<(), Stri
     );
     let explanation = String::from_utf8_lossy(&output.stdout);
     assert!(
-        explanation.contains("Tests cannot close this static-analysis limitation"),
+        explanation
+            .contains("Tests through the public API cannot close this static-analysis limitation"),
         "{explanation}"
     );
     assert!(
@@ -3283,6 +3370,14 @@ fn git(scratch: &Path, repo: &Path, args: &[&str]) -> Result<(), String> {
             "commit.gpgsign=false",
             "-c",
             "core.hooksPath=/dev/null",
+            // Since Git 2.47 a commit detaches `git maintenance run --auto`,
+            // which creates and deletes `.git/objects/maintenance.lock` after
+            // the commit returns. `fixture_files` snapshots `.git`, so keep
+            // fixture commits from leaving that running (#3742, #16575).
+            "-c",
+            "maintenance.auto=false",
+            "-c",
+            "gc.auto=0",
         ])
         .args(args);
     let output = run_bounded(git, scratch, "git", Duration::from_secs(30))?;

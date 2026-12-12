@@ -10,8 +10,8 @@ pub(super) use dispositions::{
     perl_relation_to_domain,
 };
 pub(super) use findings::{
-    change_lines_from_diff, packet_to_findings, packet_to_findings_with_currentness,
-    perl_change_currentness, unowned_change_findings,
+    ObservedSources, change_lines_from_diff, packet_to_findings,
+    packet_to_findings_with_currentness, perl_change_currentness, unowned_change_findings,
 };
 #[cfg(test)]
 pub(super) use sink_alignment::sink_text_eq;

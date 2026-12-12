@@ -242,10 +242,41 @@ fn witness_or_keep(
     })
 }
 
+/// `true` when the owner can run again inside one tested call: its body names
+/// itself (a self call, or itself handed on as a callback), or other code in
+/// its own file calls it (a helper the owner may call back through). A body
+/// or file that cannot be read counts as re-entrant.
+fn owner_may_reenter(owner: &TypeScriptOwner, source: &str, root: &Path) -> bool {
+    let Some(body) = super::mock_payload_guard::masked_owner_body(source) else {
+        return true;
+    };
+    if !super::mock_payload_guard::identifier_offsets(&body, &owner.name).is_empty() {
+        return true;
+    }
+    let Ok(file) = std::fs::read_to_string(root.join(&owner.file)) else {
+        return true;
+    };
+    let calls = |text: &str| {
+        let masked = ts_mask_literals_and_comments(text);
+        super::mock_payload_guard::identifier_offsets(&masked, &owner.name)
+            .into_iter()
+            .filter(|at| {
+                masked[at + owner.name.len()..]
+                    .trim_start()
+                    .starts_with(['(', '<', '?', '!', '.'])
+            })
+            .count()
+    };
+    // The owner's own text holds its declaration; any further call-like
+    // mention in the file is another caller.
+    calls(&file) > calls(source)
+}
+
 /// The numeric-literal arguments of every owner call in every related test,
 /// one binding list per call (a parameter whose argument is not a plain
 /// signed numeric literal has no binding). `None` when any piece cannot be
-/// read: an unmapped relation, an unstable parameter, a test file that feeds
+/// read: an unmapped relation, an unstable parameter, an owner that calls
+/// itself or is called from its own file, a test file that feeds
 /// the owner an input this reader never sees, or no call at all. Callers keep
 /// the ladder verdict on `None`.
 pub(crate) fn observed_numeric_calls(
@@ -304,6 +335,11 @@ pub(crate) fn observed_call_arguments(
             .iter()
             .any(|name| !ts_parameter_is_stable(source, name))
     {
+        return None;
+    }
+    // A recursive owner also runs on values no test passes (`f(4)` reaches
+    // `f(2)` and `f(0)`), so the tested arguments are not every input.
+    if owner_may_reenter(owner, source, root) {
         return None;
     }
     let mut observed = Vec::new();
