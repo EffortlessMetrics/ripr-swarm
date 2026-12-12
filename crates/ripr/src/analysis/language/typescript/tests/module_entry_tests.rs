@@ -689,10 +689,10 @@ fn generic_owner_call_bound_to_a_local_reads_like_the_plain_call() -> Result<(),
 }
 
 /// Type arguments spread over several lines are no call for the relation
-/// arm: the local-binding reader reads one initializer line, so the bound
-/// call's arguments would stay unread and the pinned boundary would read as
-/// a ready repair (#18650 round 2). The finding keeps main's reading, with
-/// no owner-call relation and no ready packet.
+/// arm (#18650 round 2). The finding keeps main's reading, with no
+/// owner-call relation and no ready packet. The local-binding reader now
+/// reads a wrapped initializer whole (#19354), but the generic relation arm
+/// still requires the call on one line.
 #[test]
 fn multi_line_generic_call_bound_to_a_local_starts_no_repair() -> Result<(), String> {
     for (label, body) in [
@@ -731,6 +731,134 @@ fn assert_multi_line_starts_no_repair(label: &str, body: &str) -> Result<(), Str
             .iter()
             .any(|line| line.contains("repair_packet_ready: true")),
         "{label}: a pinned boundary is no repair: {:?}",
+        finding.evidence
+    );
+    Ok(())
+}
+
+/// A boundary argument the runtime reads as `2` is read as `2` when the call
+/// wraps over several lines or the argument carries redundant parentheses.
+/// On main every row below read `weakly_exposed` with a ready repair packet
+/// asking for the `x == 2` check the test already makes.
+#[test]
+fn split_or_parenthesized_boundary_argument_reads_like_the_plain_call() -> Result<(), String> {
+    for (label, body) in [
+        ("ts-paren-inline", "expect(pick((2))).toBe(0);"),
+        (
+            "ts-paren-local",
+            "const r = pick((2));\n  expect(r).toBe(0);",
+        ),
+        (
+            "ts-paren-twice-local",
+            "const r = pick(((2)));\n  expect(r).toBe(0);",
+        ),
+        (
+            "ts-split-arguments-local",
+            "const r = pick(\n    2,\n  );\n  expect(r).toBe(0);",
+        ),
+        (
+            "ts-split-callback-local",
+            "const r = pick(2, () => {\n    return 1;\n  });\n  expect(r).toBe(0);",
+        ),
+        (
+            "ts-paren-const-local",
+            "const b = 2;\n  const r = pick((b));\n  expect(r).toBe(0);",
+        ),
+        (
+            "ts-paren-const-inline",
+            "const b = 2;\n  expect(pick((b))).toBe(0);",
+        ),
+        (
+            "ts-split-const-local",
+            "const b = 2;\n  const r = pick(\n    b,\n  );\n  expect(r).toBe(0);",
+        ),
+        // A `;` inside a string no longer cuts the initializer short.
+        (
+            "ts-string-semicolon-local",
+            "const r = pick(2, \";\" as any);\n  expect(r).toBe(0);",
+        ),
+    ] {
+        let finding = pick_finding(label, body)?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::Exposed,
+            "{label}: {:?}",
+            finding.evidence
+        );
+        assert!(
+            !finding
+                .evidence
+                .iter()
+                .any(|line| line.contains("repair_packet_ready: true")),
+            "{label}: a pinned boundary is no repair: {:?}",
+            finding.evidence
+        );
+    }
+    // Off the boundary, and through a comma expression no reader evaluates,
+    // the same spellings keep the weak reading.
+    for (label, body) in [
+        (
+            "ts-paren-far-local",
+            "const r = pick((9));\n  expect(r).toBe(1);",
+        ),
+        (
+            "ts-split-far-local",
+            "const r = pick(\n    9,\n  );\n  expect(r).toBe(1);",
+        ),
+        ("ts-paren-comma-inline", "expect(pick((9, 2))).toBe(0);"),
+        (
+            "ts-paren-shadowed-const",
+            "const b = 2;\n  {\n    const b = 9;\n    expect(pick((b))).toBe(0);\n  }",
+        ),
+    ] {
+        let finding = pick_finding(label, body)?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::WeaklyExposed,
+            "{label}: {:?}",
+            finding.evidence
+        );
+    }
+    Ok(())
+}
+
+/// The local's value continues on the next line, so the assertion does not
+/// observe the bare owner call. Main cut the initializer at the newline and
+/// read `const r = pick(2)\n  * 0` as `exposed`, though no edit of `pick` can
+/// change `r`.
+#[test]
+fn initializer_continued_on_the_next_line_is_not_the_owner_call() -> Result<(), String> {
+    for (label, body) in [
+        (
+            "ts-continued-times-zero",
+            "const r = pick(2)\n    * 0;\n  expect(r).toBe(0);",
+        ),
+        (
+            "ts-continued-after-block-comment",
+            "const r = pick(2)\n    /* c */ * 0;\n  expect(r).toBe(0);",
+        ),
+        (
+            "ts-continued-after-line-comment",
+            "const r = pick(2)\n    // c\n    * 0;\n  expect(r).toBe(0);",
+        ),
+    ] {
+        let finding = pick_finding(label, body)?;
+        assert_ne!(
+            finding.class,
+            ExposureClass::Exposed,
+            "{label}: {:?}",
+            finding.evidence
+        );
+    }
+    // Statements without semicolons still end at the newline.
+    let finding = pick_finding(
+        "ts-no-semicolon-local",
+        "const r = pick(2)\n  expect(r).toBe(0)",
+    )?;
+    assert_eq!(
+        finding.class,
+        ExposureClass::Exposed,
+        "{:?}",
         finding.evidence
     );
     Ok(())

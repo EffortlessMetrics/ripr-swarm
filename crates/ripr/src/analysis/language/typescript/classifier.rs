@@ -6997,12 +6997,16 @@ fn single_local_initializer(body: &str, ident: &str) -> Option<SingleLocalInitia
             continue;
         }
         let rhs_start = cursor + 1;
-        let rhs_end = body[rhs_start..]
-            .find([';', '\n'])
-            .map(|p| rhs_start + p)
-            .unwrap_or(body.len());
+        // A statement whose one-line cut is incomplete (a wrapped argument
+        // list, `\n  * 0` continuing the value) is read from the parser; an
+        // unplaceable one reads as an empty initializer, which matches no
+        // owner call.
+        let initializer = super::local_initializer::initializer_end(body, abs, rhs_start)
+            .and_then(|rhs_end| body.get(rhs_start..rhs_end))
+            .unwrap_or_default()
+            .to_string();
         declarations.push(SingleLocalInitializer {
-            initializer: body[rhs_start..rhs_end].to_string(),
+            initializer,
             is_mutable: mutable,
             value_start: rhs_start,
             name_start: abs,
@@ -8248,7 +8252,12 @@ pub(crate) fn balanced_call_arguments(inner: &str) -> Option<Vec<String>> {
                 if !last.is_empty() {
                     arguments.push(last.to_string());
                 }
-                return Some(arguments);
+                return Some(
+                    arguments
+                        .into_iter()
+                        .map(super::local_initializer::without_redundant_parentheses)
+                        .collect(),
+                );
             }
             ')' | ']' | '}' => {
                 if closers.pop()? != ch {
