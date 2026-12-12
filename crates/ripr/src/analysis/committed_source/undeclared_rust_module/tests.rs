@@ -105,3 +105,51 @@ fn a_file_that_cannot_be_placed_stays_disclosed() -> Result<(), String> {
     }
     Ok(())
 }
+
+#[test]
+fn a_neighbor_that_names_the_file_in_a_string_keeps_it() -> Result<(), String> {
+    // A sibling module includes it; the crate root never mentions it.
+    let dir = tree(&[
+        ("src/lib.rs", "mod proto;\n"),
+        ("src/proto.rs", "include!(\"gen.rs\");\n"),
+        ("src/gen.rs", ""),
+        ("src/stray.rs", ""),
+    ])?;
+    assert!(!is_undeclared_rust_module(dir.path(), "src/gen.rs"));
+    assert!(is_undeclared_rust_module(dir.path(), "src/stray.rs"));
+
+    // A module one level up reaches it with `#[path]`.
+    let dir = tree(&[
+        ("src/lib.rs", "mod net;\n"),
+        ("src/net.rs", "mod wire;\n"),
+        ("src/net/wire.rs", ""),
+        ("src/net/x.rs", ""),
+        ("src/net/y.rs", ""),
+        ("src/other.rs", "#[path = \"net/x.rs\"]\nmod x;\n"),
+    ])?;
+    assert!(!is_undeclared_rust_module(dir.path(), "src/net/x.rs"));
+    assert!(is_undeclared_rust_module(dir.path(), "src/net/y.rs"));
+
+    // A file's own text does not name it.
+    let dir = tree(&[
+        ("src/lib.rs", ""),
+        ("src/gen.rs", "// regenerate with tool --out \"gen.rs\"\n"),
+    ])?;
+    assert!(is_undeclared_rust_module(dir.path(), "src/gen.rs"));
+    Ok(())
+}
+
+#[test]
+fn an_oversized_or_crowded_neighborhood_keeps_the_file() -> Result<(), String> {
+    let big = "x".repeat(usize::try_from(MAX_PARENT_BYTES).map_err(|err| err.to_string())? + 1);
+    let dir = tree(&[("src/lib.rs", ""), ("src/big.rs", &big), ("src/gen.rs", "")])?;
+    assert!(!is_undeclared_rust_module(dir.path(), "src/gen.rs"));
+
+    let dir = tree(&[("src/lib.rs", ""), ("src/gen.rs", "")])?;
+    for index in 0..=MAX_NEIGHBOR_FILES {
+        std::fs::write(dir.path().join(format!("src/m{index}.rs")), "")
+            .map_err(|err| format!("write file: {err}"))?;
+    }
+    assert!(!is_undeclared_rust_module(dir.path(), "src/gen.rs"));
+    Ok(())
+}
