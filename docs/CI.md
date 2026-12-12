@@ -124,7 +124,8 @@ PR's own `refs/pull/<n>/head` and required to match the head read from the API).
 A different head, extra content, a merge conflict, a moved PR ref or missing
 history refuses. Admission is per constituent PR in `merge_group.base_sha..merge_group.head_sha` (#8082): every constituent commit must form a linear single-parent squash chain, bind to its live PR head (`git merge-tree --write-tree <prev> <head>`) and `mergeQueueEntry`, pass candidate/cut/review/thread admission, and belong to the base repository before hosted product jobs are allocated. The
 `merge-ready` label request remains the H entrypoint. With the protected-base
-`native-h-admission-v1` capability it produces metadata-only H admission; without
+`native-h-admission-v1` capability it produces H admission (metadata checks plus
+the repository policy preflight, #17438); without
 that capability it retains full PR qualification. G always retains full selected
 qualification. See the [phase contract, rollout and rollback](MERGE_FLOW.md#native-h-admission-and-g-qualification).
 
@@ -1232,9 +1233,14 @@ The normal required workflow does not query runner inventory, read
 `EM_RUNNER_READ_TOKEN`, choose private hosts or retry after scratch tempfails
 (#14200). The historical workflow name stays stable for existing check and
 report consumers. Ordinary H admission allocates neither hosted producer, the
-docs gate, nor extension product jobs. Its Result requires current metadata
-verdicts and all those children to be skipped, and reports the `admission` proof
-phase. It carries no product evidence. The trusted-base capability keeps the
+docs gate, nor extension product jobs. It runs one job, `Repository policy
+preflight for the admitted head`, which runs the gates' `xtask ci-policy` on the
+admitted PR preview so a PR-local policy finding is refused before enqueue
+instead of failing every deeper queue composition (#17438; rationale and
+numbers in [merge flow](MERGE_FLOW.md#native-h-admission-and-g-qualification)).
+Its Result requires current metadata verdicts, that preflight to succeed and all
+product children to be skipped, and reports the `admission` proof phase. Every
+qualification requires the preflight job to be skipped. It carries no product evidence. The trusted-base capability keeps the
 enabling PR on full H proof; all actual G requests remain `qualification`.
 History-sync and manual main qualification also remain full. The native required
 context, permissions and enforcement settings are unchanged (#14500).
@@ -2650,7 +2656,11 @@ Permissions and job settings:
 - `pull-requests: write` is used by the summary comment and by
   `RIPR_COMMENT_MODE=inline`. If you set `RIPR_SUMMARY_COMMENT` to `false` and
   keep `RIPR_COMMENT_MODE` at `off`, nothing writes to the pull request; set it
-  to `read` then.
+  to `read` then. If it is `read` while a comment step is still on, that step's
+  first write fails with `HTTP 403`: the step prints a
+  `RIPR comment publish failed` warning that names the permission and the two
+  variables, stops, and fails; it is `continue-on-error`, so the job stays
+  green and the warning shows on the run page (#17655).
 - `security-events: write` is used only for the SARIF upload. Remove it and set
   `RIPR_UPLOAD_SARIF` to `"false"` if the repository does not use code
   scanning.
