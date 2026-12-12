@@ -2581,6 +2581,24 @@ pub(crate) fn resolve_repair_subject_outcome(
         item,
         RefusalRoot::named(root),
     );
+    // #18062: a `probe:` id `ripr check` printed names the seam on the
+    // change; read the same diff a bare check reads to pick it.
+    let outcome = match &outcome {
+        RepairSubjectOutcome::Ambiguous { .. } if item.starts_with("probe:") => {
+            match live_check_diff(root, None, None) {
+                Some(change) => narrow_probe_ambiguity_to_change(
+                    outcome,
+                    item,
+                    &classified,
+                    AgentBriefPolicy::from_config(&config),
+                    RefusalRoot::named(root),
+                    |entry| seam_touches_change(entry, &change.files),
+                ),
+                None => outcome,
+            }
+        }
+        _ => outcome,
+    };
     // #15278: the inventory reads the whole seam as already gripped, but the
     // item may sit on changed lines `ripr check` reads as a gap or a limit
     // (the item is often check's own finding id). "Existing tests already
@@ -2877,6 +2895,56 @@ fn unique_innermost_seam<'a>(
     });
     let found = innermost.next()?;
     innermost.next().is_none().then_some(found)
+}
+
+/// #18062: a `probe:` finding id re-mints from the seam's kind, owner and
+/// expression but carries no line, so two identical arms in one owner
+/// (`None => return false,` over two matches) name the same id. The diff
+/// producer minted that id for a changed line, so when exactly one of the
+/// ambiguous candidates is on the change (`on_change`), it is the seam the
+/// id names. Several candidates on the change, or none, keep the ambiguity.
+/// Other selectors and `repo-probe:` ids (minted over the whole repo, not a
+/// diff) are left as they are.
+pub(crate) fn narrow_probe_ambiguity_to_change(
+    outcome: RepairSubjectOutcome,
+    item: &str,
+    classified: &[crate::analysis::ClassifiedSeam],
+    policy: AgentBriefPolicy<'_>,
+    root: RefusalRoot<'_>,
+    on_change: impl Fn(&crate::analysis::ClassifiedSeam) -> bool,
+) -> RepairSubjectOutcome {
+    let RepairSubjectOutcome::Ambiguous { seam_ids, .. } = &outcome else {
+        return outcome;
+    };
+    if !item.starts_with("probe:") {
+        return outcome;
+    }
+    let mut changed = seam_ids.iter().filter(|seam_id| {
+        classified
+            .iter()
+            .find(|entry| entry.seam.id().as_str() == seam_id.as_str())
+            .is_some_and(&on_change)
+    });
+    match (changed.next(), changed.next()) {
+        (Some(only), None) => resolve_repair_subject_in(classified, policy, only, root),
+        _ => outcome,
+    }
+}
+
+/// Whether a seam's span (or its display line, without one) holds `line` of
+/// `file` (root-relative), for a finding located on one changed line.
+pub(crate) fn seam_holds_line(
+    entry: &crate::analysis::ClassifiedSeam,
+    file: &Path,
+    line: usize,
+) -> bool {
+    let (start, end) = entry.seam.span().map_or(
+        (entry.seam.display_line(), entry.seam.display_line()),
+        |span| (span.start_line, span.end_line),
+    );
+    line > 0
+        && normalized_relative_path(entry.seam.file()) == normalized_relative_path(file)
+        && (start..=end).contains(&line)
 }
 
 /// Why one named seam may not start a repair attempt right now (#8766), as
@@ -4434,8 +4502,12 @@ fn render_no_seam_inventory_reason(language: &str, file: &str, plain: bool) -> S
     };
     let verified_route = if matches!(language, "TypeScript" | "JavaScript") {
         // The check-findings artifact kind makes the manual TypeScript-family
-        // route verifiable by gap id (#9103, RIPR-SPEC-0310).
-        "; to verify the repair by gap id, save `ripr check --base <base> --format check-findings-json` before and after the edit, then run `ripr agent verify --before <before> --after <after> --gap-id <canonical gap printed by check> --json`, which reports the gap closed only when it reads exposed in the after snapshot"
+        // route verifiable by gap id (#9103, RIPR-SPEC-0310). The route names
+        // each rule `agent verify` enforces on it (#18825): both files inside
+        // the root, the gap id as the saved file spells it (the check screen
+        // prints no `Gap ID` line for these findings; the id shows there only
+        // inside a printed gap-bound start), and a complete analysis.
+        "; to verify the repair by gap id, save `ripr check --base <base> --format check-findings-json` to a file inside this root before and after the edit (`agent verify` refuses a path outside the root), then run `ripr agent verify --before <before> --after <after> --gap-id <the finding's canonical_gap_id in the saved file> --json`, which reports the gap closed only when it reads exposed in the after snapshot. That verify refuses a saved file that records an incomplete analysis (its `analysis_outcome.analysis_complete` is not true); this route then ends at the hand-written test and the project's own test run"
     } else {
         ""
     };
@@ -4689,10 +4761,11 @@ fn describe_ambiguous_seam(entry: &crate::analysis::ClassifiedSeam) -> String {
         expression
     };
     format!(
-        "{} ({} `{expression}` in {})",
+        "{} ({} `{expression}` in {}, line {})",
         entry.seam.id().as_str(),
         entry.seam.kind().as_str(),
-        entry.seam.owner()
+        entry.seam.owner(),
+        entry.seam.display_line()
     )
 }
 

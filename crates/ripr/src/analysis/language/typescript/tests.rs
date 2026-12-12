@@ -13085,7 +13085,6 @@ fn ts_fieldconstruction_multi_value_change_plain_chain_changed_or_compound_stays
 -> Result<(), String> {
     for (subject, matcher) in [
         ("f()!.verbose", "toBe(true)"),
-        ("!f().verbose", "toBe(false)"),
         (
             "f() ?? defaults.config",
             "toEqual({ retries: 5, verbose: true, timeout: 30, enabled: true })",
@@ -13094,16 +13093,39 @@ fn ts_fieldconstruction_multi_value_change_plain_chain_changed_or_compound_stays
             "f()! ?? defaults.config",
             "toEqual({ retries: 5, verbose: true, timeout: 30, enabled: true })",
         ),
-        // A comparison and a ternary over an UNTOUCHED field: the base is
-        // compound, so the guard does not apply.
-        ("limit < f().timeout", "toBe(true)"),
+        // A ternary over an UNTOUCHED field: the base is compound, so the
+        // guard does not apply. (A comparison base reads weak: #18871.)
         ("cond ? f().timeout : 0", "toBe(30)"),
-        ("limit < f() > (bounds).minimum", "toBe(true)"),
     ] {
         let class = ts_multi_value_change_class_for_subject(subject, matcher)?;
         assert!(
             matches!(class, ExposureClass::Exposed),
             "`{subject}` must stay exposed, got {class:?}"
+        );
+    }
+    Ok(())
+}
+
+/// #18871 (RIPR-SPEC-0243 rule 9b): a negation or comparison compared with
+/// `true` / `false` is a boolean projection, which the shape-only rule no
+/// longer reads as an exact check. `!f().verbose` (the changed boolean field)
+/// reads `weakly_exposed` where it used to read `exposed`; the loss is the
+/// deliberate fail-closed direction because the owner-value type is not known
+/// where the oracle is graded. A comparison over an untouched field
+/// (`limit < f().timeout`) passes on both sides of the edit, so its former
+/// `exposed` reading was an over-credit.
+#[test]
+fn ts_fieldconstruction_boolean_projections_compared_with_a_boolean_are_demoted()
+-> Result<(), String> {
+    for (subject, matcher) in [
+        ("!f().verbose", "toBe(false)"),
+        ("limit < f().timeout", "toBe(true)"),
+        ("limit < f() > (bounds).minimum", "toBe(true)"),
+    ] {
+        let class = ts_multi_value_change_class_for_subject(subject, matcher)?;
+        assert!(
+            matches!(class, ExposureClass::WeaklyExposed),
+            "`{subject}` compared with a boolean must read weakly_exposed, got {class:?}"
         );
     }
     Ok(())
@@ -23385,6 +23407,7 @@ mod barrel_import_forward_tests;
 mod boolean_pin_tests;
 mod boundary_arm_operand_tests;
 mod built_value_entry_tests;
+mod call_argument_field_tests;
 mod call_lexer_tests;
 mod catch_arm_tests;
 mod changed_field_scope_tests;
@@ -23400,6 +23423,7 @@ mod commonjs_barrel_tests;
 mod commonjs_class_receiver_tests;
 mod commonjs_default_class_tests;
 mod commonjs_default_function_tests;
+mod commonjs_entry_alias_tests;
 mod commonjs_export_tests;
 mod commonjs_function_header_tests;
 mod commonjs_helper_reach_tests;
@@ -23461,6 +23485,7 @@ mod module_value_read_tests;
 mod namespace_reexport_tests;
 mod nested_callback_tests;
 mod nullish_chain_tests;
+mod object_key_change_tests;
 mod object_row_callback_comment_tests;
 mod object_row_tests;
 mod out_dir_specifier_tests;
