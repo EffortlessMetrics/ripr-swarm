@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Rust: a `macro_rules!` defined inside a test function's own body (num-integer's `check!` wrapping `assert_eq!`) is now read like a module-level one, only for calls after it in that body, so the related test no longer reads "has no assertion". A sibling test calling the same name, a quiet local macro, and a name also defined at module level still earn no credit ([#17763](https://github.com/EffortlessMetrics/ripr-swarm/issues/17763)).

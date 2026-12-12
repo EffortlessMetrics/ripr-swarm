@@ -142,6 +142,7 @@ pub(crate) struct TypeScriptAdmissionContext {
     /// alias local, with the initializer text as the registration guard
     /// (#18016 review): their tests reach the owner but earn no oracle credit.
     conditional_runner_aliases: BTreeMap<String, String>,
+    tap_test_receivers: BTreeSet<String>,
 }
 
 impl TypeScriptAdmissionContext {
@@ -188,8 +189,7 @@ impl TypeScriptAdmissionContext {
                                     || !unwritten_declarator_locals(declaration, scan.as_ref()).is_empty()))
                 })
                 .flat_map(|statement| {
-                    let mut imports =
-                        extract_imports_from_statements(std::slice::from_ref(statement));
+                    let mut imports = super::owners::direct_declaration_imports(statement);
                     if let Statement::VariableDeclaration(declaration) = statement {
                         for declarator in &declaration.declarations {
                             let Some(Expression::StaticMemberExpression(member)) = declarator
@@ -211,30 +211,6 @@ impl TypeScriptAdmissionContext {
                                 });
                             }
                         }
-                        // A member picked off a namespace declared in this same
-                        // statement is read by the extractor with that one
-                        // statement in view, so a later `runner.test = stub`
-                        // is invisible to it. The whole-program pass below
-                        // decides every namespace pick (#10477).
-                        let namespace_picked: Vec<String> = declaration
-                            .declarations
-                            .iter()
-                            .filter(|declarator| {
-                                declarator.init.as_ref().is_some_and(|init| {
-                                    match init.get_inner_expression() {
-                                        Expression::Identifier(_) => true,
-                                        Expression::StaticMemberExpression(member) => matches!(
-                                            member.object.get_inner_expression(),
-                                            Expression::Identifier(_)
-                                        ),
-                                        _ => false,
-                                    }
-                                })
-                            })
-                            .flat_map(|declarator| declarator.id.get_binding_identifiers())
-                            .map(|id| id.name.to_string())
-                            .collect();
-                        imports.retain(|import| !namespace_picked.contains(&import.local));
                         if declaration.kind != oxc_ast::ast::VariableDeclarationKind::Const {
                             let kept = unwritten_declarator_locals(declaration, scan.as_ref());
                             imports.retain(|import| kept.contains(&import.local));
@@ -244,6 +220,7 @@ impl TypeScriptAdmissionContext {
                 })
                 .collect(),
             reexport_names: reexport_spellings(statements),
+            tap_test_receivers: super::tap::esm_test_receivers(program, &esm_imports, imports),
             esm_default_locals: esm_imports
                 .iter()
                 .filter(|import| !import.namespace && import.imported.as_deref() == Some("default"))
@@ -452,7 +429,9 @@ impl TypeScriptAdmissionContext {
             .iter()
             // ESM namespace objects are not callable runner registrations.
             // A literal CommonJS require has imported = Some("default").
-            .filter(|import| import.imported.is_some())
+            .filter(|import| {
+                import.imported.is_some() || self.tap_test_receivers.contains(&import.local)
+            })
             .cloned()
             .collect();
         Self {
@@ -472,6 +451,7 @@ impl TypeScriptAdmissionContext {
             esm_default_locals: self.esm_default_locals.clone(),
             runner_alias_locals: self.runner_alias_locals.clone(),
             conditional_runner_aliases: self.conditional_runner_aliases.clone(),
+            tap_test_receivers: self.tap_test_receivers.clone(),
             ..Self::default()
         }
     }
@@ -486,11 +466,15 @@ impl TypeScriptAdmissionContext {
         names: &RegistrationNames,
     ) -> bool {
         let mut scan = Scan::new(self, false);
-        if let Some((Expression::Identifier(root), _, _)) = registration_shape(call)
-            && names.binds(root.name.as_str(), &self.imports)
-        {
+        let root = self.tap_test_member(call).or_else(|| {
+            let (Expression::Identifier(id), _, _) = registration_shape(call)? else {
+                return None;
+            };
+            Some(id.name.as_str())
+        });
+        if let Some(root) = root.filter(|name| names.binds(name, &self.imports)) {
             scan.scopes
-                .push(BTreeMap::from([(root.name.to_string(), Bound::Local)]));
+                .push(BTreeMap::from([(root.to_string(), Bound::Local)]));
         } else {
             scan.scopes.push(BTreeMap::new());
         }
@@ -515,6 +499,29 @@ impl TypeScriptAdmissionContext {
         })
     }
 
+    /// Whether every import in the file that binds `name` is a named or
+    /// default ES/CommonJS import from a relative module (`'..'`, `'./x'`),
+    /// and at least one does: the name is then a workspace helper, never an
+    /// ambient runner global (#18335). A graph-only re-export spelled `name`
+    /// (`export { helper as test } from './h'`) binds nothing here, so it
+    /// never counts as that evidence.
+    pub(crate) fn name_bound_only_by_relative_import(&self, name: &str) -> bool {
+        if self.reexport_names.contains(name) {
+            return false;
+        }
+        let mut bindings = self
+            .imports
+            .iter()
+            .chain(&self.registration_imports)
+            .filter(|import| import.local == name)
+            .peekable();
+        bindings.peek().is_some()
+            && bindings.all(|import| {
+                !import.namespace
+                    && (import.source.starts_with('.') || import.source.starts_with('/'))
+            })
+    }
+
     /// Validated runner imports shared by registration disclosure (#10169).
     pub(super) fn runner_declaration_imports(&self) -> impl Iterator<Item = &TypeScriptImport> {
         self.registration_imports
@@ -530,6 +537,14 @@ impl TypeScriptAdmissionContext {
             return ImportClass::Runner;
         }
         classify_source(&import.source, &self.test_dir)
+    }
+
+    pub(super) fn tap_test_member<'a>(
+        &self,
+        call: &'a oxc_ast::ast::CallExpression<'_>,
+    ) -> Option<&'a str> {
+        super::tap::test_member_receiver(call)
+            .filter(|name| self.tap_test_receivers.contains(*name))
     }
 
     pub(super) fn binds_tap_test(&self, local: Option<&str>) -> bool {
@@ -890,9 +905,9 @@ fn verified_registration_aliases(
 
 /// Registrations picked off a whole-module `require()` namespace
 /// (`const runner = require('node:test'); const test = runner.test;`, also
-/// `const { test } = runner`) (#10477). Each declaration is extracted alone, so
-/// the namespace binding it reads is not in view there; this pass carries it
-/// across declarations. Anything ambiguous records nothing:
+/// `const { test } = runner`) (#10477). The whole-file import extractor owns
+/// the source/member/local identity and namespace mutation checks (#10600).
+/// Registration additionally restricts how that namespace and local are used:
 ///
 /// * the namespace has exactly one top-level declaration, every other use of it
 ///   is a `const` pick declared after it (a forward pick, a write, a direct
@@ -930,6 +945,15 @@ fn verified_namespace_member_registrations(
     if super::tests_extract::file_is_opaque(&code) {
         return Vec::new();
     }
+    // Use the import the whole-file extractor actually emitted. A local with
+    // conflicting named imports from the same module has no unique identity.
+    let mut named_imports = std::collections::HashMap::new();
+    for import in context.imports.iter().filter(|import| !import.namespace) {
+        named_imports
+            .entry((import.source.as_str(), import.local.as_str()))
+            .and_modify(|entry| *entry = None)
+            .or_insert(Some(import));
+    }
     // Scanned on the first pick only, so a file with no pick scans no writes.
     let writes = std::cell::OnceCell::new();
     let mut result = Vec::new();
@@ -960,8 +984,7 @@ fn verified_namespace_member_registrations(
         };
         let mut allowed: Vec<std::ops::Range<usize>> = Vec::new();
         allowed.push(declared_id.start as usize..declared_id.end as usize);
-        // (member, local, declarator span) per qualifying pick.
-        let mut picks: Vec<(String, String, oxc_span::Span)> = Vec::new();
+        let mut picks = Vec::new();
         for statement in &program.body {
             let Statement::VariableDeclaration(declaration) = statement else {
                 continue;
@@ -996,13 +1019,7 @@ fn verified_namespace_member_registrations(
                             // A member read is a use of the namespace whatever the
                             // member; only an active registration root is picked.
                             allowed.push(receiver.span.start as usize..receiver.span.end as usize);
-                            if active_runner_member(member.property.name.as_str()) {
-                                picks.push((
-                                    member.property.name.to_string(),
-                                    local.name.to_string(),
-                                    declarator.span,
-                                ));
-                            }
+                            picks.push((local.name.as_str(), declarator.span));
                         }
                     }
                     (BindingPattern::ObjectPattern(pattern), Expression::Identifier(receiver))
@@ -1025,13 +1042,7 @@ fn verified_namespace_member_registrations(
                                 key_spans.clear();
                                 break;
                             }
-                            if active_runner_member(key.name.as_str()) {
-                                group.push((
-                                    key.name.to_string(),
-                                    local.name.to_string(),
-                                    declarator.span,
-                                ));
-                            }
+                            group.push((local.name.as_str(), declarator.span));
                             // The key names an export; it is not a use of the
                             // namespace even when the namespace is spelled alike.
                             key_spans.push(key.span.start as usize..key.span.end as usize);
@@ -1051,29 +1062,33 @@ fn verified_namespace_member_registrations(
         {
             continue;
         }
-        for (member, local, span) in picks {
-            if local == namespace.local {
+        for (local, span) in picks {
+            let Some(import) = named_imports
+                .get(&(namespace.source.as_str(), local))
+                .copied()
+                .flatten()
+            else {
+                continue;
+            };
+            if local == namespace.local
+                || !import.imported.as_deref().is_some_and(active_runner_member)
+            {
                 continue;
             }
             let writes = writes.get_or_init(|| FileWrites::scan(&code));
-            let only_called = picked_local_is_only_called(&code, writes, &local, span);
+            let only_called = picked_local_is_only_called(&code, writes, local, span);
             // Equivalence control (#10646): the one-scan verdict must equal the
             // per-pick cut-and-rescan it replaced, for every pick any test makes.
             #[cfg(test)]
             assert_eq!(
                 only_called,
-                picked_local_is_only_called_by_recut(&code, &local, span),
+                picked_local_is_only_called_by_recut(&code, local, span),
                 "namespace pick `{local}` diverged from the cut-and-rescan reference"
             );
             if !only_called {
                 continue;
             }
-            result.push(TypeScriptImport {
-                source: namespace.source.clone(),
-                imported: Some(member),
-                local,
-                namespace: false,
-            });
+            result.push(import.clone());
         }
     }
     result
@@ -1789,6 +1804,13 @@ impl<'c> Scan<'c> {
         &self,
         call: &'b oxc_ast::ast::CallExpression<'a>,
     ) -> Option<Registration<'a, 'b>> {
+        if let Some(root) = self.context.tap_test_member(call) {
+            return matches!(self.resolve(root), Name::Import(_)).then_some(Registration {
+                kind: RegistrationKind::Test,
+                factory_args: &[],
+                table: false,
+            });
+        }
         let (root, factory, playwright_describe) = registration_shape(call)?;
         let Expression::Identifier(root) = root else {
             return None;

@@ -2962,6 +2962,7 @@ impl RustAdapter {
             workspace::split_unreadable_unchanged_files(&options.root, rust_files, &changed_paths);
         unreadable_unchanged_paths.extend(unreadable_files);
         unreadable_unchanged_paths.sort();
+        let discovered_rust_file_count = rust_files.len();
         let analyzable_rust_files = rust_files
             .into_iter()
             .filter(|path| !generated_sources.contains(path))
@@ -3368,6 +3369,24 @@ impl RustAdapter {
             analyzable_rust_files.len(),
             !unreadable_unchanged_paths.is_empty(),
         );
+        // A runnable test can be missing from the index when a harness or cfg
+        // is unsupported. Offer a first test only when the files themselves
+        // also give no reason to look for an existing one.
+        let first_rust_test = workspace_index_complete
+            && index.tests().is_empty()
+            && options.test_harnesses.is_empty()
+            && discovered_rust_file_count == analyzable_rust_files.len()
+            && index.non_utf8_sources.is_empty()
+            && index.include_limitations.is_empty()
+            && analyzable_rust_files.iter().all(|path| {
+                workspace::seeds_repo_seams(path, &source_role_context)
+                    && !rust_index::path_may_hold_unindexed_rust_tests(path)
+                    && index.files().get(path).is_some_and(|file| {
+                        !file.used_lexical_fallback
+                            && file.unresolved_property_macros.is_empty()
+                            && !rust_index::mentions_rust_test_marker(&file.source)
+                    })
+            });
         let index_file_set: std::collections::BTreeSet<&PathBuf> = index_files.iter().collect();
         // #5316: instant (and any run with unchanged tests excluded) must not
         // emit definite `no_static_path` without searching omitted test files.
@@ -3467,12 +3486,15 @@ impl RustAdapter {
         // limitation.
         let mut files_with_findings = std::collections::BTreeSet::new();
         let mut seeded_probes = Vec::new();
+        // Index of each seeded probe's changed file in `analyzable_changed_files`.
+        let mut seeded_file_indices: Vec<usize> = Vec::new();
         let mut verification_only_files: Vec<(String, usize)> = Vec::new();
         let mut panicked_files: BTreeSet<PathBuf> = BTreeSet::new();
-        for changed in analyzable_changed_files
+        for (changed_index, changed) in analyzable_changed_files
             .iter()
-            .filter(|file| self.accepts_path(&file.path))
-            .filter(|file| {
+            .enumerate()
+            .filter(|(_, file)| self.accepts_path(&file.path))
+            .filter(|(_, file)| {
                 partial_scope
                     .as_ref()
                     .is_none_or(|scope| scope.selects(&file.path))
@@ -3542,6 +3564,7 @@ impl RustAdapter {
                 ));
                 cancellation::checkpoint()?;
                 seeded_probes.push((changed, seeded));
+                seeded_file_indices.push(changed_index);
             }
         }
 
@@ -3698,7 +3721,50 @@ impl RustAdapter {
         cancellation::checkpoint()?;
 
         {
-            for ((changed, seeded), classified) in seeded_probes.into_iter().zip(classified) {
+            // #18014: identical-text removed lines of one run are named by
+            // probe order, per file/family/coordinate/text group. This relies
+            // on the seeder emitting at most one probe per removed line per
+            // family, so a group's probe count equals its identical-line
+            // count exactly when position determines the pairing; otherwise
+            // `resolve_probe_base_line` withholds `base_line`.
+            let mut twin_totals: BTreeMap<(usize, String, usize, String), usize> = BTreeMap::new();
+            let twin_key = |file_index: usize, seeded: &analysis_probes::SeededProbe| {
+                let probe = &seeded.probe;
+                match (&probe.after, &probe.before) {
+                    (None, Some(before)) => Some((
+                        file_index,
+                        probe.family.as_str().to_string(),
+                        probe.location.line,
+                        before.trim().to_string(),
+                    )),
+                    _ => None,
+                }
+            };
+            for (file_index, (_, seeded)) in seeded_file_indices.iter().zip(&seeded_probes) {
+                if let Some(key) = twin_key(*file_index, seeded) {
+                    *twin_totals.entry(key).or_default() += 1;
+                }
+            }
+            let mut twin_ranks: BTreeMap<(usize, String, usize, String), usize> = BTreeMap::new();
+            let positions: Vec<(usize, usize)> = seeded_file_indices
+                .iter()
+                .zip(&seeded_probes)
+                .map(
+                    |(file_index, (_, seeded))| match twin_key(*file_index, seeded) {
+                        Some(key) => {
+                            let total = twin_totals.get(&key).copied().unwrap_or(1);
+                            let rank = twin_ranks.entry(key).or_default();
+                            let at = *rank;
+                            *rank += 1;
+                            (at, total)
+                        }
+                        None => (0, 1),
+                    },
+                )
+                .collect();
+            for (((changed, seeded), classified), (rank, twins)) in
+                seeded_probes.into_iter().zip(classified).zip(positions)
+            {
                 let (mut finding, pre_cap_syntax_only) = match classified {
                     ClassifiedProbe::Classified(finding) => *finding,
                     ClassifiedProbe::Dropped => {
@@ -3721,8 +3787,12 @@ impl RustAdapter {
                                 changed,
                                 &seeded.probe,
                             );
-                        finding.base_line =
-                            analysis_probes::resolve_probe_base_line(changed, &seeded.probe);
+                        finding.base_line = analysis_probes::resolve_probe_base_line(
+                            changed,
+                            &seeded.probe,
+                            rank,
+                            twins,
+                        );
                         panicked_files.insert(changed.path.clone());
                         push_retained_finding(&mut findings, finding);
                         continue;
@@ -3738,7 +3808,8 @@ impl RustAdapter {
                 finding.source_currentness =
                     analysis_probes::resolve_probe_source_currentness(changed, &probe);
                 // #15335: the old-file line of a removed line, read from the diff.
-                finding.base_line = analysis_probes::resolve_probe_base_line(changed, &probe);
+                finding.base_line =
+                    analysis_probes::resolve_probe_base_line(changed, &probe, rank, twins);
                 // `language_status` is omitted for Rust per RIPR-SPEC-0026.
                 // RIPR-SPEC-0114: when the direct-call classifier finds no related
                 // test (no_static_path + empty related_tests), run the bounded
@@ -3996,6 +4067,17 @@ impl RustAdapter {
                 if let Some(edges) = &dependency_edges {
                     edges.disclose_dependent_test_host(&mut finding, &changed.path);
                 }
+                if first_rust_test
+                    && finding.class == crate::domain::ExposureClass::NoStaticPath
+                    && finding.static_limit_kind.is_none()
+                    && finding.is_candidate_actionable()
+                    && finding.probe.owner.is_some()
+                    && finding.recommended_next_step.as_deref()
+                        == Some(crate::domain::NO_STATIC_PATH_NEXT_STEP)
+                {
+                    finding.recommended_next_step =
+                        Some(crate::domain::NO_INDEXED_RUST_TESTS_NEXT_STEP.to_string());
+                }
                 push_retained_finding(&mut findings, finding);
             }
         }
@@ -4152,7 +4234,7 @@ fn unresolved_route_limitations<'a>(
                 AnalysisLimitationKind::LanguageScopeUnsupported,
                 AnalysisStage::LanguageAdapter,
                 AnalysisRecovery::new(
-                    AnalysisRecoveryKind::InspectFailure,
+                    AnalysisRecoveryKind::EditSource,
                     format!(
                         "{named} is reached only through the `mod` at {declaration}, whose \
                          `#[path]` target ripr cannot resolve (a `cfg_attr` or non-literal \
@@ -4197,7 +4279,7 @@ fn unreached_module_limitations<'a>(
                 AnalysisLimitationKind::LanguageScopeUnsupported,
                 AnalysisStage::LanguageAdapter,
                 AnalysisRecovery::new(
-                    AnalysisRecoveryKind::InspectFailure,
+                    AnalysisRecoveryKind::EditSource,
                     format!(
                         "No `mod`, `#[path]` or `include!` from a Cargo target reaches \
                          {named}, so rustc does not compile it and its change was not \
@@ -4248,7 +4330,7 @@ fn non_utf8_name_limitations<'a>(
             let (kind, recovery_kind, template, detail) = if present {
                 (
                     AnalysisLimitationKind::LanguageScopeUnsupported,
-                    AnalysisRecoveryKind::InspectFailure,
+                    AnalysisRecoveryKind::EditSource,
                     "The changed Rust file {name} has a name that is not valid UTF-8 \
                      ({escapes}), so no `mod`, `#[path]` or Cargo target can compile it \
                      and its change was not analyzed. Rename the file to a UTF-8 name and \
@@ -4396,7 +4478,7 @@ fn verification_only_limitation(
             AnalysisLimitationKind::VerificationOnlyChange,
             AnalysisStage::ProbeGeneration,
             AnalysisRecovery::new(
-                AnalysisRecoveryKind::InspectFailure,
+                AnalysisRecoveryKind::VerifySeparately,
                 "Verification contract or proof text changed. ripr does not evaluate contracts, \
                  proofs or ghost code and a test cannot observe them; re-run the verifier \
                  (for example cargo kani, cargo creusot or cargo prusti) on the affected items.",

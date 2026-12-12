@@ -1079,5 +1079,7 @@ impl Drop for OwnedProcess {
     }
 }
 
+pub(crate) mod program_path;
+
 #[cfg(test)]
 mod tests;

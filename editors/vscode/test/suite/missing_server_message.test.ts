@@ -107,6 +107,26 @@ suite('Missing-server message actions (#8588)', () => {
     );
   });
 
+  test('a release with no published server manifest offers the install route (#17414)', () => {
+    // The exact string resolveServerManifestPlacement throws on an
+    // authoritative stable 404 with no admitted RC fallback.
+    const absent =
+      'Stable server manifest is absent (https://github.com/EffortlessMetrics/ripr/releases/download/v0.11.0/ripr-server-manifest-v0.11.0.json returned 404) and no admitted RC fallback placement is available for 0.11.0.';
+    assert.strictEqual(classifyDownloadFailureKind(absent), 'missing_binary');
+    assert.ok(missingServerMessageActions(classifyDownloadFailureKind(absent)).includes('Copy Install Command'));
+    // A manifest that exists but cannot be used keeps withholding install.
+    for (const message of [
+      'Server manifest is not an object.',
+      'Server manifest at https://sentinel.invalid/m.json does not match the admitted manifest SHA-256 for its distribution generation.',
+      'GET https://sentinel.invalid/ripr-server-manifest-v0.11.0.json failed with HTTP 500.'
+    ]) {
+      assert.ok(
+        !missingServerMessageActions(classifyDownloadFailureKind(message)).includes('Copy Install Command'),
+        message
+      );
+    }
+  });
+
   test('a download that never reached its host is a network failure (#13638)', () => {
     for (const message of [
       'Timed out while fetching https://sentinel.invalid/ripr.',

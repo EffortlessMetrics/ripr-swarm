@@ -321,8 +321,8 @@ fn constructed_class(expression: &str) -> Option<String> {
 /// The classes the changed `if` (`line_text`, found once in the owner)
 /// returns on its true and false branches, each `return new X(...)`, read by
 /// the RIPR-SPEC-0027 branch scan. String and comment text is blanked first
-/// so a message such as `"missing"` does not stop the scan; a comment that
-/// spans lines fails it.
+/// so a message such as `"missing"` does not stop the scan. The masker keeps a
+/// comment's line breaks, so a multi-line comment keeps line counts aligned.
 fn branch_classes(owner_source: &str, line_text: &str) -> Option<(String, String)> {
     let blank = |text: &str| ts_mask_literals_and_comments(text).replace(['"', '\'', '`'], " ");
     let masked = blank(owner_source);
@@ -460,11 +460,13 @@ fn plain_module_code(source: &str) -> Option<String> {
             }
             '/' if chars.peek() == Some(&'/') => {
                 out.push(' ');
-                for next in chars.by_ref() {
-                    if next == '\n' {
-                        out.push('\n');
+                // Ends at either line break and keeps it, as the masker does,
+                // so a CRLF module reads the same as an LF one.
+                while let Some(&next) = chars.peek() {
+                    if matches!(next, '\n' | '\r') {
                         break;
                     }
+                    chars.next();
                     out.push(' ');
                 }
             }
@@ -474,7 +476,11 @@ fn plain_module_code(source: &str) -> Option<String> {
                 let mut star = false;
                 loop {
                     let next = chars.next()?;
-                    out.push(if next == '\n' { '\n' } else { ' ' });
+                    out.push(if matches!(next, '\n' | '\r') {
+                        next
+                    } else {
+                        ' '
+                    });
                     if star && next == '/' {
                         break;
                     }
