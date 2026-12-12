@@ -21137,6 +21137,62 @@
       ]
     },
     {
+      "id": "python_unittest_plain_case_base_not_collected",
+      "language": "python",
+      "tier": "pure",
+      "source_fixture": "fixtures/python_unittest_plain_case_base_not_collected",
+      "vector": "plain_project_class_named_testcase_is_not_a_unittest_case_base",
+      "probe_family": "return_value",
+      "assertions": [
+        {"type": "expected_finding_count", "count": 1},
+        {"type": "must_not_report_clean"},
+        {"type": "must_not_promote"},
+        {"type": "expected_class", "class": "no_static_path"}
+      ]
+    },
+    {
+      "id": "python_unittest_project_case_base_collected",
+      "language": "python",
+      "tier": "pure",
+      "source_fixture": "fixtures/python_unittest_project_case_base_collected",
+      "vector": "project_unittest_subclass_named_testcase_keeps_collection",
+      "control": "must_stay_exposed",
+      "probe_family": "return_value",
+      "assertions": [
+        {"type": "expected_finding_count", "count": 1},
+        {"type": "must_promote"},
+        {"type": "expected_class", "class": "exposed"}
+      ]
+    },
+    {
+      "id": "python_plain_case_base_test_subclass_collected",
+      "language": "python",
+      "tier": "pure",
+      "source_fixture": "fixtures/python_plain_case_base_test_subclass_collected",
+      "vector": "plain_case_base_class_with_test_named_subclass_keeps_collection",
+      "control": "must_stay_exposed",
+      "probe_family": "return_value",
+      "assertions": [
+        {"type": "expected_finding_count", "count": 1},
+        {"type": "must_promote"},
+        {"type": "expected_class", "class": "exposed"}
+      ]
+    },
+    {
+      "id": "python_plain_case_base_python_classes_collected",
+      "language": "python",
+      "tier": "pure",
+      "source_fixture": "fixtures/python_plain_case_base_python_classes_collected",
+      "vector": "plain_case_base_class_under_python_classes_option_keeps_collection",
+      "control": "must_stay_exposed",
+      "probe_family": "return_value",
+      "assertions": [
+        {"type": "expected_finding_count", "count": 1},
+        {"type": "must_promote"},
+        {"type": "expected_class", "class": "exposed"}
+      ]
+    },
+    {
       "id": "python_table_reflection_unconnected",
       "language": "python",
       "tier": "pure",
