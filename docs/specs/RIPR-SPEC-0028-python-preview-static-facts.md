@@ -701,6 +701,14 @@ another route can answer as well it is withheld, and so is a generic caller
 relation that rests on that request alone, whether the handler shares the
 helper's module or not; a test that calls the handler itself keeps its
 relation.
+On an explicit live diff, a literal standard-library
+`runpy.run_module("package.module", run_name="__main__")` test can supply
+the weak `run_module_as_main` relation on the resolved module's final
+`__name__ == "__main__"` guard and its sole direct call. The reader admits
+a direct test statement and the standard stdout-capture witness. The relation
+supplies reach only. An ordinary import, unresolved runner, dynamic module or
+other run name supplies no such relation (#17248).
+
 A top-level `click.command` or `click.group` function that no test calls is
 related, with the weak `cli_runner_invoke` relation, to a test that passes it
 as the first argument of `<runner>.invoke(` (`runner.invoke(hello, [...])`),

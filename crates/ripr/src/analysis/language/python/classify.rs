@@ -181,6 +181,8 @@ pub(super) struct PythonNoBehaviorContext<'a> {
     /// module that can replace the imported pytest framework. Only the bounded
     /// class-only exception reading consumes this positive admission fact.
     pub(super) pytest_import_unshadowed: bool,
+    /// Only the tests that execute this exact module entry line as main.
+    pub(super) entry_test_indices: &'a [usize],
     /// The changed line raises a class its module imports plainly, and the
     /// workspace scan found that class defined once as a plain exception in
     /// one unshadowed source and named by no other production source
@@ -670,6 +672,20 @@ fn classify_change_for_owner_inner<'a>(
         Some(memo) => memo.candidates(owner, all_tests),
         None => related_test_candidates(owner, all_tests),
     };
+    if owner.is_module_owner() {
+        for &index in no_behavior.entry_test_indices {
+            if let Some(test) = all_tests.get(index)
+                && !related_candidates
+                    .iter()
+                    .any(|candidate| std::ptr::eq(candidate.test, test))
+            {
+                related_candidates.push(PythonRelatedCandidate {
+                    test,
+                    relation: PythonRelationKind::RunModuleAsMain,
+                });
+            }
+        }
+    }
     // Only when no test relates to the owner itself: a test that calls a
     // same-module caller of the owner earns a weak `helper_owner_call` row
     // (#4568), never an oracle. A related candidate whose relation is already
