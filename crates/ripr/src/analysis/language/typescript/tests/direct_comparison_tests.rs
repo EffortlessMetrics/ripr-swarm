@@ -16,11 +16,11 @@ fn finding_with_sibling(
     source: &str,
     removed: &str,
     test: &str,
-    sibling: Option<&str>,
+    sibling: Option<(&str, &str)>,
 ) -> Result<Finding, String> {
     let root = ts_unique_tempdir(label)?;
-    if let Some(sibling) = sibling {
-        ts_write_file(&root.join("tests/another.test.ts"), sibling)?;
+    if let Some((path, contents)) = sibling {
+        ts_write_file(&root.join(path), contents)?;
     }
     ts_write_file(&root.join("src/owner.ts"), source)?;
     ts_write_file(&root.join("tests/owner.test.ts"), test)?;
@@ -221,7 +221,13 @@ fn a_sibling_does_not_lend_its_input_or_steal_the_assertion_site() -> Result<(),
     let sibling = TEST
         .replace("checks", "other")
         .replace("price(10)", "price(11)");
-    let positive = finding_with_sibling("sibling", SOURCE, OLD, TEST, Some(&sibling))?;
+    let positive = finding_with_sibling(
+        "sibling",
+        SOURCE,
+        OLD,
+        TEST,
+        Some(("tests/another.test.ts", &sibling)),
+    )?;
     assert_eq!(positive.ripr.infect.state, StageState::Yes);
     assert!(
         positive
@@ -231,8 +237,13 @@ fn a_sibling_does_not_lend_its_input_or_steal_the_assertion_site() -> Result<(),
             .contains("tests/owner.test.ts:4")
     );
     let unrelated = TEST.replace("expect(price(10))", "price(10); expect(price(11))");
-    let negative =
-        finding_with_sibling("sibling-negative", SOURCE, OLD, &unrelated, Some(&sibling))?;
+    let negative = finding_with_sibling(
+        "sibling-negative",
+        SOURCE,
+        OLD,
+        &unrelated,
+        Some(("tests/another.test.ts", &sibling)),
+    )?;
     assert_ne!(negative.ripr.infect.state, StageState::Yes);
     assert_ne!(negative.ripr.propagate.state, StageState::Yes);
     Ok(())
@@ -253,5 +264,30 @@ fn a_reverse_edit_preserves_the_direction_of_the_evidence() -> Result<(), String
             .iter()
             .any(|line| line.contains("old false, new true"))
     );
+    Ok(())
+}
+
+#[test]
+fn a_same_named_javascript_file_cannot_supply_the_typescript_result() -> Result<(), String> {
+    let sibling = ("src/owner.js", "export function price() { return true; }\n");
+    for (label, specifier, positive) in [
+        ("explicit-sibling", "../src/owner.js", false),
+        ("ambiguous-extension", "../src/owner", false),
+        ("outside-root", "../../src/owner.ts", false),
+        ("explicit-owner", "../src/owner.ts", true),
+    ] {
+        let test = TEST.replace("../src/owner", specifier);
+        let finding = finding_with_sibling(label, SOURCE, OLD, &test, Some(sibling))?;
+        assert_eq!(
+            finding.ripr.infect.state == StageState::Yes,
+            positive,
+            "{label}"
+        );
+        assert_eq!(
+            finding.ripr.propagate.state == StageState::Yes,
+            positive,
+            "{label}"
+        );
+    }
     Ok(())
 }

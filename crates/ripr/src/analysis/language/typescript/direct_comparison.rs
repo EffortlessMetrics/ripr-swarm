@@ -192,6 +192,50 @@ fn direct_argument(
     .ok()?
 }
 
+/// Reach can match an extension-stripped module name. A positive result
+/// needs the actual file. In particular Vitest can prefer owner.js to
+/// owner.ts even for the same extensionless relative specifier.
+fn exact_owner_file(root: &Path, test: &Path, source: &str, owner: &Path) -> bool {
+    if !(source.starts_with("./") || source.starts_with("../"))
+        || source.ends_with('/')
+        || source.contains(['\\', '?', '#', '%'])
+    {
+        return false;
+    }
+    let Some(base) = relative_import_base(test, source) else {
+        return false;
+    };
+    if base == owner {
+        return true;
+    }
+    if base.extension().is_some() || base != owner.with_extension("") {
+        return false;
+    }
+    // Treat a directory, symlink or unreadable sibling as ambiguous. Check
+    // the same committed overlay that supplied the owner and test sources.
+    let absent = |path: &Path| {
+        use crate::analysis::committed_source::{CommittedSourceRead, lookup};
+        match lookup(root, path) {
+            CommittedSourceRead::AbsentAtHead => true,
+            CommittedSourceRead::Committed(_) => false,
+            CommittedSourceRead::Worktree => {
+                let path = root.join(path);
+                crate::analysis::input_boundary::observe_module_read(root, &path, false);
+                std::fs::symlink_metadata(path)
+                    .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+            }
+        }
+    };
+    absent(&base)
+        && super::related_tests::DIRECTORY_MODULE_EXTENSIONS
+            .iter()
+            .chain(["json"].iter())
+            .all(|ext| {
+                let sibling = base.with_extension(ext);
+                sibling == owner || absent(&sibling)
+            })
+}
+
 pub(super) fn witness(
     owner: &TypeScriptOwner,
     line: usize,
@@ -228,7 +272,7 @@ pub(super) fn witness(
                 .imports_in_file
                 .iter()
                 .find(|i| i.local == owner.name)?;
-            if !(import.source.starts_with("./") || import.source.starts_with("../"))
+            if !exact_owner_file(root, &test.file, &import.source, &owner.file)
                 || !import_source_matches_owner(import, &test.file, owner, None, Some(root))
             {
                 return None;

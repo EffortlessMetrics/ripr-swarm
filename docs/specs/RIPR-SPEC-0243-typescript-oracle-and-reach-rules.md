@@ -193,7 +193,9 @@ a relational comparison between its sole plain parameter and a decimal
 safe integer. The function is the only declaration in the module.
 
 The test module imports the owner directly by its name from a relative
-path, and imports `expect` and `it` or `test` from Vitest. Its sole
+path inside the workspace. An explicit extension must name the edited
+file. An extensionless path needs an unambiguous file without competing
+modules. The test imports `expect` and `it` or `test` from Vitest. Its sole
 registration runs a synchronous arrow with one assertion such as
 `expect(price(10)).toBe(true)`. The boundary input must belong to this
 exact call and the two comparisons must give different boolean results.
