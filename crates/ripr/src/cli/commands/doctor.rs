@@ -929,10 +929,10 @@ fn render_doctor_human_screen(screen: DoctorHumanScreen<'_>) -> Vec<String> {
     // Perl preview dump is verbose-only, but this line is a safety
     // contract (`repo_config_perl_executable_runs_only_with_user_opt_in`).
     if !verbose
-        && let Some(line) =
-            ignored_perl_executable_compact_line(environment.facts.perl_preview.as_ref())
+        && let Some(disclosure) =
+            ignored_perl_executable_compact_lines(environment.facts.perl_preview.as_ref())
     {
-        lines.push(line);
+        lines.extend(disclosure);
     }
     // Same rule for a refused PATH exporter: a security refusal stays
     // visible on the default screen (#5349 finding 1).
@@ -1466,14 +1466,16 @@ where
         let probe_elapsed = probe_started.elapsed();
         // Evidence that already names the exact install command for the verify
         // interpreter replaces the generic static hint (one message, not two).
-        let hint =
-            if (language == "python" && tool == "pytest" && evidence.contains("install it with `"))
-                || tool == NODE_MODULES_PROBE
-            {
-                ""
-            } else {
-                hint
-            };
+        let hint = if (language == "python"
+            && tool == "pytest"
+            && (evidence.contains("install it with `")
+                || evidence.starts_with(NO_PATH_PYTHON_LEAD)))
+            || tool == NODE_MODULES_PROBE
+        {
+            ""
+        } else {
+            hint
+        };
         // A language runtime is an analysis capability, not a prerequisite
         // for building RIPR from source: the source-build profile keeps the
         // probe visible but never lets it decide that profile's status.
@@ -1511,6 +1513,23 @@ where
         let (status, evidence) = probe(PYTHON_PYTEST_PROBE);
         if status == output::doctor::DoctorStatus::Pass {
             return (status, format!("{evidence} (PATH `python -m pytest`)"));
+        }
+        // #17729: the probe never launched, so PATH has no `python` at all
+        // (Debian, Ubuntu and macOS ship only `python3`). "Install pytest
+        // with `python -m pip`" would fail the same way; name the command
+        // that is missing and the two routes that work. Windows installers
+        // put `python` on PATH and the venv route below is POSIX only.
+        if !cfg!(windows) && evidence == format!("{PYTHON_PYTEST_PROBE} not available") {
+            return (
+                status,
+                format!(
+                    "{NO_PATH_PYTHON_LEAD}, which the printed verify command runs \
+                     (`python -m pytest`); create a project virtualenv so the command names \
+                     its own interpreter (`python3 -m venv .venv`, then `.venv/bin/python -m \
+                     pip install pytest`), or run the printed command with `python3` in place \
+                     of `python`"
+                ),
+            );
         }
         return (status, evidence);
     };
@@ -1550,6 +1569,11 @@ where
         ),
     }
 }
+
+/// Lead of the pytest probe evidence when PATH has no `python` command
+/// (#17729). The evidence names its own routes, so the generic install hint
+/// is left off.
+const NO_PATH_PYTHON_LEAD: &str = "no `python` command on PATH";
 
 /// The static dependency probe for a JavaScript/TypeScript package root. The
 /// printed verify command launches the locally installed test runner
@@ -2384,12 +2408,20 @@ fn perl_not_enabled_line(
     ))
 }
 
-fn ignored_perl_executable_compact_line(
+fn ignored_perl_executable_compact_lines(
     preview: Option<&output::doctor::DoctorPerlPreview>,
-) -> Option<String> {
+) -> Option<Vec<String>> {
     preview
         .and_then(|preview| preview.ignored_configured_executable.as_deref())
-        .map(|refused| format!("- {}", ignored_perl_executable_disclosure(refused)))
+        .map(|refused| {
+            vec![
+                format!("- {}", ignored_perl_executable_disclosure(refused)),
+                format!(
+                    "  set {}=1 to trust it",
+                    crate::config::PERL_EXECUTABLE_OPT_IN_ENV
+                ),
+            ]
+        })
 }
 
 /// Compact-screen line for a refused PATH exporter (#5349 finding 1).

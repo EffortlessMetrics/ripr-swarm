@@ -2581,6 +2581,24 @@ pub(crate) fn resolve_repair_subject_outcome(
         item,
         RefusalRoot::named(root),
     );
+    // #18062: a `probe:` id `ripr check` printed names the seam on the
+    // change; read the same diff a bare check reads to pick it.
+    let outcome = match &outcome {
+        RepairSubjectOutcome::Ambiguous { .. } if item.starts_with("probe:") => {
+            match live_check_diff(root, None, None) {
+                Some(change) => narrow_probe_ambiguity_to_change(
+                    outcome,
+                    item,
+                    &classified,
+                    AgentBriefPolicy::from_config(&config),
+                    RefusalRoot::named(root),
+                    |entry| seam_touches_change(entry, &change.files),
+                ),
+                None => outcome,
+            }
+        }
+        _ => outcome,
+    };
     // #15278: the inventory reads the whole seam as already gripped, but the
     // item may sit on changed lines `ripr check` reads as a gap or a limit
     // (the item is often check's own finding id). "Existing tests already
@@ -2877,6 +2895,56 @@ fn unique_innermost_seam<'a>(
     });
     let found = innermost.next()?;
     innermost.next().is_none().then_some(found)
+}
+
+/// #18062: a `probe:` finding id re-mints from the seam's kind, owner and
+/// expression but carries no line, so two identical arms in one owner
+/// (`None => return false,` over two matches) name the same id. The diff
+/// producer minted that id for a changed line, so when exactly one of the
+/// ambiguous candidates is on the change (`on_change`), it is the seam the
+/// id names. Several candidates on the change, or none, keep the ambiguity.
+/// Other selectors and `repo-probe:` ids (minted over the whole repo, not a
+/// diff) are left as they are.
+pub(crate) fn narrow_probe_ambiguity_to_change(
+    outcome: RepairSubjectOutcome,
+    item: &str,
+    classified: &[crate::analysis::ClassifiedSeam],
+    policy: AgentBriefPolicy<'_>,
+    root: RefusalRoot<'_>,
+    on_change: impl Fn(&crate::analysis::ClassifiedSeam) -> bool,
+) -> RepairSubjectOutcome {
+    let RepairSubjectOutcome::Ambiguous { seam_ids, .. } = &outcome else {
+        return outcome;
+    };
+    if !item.starts_with("probe:") {
+        return outcome;
+    }
+    let mut changed = seam_ids.iter().filter(|seam_id| {
+        classified
+            .iter()
+            .find(|entry| entry.seam.id().as_str() == seam_id.as_str())
+            .is_some_and(&on_change)
+    });
+    match (changed.next(), changed.next()) {
+        (Some(only), None) => resolve_repair_subject_in(classified, policy, only, root),
+        _ => outcome,
+    }
+}
+
+/// Whether a seam's span (or its display line, without one) holds `line` of
+/// `file` (root-relative), for a finding located on one changed line.
+pub(crate) fn seam_holds_line(
+    entry: &crate::analysis::ClassifiedSeam,
+    file: &Path,
+    line: usize,
+) -> bool {
+    let (start, end) = entry.seam.span().map_or(
+        (entry.seam.display_line(), entry.seam.display_line()),
+        |span| (span.start_line, span.end_line),
+    );
+    line > 0
+        && normalized_relative_path(entry.seam.file()) == normalized_relative_path(file)
+        && (start..=end).contains(&line)
 }
 
 /// Why one named seam may not start a repair attempt right now (#8766), as
@@ -4325,6 +4393,7 @@ pub(crate) fn non_rust_repair_guidance(
         // by-hand route that `check` cannot back. `root` is the real path:
         // `root_display` is shell-quoted for the message only.
         let mut names: Vec<&str> = Vec::new();
+        let mut build_steps = String::new();
         if crate::domain::rust_markers_at(root) {
             names.push("rust");
         }
@@ -4337,6 +4406,11 @@ pub(crate) fn non_rust_repair_guidance(
             };
             if !names.contains(&wire) {
                 names.push(wire);
+                if let Some(notice) = crate::domain::LanguageId::from_wire(wire)
+                    .and_then(crate::domain::LanguageId::unavailable_adapter_notice)
+                {
+                    build_steps.push_str(&format!("\nMissing adapter: {notice}"));
+                }
             }
         }
         let toml = crate::domain::format_languages_enabled_toml(&names);
@@ -4346,7 +4420,7 @@ pub(crate) fn non_rust_repair_guidance(
             .collect::<Vec<_>>()
             .join(" and ");
         return format!(
-            "the changed code under {root_display} is {languages}, and ripr did not analyze it: the adapter is not enabled here, so there is no gap to repair, and finding nothing is not a clean result. To analyze it, add this to ripr.toml and rerun `ripr check --root {root_display}`:\n\n[languages]\n{toml}"
+            "the changed code under {root_display} is {languages}, and ripr did not analyze it: the adapter is not enabled here, so there is no gap to repair, and finding nothing is not a clean result.{build_steps} To analyze it, add this to ripr.toml and rerun `ripr check --root {root_display}`:\n\n[languages]\n{toml}"
         );
     }
     let languages = changed
@@ -4683,10 +4757,11 @@ fn describe_ambiguous_seam(entry: &crate::analysis::ClassifiedSeam) -> String {
         expression
     };
     format!(
-        "{} ({} `{expression}` in {})",
+        "{} ({} `{expression}` in {}, line {})",
         entry.seam.id().as_str(),
         entry.seam.kind().as_str(),
-        entry.seam.owner()
+        entry.seam.owner(),
+        entry.seam.display_line()
     )
 }
 

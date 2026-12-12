@@ -575,6 +575,58 @@ fn repair_with_python_not_enabled_says_it_was_not_analyzed() -> Result<(), Strin
     Ok(())
 }
 
+#[test]
+fn flat_python_names_a_missing_build_before_the_config_step()
+-> Result<(), Box<dyn std::error::Error>> {
+    let fixture = Fixture::dir("flat-python-build-step")?;
+    let root = &fixture.root;
+    run_git(root, &["init", "-q", "-b", "main"])?;
+    std::fs::create_dir(root.join("lib"))?;
+    let source = root.join("lib/pricing.py");
+    std::fs::write(&source, "def fee(amount):\n    return amount * 3\n")?;
+    run_git(root, &["add", "lib/pricing.py"])?;
+    git_commit(root, "add flat Python source")?;
+    std::fs::write(source, "def fee(amount):\n    return amount * 4\n")?;
+
+    let brief = run_ripr(
+        root,
+        &[
+            "agent",
+            "brief",
+            "--root",
+            ".",
+            "--files",
+            "lib/pricing.py",
+            "--json",
+        ],
+    )?;
+    assert_exit(&brief, 0, "flat Python brief");
+    let json: serde_json::Value = serde_json::from_slice(&brief.stdout)?;
+    let warning = json["warnings"]
+        .as_array()
+        .ok_or("brief warnings")?
+        .iter()
+        .filter_map(serde_json::Value::as_str)
+        .find(|warning| warning.contains("the changed code is Python"))
+        .ok_or("missing Python warning")?;
+    let repair = nonrust_repair_stderr(root, ".")?;
+    for (message, config_step) in [
+        (warning, "add \"python\""),
+        (repair.as_str(), "[languages]\nenabled"),
+    ] {
+        let (before_config, _) = message
+            .split_once(config_step)
+            .ok_or_else(|| format!("missing config step in {message}"))?;
+        assert!(before_config.contains("did not analyze it"), "{message}");
+        assert_eq!(
+            before_config.contains("rebuild ripr with Cargo feature `lang-python`"),
+            !cfg!(feature = "lang-python"),
+            "{message}"
+        );
+    }
+    Ok(())
+}
+
 /// #13571: the printed `ripr.toml` line still names `rust` when the root has a
 /// space in it (the message quotes the root; the Rust marker probe must use
 /// the real path), and a second disabled language is named too.
@@ -3156,6 +3208,91 @@ fn repair_refuses_an_ambiguous_probe_id() -> Result<(), String> {
         attempt_ids(root).is_empty(),
         "an ambiguous probe ID must create no attempt"
     );
+    Ok(())
+}
+
+const TWIN_ARMS_LIB: &str = "pub fn later(minor: Option<u32>, patch: Option<u32>) -> bool {\n    match minor {\n        None => return false,\n        Some(m) if m > 1 => return true,\n        Some(_) => {}\n    }\n    match patch {\n        None => return false,\n        Some(p) => p > 0,\n    }\n}\n";
+
+/// The `match_arm` probe id `ripr check --worktree --json` reports.
+fn match_arm_probe_id(root: &Path, root_arg: &str) -> Result<String, String> {
+    let check = run_ripr(root, &["check", "--root", root_arg, "--worktree", "--json"])?;
+    let json: serde_json::Value =
+        serde_json::from_str(&stdout_text(&check)).map_err(|e| e.to_string())?;
+    json["findings"]
+        .as_array()
+        .and_then(|findings| {
+            findings
+                .iter()
+                .filter_map(|finding| finding["id"].as_str())
+                .find(|id| id.starts_with("probe:src_lib.rs:match_arm:"))
+        })
+        .map(str::to_string)
+        .ok_or_else(|| format!("check must report a match_arm probe:\n{json}"))
+}
+
+/// #18062: two `None => return false,` arms in one function re-mint one
+/// `match_arm` probe id. When only the first arm changed, the id names the
+/// arm on the change instead of refusing as ambiguous; when both changed,
+/// the refusal stays and each candidate carries its line.
+#[test]
+fn a_probe_id_shared_by_identical_arms_names_the_changed_arm() -> Result<(), String> {
+    let fixture = Fixture::dir("facade-probe-twin-arms")?;
+    let root = &fixture.root;
+    std::fs::create_dir_all(root.join("src")).map_err(|e| e.to_string())?;
+    std::fs::write(root.join("Cargo.toml"), FIXTURE_CARGO_TOML).map_err(|e| e.to_string())?;
+    std::fs::write(root.join("src/lib.rs"), TWIN_ARMS_LIB).map_err(|e| e.to_string())?;
+    init_repo(root)?;
+    run_git(root, &["add", "Cargo.toml", "src"])?;
+    git_commit(root, "twin arms")?;
+    let root_arg = root.to_string_lossy().into_owned();
+    let lib = root.join("src/lib.rs");
+
+    // Control: both arms changed, so the shared id stays ambiguous, and the
+    // two candidates read differently through their lines.
+    std::fs::write(
+        &lib,
+        TWIN_ARMS_LIB.replace("None => return false", "None => return true"),
+    )
+    .map_err(|e| e.to_string())?;
+    let both = match_arm_probe_id(root, &root_arg)?;
+    let card = run_ripr(
+        root,
+        &["agent", "card", "--seam-id", &both, "--root", &root_arg],
+    )?;
+    let refusal = stderr_text(&card);
+    assert!(refusal.contains("names 2 gaps"), "{refusal}");
+    // Each candidate reads `<id> (match_arm `None =>` in <owner>, line N)`.
+    let candidate_on = |line: usize| {
+        let end = refusal.find(&format!(", line {line})"))?;
+        let head = &refusal[..end];
+        let open = head.rfind(" (")?;
+        head[..open].rsplit(' ').next().map(str::to_string)
+    };
+    assert!(
+        refusal.contains(", line 3)") && refusal.contains(", line 8)"),
+        "{refusal}"
+    );
+
+    // Only the first arm changed: the same id names the line-3 arm.
+    std::fs::write(
+        &lib,
+        TWIN_ARMS_LIB.replacen("None => return false", "None => return true", 1),
+    )
+    .map_err(|e| e.to_string())?;
+    let first = match_arm_probe_id(root, &root_arg)?;
+    assert_eq!(first, both, "both arms re-mint one probe id");
+    let card = run_ripr(
+        root,
+        &["agent", "card", "--seam-id", &first, "--root", &root_arg],
+    )?;
+    let text = format!("{}{}", stdout_text(&card), stderr_text(&card));
+    assert!(!text.contains("names 2 gaps"), "{text}");
+    let changed_arm =
+        candidate_on(3).ok_or_else(|| format!("no line-3 candidate in:\n{refusal}"))?;
+    let unchanged_arm =
+        candidate_on(8).ok_or_else(|| format!("no line-8 candidate in:\n{refusal}"))?;
+    assert!(text.contains(&changed_arm), "{text}");
+    assert!(!text.contains(&unchanged_arm), "{text}");
     Ok(())
 }
 

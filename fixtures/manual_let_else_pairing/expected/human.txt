@@ -11,7 +11,7 @@ Start here:
   State: ripr cannot tell from reading the code whether tests would notice this
   Safe next action: look at the reason below before adding a test
   File: ./src/impls.rs:69
-  Static exposure: unknown (severity: note, confidence 0.43)
+  Static exposure: unknown (severity: warning, confidence 0.43)
   Why unknown: the change reaches something a test can check, but ripr could not tell which inputs would trigger it
   Gap ID (for scripts): gap:rust:src/impls.rs:impl Ord for Prerelease::cmp:return_value:return_value:let_some_rhs=rhs.next_else
   Changed behavior: let Some(rhs) = rhs.next() else {

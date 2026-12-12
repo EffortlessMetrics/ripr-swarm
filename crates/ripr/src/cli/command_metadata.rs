@@ -594,10 +594,10 @@ const METADATA: &[CommandMetadata] = &[
         task: "Inspect one change",
         workflows: &["inspect-change", "reports"],
         operation: CommandOperation::WritesArtifacts,
-        cost: CommandCost::Small,
-        effects: READS_ONLY,
+        cost: CommandCost::Workspace,
+        effects: ANALYSIS_RUNNER,
         primary_inputs: &[
-            "saved reports under target/ripr",
+            "the workspace sources under --root (fresh static analysis; reuses the seam cache)",
             "optional imported mutation-calibration JSON",
         ],
         outputs: CommandOutputs {
@@ -611,7 +611,7 @@ const METADATA: &[CommandMetadata] = &[
         next_routes: &["check", "reports index"],
         stop_states: &["explicit refusal on unreadable inputs"],
         exit: EXIT_COMPLETED_OR_FAILED,
-        limitations: "an advisory analyzer-health projection over saved artifacts; imported calibration availability is disclosed, not re-measured.",
+        limitations: "an advisory analyzer-health summary of a fresh static analysis; imported calibration availability is disclosed, not re-measured.",
         not_applicable_reason: None,
     },
     CommandMetadata {

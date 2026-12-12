@@ -1620,6 +1620,33 @@ an accessor, which calls its setter. As for rules 26 and 28, a same-named
 package import in a test does not replace this guidance with an
 unresolved-alias disclosure.
 
+Rule 29 also applies to the test file (#18227): a class-method relation is
+withheld (`no_static_path`) when the related test file, anywhere including
+hooks and top level, names the method in a `.NAME =` write, or writes members through a prototype-shaped target without
+naming one: a call whose first argument is `X.prototype`, `.__proto__`,
+`Object.getPrototypeOf(..)` or a local aliasing one (`Object.defineProperty`,
+`Object.assign`, `Reflect.set`, `replaceProperty`, an aliased spy or a stub
+with a variable key), an index assignment on such a base (`p[key] = ...`), an
+assignment to `X.prototype` or its `constructor`, any `setPrototypeOf(` call,
+or a `.__proto__` assignment. The scan is raw text (comments and strings
+included), so it can only withhold. A file that merely mentions `prototype`
+(`Array.prototype.slice.call(..)`) next to `Object.assign({}, o)`,
+`const [a, b] = x` or `arr[i] = v` keeps its relation; a file that only
+reads `Array.prototype` keeps its relation.
+Only a read-only intrinsic called through its own receiver keeps a
+prototype first argument from counting as a write (`Object.create`,
+`Object.getOwnPropertyDescriptor`, `Object.hasOwn`, or `assert.equal` and its
+siblings with `assert` bound to Node's assertion module). A bare or aliased
+name (`const create = Object.assign; create(X.prototype, ..)`) or a rebound
+receiver (`const Object = ..`) withholds the relation (#18322).
+A prototype write whose key is a string literal (`jest.spyOn(X.prototype,
+'other')`, `sinon.stub(X.prototype, 'other')`, `Object.defineProperty(X.prototype,
+'m', ..)`, `p['m'] = ..`) names its member, so it withholds only that method's
+relation; a spy on `other` leaves `first` credited. A read-only
+`Object.prototype` method borrowed through `.call` or `.apply`
+(`Object.prototype.hasOwnProperty.call(X.prototype, 'm')`) reads its argument
+and withholds nothing (#18840).
+
 ### Observation guard
 
 The guard runs at ladder step 4. Predicate, MatchArm, ErrorPath and
@@ -1817,6 +1844,13 @@ plain form in seven places:
    pair. The base must be the owner call or a local alias of it; a field
    whose value is unchanged, another object's field and another owner keep
    the old reading.
+   A test can also bind a scalar field directly with `const { role } = mk("bo")`
+   and assert its old or new value. A renamed binding (`{ role: tier }`) reads
+   the same field. The callback must follow its plain destructure immediately
+   with the exact assertion. The owner must synchronously return that literal
+   object, with scalar fields or unchanged parameters as its other values.
+   A sibling field, a default initializer, or an expected value shared by
+   neither version supplies no such observation (#18256, item 1).
 7. `test.describe(name, body)` (and `.describe.serial`, `.describe.parallel`
    and `.only` on them) is a suite spelled as a member of the `test` root
    (#10177). Its nested tests are extracted like those of a `describe`.
@@ -3348,6 +3382,23 @@ keys); do not take the next number.
   findings against the credited control
   `fixtures/typescript_added_fallback_empty_input_control` in the
   cross-language evidence-promotion-honesty corpus.
+
+- #18086 (namespace member chains):
+  `crates/ripr/tests/typescript_namespace_member_chain.rs` runs the binary over
+  `ns.a.fn()` and `ns.a.b.fn()` calls whose links are `export * as` namespace
+  re-exports (also `import * as a; export { a }`), a decoy module exporting the
+  same name, a missing link, a link that is an object value, and local-shadow,
+  spy, assignment, optional-link, sub-namespace-alias, comment and string
+  controls. Each link must resolve to a namespace re-export and the last name
+  to the owner's own declaration; the relation is credited only to the
+  declaring module. A function called through the chain stays `weakly_exposed`
+  (`re_export_chain_followed`) until a chain-aware oracle credit exists. A
+  class constructed through the chain (`new z.util.Cart().total()`) reads
+  `exposed` (`direct_owner_call`): the namespace members carry the dotted
+  chain and the constructed class is the owner's own, so it takes the ordinary
+  direct-owner credit; a same-named class in another module stays
+  `no_static_path`. A link that collides with an `export *` name stays
+  `weakly_exposed`, and a link carrying `!` stays unrelated.
 
 - #15939 (replaced owner function):
   `crates/ripr/tests/typescript_replaced_owner_function.rs` runs the binary over
