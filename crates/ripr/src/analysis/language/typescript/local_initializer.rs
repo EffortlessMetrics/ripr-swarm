@@ -15,7 +15,7 @@
 
 use super::{TypeScriptTest, parse::parse_on_worker, source_type_for};
 use oxc_allocator::Allocator;
-use oxc_ast::ast::{Argument, BindingPattern, Expression, TSType, VariableDeclarator};
+use oxc_ast::ast::{Argument, BindingPattern, Expression, VariableDeclarator};
 use oxc_ast_visit::{Visit, walk};
 use oxc_parser::Parser;
 use oxc_span::{GetSpan, SourceType};
@@ -173,7 +173,10 @@ fn asserted_integer(argument: &Argument<'_>, source: &str) -> Option<i64> {
     else {
         return None;
     };
-    if !matches!(assertion.type_annotation, TSType::TSNumberKeyword(_)) {
+    if !matches!(
+        assertion.type_annotation,
+        oxc_ast::ast::TSType::TSNumberKeyword(_)
+    ) {
         return None;
     }
     let Expression::NumericLiteral(number) = assertion.expression.without_parentheses() else {
