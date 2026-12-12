@@ -1,6 +1,8 @@
 //! Contract tests for `ripr check --format agent` (#11580).
 
-use super::agent::{MAX_GAP_LINES, MIN_GAP_LINES, gap_line_budget, render, render_finding};
+use super::agent::{
+    MAX_EXPLAIN_TESTS, MAX_GAP_LINES, MIN_GAP_LINES, gap_line_budget, render, render_finding,
+};
 use crate::app::{CheckDiffProvenance, CheckOutput, Mode};
 use crate::config::RiprConfig;
 use crate::domain::{
@@ -1598,6 +1600,87 @@ fn explain_agent_keeps_context_pointer_when_the_packet_holds_more() {
     let mut done = finding("probe:ok", ExposureClass::Exposed, 4);
     done.probe.owner = Some(crate::domain::SymbolId("src/lib.rs::f".to_string()));
     assert!(explained(&done).contains("\nnext=ripr context "));
+}
+
+/// `count` retained related tests on an undiscriminated gap: the fixture's own
+/// weak row first, then exact-value rows `pins_1`, `pins_2`, ...
+fn gap_with_related_tests(count: usize) -> Finding {
+    let mut gap = undiscriminated_gap();
+    let template = gap.related_tests[0].clone();
+    for n in 1..count {
+        let mut test = template.clone();
+        test.name = format!("pins_{n}");
+        test.line = 10 * n;
+        test.oracle = Some(format!("assert_eq!(round_to_nickel({n}), 0);"));
+        test.oracle_kind = OracleKind::ExactValue;
+        test.oracle_strength = OracleStrength::Strong;
+        test.miss = Some(RelatedTestMiss::ObservationUnconfirmed);
+        gap.related_tests.push(test);
+    }
+    gap.activation.observed_values = vec![crate::domain::ValueFact {
+        line: 3,
+        text: "f(7)".to_string(),
+        value: "cents = 7".to_string(),
+        context: crate::domain::ValueContext::FunctionArgument,
+    }];
+    gap
+}
+
+#[test]
+fn explain_agent_lists_every_retained_related_test_in_place_of_the_context_pointer() {
+    let text = explained(&gap_with_related_tests(3));
+    let rows: Vec<&str> = text.lines().filter(|l| l.starts_with('t')).collect();
+    assert_eq!(
+        rows,
+        vec![
+            "t1=tests/t.rs:3 discount_runs relational_check `assert!(discount(10, 100) > 0);` miss=weak_assertion",
+            "t2=tests/t.rs:10 pins_1 exact_value `assert_eq!(round_to_nickel(1), 0);` miss=observation_unconfirmed",
+            "t3=tests/t.rs:20 pins_2 exact_value `assert_eq!(round_to_nickel(2), 0);` miss=observation_unconfirmed",
+        ],
+        "{text}"
+    );
+    // The record still names only its own headline test.
+    assert!(text.contains("|test=t1|"), "{text}");
+    assert!(!text.contains("next="), "{text}");
+    // The packet's observed values come with the rows.
+    assert!(
+        text.lines()
+            .any(|l| l == "seen=cents = 7 (function_argument)"),
+        "{text}"
+    );
+    // The cap itself is still inline.
+    let at_cap = explained(&gap_with_related_tests(MAX_EXPLAIN_TESTS));
+    assert!(
+        at_cap.contains(&format!("\nt{MAX_EXPLAIN_TESTS}=")),
+        "{at_cap}"
+    );
+    assert!(!at_cap.contains("next="), "{at_cap}");
+}
+
+#[test]
+fn explain_agent_keeps_the_context_pointer_past_the_related_test_cap_or_display_limit() {
+    // One row past the cap: the packet lists them, and only the headline row prints.
+    let over = explained(&gap_with_related_tests(MAX_EXPLAIN_TESTS + 1));
+    assert!(over.contains("\nnext=ripr context "), "{over}");
+    assert!(over.contains("\nt1="), "{over}");
+    assert!(!over.contains("\nt2="), "{over}");
+    assert!(!over.contains("seen="), "{over}");
+    // Rows the producer matched but did not retain live only in the packet.
+    let mut cut = gap_with_related_tests(2);
+    cut.related_tests_matched_total = Some(3);
+    let cut = explained(&cut);
+    assert!(cut.contains("\nnext=ripr context "), "{cut}");
+    assert!(!cut.contains("\nt2="), "{cut}");
+    // A concrete missing discriminator keeps the pointer whatever the count.
+    let mut with_missing = gap_with_related_tests(2);
+    with_missing.activation.missing_discriminators =
+        weak_gap("probe:a", 2).activation.missing_discriminators;
+    let with_missing = explained(&with_missing);
+    assert!(
+        with_missing.contains("\nnext=ripr context "),
+        "{with_missing}"
+    );
+    assert!(!with_missing.contains("\nt2="), "{with_missing}");
 }
 
 #[test]

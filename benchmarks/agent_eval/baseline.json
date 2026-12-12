@@ -1,13 +1,13 @@
 {
   "advisory": true,
-  "ripr_version": "ripr 0.11.0 (6fb113c7f8d4c0774729ea378e0b6ff5635ff04c)",
+  "ripr_version": "ripr 0.11.0 (51f4a13d78223f5374bd55b01fd9ec360097cbfd)",
   "routes": [
-    {"answered":20,"route":"cli-agent-loop","scenarios":24,"tokens_to_answer":5850,"total_tokens":20635},
+    {"answered":20,"route":"cli-agent-loop","scenarios":24,"tokens_to_answer":6003,"total_tokens":10443},
     {"answered":14,"route":"cli-agent-find","scenarios":24,"tokens_to_answer":3178,"total_tokens":5453},
-    {"answered":20,"route":"cli-human","scenarios":24,"tokens_to_answer":24244,"total_tokens":29896},
+    {"answered":20,"route":"cli-human","scenarios":24,"tokens_to_answer":24238,"total_tokens":29888},
     {"answered":24,"route":"cli-json-terse","scenarios":24,"tokens_to_answer":99778,"total_tokens":99778},
     {"answered":10,"route":"agent-brief","scenarios":24,"tokens_to_answer":11522,"total_tokens":19988},
-    {"answered":23,"route":"mcp","scenarios":24,"tokens_to_answer":205653,"total_tokens":223871},
+    {"answered":23,"route":"mcp","scenarios":24,"tokens_to_answer":205824,"total_tokens":224105},
     {"answered":22,"route":"mcp-brief","scenarios":24,"tokens_to_answer":131648,"total_tokens":146294}
   ],
   "scenarios": [
@@ -94,11 +94,11 @@
             {"bytes":5822,"exit":0,"step":"ripr_workspace_status","tokens":1077},
             {"bytes":3290,"exit":0,"step":"ripr_refresh","tokens":554},
             {"bytes":4220,"exit":0,"step":"ripr_list_gaps","tokens":788},
-            {"bytes":8677,"exit":0,"step":"ripr_get_gap#1","tokens":1652}
+            {"bytes":8721,"exit":0,"step":"ripr_get_gap#1","tokens":1661}
           ],
-          "tokens_to_answer": 9044,
-          "total_bytes": 35867,
-          "total_tokens": 9044
+          "tokens_to_answer": 9053,
+          "total_bytes": 35911,
+          "total_tokens": 9053
         },
         {
           "answer_reached": true,
@@ -110,10 +110,10 @@
             {"bytes":3533,"exit":0,"step":"ripr_workspace_status","tokens":207},
             {"bytes":2487,"exit":0,"step":"ripr_refresh","tokens":244},
             {"bytes":2660,"exit":0,"step":"ripr_list_gaps","tokens":184},
-            {"bytes":5527,"exit":0,"step":"ripr_get_gap#1","tokens":414}
+            {"bytes":5548,"exit":0,"step":"ripr_get_gap#1","tokens":414}
           ],
           "tokens_to_answer": 6022,
-          "total_bytes": 28065,
+          "total_bytes": 28086,
           "total_tokens": 6022
         }
       ],
@@ -202,12 +202,12 @@
             {"bytes":5822,"exit":0,"step":"ripr_workspace_status","tokens":1077},
             {"bytes":3290,"exit":0,"step":"ripr_refresh","tokens":554},
             {"bytes":4658,"exit":0,"step":"ripr_list_gaps","tokens":880},
-            {"bytes":8659,"exit":0,"step":"ripr_get_gap#1","tokens":1712},
-            {"bytes":8727,"exit":0,"step":"ripr_get_gap#2","tokens":1713}
+            {"bytes":8703,"exit":0,"step":"ripr_get_gap#1","tokens":1721},
+            {"bytes":8771,"exit":0,"step":"ripr_get_gap#2","tokens":1722}
           ],
-          "tokens_to_answer": 9196,
-          "total_bytes": 45014,
-          "total_tokens": 10909
+          "tokens_to_answer": 9205,
+          "total_bytes": 45102,
+          "total_tokens": 10927
         },
         {
           "answer_reached": true,
@@ -219,11 +219,11 @@
             {"bytes":3533,"exit":0,"step":"ripr_workspace_status","tokens":207},
             {"bytes":2487,"exit":0,"step":"ripr_refresh","tokens":244},
             {"bytes":2977,"exit":0,"step":"ripr_list_gaps","tokens":222},
-            {"bytes":5373,"exit":0,"step":"ripr_get_gap#1","tokens":397},
-            {"bytes":5442,"exit":0,"step":"ripr_get_gap#2","tokens":403}
+            {"bytes":5394,"exit":0,"step":"ripr_get_gap#1","tokens":397},
+            {"bytes":5463,"exit":0,"step":"ripr_get_gap#2","tokens":403}
           ],
           "tokens_to_answer": 6043,
-          "total_bytes": 33670,
+          "total_bytes": 33712,
           "total_tokens": 6446
         }
       ],
@@ -313,11 +313,11 @@
             {"bytes":5822,"exit":0,"step":"ripr_workspace_status","tokens":1077},
             {"bytes":3290,"exit":0,"step":"ripr_refresh","tokens":554},
             {"bytes":4214,"exit":0,"step":"ripr_list_gaps","tokens":786},
-            {"bytes":6377,"exit":0,"step":"ripr_get_gap#1","tokens":1158}
+            {"bytes":6421,"exit":0,"step":"ripr_get_gap#1","tokens":1167}
           ],
           "tokens_to_answer": 7390,
-          "total_bytes": 33561,
-          "total_tokens": 8548
+          "total_bytes": 33605,
+          "total_tokens": 8557
         },
         {
           "answer_reached": true,
@@ -329,10 +329,10 @@
             {"bytes":3533,"exit":0,"step":"ripr_workspace_status","tokens":207},
             {"bytes":2487,"exit":0,"step":"ripr_refresh","tokens":244},
             {"bytes":2655,"exit":0,"step":"ripr_list_gaps","tokens":182},
-            {"bytes":4181,"exit":0,"step":"ripr_get_gap#1","tokens":328}
+            {"bytes":4202,"exit":0,"step":"ripr_get_gap#1","tokens":328}
           ],
           "tokens_to_answer": 5606,
-          "total_bytes": 26714,
+          "total_bytes": 26735,
           "total_tokens": 5934
         }
       ],
@@ -421,12 +421,12 @@
             {"bytes":5822,"exit":0,"step":"ripr_workspace_status","tokens":1077},
             {"bytes":3290,"exit":0,"step":"ripr_refresh","tokens":554},
             {"bytes":4876,"exit":0,"step":"ripr_list_gaps","tokens":920},
-            {"bytes":8835,"exit":0,"step":"ripr_get_gap#1","tokens":1727},
-            {"bytes":8507,"exit":0,"step":"ripr_get_gap#2","tokens":1637}
+            {"bytes":8879,"exit":0,"step":"ripr_get_gap#1","tokens":1736},
+            {"bytes":8551,"exit":0,"step":"ripr_get_gap#2","tokens":1646}
           ],
-          "tokens_to_answer": 9251,
-          "total_bytes": 45188,
-          "total_tokens": 10888
+          "tokens_to_answer": 9260,
+          "total_bytes": 45276,
+          "total_tokens": 10906
         },
         {
           "answer_reached": true,
@@ -438,11 +438,11 @@
             {"bytes":3533,"exit":0,"step":"ripr_workspace_status","tokens":207},
             {"bytes":2487,"exit":0,"step":"ripr_refresh","tokens":244},
             {"bytes":3197,"exit":0,"step":"ripr_list_gaps","tokens":262},
-            {"bytes":5591,"exit":0,"step":"ripr_get_gap#1","tokens":439},
-            {"bytes":5294,"exit":0,"step":"ripr_get_gap#2","tokens":385}
+            {"bytes":5612,"exit":0,"step":"ripr_get_gap#1","tokens":439},
+            {"bytes":5315,"exit":0,"step":"ripr_get_gap#2","tokens":385}
           ],
           "tokens_to_answer": 6125,
-          "total_bytes": 33960,
+          "total_bytes": 34002,
           "total_tokens": 6510
         }
       ],
@@ -637,12 +637,12 @@
             {"bytes":5822,"exit":0,"step":"ripr_workspace_status","tokens":1077},
             {"bytes":3290,"exit":0,"step":"ripr_refresh","tokens":554},
             {"bytes":4866,"exit":0,"step":"ripr_list_gaps","tokens":922},
-            {"bytes":7201,"exit":0,"step":"ripr_get_gap#1","tokens":1387},
-            {"bytes":6661,"exit":0,"step":"ripr_get_gap#2","tokens":1231}
+            {"bytes":7245,"exit":0,"step":"ripr_get_gap#1","tokens":1396},
+            {"bytes":6705,"exit":0,"step":"ripr_get_gap#2","tokens":1240}
           ],
-          "tokens_to_answer": 10144,
-          "total_bytes": 41698,
-          "total_tokens": 10144
+          "tokens_to_answer": 10162,
+          "total_bytes": 41786,
+          "total_tokens": 10162
         },
         {
           "answer_reached": true,
@@ -654,11 +654,11 @@
             {"bytes":3533,"exit":0,"step":"ripr_workspace_status","tokens":207},
             {"bytes":2487,"exit":0,"step":"ripr_refresh","tokens":244},
             {"bytes":3200,"exit":0,"step":"ripr_list_gaps","tokens":262},
-            {"bytes":4571,"exit":0,"step":"ripr_get_gap#1","tokens":340},
-            {"bytes":4297,"exit":0,"step":"ripr_get_gap#2","tokens":326}
+            {"bytes":4592,"exit":0,"step":"ripr_get_gap#1","tokens":340},
+            {"bytes":4318,"exit":0,"step":"ripr_get_gap#2","tokens":326}
           ],
           "tokens_to_answer": 6352,
-          "total_bytes": 31946,
+          "total_bytes": 31988,
           "total_tokens": 6352
         }
       ],
@@ -747,11 +747,11 @@
             {"bytes":5822,"exit":0,"step":"ripr_workspace_status","tokens":1077},
             {"bytes":3290,"exit":0,"step":"ripr_refresh","tokens":554},
             {"bytes":4190,"exit":0,"step":"ripr_list_gaps","tokens":785},
-            {"bytes":8679,"exit":0,"step":"ripr_get_gap#1","tokens":1731}
+            {"bytes":8723,"exit":0,"step":"ripr_get_gap#1","tokens":1740}
           ],
-          "tokens_to_answer": 9120,
-          "total_bytes": 35839,
-          "total_tokens": 9120
+          "tokens_to_answer": 9129,
+          "total_bytes": 35883,
+          "total_tokens": 9129
         },
         {
           "answer_reached": true,
@@ -763,10 +763,10 @@
             {"bytes":3533,"exit":0,"step":"ripr_workspace_status","tokens":207},
             {"bytes":2487,"exit":0,"step":"ripr_refresh","tokens":244},
             {"bytes":2631,"exit":0,"step":"ripr_list_gaps","tokens":181},
-            {"bytes":5474,"exit":0,"step":"ripr_get_gap#1","tokens":426}
+            {"bytes":5495,"exit":0,"step":"ripr_get_gap#1","tokens":426}
           ],
           "tokens_to_answer": 6031,
-          "total_bytes": 27983,
+          "total_bytes": 28004,
           "total_tokens": 6031
         }
       ],
@@ -856,11 +856,11 @@
             {"bytes":5822,"exit":0,"step":"ripr_workspace_status","tokens":1077},
             {"bytes":3290,"exit":0,"step":"ripr_refresh","tokens":554},
             {"bytes":4214,"exit":0,"step":"ripr_list_gaps","tokens":791},
-            {"bytes":7315,"exit":0,"step":"ripr_get_gap#1","tokens":1357}
+            {"bytes":7359,"exit":0,"step":"ripr_get_gap#1","tokens":1366}
           ],
-          "tokens_to_answer": 8752,
-          "total_bytes": 34499,
-          "total_tokens": 8752
+          "tokens_to_answer": 8761,
+          "total_bytes": 34543,
+          "total_tokens": 8761
         },
         {
           "answer_reached": true,
@@ -872,10 +872,10 @@
             {"bytes":3533,"exit":0,"step":"ripr_workspace_status","tokens":207},
             {"bytes":2487,"exit":0,"step":"ripr_refresh","tokens":244},
             {"bytes":2655,"exit":0,"step":"ripr_list_gaps","tokens":187},
-            {"bytes":4781,"exit":0,"step":"ripr_get_gap#1","tokens":385}
+            {"bytes":4802,"exit":0,"step":"ripr_get_gap#1","tokens":385}
           ],
           "tokens_to_answer": 5996,
-          "total_bytes": 27314,
+          "total_bytes": 27335,
           "total_tokens": 5996
         }
       ],
@@ -965,11 +965,11 @@
             {"bytes":5822,"exit":0,"step":"ripr_workspace_status","tokens":1077},
             {"bytes":3290,"exit":0,"step":"ripr_refresh","tokens":554},
             {"bytes":4194,"exit":0,"step":"ripr_list_gaps","tokens":788},
-            {"bytes":7179,"exit":0,"step":"ripr_get_gap#1","tokens":1377}
+            {"bytes":7223,"exit":0,"step":"ripr_get_gap#1","tokens":1386}
           ],
           "tokens_to_answer": 7392,
-          "total_bytes": 34343,
-          "total_tokens": 8769
+          "total_bytes": 34387,
+          "total_tokens": 8778
         },
         {
           "answer_reached": true,
@@ -981,10 +981,10 @@
             {"bytes":3533,"exit":0,"step":"ripr_workspace_status","tokens":207},
             {"bytes":2487,"exit":0,"step":"ripr_refresh","tokens":244},
             {"bytes":2635,"exit":0,"step":"ripr_list_gaps","tokens":184},
-            {"bytes":4663,"exit":0,"step":"ripr_get_gap#1","tokens":383}
+            {"bytes":4684,"exit":0,"step":"ripr_get_gap#1","tokens":383}
           ],
           "tokens_to_answer": 5608,
-          "total_bytes": 27176,
+          "total_bytes": 27197,
           "total_tokens": 5991
         }
       ],
@@ -1014,12 +1014,11 @@
           "route": "cli-agent-loop",
           "steps": [
             {"bytes":520,"exit":0,"step":"find","tokens":172},
-            {"bytes":601,"exit":0,"step":"detail:explain","tokens":211},
-            {"bytes":3095,"exit":0,"step":"detail:context","tokens":1116}
+            {"bytes":601,"exit":0,"step":"detail:explain","tokens":211}
           ],
           "tokens_to_answer": 172,
-          "total_bytes": 4216,
-          "total_tokens": 1499
+          "total_bytes": 1121,
+          "total_tokens": 383
         },
         {
           "answer_reached": true,
@@ -1075,11 +1074,11 @@
             {"bytes":5822,"exit":0,"step":"ripr_workspace_status","tokens":1077},
             {"bytes":3290,"exit":0,"step":"ripr_refresh","tokens":554},
             {"bytes":4428,"exit":0,"step":"ripr_list_gaps","tokens":831},
-            {"bytes":8273,"exit":0,"step":"ripr_get_gap#1","tokens":1562}
+            {"bytes":8317,"exit":0,"step":"ripr_get_gap#1","tokens":1571}
           ],
           "tokens_to_answer": 7435,
-          "total_bytes": 35671,
-          "total_tokens": 8997
+          "total_bytes": 35715,
+          "total_tokens": 9006
         },
         {
           "answer_reached": true,
@@ -1091,10 +1090,10 @@
             {"bytes":3533,"exit":0,"step":"ripr_workspace_status","tokens":207},
             {"bytes":2487,"exit":0,"step":"ripr_refresh","tokens":244},
             {"bytes":2883,"exit":0,"step":"ripr_list_gaps","tokens":225},
-            {"bytes":5464,"exit":0,"step":"ripr_get_gap#1","tokens":449}
+            {"bytes":5485,"exit":0,"step":"ripr_get_gap#1","tokens":449}
           ],
           "tokens_to_answer": 5649,
-          "total_bytes": 28225,
+          "total_bytes": 28246,
           "total_tokens": 6098
         }
       ],
@@ -1146,11 +1145,11 @@
           "failed_steps": 0,
           "route": "cli-human",
           "steps": [
-            {"bytes":4551,"exit":0,"step":"check","tokens":1393}
+            {"bytes":4549,"exit":0,"step":"check","tokens":1391}
           ],
-          "tokens_to_answer": 1393,
-          "total_bytes": 4551,
-          "total_tokens": 1393
+          "tokens_to_answer": 1391,
+          "total_bytes": 4549,
+          "total_tokens": 1391
         },
         {
           "answer_reached": true,
@@ -1184,11 +1183,11 @@
             {"bytes":5850,"exit":0,"step":"ripr_workspace_status","tokens":1083},
             {"bytes":3290,"exit":0,"step":"ripr_refresh","tokens":554},
             {"bytes":4300,"exit":0,"step":"ripr_list_gaps","tokens":803},
-            {"bytes":11579,"exit":0,"step":"ripr_get_gap#1","tokens":2183}
+            {"bytes":11623,"exit":0,"step":"ripr_get_gap#1","tokens":2192}
           ],
-          "tokens_to_answer": 9596,
-          "total_bytes": 38877,
-          "total_tokens": 9596
+          "tokens_to_answer": 9605,
+          "total_bytes": 38921,
+          "total_tokens": 9605
         },
         {
           "answer_reached": true,
@@ -1200,10 +1199,10 @@
             {"bytes":3546,"exit":0,"step":"ripr_workspace_status","tokens":207},
             {"bytes":2487,"exit":0,"step":"ripr_refresh","tokens":244},
             {"bytes":2717,"exit":0,"step":"ripr_list_gaps","tokens":192},
-            {"bytes":6963,"exit":0,"step":"ripr_get_gap#1","tokens":429}
+            {"bytes":6984,"exit":0,"step":"ripr_get_gap#1","tokens":429}
           ],
           "tokens_to_answer": 6045,
-          "total_bytes": 29571,
+          "total_bytes": 29592,
           "total_tokens": 6045
         }
       ],
@@ -1256,11 +1255,11 @@
           "failed_steps": 0,
           "route": "cli-human",
           "steps": [
-            {"bytes":4762,"exit":0,"step":"check","tokens":1466}
+            {"bytes":4760,"exit":0,"step":"check","tokens":1464}
           ],
-          "tokens_to_answer": 1466,
-          "total_bytes": 4762,
-          "total_tokens": 1466
+          "tokens_to_answer": 1464,
+          "total_bytes": 4760,
+          "total_tokens": 1464
         },
         {
           "answer_reached": true,
@@ -1294,11 +1293,11 @@
             {"bytes":5850,"exit":0,"step":"ripr_workspace_status","tokens":1083},
             {"bytes":3290,"exit":0,"step":"ripr_refresh","tokens":554},
             {"bytes":4348,"exit":0,"step":"ripr_list_gaps","tokens":811},
-            {"bytes":11223,"exit":0,"step":"ripr_get_gap#1","tokens":2041}
+            {"bytes":11267,"exit":0,"step":"ripr_get_gap#1","tokens":2050}
           ],
-          "tokens_to_answer": 9462,
-          "total_bytes": 38569,
-          "total_tokens": 9462
+          "tokens_to_answer": 9471,
+          "total_bytes": 38613,
+          "total_tokens": 9471
         },
         {
           "answer_reached": true,
@@ -1310,10 +1309,10 @@
             {"bytes":3546,"exit":0,"step":"ripr_workspace_status","tokens":207},
             {"bytes":2487,"exit":0,"step":"ripr_refresh","tokens":244},
             {"bytes":2765,"exit":0,"step":"ripr_list_gaps","tokens":200},
-            {"bytes":6894,"exit":0,"step":"ripr_get_gap#1","tokens":450}
+            {"bytes":6915,"exit":0,"step":"ripr_get_gap#1","tokens":450}
           ],
           "tokens_to_answer": 6074,
-          "total_bytes": 29550,
+          "total_bytes": 29571,
           "total_tokens": 6074
         }
       ],
@@ -1364,11 +1363,11 @@
           "failed_steps": 0,
           "route": "cli-human",
           "steps": [
-            {"bytes":4733,"exit":0,"step":"check","tokens":1459}
+            {"bytes":4731,"exit":0,"step":"check","tokens":1457}
           ],
-          "tokens_to_answer": 1459,
-          "total_bytes": 4733,
-          "total_tokens": 1459
+          "tokens_to_answer": 1457,
+          "total_bytes": 4731,
+          "total_tokens": 1457
         },
         {
           "answer_reached": true,
@@ -1402,11 +1401,11 @@
             {"bytes":5850,"exit":0,"step":"ripr_workspace_status","tokens":1083},
             {"bytes":3290,"exit":0,"step":"ripr_refresh","tokens":554},
             {"bytes":4338,"exit":0,"step":"ripr_list_gaps","tokens":809},
-            {"bytes":11335,"exit":0,"step":"ripr_get_gap#1","tokens":2099}
+            {"bytes":11379,"exit":0,"step":"ripr_get_gap#1","tokens":2108}
           ],
-          "tokens_to_answer": 9518,
-          "total_bytes": 38671,
-          "total_tokens": 9518
+          "tokens_to_answer": 9527,
+          "total_bytes": 38715,
+          "total_tokens": 9527
         },
         {
           "answer_reached": true,
@@ -1418,10 +1417,10 @@
             {"bytes":3546,"exit":0,"step":"ripr_workspace_status","tokens":207},
             {"bytes":2487,"exit":0,"step":"ripr_refresh","tokens":244},
             {"bytes":2755,"exit":0,"step":"ripr_list_gaps","tokens":198},
-            {"bytes":6974,"exit":0,"step":"ripr_get_gap#1","tokens":483}
+            {"bytes":6995,"exit":0,"step":"ripr_get_gap#1","tokens":483}
           ],
           "tokens_to_answer": 6105,
-          "total_bytes": 29620,
+          "total_bytes": 29641,
           "total_tokens": 6105
         }
       ],
@@ -1616,11 +1615,11 @@
             {"bytes":5854,"exit":0,"step":"ripr_workspace_status","tokens":1083},
             {"bytes":3290,"exit":0,"step":"ripr_refresh","tokens":554},
             {"bytes":4212,"exit":0,"step":"ripr_list_gaps","tokens":785},
-            {"bytes":12247,"exit":0,"step":"ripr_get_gap#1","tokens":2143}
+            {"bytes":12291,"exit":0,"step":"ripr_get_gap#1","tokens":2152}
           ],
-          "tokens_to_answer": 9538,
-          "total_bytes": 39461,
-          "total_tokens": 9538
+          "tokens_to_answer": 9547,
+          "total_bytes": 39505,
+          "total_tokens": 9547
         },
         {
           "answer_reached": false,
@@ -1632,10 +1631,10 @@
             {"bytes":3548,"exit":0,"step":"ripr_workspace_status","tokens":207},
             {"bytes":2487,"exit":0,"step":"ripr_refresh","tokens":244},
             {"bytes":2625,"exit":0,"step":"ripr_list_gaps","tokens":173},
-            {"bytes":7364,"exit":0,"step":"ripr_get_gap#1","tokens":437}
+            {"bytes":7385,"exit":0,"step":"ripr_get_gap#1","tokens":437}
           ],
           "tokens_to_answer": null,
-          "total_bytes": 29882,
+          "total_bytes": 29903,
           "total_tokens": 6034
         }
       ],
@@ -1665,12 +1664,11 @@
           "route": "cli-agent-loop",
           "steps": [
             {"bytes":835,"exit":0,"step":"find","tokens":288},
-            {"bytes":606,"exit":0,"step":"detail:explain","tokens":208},
-            {"bytes":4758,"exit":0,"step":"detail:context","tokens":1613}
+            {"bytes":606,"exit":0,"step":"detail:explain","tokens":208}
           ],
           "tokens_to_answer": 288,
-          "total_bytes": 6199,
-          "total_tokens": 2109
+          "total_bytes": 1441,
+          "total_tokens": 496
         },
         {
           "answer_reached": true,
@@ -1726,11 +1724,11 @@
             {"bytes":5854,"exit":0,"step":"ripr_workspace_status","tokens":1083},
             {"bytes":3290,"exit":0,"step":"ripr_refresh","tokens":554},
             {"bytes":4214,"exit":0,"step":"ripr_list_gaps","tokens":785},
-            {"bytes":13047,"exit":0,"step":"ripr_get_gap#1","tokens":2281}
+            {"bytes":13091,"exit":0,"step":"ripr_get_gap#1","tokens":2290}
           ],
-          "tokens_to_answer": 9676,
-          "total_bytes": 40263,
-          "total_tokens": 9676
+          "tokens_to_answer": 9685,
+          "total_bytes": 40307,
+          "total_tokens": 9685
         },
         {
           "answer_reached": true,
@@ -1742,10 +1740,10 @@
             {"bytes":3548,"exit":0,"step":"ripr_workspace_status","tokens":207},
             {"bytes":2487,"exit":0,"step":"ripr_refresh","tokens":244},
             {"bytes":2627,"exit":0,"step":"ripr_list_gaps","tokens":173},
-            {"bytes":7890,"exit":0,"step":"ripr_get_gap#1","tokens":478}
+            {"bytes":7911,"exit":0,"step":"ripr_get_gap#1","tokens":478}
           ],
           "tokens_to_answer": 6075,
-          "total_bytes": 30410,
+          "total_bytes": 30431,
           "total_tokens": 6075
         }
       ],
@@ -1881,12 +1879,11 @@
           "route": "cli-agent-loop",
           "steps": [
             {"bytes":536,"exit":0,"step":"find","tokens":208},
-            {"bytes":573,"exit":0,"step":"detail:explain","tokens":224},
-            {"bytes":4169,"exit":0,"step":"detail:context","tokens":1548}
+            {"bytes":967,"exit":0,"step":"detail:explain","tokens":377}
           ],
-          "tokens_to_answer": 432,
-          "total_bytes": 5278,
-          "total_tokens": 1980
+          "tokens_to_answer": 585,
+          "total_bytes": 1503,
+          "total_tokens": 585
         },
         {
           "answer_reached": false,
@@ -1942,11 +1939,11 @@
             {"bytes":5822,"exit":0,"step":"ripr_workspace_status","tokens":1077},
             {"bytes":3290,"exit":0,"step":"ripr_refresh","tokens":554},
             {"bytes":4226,"exit":0,"step":"ripr_list_gaps","tokens":792},
-            {"bytes":10645,"exit":0,"step":"ripr_get_gap#1","tokens":2065}
+            {"bytes":10689,"exit":0,"step":"ripr_get_gap#1","tokens":2074}
           ],
-          "tokens_to_answer": 9461,
-          "total_bytes": 37841,
-          "total_tokens": 9461
+          "tokens_to_answer": 9470,
+          "total_bytes": 37885,
+          "total_tokens": 9470
         },
         {
           "answer_reached": true,
@@ -1958,10 +1955,10 @@
             {"bytes":3533,"exit":0,"step":"ripr_workspace_status","tokens":207},
             {"bytes":2487,"exit":0,"step":"ripr_refresh","tokens":244},
             {"bytes":2667,"exit":0,"step":"ripr_list_gaps","tokens":188},
-            {"bytes":6613,"exit":0,"step":"ripr_get_gap#1","tokens":496}
+            {"bytes":6634,"exit":0,"step":"ripr_get_gap#1","tokens":496}
           ],
           "tokens_to_answer": 6108,
-          "total_bytes": 29158,
+          "total_bytes": 29179,
           "total_tokens": 6108
         }
       ],
@@ -1991,12 +1988,11 @@
           "route": "cli-agent-loop",
           "steps": [
             {"bytes":727,"exit":0,"step":"find","tokens":272},
-            {"bytes":696,"exit":0,"step":"detail:explain","tokens":255},
-            {"bytes":3438,"exit":0,"step":"detail:context","tokens":1221}
+            {"bytes":665,"exit":0,"step":"detail:explain","tokens":242}
           ],
           "tokens_to_answer": null,
-          "total_bytes": 4861,
-          "total_tokens": 1748
+          "total_bytes": 1392,
+          "total_tokens": 514
         },
         {
           "answer_reached": false,
@@ -2052,12 +2048,12 @@
             {"bytes":5822,"exit":0,"step":"ripr_workspace_status","tokens":1077},
             {"bytes":3290,"exit":0,"step":"ripr_refresh","tokens":554},
             {"bytes":5308,"exit":0,"step":"ripr_list_gaps","tokens":1009},
-            {"bytes":8535,"exit":0,"step":"ripr_get_gap#1","tokens":1601},
-            {"bytes":8301,"exit":0,"step":"ripr_get_gap#2","tokens":1557}
+            {"bytes":8579,"exit":0,"step":"ripr_get_gap#1","tokens":1610},
+            {"bytes":8345,"exit":0,"step":"ripr_get_gap#2","tokens":1566}
           ],
           "tokens_to_answer": null,
-          "total_bytes": 45114,
-          "total_tokens": 10771
+          "total_bytes": 45202,
+          "total_tokens": 10789
         },
         {
           "answer_reached": false,
@@ -2069,11 +2065,11 @@
             {"bytes":3533,"exit":0,"step":"ripr_workspace_status","tokens":207},
             {"bytes":2487,"exit":0,"step":"ripr_refresh","tokens":244},
             {"bytes":3503,"exit":0,"step":"ripr_list_gaps","tokens":295},
-            {"bytes":5698,"exit":0,"step":"ripr_get_gap#1","tokens":492},
-            {"bytes":5451,"exit":0,"step":"ripr_get_gap#2","tokens":453}
+            {"bytes":5719,"exit":0,"step":"ripr_get_gap#1","tokens":492},
+            {"bytes":5472,"exit":0,"step":"ripr_get_gap#2","tokens":453}
           ],
           "tokens_to_answer": null,
-          "total_bytes": 34530,
+          "total_bytes": 34572,
           "total_tokens": 6664
         }
       ],
@@ -2103,12 +2099,11 @@
           "route": "cli-agent-loop",
           "steps": [
             {"bytes":547,"exit":0,"step":"find","tokens":180},
-            {"bytes":700,"exit":0,"step":"detail:explain","tokens":249},
-            {"bytes":3347,"exit":0,"step":"detail:context","tokens":1193}
+            {"bytes":700,"exit":0,"step":"detail:explain","tokens":249}
           ],
           "tokens_to_answer": null,
-          "total_bytes": 4594,
-          "total_tokens": 1622
+          "total_bytes": 1247,
+          "total_tokens": 429
         },
         {
           "answer_reached": false,
@@ -2126,11 +2121,11 @@
           "failed_steps": 0,
           "route": "cli-human",
           "steps": [
-            {"bytes":5004,"exit":0,"step":"check","tokens":1530}
+            {"bytes":5002,"exit":0,"step":"check","tokens":1528}
           ],
           "tokens_to_answer": null,
-          "total_bytes": 5004,
-          "total_tokens": 1530
+          "total_bytes": 5002,
+          "total_tokens": 1528
         },
         {
           "answer_reached": true,
@@ -2164,11 +2159,11 @@
             {"bytes":5850,"exit":0,"step":"ripr_workspace_status","tokens":1083},
             {"bytes":3290,"exit":0,"step":"ripr_refresh","tokens":554},
             {"bytes":4820,"exit":0,"step":"ripr_list_gaps","tokens":912},
-            {"bytes":9009,"exit":0,"step":"ripr_get_gap#1","tokens":1651}
+            {"bytes":9053,"exit":0,"step":"ripr_get_gap#1","tokens":1660}
           ],
-          "tokens_to_answer": 9173,
-          "total_bytes": 36827,
-          "total_tokens": 9173
+          "tokens_to_answer": 9182,
+          "total_bytes": 36871,
+          "total_tokens": 9182
         },
         {
           "answer_reached": true,
@@ -2180,10 +2175,10 @@
             {"bytes":3546,"exit":0,"step":"ripr_workspace_status","tokens":207},
             {"bytes":2487,"exit":0,"step":"ripr_refresh","tokens":244},
             {"bytes":3137,"exit":0,"step":"ripr_list_gaps","tokens":252},
-            {"bytes":5623,"exit":0,"step":"ripr_get_gap#1","tokens":391}
+            {"bytes":5644,"exit":0,"step":"ripr_get_gap#1","tokens":391}
           ],
           "tokens_to_answer": 6067,
-          "total_bytes": 28651,
+          "total_bytes": 28672,
           "total_tokens": 6067
         }
       ],
@@ -2272,12 +2267,12 @@
             {"bytes":5854,"exit":0,"step":"ripr_workspace_status","tokens":1083},
             {"bytes":3290,"exit":0,"step":"ripr_refresh","tokens":554},
             {"bytes":4676,"exit":0,"step":"ripr_list_gaps","tokens":883},
-            {"bytes":12735,"exit":0,"step":"ripr_get_gap#1","tokens":2206},
-            {"bytes":11099,"exit":0,"step":"ripr_get_gap#2","tokens":1938}
+            {"bytes":12779,"exit":0,"step":"ripr_get_gap#1","tokens":2215},
+            {"bytes":11143,"exit":0,"step":"ripr_get_gap#2","tokens":1947}
           ],
-          "tokens_to_answer": 11637,
-          "total_bytes": 51512,
-          "total_tokens": 11637
+          "tokens_to_answer": 11655,
+          "total_bytes": 51600,
+          "total_tokens": 11655
         },
         {
           "answer_reached": true,
@@ -2289,11 +2284,11 @@
             {"bytes":3548,"exit":0,"step":"ripr_workspace_status","tokens":207},
             {"bytes":2487,"exit":0,"step":"ripr_refresh","tokens":244},
             {"bytes":2963,"exit":0,"step":"ripr_list_gaps","tokens":215},
-            {"bytes":7511,"exit":0,"step":"ripr_get_gap#1","tokens":399},
-            {"bytes":7119,"exit":0,"step":"ripr_get_gap#2","tokens":528}
+            {"bytes":7532,"exit":0,"step":"ripr_get_gap#1","tokens":399},
+            {"bytes":7140,"exit":0,"step":"ripr_get_gap#2","tokens":528}
           ],
           "tokens_to_answer": 6566,
-          "total_bytes": 37486,
+          "total_bytes": 37528,
           "total_tokens": 6566
         }
       ],
@@ -2323,12 +2318,11 @@
           "route": "cli-agent-loop",
           "steps": [
             {"bytes":510,"exit":0,"step":"find","tokens":168},
-            {"bytes":723,"exit":0,"step":"detail:explain","tokens":254},
-            {"bytes":4252,"exit":0,"step":"detail:context","tokens":1450}
+            {"bytes":723,"exit":0,"step":"detail:explain","tokens":254}
           ],
           "tokens_to_answer": 422,
-          "total_bytes": 5485,
-          "total_tokens": 1872
+          "total_bytes": 1233,
+          "total_tokens": 422
         },
         {
           "answer_reached": false,
@@ -2384,11 +2378,11 @@
             {"bytes":5854,"exit":0,"step":"ripr_workspace_status","tokens":1083},
             {"bytes":3290,"exit":0,"step":"ripr_refresh","tokens":554},
             {"bytes":4206,"exit":0,"step":"ripr_list_gaps","tokens":785},
-            {"bytes":12885,"exit":0,"step":"ripr_get_gap#1","tokens":2229}
+            {"bytes":12929,"exit":0,"step":"ripr_get_gap#1","tokens":2238}
           ],
-          "tokens_to_answer": 9624,
-          "total_bytes": 40093,
-          "total_tokens": 9624
+          "tokens_to_answer": 9633,
+          "total_bytes": 40137,
+          "total_tokens": 9633
         },
         {
           "answer_reached": true,
@@ -2400,10 +2394,10 @@
             {"bytes":3548,"exit":0,"step":"ripr_workspace_status","tokens":207},
             {"bytes":2487,"exit":0,"step":"ripr_refresh","tokens":244},
             {"bytes":2619,"exit":0,"step":"ripr_list_gaps","tokens":173},
-            {"bytes":8302,"exit":0,"step":"ripr_get_gap#1","tokens":620}
+            {"bytes":8323,"exit":0,"step":"ripr_get_gap#1","tokens":620}
           ],
           "tokens_to_answer": 6217,
-          "total_bytes": 30814,
+          "total_bytes": 30835,
           "total_tokens": 6217
         }
       ],
@@ -2433,12 +2427,11 @@
           "route": "cli-agent-loop",
           "steps": [
             {"bytes":515,"exit":0,"step":"find","tokens":169},
-            {"bytes":771,"exit":0,"step":"detail:explain","tokens":265},
-            {"bytes":3313,"exit":0,"step":"detail:context","tokens":1145}
+            {"bytes":771,"exit":0,"step":"detail:explain","tokens":265}
           ],
           "tokens_to_answer": 434,
-          "total_bytes": 4599,
-          "total_tokens": 1579
+          "total_bytes": 1286,
+          "total_tokens": 434
         },
         {
           "answer_reached": false,
@@ -2494,11 +2487,11 @@
             {"bytes":5850,"exit":0,"step":"ripr_workspace_status","tokens":1083},
             {"bytes":3290,"exit":0,"step":"ripr_refresh","tokens":554},
             {"bytes":4186,"exit":0,"step":"ripr_list_gaps","tokens":782},
-            {"bytes":8687,"exit":0,"step":"ripr_get_gap#1","tokens":1559}
+            {"bytes":8731,"exit":0,"step":"ripr_get_gap#1","tokens":1568}
           ],
-          "tokens_to_answer": 8951,
-          "total_bytes": 35871,
-          "total_tokens": 8951
+          "tokens_to_answer": 8960,
+          "total_bytes": 35915,
+          "total_tokens": 8960
         },
         {
           "answer_reached": true,
@@ -2510,10 +2503,10 @@
             {"bytes":3546,"exit":0,"step":"ripr_workspace_status","tokens":207},
             {"bytes":2487,"exit":0,"step":"ripr_refresh","tokens":244},
             {"bytes":2625,"exit":0,"step":"ripr_list_gaps","tokens":177},
-            {"bytes":5522,"exit":0,"step":"ripr_get_gap#1","tokens":400}
+            {"bytes":5543,"exit":0,"step":"ripr_get_gap#1","tokens":400}
           ],
           "tokens_to_answer": 6001,
-          "total_bytes": 28038,
+          "total_bytes": 28059,
           "total_tokens": 6001
         }
       ],
@@ -2543,12 +2536,11 @@
           "route": "cli-agent-loop",
           "steps": [
             {"bytes":508,"exit":0,"step":"find","tokens":167},
-            {"bytes":583,"exit":0,"step":"detail:explain","tokens":204},
-            {"bytes":3046,"exit":0,"step":"detail:context","tokens":1046}
+            {"bytes":583,"exit":0,"step":"detail:explain","tokens":204}
           ],
           "tokens_to_answer": 371,
-          "total_bytes": 4137,
-          "total_tokens": 1417
+          "total_bytes": 1091,
+          "total_tokens": 371
         },
         {
           "answer_reached": false,
@@ -2604,11 +2596,11 @@
             {"bytes":5854,"exit":0,"step":"ripr_workspace_status","tokens":1083},
             {"bytes":3290,"exit":0,"step":"ripr_refresh","tokens":554},
             {"bytes":4158,"exit":0,"step":"ripr_list_gaps","tokens":777},
-            {"bytes":9685,"exit":0,"step":"ripr_get_gap#1","tokens":1656}
+            {"bytes":9729,"exit":0,"step":"ripr_get_gap#1","tokens":1665}
           ],
-          "tokens_to_answer": 9043,
-          "total_bytes": 36845,
-          "total_tokens": 9043
+          "tokens_to_answer": 9052,
+          "total_bytes": 36889,
+          "total_tokens": 9052
         },
         {
           "answer_reached": true,
@@ -2620,10 +2612,10 @@
             {"bytes":3548,"exit":0,"step":"ripr_workspace_status","tokens":207},
             {"bytes":2487,"exit":0,"step":"ripr_refresh","tokens":244},
             {"bytes":2593,"exit":0,"step":"ripr_list_gaps","tokens":171},
-            {"bytes":6362,"exit":0,"step":"ripr_get_gap#1","tokens":500}
+            {"bytes":6383,"exit":0,"step":"ripr_get_gap#1","tokens":500}
           ],
           "tokens_to_answer": 6095,
-          "total_bytes": 28848,
+          "total_bytes": 28869,
           "total_tokens": 6095
         }
       ],
