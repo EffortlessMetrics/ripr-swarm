@@ -12,24 +12,21 @@ pub(super) fn limitation(
     if !body.contains("expect") || !body.contains(&owner.name) {
         return None;
     }
-    let chai = body.contains(".be")
-        && test.imports_in_file.iter().any(|import| {
-            import.source == "chai"
-                && import.local == "expect"
-                && import.imported.as_deref() == Some("expect")
-        })
-        && !test
-            .type_only_import_locals
-            .iter()
-            .any(|name| name == "expect");
-    if !chai && !body.contains("waitFor") {
-        return None;
-    }
-    if test
-        .scope_bindings
-        .iter()
-        .any(|binding| !binding.file_level && matches!(binding.name.as_str(), "expect" | "waitFor"))
-    {
+    let chai = body.contains(".be") && runner_binding(test, "expect", &["chai"], false);
+    let wait_for = body.contains("waitFor")
+        && runner_binding(
+            test,
+            "expect",
+            &["@jest/globals", "vitest", "bun:test"],
+            true,
+        )
+        && runner_binding(
+            test,
+            "waitFor",
+            &["@testing-library/dom", "@testing-library/react"],
+            true,
+        );
+    if !chai && !wait_for {
         return None;
     }
     let allocator = Allocator::default();
@@ -45,6 +42,9 @@ pub(super) fn limitation(
     };
     let statement = arrow_expression(callback)?;
     let (chain, nested) = if let Expression::AwaitExpression(wait) = statement {
+        if !wait_for {
+            return None;
+        }
         let call = named_call(&wait.argument, "waitFor")?;
         let [callback] = call.arguments.as_slice() else {
             return None;
@@ -70,7 +70,10 @@ pub(super) fn limitation(
             "the assertion inside the awaited `waitFor` callback was not collected, so its effect on the test is unknown".to_string(),
             "analysis/typescript-test-extraction-shapes",
         )
-    } else if chai && matches!(terminal, "a" | "an") {
+    } else if chai
+        && matches!(terminal, "a" | "an")
+        && matches!(assertion.arguments.as_slice(), [Argument::StringLiteral(_)])
+    {
         let Expression::StaticMemberExpression(be) = &member.object else {
             return None;
         };
@@ -99,17 +102,39 @@ pub(super) fn limitation(
         return None;
     }
     let line = test.factory_call_line.unwrap_or_else(|| {
-        test.line
-            + body[..call.span.start as usize]
-                .bytes()
-                .filter(|b| *b == b'\n')
-                .count()
+        test.line - 1 + SourceText::new(body).line_for_offset(call.span.start as usize)
     });
     Some(TypeScriptNamedLimitation {
         name,
         sample_source: format!("{}:{line}", normalized_path(&test.file)),
         why_not_actionable: reason,
         repair_route: route,
+    })
+}
+
+// An ambient runner global has no visible declaration. An import must be
+// a real value binding with the expected name and source.
+fn runner_binding(test: &TypeScriptTest, name: &str, sources: &[&str], ambient: bool) -> bool {
+    if test
+        .type_only_import_locals
+        .iter()
+        .any(|local| local == name)
+    {
+        return false;
+    }
+    let imported = test
+        .imports_in_file
+        .iter()
+        .find(|import| import.local == name);
+    if test
+        .scope_bindings
+        .iter()
+        .any(|binding| binding.name == name && !(binding.file_level && imported.is_some()))
+    {
+        return false;
+    }
+    imported.map_or(ambient, |import| {
+        import.imported.as_deref() == Some(name) && sources.contains(&import.source.as_str())
     })
 }
 

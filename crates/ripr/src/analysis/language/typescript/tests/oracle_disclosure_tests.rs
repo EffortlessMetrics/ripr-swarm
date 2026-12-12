@@ -112,3 +112,51 @@ fn literal_errors_keep_their_own_expected_payload_and_have_high_confidence() -> 
     }
     Ok(())
 }
+
+#[test]
+fn known_shadows_and_incomplete_matchers_do_not_claim_runner_semantics() -> Result<(), String> {
+    for prefix in [
+        "function expect(x:number) { return {toBe(_y:number){}} }",
+        "async function waitFor(f:()=>unknown) { f() }",
+        "import { inspect as expect } from './custom';",
+        "import { waitFor } from './custom';",
+        "import type { expect } from 'vitest';",
+    ] {
+        let finding = price(
+            "shadow",
+            prefix,
+            "await waitFor(() => expect(price(150)).toBe(130));",
+        )?;
+        assert_evidence_lacks(&finding, "typescript_test_extraction_partial");
+    }
+    let finding = price(
+        "incomplete",
+        "import { expect } from 'chai';",
+        "expect(price(150)).to.be.a();",
+    )?;
+    assert_evidence_lacks(&finding, "typescript_custom_matcher_unresolved");
+    Ok(())
+}
+
+#[test]
+fn chai_literal_messages_get_high_confidence_without_promoting_classes() -> Result<(), String> {
+    for (payload, confidence) in [
+        ("'blank'", OracleConfidence::High),
+        ("ParseError", OracleConfidence::Medium),
+        ("ParseError, 'blank'", OracleConfidence::Medium),
+    ] {
+        let source = format!(
+            "import {{ expect }} from 'chai';\nit('p', () => {{ expect(() => parse('')).to.throw({payload}); }});"
+        );
+        let tests = extract_tests(Path::new("tests/settings.test.ts"), &source);
+        let [test] = tests.as_slice() else {
+            return Err(source);
+        };
+        let [actual] = test.assertions.as_slice() else {
+            return Err(source);
+        };
+        assert_eq!(actual.oracle_confidence, confidence, "{payload}");
+        assert!(actual.expected_value_or_variant.is_none());
+    }
+    Ok(())
+}
